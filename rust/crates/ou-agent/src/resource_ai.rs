@@ -1,0 +1,4105 @@
+//! Unified Resource AI & Host AI agent collector, `PrepareGuard`,
+//! resource command policy for all 13 `AiResourceType` variants, Proxmox
+//! guest power-task OTLP poller, and Data Observability poll/result loop.
+//!
+//! Replaces `agents/ResourceAIAgent` and `agents/HostAIAgent`.
+
+use crate::config::{resolve_ingestion_key, ConfigError};
+use crate::framework::{
+    build_http_client, parse_retry_after, AgentError, Collector, CollectorContext,
+    MAX_RETRY_AFTER_SECS, MIN_RETRY_AFTER_SECS,
+};
+use crate::otlp::OtlpExporter;
+use crate::proxmox::{parse_pve_candidates, ProxmoxClient, ProxmoxClientConfig};
+use crate::redact::{is_credential_key, redact_command_output};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use ou_config::EnvSource;
+use reqwest::header::{HeaderMap, HeaderValue, CONTENT_ENCODING, CONTENT_TYPE};
+use reqwest::{Client, StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::process::Command;
+use tokio::sync::{watch, Semaphore};
+use tracing::{info, warn};
+
+/// Maximum words (including argv[0]) allowed in one resource command.
+pub const MAX_RESOURCE_COMMAND_TOKENS: usize = 64;
+
+/// Maximum serialized character length of one resource command string.
+pub const MAX_COMMAND_LENGTH_CHARS: usize = 4_096;
+
+/// Maximum output bytes returned from any command execution (1 MiB).
+pub const MAX_RESOURCE_OUTPUT_BYTES: usize = 1_000_000;
+
+/// Maximum protected / write target entries accepted by OneUptime posture.
+pub const MAX_POSTURE_LIST_ENTRIES: usize = 100;
+
+/// Minimum payload size before compressing job results with gzip.
+pub const RESULT_GZIP_THRESHOLD_BYTES: usize = 1024;
+
+/// Window (seconds) for attributing a local `root@pam` Proxmox stop to HA.
+pub const PROXMOX_HA_REQUEST_WINDOW_SECONDS: i64 = 600;
+
+/// Maximum stopped guests inspected per Proxmox guest power-task poll round.
+pub const PROXMOX_MAX_GUESTS_PER_ROUND: usize = 100;
+
+/// Maximum concurrent `/nodes/{node}/tasks` queries per poll round.
+pub const PROXMOX_TASK_CONCURRENCY: usize = 4;
+
+/// Default Data Observability backoff when server reports `api_missing`.
+pub const DATA_OBS_API_MISSING_BACKOFF: Duration = Duration::from_secs(300);
+
+const PRIVILEGE_ESCALATION_PROGRAMS: &[&str] = &["sudo", "doas", "su", "pkexec"];
+
+const SHELL_SYNTAX_RULE: &str = "pipes and redirects are not supported; run one command";
+
+/// All 13 infrastructure resource types supported by `ResourceAIAgent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiResourceType {
+    DockerHost,
+    PodmanHost,
+    DockerSwarmCluster,
+    ProxmoxCluster,
+    VMwareVCenter,
+    CephCluster,
+    DatabaseServer,
+    Host,
+    AwsAccount,
+    AzureSubscription,
+    GoogleCloudProject,
+    OpenStackCloud,
+    XcpNgPool,
+}
+
+/// Static metadata for each `AiResourceType`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AiResourceTypeInfo {
+    pub wire_name: &'static str,
+    pub sentence_name: &'static str,
+    pub agent_display_name: &'static str,
+    pub programs: &'static [&'static str],
+    pub identity_env_vars: &'static [&'static str],
+}
+
+impl AiResourceType {
+    /// All 13 variants in canonical order.
+    pub const ALL: [AiResourceType; 13] = [
+        AiResourceType::DockerHost,
+        AiResourceType::PodmanHost,
+        AiResourceType::DockerSwarmCluster,
+        AiResourceType::ProxmoxCluster,
+        AiResourceType::VMwareVCenter,
+        AiResourceType::CephCluster,
+        AiResourceType::DatabaseServer,
+        AiResourceType::Host,
+        AiResourceType::AwsAccount,
+        AiResourceType::AzureSubscription,
+        AiResourceType::GoogleCloudProject,
+        AiResourceType::OpenStackCloud,
+        AiResourceType::XcpNgPool,
+    ];
+
+    /// Metadata describing programs, display names, and env vars.
+    pub fn info(self) -> AiResourceTypeInfo {
+        match self {
+            AiResourceType::DockerHost => AiResourceTypeInfo {
+                wire_name: "DockerHost",
+                sentence_name: "Docker host",
+                agent_display_name: "Docker AI agent",
+                programs: &["docker"],
+                identity_env_vars: &["DOCKER_HOST_NAME", "RESOURCE_IDENTIFIER"],
+            },
+            AiResourceType::PodmanHost => AiResourceTypeInfo {
+                wire_name: "PodmanHost",
+                sentence_name: "Podman host",
+                agent_display_name: "Podman AI agent",
+                programs: &["docker"],
+                identity_env_vars: &["PODMAN_HOST_NAME", "RESOURCE_IDENTIFIER"],
+            },
+            AiResourceType::DockerSwarmCluster => AiResourceTypeInfo {
+                wire_name: "DockerSwarmCluster",
+                sentence_name: "Docker Swarm cluster",
+                agent_display_name: "Docker Swarm AI agent",
+                programs: &["docker"],
+                identity_env_vars: &["SWARM_CLUSTER_NAME", "RESOURCE_IDENTIFIER"],
+            },
+            AiResourceType::ProxmoxCluster => AiResourceTypeInfo {
+                wire_name: "ProxmoxCluster",
+                sentence_name: "Proxmox cluster",
+                agent_display_name: "Proxmox AI agent",
+                programs: &["pvesh"],
+                identity_env_vars: &["PROXMOX_CLUSTER_NAME", "RESOURCE_IDENTIFIER"],
+            },
+            AiResourceType::VMwareVCenter => AiResourceTypeInfo {
+                wire_name: "VMwareVCenter",
+                sentence_name: "VMware vCenter",
+                agent_display_name: "VMware vCenter AI agent",
+                programs: &["govc"],
+                identity_env_vars: &["VCENTER_NAME", "RESOURCE_IDENTIFIER"],
+            },
+            AiResourceType::CephCluster => AiResourceTypeInfo {
+                wire_name: "CephCluster",
+                sentence_name: "Ceph cluster",
+                agent_display_name: "Ceph AI agent",
+                programs: &["ceph"],
+                identity_env_vars: &["CEPH_CLUSTER_NAME", "RESOURCE_IDENTIFIER"],
+            },
+            AiResourceType::DatabaseServer => AiResourceTypeInfo {
+                wire_name: "DatabaseServer",
+                sentence_name: "database server",
+                agent_display_name: "database AI agent",
+                programs: &["db"],
+                identity_env_vars: &["DATABASE_SERVER_NAME", "RESOURCE_IDENTIFIER"],
+            },
+            AiResourceType::Host => AiResourceTypeInfo {
+                wire_name: "Host",
+                sentence_name: "host",
+                agent_display_name: "host AI agent",
+                programs: &[
+                    "systemctl",
+                    "journalctl",
+                    "df",
+                    "free",
+                    "uptime",
+                    "ps",
+                    "ss",
+                    "ip",
+                    "dmesg",
+                    "lsblk",
+                    "cat",
+                    "top",
+                    "uname",
+                    "hostnamectl",
+                    "timedatectl",
+                    "kill",
+                ],
+                identity_env_vars: &["HOST_NAME", "RESOURCE_IDENTIFIER"],
+            },
+            AiResourceType::AwsAccount => AiResourceTypeInfo {
+                wire_name: "AwsAccount",
+                sentence_name: "AWS account",
+                agent_display_name: "AWS AI agent",
+                programs: &["cloud"],
+                identity_env_vars: &["AWS_ACCOUNT_ID", "RESOURCE_IDENTIFIER"],
+            },
+            AiResourceType::AzureSubscription => AiResourceTypeInfo {
+                wire_name: "AzureSubscription",
+                sentence_name: "Azure subscription",
+                agent_display_name: "Azure AI agent",
+                programs: &["cloud"],
+                identity_env_vars: &["AZURE_SUBSCRIPTION_ID", "RESOURCE_IDENTIFIER"],
+            },
+            AiResourceType::GoogleCloudProject => AiResourceTypeInfo {
+                wire_name: "GoogleCloudProject",
+                sentence_name: "Google Cloud project",
+                agent_display_name: "Google Cloud AI agent",
+                programs: &["cloud"],
+                identity_env_vars: &["GCP_PROJECT_ID", "RESOURCE_IDENTIFIER"],
+            },
+            AiResourceType::OpenStackCloud => AiResourceTypeInfo {
+                wire_name: "OpenStackCloud",
+                sentence_name: "OpenStack cloud",
+                agent_display_name: "OpenStack AI agent",
+                programs: &["openstack"],
+                identity_env_vars: &["OPENSTACK_CLOUD_NAME", "RESOURCE_IDENTIFIER"],
+            },
+            AiResourceType::XcpNgPool => AiResourceTypeInfo {
+                wire_name: "XcpNgPool",
+                sentence_name: "XCP-ng pool",
+                agent_display_name: "XCP-ng AI agent",
+                programs: &["xo-cli"],
+                identity_env_vars: &["XCPNG_POOL_NAME", "RESOURCE_IDENTIFIER"],
+            },
+        }
+    }
+
+    /// Parse canonical wire names and documented CLI/env aliases.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        for variant in Self::ALL {
+            if variant.info().wire_name.eq_ignore_ascii_case(trimmed) {
+                return Some(variant);
+            }
+        }
+        match trimmed.to_ascii_lowercase().as_str() {
+            "docker" | "docker-host" | "docker_host" => Some(Self::DockerHost),
+            "podman" | "podman-host" | "podman_host" => Some(Self::PodmanHost),
+            "docker-swarm" | "docker_swarm" | "swarm" => Some(Self::DockerSwarmCluster),
+            "proxmox" | "pve" | "proxmox-cluster" => Some(Self::ProxmoxCluster),
+            "vmware" | "vcenter" | "vmware-vcenter" => Some(Self::VMwareVCenter),
+            "ceph" | "ceph-cluster" => Some(Self::CephCluster),
+            "database" | "db" | "database-server" => Some(Self::DatabaseServer),
+            "host" | "linux-host" | "server" => Some(Self::Host),
+            "aws" | "aws-account" => Some(Self::AwsAccount),
+            "azure" | "azure-subscription" => Some(Self::AzureSubscription),
+            "gcp" | "google-cloud" | "google-cloud-project" => Some(Self::GoogleCloudProject),
+            "openstack" | "openstack-cloud" => Some(Self::OpenStackCloud),
+            "xcp-ng" | "xcpng" | "xen-orchestra" | "xcp-ng-pool" => Some(Self::XcpNgPool),
+            _ => None,
+        }
+    }
+}
+
+/// Command permission tier returned by `evaluate_resource_argv`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ResourceCommandTier {
+    Read,
+    SafeWrite,
+    RiskyWrite,
+    Denied,
+}
+
+impl ResourceCommandTier {
+    /// Numeric risk rank for tier-agreement comparison (`Denied` is `None`).
+    pub fn rank(self) -> Option<u8> {
+        match self {
+            Self::Read => Some(0),
+            Self::SafeWrite => Some(1),
+            Self::RiskyWrite => Some(2),
+            Self::Denied => None,
+        }
+    }
+
+    /// Parse wire tier string (`Read`, `SafeWrite`, `RiskyWrite`).
+    pub fn parse_non_denied(raw: &str) -> Option<Self> {
+        match raw {
+            "Read" => Some(Self::Read),
+            "SafeWrite" => Some(Self::SafeWrite),
+            "RiskyWrite" => Some(Self::RiskyWrite),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "Read",
+            Self::SafeWrite => "SafeWrite",
+            Self::RiskyWrite => "RiskyWrite",
+            Self::Denied => "Denied",
+        }
+    }
+}
+
+/// Allowed job origins for resource AI command execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunnerJobOrigin {
+    AiInvestigation,
+    AiRemediation,
+    AiDryRun,
+    Other(String),
+}
+
+impl RunnerJobOrigin {
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "AiInvestigation" => Self::AiInvestigation,
+            "AiRemediation" => Self::AiRemediation,
+            "AiDryRun" => Self::AiDryRun,
+            other => Self::Other(other.to_string()),
+        }
+    }
+
+    pub fn is_ai_command_origin(&self) -> bool {
+        matches!(
+            self,
+            Self::AiInvestigation | Self::AiRemediation | Self::AiDryRun
+        )
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::AiInvestigation => "AiInvestigation",
+            Self::AiRemediation => "AiRemediation",
+            Self::AiDryRun => "AiDryRun",
+            Self::Other(s) => s.as_str(),
+        }
+    }
+}
+
+/// Check if `program` asks for privilege escalation (`sudo`, `doas`, `su`, `pkexec`).
+pub fn get_privilege_escalation_refusal(program: &str) -> Option<String> {
+    let folded = program.trim().to_ascii_lowercase();
+    let base = folded.rsplit('/').next().unwrap_or(&folded);
+    if PRIVILEGE_ESCALATION_PROGRAMS.contains(&base) {
+        Some(format!(
+            "\"{program}\" is not supported: the AI agent runs every command with its own permissions only, so drop {base} and run the command itself."
+        ))
+    } else {
+        None
+    }
+}
+
+fn describe_shell_syntax(ch: &str) -> &'static str {
+    match ch {
+        "|" => "a pipe (|)",
+        ";" => "a command separator (;)",
+        "&" => "a background or chaining operator (&)",
+        ">" => "an output redirect (>)",
+        "<" => "an input redirect (<)",
+        "`" => "command substitution (`...`)",
+        _ => "command substitution ($(...))",
+    }
+}
+
+fn shell_syntax_error(ch: &str, quoted: bool) -> String {
+    let where_part = if quoted { " inside double quotes" } else { "" };
+    let hint = if quoted {
+        ""
+    } else {
+        " — quote the character (or put a backslash before it) if it is part of an argument"
+    };
+    format!(
+        "The command contains {}{}: {}. Commands never run through a shell, so chaining, redirection and substitution are unavailable{}.",
+        describe_shell_syntax(ch),
+        where_part,
+        SHELL_SYNTAX_RULE,
+        hint
+    )
+}
+
+/// Split a single-line resource command into argv, refusing shell syntax and
+/// privilege escalation wrappers (`sudo`/`doas`/`su`/`pkexec`).
+pub fn tokenize_resource_command(command: &str) -> Result<Vec<String>, String> {
+    let text = command.trim();
+    if text.is_empty() {
+        return Err("Empty command.".to_string());
+    }
+    if text.chars().count() > MAX_COMMAND_LENGTH_CHARS {
+        return Err(format!(
+            "Command exceeds the {MAX_COMMAND_LENGTH_CHARS}-character limit."
+        ));
+    }
+    if text.contains('\n') || text.contains('\r') || text.contains('\0') {
+        return Err(format!(
+            "A command must be a single line: {SHELL_SYNTAX_RULE}."
+        ));
+    }
+
+    let chars: Vec<char> = text.chars().collect();
+    let mut argv = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut has_token = false;
+    let mut i = 0usize;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        let next = chars.get(i + 1).copied();
+
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                current.push(ch);
+            }
+            i += 1;
+            continue;
+        }
+
+        if in_double {
+            if ch == '"' {
+                in_double = false;
+            } else if ch == '\\' {
+                if let Some(n) = next {
+                    if matches!(n, '"' | '\\' | '$' | '`') {
+                        current.push(n);
+                        i += 2;
+                        continue;
+                    }
+                }
+                current.push(ch);
+            } else if ch == '`' {
+                return Err(shell_syntax_error("`", true));
+            } else if ch == '$' && next == Some('(') {
+                return Err(shell_syntax_error("$(", true));
+            } else {
+                current.push(ch);
+            }
+            i += 1;
+            continue;
+        }
+
+        match ch {
+            '\'' => {
+                in_single = true;
+                has_token = true;
+            }
+            '"' => {
+                in_double = true;
+                has_token = true;
+            }
+            '\\' if next.is_some() => {
+                if let Some(n) = next {
+                    current.push(n);
+                    has_token = true;
+                    i += 2;
+                    continue;
+                }
+            }
+            ' ' | '\t' => {
+                if has_token {
+                    argv.push(std::mem::take(&mut current));
+                    has_token = false;
+                }
+            }
+            '|' => return Err(shell_syntax_error("|", false)),
+            ';' => return Err(shell_syntax_error(";", false)),
+            '&' => return Err(shell_syntax_error("&", false)),
+            '>' => return Err(shell_syntax_error(">", false)),
+            '<' => return Err(shell_syntax_error("<", false)),
+            '`' => return Err(shell_syntax_error("`", false)),
+            '$' if next == Some('(') => return Err(shell_syntax_error("$(", false)),
+            _ => {
+                current.push(ch);
+                has_token = true;
+            }
+        }
+        i += 1;
+    }
+
+    if in_single || in_double {
+        return Err("Unbalanced quotes in the command.".to_string());
+    }
+    if has_token {
+        argv.push(current);
+    }
+    if argv.is_empty() {
+        return Err("Empty command.".to_string());
+    }
+    if argv.len() > MAX_RESOURCE_COMMAND_TOKENS {
+        return Err(format!(
+            "A command may have at most {MAX_RESOURCE_COMMAND_TOKENS} words."
+        ));
+    }
+    if let Some(refusal) = get_privilege_escalation_refusal(&argv[0]) {
+        return Err(refusal);
+    }
+    Ok(argv)
+}
+
+fn is_shell_safe_token(word: &str) -> bool {
+    !word.is_empty()
+        && word.len() <= MAX_COMMAND_LENGTH_CHARS
+        && word.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-'
+                )
+        })
+}
+
+/// Render an argv back to a single-line human display form that round-trips
+/// through `tokenize_resource_command`.
+pub fn render_resource_display_command(argv: &[String]) -> String {
+    argv.iter()
+        .map(|word| {
+            if word.is_empty() {
+                "''".to_string()
+            } else if is_shell_safe_token(word) {
+                word.clone()
+            } else {
+                format!("'{}'", word.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Linear two-pointer `*` glob matcher (ReDoS-proof, anchored at both ends).
+pub fn glob_matches_target(pattern: &str, target: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = target.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut last_star: Option<usize> = None;
+    let mut match_after_star = 0usize;
+
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == '*' {
+            last_star = Some(pi);
+            match_after_star = ti;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if let Some(star) = last_star {
+            match_after_star += 1;
+            ti = match_after_star;
+            pi = star + 1;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn normalize_target_for_match(raw: &str) -> String {
+    raw.trim().trim_start_matches('/').to_ascii_lowercase()
+}
+
+fn is_hex_str(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Matches a protected target entry against a command target: case-insensitive,
+/// strips leading `/`, supports `*` globbing AND container hex-ID prefix match
+/// (`^[0-9a-f]+$` prefix of `^[0-9a-f]{12,}$` in either direction).
+pub fn is_protected_target(target: &str, protected_entry: &str) -> bool {
+    let t = normalize_target_for_match(target);
+    let p = normalize_target_for_match(protected_entry);
+    if t.is_empty() || p.is_empty() {
+        return false;
+    }
+    if t == p || glob_matches_target(&p, &t) {
+        return true;
+    }
+    // Docker/Podman container ID prefix match (short 12-char or shorter prefix vs full ID)
+    if is_hex_str(&t) && is_hex_str(&p) {
+        if p.len() >= 12 && t.len() >= 4 && p.starts_with(&t) {
+            return true;
+        }
+        if t.len() >= 12 && p.len() >= 4 && t.starts_with(&p) {
+            return true;
+        }
+    }
+    // VMware / path basename match (e.g., "vcsa" protects "/DC/vm/infra/vcsa")
+    if !p.contains('/') && !p.contains('*') {
+        if let Some(base) = t.rsplit('/').next() {
+            if base == p {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Check whether `target` matches any entry in `write_targets` (empty list allows all).
+pub fn is_target_in_write_scope(target: &str, write_targets: &[String]) -> bool {
+    if write_targets.is_empty() {
+        return true;
+    }
+    let t = normalize_target_for_match(target);
+    if t.is_empty() {
+        return false;
+    }
+    write_targets.iter().any(|entry| {
+        let p = normalize_target_for_match(entry);
+        !p.is_empty() && (t == p || glob_matches_target(&p, &t))
+    })
+}
+
+/// Pure policy verdict for a single resource command argv.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceCommandPolicyResult {
+    pub tier: ResourceCommandTier,
+    pub reason: String,
+    pub program: String,
+    pub args: Vec<String>,
+    pub verb: String,
+    pub display_command: String,
+    pub targets: Vec<String>,
+    pub requires_human: bool,
+}
+
+fn denied_policy(argv: &[String], reason: impl Into<String>) -> ResourceCommandPolicyResult {
+    ResourceCommandPolicyResult {
+        tier: ResourceCommandTier::Denied,
+        reason: reason.into(),
+        program: argv.first().cloned().unwrap_or_default(),
+        args: argv.get(1..).map(<[String]>::to_vec).unwrap_or_default(),
+        verb: String::new(),
+        display_command: render_resource_display_command(argv),
+        targets: Vec::new(),
+        requires_human: false,
+    }
+}
+
+fn allowed_policy(
+    tier: ResourceCommandTier,
+    argv: &[String],
+    verb: impl Into<String>,
+    reason: impl Into<String>,
+    targets: Vec<String>,
+    requires_human: bool,
+) -> ResourceCommandPolicyResult {
+    ResourceCommandPolicyResult {
+        tier,
+        reason: reason.into(),
+        program: argv.first().cloned().unwrap_or_default(),
+        args: argv.get(1..).map(<[String]>::to_vec).unwrap_or_default(),
+        verb: verb.into(),
+        display_command: render_resource_display_command(argv),
+        targets,
+        requires_human,
+    }
+}
+
+fn extract_positional_targets(args: &[String], skip_first: usize) -> Vec<String> {
+    let mut targets = Vec::new();
+    let mut skip_next = false;
+    for arg in args.iter().skip(skip_first) {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if let Some(flag) = arg.strip_prefix("--") {
+            if !flag.contains('=')
+                && matches!(
+                    flag,
+                    "signal" | "time" | "format" | "filter" | "tail" | "since" | "until"
+                )
+            {
+                skip_next = true;
+            }
+            continue;
+        }
+        if arg.starts_with('-') && arg.len() > 1 {
+            if matches!(arg.as_str(), "-t" | "-s" | "-f" | "-n" | "-u") {
+                skip_next = true;
+            }
+            continue;
+        }
+        if !arg.is_empty() {
+            targets.push(arg.clone());
+        }
+    }
+    targets
+}
+
+fn has_streaming_flag(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        matches!(a.as_str(), "-f" | "--follow" | "-w" | "--watch")
+            || a.starts_with("--follow=")
+            || a.starts_with("--watch=")
+    })
+}
+
+fn evaluate_docker_engine(argv: &[String]) -> ResourceCommandPolicyResult {
+    let args = &argv[1..];
+    // Reject remote-host / context switching / privileged flags.
+    for arg in args {
+        if matches!(
+            arg.as_str(),
+            "-H" | "--host" | "-c" | "--context" | "--config"
+        ) || arg.starts_with("--host=")
+            || arg.starts_with("--context=")
+            || arg.starts_with("--config=")
+            || arg.starts_with("-H=")
+            || arg == "--privileged"
+        {
+            return denied_policy(argv, format!("docker flag \"{arg}\" is denied"));
+        }
+    }
+    let Some(sub) = args.first().map(String::as_str) else {
+        return denied_policy(argv, "missing docker subcommand");
+    };
+    let sub2 = args.get(1).map(String::as_str).unwrap_or("");
+    match sub {
+        "ps" | "inspect" | "info" | "version" | "images" | "top" | "port" | "diff" => {
+            allowed_policy(
+                ResourceCommandTier::Read,
+                argv,
+                sub,
+                format!("read-only docker {sub}"),
+                Vec::new(),
+                false,
+            )
+        }
+        "logs" => {
+            if has_streaming_flag(args) {
+                return denied_policy(argv, "streaming docker logs (-f/--follow) is not allowed");
+            }
+            allowed_policy(
+                ResourceCommandTier::Read,
+                argv,
+                "logs",
+                "read-only docker logs",
+                Vec::new(),
+                false,
+            )
+        }
+        "stats" => {
+            if !args.iter().any(|a| a == "--no-stream") {
+                return denied_policy(argv, "docker stats requires --no-stream");
+            }
+            allowed_policy(
+                ResourceCommandTier::Read,
+                argv,
+                "stats",
+                "read-only docker stats",
+                Vec::new(),
+                false,
+            )
+        }
+        "network" | "volume" if matches!(sub2, "ls" | "inspect") => allowed_policy(
+            ResourceCommandTier::Read,
+            argv,
+            format!("{sub} {sub2}"),
+            format!("read-only docker {sub} {sub2}"),
+            Vec::new(),
+            false,
+        ),
+        "restart" | "start" | "unpause" | "update" => {
+            let targets = extract_positional_targets(args, 1);
+            if targets.is_empty() {
+                return denied_policy(argv, format!("docker {sub} requires a container target"));
+            }
+            allowed_policy(
+                ResourceCommandTier::SafeWrite,
+                argv,
+                sub,
+                format!("safe container change: docker {sub}"),
+                targets,
+                false,
+            )
+        }
+        "stop" | "pause" | "kill" | "rm" => {
+            let targets = extract_positional_targets(args, 1);
+            if targets.is_empty() {
+                return denied_policy(argv, format!("docker {sub} requires a container target"));
+            }
+            allowed_policy(
+                ResourceCommandTier::RiskyWrite,
+                argv,
+                sub,
+                format!("disruptive container change: docker {sub}"),
+                targets,
+                false,
+            )
+        }
+        _ => denied_policy(argv, format!("docker subcommand \"{sub}\" is not allowed")),
+    }
+}
+
+fn evaluate_docker_swarm(argv: &[String]) -> ResourceCommandPolicyResult {
+    let args = &argv[1..];
+    for arg in args {
+        if matches!(
+            arg.as_str(),
+            "-H" | "--host" | "-c" | "--context" | "--config"
+        ) || arg.starts_with("--host=")
+            || arg.starts_with("--context=")
+        {
+            return denied_policy(argv, format!("docker swarm flag \"{arg}\" is denied"));
+        }
+    }
+    let Some(sub) = args.first().map(String::as_str) else {
+        return denied_policy(argv, "missing docker swarm subcommand");
+    };
+    let sub2 = args.get(1).map(String::as_str).unwrap_or("");
+    match (sub, sub2) {
+        ("info" | "version", _) => allowed_policy(
+            ResourceCommandTier::Read,
+            argv,
+            sub,
+            format!("read-only docker {sub}"),
+            Vec::new(),
+            false,
+        ),
+        ("node", "ls" | "inspect" | "ps")
+        | ("service", "ls" | "inspect" | "ps")
+        | ("stack", "ls" | "ps" | "services") => allowed_policy(
+            ResourceCommandTier::Read,
+            argv,
+            format!("{sub} {sub2}"),
+            format!("read-only docker {sub} {sub2}"),
+            Vec::new(),
+            false,
+        ),
+        ("service", "logs") => {
+            if has_streaming_flag(args) {
+                return denied_policy(argv, "streaming service logs is not allowed");
+            }
+            allowed_policy(
+                ResourceCommandTier::Read,
+                argv,
+                "service logs",
+                "read-only docker service logs",
+                Vec::new(),
+                false,
+            )
+        }
+        ("service", "update" | "scale") => {
+            let targets = extract_positional_targets(args, 2)
+                .into_iter()
+                .map(|t| t.split('=').next().unwrap_or(&t).to_string())
+                .collect::<Vec<_>>();
+            if targets.is_empty() {
+                return denied_policy(argv, format!("docker service {sub2} requires a target"));
+            }
+            allowed_policy(
+                ResourceCommandTier::SafeWrite,
+                argv,
+                format!("service {sub2}"),
+                format!("safe swarm service change: docker service {sub2}"),
+                targets,
+                false,
+            )
+        }
+        ("service", "rollback" | "rm") => {
+            let targets = extract_positional_targets(args, 2);
+            if targets.is_empty() {
+                return denied_policy(argv, format!("docker service {sub2} requires a target"));
+            }
+            allowed_policy(
+                ResourceCommandTier::RiskyWrite,
+                argv,
+                format!("service {sub2}"),
+                format!("risky swarm service change: docker service {sub2}"),
+                targets,
+                false,
+            )
+        }
+        ("node", "update") => {
+            let targets = extract_positional_targets(args, 2);
+            if targets.is_empty() {
+                return denied_policy(argv, "docker node update requires a node target");
+            }
+            allowed_policy(
+                ResourceCommandTier::RiskyWrite,
+                argv,
+                "node update",
+                "node availability change requires human approval",
+                targets,
+                true,
+            )
+        }
+        _ => denied_policy(
+            argv,
+            format!("docker swarm command \"{sub} {sub2}\" is not allowed"),
+        ),
+    }
+}
+
+fn evaluate_pvesh(argv: &[String]) -> ResourceCommandPolicyResult {
+    let args = &argv[1..];
+    let Some(verb) = args.first().map(String::as_str) else {
+        return denied_policy(argv, "missing pvesh verb");
+    };
+    let Some(path) = args.get(1).map(String::as_str) else {
+        return denied_policy(argv, "missing pvesh API path");
+    };
+    let norm_path = path.trim_start_matches('/');
+    if norm_path.starts_with("access") || norm_path.contains("..") {
+        return denied_policy(argv, "Proxmox /access and path traversal are denied");
+    }
+    match verb {
+        "get" | "ls" => allowed_policy(
+            ResourceCommandTier::Read,
+            argv,
+            verb,
+            format!("read-only pvesh {verb}"),
+            Vec::new(),
+            false,
+        ),
+        "create" | "set" => {
+            // Expect nodes/<node>/(qemu|lxc)/<vmid>/status/<action>
+            let parts: Vec<&str> = norm_path.split('/').collect();
+            if parts.len() >= 6
+                && parts[0] == "nodes"
+                && matches!(parts[2], "qemu" | "lxc")
+                && parts[4] == "status"
+            {
+                let target = format!("{}/{}", parts[1], parts[3]);
+                let action = parts[5];
+                return match action {
+                    "start" | "reboot" | "resume" => allowed_policy(
+                        ResourceCommandTier::SafeWrite,
+                        argv,
+                        format!("guest {action}"),
+                        format!("safe Proxmox guest {action}"),
+                        vec![target],
+                        false,
+                    ),
+                    "stop" | "shutdown" | "suspend" | "reset" => allowed_policy(
+                        ResourceCommandTier::RiskyWrite,
+                        argv,
+                        format!("guest {action}"),
+                        format!("disruptive Proxmox guest {action}"),
+                        vec![target],
+                        false,
+                    ),
+                    _ => denied_policy(
+                        argv,
+                        format!("pvesh guest status action \"{action}\" is denied"),
+                    ),
+                };
+            }
+            denied_policy(argv, format!("pvesh {verb} on \"{path}\" is not allowed"))
+        }
+        _ => denied_policy(argv, format!("pvesh verb \"{verb}\" is not allowed")),
+    }
+}
+
+const ALLOWED_HOST_CAT_PREFIXES: &[&str] = &["/proc/", "/sys/"];
+const ALLOWED_HOST_CAT_EXACT: &[&str] = &[
+    "/etc/os-release",
+    "/etc/hostname",
+    "/etc/resolv.conf",
+    "/etc/hosts",
+];
+
+fn is_safe_host_cat_path(path: &str) -> bool {
+    if path.contains("..") || path.contains('\0') {
+        return false;
+    }
+    if ALLOWED_HOST_CAT_EXACT.contains(&path) {
+        return true;
+    }
+    ALLOWED_HOST_CAT_PREFIXES
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
+}
+
+fn evaluate_host(argv: &[String]) -> ResourceCommandPolicyResult {
+    let program = argv[0].as_str();
+    let args = &argv[1..];
+    match program {
+        "df" | "free" | "uptime" | "ps" | "ss" | "dmesg" | "lsblk" | "uname" => allowed_policy(
+            ResourceCommandTier::Read,
+            argv,
+            program,
+            format!("read-only host diagnostic: {program}"),
+            Vec::new(),
+            false,
+        ),
+        "hostnamectl" => {
+            if args.is_empty() || args.first().map(String::as_str) == Some("status") {
+                allowed_policy(
+                    ResourceCommandTier::Read,
+                    argv,
+                    "hostnamectl",
+                    "read-only hostnamectl status",
+                    Vec::new(),
+                    false,
+                )
+            } else {
+                denied_policy(argv, "only hostnamectl status is allowed")
+            }
+        }
+        "timedatectl" => {
+            if args.is_empty()
+                || matches!(
+                    args.first().map(String::as_str),
+                    Some("status" | "show" | "timesync-status")
+                )
+            {
+                allowed_policy(
+                    ResourceCommandTier::Read,
+                    argv,
+                    "timedatectl",
+                    "read-only timedatectl status",
+                    Vec::new(),
+                    false,
+                )
+            } else {
+                denied_policy(argv, "only read-only timedatectl commands are allowed")
+            }
+        }
+        "top" => {
+            if args.iter().any(|a| a == "-b") && args.iter().any(|a| a == "-n") {
+                allowed_policy(
+                    ResourceCommandTier::Read,
+                    argv,
+                    "top",
+                    "read-only batch top snapshot",
+                    Vec::new(),
+                    false,
+                )
+            } else {
+                denied_policy(argv, "top requires batch mode (-b -n 1)")
+            }
+        }
+        "journalctl" => {
+            if has_streaming_flag(args) {
+                return denied_policy(argv, "streaming journalctl (-f/--follow) is not allowed");
+            }
+            allowed_policy(
+                ResourceCommandTier::Read,
+                argv,
+                "journalctl",
+                "read-only journalctl query",
+                Vec::new(),
+                false,
+            )
+        }
+        "ip" => {
+            let obj = args.first().map(String::as_str).unwrap_or("");
+            let act = args.get(1).map(String::as_str).unwrap_or("show");
+            if matches!(
+                obj,
+                "addr" | "a" | "link" | "l" | "route" | "r" | "neigh" | "n"
+            ) && matches!(act, "show" | "list" | "ls" | "get")
+            {
+                allowed_policy(
+                    ResourceCommandTier::Read,
+                    argv,
+                    format!("ip {obj} {act}"),
+                    "read-only ip inspection",
+                    Vec::new(),
+                    false,
+                )
+            } else {
+                denied_policy(argv, "only read-only ip show/list commands are allowed")
+            }
+        }
+        "cat" => {
+            let paths = extract_positional_targets(args, 0);
+            if paths.is_empty() {
+                return denied_policy(argv, "cat requires at least one path");
+            }
+            for p in &paths {
+                if !is_safe_host_cat_path(p) {
+                    return denied_policy(
+                        argv,
+                        format!("cat of \"{p}\" is denied; only /proc, /sys and basic host metadata are permitted"),
+                    );
+                }
+            }
+            allowed_policy(
+                ResourceCommandTier::Read,
+                argv,
+                "cat",
+                "read-only system info file read",
+                Vec::new(),
+                false,
+            )
+        }
+        "systemctl" => {
+            let Some(sub) = args.first().map(String::as_str) else {
+                return denied_policy(argv, "missing systemctl subcommand");
+            };
+            match sub {
+                "status" | "is-active" | "is-enabled" | "is-failed" | "show" | "list-units"
+                | "list-unit-files" | "list-timers" | "cat" => allowed_policy(
+                    ResourceCommandTier::Read,
+                    argv,
+                    format!("systemctl {sub}"),
+                    format!("read-only systemctl {sub}"),
+                    Vec::new(),
+                    false,
+                ),
+                "restart" | "reload" | "try-restart" | "reload-or-restart" | "start"
+                | "reset-failed" => {
+                    let targets = extract_positional_targets(args, 1);
+                    if targets.is_empty() {
+                        return denied_policy(argv, format!("systemctl {sub} requires a unit"));
+                    }
+                    allowed_policy(
+                        ResourceCommandTier::SafeWrite,
+                        argv,
+                        format!("systemctl {sub}"),
+                        format!("safe systemd unit action: systemctl {sub}"),
+                        targets,
+                        false,
+                    )
+                }
+                "stop" | "disable" | "mask" => {
+                    let targets = extract_positional_targets(args, 1);
+                    if targets.is_empty() {
+                        return denied_policy(argv, format!("systemctl {sub} requires a unit"));
+                    }
+                    allowed_policy(
+                        ResourceCommandTier::RiskyWrite,
+                        argv,
+                        format!("systemctl {sub}"),
+                        format!("disruptive systemd unit action: systemctl {sub}"),
+                        targets,
+                        false,
+                    )
+                }
+                _ => denied_policy(
+                    argv,
+                    format!("systemctl subcommand \"{sub}\" is not allowed"),
+                ),
+            }
+        }
+        "kill" => {
+            let targets = extract_positional_targets(args, 0);
+            if targets.is_empty()
+                || !targets
+                    .iter()
+                    .all(|t| t.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return denied_policy(argv, "kill requires numeric PID targets");
+            }
+            allowed_policy(
+                ResourceCommandTier::RiskyWrite,
+                argv,
+                "kill",
+                "killing a process requires human approval",
+                targets,
+                true,
+            )
+        }
+        _ => denied_policy(argv, format!("host program \"{program}\" is not allowed")),
+    }
+}
+
+fn evaluate_simple_catalog(
+    argv: &[String],
+    read_verbs: &[&str],
+    safe_write_verbs: &[&str],
+    risky_write_verbs: &[&str],
+    human_verbs: &[&str],
+) -> ResourceCommandPolicyResult {
+    let args = &argv[1..];
+    let Some(verb) = args.first().map(String::as_str) else {
+        return denied_policy(argv, "missing subcommand");
+    };
+    if read_verbs.contains(&verb) {
+        return allowed_policy(
+            ResourceCommandTier::Read,
+            argv,
+            verb,
+            format!("read-only {} {verb}", argv[0]),
+            Vec::new(),
+            false,
+        );
+    }
+    let targets = extract_positional_targets(args, 1);
+    if safe_write_verbs.contains(&verb) {
+        if targets.is_empty() {
+            return denied_policy(argv, format!("{} {verb} requires a target", argv[0]));
+        }
+        return allowed_policy(
+            ResourceCommandTier::SafeWrite,
+            argv,
+            verb,
+            format!("safe write: {} {verb}", argv[0]),
+            targets,
+            human_verbs.contains(&verb),
+        );
+    }
+    if risky_write_verbs.contains(&verb) {
+        if targets.is_empty() {
+            return denied_policy(argv, format!("{} {verb} requires a target", argv[0]));
+        }
+        return allowed_policy(
+            ResourceCommandTier::RiskyWrite,
+            argv,
+            verb,
+            format!("risky write: {} {verb}", argv[0]),
+            targets,
+            human_verbs.contains(&verb),
+        );
+    }
+    denied_policy(
+        argv,
+        format!("{} subcommand \"{verb}\" is not allowed", argv[0]),
+    )
+}
+
+/// Evaluate an argv against the resource-type command policy (total & fail-closed).
+pub fn evaluate_resource_argv(
+    resource_type: AiResourceType,
+    argv: &[String],
+) -> ResourceCommandPolicyResult {
+    if argv.is_empty() {
+        return denied_policy(argv, "empty argv");
+    }
+    if argv.len() > MAX_RESOURCE_COMMAND_TOKENS {
+        return denied_policy(
+            argv,
+            format!("command exceeds {MAX_RESOURCE_COMMAND_TOKENS} tokens"),
+        );
+    }
+    if let Some(refusal) = get_privilege_escalation_refusal(&argv[0]) {
+        return denied_policy(argv, refusal);
+    }
+    let info = resource_type.info();
+    if !info.programs.contains(&argv[0].as_str()) {
+        return denied_policy(
+            argv,
+            format!(
+                "\"{}\" is not a program the {} runs",
+                argv[0], info.agent_display_name
+            ),
+        );
+    }
+
+    match resource_type {
+        AiResourceType::DockerHost | AiResourceType::PodmanHost => evaluate_docker_engine(argv),
+        AiResourceType::DockerSwarmCluster => evaluate_docker_swarm(argv),
+        AiResourceType::ProxmoxCluster => evaluate_pvesh(argv),
+        AiResourceType::Host => evaluate_host(argv),
+        AiResourceType::DatabaseServer => evaluate_simple_catalog(
+            argv,
+            &[
+                "ping",
+                "status",
+                "connections",
+                "locks",
+                "slow_queries",
+                "replication",
+                "tables",
+                "settings",
+                "explain",
+            ],
+            &["cancel_query", "analyze"],
+            &["terminate_backend", "vacuum"],
+            &["terminate_backend"],
+        ),
+        AiResourceType::VMwareVCenter => evaluate_simple_catalog(
+            argv,
+            &[
+                "about",
+                "ls",
+                "find",
+                "vm.info",
+                "host.info",
+                "datastore.info",
+                "metric.sample",
+                "events",
+            ],
+            &["vm.power"],
+            &["host.maintenance", "vm.destroy"],
+            &["host.maintenance"],
+        ),
+        AiResourceType::CephCluster => evaluate_simple_catalog(
+            argv,
+            &["status", "health", "df", "mon", "pg", "versions"],
+            &["osd-in", "osd-reweight"],
+            &["osd-out", "osd-down", "pg-repair"],
+            &["osd-out"],
+        ),
+        AiResourceType::AwsAccount
+        | AiResourceType::AzureSubscription
+        | AiResourceType::GoogleCloudProject => evaluate_simple_catalog(
+            argv,
+            &["describe", "list", "get", "status", "metrics", "logs"],
+            &["restart", "start", "scale"],
+            &["stop", "reboot", "terminate"],
+            &["terminate"],
+        ),
+        AiResourceType::OpenStackCloud => evaluate_simple_catalog(
+            argv,
+            &[
+                "server-list",
+                "server-show",
+                "network-list",
+                "volume-list",
+                "hypervisor-list",
+            ],
+            &["server-reboot", "server-start"],
+            &["server-stop", "server-migrate"],
+            &["server-migrate"],
+        ),
+        AiResourceType::XcpNgPool => evaluate_simple_catalog(
+            argv,
+            &[
+                "list-commands",
+                "xo.getAllObjects",
+                "vm.get",
+                "host.get",
+                "sr.get",
+            ],
+            &["vm.start", "vm.restart"],
+            &["vm.stop", "vm.migrate"],
+            &["vm.migrate"],
+        ),
+    }
+}
+
+/// Evaluate write-scope restrictions (protected targets + write target allowlist).
+pub fn get_write_scope_refusal(
+    result: &ResourceCommandPolicyResult,
+    allow_writes: bool,
+    write_targets: &[String],
+    protected_targets: &[String],
+) -> Option<String> {
+    if result.tier == ResourceCommandTier::Read {
+        return None;
+    }
+    if !allow_writes {
+        return Some("writes are disabled on this agent".to_string());
+    }
+    for target in &result.targets {
+        for protected in protected_targets {
+            if is_protected_target(target, protected) {
+                return Some(format!(
+                    "target \"{target}\" is protected (matches \"{protected}\") and cannot be modified by the AI agent."
+                ));
+            }
+        }
+        if !is_target_in_write_scope(target, write_targets) {
+            return Some(format!(
+                "target \"{target}\" is outside ONEUPTIME_AI_WRITE_TARGETS."
+            ));
+        }
+    }
+    None
+}
+
+/// Merge configured and executor-discovered protected targets without duplicates.
+pub fn merge_targets(lists: &[&[String]]) -> Vec<String> {
+    let mut merged = Vec::new();
+    for list in lists {
+        for entry in *list {
+            let trimmed = entry.trim();
+            if !trimmed.is_empty() && !merged.iter().any(|e| e == trimmed) {
+                merged.push(trimmed.to_string());
+            }
+        }
+    }
+    merged
+}
+
+/// Both non-blank and equal ignoring case and outer whitespace.
+pub fn is_same_resource_identifier(left: Option<&str>, right: Option<&str>) -> bool {
+    let a = left.map(str::trim).unwrap_or("").to_ascii_lowercase();
+    let b = right.map(str::trim).unwrap_or("").to_ascii_lowercase();
+    !a.is_empty() && a == b
+}
+
+/// Refusal prefix matching `PrepareGuard.ts`.
+pub fn refusal_prefix(resource_type: Option<AiResourceType>) -> String {
+    let name = resource_type
+        .map(|rt| rt.info().agent_display_name)
+        .unwrap_or("resource AI agent");
+    format!("Refused by the {name}")
+}
+
+/// Agent configuration governing `PrepareGuard` and `/resource-ai-agent-ingest`.
+#[derive(Debug, Clone)]
+pub struct ResourceAiConfig {
+    pub oneuptime_url: String,
+    pub ingestion_key: String,
+    pub resource_type: Option<AiResourceType>,
+    pub resource_identifier: String,
+    pub agent_id: String,
+    pub agent_version: String,
+    pub allow_writes: bool,
+    pub allow_writes_setting: Option<String>,
+    pub writes_off_by_fixes: bool,
+    pub writes_off_reason: Option<String>,
+    pub write_targets: Vec<String>,
+    pub protected_targets: Vec<String>,
+    pub poll_interval: Duration,
+    pub heartbeat_interval: Duration,
+    pub claim_wait_seconds: u64,
+    pub command_timeout: Duration,
+    pub proxmox_guest_tasks_enabled: bool,
+    pub data_observability_enabled: bool,
+}
+
+impl ResourceAiConfig {
+    /// Load Resource AI agent settings from environment variables.
+    pub fn from_env(env: &EnvSource, default_type: Option<AiResourceType>) -> Self {
+        let oneuptime_url = env
+            .get_non_empty("ONEUPTIME_URL")
+            .unwrap_or_else(|| "https://oneuptime.com".to_string());
+        let ingestion_key = resolve_ingestion_key(env).unwrap_or_default();
+        let resource_type = env
+            .get_non_empty("ONEUPTIME_RESOURCE_TYPE")
+            .or_else(|| env.get_non_empty("RESOURCE_TYPE"))
+            .and_then(|v| AiResourceType::parse(&v))
+            .or(default_type);
+        let resource_identifier = env
+            .get_non_empty("RESOURCE_IDENTIFIER")
+            .or_else(|| env.get_non_empty("HOST_NAME"))
+            .or_else(|| env.get_non_empty("DOCKER_HOST_NAME"))
+            .or_else(|| env.get_non_empty("PROXMOX_CLUSTER_NAME"))
+            .or_else(|| {
+                std::env::var("HOSTNAME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_else(|| "default-resource".to_string());
+        let agent_id = env
+            .get_non_empty("ONEUPTIME_AGENT_ID")
+            .unwrap_or_else(|| format!("ou-resource-ai-{resource_identifier}"));
+
+        let allow_writes_setting = env.get_non_empty("ONEUPTIME_AI_ALLOW_WRITES");
+        let fixes = env
+            .get_non_empty("ONEUPTIME_AI_FIXES")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let writes_off_by_fixes = fixes == "off" || fixes == "disabled";
+        let allow_writes = !writes_off_by_fixes
+            && allow_writes_setting
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+
+        let write_targets = parse_csv_env(env, "ONEUPTIME_AI_WRITE_TARGETS");
+        let protected_targets = parse_csv_env(env, "ONEUPTIME_AI_PROTECTED_TARGETS");
+
+        Self {
+            oneuptime_url,
+            ingestion_key,
+            resource_type,
+            resource_identifier,
+            agent_id,
+            agent_version: env!("CARGO_PKG_VERSION").to_string(),
+            allow_writes,
+            allow_writes_setting,
+            writes_off_by_fixes,
+            writes_off_reason: None,
+            write_targets,
+            protected_targets,
+            poll_interval: Duration::from_secs(
+                env.get_non_empty("RESOURCE_AI_POLL_INTERVAL_SECONDS")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(5),
+            ),
+            heartbeat_interval: Duration::from_secs(30),
+            claim_wait_seconds: env
+                .get_non_empty("RESOURCE_AI_CLAIM_WAIT_SECONDS")
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(25),
+            command_timeout: Duration::from_secs(
+                env.get_non_empty("RESOURCE_AI_COMMAND_TIMEOUT_SECONDS")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(30),
+            ),
+            proxmox_guest_tasks_enabled: env
+                .get_non_empty("PROXMOX_GUEST_TASKS_ENABLED")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1"),
+            data_observability_enabled: env
+                .get_non_empty("DATA_OBSERVABILITY_ENABLED")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1"),
+        }
+    }
+}
+
+fn parse_csv_env(env: &EnvSource, key: &str) -> Vec<String> {
+    env.get_non_empty(key)
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Incoming command job request from `/resource-ai-agent-ingest/claim-next-job`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceCommandJob {
+    pub job_id: String,
+    pub origin: String,
+    #[serde(default)]
+    pub timeout_in_ms: Option<u64>,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+/// Verified command ready for execution after passing all 7 `PrepareGuard` checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardedCommand {
+    pub resource_type: AiResourceType,
+    pub program: String,
+    pub args: Vec<String>,
+    pub argv: Vec<String>,
+    pub tier: ResourceCommandTier,
+    pub display_command: String,
+    pub policy: ResourceCommandPolicyResult,
+    pub timeout_in_ms: u64,
+}
+
+/// Trust-boundary guard mirroring `agents/ResourceAIAgent/Executors/PrepareGuard.ts`.
+#[derive(Debug)]
+pub struct PrepareGuard;
+
+impl PrepareGuard {
+    /// Explain why a write command would be refused, or `None` if allowed.
+    pub fn describe_write_refusal(
+        config: &ResourceAiConfig,
+        result: &ResourceCommandPolicyResult,
+        protected_targets: &[String],
+        resource_type: AiResourceType,
+    ) -> Option<String> {
+        let info = resource_type.info();
+        if !config.allow_writes {
+            if let Some(reason) = &config.writes_off_reason {
+                return Some(format!(
+                    "\"{}\" changes the {}, and this agent is read-only until this is fixed: {reason}",
+                    result.display_command, info.sentence_name
+                ));
+            }
+            if config.writes_off_by_fixes {
+                return Some(format!(
+                    "\"{}\" changes the {}, and AI fixes are off in this agent's configuration (ONEUPTIME_AI_FIXES=off).",
+                    result.display_command, info.sentence_name
+                ));
+            }
+            let setting = match config.allow_writes_setting.as_deref() {
+                Some(s) if !s.trim().is_empty() => format!("ONEUPTIME_AI_ALLOW_WRITES=\"{s}\""),
+                _ => "ONEUPTIME_AI_ALLOW_WRITES is not set".to_string(),
+            };
+            return Some(format!(
+                "\"{}\" changes the {}, and this agent is read-only ({setting}). To let OneUptime AI apply fixes, set ONEUPTIME_AI_ALLOW_WRITES=true on the agent and restart it.",
+                result.display_command, info.sentence_name
+            ));
+        }
+        if protected_targets.len() > MAX_POSTURE_LIST_ENTRIES {
+            return Some(format!(
+                "it protects {} targets, more than the {MAX_POSTURE_LIST_ENTRIES} OneUptime accepts, so it runs no changes. Shorten ONEUPTIME_AI_PROTECTED_TARGETS.",
+                protected_targets.len()
+            ));
+        }
+        get_write_scope_refusal(
+            result,
+            config.allow_writes,
+            &config.write_targets,
+            protected_targets,
+        )
+    }
+
+    /// Run all 7 checks plus credential-key refusal on an incoming job.
+    pub fn check(
+        config: &ResourceAiConfig,
+        job: &ResourceCommandJob,
+        agent_resource_id: Option<&str>,
+        executor_protected_targets: &[String],
+    ) -> Result<GuardedCommand, String> {
+        let refused = refusal_prefix(config.resource_type);
+        let Some(resource_type) = config.resource_type else {
+            return Err(format!(
+                "{refused}: it has no resource type configured, so it runs nothing."
+            ));
+        };
+        let info = resource_type.info();
+        if config.resource_identifier.trim().is_empty() {
+            return Err(format!(
+                "{refused}: it does not know which {} it serves, so it runs nothing.",
+                info.sentence_name
+            ));
+        }
+
+        let Some(payload) = job.payload.as_object() else {
+            return Err(format!("{refused}: the job arrived without a command."));
+        };
+
+        // Refuse any job payload carrying unexpected credential-looking keys.
+        if let Some(cred_key) = find_credential_key(&job.payload) {
+            return Err(format!(
+                "{refused}: job payload contains credential field \"{cred_key}\", which the agent never accepts."
+            ));
+        }
+
+        let origin = RunnerJobOrigin::parse(&job.origin);
+        if !origin.is_ai_command_origin() {
+            return Err(format!(
+                "{refused}: it only runs commands for OneUptime AI investigations and fixes, and this job came from \"{}\".",
+                if job.origin.is_empty() {
+                    "(unknown)"
+                } else {
+                    job.origin.as_str()
+                }
+            ));
+        }
+
+        let program = payload
+            .get("program")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                format!("{refused}: the job arrived without a command to run (a program and its arguments).")
+            })?;
+
+        let args_arr = payload
+            .get("args")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                format!("{refused}: the job arrived without a command to run (a program and its arguments).")
+            })?;
+        let mut args = Vec::with_capacity(args_arr.len());
+        for entry in args_arr {
+            let Some(s) = entry.as_str() else {
+                return Err(format!(
+                    "{refused}: the job arrived without a command to run (a program and its arguments)."
+                ));
+            };
+            args.push(s.to_string());
+        }
+
+        let payload_type = payload.get("resourceType").and_then(Value::as_str);
+        if payload_type != Some(info.wire_name) {
+            return Err(format!(
+                "{refused}: this command is for another kind of resource (\"{}\"), and this agent serves only its own {}.",
+                payload_type.unwrap_or("(not specified)"),
+                info.sentence_name
+            ));
+        }
+
+        let payload_ident = payload.get("resourceIdentifier").and_then(Value::as_str);
+        if !is_same_resource_identifier(payload_ident, Some(&config.resource_identifier)) {
+            return Err(format!(
+                "{refused}: this command is for {} \"{}\", but this agent serves \"{}\".",
+                info.sentence_name,
+                payload_ident
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("(not specified)"),
+                config.resource_identifier.trim()
+            ));
+        }
+
+        if let Some(expected_id) = agent_resource_id.filter(|s| !s.trim().is_empty()) {
+            let payload_id = payload.get("resourceId").and_then(Value::as_str);
+            if !is_same_resource_identifier(payload_id, Some(expected_id)) {
+                return Err(format!(
+                    "{refused}: this command is for resource id \"{}\", but this agent is registered for \"{expected_id}\".",
+                    payload_id.unwrap_or("(not specified)")
+                ));
+            }
+        }
+
+        if !info.programs.contains(&program) {
+            return Err(format!(
+                "{refused}: \"{program}\" is not a program the {} runs (it runs {}).",
+                info.agent_display_name,
+                info.programs.join(", ")
+            ));
+        }
+
+        let mut argv = Vec::with_capacity(args.len() + 1);
+        argv.push(program.to_string());
+        argv.extend(args.iter().cloned());
+
+        let policy = evaluate_resource_argv(resource_type, &argv);
+        if policy.tier == ResourceCommandTier::Denied {
+            return Err(format!("{refused}: {}.", policy.reason));
+        }
+        if policy.program != program || policy.args != args {
+            return Err(format!(
+                "{refused}: its command policy reads \"{}\" differently from OneUptime, so the command does not run.",
+                policy.display_command
+            ));
+        }
+
+        let claimed_tier_raw = payload.get("tier").and_then(Value::as_str).ok_or_else(|| {
+            format!(
+                "{refused}: the job does not say which tier \"{}\" is, so it does not run.",
+                policy.display_command
+            )
+        })?;
+        let claimed_tier =
+            ResourceCommandTier::parse_non_denied(claimed_tier_raw).ok_or_else(|| {
+                format!(
+                    "{refused}: the job does not say which tier \"{}\" is, so it does not run.",
+                    policy.display_command
+                )
+            })?;
+
+        if policy.tier.rank().unwrap_or(u8::MAX) > claimed_tier.rank().unwrap_or(0) {
+            return Err(format!(
+                "{refused}: OneUptime sent \"{}\" as {}, but this agent's policy reads it as {}, so it was not approved for what it does.",
+                policy.display_command,
+                claimed_tier.as_str(),
+                policy.tier.as_str()
+            ));
+        }
+
+        if origin == RunnerJobOrigin::AiInvestigation && policy.tier != ResourceCommandTier::Read {
+            return Err(format!(
+                "{refused}: an investigation may only run read-only commands, and \"{}\" is {}.",
+                policy.display_command,
+                policy.tier.as_str()
+            ));
+        }
+
+        let merged_protected =
+            merge_targets(&[&config.protected_targets, executor_protected_targets]);
+        if policy.tier != ResourceCommandTier::Read {
+            if let Some(write_refusal) =
+                Self::describe_write_refusal(config, &policy, &merged_protected, resource_type)
+            {
+                return Err(format!("{refused}: {write_refusal}"));
+            }
+        }
+
+        Ok(GuardedCommand {
+            resource_type,
+            program: program.to_string(),
+            args,
+            argv,
+            tier: policy.tier,
+            display_command: policy.display_command.clone(),
+            policy,
+            timeout_in_ms: job
+                .timeout_in_ms
+                .unwrap_or(config.command_timeout.as_millis() as u64),
+        })
+    }
+}
+
+fn find_credential_key(val: &Value) -> Option<String> {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if is_credential_key(k) {
+                    return Some(k.clone());
+                }
+                if let Some(found) = find_credential_key(v) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(find_credential_key),
+        _ => None,
+    }
+}
+
+/// Truncate UTF-8 text to `max_bytes` safely with an explicit truncation marker.
+pub fn cap_output_bytes(text: &str, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text.to_string(), false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = text[..end].to_string();
+    out.push_str("\n... [output truncated at 1 MiB]");
+    (out, true)
+}
+
+/// Result of executing a guarded command locally.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceCommandExecutionResult {
+    pub success: bool,
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Execute a verified `GuardedCommand` directly (no shell), redact all output
+/// through `redact_command_output`, and cap to `MAX_RESOURCE_OUTPUT_BYTES`.
+pub async fn execute_guarded_command(
+    cmd: &GuardedCommand,
+    program_override: Option<&str>,
+) -> ResourceCommandExecutionResult {
+    let bin = program_override.unwrap_or(cmd.program.as_str());
+    let timeout = Duration::from_millis(cmd.timeout_in_ms.clamp(1_000, 300_000));
+    let mut process = Command::new(bin);
+    process
+        .args(&cmd.args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let output = match tokio::time::timeout(timeout, process.output()).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(err)) => {
+            return ResourceCommandExecutionResult {
+                success: false,
+                exit_code: -1,
+                stdout: String::new(),
+                stderr: String::new(),
+                truncated: false,
+                error: Some(format!("failed to execute {bin}: {err}")),
+            };
+        }
+        Err(_) => {
+            return ResourceCommandExecutionResult {
+                success: false,
+                exit_code: 124,
+                stdout: String::new(),
+                stderr: String::new(),
+                truncated: false,
+                error: Some(format!("command timed out after {}ms", timeout.as_millis())),
+            };
+        }
+    };
+
+    let raw_stdout = String::from_utf8_lossy(&output.stdout);
+    let raw_stderr = String::from_utf8_lossy(&output.stderr);
+    let redacted_stdout = redact_command_output(&raw_stdout, Some(cmd.program.as_str()));
+    let redacted_stderr = redact_command_output(&raw_stderr, Some(cmd.program.as_str()));
+    let (stdout, out_trunc) = cap_output_bytes(&redacted_stdout.text, MAX_RESOURCE_OUTPUT_BYTES);
+    let (stderr, err_trunc) = cap_output_bytes(&redacted_stderr.text, MAX_RESOURCE_OUTPUT_BYTES);
+    let code = output.status.code().unwrap_or(-1);
+    ResourceCommandExecutionResult {
+        success: output.status.success(),
+        exit_code: code,
+        stdout,
+        stderr,
+        truncated: out_trunc || err_trunc,
+        error: if output.status.success() {
+            None
+        } else {
+            Some(format!("command exited with code {code}"))
+        },
+    }
+}
+
+/// Registration response returned by `/resource-ai-agent-ingest/register`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceRegisterResponse {
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub resource_id: Option<String>,
+}
+
+/// Data Observability work unit returned by `/resource-ai-agent-ingest/data-observability/work`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataObservabilityWork {
+    pub work_id: String,
+    pub database_type: String,
+    #[serde(default)]
+    pub database_name: Option<String>,
+    #[serde(default)]
+    pub checks: Vec<String>,
+}
+
+/// Outcome of polling `/resource-ai-agent-ingest/data-observability/work`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DataObsPollOutcome {
+    Work(Vec<String>),
+    Empty,
+    ApiMissing,
+}
+
+/// Result payload submitted to `/resource-ai-agent-ingest/data-observability/result`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataObservabilityReport {
+    pub work_id: String,
+    pub success: bool,
+    pub metrics: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Pluggable runner for database observability checks.
+#[async_trait]
+pub trait DataObservabilityRunner: Send + Sync + std::fmt::Debug {
+    async fn run_work(&self, work: &DataObservabilityWork) -> DataObservabilityReport;
+}
+
+/// HTTP client for `/resource-ai-agent-ingest/*`.
+#[derive(Debug, Clone)]
+pub struct ResourceAiIngestClient {
+    base_url: String,
+    ingestion_key: String,
+    http: Client,
+}
+
+impl ResourceAiIngestClient {
+    pub fn new(base_url: &str, ingestion_key: &str, http: Client) -> Self {
+        Self {
+            base_url: base_url.trim_end_matches('/').to_string(),
+            ingestion_key: ingestion_key.to_string(),
+            http,
+        }
+    }
+
+    fn endpoint(&self, suffix: &str) -> String {
+        format!("{}/resource-ai-agent-ingest{suffix}", self.base_url)
+    }
+
+    fn auth_headers(&self) -> Result<HeaderMap, AgentError> {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        let token = HeaderValue::from_str(&self.ingestion_key).map_err(|err| {
+            AgentError::Config(ConfigError::InvalidValue {
+                key: "ONEUPTIME_INGESTION_KEY".to_string(),
+                reason: err.to_string(),
+            })
+        })?;
+        headers.insert("x-oneuptime-token", token);
+        Ok(headers)
+    }
+
+    pub async fn register(
+        &self,
+        config: &ResourceAiConfig,
+        protected_targets: &[String],
+    ) -> Result<ResourceRegisterResponse, AgentError> {
+        let body = json!({
+            "agentId": config.agent_id,
+            "agentVersion": config.agent_version,
+            "resourceType": config.resource_type.map(|rt| rt.info().wire_name),
+            "resourceIdentifier": config.resource_identifier,
+            "allowWrites": config.allow_writes,
+            "writeTargets": config.write_targets,
+            "protectedTargets": protected_targets,
+        });
+        let resp = self
+            .http
+            .post(self.endpoint("/register"))
+            .headers(self.auth_headers()?)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| AgentError::Http(e.to_string()))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(AgentError::Http(format!(
+                "resource AI register failed with HTTP {}",
+                status.as_u16()
+            )));
+        }
+        let parsed: ResourceRegisterResponse =
+            resp.json().await.unwrap_or(ResourceRegisterResponse {
+                agent_id: Some(config.agent_id.clone()),
+                resource_id: None,
+            });
+        Ok(parsed)
+    }
+
+    pub async fn heartbeat(&self, agent_id: &str) -> Result<(), AgentError> {
+        let resp = self
+            .http
+            .post(self.endpoint("/heartbeat"))
+            .headers(self.auth_headers()?)
+            .json(&json!({ "agentId": agent_id }))
+            .send()
+            .await
+            .map_err(|e| AgentError::Http(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(AgentError::Http(format!(
+                "resource AI heartbeat HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        Ok(())
+    }
+
+    pub async fn claim_next_job(
+        &self,
+        agent_id: &str,
+        wait_seconds: u64,
+    ) -> Result<Option<ResourceCommandJob>, AgentError> {
+        let resp = self
+            .http
+            .post(self.endpoint("/claim-next-job"))
+            .headers(self.auth_headers()?)
+            .json(&json!({ "agentId": agent_id, "waitSeconds": wait_seconds }))
+            .send()
+            .await
+            .map_err(|e| AgentError::Http(e.to_string()))?;
+        let status = resp.status();
+        if status == StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let retry = parse_retry_after(
+                resp.headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok()),
+                Utc::now(),
+                MIN_RETRY_AFTER_SECS,
+                MAX_RETRY_AFTER_SECS,
+            )
+            .unwrap_or(Duration::from_secs(5));
+            return Err(AgentError::Http(format!(
+                "claim-next-job rate limited; retry after {}s",
+                retry.as_secs()
+            )));
+        }
+        if !status.is_success() {
+            return Err(AgentError::Http(format!(
+                "claim-next-job HTTP {}",
+                status.as_u16()
+            )));
+        }
+        let val: Value = resp
+            .json()
+            .await
+            .map_err(|e| AgentError::Http(e.to_string()))?;
+        let job_val = val.get("job").cloned().unwrap_or(val);
+        if job_val.is_null() || job_val.get("jobId").is_none() {
+            return Ok(None);
+        }
+        let job: ResourceCommandJob = serde_json::from_value(job_val)?;
+        Ok(Some(job))
+    }
+
+    pub async fn job_heartbeat(&self, job_id: &str, agent_id: &str) -> Result<(), AgentError> {
+        let resp = self
+            .http
+            .post(self.endpoint(&format!("/job/{job_id}/heartbeat")))
+            .headers(self.auth_headers()?)
+            .json(&json!({ "agentId": agent_id }))
+            .send()
+            .await
+            .map_err(|e| AgentError::Http(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(AgentError::Http(format!(
+                "job heartbeat HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Submit a job result, gzipping when > 1 KiB with plain-JSON fallback on
+    /// `400`/`401`/`403`/`415`.
+    pub async fn submit_job_result(
+        &self,
+        job_id: &str,
+        result: &ResourceCommandExecutionResult,
+    ) -> Result<(), AgentError> {
+        let json_bytes = serde_json::to_vec(result)?;
+        let url = self.endpoint(&format!("/job/{job_id}/result"));
+        if json_bytes.len() > RESULT_GZIP_THRESHOLD_BYTES {
+            let gz = gzip_bytes(&json_bytes)?;
+            let mut headers = self.auth_headers()?;
+            headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            let resp = self
+                .http
+                .post(&url)
+                .headers(headers)
+                .body(gz)
+                .send()
+                .await
+                .map_err(|e| AgentError::Http(e.to_string()))?;
+            let status = resp.status();
+            if status.is_success() {
+                return Ok(());
+            }
+            if !matches!(
+                status,
+                StatusCode::BAD_REQUEST
+                    | StatusCode::UNAUTHORIZED
+                    | StatusCode::FORBIDDEN
+                    | StatusCode::UNSUPPORTED_MEDIA_TYPE
+            ) {
+                return Err(AgentError::Http(format!(
+                    "submit_job_result gzip HTTP {}",
+                    status.as_u16()
+                )));
+            }
+        }
+        let resp = self
+            .http
+            .post(&url)
+            .headers(self.auth_headers()?)
+            .body(json_bytes)
+            .send()
+            .await
+            .map_err(|e| AgentError::Http(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(AgentError::Http(format!(
+                "submit_job_result HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        Ok(())
+    }
+
+    pub async fn disconnect(&self, agent_id: &str) -> Result<(), AgentError> {
+        let resp = self
+            .http
+            .post(self.endpoint("/disconnect"))
+            .headers(self.auth_headers()?)
+            .json(&json!({ "agentId": agent_id }))
+            .send()
+            .await
+            .map_err(|e| AgentError::Http(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(AgentError::Http(format!(
+                "disconnect HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Poll `/resource-ai-agent-ingest/data-observability/work`.
+    pub async fn poll_data_observability_work(
+        &self,
+        agent_id: &str,
+    ) -> Result<(Vec<DataObservabilityWork>, bool), AgentError> {
+        let resp = self
+            .http
+            .post(self.endpoint("/data-observability/work"))
+            .headers(self.auth_headers()?)
+            .json(&json!({ "agentId": agent_id }))
+            .send()
+            .await
+            .map_err(|e| AgentError::Http(e.to_string()))?;
+        let status = resp.status();
+        if status == StatusCode::NOT_FOUND || status == StatusCode::NOT_IMPLEMENTED {
+            return Ok((Vec::new(), true));
+        }
+        if !status.is_success() {
+            return Err(AgentError::Http(format!(
+                "data-observability work HTTP {}",
+                status.as_u16()
+            )));
+        }
+        let val: Value = resp
+            .json()
+            .await
+            .map_err(|e| AgentError::Http(e.to_string()))?;
+        if val.get("code").and_then(Value::as_str) == Some("api_missing") {
+            return Ok((Vec::new(), true));
+        }
+        let items = val
+            .get("work")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut parsed = Vec::with_capacity(items.len());
+        for item in items {
+            if let Ok(w) = serde_json::from_value::<DataObservabilityWork>(item) {
+                parsed.push(w);
+            }
+        }
+        Ok((parsed, false))
+    }
+
+    /// Submit a gzipped Data Observability result.
+    pub async fn submit_data_observability_result(
+        &self,
+        report: &DataObservabilityReport,
+    ) -> Result<(), AgentError> {
+        let json_bytes = serde_json::to_vec(report)?;
+        let gz = gzip_bytes(&json_bytes)?;
+        let mut headers = self.auth_headers()?;
+        headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        let resp = self
+            .http
+            .post(self.endpoint("/data-observability/result"))
+            .headers(headers)
+            .body(gz)
+            .send()
+            .await
+            .map_err(|e| AgentError::Http(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(AgentError::Http(format!(
+                "data-observability result HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn gzip_bytes(raw: &[u8]) -> Result<Vec<u8>, AgentError> {
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(raw)?;
+    Ok(enc.finish()?)
+}
+
+/// Run a single Data Observability poll -> execute -> submit round.
+/// Returns `Ok(Some(DATA_OBS_API_MISSING_BACKOFF))` when `api_missing` is signaled.
+pub async fn run_data_observability_round(
+    client: &ResourceAiIngestClient,
+    agent_id: &str,
+    runner: &dyn DataObservabilityRunner,
+) -> Result<(usize, Option<Duration>), AgentError> {
+    let (work_items, api_missing) = client.poll_data_observability_work(agent_id).await?;
+    if api_missing {
+        return Ok((0, Some(DATA_OBS_API_MISSING_BACKOFF)));
+    }
+    let mut submitted = 0usize;
+    for item in &work_items {
+        let report = runner.run_work(item).await;
+        client.submit_data_observability_result(&report).await?;
+        submitted += 1;
+    }
+    Ok((submitted, None))
+}
+
+// ---------------------------------------------------------------------------
+// Proxmox Guest Power Task Poller (`pve_guest_last_power_task` OTLP gauge)
+// ---------------------------------------------------------------------------
+
+/// A stopped non-template Proxmox guest discovered from `/cluster/resources?type=vm`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedProxmoxGuest {
+    pub id: String,
+    pub guest_type: String,
+    pub vmid: String,
+    pub node: String,
+}
+
+/// One entry from `/nodes/{node}/tasks?vmid={vmid}&limit=25`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxmoxTaskEntry {
+    pub task_type: String,
+    pub user: String,
+    pub status: String,
+    pub node: String,
+    pub start_time: i64,
+    pub end_time: Option<i64>,
+}
+
+/// Selected last power task for one guest, with optional HA attribution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedGuestPowerTask {
+    pub task_type: String,
+    pub user: String,
+    pub status: String,
+    pub node: String,
+    pub at: i64,
+}
+
+const STOP_TASK_TYPES: &[&str] = &[
+    "qmstop",
+    "qmshutdown",
+    "qmsuspend",
+    "vzstop",
+    "vzshutdown",
+    "hastop",
+    "hashutdown",
+];
+const LOCAL_STOP_TASK_TYPES: &[&str] = &["qmstop", "qmshutdown", "vzstop", "vzshutdown"];
+const HA_STOP_TASK_TYPES: &[&str] = &["hastop", "hashutdown"];
+const START_TASK_TYPES: &[&str] = &["qmstart", "qmreboot", "vzstart", "vzreboot", "hastart"];
+const RESTORE_TASK_TYPES: &[&str] = &["qmrestore", "vzrestore"];
+
+/// Whether `task_type` is a recognized Proxmox guest power task.
+pub fn is_proxmox_power_task_type(task_type: &str) -> bool {
+    STOP_TASK_TYPES.contains(&task_type)
+        || START_TASK_TYPES.contains(&task_type)
+        || RESTORE_TASK_TYPES.contains(&task_type)
+}
+
+/// Parse stopped non-template `qemu`/`lxc` guests from `/cluster/resources?type=vm`.
+pub fn parse_stopped_proxmox_guests(resources: &[Value]) -> Vec<StoppedProxmoxGuest> {
+    let mut out = Vec::new();
+    for item in resources {
+        let Some(guest_type) = item.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        if !matches!(guest_type, "qemu" | "lxc") {
+            continue;
+        }
+        if item.get("template").and_then(Value::as_u64).unwrap_or(0) != 0 {
+            continue;
+        }
+        if item.get("status").and_then(Value::as_str) != Some("stopped") {
+            continue;
+        }
+        let Some(node) = item
+            .get("node")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let vmid = match item.get("vmid") {
+            Some(Value::Number(n)) => n.to_string(),
+            Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_string(),
+            _ => continue,
+        };
+        out.push(StoppedProxmoxGuest {
+            id: format!("{guest_type}/{vmid}"),
+            guest_type: guest_type.to_string(),
+            vmid,
+            node: node.to_string(),
+        });
+    }
+    out
+}
+
+/// Parse task entries from `/nodes/{node}/tasks`.
+pub fn parse_proxmox_task_entries(tasks: &[Value], default_node: &str) -> Vec<ProxmoxTaskEntry> {
+    tasks
+        .iter()
+        .filter_map(|item| {
+            let task_type = item.get("type").and_then(Value::as_str)?.trim().to_string();
+            let user = item
+                .get("user")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let status = item
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let node = item
+                .get("node")
+                .and_then(Value::as_str)
+                .unwrap_or(default_node)
+                .trim()
+                .to_string();
+            let start_time = item.get("starttime").and_then(Value::as_i64)?;
+            let end_time = item.get("endtime").and_then(Value::as_i64);
+            Some(ProxmoxTaskEntry {
+                task_type,
+                user,
+                status,
+                node,
+                start_time,
+                end_time,
+            })
+        })
+        .collect()
+}
+
+/// Select the newest finished power task for a guest, applying Proxmox HA
+/// attribution when a local `root@pam` stop coincides with `hastop`/`hashutdown`
+/// within `PROXMOX_HA_REQUEST_WINDOW_SECONDS` (600s).
+pub fn select_proxmox_guest_power_task(
+    tasks: &[ProxmoxTaskEntry],
+) -> Option<SelectedGuestPowerTask> {
+    let mut finished: Vec<&ProxmoxTaskEntry> = tasks
+        .iter()
+        .filter(|t| t.end_time.is_some() && is_proxmox_power_task_type(&t.task_type))
+        .collect();
+    finished.sort_by_key(|t| std::cmp::Reverse(t.end_time.unwrap_or(t.start_time)));
+
+    let newest = *finished.first()?;
+    let newest_at = newest.end_time.unwrap_or(newest.start_time);
+
+    if LOCAL_STOP_TASK_TYPES.contains(&newest.task_type.as_str()) && newest.user == "root@pam" {
+        if let Some(ha_task) = finished.iter().copied().find(|candidate| {
+            HA_STOP_TASK_TYPES.contains(&candidate.task_type.as_str())
+                && (newest_at - candidate.start_time).abs() <= PROXMOX_HA_REQUEST_WINDOW_SECONDS
+        }) {
+            return Some(SelectedGuestPowerTask {
+                task_type: ha_task.task_type.clone(),
+                user: ha_task.user.clone(),
+                status: newest.status.clone(),
+                node: newest.node.clone(),
+                at: newest_at,
+            });
+        }
+    }
+
+    Some(SelectedGuestPowerTask {
+        task_type: newest.task_type.clone(),
+        user: newest.user.clone(),
+        status: newest.status.clone(),
+        node: newest.node.clone(),
+        at: newest_at,
+    })
+}
+
+/// Classify the human-readable stop cause from a selected power task.
+pub fn get_proxmox_guest_stop_cause(task: Option<&SelectedGuestPowerTask>) -> &'static str {
+    let Some(t) = task else {
+        return "unknown";
+    };
+    if HA_STOP_TASK_TYPES.contains(&t.task_type.as_str()) {
+        "ha_stop"
+    } else if STOP_TASK_TYPES.contains(&t.task_type.as_str()) {
+        "manual_stop"
+    } else if START_TASK_TYPES.contains(&t.task_type.as_str()) {
+        "crashed_or_exited_after_start"
+    } else if RESTORE_TASK_TYPES.contains(&t.task_type.as_str()) {
+        "restored_stopped"
+    } else {
+        "unknown"
+    }
+}
+
+/// Build the OTLP JSON metrics payload emitting `pve_guest_last_power_task` gauge.
+pub fn build_guest_task_metrics(
+    cluster_name: &str,
+    entries: &[(StoppedProxmoxGuest, Option<SelectedGuestPowerTask>)],
+    now: DateTime<Utc>,
+) -> Value {
+    let time_ns = now.timestamp_nanos_opt().unwrap_or(0).max(0).to_string();
+
+    let kv = |k: &str, v: &str| json!({ "key": k, "value": { "stringValue": v } });
+
+    let mut data_points = Vec::with_capacity(entries.len());
+    for (guest, task) in entries {
+        let (task_type, user, status, node, val) = match task {
+            Some(t) => (
+                t.task_type.as_str(),
+                t.user.as_str(),
+                t.status.as_str(),
+                t.node.as_str(),
+                t.at as f64,
+            ),
+            None => ("", "", "", guest.node.as_str(), 0.0),
+        };
+        data_points.push(json!({
+            "attributes": [
+                kv("id", &guest.id),
+                kv("pve.scope", "guest"),
+                kv("pve.type", &guest.guest_type),
+                kv("pve.id", &guest.vmid),
+                kv("node", &guest.node),
+                kv("pve.task.type", task_type),
+                kv("pve.task.user", user),
+                kv("pve.task.status", status),
+                kv("pve.task.node", node),
+            ],
+            "timeUnixNano": time_ns,
+            "asDouble": val,
+        }));
+    }
+
+    json!({
+        "resourceMetrics": [{
+            "resource": {
+                "attributes": [
+                    kv("proxmox.cluster.name", cluster_name),
+                    kv("proxmox.report.source", "task-log"),
+                ]
+            },
+            "scopeMetrics": [{
+                "scope": {
+                    "name": "oneuptime-proxmox-guest-tasks",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+                "metrics": [{
+                    "name": "pve_guest_last_power_task",
+                    "unit": "s",
+                    "gauge": {
+                        "dataPoints": data_points,
+                    }
+                }]
+            }]
+        }]
+    })
+}
+
+/// Poll stopped Proxmox guests (max 100, concurrency 4) and emit
+/// `pve_guest_last_power_task` gauges through `OtlpExporter`.
+pub async fn poll_proxmox_guest_power_tasks_once(
+    pve: &ProxmoxClient,
+    cluster_name: &str,
+    exporter: &OtlpExporter,
+) -> Result<usize, AgentError> {
+    let Some(candidate) = pve.select_quorate_node(None).await else {
+        return Ok(0);
+    };
+    let resources_resp = pve
+        .get_api_json(&candidate, "/cluster/resources?type=vm")
+        .await?;
+    let resources = resources_resp
+        .get("data")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let guests: Vec<StoppedProxmoxGuest> = parse_stopped_proxmox_guests(resources)
+        .into_iter()
+        .take(PROXMOX_MAX_GUESTS_PER_ROUND)
+        .collect();
+    if guests.is_empty() {
+        return Ok(0);
+    }
+
+    let sem = Arc::new(Semaphore::new(PROXMOX_TASK_CONCURRENCY));
+    let mut handles = Vec::with_capacity(guests.len());
+    for guest in guests {
+        let pve_clone = pve.clone();
+        let cand_clone = candidate.clone();
+        let sem_clone = Arc::clone(&sem);
+        handles.push(tokio::spawn(async move {
+            let _permit = sem_clone.acquire_owned().await.ok();
+            let path = format!("/nodes/{}/tasks?vmid={}&limit=25", guest.node, guest.vmid);
+            let task = match pve_clone.get_api_json(&cand_clone, &path).await {
+                Ok(val) => {
+                    let entries = parse_proxmox_task_entries(
+                        val.get("data")
+                            .and_then(Value::as_array)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]),
+                        &guest.node,
+                    );
+                    select_proxmox_guest_power_task(&entries)
+                }
+                Err(_) => None,
+            };
+            (guest, task)
+        }));
+    }
+
+    let mut collected = Vec::with_capacity(handles.len());
+    for h in handles {
+        if let Ok(pair) = h.await {
+            collected.push(pair);
+        }
+    }
+    let count = collected.len();
+    let payload = build_guest_task_metrics(cluster_name, &collected, Utc::now());
+    exporter.export_metrics(&payload, count as u64).await?;
+    Ok(count)
+}
+
+/// Process a single claimed resource AI command job end-to-end:
+/// `PrepareGuard` -> execute -> redact/cap -> `submit_job_result`.
+pub async fn handle_resource_command_job(
+    config: &ResourceAiConfig,
+    client: &ResourceAiIngestClient,
+    job: &ResourceCommandJob,
+    agent_resource_id: Option<&str>,
+    executor_protected_targets: &[String],
+    program_override: Option<&str>,
+) -> Result<ResourceCommandExecutionResult, AgentError> {
+    let outcome =
+        match PrepareGuard::check(config, job, agent_resource_id, executor_protected_targets) {
+            Ok(guarded) => {
+                let _ = client.job_heartbeat(&job.job_id, &config.agent_id).await;
+                execute_guarded_command(&guarded, program_override).await
+            }
+            Err(refusal) => ResourceCommandExecutionResult {
+                success: false,
+                exit_code: -1,
+                stdout: String::new(),
+                stderr: refusal.clone(),
+                truncated: false,
+                error: Some(refusal),
+            },
+        };
+    client.submit_job_result(&job.job_id, &outcome).await?;
+    Ok(outcome)
+}
+
+/// Shared collector runner for both `resource-ai` and `host-ai`.
+async fn run_resource_ai_loop(
+    collector_name: &'static str,
+    config: ResourceAiConfig,
+    ctx: CollectorContext,
+    mut shutdown: watch::Receiver<bool>,
+) -> Result<(), AgentError> {
+    if config.ingestion_key.trim().is_empty() {
+        return Err(AgentError::Config(ConfigError::MissingRequired(
+            "ONEUPTIME_INGESTION_KEY".to_string(),
+        )));
+    }
+    let http = build_http_client(
+        ctx.config.proxy_url.as_deref(),
+        Duration::from_secs(config.claim_wait_seconds + 15),
+        true,
+    )?;
+    let client = ResourceAiIngestClient::new(&config.oneuptime_url, &config.ingestion_key, http);
+    let reg = client.register(&config, &config.protected_targets).await?;
+    let agent_id = reg.agent_id.unwrap_or_else(|| config.agent_id.clone());
+    let resource_id = reg.resource_id;
+    ctx.health.set_ready(true);
+    info!(
+        collector = collector_name,
+        agent_id = %agent_id,
+        resource_type = ?config.resource_type,
+        "registered resource AI agent"
+    );
+
+    let pve_poller = if config.proxmox_guest_tasks_enabled {
+        let candidates = parse_pve_candidates(ctx.env.get("PVE_HOST"), ctx.env.get("PVE_NODES"));
+        if candidates.is_empty() {
+            None
+        } else {
+            let pve_cfg = ProxmoxClientConfig {
+                candidates,
+                token_id: ctx.env.get_non_empty("PVE_API_TOKEN_ID"),
+                token_secret: ctx.env.get_non_empty("PVE_API_TOKEN_SECRET"),
+                verify_tls: ctx
+                    .env
+                    .get_non_empty("PVE_VERIFY_SSL")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+                timeout: Duration::from_secs(15),
+            };
+            let cluster = ctx
+                .env
+                .get_non_empty("PROXMOX_CLUSTER_NAME")
+                .unwrap_or_else(|| config.resource_identifier.clone());
+            ProxmoxClient::new(pve_cfg)
+                .ok()
+                .map(|c| (c, cluster, Arc::clone(&ctx.otlp)))
+        }
+    } else {
+        None
+    };
+
+    let mut heartbeat_tick = tokio::time::interval(config.heartbeat_interval);
+    let mut poll_tick = tokio::time::interval(config.poll_interval);
+    let mut seen_jobs: HashSet<String> = HashSet::new();
+
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    let _ = client.disconnect(&agent_id).await;
+                    ctx.health.set_ready(false);
+                    return Ok(());
+                }
+            }
+            _ = heartbeat_tick.tick() => {
+                if let Err(err) = client.heartbeat(&agent_id).await {
+                    warn!(collector = collector_name, error = %err, "resource AI heartbeat failed");
+                }
+                if let Some((pve_client, cluster, exporter)) = &pve_poller {
+                    if let Err(err) = poll_proxmox_guest_power_tasks_once(pve_client, cluster, exporter).await {
+                        warn!(collector = collector_name, error = %err, "proxmox guest power task poll failed");
+                    }
+                }
+            }
+            _ = poll_tick.tick() => {
+                match client.claim_next_job(&agent_id, config.claim_wait_seconds).await {
+                    Ok(Some(job)) if seen_jobs.insert(job.job_id.clone()) => {
+                        if let Err(err) = handle_resource_command_job(
+                            &config,
+                            &client,
+                            &job,
+                            resource_id.as_deref(),
+                            &[],
+                            None,
+                        ).await {
+                            warn!(collector = collector_name, job_id = %job.job_id, error = %err, "failed to submit resource AI job result");
+                        }
+                        if seen_jobs.len() > 256 {
+                            seen_jobs.clear();
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        warn!(collector = collector_name, error = %err, "claim-next-job failed");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Modular `resource-ai` collector replacing `agents/ResourceAIAgent`.
+#[derive(Debug, Default)]
+pub struct ResourceAiCollector {
+    override_config: Option<ResourceAiConfig>,
+}
+
+impl ResourceAiCollector {
+    pub fn new() -> Self {
+        Self {
+            override_config: None,
+        }
+    }
+
+    pub fn with_config(config: ResourceAiConfig) -> Self {
+        Self {
+            override_config: Some(config),
+        }
+    }
+}
+
+#[async_trait]
+impl Collector for ResourceAiCollector {
+    fn name(&self) -> &'static str {
+        "resource-ai"
+    }
+
+    async fn run(
+        &self,
+        ctx: CollectorContext,
+        shutdown: watch::Receiver<bool>,
+    ) -> Result<(), AgentError> {
+        let cfg = self
+            .override_config
+            .clone()
+            .unwrap_or_else(|| ResourceAiConfig::from_env(&ctx.env, None));
+        run_resource_ai_loop("resource-ai", cfg, ctx, shutdown).await
+    }
+}
+
+/// Modular `host-ai` collector replacing `agents/HostAIAgent`.
+#[derive(Debug, Default)]
+pub struct HostAiCollector {
+    override_config: Option<ResourceAiConfig>,
+}
+
+impl HostAiCollector {
+    pub fn new() -> Self {
+        Self {
+            override_config: None,
+        }
+    }
+
+    pub fn with_config(config: ResourceAiConfig) -> Self {
+        Self {
+            override_config: Some(config),
+        }
+    }
+}
+
+#[async_trait]
+impl Collector for HostAiCollector {
+    fn name(&self) -> &'static str {
+        "host-ai"
+    }
+
+    async fn run(
+        &self,
+        ctx: CollectorContext,
+        shutdown: watch::Receiver<bool>,
+    ) -> Result<(), AgentError> {
+        let cfg = self
+            .override_config
+            .clone()
+            .unwrap_or_else(|| ResourceAiConfig::from_env(&ctx.env, Some(AiResourceType::Host)));
+        run_resource_ai_loop("host-ai", cfg, ctx, shutdown).await
+    }
+}
+
+/// Helper to summarize active resource AI posture for diagnostics/tests.
+pub fn build_posture_summary(
+    config: &ResourceAiConfig,
+    executor_protected: &[String],
+) -> HashMap<String, Value> {
+    let mut map = HashMap::new();
+    map.insert(
+        "resourceType".to_string(),
+        Value::String(
+            config
+                .resource_type
+                .map(|rt| rt.info().wire_name.to_string())
+                .unwrap_or_default(),
+        ),
+    );
+    map.insert(
+        "resourceIdentifier".to_string(),
+        Value::String(config.resource_identifier.clone()),
+    );
+    map.insert("allowWrites".to_string(), Value::Bool(config.allow_writes));
+    map.insert(
+        "protectedTargets".to_string(),
+        json!(merge_targets(&[
+            &config.protected_targets,
+            executor_protected
+        ])),
+    );
+    map.insert("writeTargets".to_string(), json!(config.write_targets));
+    map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AgentRuntimeConfig;
+    use crate::health::HealthState;
+    use axum::body::Bytes;
+    use axum::extract::State;
+    use axum::http::HeaderMap as AxumHeaderMap;
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use flate2::read::GzDecoder;
+    use parking_lot::Mutex;
+    use std::io::Read;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn all_13_resource_types_and_aliases_parse_and_have_metadata() {
+        assert_eq!(AiResourceType::ALL.len(), 13);
+        for rt in AiResourceType::ALL {
+            let info = rt.info();
+            assert!(!info.wire_name.is_empty());
+            assert!(!info.programs.is_empty());
+            assert!(!info.identity_env_vars.is_empty());
+            assert_eq!(AiResourceType::parse(info.wire_name), Some(rt));
+        }
+        assert_eq!(
+            AiResourceType::parse("docker"),
+            Some(AiResourceType::DockerHost)
+        );
+        assert_eq!(
+            AiResourceType::parse("podman"),
+            Some(AiResourceType::PodmanHost)
+        );
+        assert_eq!(
+            AiResourceType::parse("swarm"),
+            Some(AiResourceType::DockerSwarmCluster)
+        );
+        assert_eq!(
+            AiResourceType::parse("proxmox"),
+            Some(AiResourceType::ProxmoxCluster)
+        );
+        assert_eq!(
+            AiResourceType::parse("vcenter"),
+            Some(AiResourceType::VMwareVCenter)
+        );
+        assert_eq!(
+            AiResourceType::parse("ceph"),
+            Some(AiResourceType::CephCluster)
+        );
+        assert_eq!(
+            AiResourceType::parse("db"),
+            Some(AiResourceType::DatabaseServer)
+        );
+        assert_eq!(AiResourceType::parse("host"), Some(AiResourceType::Host));
+        assert_eq!(
+            AiResourceType::parse("aws"),
+            Some(AiResourceType::AwsAccount)
+        );
+        assert_eq!(
+            AiResourceType::parse("azure"),
+            Some(AiResourceType::AzureSubscription)
+        );
+        assert_eq!(
+            AiResourceType::parse("gcp"),
+            Some(AiResourceType::GoogleCloudProject)
+        );
+        assert_eq!(
+            AiResourceType::parse("openstack"),
+            Some(AiResourceType::OpenStackCloud)
+        );
+        assert_eq!(
+            AiResourceType::parse("xcp-ng"),
+            Some(AiResourceType::XcpNgPool)
+        );
+        assert_eq!(AiResourceType::parse("unknown-thing"), None);
+    }
+
+    #[test]
+    fn tokenizer_rejects_shell_syntax_and_privilege_escalation_and_round_trips() {
+        assert!(tokenize_resource_command("").is_err());
+        assert!(tokenize_resource_command("docker ps\nrm -rf /").is_err());
+        assert!(tokenize_resource_command("docker ps | grep web").is_err());
+        assert!(tokenize_resource_command("docker ps; id").is_err());
+        assert!(tokenize_resource_command("docker ps & id").is_err());
+        assert!(tokenize_resource_command("docker ps > /tmp/x").is_err());
+        assert!(tokenize_resource_command("docker ps < /tmp/x").is_err());
+        assert!(tokenize_resource_command("docker ps `id`").is_err());
+        assert!(tokenize_resource_command("docker ps $(id)").is_err());
+        assert!(tokenize_resource_command("docker ps \"$(id)\"").is_err());
+        assert!(tokenize_resource_command("docker ps \"`id`\"").is_err());
+        assert!(tokenize_resource_command("docker ps 'unterminated").is_err());
+        assert!(tokenize_resource_command("sudo docker ps").is_err());
+        assert!(tokenize_resource_command("/usr/bin/doas systemctl status").is_err());
+        assert!(tokenize_resource_command("su root").is_err());
+        assert!(tokenize_resource_command("pkexec systemctl restart nginx").is_err());
+
+        let too_many = vec!["a"; MAX_RESOURCE_COMMAND_TOKENS + 1].join(" ");
+        assert!(tokenize_resource_command(&too_many).is_err());
+        let too_long = "a".repeat(MAX_COMMAND_LENGTH_CHARS + 1);
+        assert!(tokenize_resource_command(&too_long).is_err());
+
+        let parsed = tokenize_resource_command(
+            "docker ps --filter 'name=my app' --format \"{{.ID}} \\\"ok\\\"\" \\|lit",
+        );
+        assert!(parsed.is_ok());
+        if let Ok(argv) = parsed {
+            assert_eq!(
+                argv,
+                vec![
+                    "docker",
+                    "ps",
+                    "--filter",
+                    "name=my app",
+                    "--format",
+                    "{{.ID}} \"ok\"",
+                    "|lit"
+                ]
+            );
+            let rendered = render_resource_display_command(&argv);
+            let round = tokenize_resource_command(&rendered);
+            assert_eq!(round, Ok(argv));
+        }
+        assert_eq!(render_resource_display_command(&["".to_string()]), "''");
+    }
+
+    #[test]
+    fn glob_protected_targets_and_command_policies_cover_all_resource_types() {
+        assert!(glob_matches_target("web-*", "web-api-1"));
+        assert!(!glob_matches_target("web-*", "db-1"));
+        assert!(glob_matches_target("*a*b*", "xxayybzz"));
+
+        assert!(is_protected_target("/oneuptime-agent", "oneuptime-*"));
+        assert!(is_protected_target(
+            "deadbeef1234",
+            "deadbeef1234567890abcdef"
+        ));
+        assert!(is_protected_target(
+            "deadbeef1234567890abcdef",
+            "deadbeef1234"
+        ));
+        assert!(is_protected_target("/DC/vm/infra/vcsa", "vcsa"));
+        assert!(!is_protected_target("web-1", "db-*"));
+        assert!(!is_protected_target("", "web"));
+
+        assert!(is_target_in_write_scope("web-1", &[]));
+        assert!(is_target_in_write_scope("web-1", &["web-*".to_string()]));
+        assert!(!is_target_in_write_scope("db-1", &["web-*".to_string()]));
+
+        // Docker host policy
+        let ok = evaluate_resource_argv(
+            AiResourceType::DockerHost,
+            &["docker".into(), "restart".into(), "web-1".into()],
+        );
+        assert_eq!(ok.tier, ResourceCommandTier::SafeWrite);
+        assert_eq!(ok.targets, vec!["web-1"]);
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::DockerHost,
+                &["docker".into(), "exec".into(), "web-1".into(), "sh".into()],
+            )
+            .tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::DockerHost,
+                &[
+                    "docker".into(),
+                    "-H".into(),
+                    "tcp://evil".into(),
+                    "ps".into()
+                ],
+            )
+            .tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::DockerHost,
+                &["docker".into(), "logs".into(), "-f".into(), "web-1".into()],
+            )
+            .tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::DockerHost,
+                &["docker".into(), "stats".into(), "--no-stream".into()],
+            )
+            .tier,
+            ResourceCommandTier::Read
+        );
+
+        // Docker Swarm policy
+        let swarm_node = evaluate_resource_argv(
+            AiResourceType::DockerSwarmCluster,
+            &[
+                "docker".into(),
+                "node".into(),
+                "update".into(),
+                "node-1".into(),
+            ],
+        );
+        assert_eq!(swarm_node.tier, ResourceCommandTier::RiskyWrite);
+        assert!(swarm_node.requires_human);
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::DockerSwarmCluster,
+                &[
+                    "docker".into(),
+                    "service".into(),
+                    "scale".into(),
+                    "web=3".into()
+                ],
+            )
+            .targets,
+            vec!["web"]
+        );
+
+        // Proxmox policy
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::ProxmoxCluster,
+                &["pvesh".into(), "get".into(), "/access/users".into()],
+            )
+            .tier,
+            ResourceCommandTier::Denied
+        );
+        let pve_start = evaluate_resource_argv(
+            AiResourceType::ProxmoxCluster,
+            &[
+                "pvesh".into(),
+                "create".into(),
+                "/nodes/pve1/qemu/101/status/start".into(),
+            ],
+        );
+        assert_eq!(pve_start.tier, ResourceCommandTier::SafeWrite);
+        assert_eq!(pve_start.targets, vec!["pve1/101"]);
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::ProxmoxCluster,
+                &[
+                    "pvesh".into(),
+                    "create".into(),
+                    "/nodes/pve1/lxc/202/status/stop".into()
+                ],
+            )
+            .tier,
+            ResourceCommandTier::RiskyWrite
+        );
+
+        // Host policy
+        assert_eq!(
+            evaluate_resource_argv(AiResourceType::Host, &["cat".into(), "/etc/shadow".into()],)
+                .tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::Host,
+                &["cat".into(), "/proc/loadavg".into()],
+            )
+            .tier,
+            ResourceCommandTier::Read
+        );
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::Host,
+                &["systemctl".into(), "restart".into(), "nginx.service".into()],
+            )
+            .tier,
+            ResourceCommandTier::SafeWrite
+        );
+        let kill_res = evaluate_resource_argv(
+            AiResourceType::Host,
+            &["kill".into(), "-15".into(), "1234".into()],
+        );
+        assert_eq!(kill_res.tier, ResourceCommandTier::RiskyWrite);
+        assert!(kill_res.requires_human);
+
+        // Remaining resource types (DB, VMware, Ceph, Cloud, OpenStack, XCP-ng)
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::DatabaseServer,
+                &["db".into(), "ping".into()]
+            )
+            .tier,
+            ResourceCommandTier::Read
+        );
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::VMwareVCenter,
+                &["govc".into(), "vm.power".into(), "-on".into(), "vm1".into()],
+            )
+            .tier,
+            ResourceCommandTier::SafeWrite
+        );
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::CephCluster,
+                &["ceph".into(), "osd-out".into(), "3".into()],
+            )
+            .tier,
+            ResourceCommandTier::RiskyWrite
+        );
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::AwsAccount,
+                &["cloud".into(), "describe".into()],
+            )
+            .tier,
+            ResourceCommandTier::Read
+        );
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::OpenStackCloud,
+                &["openstack".into(), "server-reboot".into(), "srv-1".into()],
+            )
+            .tier,
+            ResourceCommandTier::SafeWrite
+        );
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::XcpNgPool,
+                &["xo-cli".into(), "vm.stop".into(), "vm-1".into()],
+            )
+            .tier,
+            ResourceCommandTier::RiskyWrite
+        );
+    }
+
+    #[test]
+    fn prepare_guard_enforces_all_seven_boundary_checks_and_credentials() {
+        let empty_env = EnvSource::from_pairs(Vec::<(&str, &str)>::new());
+        let mut cfg = ResourceAiConfig::from_env(&empty_env, Some(AiResourceType::DockerHost));
+        cfg.resource_identifier = "prod-docker-01".to_string();
+        cfg.allow_writes = true;
+        cfg.allow_writes_setting = Some("true".to_string());
+        cfg.write_targets = vec!["web-*".to_string()];
+        cfg.protected_targets = vec!["oneuptime-*".to_string()];
+
+        let make_job = |origin: &str, payload: Value| ResourceCommandJob {
+            job_id: "job-1".to_string(),
+            origin: origin.to_string(),
+            timeout_in_ms: Some(15_000),
+            payload,
+        };
+
+        // 1. Valid read
+        let read_job = make_job(
+            "AiInvestigation",
+            json!({
+                "resourceType": "DockerHost",
+                "resourceIdentifier": "PROD-DOCKER-01",
+                "resourceId": "res-42",
+                "program": "docker",
+                "args": ["ps"],
+                "tier": "Read"
+            }),
+        );
+        assert!(PrepareGuard::check(&cfg, &read_job, Some("res-42"), &[]).is_ok());
+
+        // 2. Credential field rejected
+        let cred_job = make_job(
+            "AiInvestigation",
+            json!({
+                "resourceType": "DockerHost",
+                "resourceIdentifier": "prod-docker-01",
+                "program": "docker",
+                "args": ["ps"],
+                "tier": "Read",
+                "api_token": "secret"
+            }),
+        );
+        assert!(PrepareGuard::check(&cfg, &cred_job, None, &[]).is_err());
+
+        // 3. Non-AI origin rejected
+        let bad_origin = make_job("Manual", read_job.payload.clone());
+        assert!(PrepareGuard::check(&cfg, &bad_origin, None, &[]).is_err());
+
+        // 4. Wrong resource type / identifier / id rejected
+        let wrong_id = make_job(
+            "AiInvestigation",
+            json!({
+                "resourceType": "DockerHost",
+                "resourceIdentifier": "other-host",
+                "program": "docker",
+                "args": ["ps"],
+                "tier": "Read"
+            }),
+        );
+        assert!(PrepareGuard::check(&cfg, &wrong_id, None, &[]).is_err());
+        assert!(PrepareGuard::check(&cfg, &read_job, Some("res-99"), &[]).is_err());
+
+        // 5. Tier downgrade attempt rejected (server claims Read, agent evaluates SafeWrite)
+        let downgrade = make_job(
+            "AiRemediation",
+            json!({
+                "resourceType": "DockerHost",
+                "resourceIdentifier": "prod-docker-01",
+                "program": "docker",
+                "args": ["restart", "web-1"],
+                "tier": "Read"
+            }),
+        );
+        assert!(PrepareGuard::check(&cfg, &downgrade, None, &[]).is_err());
+
+        // 6. Investigation cannot run SafeWrite
+        let inv_write = make_job(
+            "AiInvestigation",
+            json!({
+                "resourceType": "DockerHost",
+                "resourceIdentifier": "prod-docker-01",
+                "program": "docker",
+                "args": ["restart", "web-1"],
+                "tier": "SafeWrite"
+            }),
+        );
+        assert!(PrepareGuard::check(&cfg, &inv_write, None, &[]).is_err());
+
+        // 7. Write allowed for web-1, refused for protected oneuptime-agent and out-of-scope db-1
+        let ok_write = make_job(
+            "AiRemediation",
+            json!({
+                "resourceType": "DockerHost",
+                "resourceIdentifier": "prod-docker-01",
+                "program": "docker",
+                "args": ["restart", "web-1"],
+                "tier": "SafeWrite"
+            }),
+        );
+        assert!(PrepareGuard::check(&cfg, &ok_write, None, &[]).is_ok());
+
+        let prot_write = make_job(
+            "AiRemediation",
+            json!({
+                "resourceType": "DockerHost",
+                "resourceIdentifier": "prod-docker-01",
+                "program": "docker",
+                "args": ["restart", "oneuptime-agent"],
+                "tier": "SafeWrite"
+            }),
+        );
+        assert!(PrepareGuard::check(&cfg, &prot_write, None, &[]).is_err());
+
+        let out_scope = make_job(
+            "AiRemediation",
+            json!({
+                "resourceType": "DockerHost",
+                "resourceIdentifier": "prod-docker-01",
+                "program": "docker",
+                "args": ["restart", "db-1"],
+                "tier": "SafeWrite"
+            }),
+        );
+        assert!(PrepareGuard::check(&cfg, &out_scope, None, &[]).is_err());
+
+        // Read-only agent rejects writes
+        cfg.allow_writes = false;
+        assert!(PrepareGuard::check(&cfg, &ok_write, None, &[]).is_err());
+        cfg.writes_off_by_fixes = true;
+        assert!(PrepareGuard::check(&cfg, &ok_write, None, &[]).is_err());
+        cfg.writes_off_reason = Some("bad glob".to_string());
+        assert!(PrepareGuard::check(&cfg, &ok_write, None, &[]).is_err());
+
+        let summary = build_posture_summary(&cfg, &["self-container".to_string()]);
+        assert_eq!(summary.get("allowWrites"), Some(&Value::Bool(false)));
+    }
+
+    #[test]
+    fn proxmox_guest_power_task_selection_ha_attribution_and_otlp_gauge_work() {
+        let resources = vec![
+            json!({"type": "qemu", "vmid": 101, "node": "pve1", "status": "stopped", "template": 0}),
+            json!({"type": "qemu", "vmid": 102, "node": "pve1", "status": "running", "template": 0}),
+            json!({"type": "lxc", "vmid": 200, "node": "pve2", "status": "stopped", "template": 1}),
+            json!({"type": "lxc", "vmid": 201, "node": "pve2", "status": "stopped", "template": 0}),
+        ];
+        let stopped = parse_stopped_proxmox_guests(&resources);
+        assert_eq!(stopped.len(), 2);
+        assert_eq!(stopped[0].id, "qemu/101");
+        assert_eq!(stopped[1].id, "lxc/201");
+
+        // HA attribution: local qmstop by root@pam matched with hastop within 600s
+        let tasks = parse_proxmox_task_entries(
+            &[
+                json!({"type": "qmstop", "user": "root@pam", "status": "OK", "node": "pve1", "starttime": 1_700_000_050, "endtime": 1_700_000_060}),
+                json!({"type": "hastop", "user": "alice@pve", "status": "OK", "node": "pve1", "starttime": 1_700_000_000, "endtime": 1_700_000_010}),
+            ],
+            "pve1",
+        );
+        let selected = select_proxmox_guest_power_task(&tasks);
+        assert!(selected.is_some());
+        if let Some(s) = &selected {
+            assert_eq!(s.task_type, "hastop");
+            assert_eq!(s.user, "alice@pve");
+            assert_eq!(s.at, 1_700_000_060);
+            assert_eq!(get_proxmox_guest_stop_cause(Some(s)), "ha_stop");
+        }
+        assert_eq!(get_proxmox_guest_stop_cause(None), "unknown");
+
+        let req = build_guest_task_metrics(
+            "pve-prod",
+            &[(stopped[0].clone(), selected), (stopped[1].clone(), None)],
+            Utc::now(),
+        );
+        let scope = &req["resourceMetrics"][0]["scopeMetrics"][0];
+        assert_eq!(scope["scope"]["name"], "oneuptime-proxmox-guest-tasks");
+        assert_eq!(scope["metrics"][0]["name"], "pve_guest_last_power_task");
+        assert_eq!(scope["metrics"][0]["unit"], "s");
+        let pts = scope["metrics"][0]["gauge"]["dataPoints"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        assert_eq!(pts.len(), 2);
+        assert_eq!(pts[0]["asDouble"].as_f64(), Some(1_700_000_060.0));
+        assert_eq!(pts[1]["asDouble"].as_f64(), Some(0.0));
+    }
+
+    #[derive(Debug)]
+    struct FakeDataObsRunner;
+
+    #[async_trait]
+    impl DataObservabilityRunner for FakeDataObsRunner {
+        async fn run_work(&self, work: &DataObservabilityWork) -> DataObservabilityReport {
+            DataObservabilityReport {
+                work_id: work.work_id.clone(),
+                success: true,
+                metrics: json!({"tables": 4, "db": work.database_type}),
+                error: None,
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct MockResourceState {
+        registered: bool,
+        heartbeats: usize,
+        disconnected: bool,
+        job_returned: bool,
+        results: Vec<Value>,
+        data_obs_results: Vec<Value>,
+        data_obs_missing: bool,
+        otlp_metrics: Vec<Value>,
+    }
+
+    #[tokio::test]
+    async fn resource_ai_client_job_execution_data_obs_and_proxmox_poller_work_end_to_end() {
+        let state = Arc::new(Mutex::new(MockResourceState::default()));
+
+        let app = Router::new()
+            .route(
+                "/resource-ai-agent-ingest/register",
+                post(|State(st): State<Arc<Mutex<MockResourceState>>>| async move {
+                    st.lock().registered = true;
+                    Json(json!({"agentId": "agent-1", "resourceId": "res-1"}))
+                }),
+            )
+            .route(
+                "/resource-ai-agent-ingest/heartbeat",
+                post(|State(st): State<Arc<Mutex<MockResourceState>>>| async move {
+                    st.lock().heartbeats += 1;
+                    StatusCode::OK
+                }),
+            )
+            .route(
+                "/resource-ai-agent-ingest/claim-next-job",
+                post(|State(st): State<Arc<Mutex<MockResourceState>>>| async move {
+                    let mut g = st.lock();
+                    if g.job_returned {
+                        return (StatusCode::NO_CONTENT, Json(Value::Null));
+                    }
+                    g.job_returned = true;
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "job": {
+                                "jobId": "j-1",
+                                "origin": "AiInvestigation",
+                                "timeoutInMs": 5000,
+                                "payload": {
+                                    "resourceType": "Host",
+                                    "resourceIdentifier": "host-1",
+                                    "resourceId": "res-1",
+                                    "program": "uname",
+                                    "args": ["-s"],
+                                    "tier": "Read"
+                                }
+                            }
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/resource-ai-agent-ingest/job/j-1/heartbeat",
+                post(|| async { StatusCode::OK }),
+            )
+            .route(
+                "/resource-ai-agent-ingest/job/j-1/result",
+                post(
+                    |State(st): State<Arc<Mutex<MockResourceState>>>,
+                     headers: AxumHeaderMap,
+                     body: Bytes| async move {
+                        let raw = if headers.get("content-encoding").and_then(|v| v.to_str().ok())
+                            == Some("gzip")
+                        {
+                            let mut dec = GzDecoder::new(&body[..]);
+                            let mut s = Vec::new();
+                            let _ = dec.read_to_end(&mut s);
+                            s
+                        } else {
+                            body.to_vec()
+                        };
+                        if let Ok(v) = serde_json::from_slice::<Value>(&raw) {
+                            st.lock().results.push(v);
+                        }
+                        StatusCode::OK
+                    },
+                ),
+            )
+            .route(
+                "/resource-ai-agent-ingest/disconnect",
+                post(|State(st): State<Arc<Mutex<MockResourceState>>>| async move {
+                    st.lock().disconnected = true;
+                    StatusCode::OK
+                }),
+            )
+            .route(
+                "/resource-ai-agent-ingest/data-observability/work",
+                post(|State(st): State<Arc<Mutex<MockResourceState>>>| async move {
+                    if st.lock().data_obs_missing {
+                        return Json(json!({"code": "api_missing"}));
+                    }
+                    Json(json!({
+                        "work": [{
+                            "workId": "w-1",
+                            "databaseType": "postgres",
+                            "databaseName": "app",
+                            "checks": ["freshness"]
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/resource-ai-agent-ingest/data-observability/result",
+                post(
+                    |State(st): State<Arc<Mutex<MockResourceState>>>, body: Bytes| async move {
+                        let mut dec = GzDecoder::new(&body[..]);
+                        let mut s = Vec::new();
+                        let _ = dec.read_to_end(&mut s);
+                        if let Ok(v) = serde_json::from_slice::<Value>(&s) {
+                            st.lock().data_obs_results.push(v);
+                        }
+                        StatusCode::OK
+                    },
+                ),
+            )
+            .route(
+                "/api2/json/cluster/status",
+                get(|| async {
+                    Json(json!({
+                        "data": [{"type": "cluster", "quorate": 1}]
+                    }))
+                }),
+            )
+            .route(
+                "/api2/json/cluster/resources",
+                get(|| async {
+                    Json(json!({
+                        "data": [{"type": "qemu", "vmid": 101, "node": "pve1", "status": "stopped", "template": 0}]
+                    }))
+                }),
+            )
+            .route(
+                "/api2/json/nodes/pve1/tasks",
+                get(|| async {
+                    Json(json!({
+                        "data": [{"type": "qmstop", "user": "admin@pve", "status": "OK", "node": "pve1", "starttime": 100, "endtime": 110}]
+                    }))
+                }),
+            )
+            .route(
+                "/otlp/v1/metrics",
+                post(
+                    |State(st): State<Arc<Mutex<MockResourceState>>>, body: Bytes| async move {
+                        let mut dec = GzDecoder::new(&body[..]);
+                        let mut s = Vec::new();
+                        let _ = dec.read_to_end(&mut s);
+                        if let Ok(v) = serde_json::from_slice::<Value>(&s) {
+                            st.lock().otlp_metrics.push(v);
+                        }
+                        StatusCode::OK
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&state));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await;
+        assert!(listener.is_ok());
+        let Ok(listener) = listener else { return };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base = format!("http://{addr}");
+        let empty_env = EnvSource::from_pairs(Vec::<(&str, &str)>::new());
+        let mut cfg = ResourceAiConfig::from_env(&empty_env, Some(AiResourceType::Host));
+        cfg.oneuptime_url = base.clone();
+        cfg.ingestion_key = "test-key".to_string();
+        cfg.resource_identifier = "host-1".to_string();
+        cfg.poll_interval = Duration::from_millis(25);
+        cfg.heartbeat_interval = Duration::from_millis(25);
+        cfg.claim_wait_seconds = 1;
+
+        // Run HostAiCollector briefly so it registers, heartbeats, claims, executes uname -s, submits, and disconnects
+        let collector = HostAiCollector::with_config(cfg.clone());
+        let (tx, rx) = watch::channel(false);
+        let Ok(http) = build_http_client(None, Duration::from_secs(5), true) else {
+            return;
+        };
+        let Ok(otlp) = OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(
+            base.clone(),
+            "test-key",
+        )) else {
+            return;
+        };
+        let Ok(runtime_cfg) =
+            AgentRuntimeConfig::from_env(vec![crate::config::CollectorKind::HostAi], &empty_env)
+        else {
+            return;
+        };
+        let ctx = CollectorContext {
+            config: Arc::new(runtime_cfg),
+            env: Arc::new(empty_env),
+            otlp: Arc::new(otlp),
+            health: Arc::new(HealthState::new("test")),
+            http: http.clone(),
+        };
+        let handle = tokio::spawn(async move { collector.run(ctx, rx).await });
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let _ = tx.send(true);
+        let res = handle.await;
+        assert!(res.is_ok());
+        if let Ok(inner) = res {
+            assert!(inner.is_ok());
+        }
+
+        // Data observability round (normal + api_missing)
+        let client = ResourceAiIngestClient::new(&base, "test-key", http);
+        let round = run_data_observability_round(&client, "agent-1", &FakeDataObsRunner).await;
+        assert!(matches!(round, Ok((1, None))));
+        state.lock().data_obs_missing = true;
+        let missing = run_data_observability_round(&client, "agent-1", &FakeDataObsRunner).await;
+        assert!(matches!(missing, Ok((0, Some(d))) if d == DATA_OBS_API_MISSING_BACKOFF));
+
+        // Proxmox guest power task poller round
+        let pve_cfg = ProxmoxClientConfig {
+            candidates: vec![base.clone()],
+            token_id: Some("root@pam!t".to_string()),
+            token_secret: Some("secret".to_string()),
+            verify_tls: false,
+            timeout: Duration::from_secs(5),
+        };
+        if let (Ok(pve_client), Ok(exporter)) = (
+            ProxmoxClient::new(pve_cfg),
+            OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(
+                base.clone(),
+                "test-key",
+            )),
+        ) {
+            let count =
+                poll_proxmox_guest_power_tasks_once(&pve_client, "pve-test", &exporter).await;
+            assert!(matches!(count, Ok(1)));
+        }
+
+        let snap = state.lock();
+        assert!(snap.registered);
+        assert!(snap.heartbeats >= 1);
+        assert!(snap.disconnected);
+        assert_eq!(snap.results.len(), 1);
+        assert_eq!(snap.results[0].get("success"), Some(&Value::Bool(true)));
+        assert_eq!(snap.data_obs_results.len(), 1);
+        assert_eq!(snap.otlp_metrics.len(), 1);
+
+        server.abort();
+    }
+
+    #[test]
+    fn resource_ai_policy_tokenizer_guard_and_proxmox_helpers_exhaustive() {
+        // Tiers & origins
+        assert_eq!(ResourceCommandTier::Denied.rank(), None);
+        assert_eq!(
+            ResourceCommandTier::parse_non_denied("RiskyWrite"),
+            Some(ResourceCommandTier::RiskyWrite)
+        );
+        assert_eq!(ResourceCommandTier::parse_non_denied("Denied"), None);
+        assert_eq!(ResourceCommandTier::Read.as_str(), "Read");
+        assert_eq!(ResourceCommandTier::SafeWrite.as_str(), "SafeWrite");
+        assert_eq!(ResourceCommandTier::RiskyWrite.as_str(), "RiskyWrite");
+        assert_eq!(ResourceCommandTier::Denied.as_str(), "Denied");
+        for origin in ["AiInvestigation", "AiRemediation", "AiDryRun", "Manual"] {
+            let parsed = RunnerJobOrigin::parse(origin);
+            assert_eq!(parsed.as_str(), origin);
+        }
+
+        // Tokenizer double-quote escapes & unbalanced double quote
+        assert_eq!(
+            tokenize_resource_command(r#"echo "a\\b\$c\`d\x""#),
+            Ok(vec!["echo".into(), r#"a\b$c`d\x"#.into()])
+        );
+        assert!(tokenize_resource_command("echo \"unclosed").is_err());
+
+        // evaluate_resource_argv edge cases across all families
+        assert_eq!(
+            evaluate_resource_argv(AiResourceType::Host, &[]).tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::Host,
+                &vec!["df".to_string(); MAX_RESOURCE_COMMAND_TOKENS + 1]
+            )
+            .tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            evaluate_resource_argv(AiResourceType::Host, &["sudo".into(), "df".into()]).tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            evaluate_resource_argv(AiResourceType::Host, &["docker".into(), "ps".into()]).tier,
+            ResourceCommandTier::Denied
+        );
+
+        // Docker engine all branches
+        let d = |a: &[&str]| {
+            let v: Vec<String> = a.iter().map(|s| (*s).to_string()).collect();
+            evaluate_resource_argv(AiResourceType::DockerHost, &v).tier
+        };
+        assert_eq!(d(&["docker"]), ResourceCommandTier::Denied);
+        assert_eq!(
+            d(&["docker", "--privileged", "ps"]),
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(d(&["docker", "ps"]), ResourceCommandTier::Read);
+        assert_eq!(
+            d(&["docker", "logs", "--tail", "50", "c1"]),
+            ResourceCommandTier::Read
+        );
+        assert_eq!(d(&["docker", "stats"]), ResourceCommandTier::Denied);
+        assert_eq!(d(&["docker", "network", "ls"]), ResourceCommandTier::Read);
+        assert_eq!(d(&["docker", "restart"]), ResourceCommandTier::Denied);
+        assert_eq!(
+            d(&["docker", "stop", "-t", "5", "c1"]),
+            ResourceCommandTier::RiskyWrite
+        );
+        assert_eq!(d(&["docker", "stop"]), ResourceCommandTier::Denied);
+
+        // Docker swarm all branches
+        let sw = |a: &[&str]| {
+            let v: Vec<String> = a.iter().map(|s| (*s).to_string()).collect();
+            evaluate_resource_argv(AiResourceType::DockerSwarmCluster, &v).tier
+        };
+        assert_eq!(sw(&["docker"]), ResourceCommandTier::Denied);
+        assert_eq!(
+            sw(&["docker", "-H", "tcp://x", "info"]),
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(sw(&["docker", "info"]), ResourceCommandTier::Read);
+        assert_eq!(sw(&["docker", "node", "ls"]), ResourceCommandTier::Read);
+        assert_eq!(
+            sw(&["docker", "service", "logs", "web"]),
+            ResourceCommandTier::Read
+        );
+        assert_eq!(
+            sw(&["docker", "service", "logs", "-f", "web"]),
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            sw(&["docker", "service", "update"]),
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            sw(&["docker", "service", "rollback", "web"]),
+            ResourceCommandTier::RiskyWrite
+        );
+        assert_eq!(
+            sw(&["docker", "service", "rollback"]),
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            sw(&["docker", "node", "update"]),
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(sw(&["docker", "secret", "ls"]), ResourceCommandTier::Denied);
+
+        // Proxmox pvesh all branches
+        let pv = |a: &[&str]| {
+            let v: Vec<String> = a.iter().map(|s| (*s).to_string()).collect();
+            evaluate_resource_argv(AiResourceType::ProxmoxCluster, &v).tier
+        };
+        assert_eq!(pv(&["pvesh"]), ResourceCommandTier::Denied);
+        assert_eq!(pv(&["pvesh", "get"]), ResourceCommandTier::Denied);
+        assert_eq!(pv(&["pvesh", "get", "/version"]), ResourceCommandTier::Read);
+        assert_eq!(
+            pv(&["pvesh", "create", "/nodes/pve1/qemu/100/status/bogus"]),
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            pv(&["pvesh", "create", "/nodes/pve1/storage"]),
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            pv(&["pvesh", "delete", "/nodes/pve1/qemu/100"]),
+            ResourceCommandTier::Denied
+        );
+
+        // Host all branches
+        let ho = |a: &[&str]| {
+            let v: Vec<String> = a.iter().map(|s| (*s).to_string()).collect();
+            evaluate_resource_argv(AiResourceType::Host, &v).tier
+        };
+        assert_eq!(ho(&["df", "-h"]), ResourceCommandTier::Read);
+        assert_eq!(ho(&["hostnamectl"]), ResourceCommandTier::Read);
+        assert_eq!(
+            ho(&["hostnamectl", "set-hostname", "x"]),
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(ho(&["timedatectl", "status"]), ResourceCommandTier::Read);
+        assert_eq!(
+            ho(&["timedatectl", "set-timezone", "UTC"]),
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(ho(&["top", "-b", "-n", "1"]), ResourceCommandTier::Read);
+        assert_eq!(ho(&["top"]), ResourceCommandTier::Denied);
+        assert_eq!(ho(&["journalctl", "-n", "20"]), ResourceCommandTier::Read);
+        assert_eq!(ho(&["journalctl", "-f"]), ResourceCommandTier::Denied);
+        assert_eq!(ho(&["ip", "addr", "show"]), ResourceCommandTier::Read);
+        assert_eq!(
+            ho(&["ip", "addr", "add", "1.2.3.4/32"]),
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(ho(&["cat"]), ResourceCommandTier::Denied);
+        assert_eq!(ho(&["cat", "/etc/os-release"]), ResourceCommandTier::Read);
+        assert_eq!(
+            ho(&["cat", "/proc/../etc/shadow"]),
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(ho(&["systemctl"]), ResourceCommandTier::Denied);
+        assert_eq!(
+            ho(&["systemctl", "status", "nginx"]),
+            ResourceCommandTier::Read
+        );
+        assert_eq!(ho(&["systemctl", "restart"]), ResourceCommandTier::Denied);
+        assert_eq!(
+            ho(&["systemctl", "stop", "nginx"]),
+            ResourceCommandTier::RiskyWrite
+        );
+        assert_eq!(ho(&["systemctl", "stop"]), ResourceCommandTier::Denied);
+        assert_eq!(
+            ho(&["systemctl", "daemon-reexec"]),
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(ho(&["kill", "not-a-pid"]), ResourceCommandTier::Denied);
+
+        // Simple catalog missing subcommand / missing target / unknown subcommand
+        assert_eq!(
+            evaluate_resource_argv(AiResourceType::DatabaseServer, &["db".into()]).tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::DatabaseServer,
+                &["db".into(), "cancel_query".into()]
+            )
+            .tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::DatabaseServer,
+                &["db".into(), "cancel_query".into(), "42".into()]
+            )
+            .tier,
+            ResourceCommandTier::SafeWrite
+        );
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::DatabaseServer,
+                &["db".into(), "terminate_backend".into()]
+            )
+            .tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            evaluate_resource_argv(
+                AiResourceType::DatabaseServer,
+                &["db".into(), "drop_table".into()]
+            )
+            .tier,
+            ResourceCommandTier::Denied
+        );
+
+        // PrepareGuard edge errors & write scope
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_RESOURCE_TYPE", "docker"),
+            ("ONEUPTIME_AI_ALLOW_WRITES", "true"),
+            ("ONEUPTIME_AI_WRITE_TARGETS", "web-*, api-*"),
+            ("ONEUPTIME_AI_PROTECTED_TARGETS", "oneuptime-*"),
+            ("PROXMOX_GUEST_TASKS_ENABLED", "true"),
+            ("DATA_OBSERVABILITY_ENABLED", "true"),
+        ]);
+        let mut cfg = ResourceAiConfig::from_env(&env, None);
+        assert!(cfg.allow_writes);
+        assert!(cfg.proxmox_guest_tasks_enabled);
+        assert!(cfg.data_observability_enabled);
+
+        let dummy_job = ResourceCommandJob {
+            job_id: "j".into(),
+            origin: "AiInvestigation".into(),
+            timeout_in_ms: None,
+            payload: Value::Null,
+        };
+        assert!(PrepareGuard::check(&cfg, &dummy_job, None, &[]).is_err());
+
+        let mut no_type_cfg = cfg.clone();
+        no_type_cfg.resource_type = None;
+        assert!(PrepareGuard::check(&no_type_cfg, &dummy_job, None, &[]).is_err());
+
+        let mut no_id_cfg = cfg.clone();
+        no_id_cfg.resource_identifier = "   ".into();
+        assert!(PrepareGuard::check(&no_id_cfg, &dummy_job, None, &[]).is_err());
+
+        for bad_payload in [
+            json!({"program": "", "args": []}),
+            json!({"program": "docker", "args": "not-array"}),
+            json!({"program": "docker", "args": [123]}),
+            json!({"program": "docker", "args": ["ps"], "resourceType": "Host"}),
+            json!({"program": "kubectl", "args": ["get"], "resourceType": "DockerHost", "resourceIdentifier": cfg.resource_identifier}),
+            json!({"program": "docker", "args": ["exec", "c", "sh"], "resourceType": "DockerHost", "resourceIdentifier": cfg.resource_identifier}),
+            json!({"program": "docker", "args": ["ps"], "resourceType": "DockerHost", "resourceIdentifier": cfg.resource_identifier}),
+            json!({"program": "docker", "args": ["ps"], "resourceType": "DockerHost", "resourceIdentifier": cfg.resource_identifier, "tier": "Bogus"}),
+        ] {
+            let j = ResourceCommandJob {
+                job_id: "j".into(),
+                origin: "AiInvestigation".into(),
+                timeout_in_ms: None,
+                payload: bad_payload,
+            };
+            assert!(PrepareGuard::check(&cfg, &j, None, &[]).is_err());
+        }
+
+        // Too many protected targets (> MAX_POSTURE_LIST_ENTRIES)
+        let many_prot: Vec<String> = (0..=MAX_POSTURE_LIST_ENTRIES)
+            .map(|i| format!("t-{i}"))
+            .collect();
+        let write_job = ResourceCommandJob {
+            job_id: "jw".into(),
+            origin: "AiRemediation".into(),
+            timeout_in_ms: None,
+            payload: json!({
+                "resourceType": "DockerHost",
+                "resourceIdentifier": cfg.resource_identifier,
+                "program": "docker",
+                "args": ["restart", "web-1"],
+                "tier": "SafeWrite",
+            }),
+        };
+        assert!(PrepareGuard::check(&cfg, &write_job, None, &many_prot).is_err());
+
+        // Read-only with allow_writes_setting = None
+        cfg.allow_writes = false;
+        cfg.allow_writes_setting = None;
+        assert!(PrepareGuard::check(&cfg, &write_job, None, &[]).is_err());
+        let read_pol =
+            evaluate_resource_argv(AiResourceType::DockerHost, &["docker".into(), "ps".into()]);
+        assert_eq!(get_write_scope_refusal(&read_pol, false, &[], &[]), None);
+        let write_pol = evaluate_resource_argv(
+            AiResourceType::DockerHost,
+            &["docker".into(), "restart".into(), "web-1".into()],
+        );
+        assert!(get_write_scope_refusal(&write_pol, false, &[], &[]).is_some());
+
+        // cap_output_bytes truncation on multibyte UTF-8 boundary
+        let (capped, truncated) = cap_output_bytes("héllo world", 3);
+        assert!(truncated);
+        assert!(capped.contains("truncated"));
+        let (uncapped, not_trunc) = cap_output_bytes("ok", 100);
+        assert!(!not_trunc);
+        assert_eq!(uncapped, "ok");
+
+        // Proxmox guest stop cause & parsing edge cases
+        let parsed_g = parse_stopped_proxmox_guests(&[
+            json!({"type": "node", "node": "pve1"}),
+            json!({"type": "qemu", "status": "stopped", "node": "", "vmid": 1}),
+            json!({"type": "qemu", "status": "stopped", "node": "pve1", "vmid": "105"}),
+            json!({"type": "qemu", "status": "stopped", "node": "pve1"}),
+        ]);
+        assert_eq!(parsed_g.len(), 1);
+        assert_eq!(parsed_g[0].vmid, "105");
+        assert!(select_proxmox_guest_power_task(&[]).is_none());
+        let manual = SelectedGuestPowerTask {
+            task_type: "qmstop".into(),
+            user: "admin@pve".into(),
+            status: "OK".into(),
+            node: "pve1".into(),
+            at: 100,
+        };
+        assert_eq!(get_proxmox_guest_stop_cause(Some(&manual)), "manual_stop");
+        let start = SelectedGuestPowerTask {
+            task_type: "qmstart".into(),
+            ..manual.clone()
+        };
+        assert_eq!(
+            get_proxmox_guest_stop_cause(Some(&start)),
+            "crashed_or_exited_after_start"
+        );
+        let restore = SelectedGuestPowerTask {
+            task_type: "qmrestore".into(),
+            ..manual.clone()
+        };
+        assert_eq!(
+            get_proxmox_guest_stop_cause(Some(&restore)),
+            "restored_stopped"
+        );
+        let other = SelectedGuestPowerTask {
+            task_type: "vzdump".into(),
+            ..manual
+        };
+        assert_eq!(get_proxmox_guest_stop_cause(Some(&other)), "unknown");
+    }
+
+    #[tokio::test]
+    async fn resource_ai_client_error_paths_gzip_fallback_and_command_failures(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // execute_guarded_command: non-zero exit, spawn failure, timeout
+        let base_pol = evaluate_resource_argv(AiResourceType::Host, &["uname".into()]);
+        let make_cmd = |args: Vec<String>, timeout: u64| GuardedCommand {
+            resource_type: AiResourceType::Host,
+            program: "uname".into(),
+            args: args.clone(),
+            argv: args,
+            tier: ResourceCommandTier::Read,
+            display_command: "test".into(),
+            policy: base_pol.clone(),
+            timeout_in_ms: timeout,
+        };
+        let nonzero = execute_guarded_command(&make_cmd(vec![], 2_000), Some("false")).await;
+        assert!(!nonzero.success);
+        let missing =
+            execute_guarded_command(&make_cmd(vec![], 2_000), Some("/nonexistent-bin-xyz")).await;
+        assert!(!missing.success);
+        let timed_out =
+            execute_guarded_command(&make_cmd(vec!["2".into()], 1_000), Some("sleep")).await;
+        assert!(!timed_out.success);
+        assert_eq!(timed_out.exit_code, 124);
+
+        // Mock server returning error statuses & gzip-415 fallback
+        let app = Router::new()
+            .route(
+                "/err/resource-ai-agent-ingest/register",
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/err/resource-ai-agent-ingest/heartbeat",
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/err/resource-ai-agent-ingest/claim-next-job",
+                post(|| async {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", "2")],
+                        "slow down",
+                    )
+                }),
+            )
+            .route(
+                "/err500/resource-ai-agent-ingest/claim-next-job",
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/nulljob/resource-ai-agent-ingest/claim-next-job",
+                post(|| async { Json(json!({"job": null})) }),
+            )
+            .route(
+                "/err/resource-ai-agent-ingest/job/j1/heartbeat",
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/fb/resource-ai-agent-ingest/job/j1/result",
+                post(|headers: AxumHeaderMap| async move {
+                    if headers.get("content-encoding").is_some() {
+                        StatusCode::UNSUPPORTED_MEDIA_TYPE
+                    } else {
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .route(
+                "/err/resource-ai-agent-ingest/job/j1/result",
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/err/resource-ai-agent-ingest/disconnect",
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/nf/resource-ai-agent-ingest/data-observability/work",
+                post(|| async { StatusCode::NOT_FOUND }),
+            )
+            .route(
+                "/err/resource-ai-agent-ingest/data-observability/work",
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/err/resource-ai-agent-ingest/data-observability/result",
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            );
+
+        let l = TcpListener::bind("127.0.0.1:0").await?;
+        let a = l.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(l, app).await;
+        });
+        let http = build_http_client(None, Duration::from_secs(5), true)?;
+        let err_client = ResourceAiIngestClient::new(&format!("http://{a}/err"), "k", http.clone());
+        let empty_env = EnvSource::new();
+        let cfg = ResourceAiConfig::from_env(&empty_env, Some(AiResourceType::Host));
+
+        assert!(err_client.register(&cfg, &[]).await.is_err());
+        assert!(err_client.heartbeat("a").await.is_err());
+        assert!(err_client.claim_next_job("a", 1).await.is_err());
+        assert!(
+            ResourceAiIngestClient::new(&format!("http://{a}/err500"), "k", http.clone())
+                .claim_next_job("a", 1)
+                .await
+                .is_err()
+        );
+        assert!(
+            ResourceAiIngestClient::new(&format!("http://{a}/nulljob"), "k", http.clone())
+                .claim_next_job("a", 1)
+                .await?
+                .is_none()
+        );
+        assert!(err_client.job_heartbeat("j1", "a").await.is_err());
+        assert!(err_client.disconnect("a").await.is_err());
+        assert!(err_client.poll_data_observability_work("a").await.is_err());
+        assert!(
+            ResourceAiIngestClient::new(&format!("http://{a}/nf"), "k", http.clone())
+                .poll_data_observability_work("a")
+                .await?
+                .1
+        );
+
+        let large_res = ResourceCommandExecutionResult {
+            success: true,
+            exit_code: 0,
+            stdout: "x".repeat(2048),
+            stderr: String::new(),
+            truncated: false,
+            error: None,
+        };
+        assert!(err_client
+            .submit_job_result("j1", &large_res)
+            .await
+            .is_err());
+        let fb_client = ResourceAiIngestClient::new(&format!("http://{a}/fb"), "k", http.clone());
+        assert!(fb_client.submit_job_result("j1", &large_res).await.is_ok());
+
+        // handle_resource_command_job refusal path submits error result
+        let refused_job = ResourceCommandJob {
+            job_id: "j1".into(),
+            origin: "Manual".into(),
+            timeout_in_ms: None,
+            payload: json!({}),
+        };
+        let refused_out =
+            handle_resource_command_job(&cfg, &fb_client, &refused_job, None, &[], None).await?;
+        assert!(!refused_out.success);
+
+        assert!(err_client
+            .submit_data_observability_result(&DataObservabilityReport {
+                work_id: "w".into(),
+                success: true,
+                metrics: json!({}),
+                error: None,
+            })
+            .await
+            .is_err());
+
+        // Invalid token header
+        let bad_hdr =
+            ResourceAiIngestClient::new(&format!("http://{a}/err"), "bad\nkey", http.clone());
+        assert!(bad_hdr.heartbeat("a").await.is_err());
+
+        // Collectors missing key fail cleanly
+        let res_col = ResourceAiCollector::new();
+        assert_eq!(res_col.name(), "resource-ai");
+        let host_col = HostAiCollector::new();
+        assert_eq!(host_col.name(), "host-ai");
+        let env_arc = Arc::new(EnvSource::new());
+        let rt_cfg = Arc::new(AgentRuntimeConfig::from_env(
+            vec![crate::config::CollectorKind::ResourceAi],
+            &env_arc,
+        )?);
+        let ctx = CollectorContext {
+            config: rt_cfg,
+            env: env_arc,
+            otlp: Arc::new(OtlpExporter::new(crate::otlp::OtlpExporterConfig::new(
+                "http://127.0.0.1:1",
+                "",
+            ))?),
+            health: Arc::new(HealthState::new("test")),
+            http,
+        };
+        let (_tx, rx) = watch::channel(true);
+        assert!(res_col.run(ctx, rx).await.is_err());
+        Ok(())
+    }
+}

@@ -1,70 +1,542 @@
-//! Unified OneUptime host, container, Kubernetes, and AI daemon agent skeleton (Phase 2 target).
+//! Unified OneUptime native Rust agent (`oneuptime-agent`).
+//!
+//! Supports modular `--collector=<list>` execution for all 10 collectors
+//! (`host`, `docker`, `podman`, `docker-swarm`, `proxmox`, `host-ai`,
+//! `k8s-logs`, `k8s-cost`, `k8s-ai`, `resource-ai`) as well as backward-
+//! compatible `InfrastructureAgent` service subcommands (`configure`, `run`,
+//! `start`, `stop`, `restart`, `uninstall`, `status`, `logs`).
 
-use clap::Parser;
+use clap::{Args, Parser, Subcommand};
+use ou_agent::build_default_registry;
+use ou_agent::config::{
+    parse_collector_list, AgentRuntimeConfig, CollectorKind, HostConfigFile, SUPPORTED_COLLECTORS,
+};
+use ou_agent::framework::{build_http_client, CollectorContext, CollectorRegistry};
+use ou_agent::health::{start_health_server, HealthState};
+use ou_agent::otlp::{OtlpExporter, OtlpExporterConfig};
+use ou_agent::redact::mask_secret;
 use ou_config::EnvSource;
 use serde_json::json;
+use std::ffi::OsString;
+use std::net::SocketAddr;
+use std::process::Command;
+#[cfg(not(test))]
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::watch;
+#[cfg(not(test))]
+use tracing::error;
+use tracing::info;
 
-/// Supported native collector modules per ADR-003.
-pub const SUPPORTED_COLLECTORS: &[&str] = &[
-    "host",
-    "docker",
-    "podman",
-    "docker-swarm",
-    "proxmox",
-    "host-ai",
-    "k8s-logs",
-    "k8s-cost",
-    "k8s-ai",
-    "resource-ai",
-];
+/// Re-exported supported collector names for callers and contract checks.
+pub const AGENT_SUPPORTED_COLLECTORS: &[&str] = SUPPORTED_COLLECTORS;
 
-/// CLI flags for `oneuptime-agent`.
+/// Default systemd unit name matching legacy `InfrastructureAgent`.
+pub const INFRA_SERVICE_NAME: &str = "oneuptime-infrastructure-agent";
+
+/// Top-level CLI for `oneuptime-agent`.
 #[derive(Debug, Parser)]
-#[command(name = "oneuptime-agent", version, about = "Unified OneUptime Agent")]
+#[command(
+    name = "oneuptime-agent",
+    version,
+    about = "Unified OneUptime host, container, Kubernetes, and AI agent"
+)]
 pub struct AgentCli {
     /// Comma-separated collector modules to enable (default: `host`).
     #[arg(long, default_value = "host")]
     pub collector: String,
-    /// Print agent configuration as JSON and exit.
+    /// Print validated agent configuration as JSON and exit.
     #[arg(long)]
     pub check_config: bool,
+    /// Optional bind host override for the local health server (default: `HEALTH_HOST` or `0.0.0.0`).
+    #[arg(long)]
+    pub health_host: Option<String>,
+    /// Optional bind port override for the local health server (default: `HEALTH_PORT` or `13133`).
+    #[arg(long)]
+    pub health_port: Option<u16>,
+    /// Disable the local health HTTP server.
+    #[arg(long)]
+    pub no_health_server: bool,
+    /// Backward-compatible InfrastructureAgent lifecycle subcommands.
+    #[command(subcommand)]
+    pub command: Option<AgentCommand>,
 }
 
-/// Parses and validates `oneuptime-agent` CLI arguments.
+/// Backward-compatible `InfrastructureAgent` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum AgentCommand {
+    /// Write server monitor credentials and proxy settings into `config.json`.
+    Configure(ConfigureArgs),
+    /// Run the agent in the foreground (used by systemd and containers).
+    Run(RunArgs),
+    /// Start the installed system service.
+    Start,
+    /// Stop the installed system service.
+    Stop,
+    /// Restart the installed system service.
+    Restart,
+    /// Stop/disable the installed system service and remove `config.json`.
+    Uninstall,
+    /// Display service status and masked `config.json` summary.
+    Status,
+    /// Display recent logs from the system service journal.
+    Logs(LogsArgs),
+}
+
+/// Arguments for `oneuptime-agent configure`.
+#[derive(Debug, Args)]
+pub struct ConfigureArgs {
+    /// Server monitor secret key.
+    #[arg(long)]
+    pub secret_key: String,
+    /// Root OneUptime URL (`http://` or `https://`).
+    #[arg(long)]
+    pub oneuptime_url: String,
+    /// Optional HTTP/HTTPS proxy URL.
+    #[arg(long, default_value = "")]
+    pub proxy_url: String,
+    /// Optional proxy port.
+    #[arg(long, default_value = "")]
+    pub proxy_port: String,
+    /// Optional proxy username.
+    #[arg(long, default_value = "")]
+    pub proxy_username: String,
+    /// Optional proxy password.
+    #[arg(long, default_value = "")]
+    pub proxy_password: String,
+}
+
+/// Arguments for `oneuptime-agent run`.
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    /// Optional comma-separated collector list override (default: `host`).
+    #[arg(long)]
+    pub collector: Option<String>,
+}
+
+/// Arguments for `oneuptime-agent logs`.
+#[derive(Debug, Args)]
+pub struct LogsArgs {
+    /// Number of recent log lines to print.
+    #[arg(short = 'n', long, default_value_t = 100)]
+    pub lines: usize,
+    /// Follow live journal output.
+    #[arg(short = 'f', long)]
+    pub follow: bool,
+}
+
+/// Abstraction over OS service management (`systemctl` / `journalctl`) so
+/// every subcommand is deterministically unit-testable without root privileges.
+pub trait ServiceController: Send + Sync + std::fmt::Debug {
+    fn start(&self, service: &str) -> Result<String, String>;
+    fn stop(&self, service: &str) -> Result<String, String>;
+    fn restart(&self, service: &str) -> Result<String, String>;
+    fn disable(&self, service: &str) -> Result<String, String>;
+    fn status(&self, service: &str) -> Result<String, String>;
+    fn logs(&self, service: &str, lines: usize, follow: bool) -> Result<String, String>;
+}
+
+/// Production Linux `systemd` / `journalctl` controller.
+#[derive(Debug)]
+pub struct SystemdController {
+    systemctl_bin: String,
+    journalctl_bin: String,
+}
+
+impl Default for SystemdController {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SystemdController {
+    /// Creates a production controller invoking `systemctl` and `journalctl`.
+    pub fn new() -> Self {
+        Self {
+            systemctl_bin: "systemctl".to_string(),
+            journalctl_bin: "journalctl".to_string(),
+        }
+    }
+
+    /// Creates a controller with custom binary paths (for deterministic tests).
+    pub fn with_binaries(
+        systemctl_bin: impl Into<String>,
+        journalctl_bin: impl Into<String>,
+    ) -> Self {
+        Self {
+            systemctl_bin: systemctl_bin.into(),
+            journalctl_bin: journalctl_bin.into(),
+        }
+    }
+
+    fn run_cmd(program: &str, args: &[&str]) -> Result<String, String> {
+        let out = Command::new(program)
+            .args(args)
+            .output()
+            .map_err(|e| format!("failed to run {program}: {e}"))?;
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if out.status.success() {
+            Ok(if stdout.is_empty() { stderr } else { stdout })
+        } else {
+            let detail = if !stderr.is_empty() { stderr } else { stdout };
+            Err(format!(
+                "{program} {} failed (exit {:?}): {detail}",
+                args.join(" "),
+                out.status.code()
+            ))
+        }
+    }
+}
+
+impl ServiceController for SystemdController {
+    fn start(&self, service: &str) -> Result<String, String> {
+        Self::run_cmd(&self.systemctl_bin, &["start", service])
+    }
+
+    fn stop(&self, service: &str) -> Result<String, String> {
+        Self::run_cmd(&self.systemctl_bin, &["stop", service])
+    }
+
+    fn restart(&self, service: &str) -> Result<String, String> {
+        Self::run_cmd(&self.systemctl_bin, &["restart", service])
+    }
+
+    fn disable(&self, service: &str) -> Result<String, String> {
+        Self::run_cmd(&self.systemctl_bin, &["disable", service])
+    }
+
+    fn status(&self, service: &str) -> Result<String, String> {
+        Self::run_cmd(&self.systemctl_bin, &["is-active", service])
+    }
+
+    fn logs(&self, service: &str, lines: usize, follow: bool) -> Result<String, String> {
+        let lines_str = lines.to_string();
+        let mut args = vec!["-u", service, "-n", &lines_str, "--no-pager"];
+        if follow {
+            args.push("-f");
+        }
+        Self::run_cmd(&self.journalctl_bin, &args)
+    }
+}
+
+/// Validates and prints the JSON configuration summary (kept compatible with
+/// the Phase 1 CLI contract and `--check-config`).
 pub fn run_agent_cli<I, T>(args: I, env: &EnvSource) -> Result<String, String>
 where
     I: IntoIterator<Item = T>,
-    T: Into<std::ffi::OsString> + Clone,
+    T: Into<OsString> + Clone,
 {
     let cli = AgentCli::try_parse_from(args).map_err(|e| e.to_string())?;
-    let _ = format!("{cli:?}");
-    let mut collectors = Vec::new();
-    for item in cli
-        .collector
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if !SUPPORTED_COLLECTORS.contains(&item) {
-            return Err(format!("unsupported collector '{item}'"));
-        }
-        collectors.push(item);
+    let collectors = parse_collector_list(&cli.collector).map_err(|e| e.to_string())?;
+    if collectors.is_empty() {
+        return Err("at least one collector must be specified".to_string());
     }
-    let endpoint = env
-        .get_non_empty("ONEUPTIME_URL")
-        .unwrap_or_else(|| "http://localhost".to_string());
+    let mut runtime =
+        AgentRuntimeConfig::from_env(collectors.clone(), env).map_err(|e| e.to_string())?;
+    if let Some(host) = cli.health_host {
+        runtime.health_host = host;
+    }
+    if let Some(port) = cli.health_port {
+        runtime.health_port = port;
+    }
+    let config_path = HostConfigFile::resolve_path(env);
+    let names: Vec<&'static str> = collectors.iter().map(|c| c.as_str()).collect();
     Ok(json!({
         "binary": "oneuptime-agent",
         "version": env!("CARGO_PKG_VERSION"),
-        "collectors": collectors,
+        "collectors": names,
         "checkConfig": cli.check_config,
-        "endpoint": endpoint,
+        "endpoint": runtime.oneuptime_url,
+        "healthBind": format!("{}:{}", runtime.health_host, runtime.health_port),
+        "configPath": config_path.display().to_string(),
     })
     .to_string())
 }
 
-fn main() -> ExitCode {
+fn validate_oneuptime_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("oneuptime_url must start with http:// or https://".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn handle_configure(args: &ConfigureArgs, env: &EnvSource) -> Result<String, String> {
+    if args.secret_key.trim().is_empty() {
+        return Err("secret_key cannot be empty".to_string());
+    }
+    let url = validate_oneuptime_url(&args.oneuptime_url)?;
+    let cfg = HostConfigFile {
+        secret_key: args.secret_key.trim().to_string(),
+        oneuptime_url: url.clone(),
+        proxy_url: args.proxy_url.trim().to_string(),
+        proxy_port: args.proxy_port.trim().to_string(),
+        proxy_username: args.proxy_username.trim().to_string(),
+        proxy_password: args.proxy_password.trim().to_string(),
+    };
+    cfg.validate().map_err(|e| e.to_string())?;
+    let path = HostConfigFile::resolve_path(env);
+    cfg.save_to_path(&path).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "status": "configured",
+        "configPath": path.display().to_string(),
+        "oneuptimeUrl": url,
+        "secretKey": mask_secret(&cfg.secret_key),
+        "proxyConfigured": !cfg.proxy_url.is_empty(),
+    })
+    .to_string())
+}
+
+fn handle_status(controller: &dyn ServiceController, env: &EnvSource) -> Result<String, String> {
+    let service_state = match controller.status(INFRA_SERVICE_NAME) {
+        Ok(state) if !state.trim().is_empty() => state,
+        Ok(_) => "active".to_string(),
+        Err(err) => format!("inactive ({err})"),
+    };
+    let path = HostConfigFile::resolve_path(env);
+    let config_summary = match HostConfigFile::load_from_path(&path) {
+        Ok(cfg) => json!({
+            "present": true,
+            "path": path.display().to_string(),
+            "oneuptimeUrl": cfg.oneuptime_url,
+            "secretKey": mask_secret(&cfg.secret_key),
+            "proxyConfigured": !cfg.proxy_url.is_empty(),
+        }),
+        Err(_) => json!({
+            "present": false,
+            "path": path.display().to_string(),
+        }),
+    };
+    Ok(json!({
+        "service": INFRA_SERVICE_NAME,
+        "serviceState": service_state,
+        "config": config_summary,
+    })
+    .to_string())
+}
+
+fn handle_uninstall(controller: &dyn ServiceController, env: &EnvSource) -> Result<String, String> {
+    let stop_note = controller
+        .stop(INFRA_SERVICE_NAME)
+        .unwrap_or_else(|e| format!("skipped ({e})"));
+    let disable_note = controller
+        .disable(INFRA_SERVICE_NAME)
+        .unwrap_or_else(|e| format!("skipped ({e})"));
+    let path = HostConfigFile::resolve_path(env);
+    let config_removed = if path.exists() {
+        HostConfigFile::remove_at_path(&path).map_err(|e| e.to_string())?;
+        true
+    } else {
+        false
+    };
+    Ok(json!({
+        "status": "uninstalled",
+        "service": INFRA_SERVICE_NAME,
+        "stop": stop_note,
+        "disable": disable_note,
+        "configRemoved": config_removed,
+        "configPath": path.display().to_string(),
+    })
+    .to_string())
+}
+
+/// Builds a [`CollectorContext`], starts the optional local health HTTP server,
+/// and runs all requested collectors concurrently until `shutdown` fires.
+pub async fn run_daemon(
+    collectors: Vec<CollectorKind>,
+    runtime: AgentRuntimeConfig,
+    env: EnvSource,
+    start_health: bool,
+    registry: &CollectorRegistry,
+    shutdown: watch::Receiver<bool>,
+) -> Result<(), String> {
+    let mut otlp_cfg = OtlpExporterConfig::new(
+        runtime.oneuptime_url.clone(),
+        runtime.ingestion_key.clone().unwrap_or_default(),
+    );
+    otlp_cfg.service_token = runtime.service_token.clone();
+    otlp_cfg.proxy_url = runtime.proxy_url.clone();
+    otlp_cfg.wal_dir = runtime.wal_dir.clone();
+    otlp_cfg.wal_max_bytes = runtime.wal_max_bytes;
+
+    let otlp = Arc::new(OtlpExporter::new(otlp_cfg).map_err(|e| e.to_string())?);
+    let http = build_http_client(runtime.proxy_url.as_deref(), Duration::from_secs(30), true)
+        .map_err(|e| e.to_string())?;
+    let health = Arc::new(HealthState::new("oneuptime-agent"));
+
+    let health_handle = if start_health {
+        let bind_str = format!("{}:{}", runtime.health_host, runtime.health_port);
+        let addr: SocketAddr = bind_str
+            .parse()
+            .map_err(|e| format!("invalid health bind address '{bind_str}': {e}"))?;
+        let (bound, handle) = start_health_server(addr, Arc::clone(&health), shutdown.clone())
+            .await
+            .map_err(|e| format!("failed to bind health server at {bind_str}: {e}"))?;
+        info!(address = %bound, "started oneuptime-agent health HTTP server");
+        Some(handle)
+    } else {
+        None
+    };
+
+    let ctx = CollectorContext {
+        config: Arc::new(runtime),
+        env: Arc::new(env),
+        otlp,
+        health,
+        http,
+    };
+
+    let res = registry
+        .run_selected(&collectors, ctx, shutdown)
+        .await
+        .map_err(|e| e.to_string());
+
+    if let Some(handle) = health_handle {
+        let _ = handle.await;
+    }
+    res
+}
+
+/// Full asynchronous CLI dispatcher (testable with mock controller, custom
+/// registry, and programmatic shutdown channel).
+pub async fn execute_cli<I, T>(
+    args: I,
+    env: EnvSource,
+    controller: &dyn ServiceController,
+    registry: &CollectorRegistry,
+    shutdown: watch::Receiver<bool>,
+) -> Result<Option<String>, String>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let raw_args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    let cli = AgentCli::try_parse_from(&raw_args).map_err(|e| e.to_string())?;
+
+    if cli.check_config {
+        let summary = run_agent_cli(&raw_args, &env)?;
+        return Ok(Some(summary));
+    }
+
+    match &cli.command {
+        Some(AgentCommand::Configure(cfg_args)) => {
+            return Ok(Some(handle_configure(cfg_args, &env)?));
+        }
+        Some(AgentCommand::Start) => {
+            let msg = controller.start(INFRA_SERVICE_NAME)?;
+            return Ok(Some(
+                json!({ "service": INFRA_SERVICE_NAME, "action": "start", "output": msg })
+                    .to_string(),
+            ));
+        }
+        Some(AgentCommand::Stop) => {
+            let msg = controller.stop(INFRA_SERVICE_NAME)?;
+            return Ok(Some(
+                json!({ "service": INFRA_SERVICE_NAME, "action": "stop", "output": msg })
+                    .to_string(),
+            ));
+        }
+        Some(AgentCommand::Restart) => {
+            let msg = controller.restart(INFRA_SERVICE_NAME)?;
+            return Ok(Some(
+                json!({ "service": INFRA_SERVICE_NAME, "action": "restart", "output": msg })
+                    .to_string(),
+            ));
+        }
+        Some(AgentCommand::Uninstall) => {
+            return Ok(Some(handle_uninstall(controller, &env)?));
+        }
+        Some(AgentCommand::Status) => {
+            return Ok(Some(handle_status(controller, &env)?));
+        }
+        Some(AgentCommand::Logs(log_args)) => {
+            let out = controller.logs(INFRA_SERVICE_NAME, log_args.lines, log_args.follow)?;
+            return Ok(Some(out));
+        }
+        Some(AgentCommand::Run(run_args)) => {
+            let list = run_args
+                .collector
+                .as_deref()
+                .unwrap_or(cli.collector.as_str());
+            return resolve_and_run_daemon(list, &cli, env, registry, shutdown)
+                .await
+                .map(|()| None);
+        }
+        None => {}
+    }
+
+    resolve_and_run_daemon(&cli.collector, &cli, env, registry, shutdown)
+        .await
+        .map(|()| None)
+}
+
+async fn resolve_and_run_daemon(
+    collector_list: &str,
+    cli: &AgentCli,
+    env: EnvSource,
+    registry: &CollectorRegistry,
+    shutdown: watch::Receiver<bool>,
+) -> Result<(), String> {
+    let collectors = parse_collector_list(collector_list).map_err(|e| e.to_string())?;
+    if collectors.is_empty() {
+        return Err("at least one collector must be specified".to_string());
+    }
+    let mut runtime =
+        AgentRuntimeConfig::from_env(collectors.clone(), &env).map_err(|e| e.to_string())?;
+    if let Some(host) = &cli.health_host {
+        runtime.health_host = host.clone();
+    }
+    if let Some(port) = cli.health_port {
+        runtime.health_port = port;
+    }
+    run_daemon(
+        collectors,
+        runtime,
+        env,
+        !cli.no_health_server,
+        registry,
+        shutdown,
+    )
+    .await
+}
+
+#[cfg(not(test))]
+async fn wait_for_shutdown_signal(tx: watch::Sender<bool>) {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            let _ = sig.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+    let _ = tx.send(true);
+}
+
+#[cfg(not(test))]
+#[tokio::main]
+async fn main() -> ExitCode {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .try_init();
+
     let env = match EnvSource::from_process_env() {
         Ok(env) => env,
         Err(err) => {
@@ -72,12 +544,28 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match run_agent_cli(std::env::args_os(), &env) {
-        Ok(out) => {
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    tokio::spawn(wait_for_shutdown_signal(shutdown_tx));
+
+    let registry = build_default_registry();
+    let controller = SystemdController::default();
+    match execute_cli(
+        std::env::args_os(),
+        env,
+        &controller,
+        &registry,
+        shutdown_rx,
+    )
+    .await
+    {
+        Ok(Some(out)) => {
             println!("{out}");
             ExitCode::SUCCESS
         }
+        Ok(None) => ExitCode::SUCCESS,
         Err(err) => {
+            error!(error = %err, "oneuptime-agent failed");
             eprintln!("{err}");
             ExitCode::FAILURE
         }
@@ -87,25 +575,490 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_agent::framework::{AgentResult, Collector};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug, Default)]
+    struct MockController {
+        calls: AtomicUsize,
+        fail_status: bool,
+    }
+
+    impl ServiceController for MockController {
+        fn start(&self, _service: &str) -> Result<String, String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok("started".to_string())
+        }
+
+        fn stop(&self, _service: &str) -> Result<String, String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok("stopped".to_string())
+        }
+
+        fn restart(&self, _service: &str) -> Result<String, String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok("restarted".to_string())
+        }
+
+        fn disable(&self, _service: &str) -> Result<String, String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok("disabled".to_string())
+        }
+
+        fn status(&self, _service: &str) -> Result<String, String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if self.fail_status {
+                Err("not running".to_string())
+            } else {
+                Ok("active".to_string())
+            }
+        }
+
+        fn logs(&self, _service: &str, _lines: usize, _follow: bool) -> Result<String, String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok("line1\nline2".to_string())
+        }
+    }
+
+    #[derive(Debug)]
+    struct IdleCollector {
+        name: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    impl Collector for IdleCollector {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        async fn run(
+            &self,
+            _ctx: CollectorContext,
+            mut shutdown: watch::Receiver<bool>,
+        ) -> AgentResult<()> {
+            if !*shutdown.borrow() {
+                let _ = shutdown.changed().await;
+            }
+            Ok(())
+        }
+    }
+
+    fn test_registry() -> CollectorRegistry {
+        let mut reg = CollectorRegistry::new();
+        reg.register(
+            CollectorKind::Host,
+            Arc::new(IdleCollector { name: "host" }),
+        );
+        reg.register(
+            CollectorKind::K8sLogs,
+            Arc::new(IdleCollector { name: "k8s-logs" }),
+        );
+        reg
+    }
 
     #[test]
-    fn agent_cli_validates_collectors() -> Result<(), Box<dyn std::error::Error>> {
+    fn agent_cli_validates_collectors_and_check_config() -> Result<(), Box<dyn std::error::Error>> {
         let out = run_agent_cli(
             [
                 "oneuptime-agent",
                 "--collector",
-                "host,k8s-logs",
+                "host,k8s-logs,resource-ai",
+                "--health-host",
+                "127.0.0.1",
+                "--health-port",
+                "14144",
                 "--check-config",
             ],
-            &EnvSource::new(),
+            &EnvSource::from_pairs([("ONEUPTIME_URL", "https://status.example.com")]),
         )?;
         assert!(out.contains("k8s-logs"));
+        assert!(out.contains("resource-ai"));
+        assert!(out.contains("127.0.0.1:14144"));
+        assert!(out.contains("https://status.example.com"));
+
         assert!(run_agent_cli(
             ["oneuptime-agent", "--collector", "vmware"],
             &EnvSource::new()
         )
         .is_err());
+        assert!(run_agent_cli(["oneuptime-agent", "--collector", ""], &EnvSource::new()).is_err());
         assert!(run_agent_cli(["oneuptime-agent", "--unknown-flag"], &EnvSource::new()).is_err());
+        assert_eq!(AGENT_SUPPORTED_COLLECTORS.len(), 10);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn configure_status_service_commands_and_uninstall_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let cfg_path = dir.path().join("config.json");
+        let env = EnvSource::from_pairs([(
+            "ONEUPTIME_AGENT_CONFIG_PATH",
+            cfg_path.display().to_string(),
+        )]);
+        let ctrl = MockController::default();
+        let reg = test_registry();
+        let (_tx, rx) = watch::channel(false);
+
+        // Configure validation errors
+        assert!(execute_cli(
+            [
+                "oneuptime-agent",
+                "configure",
+                "--secret-key",
+                "",
+                "--oneuptime-url",
+                "https://oneuptime.com"
+            ],
+            env.clone(),
+            &ctrl,
+            &reg,
+            rx.clone(),
+        )
+        .await
+        .is_err());
+        assert!(execute_cli(
+            [
+                "oneuptime-agent",
+                "configure",
+                "--secret-key",
+                "abc12345",
+                "--oneuptime-url",
+                "ftp://bad"
+            ],
+            env.clone(),
+            &ctrl,
+            &reg,
+            rx.clone(),
+        )
+        .await
+        .is_err());
+
+        // Valid configure writes config.json and masks secret
+        let cfg_out = execute_cli(
+            [
+                "oneuptime-agent",
+                "configure",
+                "--secret-key",
+                "super-secret-key",
+                "--oneuptime-url",
+                "https://oneuptime.com/",
+                "--proxy-url",
+                "http://proxy.local",
+                "--proxy-port",
+                "8080",
+            ],
+            env.clone(),
+            &ctrl,
+            &reg,
+            rx.clone(),
+        )
+        .await?;
+        let cfg_text = cfg_out.unwrap_or_default();
+        assert!(cfg_text.contains("[REDACTED] (16 characters)"));
+        assert!(!cfg_text.contains("super-secret-key"));
+        assert!(cfg_path.exists());
+
+        // Status reads active service + masked config
+        let status_out = execute_cli(
+            ["oneuptime-agent", "status"],
+            env.clone(),
+            &ctrl,
+            &reg,
+            rx.clone(),
+        )
+        .await?
+        .unwrap_or_default();
+        assert!(status_out.contains("\"serviceState\":\"active\""));
+        assert!(status_out.contains("\"present\":true"));
+
+        // Start, stop, restart, logs
+        for sub in ["start", "stop", "restart"] {
+            let out = execute_cli(
+                ["oneuptime-agent", sub],
+                env.clone(),
+                &ctrl,
+                &reg,
+                rx.clone(),
+            )
+            .await?
+            .unwrap_or_default();
+            assert!(out.contains(sub));
+        }
+        let logs_out = execute_cli(
+            ["oneuptime-agent", "logs", "-n", "25", "-f"],
+            env.clone(),
+            &ctrl,
+            &reg,
+            rx.clone(),
+        )
+        .await?
+        .unwrap_or_default();
+        assert!(logs_out.contains("line1"));
+
+        // Check-config via execute_cli
+        let check_out = execute_cli(
+            ["oneuptime-agent", "--collector", "host", "--check-config"],
+            env.clone(),
+            &ctrl,
+            &reg,
+            rx.clone(),
+        )
+        .await?
+        .unwrap_or_default();
+        assert!(check_out.contains("\"checkConfig\":true"));
+
+        // Uninstall stops, disables, and deletes config.json
+        let uninstall_out = execute_cli(
+            ["oneuptime-agent", "uninstall"],
+            env.clone(),
+            &ctrl,
+            &reg,
+            rx.clone(),
+        )
+        .await?
+        .unwrap_or_default();
+        assert!(uninstall_out.contains("\"configRemoved\":true"));
+        assert!(!cfg_path.exists());
+
+        // Second uninstall reports configRemoved:false, and failing status reports inactive
+        let fail_ctrl = MockController {
+            calls: AtomicUsize::new(0),
+            fail_status: true,
+        };
+        let status_missing = execute_cli(
+            ["oneuptime-agent", "status"],
+            env.clone(),
+            &fail_ctrl,
+            &reg,
+            rx.clone(),
+        )
+        .await?
+        .unwrap_or_default();
+        assert!(status_missing.contains("\"present\":false"));
+        assert!(status_missing.contains("inactive"));
+
+        let uninstall2 = execute_cli(["oneuptime-agent", "uninstall"], env, &ctrl, &reg, rx)
+            .await?
+            .unwrap_or_default();
+        assert!(uninstall2.contains("\"configRemoved\":false"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn daemon_default_and_run_subcommand_start_health_server_and_shut_down(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let ctrl = MockController::default();
+        let reg = test_registry();
+        let env = EnvSource::new();
+
+        // Default daemon mode with ephemeral health port (0)
+        let (tx, rx) = watch::channel(false);
+        let reg_ref = &reg;
+        let run_fut = execute_cli(
+            [
+                "oneuptime-agent",
+                "--collector",
+                "host,k8s-logs",
+                "--health-host",
+                "127.0.0.1",
+                "--health-port",
+                "0",
+            ],
+            env.clone(),
+            &ctrl,
+            reg_ref,
+            rx,
+        );
+        let stopper = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _ = tx.send(true);
+        };
+        let (res, ()) = tokio::join!(run_fut, stopper);
+        assert!(res.is_ok());
+
+        // `run` subcommand with --no-health-server
+        let (tx2, rx2) = watch::channel(false);
+        let run_fut2 = execute_cli(
+            [
+                "oneuptime-agent",
+                "--no-health-server",
+                "run",
+                "--collector",
+                "host",
+            ],
+            env.clone(),
+            &ctrl,
+            reg_ref,
+            rx2,
+        );
+        let stopper2 = async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let _ = tx2.send(true);
+        };
+        let (res2, ()) = tokio::join!(run_fut2, stopper2);
+        assert!(res2.is_ok());
+
+        // Invalid health bind address fails cleanly
+        let (_tx3, rx3) = watch::channel(true);
+        let bad_addr = execute_cli(
+            [
+                "oneuptime-agent",
+                "--collector",
+                "host",
+                "--health-host",
+                "not-an-ip",
+                "--health-port",
+                "0",
+            ],
+            env,
+            &ctrl,
+            reg_ref,
+            rx3,
+        )
+        .await;
+        assert!(bad_addr.is_err());
+
+        // Default production registry builds cleanly
+        let prod_reg = build_default_registry();
+        assert_eq!(prod_reg.registered_kinds().len(), 10);
+        Ok(())
+    }
+
+    #[test]
+    fn systemd_controller_exercises_all_methods_and_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let def = SystemdController::default();
+        assert!(format!("{def:?}").contains("systemctl"));
+        let echo_ctrl = SystemdController::with_binaries("echo", "echo");
+        assert!(echo_ctrl.start(INFRA_SERVICE_NAME)?.contains("start"));
+        assert!(echo_ctrl.stop(INFRA_SERVICE_NAME)?.contains("stop"));
+        assert!(echo_ctrl.restart(INFRA_SERVICE_NAME)?.contains("restart"));
+        assert!(echo_ctrl.disable(INFRA_SERVICE_NAME)?.contains("disable"));
+        assert!(echo_ctrl.status(INFRA_SERVICE_NAME)?.contains("is-active"));
+        assert!(echo_ctrl
+            .logs(INFRA_SERVICE_NAME, 50, false)?
+            .contains("50"));
+        assert!(echo_ctrl.logs(INFRA_SERVICE_NAME, 10, true)?.contains("-f"));
+
+        let true_ctrl = SystemdController::with_binaries("true", "true");
+        let empty_status = handle_status(&true_ctrl, &EnvSource::new())?;
+        assert!(empty_status.contains("\"serviceState\":\"active\""));
+
+        let fail_ctrl = SystemdController::with_binaries("false", "false");
+        assert!(fail_ctrl.start(INFRA_SERVICE_NAME).is_err());
+        let missing = SystemdController::run_cmd("/nonexistent-oneuptime-binary-xyz", &[]);
+        assert!(missing.is_err());
+
+        // Uninstall gracefully records skipped stop/disable when systemctl fails
+        let dir = tempfile::tempdir()?;
+        let env = EnvSource::from_pairs([(
+            "ONEUPTIME_AGENT_CONFIG_PATH",
+            dir.path().join("missing.json").display().to_string(),
+        )]);
+        let u = handle_uninstall(&fail_ctrl, &env)?;
+        assert!(u.contains("skipped"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn execute_cli_rejects_empty_collector_in_daemon_and_run(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let ctrl = MockController::default();
+        let reg = test_registry();
+        let (_tx, rx) = watch::channel(true);
+        assert!(execute_cli(
+            ["oneuptime-agent", "--collector", ""],
+            EnvSource::new(),
+            &ctrl,
+            &reg,
+            rx.clone(),
+        )
+        .await
+        .is_err());
+        assert!(execute_cli(
+            ["oneuptime-agent", "run", "--collector", ""],
+            EnvSource::new(),
+            &ctrl,
+            &reg,
+            rx.clone(),
+        )
+        .await
+        .is_err());
+
+        // Invalid proxy URL triggers build_http_client error in run_daemon
+        assert!(execute_cli(
+            [
+                "oneuptime-agent",
+                "--no-health-server",
+                "--collector",
+                "host"
+            ],
+            EnvSource::from_pairs([("HTTPS_PROXY", "://bad proxy")]),
+            &ctrl,
+            &reg,
+            rx.clone(),
+        )
+        .await
+        .is_err());
+
+        // Port conflict triggers health bind error
+        let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = occupied.local_addr()?.port().to_string();
+        assert!(execute_cli(
+            [
+                "oneuptime-agent",
+                "--collector",
+                "host",
+                "--health-host",
+                "127.0.0.1",
+                "--health-port",
+                &port,
+            ],
+            EnvSource::new(),
+            &ctrl,
+            &reg,
+            rx.clone(),
+        )
+        .await
+        .is_err());
+        drop(occupied);
+
+        // Unregistered collector triggers run_selected error
+        assert!(execute_cli(
+            [
+                "oneuptime-agent",
+                "--no-health-server",
+                "--collector",
+                "proxmox",
+            ],
+            EnvSource::new(),
+            &ctrl,
+            &reg,
+            rx,
+        )
+        .await
+        .is_err());
+
+        // Exercise derived Debug impls on CLI structs & test helpers
+        for argv in [
+            vec!["oneuptime-agent", "start"],
+            vec!["oneuptime-agent", "run", "--collector", "host"],
+            vec!["oneuptime-agent", "logs", "-n", "10"],
+            vec![
+                "oneuptime-agent",
+                "configure",
+                "--secret-key",
+                "k",
+                "--oneuptime-url",
+                "https://x",
+            ],
+        ] {
+            let parsed = AgentCli::try_parse_from(argv)?;
+            assert!(!format!("{parsed:?}").is_empty());
+        }
+        assert!(!format!("{ctrl:?}").is_empty());
+        assert!(!format!("{:?}", IdleCollector { name: "host" }).is_empty());
         Ok(())
     }
 }
