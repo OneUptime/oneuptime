@@ -312,7 +312,7 @@ curl -X DELETE https://oneuptime.com/api/incident-alert/<link-id> \
 
 **只有事件的項目會送達 Slack 和 Microsoft Teams。** **警示已連結** 和 **警示已取消連結** 會發布到事件其他動態更新所去的地方。警示一側的項目留在儀表板中，所以一次連結只產生一則訊息，而不是兩則。這些頻道的設定，請參閱 [Slack](/docs/workspace-connections/slack) 和 [Microsoft Teams](/docs/workspace-connections/microsoft-teams)。
 
-**從警示宣告事件只寫一則項目，而不是每個警示一則。** 宣告事件時建立的連結不會各自寫入 **警示已連結** 項目。取而代之的是，事件會取得一則 **警示已連結** 項目：「Declared from 3 alerts:」，後面每個警示一行，列出其編號和標題（私人警示不含標題）。事件正是因為從這些警示宣告才產生的，所以這是其動態的第一則項目，在 **已建立事件** 之前，也在宣告時取得的擁有者和角色之前。這就是發布到 Slack 和 Microsoft Teams 的唯一一則訊息，在那裡它接在 **已建立事件** 之後。每個警示仍然會取得它自己的 **已連結至事件** 項目。
+**從警示宣告事件只寫一則項目，而不是每個警示一則。** 宣告事件時建立的連結不會各自寫入 **警示已連結** 項目。取而代之的是，事件會取得一則 **警示已連結** 項目：「Declared from 3 alerts:」，後面每個警示一行，列出其編號和標題（私人警示不含標題）。事件正是因為從這些警示宣告才產生的，所以這是其動態的第一則項目，在 **已建立事件** 之前，也在宣告時取得的擁有者和角色之前。這就是發布到 Slack 和 Microsoft Teams 的唯一一則訊息，在那裡它接在 **已建立事件** 之後。每個警示仍然會取得它自己的 **已連結至事件** 項目。 A channel whose first message about the incident lists the alerts already is not sent the "Declared from" message.
 
 兩個動態的 **依事件類型篩選** 對話方塊（位於每個動態的 **⋯** 選單中）都會列出這些事件類型，所以你可以像其他任何類型的項目一樣顯示或隱藏連結活動。關於事件動態的更多內容，請參閱 [事件備註、負責人與動態](/docs/incidents/notes-owners-and-feed)。
 

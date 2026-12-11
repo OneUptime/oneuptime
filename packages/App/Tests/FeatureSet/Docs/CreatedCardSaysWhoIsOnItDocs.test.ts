@@ -111,6 +111,38 @@ describe.each(PAGES)("$file", (page: Page) => {
   });
 });
 
+describe("incidents/linked-alerts.md", () => {
+  const FILE: string = "incidents/linked-alerts.md";
+  const SENTENCE: string =
+    'A channel whose first message about the incident lists the alerts already is not sent the "Declared from" message.';
+
+  test("says the one Declared from message is not sent where the first message lists the alerts", () => {
+    const lines: Array<string> = linesOf("en", FILE);
+    const index: number = lines.findIndex((line: string): boolean => {
+      return line.includes(SENTENCE);
+    });
+
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(lines[index]).toContain(
+      "That is the one message posted to Slack and Microsoft Teams",
+    );
+  });
+
+  test.each(
+    SUPPORTED_DOCS_LANGUAGE_CODES.filter((language: string): boolean => {
+      return language !== "en";
+    }),
+  )("%s has the sentence on the same line", (language: string) => {
+    const index: number = linesOf("en", FILE).findIndex(
+      (line: string): boolean => {
+        return line.includes(SENTENCE);
+      },
+    );
+
+    expect(linesOf(language, FILE)[index]).toContain(SENTENCE);
+  });
+});
+
 describe("the code the pages describe", () => {
   test("the records whose first message is a card: an incident, an alert, both kinds of episode and a scheduled maintenance event", () => {
     expect(
