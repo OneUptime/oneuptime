@@ -48,6 +48,7 @@ const {
   primaryHttp2Environment,
   primaryServerNameEnvironment,
   sslTlsEnvironment,
+  resolverValidEnvironment,
   readNginxConf,
   readTemplate,
   withoutOtlpGrpcPort,
@@ -310,9 +311,10 @@ function namesListedTwice(names) {
 /*
  * The template rendered for `host` with envsubst, from the script's exports
  * as NginxConfigParser models them (the listens of `listens`, the primary's
- * names, HTTP/2 at its default). With PROVISION_SSL on, the script writes
- * the primary's certificate under /etc/nginx/certs, which only the image
- * allows, so the PROVISION_SSL listens are rendered from the model here.
+ * names, HTTP/2 and the resolver's `valid=` at their defaults). With
+ * PROVISION_SSL on, the script writes the primary's certificate under
+ * /etc/nginx/certs, which only the image allows, so the PROVISION_SSL
+ * listens are rendered from the model here.
  * IngressListensOnIpv6.test.js, PrimaryServerHttp2.test.js and the script
  * test below hold the model to the script.
  */
@@ -340,6 +342,7 @@ function renderModelled(host, listens, overrides = {}) {
       protocols: overrides.NGINX_SSL_PROTOCOLS,
       ecdhCurve: overrides.NGINX_SSL_ECDH_CURVE,
     }),
+    ...resolverValidEnvironment(overrides.NGINX_RESOLVER_VALID),
     ...overrides,
   };
   // The script's own removals, for the settings left unset here.
