@@ -5,6 +5,9 @@ members = [
     "crates/ou-runtime",
     "crates/ou-wire",
     "crates/ou-schema-ir",
+    "crates/ou-crypto",
+    "crates/ou-i18n",
+    "crates/ou-geoip",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
@@ -28,14 +31,26 @@ expect_used = "deny"
 panic = "deny"
 
 [workspace.dependencies]
+aes = "0.8"
 axum = { version = "0.8", features = ["macros", "ws"] }
+base64 = "0.22"
+cbc = { version = "0.1", features = ["alloc"] }
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
+hex = "0.4"
+hmac = "0.12"
 http = "1"
 http-body-util = "0.1"
+maxminddb = "0.24"
+md-5 = "0.10"
 parking_lot = "0.12"
+percent-encoding = "2"
+rand = "0.8"
+scrypt = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
