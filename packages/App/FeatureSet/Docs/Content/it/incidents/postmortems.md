@@ -41,6 +41,8 @@ Aprite l'incidente, poi fate clic su **Post-mortem** sotto **Indagine** nel suo 
 
 Fate clic nel post-mortem, sotto i fatti, e scrivete. Selezionate delle parole per formattarle: un menu sopra di esse, o sotto su uno schermo touch, offre **Grassetto**, **Corsivo**, **Barrato**, **Codice** e **Collegamento**. Titoli, elenchi, elenchi di attività, tabelle e citazioni sono blocchi. Digitate `/` per aggiungere un blocco: **Cronologia dell'incidente** inserisce i cambi di stato e le note dell'incidente come tabella, dal più vecchio, e **Sezioni del post-mortem** le sezioni a cui risponde un post-mortem, dal riepilogo alle lezioni apprese, ciascuna con una riga che dice cosa ci va. Finché il post-mortem è vuoto, **Inizia con**, sotto di esso, offre le stesse cose, più un modello o una bozza di OneUptime AI: vedere [Partire da un modello o da una bozza dell'IA](#partire-da-un-modello-o-da-una-bozza-dellia).
 
+Per seguire un collegamento, fateci clic sopra: una scheda sotto di esso mostra dove porta, e un clic sull'indirizzo lo apre in una nuova scheda del browser. Accanto all'indirizzo, **Modifica collegamento** cambia dove porta e **Rimuovi collegamento** lascia le sue parole come testo semplice. Ctrl+clic (⌘+clic su un Mac) o un clic con il tasto centrale apre subito un collegamento, così come Alt+Invio (⌥↵ su un Mac) con il cursore al suo interno. Chi può solo leggere il post-mortem apre un collegamento con un clic.
+
 ### Scriverlo insieme
 
 Chiunque abbia il post-mortem aperto può scriverlo nello stesso momento: ogni modifica compare agli altri mentre viene digitata, con il cursore e il nome di chi scrive. L'intestazione della scheda mostra chi altro lo ha aperto, e se le vostre modifiche vengono conservate: **Salvataggio…**, poi **Salvato**.

@@ -41,6 +41,8 @@ flowchart TB
 
 Klik i postmortem under fakta, og skriv. Markér ord for at formatere dem: en menu over dem, eller under dem på en touchskærm, tilbyder **Fed**, **Kursiv**, **Gennemstreget**, **Kode** og **Link**. Overskrifter, lister, opgavelister, tabeller og citater er blokke. Skriv `/` for at tilføje en blok: **Hændelsestidslinje** indsætter hændelsens statusændringer og noter som en tabel, ældste først, og **Postmortem-afsnit** de afsnit, en postmortem besvarer, fra resuméet til erfaringerne, hver med en linje, der siger, hvad der hører til der. Så længe postmortem er tom, tilbyder **Start med** under den det samme og desuden en skabelon eller et udkast fra OneUptime AI: se [Start fra en skabelon eller et AI-udkast](#start-fra-en-skabelon-eller-et-ai-udkast).
 
+Klik på et link for at følge det: et kort under det viser, hvor det fører hen, og et klik på adressen åbner det i en ny fane. Ved siden af adressen ændrer **Rediger link**, hvor det fører hen, og **Fjern link** lader ordene stå som almindelig tekst. Ctrl+klik (⌘+klik på en Mac) eller et klik med den midterste museknap åbner et link med det samme, ligesom Alt+Enter (⌥↵ på en Mac) med markøren i linket. Alle, der kun kan læse postmortem, åbner et link med et klik.
+
 ### Skriv den sammen
 
 Alle, der har postmortem åben, kan skrive den på samme tid: hver ændring vises for de andre, mens den skrives, med skribentens markør og navn. Kortets hoved viser, hvem der ellers har den åben, og om dine ændringer er gemt: **Gemmer…** og derefter **Gemt**.

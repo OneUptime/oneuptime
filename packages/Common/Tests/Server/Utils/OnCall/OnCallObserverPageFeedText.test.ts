@@ -136,7 +136,7 @@ describe("somebody answers an observer's page", () => {
         isObserverPage: true,
       }),
     ).toBe(
-      `On-call policy ${POLICY_MD} paged ${NITIN_MD} at escalation rule **first**.`,
+      `On-call policy ${POLICY_MD} is paging ${NITIN_MD} at escalation rule **first**.`,
     );
   });
 });

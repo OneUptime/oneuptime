@@ -43,7 +43,7 @@ describe("a page to the next person in a rotation", () => {
         recipient: SAM,
       }),
     ).toBe(
-      `On-call policy ${POLICY_MD} paged ${SAM_MD} at escalation rule **Level 2** (next in the **Payments primary** rotation).`,
+      `On-call policy ${POLICY_MD} is paging ${SAM_MD} at escalation rule **Level 2** (next in the **Payments primary** rotation).`,
     );
   });
 
@@ -94,7 +94,7 @@ describe("a page to the next person in a rotation", () => {
         recipient: SAM,
       }),
     ).toBe(
-      `On-call policy ${POLICY_MD} paged ${SAM_MD} at escalation rule **Level 1** (schedule **Payments primary**).`,
+      `On-call policy ${POLICY_MD} is paging ${SAM_MD} at escalation rule **Level 1** (schedule **Payments primary**).`,
     );
   });
 
