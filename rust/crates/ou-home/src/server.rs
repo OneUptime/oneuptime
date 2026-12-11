@@ -16,7 +16,7 @@ use crate::blog::{
     BlogPost, BlogStore, BLOG_PAGE_SIZE,
 };
 use crate::books::BookStore;
-use crate::catalog::{home_catalog, rewrite_json_origin, HomeCatalog};
+use crate::catalog::{home_catalog, parse_raw_json, rewrite_json_origin, HomeCatalog};
 use crate::github_stats::GitHubStatsStore;
 use crate::redirects::{legacy_redirect_target, redirect_preserving_query, EXPLICIT_REDIRECTS};
 use crate::reseller::{ResellerInquiryService, RESELLER_INQUIRY_PATH};
@@ -821,11 +821,11 @@ async fn handle_enterprise_air_gapped_topic(
     if let Some(stem) = topic.strip_suffix(".md") {
         return serve_markdown_variant(&st, &format!("/enterprise/air-gapped/{stem}"));
     }
-    let Some(content) = st.catalog.air_gapped.topics.get(&topic) else {
+    let Some(raw_content) = st.catalog.air_gapped.topics.get(&topic) else {
         return st.render_not_found();
     };
     let mut extra = Map::new();
-    extra.insert("airGappedTopic".into(), content.clone());
+    extra.insert("airGappedTopic".into(), parse_raw_json(raw_content));
     st.render_page(
         "air-gapped-topic.html.j2",
         &format!("/enterprise/air-gapped/{topic}"),
@@ -852,9 +852,10 @@ async fn handle_compare_product(
     if let Some(stem) = slug.strip_suffix(".md") {
         return serve_markdown_variant(&st, &format!("/compare/{stem}"));
     }
-    let Some(locals) = st.catalog.compare_page_locals.get(&slug) else {
+    let Some(raw_locals) = st.catalog.compare_page_locals.get(&slug) else {
         return st.render_not_found();
     };
+    let locals = parse_raw_json(raw_locals);
     let mut extra = Map::new();
     extra.insert("support".into(), Value::Bool(false));
     extra.insert("footerCards".into(), Value::Bool(true));
@@ -898,13 +899,14 @@ async fn handle_otel_guide(
     if let Some(stem) = framework.strip_suffix(".md") {
         return serve_markdown_variant(&st, &format!("/integrations/opentelemetry/{stem}"));
     }
-    let Some(guide) = st.catalog.integrations.guide_pages.get(&framework) else {
+    let Some(raw_guide) = st.catalog.integrations.guide_pages.get(&framework) else {
         return st.render_not_found();
     };
+    let guide = parse_raw_json(raw_guide);
     let mut extra = Map::new();
     extra.insert(
         "guide".into(),
-        rewrite_json_origin(guide, &st.catalog.home_url, &st.config.home_url),
+        rewrite_json_origin(&guide, &st.catalog.home_url, &st.config.home_url),
     );
     extra.insert(
         "integrationsScript".into(),
@@ -1014,7 +1016,7 @@ async fn handle_data_compare_product(
     AxumPath(slug): AxumPath<String>,
 ) -> Response {
     match st.catalog.compare_products.get(&slug) {
-        Some(product) => cors_json_response(StatusCode::OK, product.clone(), 600),
+        Some(raw_product) => cors_json_response(StatusCode::OK, parse_raw_json(raw_product), 600),
         None => {
             let mut resp = (
                 StatusCode::NOT_FOUND,

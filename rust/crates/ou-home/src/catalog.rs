@@ -4,9 +4,10 @@
 
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::BufReader;
 use std::sync::OnceLock;
 
 /// Deterministic gzipped JSON bundle produced by `Scripts/RustCodegen/ExtractHomeData.js`.
@@ -28,10 +29,10 @@ pub struct HomeCatalog {
     pub compare_slugs: Vec<String>,
     /// Grouped comparison index for `/compare`.
     pub compare_groups: Value,
-    /// Full `Product` comparison objects keyed by slug.
-    pub compare_products: BTreeMap<String, Value>,
-    /// Full template locals for `/compare/:slug` (`product`, `experience`, etc.).
-    pub compare_page_locals: BTreeMap<String, Value>,
+    /// Full `Product` comparison objects keyed by slug (stored as compact raw JSON to keep idle RSS low).
+    pub compare_products: BTreeMap<String, Box<RawValue>>,
+    /// Full template locals for `/compare/:slug` (`product`, `experience`, etc.), stored as compact raw JSON.
+    pub compare_page_locals: BTreeMap<String, Box<RawValue>>,
     /// Pre-rendered Markdown comparison pages keyed by slug.
     pub compare_markdown: BTreeMap<String, String>,
     /// Machine-readable `/data/compare.json`.
@@ -119,7 +120,7 @@ pub struct AirGappedCatalog {
     pub hub: Value,
     pub hub_markdown: String,
     pub product_links: Value,
-    pub topics: BTreeMap<String, Value>,
+    pub topics: BTreeMap<String, Box<RawValue>>,
     pub topic_markdown: BTreeMap<String, String>,
 }
 
@@ -169,13 +170,13 @@ pub struct BooksCatalog {
 #[serde(rename_all = "camelCase")]
 pub struct IntegrationsCatalog {
     pub guide_slugs: Vec<String>,
-    pub guides: BTreeMap<String, Value>,
-    pub guide_pages: BTreeMap<String, Value>,
+    pub guides: BTreeMap<String, Box<RawValue>>,
+    pub guide_pages: BTreeMap<String, Box<RawValue>>,
     pub guide_markdown: BTreeMap<String, String>,
     pub index: Value,
     pub index_markdown: String,
     pub featured_cards: Value,
-    pub verifications: Value,
+    pub verifications: Box<RawValue>,
 }
 
 /// AI discovery outputs bundle.
@@ -208,14 +209,15 @@ pub struct OtelVerificationReport {
 
 static CATALOG_INSTANCE: OnceLock<HomeCatalog> = OnceLock::new();
 
-/// Decodes a gzipped `HomeCatalog` payload from bytes.
+/// Parses a compact embedded `RawValue` into a `serde_json::Value` on demand.
+pub fn parse_raw_json(raw: &RawValue) -> Value {
+    serde_json::from_str(raw.get()).unwrap_or(Value::Null)
+}
+
+/// Decodes a gzipped `HomeCatalog` payload from bytes via streaming reader (no 8 MB intermediate string).
 pub fn decode_catalog_gz(bytes: &[u8]) -> Result<HomeCatalog, String> {
-    let mut decoder = GzDecoder::new(bytes);
-    let mut json_str = String::new();
-    decoder
-        .read_to_string(&mut json_str)
-        .map_err(|e| format!("failed to gunzip home catalog: {e}"))?;
-    serde_json::from_str(&json_str).map_err(|e| format!("failed to parse home catalog JSON: {e}"))
+    let reader = BufReader::new(GzDecoder::new(bytes));
+    serde_json::from_reader(reader).map_err(|e| format!("failed to decode home catalog: {e}"))
 }
 
 /// Returns the lazily-decoded singleton `HomeCatalog`.
@@ -296,9 +298,12 @@ impl HomeCatalog {
             let product_name = self
                 .compare_products
                 .get(slug)
-                .and_then(|p| p.get("productName"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
+                .map(|raw| parse_raw_json(raw))
+                .and_then(|p| {
+                    p.get("productName")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                })
                 .unwrap_or_else(|| title_case_slug(slug));
             let title = self
                 .compare_page_titles
@@ -471,12 +476,11 @@ impl HomeCatalog {
     /// Verifies that every published OpenTelemetry guide has a verification record in
     /// `Verifications.json` (`#13772`).
     pub fn verify_opentelemetry_guides(&self) -> OtelVerificationReport {
-        let records = self
-            .integrations
-            .verifications
+        let parsed = parse_raw_json(&self.integrations.verifications);
+        let records = parsed
             .get("guides")
             .and_then(Value::as_object)
-            .or_else(|| self.integrations.verifications.as_object());
+            .or_else(|| parsed.as_object());
 
         let mut verified = 0usize;
         let mut missing = Vec::new();
