@@ -70105,7 +70105,7 @@
   "OneUptime reads /proc, df, and systemctl list-units only — no sudo or root privileges required.": "OneUptime केवल /proc, df और systemctl list-units पढ़ता है — sudo या root विशेषाधिकारों की आवश्यकता नहीं।",
   "Optional CSV columns: {{columns}}. Lines starting with {{comment}} are ignored.": "वैकल्पिक CSV कॉलम: {{columns}}। {{comment}} से शुरू होने वाली पंक्तियां अनदेखी की जाती हैं।",
   "Optional passphrase decrypting the SSH private key. Write-only: encrypted at rest and never returned by the API.": "SSH निजी कुंजी डिक्रिप्ट करने के लिए वैकल्पिक पासफ़्रेज़। केवल-लिखने योग्य: संग्रहण के समय एन्क्रिप्टेड और API द्वारा कभी वापस नहीं किया जाता।",
-  "Out-of-band power, thermal, fan, PSU, and physical drive health for iDRAC, HPE iLO, Supermicro, XCC.": "iDRAC, HPE iLO, Supermicro, XCC के लिए आउट-ऑफ़-बैंड पावर, तापमान, पंखे, PSU और भौतिक ड्राइव स्थिति।",
+  "Out-of-band power, thermal, fan, PSU, and physical drive health for iDRAC, HPE iLO, Supermicro, XCC.": "iDRAC, HPE iLO, Supermicro, XCC के लिए आउट-ऑफ़-बैंड पावर, तापमान, पंखे, PSU और भौतिक ड्राइव स्वास्थ्य।",
   "Paused (Auth failed)": "रोका गया (प्रमाणीकरण विफल)",
   "Paused (Untrusted identity)": "रोका गया (अविश्वसनीय पहचान)",
   "Poll HOST-RESOURCES-MIB, UCD-SNMP-MIB, and IF-MIB for legacy OSes, NAS, and appliances.": "पुराने ओएस, NAS और उपकरणों के लिए HOST-RESOURCES-MIB, UCD-SNMP-MIB और IF-MIB पोल करें।",

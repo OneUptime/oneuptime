@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` Xen Orchestra का `host` या `host:port` है, बिना `https://` के। प्लगइन के सीक्रेट को सिंगल कोट्स में रखें और उसमें हर `$` को `$$` लिखें: कलेक्टर मान को एक बार और पढ़ता है और `$` को किसी वेरिएबल की शुरुआत समझेगा। जिस सीक्रेट में `'` हो उसे सिंगल कोट्स में नहीं रखा जा सकता: इसे इंस्टॉल स्क्रिप्ट को लिखने दें, या Xen Orchestra में दूसरा सीक्रेट चुनें।
@@ -207,6 +208,7 @@ key = '/etc/ssl/xo/key.pem'
 | `ONEUPTIME_AI_ALLOW_WRITES` | नहीं | `true` AI एजेंट को बदलावों वाले टोकन के साथ सुधार लागू करने देता है। कोई भी दूसरा मान उसे केवल-पढ़ने वाला रखता है। |
 | `ONEUPTIME_AI_WRITE_TARGETS` | नहीं | वे `vm/<uuid>`, `host/<uuid>`, `pbd/<uuid>` या `schedule/<uuid>` जिन्हें कोई सुधार छू सकता है, कॉमा से अलग, किसी भी वर्ण-क्रम के लिए `*`। खाली: सभी। |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | नहीं | वही, उसके लिए जिसे OneUptime AI को कभी नहीं बदलना चाहिए, चाहे कोई भी मंज़ूरी दे: वह VM जिसमें AI एजेंट चलता है, और Xen Orchestra का अपना VM। |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | नहीं | AI एजेंट की इमेज का टैग: उस OneUptime की रिलीज़ जिसे वह रिपोर्ट करता है, जिसे इंस्टॉल स्क्रिप्ट लिखती है, ताकि वह अपने OneUptime से कभी आगे न चले। खाली: `release`, सबसे नई रिलीज़। |
 | `LOG_LEVEL` | नहीं | AI एजेंट का लॉग स्तर: `debug`, `info` (डिफ़ॉल्ट), `warn` या `error`। |
 | `COMPOSE_PROFILES` | नहीं | `xcp-ng-ai-agent` AI एजेंट को शुरू करता है। इंस्टॉल स्क्रिप्ट पढ़ने वाला टोकन सेट होने पर इसे लिखती है, और न होने पर हटा देती है। |
 | `XCP_NG_AGENT_CONTAINER_NAME` | नहीं | एजेंट के कंटेनर का नाम। डिफ़ॉल्ट रूप से `oneuptime-xcp-ng-agent`। उसी मशीन पर दूसरे Xen Orchestra के एजेंट को अपना अलग नाम चाहिए: देखें [कई Xen Orchestra पढ़ना](#कई-xen-orchestra-पढ़ना)। अगर आप इसे सेट नहीं करते, तो इंस्टॉल स्क्रिप्ट नए एजेंट का नाम उसके फ़ोल्डर पर रखती है, और स्क्रिप्ट फिर से चलाने पर उसे बनाए रखती है। |

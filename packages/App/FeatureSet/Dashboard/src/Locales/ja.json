@@ -70105,7 +70105,7 @@
   "OneUptime reads /proc, df, and systemctl list-units only — no sudo or root privileges required.": "OneUptime は /proc、df、systemctl list-units のみを読み取ります。sudo や root 権限は不要です。",
   "Optional CSV columns: {{columns}}. Lines starting with {{comment}} are ignored.": "任意の CSV 列： {{columns}} 。 {{comment}} で始まる行は無視されます。",
   "Optional passphrase decrypting the SSH private key. Write-only: encrypted at rest and never returned by the API.": "SSH 秘密鍵を復号するための任意のパスフレーズ。書き込み専用：保存時に暗号化され、API から返されることはありません。",
-  "Out-of-band power, thermal, fan, PSU, and physical drive health for iDRAC, HPE iLO, Supermicro, XCC.": "iDRAC、HPE iLO、Supermicro、XCC 向けの帯域外電源、温度、ファン、PSU、物理ドライブの健全性。",
+  "Out-of-band power, thermal, fan, PSU, and physical drive health for iDRAC, HPE iLO, Supermicro, XCC.": "iDRAC、HPE iLO、Supermicro、XCC 向けの帯域外電源、温度、ファン、PSU、物理ドライブのヘルス。",
   "Paused (Auth failed)": "一時停止中（認証失敗）",
   "Paused (Untrusted identity)": "一時停止中（信頼されていない ID）",
   "Poll HOST-RESOURCES-MIB, UCD-SNMP-MIB, and IF-MIB for legacy OSes, NAS, and appliances.": "レガシー OS、NAS、アプライアンス向けに HOST-RESOURCES-MIB、UCD-SNMP-MIB、IF-MIB をポーリングします。",

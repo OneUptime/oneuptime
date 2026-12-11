@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` 是 Xen Orchestra 的 `host` 或 `host:port`，不带 `https://`。请用单引号括起插件的密钥，并把其中的每个 `$` 写成 `$$`：收集器会再读取一次该值，会把 `$` 当作变量的开头。含有 `'` 的密钥无法放在单引号中：请让安装脚本来写入它，或在 Xen Orchestra 中选择另一个密钥。
@@ -207,6 +208,7 @@ key = '/etc/ssl/xo/key.pem'
 | `ONEUPTIME_AI_ALLOW_WRITES` | 否 | `true` 让 AI 代理使用更改令牌应用修复。其他任何值都会让它保持只读。 |
 | `ONEUPTIME_AI_WRITE_TARGETS` | 否 | 修复可以触及的 `vm/<uuid>`、`host/<uuid>`、`pbd/<uuid>` 或 `schedule/<uuid>`，以逗号分隔，`*` 匹配任意字符序列。留空：全部。 |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | 否 | 同上，用于 OneUptime AI 绝不能更改的内容，无论由谁批准：AI 代理运行所在的虚拟机，以及 Xen Orchestra 自己的虚拟机。 |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | 否 | AI 代理的镜像标签：它所报告的 OneUptime 的版本，由安装脚本写入，使它永远不会领先于它的 OneUptime。留空：`release`，即最新版本。 |
 | `LOG_LEVEL` | 否 | AI 代理的日志级别：`debug`、`info`（默认）、`warn` 或 `error`。 |
 | `COMPOSE_PROFILES` | 否 | `xcp-ng-ai-agent` 会启动 AI 代理。安装脚本会在设置了读取令牌时写入它，未设置时将其移除。 |
 | `XCP_NG_AGENT_CONTAINER_NAME` | 否 | 代理的容器名称。默认是 `oneuptime-xcp-ng-agent`。同一台机器上第二个 Xen Orchestra 的代理需要自己的容器名称：参见 [读取多个 Xen Orchestra](#读取多个-xen-orchestra)。除非你自行设置，否则安装脚本会按新代理的文件夹为它命名，并在你再次运行脚本时保留该名称。 |

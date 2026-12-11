@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` è l'`host` o l'`host:port` di Xen Orchestra, senza `https://`. Metti il secret del plugin tra apici singoli e scrivi ogni `$` che contiene come `$$`: il collector rilegge il valore un'altra volta e prenderebbe un `$` per l'inizio di una variabile. Un secret che contiene un `'` non può stare tra apici singoli: lascia che lo scriva lo script di installazione, oppure scegli un altro secret in Xen Orchestra.
@@ -207,6 +208,7 @@ Lo script di installazione le scrive in `/opt/oneuptime-xcp-ng-agent/.env`; un'i
 | `ONEUPTIME_AI_ALLOW_WRITES` | No | `true` consente all'agente IA di applicare correzioni, con il token per le modifiche. Qualsiasi altro valore lo lascia in sola lettura. |
 | `ONEUPTIME_AI_WRITE_TARGETS` | No | I `vm/<uuid>`, `host/<uuid>`, `pbd/<uuid>` o `schedule/<uuid>` che una correzione può toccare, separati da virgole, `*` per qualsiasi sequenza di caratteri. Vuoto: tutti. |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | No | Lo stesso, per ciò che OneUptime AI non deve mai modificare, chiunque lo approvi: la VM in cui gira l'agente IA, e quella di Xen Orchestra. |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | No | Il tag dell'immagine dell'agente IA: la versione del OneUptime a cui riferisce, che lo script di installazione scrive, perché non sia mai più avanti del suo OneUptime. Vuoto: `release`, la versione più recente. |
 | `LOG_LEVEL` | No | Il livello di log dell'agente IA: `debug`, `info` (il predefinito), `warn` o `error`. |
 | `COMPOSE_PROFILES` | No | `xcp-ng-ai-agent` avvia l'agente IA. Lo script di installazione lo scrive quando il token di lettura è impostato, e lo toglie quando non lo è. |
 | `XCP_NG_AGENT_CONTAINER_NAME` | No | Il nome del container dell'agent. Predefinito: `oneuptime-xcp-ng-agent`. L'agent di un secondo Xen Orchestra sulla stessa macchina ne ha bisogno di uno proprio: vedi [Leggere più Xen Orchestra](#leggere-più-xen-orchestra). Lo script di installazione dà a un nuovo agent il nome della sua cartella, a meno che tu non lo imposti, e lo mantiene quando esegui di nuovo lo script. |
