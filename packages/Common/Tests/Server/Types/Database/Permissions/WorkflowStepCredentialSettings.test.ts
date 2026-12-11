@@ -15,6 +15,7 @@ import ExternalMcpServer from "../../../../../Models/DatabaseModels/ExternalMcpS
 import Form from "../../../../../Models/DatabaseModels/Form";
 import IncomingCallPolicy from "../../../../../Models/DatabaseModels/IncomingCallPolicy";
 import LlmProvider from "../../../../../Models/DatabaseModels/LlmProvider";
+import HostCredentialProfile from "../../../../../Models/DatabaseModels/HostCredentialProfile";
 import NetworkSnmpCredentialProfile from "../../../../../Models/DatabaseModels/NetworkSnmpCredentialProfile";
 import ProjectCallSMSConfig from "../../../../../Models/DatabaseModels/ProjectCallSMSConfig";
 import ProjectSmtpConfig from "../../../../../Models/DatabaseModels/ProjectSmtpConfig";
@@ -308,6 +309,7 @@ describe("a workflow's step naming a setting that holds credentials", () => {
     for (const modelType of [
       ApiKey,
       ExternalMcpServer,
+      HostCredentialProfile,
       LlmProvider,
       NetworkSnmpCredentialProfile,
       ProjectCallSMSConfig,
@@ -351,6 +353,7 @@ describe("a workflow's step naming a setting that holds credentials", () => {
         new ApiKey().tableName!,
         new CodeRepositoryConnection().tableName!,
         new ExternalMcpServer().tableName!,
+        new HostCredentialProfile().tableName!,
         new LlmProvider().tableName!,
         new NetworkSnmpCredentialProfile().tableName!,
         new ProjectCallSMSConfig().tableName!,

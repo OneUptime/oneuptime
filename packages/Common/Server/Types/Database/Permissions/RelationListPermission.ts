@@ -70,9 +70,10 @@ const SHARED_RECORD_QUERIES: Dictionary<Dictionary<unknown>> = {
  * The settings that hold credentials OneUptime uses for the record that
  * names them: the SMTP server a status page sends its email through, the
  * call and SMS provider a status page or an incoming call policy uses, the
- * SNMP credentials a network device or site is polled with, the video call
- * provider a meeting is
- * started with, the API key a permission is granted to, and the outside MCP
+ * SNMP credentials a network device or site is polled with, the SSH, WinRM
+ * or SNMP credentials an agentless host is polled with by a probe and a
+ * connection test signs in with (#13586), the video call provider a meeting
+ * is started with, the API key a permission is granted to, and the outside MCP
  * servers whose tools OneUptime AI uses for an investigation or an auto
  * remediation rule, signed in with what the server holds, the security
  * tool connection a threat-intel feed reads Google SecOps's indicators
@@ -96,6 +97,7 @@ const CREDENTIAL_SETTINGS: Array<string> = [
   "ApiKey",
   "CodeRepositoryConnection",
   "ExternalMcpServer",
+  "HostCredentialProfile",
   "LlmProvider",
   "NetworkSnmpCredentialProfile",
   "ProjectCallSMSConfig",
@@ -165,7 +167,8 @@ const NAMED_ONLY_BY_TABLE_READERS: Array<string> = ["Form"];
  * monitor statuses, files - are not held to a read here: every member reads
  * them, and the reference check answers a record that is not the project's.
  * The settings that hold credentials (SMTP, call and SMS, credentials, SNMP
- * credentials, video call providers, API keys, outside MCP servers,
+ * credentials, agentless hosts' credential profiles, video call providers,
+ * API keys, outside MCP servers,
  * security tool connections, threat intel feeds, LLM providers, Git server
  * connections) are
  * read as a whole table
