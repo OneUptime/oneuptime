@@ -9,6 +9,7 @@ import FeedMarkdown, {
 } from "../../../Utils/Markdown/FeedMarkdown";
 import { WorkspaceAnswer } from "./WorkspaceActionAnswers";
 import WorkspaceProductRefusal from "./WorkspaceProductRefusal";
+import logger from "../Logger";
 
 /*
  * WHAT THE CHATS' EXECUTE ON-CALL POLICY FORM SAYS UNDER ITS POLICY (issue
@@ -34,6 +35,12 @@ import WorkspaceProductRefusal from "./WorkspaceProductRefusal";
  * every chat: Mattermost shows at most 150 characters of a field's help
  * text (MattermostUtil.DIALOG_HELP_TEXT_MAX_LENGTH), Slack 2000 of a hint,
  * and a card's note has no limit of its own.
+ *
+ * Slack's and Microsoft Teams' forms pick one policy or several, as the
+ * Dashboard's dialog does (#13651), and say its sentence word for word.
+ * Mattermost's dialog picks one (its menus pick one option), so it says
+ * the same sentence of that one policy
+ * (WORKSPACE_EXECUTE_ONE_ON_CALL_POLICY_DESCRIPTIONS).
  */
 export const WORKSPACE_EXECUTE_ON_CALL_POLICY_DESCRIPTIONS: Readonly<
   Record<OnCallPageRecordType, string>
@@ -55,6 +62,27 @@ export function getExecuteOnCallPolicyFormDescription(
   return WORKSPACE_EXECUTE_ON_CALL_POLICY_DESCRIPTIONS[recordType];
 }
 
+// The same sentences, for a form that picks one policy: Mattermost's.
+export const WORKSPACE_EXECUTE_ONE_ON_CALL_POLICY_DESCRIPTIONS: Readonly<
+  Record<OnCallPageRecordType, string>
+> = {
+  [OnCallPageRecordType.Incident]:
+    "The policy you pick pages its people about this incident, level by level, until one of them answers or the incident is resolved.",
+  [OnCallPageRecordType.Alert]:
+    "The policy you pick pages its people about this alert, level by level, until one of them answers or the alert is resolved.",
+  [OnCallPageRecordType.IncidentEpisode]:
+    "The policy you pick pages its people about this incident episode, level by level, until one of them answers or the episode is resolved.",
+  [OnCallPageRecordType.AlertEpisode]:
+    "The policy you pick pages its people about this alert episode, level by level, until one of them answers or the episode is resolved.",
+};
+
+// What a form that picks one policy says under it, for a kind of record.
+export function getExecuteOneOnCallPolicyFormDescription(
+  recordType: OnCallPageRecordType,
+): string {
+  return WORKSPACE_EXECUTE_ONE_ON_CALL_POLICY_DESCRIPTIONS[recordType];
+}
+
 /*
  * SEVERAL POLICIES AT ONCE (#13651).
  *
@@ -66,12 +94,16 @@ export function getExecuteOnCallPolicyFormDescription(
  * and each policy picked gets its own run (WorkspaceMemberActions
  * .executeOnCallPolicies). So the sentence above says "each policy you
  * pick", in the Dashboard's words. Mattermost's dialog picks one: its
- * menu picks a single option (MattermostUtil.getDropdownBlock), and the
- * sentence holds for that one policy too.
+ * menu picks a single option (MattermostUtil.getDropdownBlock), so it
+ * says the same sentence of that one policy
+ * (WORKSPACE_EXECUTE_ONE_ON_CALL_POLICY_DESCRIPTIONS).
  *
  * What a chat then says, and where (Slack only to the person, Microsoft
  * Teams in the conversation):
  *
+ *   - The record resolved already: who resolved it, so no on-call policy
+ *     was started (WorkspaceLatePress.ExecuteOnCallPolicy), once for all
+ *     the policies picked.
  *   - Every policy started: Slack nothing more, as for any form it
  *     closes; Microsoft Teams "On-call policy started." or "3 on-call
  *     policies started.", as the Dashboard's dialog says it.
@@ -157,6 +189,30 @@ export function isOnCallPolicyRefusal(error: unknown): error is Error {
     error instanceof PaymentRequiredException ||
     WorkspaceProductRefusal.isRefusal(error)
   );
+}
+
+/*
+ * Logs what kept a picked policy from starting that was not a refusal:
+ * OneUptime's own fault, for an operator, while the person is told to try
+ * again (ON_CALL_POLICY_NOT_STARTED_FAULT). A refusal is theirs to read.
+ * For several picked: one picked and refused is thrown, and logged where
+ * the chat logs any press that failed.
+ */
+export function logOnCallPolicyFaults(data: {
+  execution: WorkspaceOnCallPoliciesExecution;
+  // Where the policies were picked: "Slack", "Microsoft Teams".
+  chat: string;
+}): void {
+  for (const notStarted of data.execution.notStarted) {
+    if (isOnCallPolicyRefusal(notStarted.error)) {
+      continue;
+    }
+
+    logger.error(
+      `Could not start on-call policy ${notStarted.policyId.toString()} picked in ${data.chat}`,
+    );
+    logger.error(notStarted.error);
+  }
 }
 
 // Why a policy was not started, as the person is told it.

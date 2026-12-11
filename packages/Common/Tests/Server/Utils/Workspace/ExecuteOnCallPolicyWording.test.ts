@@ -32,7 +32,9 @@ import SlackUtil from "../../../../Server/Utils/Workspace/Slack/Slack";
 import WorkspaceActionAuthorization from "../../../../Server/Utils/Workspace/WorkspaceActionAuthorization";
 import {
   getExecuteOnCallPolicyFormDescription,
+  getExecuteOneOnCallPolicyFormDescription,
   WORKSPACE_EXECUTE_ON_CALL_POLICY_DESCRIPTIONS,
+  WORKSPACE_EXECUTE_ONE_ON_CALL_POLICY_DESCRIPTIONS,
 } from "../../../../Server/Utils/Workspace/WorkspaceExecuteOnCallPolicyForm";
 import { OnCallPageRecordType } from "../../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
 import {
@@ -674,10 +676,15 @@ describe("the chats' Execute On-Call Policy forms say how long the policy pages 
       .mockResolvedValue([policy] as never);
   }
 
-  test("the table holds every record's sentence, and only those", () => {
-    expect(
-      Object.keys(WORKSPACE_EXECUTE_ON_CALL_POLICY_DESCRIPTIONS).sort(),
-    ).toEqual(Object.values(OnCallPageRecordType).sort());
+  test("the tables hold every record's sentence, and only those", () => {
+    for (const table of [
+      WORKSPACE_EXECUTE_ON_CALL_POLICY_DESCRIPTIONS,
+      WORKSPACE_EXECUTE_ONE_ON_CALL_POLICY_DESCRIPTIONS,
+    ]) {
+      expect(Object.keys(table).sort()).toEqual(
+        Object.values(OnCallPageRecordType).sort(),
+      );
+    }
   });
 
   test.each(FORM_RECORDS)(
@@ -687,12 +694,8 @@ describe("the chats' Execute On-Call Policy forms say how long the policy pages 
         form.recordType,
       );
 
+      // Slack's and Microsoft Teams' forms pick one or several, as it does (#13651).
       expect(sentence).toBe(EXECUTE_ON_CALL_POLICY_WORDS[form.recordType].open);
-      /*
-       * Of each policy picked: Slack's and Microsoft Teams' forms pick one
-       * or several, as the Dashboard's dialog does (#13651), and
-       * Mattermost's one, of which it holds too.
-       */
       expect(sentence).toMatch(/^Each policy you pick pages its people /);
       // It names the record, and when the paging ends.
       expect(sentence).toContain(`about this ${form.record},`);
@@ -702,24 +705,38 @@ describe("the chats' Execute On-Call Policy forms say how long the policy pages 
   );
 
   test.each(FORM_RECORDS)(
+    "$record: Mattermost's dialog, which picks one policy, says the same sentence of that one",
+    (form: FormRecord) => {
+      expect(getExecuteOneOnCallPolicyFormDescription(form.recordType)).toBe(
+        EXECUTE_ON_CALL_POLICY_WORDS[form.recordType].open.replace(
+          /^Each policy you pick /,
+          "The policy you pick ",
+        ),
+      );
+    },
+  );
+
+  test.each(FORM_RECORDS)(
     "$record: the sentence holds on an acknowledged record too - it never says the record is open",
     (form: FormRecord) => {
-      const sentence: string = getExecuteOnCallPolicyFormDescription(
-        form.recordType,
-      );
-
-      expect(sentence).not.toMatch(/acknowledged|nobody|not yet/i);
-      // The Dashboard's acknowledged sentence says the same about paging.
-      expect(
-        EXECUTE_ON_CALL_POLICY_WORDS[form.recordType].acknowledged,
-      ).toContain(sentence.slice(sentence.indexOf("level by level")));
+      for (const sentence of [
+        getExecuteOnCallPolicyFormDescription(form.recordType),
+        getExecuteOneOnCallPolicyFormDescription(form.recordType),
+      ]) {
+        expect(sentence).not.toMatch(/acknowledged|nobody|not yet/i);
+        // The Dashboard's acknowledged sentence says the same about paging.
+        expect(
+          EXECUTE_ON_CALL_POLICY_WORDS[form.recordType].acknowledged,
+        ).toContain(sentence.slice(sentence.indexOf("level by level")));
+      }
     },
   );
 
   test("every sentence fits Mattermost's help text whole, and Slack's hint", () => {
-    for (const sentence of Object.values(
-      WORKSPACE_EXECUTE_ON_CALL_POLICY_DESCRIPTIONS,
-    )) {
+    for (const sentence of [
+      ...Object.values(WORKSPACE_EXECUTE_ON_CALL_POLICY_DESCRIPTIONS),
+      ...Object.values(WORKSPACE_EXECUTE_ONE_ON_CALL_POLICY_DESCRIPTIONS),
+    ]) {
       expect({
         sentence,
         fits: sentence.length <= MattermostUtil.DIALOG_HELP_TEXT_MAX_LENGTH,
@@ -871,7 +888,7 @@ describe("the chats' Execute On-Call Policy forms say how long the policy pages 
       expect(elements[0]).toMatchObject({
         name: MATTERMOST_ON_CALL_POLICY_FIELD,
         display_name: "On-Call Policy",
-        help_text: getExecuteOnCallPolicyFormDescription(form.recordType),
+        help_text: getExecuteOneOnCallPolicyFormDescription(form.recordType),
       });
     },
   );

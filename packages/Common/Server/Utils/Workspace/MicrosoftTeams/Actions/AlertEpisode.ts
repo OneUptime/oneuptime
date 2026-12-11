@@ -385,7 +385,10 @@ export default class MicrosoftTeamsAlertEpisodeActions {
         await MicrosoftTeamsExecuteOnCallPolicies.execute({
           turnContext: turnContext,
           props: databaseProps,
-          event: { type: WorkspaceEventType.AlertEpisode, id: new ObjectID(actionValue) },
+          event: {
+            type: WorkspaceEventType.AlertEpisode,
+            id: new ObjectID(actionValue),
+          },
           action: "execute an on-call policy for this alert episode",
           policyIds: policyIds,
         });

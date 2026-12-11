@@ -61,10 +61,7 @@ import type { OnCallPersonPageRecordKind } from "../OnCall/OnCallPersonPageAnswe
 import WorkspaceActionAuthorization, {
   WorkspaceActionResource,
 } from "./WorkspaceActionAuthorization";
-import {
-  WorkspaceOnCallPoliciesExecution,
-  isOnCallPolicyRefusal,
-} from "./WorkspaceExecuteOnCallPolicyForm";
+import { WorkspaceOnCallPoliciesExecution } from "./WorkspaceExecuteOnCallPolicyForm";
 import logger from "../Logger";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 
@@ -952,11 +949,11 @@ export default class WorkspaceMemberActions {
    * so somebody on call in two of them is paged by each, as when the
    * policies are started one at a time. A policy picked twice starts once.
    *
-   * The record is read once, as the member, for them all: one they may not
-   * read is refused before anyone is paged. After that, nothing a policy
-   * is refused with is thrown: says which started and which did not, each
-   * with its name as the member reads it and what refused it, for the chat
-   * to tell them. What is not a refusal is logged too.
+   * Handed the record as the member's check read it (authorize), every
+   * run is made from that one read. Nothing a policy is refused with is
+   * thrown: says which started and which did not, each with its name as
+   * the member reads it and what refused it, for the chat to tell them
+   * (and to log what is not a refusal: logOnCallPolicyFaults).
    */
   @CaptureSpan()
   public static async executeOnCallPolicies(data: {
@@ -964,44 +961,39 @@ export default class WorkspaceMemberActions {
     onCallDutyPolicyIds: Array<ObjectID>;
     props: DatabaseCommonInteractionProps;
   }): Promise<WorkspaceOnCallPoliciesExecution> {
-    const event: WorkspaceEventRecord = await this.getEventRecord({
-      event: data.event,
-      props: data.props,
-    });
     const execution: WorkspaceOnCallPoliciesExecution = {
       started: [],
       notStarted: [],
     };
+    const policyIds: Array<ObjectID> = [];
     const seen: Set<string> = new Set<string>();
 
     for (const policyId of data.onCallDutyPolicyIds) {
-      if (seen.has(policyId.toString())) {
-        continue;
+      if (!seen.has(policyId.toString())) {
+        seen.add(policyId.toString());
+        policyIds.push(policyId);
       }
+    }
 
-      seen.add(policyId.toString());
-
+    for (const policyId of policyIds) {
       try {
         await this.executeOnCallPolicy({
-          event: event,
+          event: data.event,
           onCallDutyPolicyId: policyId,
           props: data.props,
         });
         execution.started.push(policyId);
       } catch (error) {
-        if (!isOnCallPolicyRefusal(error)) {
-          logger.error(
-            `Could not start on-call policy ${policyId.toString()} from a chat`,
-          );
-          logger.error(error);
-        }
-
         execution.notStarted.push({
           policyId: policyId,
-          name: await this.readOnCallPolicyName({
-            policyId: policyId,
-            props: data.props,
-          }),
+          // One picked is told by its refusal alone: no name to read.
+          name:
+            policyIds.length > 1
+              ? await this.readOnCallPolicyName({
+                  policyId: policyId,
+                  props: data.props,
+                })
+              : null,
           error: error,
         });
       }

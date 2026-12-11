@@ -1,6 +1,8 @@
 import SlackActionAnswer, { SlackAnswerPlace } from "./Answer";
 import { SlackRequest } from "./Auth";
-import SlackActionAuthorization, { SlackAuthorizedEvent } from "./Authorization";
+import SlackActionAuthorization, {
+  SlackAuthorizedEvent,
+} from "./Authorization";
 import OnCallDutyPolicyExecutionLog from "../../../../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import ObjectID from "../../../../../Types/ObjectID";
 import OnCallDutyPolicyService from "../../../../Services/OnCallDutyPolicyService";
@@ -10,6 +12,7 @@ import { WorkspaceActionResource } from "../../WorkspaceActionAuthorization";
 import {
   WorkspaceOnCallPoliciesExecution,
   getOnCallPoliciesNotStartedAnswer,
+  logOnCallPolicyFaults,
 } from "../../WorkspaceExecuteOnCallPolicyForm";
 import WorkspaceMemberActions, {
   WorkspaceEvent,
@@ -100,6 +103,8 @@ export default class SlackExecuteOnCallPolicies {
         if (data.policyIds.length === 1) {
           throw execution.notStarted[0]!.error;
         }
+
+        logOnCallPolicyFaults({ execution: execution, chat: "Slack" });
 
         const place: SlackAnswerPlace | null = SlackActionAnswer.getPlace(
           data.requester,

@@ -6,11 +6,13 @@ import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/Da
 import ObjectID from "../../../../../Types/ObjectID";
 import OnCallDutyPolicyService from "../../../../Services/OnCallDutyPolicyService";
 import CaptureSpan from "../../../Telemetry/CaptureSpan";
+import { WorkspaceLatePress } from "../../WorkspaceActionAnswers";
 import { WorkspaceActionResource } from "../../WorkspaceActionAuthorization";
 import {
   WorkspaceOnCallPoliciesExecution,
   getOnCallPoliciesNotStartedAnswer,
   getOnCallPoliciesStartedText,
+  logOnCallPolicyFaults,
 } from "../../WorkspaceExecuteOnCallPolicyForm";
 import WorkspaceMemberActions, {
   WorkspaceEvent,
@@ -27,6 +29,9 @@ import WorkspaceMemberActions, {
  *   - The member is asked first, as for any press: may they start a run
  *     for this record, and read every policy picked. A refusal is thrown,
  *     for the card's press to answer as it answers any (nobody is paged).
+ *   - On a record that is resolved already, they are told who resolved it
+ *     (WorkspaceLatePress.ExecuteOnCallPolicy), as Slack tells them, and
+ *     nobody is paged: not one refusal per policy picked.
  *   - Then each policy is started, as the member
  *     (WorkspaceMemberActions.executeOnCallPolicies).
  *   - Every one started: "✅ On-call policy started." or "✅ 3 on-call
@@ -50,19 +55,28 @@ export default class MicrosoftTeamsExecuteOnCallPolicies {
     // The policies picked, each once (readPickedOnCallPolicyIds).
     policyIds: Array<ObjectID>;
   }): Promise<void> {
-    const event: WorkspaceEventRecord = await WorkspaceMemberActions.authorize(
-      {
-        props: data.props,
-        modelType: OnCallDutyPolicyExecutionLog,
-        action: data.action,
-        event: data.event,
-        resources: data.policyIds.map(
-          (policyId: ObjectID): WorkspaceActionResource => {
-            return { service: OnCallDutyPolicyService, id: policyId };
-          },
-        ),
-      },
-    );
+    const event: WorkspaceEventRecord = await WorkspaceMemberActions.authorize({
+      props: data.props,
+      modelType: OnCallDutyPolicyExecutionLog,
+      action: data.action,
+      event: data.event,
+      resources: data.policyIds.map(
+        (policyId: ObjectID): WorkspaceActionResource => {
+          return { service: OnCallDutyPolicyService, id: policyId };
+        },
+      ),
+    });
+
+    // Resolved already: nobody is paged, and the person is told why.
+    if ((await WorkspaceMemberActions.getStanding(event)).isResolved) {
+      await MicrosoftTeamsActionAnswer.replyAlready({
+        turnContext: data.turnContext,
+        event: event,
+        press: WorkspaceLatePress.ExecuteOnCallPolicy,
+      });
+
+      return;
+    }
 
     /*
      * Executed by the member, as the dashboard's Execute On-Call Policy
@@ -80,6 +94,8 @@ export default class MicrosoftTeamsExecuteOnCallPolicies {
     if (data.policyIds.length === 1 && execution.notStarted.length === 1) {
       throw execution.notStarted[0]!.error;
     }
+
+    logOnCallPolicyFaults({ execution: execution, chat: "Microsoft Teams" });
 
     if (execution.notStarted.length === 0) {
       await MicrosoftTeamsReplies.sendBestEffort(

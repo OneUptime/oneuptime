@@ -393,7 +393,10 @@ export default class MicrosoftTeamsIncidentEpisodeActions {
         await MicrosoftTeamsExecuteOnCallPolicies.execute({
           turnContext: turnContext,
           props: databaseProps,
-          event: { type: WorkspaceEventType.IncidentEpisode, id: new ObjectID(actionValue) },
+          event: {
+            type: WorkspaceEventType.IncidentEpisode,
+            id: new ObjectID(actionValue),
+          },
           action: "execute an on-call policy for this incident episode",
           policyIds: policyIds,
         });

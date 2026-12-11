@@ -2008,6 +2008,67 @@ describe("when several policies page", () => {
   });
 
   /*
+   * Slack's and Microsoft Teams' Execute On-Call Policy pick one policy or
+   * several too (#13651): each picked pages its own people, and one that
+   * cannot start leaves the others started and is named, with why - in a
+   * message only the person sees in Slack, in the reply on Teams.
+   * Mattermost's dialog still picks one, and its page says what that one
+   * does.
+   */
+  it("says on the chat pages that Slack and Microsoft Teams pick one or more policies, and Mattermost one", () => {
+    expect(english("workspace-connections/slack")).toContain(
+      "and offers the live on-call policies you may read, to pick one or more. Each policy you pick pages its people until one of them answers or the incident, alert or episode is resolved, even when somebody acknowledged it already, and the form says so under its list. If one cannot start, the others still do, and a message only you see names it, with why.",
+    );
+    expect(english("workspace-connections/microsoft-teams")).toContain(
+      "and offers the live on-call policies the person may read, to pick one or more. Each policy picked pages its people until one of them answers or the incident, alert or episode is resolved, even when somebody acknowledged it already, and the card says so under its list. If one cannot start, the others still do, and the reply names it, with why.",
+    );
+    expect(english("workspace-connections/mattermost")).toContain(
+      "The policy that **Execute On-Call Policy** starts pages its people until one of them answers or the incident, alert or episode is resolved",
+    );
+
+    for (const record of [
+      "Incident",
+      "Alert",
+      "IncidentEpisode",
+      "AlertEpisode",
+    ]) {
+      // Slack's modal and Teams' card: a pick of several.
+      for (const [chat, several] of [
+        [
+          "Slack",
+          "// One policy or several, each started (#13651).\n      multiSelect: true,",
+        ],
+        [
+          "MicrosoftTeams",
+          "// One policy or several, each started (#13651).\n          isMultiSelect: true,",
+        ],
+      ] as const) {
+        expect({
+          chat,
+          record,
+          several: readCommonSource(
+            `Server/Utils/Workspace/${chat}/Actions/${record}.ts`,
+          ).includes(several),
+        }).toEqual({ chat, record, several: true });
+      }
+    }
+
+    // One that cannot start leaves the others started, and is named.
+    const form: string = readCommonSource(
+      "Server/Utils/Workspace/WorkspaceExecuteOnCallPolicyForm.ts",
+    );
+    expect(form).toContain("on-call policies were not started:");
+    expect(form).toContain("on-call policies were started.");
+
+    // Mattermost's dialog picks one, and says so of that one.
+    const mattermost: string = readCommonSource(
+      "Server/Utils/Workspace/Mattermost/MattermostActions.ts",
+    );
+    expect(mattermost).toContain('label: "On-Call Policy",');
+    expect(mattermost).toContain("getExecuteOneOnCallPolicyFormDescription(");
+  });
+
+  /*
    * A policy started by hand's notifications said what an automatic run's
    * say - "A new incident has been created" - from nobody (#7838): they now
    * name who started which policy, and carry the message a page from Slack
