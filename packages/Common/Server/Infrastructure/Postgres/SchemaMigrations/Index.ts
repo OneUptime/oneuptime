@@ -1387,6 +1387,7 @@ import { AddAgentlessHostCollection1809350000000 } from "./1809350000000-AddAgen
 import { AddAgentlessHostCollectionIndexesAndKeys1809350010000 } from "./1809350010000-AddAgentlessHostCollectionIndexesAndKeys";
 import { OptimizeAlertAndIncidentCountIndexes1809351000000 } from "./1809351000000-OptimizeAlertAndIncidentCountIndexes";
 import { AddPostmortemMentionedByUserIds1809352000000 } from "./1809352000000-AddPostmortemMentionedByUserIds";
+import { AddEnterpriseLicenseCustomerAccess1809353779000 } from "./1809353779000-AddEnterpriseLicenseCustomerAccess";
 
 export default [
   InitialMigration,
@@ -2778,4 +2779,5 @@ export default [
   AddAgentlessHostCollectionIndexesAndKeys1809350010000,
   OptimizeAlertAndIncidentCountIndexes1809351000000,
   AddPostmortemMentionedByUserIds1809352000000,
+  AddEnterpriseLicenseCustomerAccess1809353779000,
 ];

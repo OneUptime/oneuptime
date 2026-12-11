@@ -286,4 +286,88 @@ export default class EnterpriseLicense extends BaseModel {
     type: ColumnType.Date,
   })
   public legacyUserCountUpdatedAt?: Date = undefined;
+
+  /*
+   * THE PEOPLE AT THE CUSTOMER (#13779).
+   *
+   * Besides the license's email, the other people the customer wants told:
+   * whoever buys it is seldom whoever installs it. They are sent the license
+   * email, its renewal and its expiry reminders, and can open the license
+   * page (ee/Server/LicenseServer/CustomerAccess). Written as the person
+   * types them; the service keeps them as a list of distinct, lower-case
+   * addresses, separated by commas.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.LongText,
+    title: "Other Contacts",
+    description:
+      "More email addresses at the customer, separated by commas. They get the license emails too, and can open the license page.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
+  })
+  public otherContactEmails?: string = undefined;
+
+  /*
+   * Whether the customer is still to be sent their license email: the email
+   * with their license page, the key and how to apply it. A license made
+   * through the Admin Dashboard or the API is, unless whoever made it said
+   * not to (EnterpriseLicenseService.onBeforeCreate); a license from before
+   * this column never is, so nobody is sent a "your license is ready" email
+   * for a license they have had for a year. The license server's job sends
+   * it and clears this.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Email License to Customer",
+    description:
+      "Email the customer a link to their license page, with the key and how to apply it. Cleared once the email is sent.",
+    defaultValue: false,
+  })
+  @Column({
+    nullable: false,
+    type: ColumnType.Boolean,
+    default: false,
+  })
+  public isLicenseEmailPending?: boolean = undefined;
+
+  /*
+   * The expiry the customer was last told about: by their license email, or
+   * by the email that told them it was renewed. When the license's expiry
+   * moves past it, the customer is told again. Empty until the license
+   * server first sees the license; it then starts from the expiry the
+   * license has, so a license from before this column is not "renewed".
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Customer Told Of Expiry",
+    description:
+      "The expiry date the customer was last emailed about. A later expiry is emailed to them as a renewal.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public customerNotifiedExpiresAt?: Date = undefined;
 }

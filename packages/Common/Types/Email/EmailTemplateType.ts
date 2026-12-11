@@ -247,6 +247,14 @@ enum EmailTemplateType {
 
   EnterpriseLicenseUserLimitBreach = "EnterpriseLicenseUserLimitBreach.hbs",
   EnterpriseLicenseExpiryReminder = "EnterpriseLicenseExpiryReminder.hbs",
+  /*
+   * To the people at an Enterprise license's customer, from OneUptime Cloud
+   * (ee/Server/LicenseServer/CustomerAccess, #13779): their new license and
+   * the link to its page, its renewal, and a link to the page they asked for.
+   */
+  EnterpriseLicenseReady = "EnterpriseLicenseReady.hbs",
+  EnterpriseLicenseRenewed = "EnterpriseLicenseRenewed.hbs",
+  EnterpriseLicensePageLink = "EnterpriseLicensePageLink.hbs",
 
   /*
    * A published OneUptime security advisory affects the version this
