@@ -27,6 +27,13 @@ function source(relativePath: string): string {
   return fs.readFileSync(path.join(SERVER, relativePath), "utf8");
 }
 
+const WHITESPACE_RUN: RegExp = /\s+/g;
+
+// Code as it reads, whatever lines its formatter breaks it across.
+function oneLine(code: string): string {
+  return code.replace(WHITESPACE_RUN, " ");
+}
+
 // The body of a method of a source file: from its name to the next method.
 function methodBody(text: string, signature: string): string {
   const start: number = text.indexOf(signature);
@@ -82,10 +89,12 @@ describe("a record's state change refreshes its channels' topic", () => {
     expect(topic).toBeGreaterThan(card);
     // In the same block: nothing but the card's call between them.
     expect(text.slice(card, topic).split("});").length).toBe(2);
-    expect(text.slice(topic, topic + 250)).toContain(
+    expect(oneLine(text.slice(topic, topic + 250))).toContain(
       `recordType: WorkspaceLiveMessageAnnouncementRecordType.${recordType},`,
     );
-    expect(text.slice(topic, topic + 250)).toContain(`recordId: ${id},`);
+    expect(oneLine(text.slice(topic, topic + 250))).toContain(
+      `recordId: ${id},`,
+    );
   });
 
   test.each([
@@ -100,7 +109,7 @@ describe("a record's state change refreshes its channels' topic", () => {
       );
 
       expect(loop).toBeGreaterThan(-1);
-      expect(text.slice(loop, loop + 250)).toContain(
+      expect(oneLine(text.slice(loop, loop + 250))).toContain(
         `recordType: WorkspaceLiveMessageAnnouncementRecordType.${recordType},`,
       );
     },
@@ -141,7 +150,7 @@ describe("an edit of a record's title or severity refreshes its channels' topic"
 
     expect(call).toBeGreaterThan(-1);
 
-    const args: string = body.slice(call, call + 400);
+    const args: string = oneLine(body.slice(call, call + 400));
 
     expect(args).toContain(
       `recordType: WorkspaceLiveMessageAnnouncementRecordType.${recordType},`,
@@ -176,8 +185,10 @@ describe("a change of who holds an incident role refreshes the channels' topic",
 
       const helper: string = methodBody(text, "private refreshChannelTopic(");
 
-      expect(helper).toContain("WorkspaceChannelTopic.refreshInBackground({");
-      expect(helper).toContain(
+      expect(oneLine(helper)).toContain(
+        "WorkspaceChannelTopic.refreshInBackground({",
+      );
+      expect(oneLine(helper)).toContain(
         `recordType: WorkspaceLiveMessageAnnouncementRecordType.${recordType},`,
       );
     },
