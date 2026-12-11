@@ -225,10 +225,13 @@ export class Service extends DatabaseService<Model> {
       return { updateBy, carryForward: null };
     }
 
-    // Validate against each existing profile being updated.
-    const existingProfiles: Array<Model> = await this.findBy({
-      query: updateBy.query,
-      select: {
+    /*
+     * Validate against each profile the update writes - the ones its caller
+     * may write, read and held to (findRowsAndHoldUpdateToThem) - so the
+     * profiles checked are the profiles written.
+     */
+    const existingProfiles: Array<Model> =
+      await this.findRowsAndHoldUpdateToThem(updateBy, {
         _id: true,
         protocol: true,
         authMethod: true,
@@ -243,13 +246,7 @@ export class Service extends DatabaseService<Model> {
         isSnmpV3AuthKeySet: true,
         snmpV3PrivProtocol: true,
         isSnmpV3PrivKeySet: true,
-      },
-      limit: LIMIT_MAX,
-      skip: 0,
-      props: {
-        isRoot: true,
-      },
-    });
+      });
 
     const flagUpdates: Array<SecretFlagsUpdate> = [];
 

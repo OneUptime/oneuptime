@@ -1245,15 +1245,16 @@ export class Service extends ProjectReferencesService<Model> {
       undefined;
 
     if (HostCollectionRules.hasProbeSettingWrite(updateBy.data)) {
-      const savedHosts: Array<SavedHostCollectionState> = await this.findBy({
-        query: updateBy.query,
-        select: HOST_COLLECTION_SAVED_SELECT as Select<Model>,
-        limit: LIMIT_MAX,
-        skip: 0,
-        props: {
-          isRoot: true,
-        },
-      });
+      /*
+       * The hosts the update writes - the ones its caller may write, read
+       * and held to (findRowsAndHoldUpdateToThem) - so the hosts whose
+       * probe settings are checked are the hosts written.
+       */
+      const savedHosts: Array<SavedHostCollectionState> =
+        await this.findRowsAndHoldUpdateToThem(
+          updateBy,
+          HOST_COLLECTION_SAVED_SELECT as Select<Model>,
+        );
 
       hostCollectionChanges = await HostCollectionRules.checkUpdate({
         updateBy,
