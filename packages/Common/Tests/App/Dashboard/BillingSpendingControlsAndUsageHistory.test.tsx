@@ -14,6 +14,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import type { SpyInstance } from "jest-mock";
 import React from "react";
 import { MemoryRouter } from "react-router-dom";
 import TelemetrySpendingGuardrailsCard, {
@@ -299,7 +300,7 @@ describe("summarizeActiveDailyBudgets and TelemetrySpendingGuardrailsCard", () =
       )
       .mockResolvedValue(makeBudgetStatus({ logsGB: 50 }));
 
-    const navigateSpy: jest.SpyInstance = jest
+    const navigateSpy: SpyInstance<typeof Navigation.navigate> = jest
       .spyOn(Navigation, "navigate")
       .mockImplementation(() => {});
 

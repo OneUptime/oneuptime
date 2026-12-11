@@ -579,7 +579,7 @@ describe("OnCallPolicyRunMessage.refresh", () => {
 
     expect(
       syncSpy.mock.calls
-        .map((call: [ObjectID]): string => {
+        .map((call: Parameters<typeof OnCallPolicyRunMessage.syncRun>): string => {
           return call[0].toString();
         })
         .sort(),

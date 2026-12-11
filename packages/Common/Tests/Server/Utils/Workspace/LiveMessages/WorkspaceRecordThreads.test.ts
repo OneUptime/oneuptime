@@ -83,7 +83,7 @@ function makeRule(data: {
   id?: ObjectID;
   workspaceType?: WorkspaceType;
   eventType?: NotificationRuleEventType;
-  rule: Partial<IncidentNotificationRule>;
+  rule: Partial<IncidentNotificationRule> | Partial<BaseNotificationRule>;
 }): WorkspaceNotificationRule {
   const row: WorkspaceNotificationRule = new WorkspaceNotificationRule();
   row.id = data.id || ObjectID.generate();
@@ -302,7 +302,12 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
 
       jest
         .spyOn(IncidentService, "getWorkspaceChannelForIncident")
-        .mockImplementation(async (args: { workspaceType: WorkspaceType }) => {
+        .mockImplementation(
+          async (
+            args: Parameters<
+              typeof IncidentService.getWorkspaceChannelForIncident
+            >[0],
+          ) => {
           return (data.recordChannels || []).filter(
             (c: {
               id: string;
@@ -385,9 +390,11 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
                 return row.id?.toString() === args.id.toString();
               });
             if (target && args.data.messageData) {
-              target.messageData = args.data.messageData;
+              target.messageData = args.data
+                .messageData as WorkspaceLiveMessage["messageData"];
             }
-            return target || new WorkspaceLiveMessage();
+            // updateOneById answers how many rows it updated.
+            return target ? 1 : 0;
           },
         );
 
@@ -1099,7 +1106,7 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
         typeof WorkspaceLiveMessageService.updateOneById
       > = jest
         .spyOn(WorkspaceLiveMessageService, "updateOneById")
-        .mockResolvedValue(existingRow);
+        .mockResolvedValue(1);
 
       await WorkspaceRecordThreads.recordRootsAfterSend({
         projectId: PROJECT_ID,
@@ -1148,7 +1155,6 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
         accessToken: "mm-token",
         teamId: MATTERMOST_TEAM_ID,
         botUserId: "f".repeat(26),
-        signingSecret: "secret",
       });
 
       jest.spyOn(MattermostUtil, "findChannelByName").mockResolvedValue({
@@ -1157,6 +1163,7 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
         displayName: "Incidents",
         teamId: MATTERMOST_TEAM_ID,
         type: "O",
+        workspaceType: WorkspaceType.Mattermost,
       });
 
       const postedBodies: Array<JSONObject> = [];
@@ -1535,7 +1542,7 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
         typeof WorkspaceLiveMessageService.updateOneById
       > = jest
         .spyOn(WorkspaceLiveMessageService, "updateOneById")
-        .mockResolvedValue(kept!);
+        .mockResolvedValue(1);
 
       await WorkspaceLiveMessages.updateKept({
         keptMessage: kept!,
