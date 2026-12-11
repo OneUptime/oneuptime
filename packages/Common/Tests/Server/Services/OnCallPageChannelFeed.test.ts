@@ -272,7 +272,7 @@ function markdowns(): Array<string> {
   });
 }
 
-describe("a page sent names the channels its notifications went out by", () => {
+describe("a page sent names the channels its notifications are going out by", () => {
   beforeEach(() => {
     line = lineOf({
       status: OnCallDutyExecutionLogTimelineStatus.NotificationSent,
@@ -280,7 +280,7 @@ describe("a page sent names the channels its notifications went out by", () => {
     });
   });
 
-  test("each one that went out - sending or sent - and not the one that could not be sent", async () => {
+  test("each one on its way or out - sending or sent - and not the one that could not be sent: the page is under way", async () => {
     notificationOf({
       minutes: 0,
       status: UserNotificationStatus.Sent,
@@ -301,7 +301,7 @@ describe("a page sent names the channels its notifications went out by", () => {
     await lineEntry();
 
     expect(markdowns()).toEqual([
-      `${POLICY_MD} paged **Ana Lopez** via SMS and email at ${RULE_MD}.`,
+      `${POLICY_MD} is paging **Ana Lopez** via SMS and email at ${RULE_MD}.`,
     ]);
     expect(entries[0]!.color).toEqual(Green500);
     expect(markdowns()[0]).not.toContain("+1555");
@@ -327,7 +327,7 @@ describe("a page sent names the channels its notifications went out by", () => {
     await lineEntry();
 
     expect(markdowns()).toEqual([
-      `${POLICY_MD} paged **Ana Lopez** at ${RULE_MD}.`,
+      `${POLICY_MD} is paging **Ana Lopez** at ${RULE_MD}.`,
     ]);
   });
 
@@ -354,12 +354,12 @@ describe("a page sent names the channels its notifications went out by", () => {
       [
         "alert",
         "OnCallPolicy",
-        `${POLICY_MD} paged **Ana Lopez** via push notification at ${RULE_MD}.`,
+        `${POLICY_MD} is paging **Ana Lopez** via push notification at ${RULE_MD}.`,
       ],
       [
         "alertEpisode",
         "OnCallNotification",
-        `${POLICY_MD} paged **Ana Lopez** via push notification at ${RULE_MD}.`,
+        `${POLICY_MD} is paging **Ana Lopez** via push notification at ${RULE_MD}.`,
       ],
     ]);
   });
@@ -378,7 +378,87 @@ describe("a page sent names the channels its notifications went out by", () => {
     await lineEntry();
 
     expect(markdowns()).toEqual([
-      "Workflow **Page SRE** paged **Ana Lopez** via push notification.",
+      "Workflow **Page SRE** is paging **Ana Lopez** via push notification.",
+    ]);
+  });
+});
+
+/*
+ * REGRESSION (#13776): a page's entry is written the moment its
+ * notifications are handed to their senders, before any provider answers -
+ * yet it said "paged Ana Lopez via SMS and email", and when the mail server
+ * then refused the email, the next entry, in the same minute, said "could
+ * not page Ana Lopez via email". The first now says the page is under way,
+ * and the second what became of the email.
+ */
+describe("REGRESSION #13776: a page whose email cannot be sent as it goes out", () => {
+  test("its entry says the page is under way, then the next says the email could not be sent - never that the email reached them", async () => {
+    line = lineOf({
+      status: OnCallDutyExecutionLogTimelineStatus.NotificationSent,
+      statusMessage: ON_CALL_PAGE_SENT_STATUS_MESSAGE,
+    });
+    notificationOf({
+      minutes: 0,
+      status: UserNotificationStatus.Sending,
+      method: "userSmsId",
+    });
+    const email: UserOnCallLogTimeline = notificationOf({
+      minutes: 0,
+      status: UserNotificationStatus.Sending,
+      method: "userEmailId",
+    });
+
+    // Both are with their senders as Ana's step is marked sent.
+    await lineEntry();
+
+    // The mail server refuses the email a second later.
+    email.status = UserNotificationStatus.Error;
+    email.statusMessage =
+      "Could not send email to ana@example.com: 550 mailbox unavailable.";
+    await notificationEntry(email, OnCallPageNotificationEvent.Failed);
+
+    expect(markdowns()).toEqual([
+      `${POLICY_MD} is paging **Ana Lopez** via SMS and email at ${RULE_MD}.`,
+      `${POLICY_MD} could not page **Ana Lopez** via email at ${RULE_MD}.`,
+    ]);
+    expect(
+      entries.map((entry: Entry) => {
+        return entry.color;
+      }),
+    ).toEqual([Green500, Red500]);
+
+    for (const markdown of markdowns()) {
+      // Neither says the page reached her, nor why the email failed.
+      expect(markdown).not.toContain("paged **Ana Lopez**");
+      expect(markdown).not.toContain("ana@example.com");
+      expect(markdown).not.toContain("550");
+    }
+  });
+
+  test("so does a direct page's", async () => {
+    line = lineOf({
+      isDirectPage: true,
+      status: OnCallDutyExecutionLogTimelineStatus.NotificationSent,
+    });
+    notificationOf({
+      minutes: 0,
+      status: UserNotificationStatus.Sending,
+      method: "userSmsId",
+    });
+    const email: UserOnCallLogTimeline = notificationOf({
+      minutes: 0,
+      status: UserNotificationStatus.Sending,
+      method: "userEmailId",
+    });
+
+    await lineEntry();
+
+    email.status = UserNotificationStatus.Error;
+    await notificationEntry(email, OnCallPageNotificationEvent.Failed);
+
+    expect(markdowns()).toEqual([
+      "Workflow **Page SRE** is paging **Ana Lopez** via SMS and email.",
+      "Workflow **Page SRE** could not page **Ana Lopez** via email.",
     ]);
   });
 });
@@ -500,7 +580,7 @@ describe("a notification after the page's own entry", () => {
     await notificationEntry(call, OnCallPageNotificationEvent.SentLater);
 
     expect(markdowns()).toEqual([
-      `${POLICY_MD} paged **Ana Lopez** again via phone call at ${RULE_MD}.`,
+      `${POLICY_MD} is paging **Ana Lopez** again via phone call at ${RULE_MD}.`,
     ]);
     expect(entries[0]!.color).toEqual(Green500);
     expect(entries[0]!.eventType).toBe("OnCallPolicy");
@@ -827,7 +907,7 @@ describe("a notification after the page's own entry", () => {
     await notificationEntry(call, OnCallPageNotificationEvent.SentLater);
 
     expect(markdowns()).toEqual([
-      "Workflow **Page SRE** paged **Ana Lopez** again via phone call.",
+      "Workflow **Page SRE** is paging **Ana Lopez** again via phone call.",
     ]);
   });
 

@@ -41,6 +41,8 @@ flowchart TB
 
 Klicka i efteranalysen, under fakta, och skriv. Markera ord för att formatera dem: en meny ovanför dem, eller under dem på en pekskärm, erbjuder **Fet**, **Kursiv**, **Genomstruken**, **Kod** och **Länk**. Rubriker, listor, uppgiftslistor, tabeller och citat är block. Skriv `/` för att lägga till ett block: **Incidentens tidslinje** infogar incidentens tillståndsändringar och anteckningar som en tabell, den äldsta först, och **Avsnitt för efteranalys** de avsnitt som en efteranalys besvarar, från sammanfattningen till lärdomarna, vart och ett med en rad som säger vad som hör hemma där. Så länge efteranalysen är tom erbjuder **Börja med**, under den, samma sak, och dessutom en mall eller ett utkast av OneUptime AI: se [Börja från en mall eller ett AI-utkast](#börja-från-en-mall-eller-ett-ai-utkast).
 
+Klicka på en länk för att följa den: ett kort under den visar vart den leder, och ett klick på adressen öppnar den i en ny flik. Bredvid adressen ändrar **Redigera länk** vart den leder, och **Ta bort länk** lämnar orden kvar som vanlig text. Ctrl+klick (⌘+klick på en Mac) eller ett klick med mittenknappen öppnar en länk direkt, liksom Alt+Enter (⌥↵ på en Mac) med markören i länken. Alla som bara kan läsa efteranalysen öppnar en länk med ett klick.
+
 ### Skriv den tillsammans
 
 Alla som har efteranalysen öppen kan skriva i den samtidigt: varje ändring syns för de andra medan den skrivs, med skribentens markör och namn. Kortets rubrikrad visar vilka fler som har den öppen, och om dina ändringar sparas: **Sparar…** och sedan **Sparad**.

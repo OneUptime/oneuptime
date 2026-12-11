@@ -74,8 +74,11 @@ const STEP_STATUS_SENTENCE_END_PATTERN: RegExp =
 const ALERT_STATUS_SENTENCE_END_PATTERN: RegExp =
   /at escalation rule \*\*Level 1\*\* \(schedule \*\*Weekend Rotation\*\*\)\.$/;
 
-// A person paged by name: "paged **[Alice](...)**".
-const PAGED_SOMEONE_PATTERN: RegExp = /paged \*\*\[/;
+/*
+ * A person paged by name: "is paging **[Alice](...)**" - or, as the feed
+ * said before #13776, "paged **[Alice](...)**".
+ */
+const PAGED_SOMEONE_PATTERN: RegExp = /(?:paged|is paging) \*\*\[/;
 
 // Saved originals, restored in afterEach so suites stay independent.
 const originals: Record<string, any> = {};
@@ -305,6 +308,8 @@ describe("OnCallDutyPolicyExecutionLogTimelineService gap feed entries", () => {
 
       expect(captured).toHaveLength(1);
       expect(captured[0]!.markdown).toMatch(PAGED_SOMEONE_PATTERN);
+      // Written as the page goes out: under way, not known to have arrived (#13776).
+      expect(captured[0]!.markdown).toContain("is paging **[");
       expect(captured[0]!.markdown).toContain("Alice");
       expect(captured[0]!.markdown).toContain("Production Paging");
       expect(captured[0]!.markdown).toContain("escalation rule **Level 1**");
