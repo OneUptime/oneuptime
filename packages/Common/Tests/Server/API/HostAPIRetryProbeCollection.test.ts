@@ -14,12 +14,16 @@ describe("HostAPI retry-probe-collection (#13575)", () => {
     const api: HostAPI = new HostAPI();
     const expectedPath: string = `${new Host().getCrudApiPath()?.toString()}/:id/${RETRY_PROBE_COLLECTION_ROUTE}`;
 
-    const stack: Array<{ route?: { path?: string; methods?: Record<string, boolean> } }> =
-      (api.getRouter() as unknown as {
-        stack: Array<{
-          route?: { path?: string; methods?: Record<string, boolean> };
-        }>;
-      }).stack || [];
+    const stack: Array<{
+      route?: { path?: string; methods?: Record<string, boolean> };
+    }> =
+      (
+        api.getRouter() as unknown as {
+          stack: Array<{
+            route?: { path?: string; methods?: Record<string, boolean> };
+          }>;
+        }
+      ).stack || [];
 
     const matched: boolean = stack.some(
       (layer: {
