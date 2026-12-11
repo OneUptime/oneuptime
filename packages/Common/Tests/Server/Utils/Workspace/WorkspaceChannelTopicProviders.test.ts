@@ -72,12 +72,11 @@ afterEach(() => {
 });
 
 describe("a Slack channel's topic", () => {
-  let post: SpyInstance;
+  let post: SpyInstance<typeof API.post>;
 
   beforeEach(() => {
-    post = jest
-      .spyOn(API, "post")
-      .mockResolvedValue(slackAnswer({ ok: true }) as never);
+    post = jest.spyOn(API, "post") as unknown as SpyInstance<typeof API.post>;
+    post.mockResolvedValue(slackAnswer({ ok: true }) as never);
   });
 
   test("is set with conversations.setTopic, as the app's bot", async () => {
@@ -89,7 +88,7 @@ describe("a Slack channel's topic", () => {
 
     expect(post).toHaveBeenCalledTimes(1);
 
-    const request: JSONObject = post.mock.calls[0]![0] as JSONObject;
+    const request: JSONObject = post.mock.calls[0]![0] as unknown as JSONObject;
 
     expect(request["url"]!.toString()).toBe(
       "https://slack.com/api/conversations.setTopic",
@@ -157,7 +156,7 @@ describe("a Slack channel's topic", () => {
 
     expect(now).toEqual({ topic: TOPIC, isSetByOneUptime: true });
 
-    const request: JSONObject = post.mock.calls[0]![0] as JSONObject;
+    const request: JSONObject = post.mock.calls[0]![0] as unknown as JSONObject;
 
     expect(request["url"]!.toString()).toBe(
       "https://slack.com/api/conversations.info",
@@ -262,9 +261,9 @@ describe("a Slack channel's topic", () => {
   });
 
   test("reads a topic as it shows: escapes undone, on one line", () => {
-    expect(
-      SlackChannelTopic.normalize("  R&amp;D &lt;ops&gt;\n down  "),
-    ).toBe("R&D <ops> down");
+    expect(SlackChannelTopic.normalize("  R&amp;D &lt;ops&gt;\n down  ")).toBe(
+      "R&D <ops> down",
+    );
     expect(
       SlackChannelTopic.normalize(SlackChannelTopic.escape("R&D <ops>")),
     ).toBe(SlackChannelTopic.normalize("R&D <ops>"));
@@ -281,20 +280,22 @@ describe("a Slack channel's topic", () => {
     });
 
     expect(topic.length).toBeLessThanOrEqual(250);
-    expect(topic.startsWith("Critical Incident · Identified · R&amp;D &lt;-&gt;")).toBe(
-      true,
-    );
+    expect(
+      topic.startsWith("Critical Incident · Identified · R&amp;D &lt;-&gt;"),
+    ).toBe(true);
     expect(topic.endsWith("…")).toBe(true);
   });
 });
 
 describe("a Mattermost channel's header", () => {
-  let callServer: SpyInstance;
+  let callServer: SpyInstance<typeof MattermostUtil.callServer>;
 
   beforeEach(() => {
-    callServer = jest
-      .spyOn(MattermostUtil, "callServer")
-      .mockResolvedValue({} as never);
+    callServer = jest.spyOn(
+      MattermostUtil,
+      "callServer",
+    ) as unknown as SpyInstance<typeof MattermostUtil.callServer>;
+    callServer.mockResolvedValue({} as never);
   });
 
   test("is set with a patch of the channel, as the bot", async () => {
@@ -434,12 +435,13 @@ describe("a Mattermost channel's header", () => {
 });
 
 describe("a Matrix room's topic", () => {
-  let callServer: SpyInstance;
+  let callServer: SpyInstance<typeof MatrixUtil.callServer>;
 
   beforeEach(() => {
-    callServer = jest
-      .spyOn(MatrixUtil, "callServer")
-      .mockResolvedValue({} as never);
+    callServer = jest.spyOn(MatrixUtil, "callServer") as unknown as SpyInstance<
+      typeof MatrixUtil.callServer
+    >;
+    callServer.mockResolvedValue({} as never);
   });
 
   test("is set as the room's m.room.topic state, as the bot", async () => {

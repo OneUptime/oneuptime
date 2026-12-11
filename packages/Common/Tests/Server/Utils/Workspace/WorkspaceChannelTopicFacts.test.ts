@@ -91,11 +91,13 @@ function primaryRole(name: string = "Incident Commander"): IncidentRole {
 }
 
 let channelState: WorkspaceRecordChannelState | null;
-let readChannels: SpyInstance;
-let findRole: SpyInstance;
-let findMember: SpyInstance;
-let findEpisodeMember: SpyInstance;
-let getText: SpyInstance;
+let readChannels: SpyInstance<typeof WorkspaceRecordChannels.read>;
+let findRole: SpyInstance<typeof IncidentRoleService.findOneBy>;
+let findMember: SpyInstance<typeof IncidentMemberService.findOneBy>;
+let findEpisodeMember: SpyInstance<
+  typeof IncidentEpisodeRoleMemberService.findOneBy
+>;
+let getText: SpyInstance<typeof FeedPersonName.getText>;
 
 beforeEach(() => {
   channelState = state({});
@@ -183,12 +185,14 @@ describe("what an incident's channel topic says", () => {
       recordId: RECORD_ID,
     });
 
-    expect(
-      (findRole.mock.calls[0]![0] as { query: unknown }).query,
-    ).toEqual({ projectId: PROJECT_ID, isPrimaryRole: true });
-    expect(
-      (findMember.mock.calls[0]![0] as { query: unknown }).query,
-    ).toEqual({ incidentId: RECORD_ID, incidentRoleId: ROLE_ID });
+    expect((findRole.mock.calls[0]![0] as { query: unknown }).query).toEqual({
+      projectId: PROJECT_ID,
+      isPrimaryRole: true,
+    });
+    expect((findMember.mock.calls[0]![0] as { query: unknown }).query).toEqual({
+      incidentId: RECORD_ID,
+      incidentRoleId: ROLE_ID,
+    });
   });
 
   test("names the role as the project does", async () => {
@@ -266,7 +270,9 @@ describe("what an incident's channel topic says", () => {
 
 describe("what other records' channel topics say", () => {
   test("an incident episode's: its commander from the episode's own roles", async () => {
-    channelState = state({ eventType: NotificationRuleEventType.IncidentEpisode });
+    channelState = state({
+      eventType: NotificationRuleEventType.IncidentEpisode,
+    });
     const episode: IncidentEpisode = new IncidentEpisode();
     episode.incidentSeverity = new IncidentSeverity();
     episode.incidentSeverity.name = "Major Incident";

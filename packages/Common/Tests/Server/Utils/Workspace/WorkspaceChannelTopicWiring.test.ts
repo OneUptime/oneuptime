@@ -48,7 +48,11 @@ function methodBody(text: string, signature: string): string {
 
 describe("a record's state change refreshes its channels' topic", () => {
   test.each([
-    ["Services/IncidentStateTimelineService.ts", "Incident", "createdItem.incidentId"],
+    [
+      "Services/IncidentStateTimelineService.ts",
+      "Incident",
+      "createdItem.incidentId",
+    ],
     ["Services/AlertStateTimelineService.ts", "Alert", "createdItem.alertId"],
     [
       "Services/IncidentEpisodeStateTimelineService.ts",
@@ -87,21 +91,34 @@ describe("a record's state change refreshes its channels' topic", () => {
   test.each([
     ["Utils/Incident/IncidentStatesChange.ts", "Incident", "incidentIds"],
     ["Utils/Alert/AlertStatesChange.ts", "Alert", "alertIds"],
-  ])("%s, for each record a bulk change moved", (file: string, recordType: string, ids: string) => {
-    const text: string = source(file);
-    const loop: number = text.indexOf(`Id of ${ids}) {\n      WorkspaceChannelTopic.refreshInBackground({`);
+  ])(
+    "%s, for each record a bulk change moved",
+    (file: string, recordType: string, ids: string) => {
+      const text: string = source(file);
+      const loop: number = text.indexOf(
+        `Id of ${ids}) {\n      WorkspaceChannelTopic.refreshInBackground({`,
+      );
 
-    expect(loop).toBeGreaterThan(-1);
-    expect(text.slice(loop, loop + 250)).toContain(
-      `recordType: WorkspaceLiveMessageAnnouncementRecordType.${recordType},`,
-    );
-  });
+      expect(loop).toBeGreaterThan(-1);
+      expect(text.slice(loop, loop + 250)).toContain(
+        `recordType: WorkspaceLiveMessageAnnouncementRecordType.${recordType},`,
+      );
+    },
+  );
 });
 
 describe("an edit of a record's title or severity refreshes its channels' topic", () => {
   test.each([
-    ["Services/IncidentService.ts", "Incident", '["incidentSeverityId", "incidentSeverity"]'],
-    ["Services/AlertService.ts", "Alert", '["alertSeverityId", "alertSeverity"]'],
+    [
+      "Services/IncidentService.ts",
+      "Incident",
+      '["incidentSeverityId", "incidentSeverity"]',
+    ],
+    [
+      "Services/AlertService.ts",
+      "Alert",
+      '["alertSeverityId", "alertSeverity"]',
+    ],
     [
       "Services/IncidentEpisodeService.ts",
       "IncidentEpisode",
@@ -118,7 +135,9 @@ describe("an edit of a record's title or severity refreshes its channels' topic"
       source(file),
       "protected override async onUpdateSuccess(",
     );
-    const call: number = body.indexOf("WorkspaceChannelTopic.refreshAfterUpdate({");
+    const call: number = body.indexOf(
+      "WorkspaceChannelTopic.refreshAfterUpdate({",
+    );
 
     expect(call).toBeGreaterThan(-1);
 
@@ -137,27 +156,32 @@ describe("a change of who holds an incident role refreshes the channels' topic",
   test.each([
     ["Services/IncidentMemberService.ts", "Incident"],
     ["Services/IncidentEpisodeRoleMemberService.ts", "IncidentEpisode"],
-  ])("%s: given, handed on and taken off", (file: string, recordType: string) => {
-    const text: string = source(file);
+  ])(
+    "%s: given, handed on and taken off",
+    (file: string, recordType: string) => {
+      const text: string = source(file);
 
-    for (const hook of [
-      "public override async onCreateSuccess(",
-      "protected override async onDeleteSuccess(",
-      "protected override async onUpdateSuccess(",
-    ]) {
-      expect({
-        hook,
-        refreshes: methodBody(text, hook).includes("this.refreshChannelTopic("),
-      }).toEqual({ hook, refreshes: true });
-    }
+      for (const hook of [
+        "public override async onCreateSuccess(",
+        "protected override async onDeleteSuccess(",
+        "protected override async onUpdateSuccess(",
+      ]) {
+        expect({
+          hook,
+          refreshes: methodBody(text, hook).includes(
+            "this.refreshChannelTopic(",
+          ),
+        }).toEqual({ hook, refreshes: true });
+      }
 
-    const helper: string = methodBody(text, "private refreshChannelTopic(");
+      const helper: string = methodBody(text, "private refreshChannelTopic(");
 
-    expect(helper).toContain("WorkspaceChannelTopic.refreshInBackground({");
-    expect(helper).toContain(
-      `recordType: WorkspaceLiveMessageAnnouncementRecordType.${recordType},`,
-    );
-  });
+      expect(helper).toContain("WorkspaceChannelTopic.refreshInBackground({");
+      expect(helper).toContain(
+        `recordType: WorkspaceLiveMessageAnnouncementRecordType.${recordType},`,
+      );
+    },
+  );
 });
 
 describe("a new channel is given its topic before anybody is invited", () => {

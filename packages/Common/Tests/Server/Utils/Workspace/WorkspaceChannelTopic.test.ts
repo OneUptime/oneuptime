@@ -63,11 +63,13 @@ const OTHER_RULE_ID: ObjectID = new ObjectID(
   "44444444-5555-4666-8777-888888888888",
 );
 
-const INCIDENT: { recordType: WorkspaceLiveMessageAnnouncementRecordType; recordId: ObjectID } =
-  {
-    recordType: WorkspaceLiveMessageAnnouncementRecordType.Incident,
-    recordId: INCIDENT_ID,
-  };
+const INCIDENT: {
+  recordType: WorkspaceLiveMessageAnnouncementRecordType;
+  recordId: ObjectID;
+} = {
+  recordType: WorkspaceLiveMessageAnnouncementRecordType.Incident,
+  recordId: INCIDENT_ID,
+};
 
 const KEY: string = WorkspaceLiveMessageKey.forChannelTopic(
   WorkspaceLiveMessageAnnouncementRecordType.Incident,
@@ -211,7 +213,7 @@ let facts: WorkspaceChannelTopicRecordFacts | null;
 let rules: Array<WorkspaceNotificationRule>;
 let auths: Map<WorkspaceType, WorkspaceProjectAuthToken | null>;
 let isBlocked: boolean;
-let warn: SpyInstance;
+let warn: SpyInstance<typeof logger.warn>;
 
 function recordFacts(
   data: Partial<WorkspaceChannelTopicRecordFacts>,
@@ -487,8 +489,11 @@ describe("a record's channels keep their topic up to date", () => {
 
     await WorkspaceChannelTopic.refresh(INCIDENT);
 
-    expect(fake.writes.map((write: { channelId: string }) => write.channelId))
-      .toEqual(["C1", "4xp9fdt77pncbef59f4k1qe83o", "!room:example.com"]);
+    expect(
+      fake.writes.map((write: { channelId: string }) => {
+        return write.channelId;
+      }),
+    ).toEqual(["C1", "4xp9fdt77pncbef59f4k1qe83o", "!room:example.com"]);
     expect(
       table
         .forKey(KEY)
@@ -545,7 +550,9 @@ describe("a record's channels keep their topic up to date", () => {
     expect(warn).toHaveBeenCalled();
     // Not remembered: the next change tries it again.
     expect(
-      table.forKey(KEY).map((row: WorkspaceLiveMessage) => row.channelId),
+      table.forKey(KEY).map((row: WorkspaceLiveMessage) => {
+        return row.channelId;
+      }),
     ).toEqual(["C2"]);
 
     fake.refusing.clear();
@@ -565,9 +572,11 @@ describe("a record's channels keep their topic up to date", () => {
       undefined,
     );
 
-    (WorkspaceChannelTopicFacts.read as unknown as SpyInstance).mockRejectedValue(
-      new Error("The database is away."),
-    );
+    (
+      WorkspaceChannelTopicFacts.read as unknown as SpyInstance<
+        typeof WorkspaceChannelTopicFacts.read
+      >
+    ).mockRejectedValue(new Error("The database is away."));
     await expect(WorkspaceChannelTopic.refresh(INCIDENT)).resolves.toBe(
       undefined,
     );
@@ -604,7 +613,10 @@ describe("a new channel's topic", () => {
 
   test("is not set where the channel's rule leaves it to people", async () => {
     await setOnNew({
-      channels: [channel("C1"), channel("C2", WorkspaceType.Slack, [OTHER_RULE_ID])],
+      channels: [
+        channel("C1"),
+        channel("C2", WorkspaceType.Slack, [OTHER_RULE_ID]),
+      ],
       rules: [
         rule(RULE_ID, {}),
         rule(OTHER_RULE_ID, { keepChannelTopicUpToDate: false }),
@@ -645,9 +657,11 @@ describe("a new channel's topic", () => {
   });
 
   test("a record that cannot be read leaves the channels as they are, and nothing is thrown", async () => {
-    (WorkspaceChannelTopicFacts.read as unknown as SpyInstance).mockRejectedValue(
-      new Error("The database is away."),
-    );
+    (
+      WorkspaceChannelTopicFacts.read as unknown as SpyInstance<
+        typeof WorkspaceChannelTopicFacts.read
+      >
+    ).mockRejectedValue(new Error("The database is away."));
 
     await expect(setOnNew({})).resolves.toBe(undefined);
     expect(fake.writes).toEqual([]);
@@ -656,9 +670,9 @@ describe("a new channel's topic", () => {
     await expect(setOnNew({ rules: undefined as never })).resolves.toBe(
       undefined,
     );
-    await expect(
-      setOnNew({ projectAuth: undefined as never }),
-    ).resolves.toBe(undefined);
+    await expect(setOnNew({ projectAuth: undefined as never })).resolves.toBe(
+      undefined,
+    );
   });
 
   test("is not set again where a refresh got there first", async () => {
@@ -739,19 +753,22 @@ describe("whether a channel's topic is OneUptime's to change", () => {
 
   test("keepTopic says what it did", async () => {
     const provider: WorkspaceChannelTopicProvider = fake.provider();
-    const keep: (row?: WorkspaceLiveMessage) => Promise<WorkspaceChannelTopicOutcome> =
-      (row?: WorkspaceLiveMessage): Promise<WorkspaceChannelTopicOutcome> => {
-        return WorkspaceChannelTopic.keepTopic({
-          projectId: PROJECT_ID,
-          key: KEY,
-          workspaceType: WorkspaceType.Slack,
-          provider: provider,
-          projectAuth: projectAuth(),
-          channel: channel("C1"),
-          topic: IDENTIFIED_TOPIC,
-          row: row,
-        });
-      };
+    const keep: (
+      row?: WorkspaceLiveMessage,
+    ) => Promise<WorkspaceChannelTopicOutcome> = (
+      row?: WorkspaceLiveMessage,
+    ): Promise<WorkspaceChannelTopicOutcome> => {
+      return WorkspaceChannelTopic.keepTopic({
+        projectId: PROJECT_ID,
+        key: KEY,
+        workspaceType: WorkspaceType.Slack,
+        provider: provider,
+        projectAuth: projectAuth(),
+        channel: channel("C1"),
+        topic: IDENTIFIED_TOPIC,
+        row: row,
+      });
+    };
 
     expect(await keep()).toBe(WorkspaceChannelTopicOutcome.Set);
     expect(await keep(table.forKey(KEY)[0])).toBe(
@@ -809,7 +826,9 @@ describe("when a topic is changed", () => {
   });
 
   test("an edit that changes it refreshes each record it wrote, in the background", () => {
-    const refreshInBackground: SpyInstance = jest
+    const refreshInBackground: SpyInstance<
+      typeof WorkspaceChannelTopic.refreshInBackground
+    > = jest
       .spyOn(WorkspaceChannelTopic, "refreshInBackground")
       .mockImplementation(() => {});
     const ids: Array<ObjectID> = [ObjectID.generate(), ObjectID.generate()];
@@ -842,7 +861,7 @@ describe("when a topic is changed", () => {
   test("changes made together are said in one change, once they settle", async () => {
     jest.useFakeTimers();
     jest.spyOn(PostgresAppInstance, "isConnected").mockReturnValue(true);
-    const refresh: SpyInstance = jest
+    const refresh: SpyInstance<typeof WorkspaceChannelTopic.refresh> = jest
       .spyOn(WorkspaceChannelTopic, "refresh")
       .mockResolvedValue(undefined as never);
     const record: {
@@ -880,7 +899,7 @@ describe("when a topic is changed", () => {
   test("nothing is planned without a database", () => {
     jest.useFakeTimers();
     jest.spyOn(PostgresAppInstance, "isConnected").mockReturnValue(false);
-    const refresh: SpyInstance = jest
+    const refresh: SpyInstance<typeof WorkspaceChannelTopic.refresh> = jest
       .spyOn(WorkspaceChannelTopic, "refresh")
       .mockResolvedValue(undefined as never);
 

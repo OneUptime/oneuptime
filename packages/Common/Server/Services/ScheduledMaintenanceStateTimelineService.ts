@@ -775,7 +775,8 @@ export class Service extends ProjectReferencesService<ScheduledMaintenanceStateT
 
       // And what its channels' topic says (WorkspaceChannelTopic, #13788).
       WorkspaceChannelTopic.refreshInBackground({
-        recordType: WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance,
+        recordType:
+          WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance,
         recordId: createdItem.scheduledMaintenanceId,
       });
 

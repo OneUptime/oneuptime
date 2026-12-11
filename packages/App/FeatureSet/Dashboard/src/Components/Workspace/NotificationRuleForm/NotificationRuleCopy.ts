@@ -1469,8 +1469,9 @@ export function getNotificationRuleSummary(
         })
       ) {
         sentences.push(
-          translator.translateText(KEEPS_TOPIC_SENTENCES[input.workspaceType]) ||
-            "",
+          translator.translateText(
+            KEEPS_TOPIC_SENTENCES[input.workspaceType],
+          ) || "",
         );
       }
 

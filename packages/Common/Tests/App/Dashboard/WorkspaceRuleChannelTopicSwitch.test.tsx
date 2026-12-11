@@ -174,7 +174,9 @@ describe("keeping the channel's topic up to date", () => {
   test("is on, folded under the channel's More fields, and says what the topic shows", async () => {
     await renderDestination({});
 
-    expect(screen.getByTestId("keep-channel-topic-up-to-date")).not.toBeVisible();
+    expect(
+      screen.getByTestId("keep-channel-topic-up-to-date"),
+    ).not.toBeVisible();
 
     await openMoreFields();
 
@@ -219,9 +221,10 @@ describe("keeping the channel's topic up to date", () => {
 
     await openMoreFields();
 
-    expect(
-      screen.getByRole("switch", { name: TOPIC_SWITCH }),
-    ).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByRole("switch", { name: TOPIC_SWITCH })).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
     expect(summary()).not.toContain("Keeps the channel topic up to date.");
   });
 
@@ -245,9 +248,10 @@ describe("keeping the channel's topic up to date", () => {
 
     await openMoreFields();
 
-    expect(
-      screen.getByRole("switch", { name: HEADER_SWITCH }),
-    ).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("switch", { name: HEADER_SWITCH })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
     expect(
       screen.queryByRole("switch", { name: TOPIC_SWITCH }),
     ).not.toBeInTheDocument();
@@ -259,9 +263,10 @@ describe("keeping the channel's topic up to date", () => {
 
     await openMoreFields();
 
-    expect(
-      screen.getByRole("switch", { name: TOPIC_SWITCH }),
-    ).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("switch", { name: TOPIC_SWITCH })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
   });
 
   test.each([

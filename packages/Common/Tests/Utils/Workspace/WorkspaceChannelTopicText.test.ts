@@ -63,17 +63,17 @@ describe("the topic of a record's own channel", () => {
     ).toBe("High · Created · Disk almost full on db-1");
 
     // A maintenance event: no severity either.
-    expect(
-      topic({ stateName: "Ongoing", title: "Database upgrade" }),
-    ).toBe("Ongoing · Database upgrade");
+    expect(topic({ stateName: "Ongoing", title: "Database upgrade" })).toBe(
+      "Ongoing · Database upgrade",
+    );
 
     // Only a title.
     expect(topic({ title: "Checkout is slow" })).toBe("Checkout is slow");
 
     // No title.
-    expect(topic({ severityName: "Minor Incident", stateName: "Resolved" })).toBe(
-      "Minor Incident · Resolved",
-    );
+    expect(
+      topic({ severityName: "Minor Incident", stateName: "Resolved" }),
+    ).toBe("Minor Incident · Resolved");
   });
 
   test("names who leads only with both the role and the person", () => {
@@ -183,15 +183,15 @@ describe("the topic of a record's own channel", () => {
   });
 
   test("gives nothing rather than a line over the limit, or an ellipsis alone", () => {
-    expect(
-      topic(INCIDENT, { maxLength: 0, escape: PLAIN_TOPIC_TEXT }),
-    ).toBe("");
-    expect(
-      topic(INCIDENT, { maxLength: 1, escape: PLAIN_TOPIC_TEXT }),
-    ).toBe("");
-    expect(
-      topic(INCIDENT, { maxLength: 2, escape: PLAIN_TOPIC_TEXT }),
-    ).toBe("C…");
+    expect(topic(INCIDENT, { maxLength: 0, escape: PLAIN_TOPIC_TEXT })).toBe(
+      "",
+    );
+    expect(topic(INCIDENT, { maxLength: 1, escape: PLAIN_TOPIC_TEXT })).toBe(
+      "",
+    );
+    expect(topic(INCIDENT, { maxLength: 2, escape: PLAIN_TOPIC_TEXT })).toBe(
+      "C…",
+    );
   });
 
   test("names no one by a mention: a name is text, as every channel line says it", () => {

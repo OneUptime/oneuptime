@@ -312,8 +312,8 @@ export default class WorkspaceChannelTopicFacts {
     let userId: ObjectID | undefined = undefined;
 
     if (isIncident) {
-      const member: IncidentMember | null = await IncidentMemberService.findOneBy(
-        {
+      const member: IncidentMember | null =
+        await IncidentMemberService.findOneBy({
           query: {
             incidentId: data.record.recordId,
             incidentRoleId: role.id,
@@ -321,8 +321,7 @@ export default class WorkspaceChannelTopicFacts {
           select: { userId: true },
           sort: { createdAt: SortOrder.Ascending },
           props: { isRoot: true },
-        },
-      );
+        });
 
       userId = member?.userId;
     } else {

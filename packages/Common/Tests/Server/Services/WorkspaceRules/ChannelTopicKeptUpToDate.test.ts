@@ -96,7 +96,7 @@ function rule(
   });
 
   made.notificationRule = {
-    ...(made.notificationRule as object),
+    ...(made.notificationRule as unknown as Record<string, unknown>),
     ...fields,
   } as never;
 
@@ -154,9 +154,7 @@ beforeEach(() => {
       return member;
     }) as never);
   // Named as every channel line names them (FeedPersonName).
-  jest
-    .spyOn(FeedPersonName, "getText")
-    .mockResolvedValue("Jane Doe" as never);
+  jest.spyOn(FeedPersonName, "getText").mockResolvedValue("Jane Doe" as never);
   jest
     .spyOn(BlockedProjectNotifications, "isBlocked")
     .mockResolvedValue(false as never);

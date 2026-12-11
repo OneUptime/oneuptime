@@ -485,7 +485,12 @@ describe("the sentences that say what a rule does", () => {
             archiveChannelAutomatically: true,
           }),
         }),
-      ).toEqual([creates, invites, ...(keepsTopic ? [keepsTopic] : []), archives]);
+      ).toEqual([
+        creates,
+        invites,
+        ...(keepsTopic ? [keepsTopic] : []),
+        archives,
+      ]);
     },
   );
 
@@ -563,7 +568,9 @@ describe("the sentences that say what a rule does", () => {
       "Shows the alert's severity, state and title, and changes when they do.",
     );
     expect(
-      Copy.KEEP_TOPIC_DESCRIPTIONS[NotificationRuleEventType.ScheduledMaintenance],
+      Copy.KEEP_TOPIC_DESCRIPTIONS[
+        NotificationRuleEventType.ScheduledMaintenance
+      ],
     ).toBe("Shows the event's state and title, and changes when they do.");
 
     expect(

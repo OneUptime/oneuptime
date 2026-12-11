@@ -83,7 +83,8 @@ export default class MatrixRoomTopic {
     }
 
     return {
-      topic: typeof state["topic"] === "string" ? (state["topic"] as string) : "",
+      topic:
+        typeof state["topic"] === "string" ? (state["topic"] as string) : "",
     };
   }
 

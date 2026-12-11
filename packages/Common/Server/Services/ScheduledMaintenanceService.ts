@@ -3688,7 +3688,8 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
      * (WorkspaceChannelTopic, #13788). Never throws.
      */
     WorkspaceChannelTopic.refreshAfterUpdate({
-      recordType: WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance,
+      recordType:
+        WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance,
       recordIds: updatedItemIds,
       written: onUpdate.updateBy.data as unknown as Record<string, unknown>,
       severityKeys: [],

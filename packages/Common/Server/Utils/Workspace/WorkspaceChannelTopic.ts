@@ -95,7 +95,9 @@ export enum WorkspaceChannelTopicOutcome {
  *
  * Never throws, and never holds up what called it: a topic that cannot be
  * set is logged, and the channel, its messages and the change go on as
- * they would have.
+ * they would have. Nothing is changed for a project a master admin blocked
+ * (BlockedProjectNotifications): a topic change shows in the channel, as
+ * the bot.
  */
 export default class WorkspaceChannelTopic {
   /*
@@ -250,7 +252,9 @@ export default class WorkspaceChannelTopic {
           return;
         }
 
-        if (await BlockedProjectNotifications.isBlocked(recordFacts.projectId)) {
+        if (
+          await BlockedProjectNotifications.isBlocked(recordFacts.projectId)
+        ) {
           return;
         }
 
@@ -670,14 +674,17 @@ export default class WorkspaceChannelTopic {
   private static getRulesById(
     rules: Array<WorkspaceNotificationRule>,
   ): Map<string, Partial<CreateChannelNotificationRule>> {
-    const rulesById: Map<string, Partial<CreateChannelNotificationRule>> =
-      new Map<string, Partial<CreateChannelNotificationRule>>();
+    const rulesById: Map<
+      string,
+      Partial<CreateChannelNotificationRule>
+    > = new Map<string, Partial<CreateChannelNotificationRule>>();
 
     for (const rule of rules) {
       if (rule.id) {
         rulesById.set(
           rule.id.toString().toLowerCase(),
-          (rule.notificationRule || {}) as Partial<CreateChannelNotificationRule>,
+          (rule.notificationRule ||
+            {}) as Partial<CreateChannelNotificationRule>,
         );
       }
     }
@@ -801,7 +808,8 @@ export default class WorkspaceChannelTopic {
    */
   public static async runInTurn<T>(work: () => Promise<T>): Promise<T> {
     if (
-      WorkspaceChannelTopic.running >= WorkspaceChannelTopic.MAX_REFRESHES_AT_ONCE
+      WorkspaceChannelTopic.running >=
+      WorkspaceChannelTopic.MAX_REFRESHES_AT_ONCE
     ) {
       await new Promise<void>((resolve: () => void) => {
         WorkspaceChannelTopic.queued.push(resolve);

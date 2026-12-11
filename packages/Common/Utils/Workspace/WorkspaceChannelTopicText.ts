@@ -91,7 +91,9 @@ export default class WorkspaceChannelTopicText {
       return "";
     }
 
-    if (WorkspaceChannelTopicText.escapeLine(whole, format).length <= maxLength) {
+    if (
+      WorkspaceChannelTopicText.escapeLine(whole, format).length <= maxLength
+    ) {
       return WorkspaceChannelTopicText.escapeLine(whole, format);
     }
 
