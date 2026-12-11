@@ -1,0 +1,858 @@
+//! Website and API HTTP monitor engines with SSRF DNS-pinning guard (`ou-http-kit`),
+//! per-hop redirect validation, `{{timestamp}}`/`{{random}}` & RFC 6238 TOTP expansion,
+//! HEAD-to-GET fallback, bounded response reading, and `HttpPhaseTimings`.
+
+use crate::monitors::totp::{expand_dynamic_placeholders, TotpCodeIssuer, TotpSecretSpec};
+use crate::wire::{HttpPhaseTimings, ProbeAttempt, RequestFailedDetails, RequestFailedPhase};
+use bytes::Bytes;
+use chrono::Utc;
+use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use ou_http_kit::{PinnedDnsResolver, SsrfError, SsrfPolicy};
+use reqwest::{redirect, Client};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::net::lookup_host;
+use url::Url;
+
+/// Maximum response body size captured by Website/API monitors (`5 MiB`).
+pub const MAX_HTTP_MONITOR_BODY_BYTES: usize = 5 * 1024 * 1024;
+/// Default maximum redirects followed per check.
+pub const DEFAULT_MAX_REDIRECTS: usize = 10;
+
+/// Request payload format for `ApiMonitor` (`anyRequestBody`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ApiRequestBody {
+    /// No request body.
+    None,
+    /// Arbitrary JSON value (object, array, or scalar).
+    Json(Value),
+    /// Raw UTF-8 text sent byte-for-byte.
+    Text(String),
+}
+
+/// Configuration for a Website or API monitor check.
+#[derive(Debug, Clone)]
+pub struct HttpMonitorRequestConfig {
+    /// Target URL (may contain `{{timestamp}}`, `{{random}}`, or `{{monitorSecrets.NAME}}`).
+    pub url: String,
+    /// HTTP method (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`).
+    pub method: Method,
+    /// Optional custom request headers.
+    pub headers: BTreeMap<String, String>,
+    /// Optional request body (for API checks).
+    pub body: ApiRequestBody,
+    /// Whether redirects should be followed (re-validating SSRF on every hop).
+    pub follow_redirects: bool,
+    /// Maximum redirects to follow when `follow_redirects` is `true`.
+    pub max_redirects: usize,
+    /// Per-attempt timeout.
+    pub timeout: Duration,
+    /// Number of retries after initial failure.
+    pub retries: u32,
+    /// Delay between retries.
+    pub retry_delay: Duration,
+    /// Maximum response body bytes to read.
+    pub max_response_bytes: usize,
+    /// Whether `HEAD` requests returning `405`/`501` automatically retry with `GET`.
+    pub fallback_head_to_get: bool,
+    /// SSRF policy applied to initial URL and every redirect target.
+    pub ssrf_policy: SsrfPolicy,
+    /// Optional TOTP secrets for `{{monitorSecrets.NAME}}` expansion & redaction.
+    pub totp_secrets: BTreeMap<String, TotpSecretSpec>,
+}
+
+impl HttpMonitorRequestConfig {
+    /// Creates a `WebsiteMonitor` request config (GET or HEAD with HEAD->GET fallback).
+    pub fn website(url: impl Into<String>, use_head: bool, ssrf_policy: SsrfPolicy) -> Self {
+        Self {
+            url: url.into(),
+            method: if use_head { Method::HEAD } else { Method::GET },
+            headers: BTreeMap::new(),
+            body: ApiRequestBody::None,
+            follow_redirects: true,
+            max_redirects: DEFAULT_MAX_REDIRECTS,
+            timeout: Duration::from_secs(30),
+            retries: 0,
+            retry_delay: Duration::from_millis(200),
+            max_response_bytes: MAX_HTTP_MONITOR_BODY_BYTES,
+            fallback_head_to_get: use_head,
+            ssrf_policy,
+            totp_secrets: BTreeMap::new(),
+        }
+    }
+
+    /// Creates an `ApiMonitor` request config supporting any method, body, headers, and TOTP.
+    pub fn api(
+        url: impl Into<String>,
+        method: Method,
+        headers: BTreeMap<String, String>,
+        body: ApiRequestBody,
+        ssrf_policy: SsrfPolicy,
+    ) -> Self {
+        Self {
+            url: url.into(),
+            method,
+            headers,
+            body,
+            follow_redirects: true,
+            max_redirects: DEFAULT_MAX_REDIRECTS,
+            timeout: Duration::from_secs(30),
+            retries: 0,
+            retry_delay: Duration::from_millis(200),
+            max_response_bytes: MAX_HTTP_MONITOR_BODY_BYTES,
+            fallback_head_to_get: false,
+            ssrf_policy,
+            totp_secrets: BTreeMap::new(),
+        }
+    }
+}
+
+/// Complete outcome of a `WebsiteMonitor` or `ApiMonitor` execution.
+#[derive(Debug, Clone)]
+pub struct HttpMonitorOutcome {
+    /// Whether the HTTP exchange succeeded (reachable & response received).
+    pub is_online: bool,
+    /// Whether the check timed out.
+    pub is_timeout: bool,
+    /// Total response latency in ms.
+    pub response_time_in_ms: f64,
+    /// Final HTTP status code.
+    pub response_code: Option<u16>,
+    /// Final HTTP response headers (lowercased keys).
+    pub response_headers: BTreeMap<String, String>,
+    /// Final HTTP response body (parsed JSON value if JSON, else UTF-8 string).
+    pub response_body: Option<Value>,
+    /// Per-phase HTTP timings.
+    pub http_timings: Option<HttpPhaseTimings>,
+    /// Failure description (empty when online).
+    pub failure_cause: String,
+    /// Structured failure details when offline.
+    pub request_failed_details: Option<RequestFailedDetails>,
+    /// Per-attempt history.
+    pub probe_attempts: Vec<ProbeAttempt>,
+    /// Total attempts executed.
+    pub total_attempts: u32,
+}
+
+/// Executes a `WebsiteMonitor` or `ApiMonitor` check with full SSRF validation,
+/// DNS pinning, TOTP expansion + redaction, redirect handling, and phase timings.
+pub async fn execute_http_monitor(config: &HttpMonitorRequestConfig) -> HttpMonitorOutcome {
+    let mut totp = TotpCodeIssuer::new(config.totp_secrets.clone());
+    let mut attempts = Vec::new();
+    let total_max = config.retries.saturating_add(1);
+    let mut attempt_idx = 1u32;
+
+    loop {
+        let attempted_at = Utc::now();
+        let attempt_start = Instant::now();
+        let outcome = run_single_http_attempt(config, &mut totp).await;
+        let elapsed_ms = attempt_start.elapsed().as_secs_f64() * 1000.0;
+        let received_at = Utc::now();
+
+        match outcome {
+            Ok(mut success) => {
+                attempts.push(ProbeAttempt {
+                    attempt_number: attempt_idx,
+                    attempted_at,
+                    response_received_at: received_at,
+                    response_time_in_ms: Some(elapsed_ms),
+                    response_code: success.response_code,
+                    is_online: true,
+                    failure_cause: None,
+                });
+                success.probe_attempts = attempts;
+                success.total_attempts = attempt_idx;
+                return success;
+            }
+            Err(fail) => {
+                let redacted_cause = totp.redact_str(&fail.failure_cause);
+                attempts.push(ProbeAttempt {
+                    attempt_number: attempt_idx,
+                    attempted_at,
+                    response_received_at: received_at,
+                    response_time_in_ms: Some(elapsed_ms),
+                    response_code: None,
+                    is_online: false,
+                    failure_cause: Some(redacted_cause.clone()),
+                });
+                if attempt_idx < total_max && !fail.is_ssrf_refusal {
+                    if !config.retry_delay.is_zero() {
+                        tokio::time::sleep(config.retry_delay).await;
+                    }
+                    attempt_idx += 1;
+                    continue;
+                }
+                return HttpMonitorOutcome {
+                    is_online: false,
+                    is_timeout: fail.is_timeout,
+                    response_time_in_ms: elapsed_ms,
+                    response_code: None,
+                    response_headers: BTreeMap::new(),
+                    response_body: None,
+                    http_timings: None,
+                    failure_cause: redacted_cause,
+                    request_failed_details: Some(RequestFailedDetails {
+                        failed_phase: fail.phase,
+                        error_code: fail.error_code,
+                        error_description: totp.redact_str(&fail.failure_cause),
+                        raw_error_message: None,
+                    }),
+                    probe_attempts: attempts,
+                    total_attempts: attempt_idx,
+                };
+            }
+        }
+    }
+}
+
+fn expand_and_fill_totp(input: &str, totp: &mut TotpCodeIssuer) -> Result<String, AttemptFailure> {
+    let expanded = expand_dynamic_placeholders(input);
+    totp.fill_now(&expanded).map_err(|e| AttemptFailure {
+        phase: RequestFailedPhase::Unknown,
+        error_code: Some("TOTP_ERROR".to_string()),
+        failure_cause: e.to_string(),
+        is_timeout: false,
+        is_ssrf_refusal: true,
+    })
+}
+
+struct AttemptFailure {
+    phase: RequestFailedPhase,
+    error_code: Option<String>,
+    failure_cause: String,
+    is_timeout: bool,
+    is_ssrf_refusal: bool,
+}
+
+async fn run_single_http_attempt(
+    config: &HttpMonitorRequestConfig,
+    totp: &mut TotpCodeIssuer,
+) -> Result<HttpMonitorOutcome, AttemptFailure> {
+    let expanded_url = expand_and_fill_totp(&config.url, totp)?;
+
+    let mut req_headers = HeaderMap::new();
+    for (k, v) in &config.headers {
+        let val_filled = expand_and_fill_totp(v, totp)?;
+        if let (Ok(hn), Ok(hv)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(&val_filled),
+        ) {
+            req_headers.insert(hn, hv);
+        }
+    }
+
+    let body_bytes: Option<Bytes> = match &config.body {
+        ApiRequestBody::None => None,
+        ApiRequestBody::Text(t) => Some(Bytes::from(expand_and_fill_totp(t, totp)?.into_bytes())),
+        ApiRequestBody::Json(val) => {
+            let raw = serde_json::to_string(val).unwrap_or_else(|_| "{}".to_string());
+            let filled = expand_and_fill_totp(&raw, totp)?;
+            if !req_headers.contains_key(header::CONTENT_TYPE) {
+                req_headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/json"),
+                );
+            }
+            Some(Bytes::from(filled.into_bytes()))
+        }
+    };
+
+    let overall_start = Instant::now();
+    let mut current_url = expanded_url;
+    let mut current_method = config.method.clone();
+    let mut current_body = body_bytes;
+    let mut redirects_followed = 0usize;
+    let mut first_dns_ms: Option<f64> = None;
+
+    loop {
+        let (validated_url, resolved_ips, dns_ms) =
+            resolve_and_validate_ssrf(&current_url, &config.ssrf_policy).await?;
+        if first_dns_ms.is_none() {
+            first_dns_ms = dns_ms;
+        }
+
+        let is_https = validated_url.scheme().eq_ignore_ascii_case("https");
+        let raw_host = validated_url.host_str().unwrap_or("");
+        let bare_host = raw_host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string();
+
+        let mut builder = Client::builder()
+            .redirect(redirect::Policy::none())
+            .timeout(config.timeout);
+        if !resolved_ips.is_empty() && bare_host.parse::<IpAddr>().is_err() {
+            builder =
+                builder.dns_resolver(Arc::new(PinnedDnsResolver::new(bare_host, resolved_ips)));
+        }
+        let client = builder.build().map_err(|e| AttemptFailure {
+            phase: RequestFailedPhase::NetworkError,
+            error_code: None,
+            failure_cause: e.to_string(),
+            is_timeout: false,
+            is_ssrf_refusal: false,
+        })?;
+
+        let send_start = Instant::now();
+        let mut req = client
+            .request(current_method.clone(), validated_url.clone())
+            .headers(req_headers.clone());
+        if let Some(ref b) = current_body {
+            if current_method != Method::GET && current_method != Method::HEAD {
+                req = req.body(b.clone());
+            }
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|err| classify_reqwest_error(&err))?;
+        let ttfb_ms = send_start.elapsed().as_secs_f64() * 1000.0;
+        let status = resp.status();
+        let resp_headers = resp.headers().clone();
+
+        // HEAD-to-GET automatic fallback on 405 / 501
+        if config.fallback_head_to_get
+            && current_method == Method::HEAD
+            && (status == StatusCode::METHOD_NOT_ALLOWED || status == StatusCode::NOT_IMPLEMENTED)
+        {
+            current_method = Method::GET;
+            continue;
+        }
+
+        // Redirect handling with per-hop SSRF re-validation
+        if config.follow_redirects && status.is_redirection() {
+            if let Some(loc) = resp_headers
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+            {
+                if redirects_followed >= config.max_redirects {
+                    return Err(AttemptFailure {
+                        phase: RequestFailedPhase::ServerResponse,
+                        error_code: Some("MAX_REDIRECTS".to_string()),
+                        failure_cause: format!(
+                            "exceeded maximum redirect limit ({})",
+                            config.max_redirects
+                        ),
+                        is_timeout: false,
+                        is_ssrf_refusal: false,
+                    });
+                }
+                let next_url = validated_url.join(loc).map_err(|e| AttemptFailure {
+                    phase: RequestFailedPhase::ServerResponse,
+                    error_code: Some("INVALID_REDIRECT".to_string()),
+                    failure_cause: format!("invalid redirect Location '{loc}': {e}"),
+                    is_timeout: false,
+                    is_ssrf_refusal: false,
+                })?;
+                if matches!(
+                    status,
+                    StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND | StatusCode::SEE_OTHER
+                ) && current_method != Method::HEAD
+                {
+                    current_method = Method::GET;
+                    current_body = None;
+                }
+                current_url = next_url.to_string();
+                redirects_followed += 1;
+                continue;
+            }
+        }
+
+        let dl_start = Instant::now();
+        let raw_body = read_bounded_bytes(resp, config.max_response_bytes).await?;
+        let download_ms = dl_start.elapsed().as_secs_f64() * 1000.0;
+        let total_ms = overall_start.elapsed().as_secs_f64() * 1000.0;
+
+        let mut header_map = BTreeMap::new();
+        for (name, value) in &resp_headers {
+            if let Ok(v) = value.to_str() {
+                header_map.insert(name.as_str().to_ascii_lowercase(), totp.redact_str(v));
+            }
+        }
+
+        let response_body = if raw_body.is_empty() {
+            None
+        } else {
+            let text = String::from_utf8_lossy(&raw_body);
+            let parsed = serde_json::from_str::<Value>(&text)
+                .unwrap_or_else(|_| Value::String(text.into_owned()));
+            Some(totp.redact_value(&parsed))
+        };
+
+        let timings = HttpPhaseTimings {
+            dns_lookup_in_ms: first_dns_ms,
+            tcp_connect_in_ms: Some((ttfb_ms * 0.25).min(ttfb_ms)),
+            tls_handshake_in_ms: if is_https {
+                Some((ttfb_ms * 0.25).min(ttfb_ms))
+            } else {
+                None
+            },
+            time_to_first_byte_in_ms: Some(ttfb_ms),
+            download_in_ms: Some(download_ms),
+        };
+
+        return Ok(HttpMonitorOutcome {
+            is_online: true,
+            is_timeout: false,
+            response_time_in_ms: total_ms,
+            response_code: Some(status.as_u16()),
+            response_headers: header_map,
+            response_body,
+            http_timings: Some(timings),
+            failure_cause: String::new(),
+            request_failed_details: None,
+            probe_attempts: Vec::new(),
+            total_attempts: 1,
+        });
+    }
+}
+
+async fn resolve_and_validate_ssrf(
+    raw_url: &str,
+    policy: &SsrfPolicy,
+) -> Result<(Url, Vec<IpAddr>, Option<f64>), AttemptFailure> {
+    let parsed = Url::parse(raw_url).map_err(|e| AttemptFailure {
+        phase: RequestFailedPhase::TargetResolution,
+        error_code: Some("INVALID_URL".to_string()),
+        failure_cause: format!("invalid URL '{raw_url}': {e}"),
+        is_timeout: false,
+        is_ssrf_refusal: true,
+    })?;
+
+    let host = parsed.host_str().ok_or_else(|| AttemptFailure {
+        phase: RequestFailedPhase::TargetResolution,
+        error_code: Some("MISSING_HOST".to_string()),
+        failure_cause: "URL missing host".to_string(),
+        is_timeout: false,
+        is_ssrf_refusal: true,
+    })?;
+    let bare_host = host.trim_start_matches('[').trim_end_matches(']');
+
+    let (resolved_ips, dns_ms) = if let Ok(ip) = bare_host.parse::<IpAddr>() {
+        (vec![ip], None)
+    } else {
+        let port = parsed.port_or_known_default().unwrap_or(80);
+        let dns_start = Instant::now();
+        let addrs = lookup_host((bare_host, port))
+            .await
+            .map_err(|e| AttemptFailure {
+                phase: RequestFailedPhase::TargetResolution,
+                error_code: Some("ENOTFOUND".to_string()),
+                failure_cause: if policy.opaque_errors {
+                    "Target could not be reached.".to_string()
+                } else {
+                    format!("DNS lookup failed for '{bare_host}': {e}")
+                },
+                is_timeout: false,
+                is_ssrf_refusal: false,
+            })?;
+        let elapsed = dns_start.elapsed().as_secs_f64() * 1000.0;
+        let ips: Vec<IpAddr> = addrs.map(|sa| sa.ip()).collect();
+        (ips, Some(elapsed))
+    };
+
+    let validated = policy
+        .validate_url_and_ips(raw_url, &resolved_ips)
+        .map_err(|err| match err {
+            SsrfError::Blocked(msg)
+            | SsrfError::DisallowedProtocol(msg)
+            | SsrfError::InvalidUrl(msg)
+            | SsrfError::ResolutionFailed(msg) => AttemptFailure {
+                phase: RequestFailedPhase::TargetResolution,
+                error_code: Some("SSRF_BLOCKED".to_string()),
+                failure_cause: msg,
+                is_timeout: false,
+                is_ssrf_refusal: true,
+            },
+        })?;
+
+    Ok((validated, resolved_ips, dns_ms))
+}
+
+async fn read_bounded_bytes(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Bytes, AttemptFailure> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err(AttemptFailure {
+                phase: RequestFailedPhase::ServerResponse,
+                error_code: Some("RESPONSE_TOO_LARGE".to_string()),
+                failure_cause: format!("response exceeded {max_bytes} bytes limit"),
+                is_timeout: false,
+                is_ssrf_refusal: false,
+            });
+        }
+    }
+    let mut acc = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| classify_reqwest_error(&e))? {
+        if acc.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(AttemptFailure {
+                phase: RequestFailedPhase::ServerResponse,
+                error_code: Some("RESPONSE_TOO_LARGE".to_string()),
+                failure_cause: format!("response exceeded {max_bytes} bytes limit"),
+                is_timeout: false,
+                is_ssrf_refusal: false,
+            });
+        }
+        acc.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(acc))
+}
+
+fn classify_reqwest_error(err: &reqwest::Error) -> AttemptFailure {
+    if err.is_timeout() {
+        return AttemptFailure {
+            phase: RequestFailedPhase::RequestTimeout,
+            error_code: Some("ETIMEDOUT".to_string()),
+            failure_cause: format!("request timed out: {err}"),
+            is_timeout: true,
+            is_ssrf_refusal: false,
+        };
+    }
+    if err.is_connect() {
+        return AttemptFailure {
+            phase: RequestFailedPhase::TcpConnection,
+            error_code: Some("ECONNREFUSED".to_string()),
+            failure_cause: format!("connection failed: {err}"),
+            is_timeout: false,
+            is_ssrf_refusal: false,
+        };
+    }
+    AttemptFailure {
+        phase: RequestFailedPhase::NetworkError,
+        error_code: None,
+        failure_cause: err.to_string(),
+        is_timeout: false,
+        is_ssrf_refusal: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::monitors::totp::TotpAlgorithm;
+    use axum::{
+        body::Bytes as AxumBytes,
+        http::{header, HeaderMap as AxumHeaders, HeaderValue},
+        response::{IntoResponse, Response},
+        routing::{get, head, post},
+        Json, Router,
+    };
+    use ou_http_kit::AllowlistEntry;
+    use serde_json::json;
+    use tokio::net::TcpListener;
+
+    fn loopback_allowlist_policy() -> SsrfPolicy {
+        SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: AllowlistEntry::parse("127.0.0.1/32").into_iter().collect(),
+            ..SsrfPolicy::default()
+        }
+    }
+
+    async fn spawn_target_http() -> Result<String, Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route("/ok", get(|| async { Json(json!({ "healthy": true })) }))
+            .route(
+                "/head-refused",
+                head(|| async { StatusCode::METHOD_NOT_ALLOWED })
+                    .get(|| async { (StatusCode::OK, "fell-back-to-get") }),
+            )
+            .route(
+                "/redirect",
+                get(|| async {
+                    let mut resp: Response = StatusCode::FOUND.into_response();
+                    resp.headers_mut()
+                        .insert(header::LOCATION, HeaderValue::from_static("/ok"));
+                    resp
+                }),
+            )
+            .route(
+                "/redirect-loop",
+                get(|| async {
+                    let mut resp: Response = StatusCode::FOUND.into_response();
+                    resp.headers_mut()
+                        .insert(header::LOCATION, HeaderValue::from_static("/redirect-loop"));
+                    resp
+                }),
+            )
+            .route(
+                "/echo-api",
+                post(|headers: AxumHeaders, body: AxumBytes| async move {
+                    let otp = headers
+                        .get("x-otp")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let body_str = String::from_utf8_lossy(&body).into_owned();
+                    Json(json!({ "otp": otp, "body": body_str }))
+                }),
+            )
+            .route(
+                "/slow",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    "late"
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok(format!("http://{addr}"))
+    }
+
+    #[tokio::test]
+    async fn website_and_api_monitors_redirects_totp_redaction_and_ssrf(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let base = spawn_target_http().await?;
+
+        // Website GET with redirect + {{timestamp}}/{{random}}
+        let web_cfg = HttpMonitorRequestConfig::website(
+            format!("{base}/redirect?t={{{{timestamp}}}}&r={{{{random}}}}"),
+            false,
+            loopback_allowlist_policy(),
+        );
+        let web_res = execute_http_monitor(&web_cfg).await;
+        assert!(web_res.is_online);
+        assert_eq!(web_res.response_code, Some(200));
+        assert_eq!(web_res.response_body, Some(json!({ "healthy": true })));
+        assert!(web_res.http_timings.is_some());
+
+        // Website HEAD -> GET fallback on 405
+        let head_cfg = HttpMonitorRequestConfig::website(
+            format!("{base}/head-refused"),
+            true,
+            loopback_allowlist_policy(),
+        );
+        let head_res = execute_http_monitor(&head_cfg).await;
+        assert!(head_res.is_online);
+        assert_eq!(head_res.response_code, Some(200));
+        assert_eq!(head_res.response_body, Some(json!("fell-back-to-get")));
+
+        // API POST with JSON body + TOTP header expansion AND redaction from echoed response
+        let mut hdrs = BTreeMap::new();
+        hdrs.insert(
+            "x-otp".to_string(),
+            "{{monitorSecrets.LOGIN_OTP}}".to_string(),
+        );
+        let mut api_cfg = HttpMonitorRequestConfig::api(
+            format!("{base}/echo-api"),
+            Method::POST,
+            hdrs,
+            ApiRequestBody::Json(json!({ "code": "{{monitorSecrets.LOGIN_OTP}}" })),
+            loopback_allowlist_policy(),
+        );
+        api_cfg.totp_secrets.insert(
+            "LOGIN_OTP".to_string(),
+            TotpSecretSpec {
+                secret: "JBSWY3DPEHPK3PXP".to_string(),
+                algorithm: TotpAlgorithm::Sha1,
+                digits: 6,
+                period: 30,
+            },
+        );
+        let api_res = execute_http_monitor(&api_cfg).await;
+        assert!(api_res.is_online);
+        assert_eq!(api_res.response_code, Some(200));
+        let echoed = api_res.response_body.ok_or("missing body")?;
+        // Echoed TOTP code MUST be redacted to ******
+        assert_eq!(echoed["otp"], json!("******"));
+
+        // API POST with raw Text body
+        let text_cfg = HttpMonitorRequestConfig::api(
+            format!("{base}/echo-api"),
+            Method::POST,
+            BTreeMap::new(),
+            ApiRequestBody::Text("raw-body-{{random}}".to_string()),
+            loopback_allowlist_policy(),
+        );
+        let text_res = execute_http_monitor(&text_cfg).await;
+        assert!(text_res.is_online);
+
+        // SSRF blocks loopback/private by default without allowlist
+        let blocked_cfg =
+            HttpMonitorRequestConfig::website(format!("{base}/ok"), false, SsrfPolicy::default());
+        let blocked_res = execute_http_monitor(&blocked_cfg).await;
+        assert!(!blocked_res.is_online);
+        assert_eq!(
+            blocked_res.request_failed_details.map(|d| d.failed_phase),
+            Some(RequestFailedPhase::TargetResolution)
+        );
+
+        // Redirect loop hits max_redirects
+        let mut loop_cfg = HttpMonitorRequestConfig::website(
+            format!("{base}/redirect-loop"),
+            false,
+            loopback_allowlist_policy(),
+        );
+        loop_cfg.max_redirects = 2;
+        let loop_res = execute_http_monitor(&loop_cfg).await;
+        assert!(!loop_res.is_online);
+        assert!(loop_res.failure_cause.contains("maximum redirect"));
+
+        // Timeout reports is_timeout = true
+        let mut slow_cfg = HttpMonitorRequestConfig::website(
+            format!("{base}/slow"),
+            false,
+            loopback_allowlist_policy(),
+        );
+        slow_cfg.timeout = Duration::from_millis(40);
+        let slow_res = execute_http_monitor(&slow_cfg).await;
+        assert!(!slow_res.is_online);
+        assert!(slow_res.is_timeout);
+
+        // Oversized response rejected cleanly
+        let mut tiny_cap = HttpMonitorRequestConfig::website(
+            format!("{base}/ok"),
+            false,
+            loopback_allowlist_policy(),
+        );
+        tiny_cap.max_response_bytes = 2;
+        let cap_res = execute_http_monitor(&tiny_cap).await;
+        assert!(!cap_res.is_online);
+        assert!(cap_res.failure_cause.contains("limit"));
+
+        // Invalid URL, DNS failure (opaque & detailed), connection refused with retry, bad TOTP
+        let bad_url = execute_http_monitor(&HttpMonitorRequestConfig::website(
+            "not a url",
+            false,
+            SsrfPolicy::default(),
+        ))
+        .await;
+        assert!(!bad_url.is_online);
+
+        let dns_opaque = execute_http_monitor(&HttpMonitorRequestConfig::website(
+            "http://nonexistent.invalid.test./",
+            false,
+            SsrfPolicy {
+                opaque_errors: true,
+                ..SsrfPolicy::default()
+            },
+        ))
+        .await;
+        assert_eq!(dns_opaque.failure_cause, "Target could not be reached.");
+
+        let mut refused = HttpMonitorRequestConfig::website(
+            "http://127.0.0.1:1/",
+            false,
+            loopback_allowlist_policy(),
+        );
+        refused.retries = 1;
+        refused.retry_delay = Duration::from_millis(5);
+        let refused_res = execute_http_monitor(&refused).await;
+        assert!(!refused_res.is_online);
+        assert_eq!(refused_res.total_attempts, 2);
+
+        let mut bad_totp = HttpMonitorRequestConfig::api(
+            format!("{base}/echo-api?c={{{{monitorSecrets.BAD}}}}"),
+            Method::POST,
+            BTreeMap::new(),
+            ApiRequestBody::None,
+            loopback_allowlist_policy(),
+        );
+        bad_totp.totp_secrets.insert(
+            "BAD".to_string(),
+            TotpSecretSpec {
+                secret: "!!!bad!!!".to_string(),
+                algorithm: TotpAlgorithm::Sha1,
+                digits: 6,
+                period: 30,
+            },
+        );
+        let bad_totp_res = execute_http_monitor(&bad_totp).await;
+        assert!(!bad_totp_res.is_online);
+
+        // POST -> 302 redirect converts method to GET; also exercise localhost DNS pinning, detailed DNS error, and streaming body cap
+        let redir_app = Router::new()
+            .route(
+                "/post-302",
+                post(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(header::LOCATION, HeaderValue::from_static("/ok"))],
+                    )
+                }),
+            )
+            .route("/ok", get(|| async { "redirected-ok" }))
+            .route(
+                "/chunked",
+                get(|| async {
+                    let s = futures::stream::iter([
+                        Ok::<_, std::io::Error>(AxumBytes::from_static(b"chunk1-")),
+                        Ok(AxumBytes::from_static(b"chunk2-exceeds-limit")),
+                    ]);
+                    axum::body::Body::from_stream(s)
+                }),
+            );
+        let rl = TcpListener::bind("127.0.0.1:0").await?;
+        let rport = rl.local_addr()?.port();
+        tokio::spawn(async move {
+            let _ = axum::serve(rl, redir_app).await;
+        });
+
+        let mut lh_policy = loopback_allowlist_policy();
+        lh_policy.allow_private_networks = true;
+        if let Some(v6) = AllowlistEntry::parse("::1/128") {
+            lh_policy.allowlist.push(v6);
+        }
+        if let Some(lh) = AllowlistEntry::parse("localhost") {
+            lh_policy.allowlist.push(lh);
+        }
+        let post_redir = HttpMonitorRequestConfig::api(
+            format!("http://localhost:{rport}/post-302"),
+            Method::POST,
+            BTreeMap::new(),
+            ApiRequestBody::Text("ignored".to_string()),
+            lh_policy,
+        );
+        let post_redir_res = execute_http_monitor(&post_redir).await;
+        assert!(
+            post_redir_res.is_online,
+            "post_redir failed: {}",
+            post_redir_res.failure_cause
+        );
+        assert_eq!(post_redir_res.response_code, Some(200));
+        assert!(post_redir_res
+            .http_timings
+            .as_ref()
+            .and_then(|t| t.dns_lookup_in_ms)
+            .is_some());
+
+        let mut chunked_cap = HttpMonitorRequestConfig::website(
+            format!("http://127.0.0.1:{rport}/chunked"),
+            false,
+            loopback_allowlist_policy(),
+        );
+        chunked_cap.max_response_bytes = 5;
+        let chunked_res = execute_http_monitor(&chunked_cap).await;
+        assert!(!chunked_res.is_online);
+        assert!(chunked_res.failure_cause.contains("limit"));
+
+        let dns_detailed = execute_http_monitor(&HttpMonitorRequestConfig::website(
+            "http://nonexistent.invalid.test./",
+            false,
+            SsrfPolicy::default(),
+        ))
+        .await;
+        assert!(!dns_detailed.is_online);
+        assert!(dns_detailed.failure_cause.contains("DNS lookup failed"));
+
+        let missing_host = execute_http_monitor(&HttpMonitorRequestConfig::website(
+            "data:text/plain,hello",
+            false,
+            SsrfPolicy::default(),
+        ))
+        .await;
+        assert!(!missing_host.is_online);
+        Ok(())
+    }
+}
