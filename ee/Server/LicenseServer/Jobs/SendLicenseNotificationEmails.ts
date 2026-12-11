@@ -7,17 +7,9 @@ import {
 import EnterpriseLicenseService from "Common/Server/Services/EnterpriseLicenseService";
 import EnterpriseLicenseInstanceService from "Common/Server/Services/EnterpriseLicenseInstanceService";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
-import MailService from "Common/Server/Services/MailService";
 import EnterpriseLicense from "Common/Models/DatabaseModels/EnterpriseLicense";
 import EnterpriseLicenseInstance from "Common/Models/DatabaseModels/EnterpriseLicenseInstance";
 import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
-import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
-import Email from "Common/Types/Email";
-import EmptyResponseData from "Common/Types/API/EmptyResponse";
-import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
-import HTTPResponse from "Common/Types/API/HTTPResponse";
-import { JSONObject } from "Common/Types/JSON";
-import Dictionary from "Common/Types/Dictionary";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
@@ -25,88 +17,27 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import EnterpriseLicenseUsageUtil from "Common/Utils/EnterpriseLicense/EnterpriseLicenseUsage";
 import logger from "Common/Server/Utils/Logger";
 import {
-  getLicenseExpiryReminderCopy,
-  LicenseExpiryReminderCopy,
-} from "../LicenseExpiryReminderCopy";
-
-type SendToAllRecipientsFunction = (data: {
-  recipients: Array<string>;
-  subject: string;
-  templateType: EmailTemplateType;
-  vars: Dictionary<string | JSONObject>;
-}) => Promise<void>;
-
-const sendToAllRecipients: SendToAllRecipientsFunction = async (data: {
-  recipients: Array<string>;
-  subject: string;
-  templateType: EmailTemplateType;
-  vars: Dictionary<string | JSONObject>;
-}): Promise<void> => {
-  for (const recipient of data.recipients) {
-    try {
-      /*
-       * API.post resolves with an HTTPErrorResponse instead of throwing on
-       * HTTP errors — check the response or failures go unnoticed.
-       */
-      const response: HTTPResponse<EmptyResponseData> | HTTPErrorResponse =
-        await MailService.sendMail({
-          toEmail: new Email(recipient),
-          subject: data.subject,
-          templateType: data.templateType,
-          vars: data.vars,
-        });
-
-      if (!response.isSuccess()) {
-        const message: string =
-          response instanceof HTTPErrorResponse
-            ? response.message || "Unknown error"
-            : "Unknown error";
-
-        logger.error(
-          `EnterpriseLicense:SendLicenseNotificationEmails: Failed to send "${data.subject}" to ${recipient}: ${message}`,
-        );
-      }
-    } catch (err) {
-      logger.error(
-        `EnterpriseLicense:SendLicenseNotificationEmails: Failed to send "${data.subject}" to ${recipient}: ${err}`,
-      );
-    }
-  }
-};
-
-type GetRecipientsFunction = (data: {
-  instances: Array<EnterpriseLicenseInstance>;
-  ccEmail: string | undefined;
-}) => Array<string>;
+  DueReminder,
+  getDueReminder,
+} from "../CustomerAccess/ExpiryReminderSchedule";
+import LicenseCustomerEmails, {
+  LICENSE_EMAIL_SELECT,
+} from "../CustomerAccess/LicenseCustomerEmails";
 
 /*
- * Master admins across every instance of the license (synced daily by the
- * customer's installations), plus the OneUptime enterprise license email
- * configured in GlobalConfig — the "cc" that keeps the sales team in the
- * loop. Emails only support a single recipient per send, so the cc gets its
- * own copy.
+ * THE REMINDERS AN ENTERPRISE LICENSE'S CUSTOMER GETS, ONCE A DAY.
+ *
+ *   - Its expiry: a few reminders, each once for each expiry date, before
+ *     and after it expires (CustomerAccess/ExpiryReminderSchedule, #13779).
+ *     Not every day for two months, as before.
+ *   - Its user limit: while its installations together have more users
+ *     than it allows, at most once a week.
+ *
+ * To its contacts, each with a link of their own to the license page, the
+ * master admins its installations report every day, and OneUptime's own
+ * copy (Settings' Enterprise license notification email). See
+ * CustomerAccess/LicenseCustomerEmails.
  */
-const getRecipients: GetRecipientsFunction = (data: {
-  instances: Array<EnterpriseLicenseInstance>;
-  ccEmail: string | undefined;
-}): Array<string> => {
-  const recipients: Set<string> = new Set<string>();
-
-  for (const instance of data.instances) {
-    for (const email of instance.masterAdminEmails || []) {
-      if (email) {
-        recipients.add(email.toLowerCase());
-      }
-    }
-  }
-
-  if (data.ccEmail) {
-    recipients.add(data.ccEmail.toLowerCase());
-  }
-
-  return Array.from(recipients);
-};
-
 RunCron(
   "EnterpriseLicense:SendLicenseNotificationEmails",
   {
@@ -134,7 +65,7 @@ RunCron(
         },
       });
 
-    const ccEmail: string | undefined =
+    const oneUptimeCopy: string | undefined =
       globalConfig?.enterpriseLicenseNotificationEmail?.toString();
 
     const reminderDays: number =
@@ -145,11 +76,7 @@ RunCron(
       await EnterpriseLicenseService.findBy({
         query: {},
         select: {
-          _id: true,
-          companyName: true,
-          licenseKey: true,
-          expiresAt: true,
-          userLimit: true,
+          ...LICENSE_EMAIL_SELECT,
           currentUserCount: true,
           userCountUpdatedAt: true,
           userCountSource: true,
@@ -192,23 +119,10 @@ RunCron(
           });
         const now: Date = OneUptimeDate.getCurrentDate();
 
-        const recipients: Array<string> = getRecipients({
-          instances,
-          ccEmail,
-        });
+        const masterAdmins: Array<string> =
+          LicenseCustomerEmails.getMasterAdminEmailsOf(instances);
 
-        if (recipients.length === 0) {
-          logger.debug(
-            `EnterpriseLicense:SendLicenseNotificationEmails: No master admin emails synced for license of ${license.companyName} and no enterprise license notification email configured. Skipping.`,
-          );
-          continue;
-        }
-
-        const companyName: string = license.companyName || "your company";
-        const maskedLicenseKey: string =
-          EnterpriseLicenseUsageUtil.maskLicenseKey(license.licenseKey || "");
-
-        // --- Seat limit breach ---
+        // --- User limit ---
 
         const currentUserCount: number =
           EnterpriseLicenseUsageUtil.getEffectiveUserCount({
@@ -228,18 +142,13 @@ RunCron(
           userLimit > 0 &&
           currentUserCount > userLimit
         ) {
-          await sendToAllRecipients({
-            recipients,
-            subject: `[Action Required] OneUptime Enterprise license for ${companyName} is over its user limit`,
-            templateType: EmailTemplateType.EnterpriseLicenseUserLimitBreach,
-            vars: {
-              companyName: companyName,
-              licenseKey: maskedLicenseKey,
-              userLimit: userLimit.toString(),
-              currentUserCount: currentUserCount.toString(),
-              usersOverLimit: (currentUserCount - userLimit).toString(),
-              instanceCount: instances.length.toString(),
-            },
+          await LicenseCustomerEmails.sendUserLimitEmail({
+            license,
+            userCount: currentUserCount,
+            instanceCount: instances.length,
+            masterAdmins,
+            oneUptimeCopy,
+            now,
           });
         }
 
@@ -249,48 +158,22 @@ RunCron(
           continue;
         }
 
-        const daysUntilExpiry: number = OneUptimeDate.getWholeDaysOfTimeBetween(
-          now,
-          license.expiresAt,
-        );
-
-        const isExpired: boolean = license.expiresAt.getTime() <= now.getTime();
-
-        const isInReminderWindow: boolean =
-          !isExpired && daysUntilExpiry <= reminderDays;
-
-        const isInExpiredWindow: boolean =
-          isExpired &&
-          Math.abs(daysUntilExpiry) <=
-            EnterpriseLicenseUsageUtil.expiredNotificationCutoffDays;
-
-        if (!isInReminderWindow && !isInExpiredWindow) {
-          continue;
-        }
-
-        const expiresAtFormatted: string =
-          OneUptimeDate.getDateAsFormattedString(license.expiresAt, {
-            onlyShowDate: true,
-          });
-
-        const copy: LicenseExpiryReminderCopy = getLicenseExpiryReminderCopy({
-          companyName,
-          expiresAt: license.expiresAt,
+        const due: DueReminder | null = getDueReminder({
+          expiresAt: OneUptimeDate.fromString(license.expiresAt),
+          reminderDays,
           now,
         });
 
-        await sendToAllRecipients({
-          recipients,
-          subject: copy.subject,
-          templateType: EmailTemplateType.EnterpriseLicenseExpiryReminder,
-          vars: {
-            companyName: companyName,
-            licenseKey: maskedLicenseKey,
-            expiresAt: expiresAtFormatted,
-            emailTitle: copy.emailTitle,
-            expiryStatus: copy.expiryStatus,
-            expiryStatusMessage: copy.expiryStatusMessage,
-          },
+        if (!due) {
+          continue;
+        }
+
+        await LicenseCustomerEmails.sendExpiryReminder({
+          license,
+          stage: due.stage,
+          masterAdmins,
+          oneUptimeCopy,
+          now,
         });
       } catch (error) {
         logger.error(

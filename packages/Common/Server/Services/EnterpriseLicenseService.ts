@@ -193,9 +193,15 @@ export class Service extends DatabaseService<EnterpriseLicense> {
 
     createBy.data.licenseKey = providedKey || generateEnterpriseLicenseKey();
 
-    createBy.data.otherContactEmails =
-      normalizeOtherContactEmails(createBy.data.otherContactEmails) ||
-      undefined;
+    const otherContactEmails: string | null = normalizeOtherContactEmails(
+      createBy.data.otherContactEmails,
+    );
+
+    if (otherContactEmails) {
+      createBy.data.otherContactEmails = otherContactEmails;
+    } else {
+      delete createBy.data.otherContactEmails;
+    }
 
     /*
      * A new license is emailed to its customer (#13779), unless whoever
@@ -210,7 +216,7 @@ export class Service extends DatabaseService<EnterpriseLicense> {
     }
 
     // The customer has been told of no expiry yet: their license email does.
-    createBy.data.customerNotifiedExpiresAt = undefined;
+    delete createBy.data.customerNotifiedExpiresAt;
 
     return {
       createBy,

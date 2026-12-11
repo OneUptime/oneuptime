@@ -209,6 +209,8 @@ describe("the sensitive-URL-token partial", () => {
       "update-subscription",
       // A status page private user's sign-in link: .../magic-link-login/<token>.
       "magic-link-login",
+      // An Enterprise license's page: /accounts/enterprise-license/<token> (#13779).
+      "enterprise-license",
     ];
 
     expect(routeListOf(PARTIAL_PATH)).toEqual(expectedRoutes);

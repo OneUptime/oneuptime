@@ -6,9 +6,19 @@ import EnterpriseLicenseInstanceService, {
 import type { ExpressRouter } from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
 import EnterpriseLicenseInstance from "Common/Models/DatabaseModels/EnterpriseLicenseInstance";
+import EnterpriseLicenseAccessLink from "Common/Models/DatabaseModels/EnterpriseLicenseAccessLink";
+import EnterpriseLicenseActivity from "Common/Models/DatabaseModels/EnterpriseLicenseActivity";
+import EnterpriseLicenseAccessLinkService, {
+  Service as EnterpriseLicenseAccessLinkServiceType,
+} from "Common/Server/Services/EnterpriseLicenseAccessLinkService";
+import EnterpriseLicenseActivityService, {
+  Service as EnterpriseLicenseActivityServiceType,
+} from "Common/Server/Services/EnterpriseLicenseActivityService";
 import EnterpriseArea from "../Types/EnterpriseArea";
 import EnterpriseLicenseAPI from "./EnterpriseLicenseAPI";
 import EnterpriseLicenseOfflineTokenAPI from "./EnterpriseLicenseOfflineTokenAPI";
+import EnterpriseLicenseCustomerAccessAPI from "./CustomerAccess/EnterpriseLicenseCustomerAccessAPI";
+import EnterpriseLicensePageAPI from "./CustomerAccess/EnterpriseLicensePageAPI";
 import LicenseSigner, {
   ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY_ENV,
 } from "./LicenseSigner";
@@ -34,6 +44,7 @@ import LicenseSigner, {
 export const LICENSE_SERVER_JOB_NAMES: ReadonlyArray<string> = [
   "EnterpriseLicense:ReconcileInstanceUsage",
   "EnterpriseLicense:SendLicenseNotificationEmails",
+  "EnterpriseLicense:SendCustomerLicenseEmails",
 ];
 
 export const initLicenseServer: () => Promise<void> =
@@ -79,6 +90,26 @@ export const getLicenseServerApiRouters: () => Array<ExpressRouter> =
         EnterpriseLicenseInstanceService,
       ).getRouter(),
       new EnterpriseLicenseOfflineTokenAPI().getRouter(),
+      /*
+       * What a license's customer is told, and their license page
+       * (CustomerAccess, #13779): the page's own routes, which anybody can
+       * call with a link's token, and the master admins' - sending the
+       * license email, revoking the page's links, and reading the links
+       * and what the customer was sent.
+       */
+      new EnterpriseLicensePageAPI().getRouter(),
+      new EnterpriseLicenseCustomerAccessAPI().getRouter(),
+      new BaseAPI<
+        EnterpriseLicenseAccessLink,
+        EnterpriseLicenseAccessLinkServiceType
+      >(
+        EnterpriseLicenseAccessLink,
+        EnterpriseLicenseAccessLinkService,
+      ).getRouter(),
+      new BaseAPI<
+        EnterpriseLicenseActivity,
+        EnterpriseLicenseActivityServiceType
+      >(EnterpriseLicenseActivity, EnterpriseLicenseActivityService).getRouter(),
     ];
   };
 
@@ -97,6 +128,8 @@ export const registerLicenseServerWorkerJobs: () => Promise<void> =
     require("./Jobs/ReconcileInstanceUsage");
     // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     require("./Jobs/SendLicenseNotificationEmails");
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+    require("./Jobs/SendCustomerLicenseEmails");
   };
 
 const LicenseServerArea: EnterpriseArea = {
