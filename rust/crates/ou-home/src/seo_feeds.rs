@@ -163,6 +163,11 @@ impl FeedCache {
         Self::default()
     }
 
+    /// Invalidates all cached XML sitemaps and RSS feeds (e.g. after `UpdateBlog` pulls new commits).
+    pub fn clear(&self) {
+        self.entries.lock().clear();
+    }
+
     fn get_or_build<F>(&self, key: &str, build: F) -> String
     where
         F: FnOnce() -> String,

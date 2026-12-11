@@ -88,6 +88,8 @@ const TOOLING_GONE =
 function isPrecompile(line) {
   return line === PRECOMPILE || line === PRECOMPILE_EE;
 }
+// Node.js server images (Home's production image runs the compiled Rust
+// `oneuptime-home` binary directly, with no Node.js runtime).
 const SERVERS = [
   {
     name: "App",
@@ -95,12 +97,6 @@ const SERVERS = [
     finalStages: ["enterprise", "community"],
     prunes: true,
     typeCheckCommand: "RUN npm run compile-server",
-  },
-  {
-    name: "Home",
-    scripts: { start: "Index" },
-    finalStages: [null],
-    prunes: true,
   },
   {
     name: "Nginx",

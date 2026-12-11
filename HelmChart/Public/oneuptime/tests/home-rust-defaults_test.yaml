@@ -1,0 +1,34 @@
+suite: Home Rust server defaults
+templates:
+  - templates/home.yaml
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: requests 300m CPU and 128Mi memory by default for the Rust oneuptime-home server
+    set:
+      home.enabled: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 300m
+              memory: 128Mi
+
+  - it: does not emit NODE_MAX_HEAP_MB even when home.nodeMaxHeapMb is configured
+    set:
+      home.enabled: true
+      home.nodeMaxHeapMb: 2048
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_MAX_HEAP_MB
+          any: true

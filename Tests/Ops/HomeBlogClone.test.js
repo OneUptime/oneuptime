@@ -971,11 +971,16 @@ describe("the Home image clones the blog with the script", () => {
     const stylesheet = lines.indexOf(
       "RUN --mount=from=blog,source=/usr/src/blog,target=/tmp/blog TAILWIND_BLOG_ROOT=/tmp/blog npm run build:css -- --require-blog",
     );
-    const finalStage = lines.indexOf("FROM base", buildStage + 1);
+    const finalStage = lines.indexOf(
+      "FROM mirror.gcr.io/library/alpine:3.23",
+      buildStage + 1,
+    );
     const copyBlog = lines.indexOf(
       "COPY --from=blog --chown=1000:1000 /usr/src/blog /usr/src/blog",
     );
-    const copyHome = lines.indexOf("COPY --from=build /usr/src /usr/src");
+    const copyHome = lines.indexOf(
+      "COPY --from=rust-build /src/rust/target/release/oneuptime-home /usr/local/bin/oneuptime-home",
+    );
 
     expect(blogStage).toBeGreaterThanOrEqual(0);
     expect(run).toBeGreaterThan(blogStage);

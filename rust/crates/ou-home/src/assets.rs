@@ -28,6 +28,15 @@ pub const STALE_STATIC_FILE_CACHE_CONTROL: &str = "public, max-age=0";
 /// Cache header for the current build's Tailwind CSS and icon sprite.
 pub const THIS_BUILD_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 
+/// Cache header for versioned vendor assets (`/oneuptime-assets/*`, 1 year).
+pub const VENDOR_ASSET_CACHE_CONTROL: &str = "public, max-age=31536000";
+
+/// Cache header for content-hashed font subsets under `/oneuptime-assets/fonts/*`.
+pub const IMMUTABLE_VENDOR_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
+
+/// Cache header for revalidating brand images and mermaid entry (`/oneuptime-assets/brand/*`, `mermaid.mjs`).
+pub const REVALIDATE_ASSET_CACHE_CONTROL: &str = "public, max-age=3600";
+
 // ============================================================================
 // Product Icon Sprite (`Utils/ProductIconSprite.ts`)
 // ============================================================================
@@ -438,6 +447,161 @@ pub fn content_type_for_path(path: &Path) -> &'static str {
         Some("webm") => "video/webm",
         _ => "application/octet-stream",
     }
+}
+
+// ============================================================================
+// Shared Vendor, Brand & Mermaid Browser Assets (`Common/Server/Utils/VendorAssets.ts`)
+// ============================================================================
+
+/// Validates a path relative to the mermaid browser build directory:
+/// `^(?:chunks/)?[A-Za-z0-9_-][A-Za-z0-9._-]*\.mjs$` (`Common/UI/esbuild-mermaid.js`).
+pub fn is_mermaid_browser_file(relative_path: &str) -> bool {
+    let file_part = relative_path
+        .strip_prefix("chunks/")
+        .unwrap_or(relative_path);
+    let Some(stem) = file_part.strip_suffix(".mjs") else {
+        return false;
+    };
+    let mut bytes = stem.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    let first_ok = first.is_ascii_alphanumeric() || first == b'_' || first == b'-';
+    first_ok && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+}
+
+/// Checks whether a vendor asset relative path is a content-hashed Inter or Vazirmatn font subset.
+pub fn is_immutable_vendor_font(relative_path: &str) -> bool {
+    let Some(without_ext) = relative_path.strip_suffix(".woff2") else {
+        return false;
+    };
+    let Some((prefix, hash)) = without_ext.rsplit_once('.') else {
+        return false;
+    };
+    let hash_ok = hash.len() == 10
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !hash_ok {
+        return false;
+    }
+    if let Some(subset) = prefix.strip_prefix("fonts/inter/inter-") {
+        !subset.is_empty() && subset.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+    } else {
+        prefix == "fonts/vazirmatn/vazirmatn-arabic"
+    }
+}
+
+/// Resolves a safe relative path under `root` (rejecting traversal and non-files).
+fn resolve_safe_file(root: &Path, relative_path: &str) -> Option<PathBuf> {
+    let rel = relative_path.trim_start_matches('/');
+    if rel.is_empty() {
+        return None;
+    }
+    let mut candidate = root.to_path_buf();
+    for comp in Path::new(rel).components() {
+        match comp {
+            Component::Normal(part) => candidate.push(part),
+            _ => return None,
+        }
+    }
+    candidate.is_file().then_some(candidate)
+}
+
+/// Serves `/oneuptime-assets/*`, `/oneuptime-assets/brand/*`, and `/oneuptime-assets/mermaid/*`
+/// with exact cache-control and `.br`/`.gz` precompression parity with `VendorAssets.ts`.
+#[derive(Debug, Default, Clone)]
+pub struct VendorAssets {
+    pub vendor_dir: Option<PathBuf>,
+    pub brand_dir: Option<PathBuf>,
+    pub mermaid_dir: Option<PathBuf>,
+}
+
+impl VendorAssets {
+    /// Creates a `VendorAssets` resolver for optional vendor, brand, and mermaid directories.
+    pub fn new(
+        vendor_dir: Option<PathBuf>,
+        brand_dir: Option<PathBuf>,
+        mermaid_dir: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            vendor_dir: vendor_dir.and_then(|p| p.canonicalize().ok().or(Some(p))),
+            brand_dir: brand_dir.and_then(|p| p.canonicalize().ok().or(Some(p))),
+            mermaid_dir: mermaid_dir.and_then(|p| p.canonicalize().ok().or(Some(p))),
+        }
+    }
+
+    /// Serves a request under `/oneuptime-assets/{rest}`, always terminating with 404 on miss.
+    pub fn serve(&self, rest: &str, headers: &HeaderMap) -> Response {
+        let rel = rest.trim_start_matches('/');
+        if let Some(brand_rel) = rel.strip_prefix("brand/") {
+            if let Some(ref root) = self.brand_dir {
+                if let Some(file_path) = resolve_safe_file(root, brand_rel) {
+                    if let Some(resp) = serve_precompressed_file(
+                        &file_path,
+                        content_type_for_path(&file_path),
+                        REVALIDATE_ASSET_CACHE_CONTROL,
+                        headers,
+                    ) {
+                        return resp;
+                    }
+                }
+            }
+            return vendor_not_found();
+        }
+
+        if let Some(mermaid_rel) = rel.strip_prefix("mermaid/") {
+            if is_mermaid_browser_file(mermaid_rel) {
+                if let Some(ref root) = self.mermaid_dir {
+                    if let Some(file_path) = resolve_safe_file(root, mermaid_rel) {
+                        let cache = if mermaid_rel.starts_with("chunks/") {
+                            VENDOR_ASSET_CACHE_CONTROL
+                        } else {
+                            REVALIDATE_ASSET_CACHE_CONTROL
+                        };
+                        if let Some(resp) = serve_precompressed_file(
+                            &file_path,
+                            content_type_for_path(&file_path),
+                            cache,
+                            headers,
+                        ) {
+                            return resp;
+                        }
+                    }
+                }
+            }
+            return vendor_not_found();
+        }
+
+        if let Some(ref root) = self.vendor_dir {
+            if let Some(file_path) = resolve_safe_file(root, rel) {
+                let cache = if is_immutable_vendor_font(rel) {
+                    IMMUTABLE_VENDOR_CACHE_CONTROL
+                } else {
+                    VENDOR_ASSET_CACHE_CONTROL
+                };
+                if let Some(resp) = serve_precompressed_file(
+                    &file_path,
+                    content_type_for_path(&file_path),
+                    cache,
+                    headers,
+                ) {
+                    return resp;
+                }
+            }
+        }
+        vendor_not_found()
+    }
+}
+
+/// Unconditional plain-text 404 terminating `/oneuptime-assets/*` misses (never falls through to HTML).
+pub fn vendor_not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        "Not found",
+    )
+        .into_response()
 }
 
 /// Computes the first 12 lowercase hex chars of SHA-256 of `data`.
@@ -1186,6 +1350,137 @@ mod tests {
             );
             let resp = serve_precompressed_file(&f, "application/javascript", "public", &hdrs);
             assert!(resp.is_some());
+        }
+    }
+
+    #[test]
+    fn vendor_brand_and_mermaid_assets_match_vendor_assets_ts_rules() {
+        assert!(is_mermaid_browser_file("mermaid.mjs"));
+        assert!(is_mermaid_browser_file("chunks/flowDiagram-ABC12345.mjs"));
+        assert!(!is_mermaid_browser_file("mermaid.js"));
+        assert!(!is_mermaid_browser_file(".hidden.mjs"));
+        assert!(!is_mermaid_browser_file("chunks/nested/a.mjs"));
+        assert!(!is_mermaid_browser_file("../escape.mjs"));
+        assert!(!is_mermaid_browser_file(".mjs"));
+
+        assert!(is_immutable_vendor_font(
+            "fonts/inter/inter-latin.0123456789.woff2"
+        ));
+        assert!(is_immutable_vendor_font(
+            "fonts/vazirmatn/vazirmatn-arabic.abcdef0123.woff2"
+        ));
+        assert!(!is_immutable_vendor_font(
+            "fonts/inter/inter-latin.short.woff2"
+        ));
+        assert!(!is_immutable_vendor_font(
+            "fonts/inter/inter-.0123456789.woff2"
+        ));
+        assert!(!is_immutable_vendor_font("highlight/atom.css"));
+        assert!(!is_immutable_vendor_font(
+            "fonts/other/foo.0123456789.woff2"
+        ));
+        assert!(!is_immutable_vendor_font("noext.woff2"));
+
+        let tmp = tempfile::tempdir().ok();
+        assert!(tmp.is_some());
+        if let Some(root) = tmp {
+            let vendor = root.path().join("Vendor");
+            let brand = root.path().join("Brand");
+            let mermaid = root.path().join("mermaid-browser");
+            let _ = std::fs::create_dir_all(vendor.join("fonts/inter"));
+            let _ = std::fs::create_dir_all(&brand);
+            let _ = std::fs::create_dir_all(mermaid.join("chunks"));
+            let _ = std::fs::write(vendor.join("app.css"), b"body{}");
+            let _ = std::fs::write(vendor.join("app.css.br"), b"BR");
+            let _ = std::fs::write(
+                vendor.join("fonts/inter/inter-latin.0123456789.woff2"),
+                b"WOFF2",
+            );
+            let _ = std::fs::write(brand.join("oneuptime-logo.svg"), b"<svg/>");
+            let _ = std::fs::write(mermaid.join("mermaid.mjs"), b"export default 1;");
+            let _ = std::fs::write(
+                mermaid.join("chunks/flow-ABCD1234.mjs"),
+                b"export const x = 2;",
+            );
+
+            let assets = VendorAssets::new(Some(vendor), Some(brand), Some(mermaid));
+            let mut br_hdrs = HeaderMap::new();
+            br_hdrs.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
+
+            let css_resp = assets.serve("app.css", &br_hdrs);
+            assert_eq!(css_resp.status(), StatusCode::OK);
+            assert_eq!(
+                css_resp
+                    .headers()
+                    .get(header::CONTENT_ENCODING)
+                    .and_then(|v| v.to_str().ok()),
+                Some("br")
+            );
+            assert_eq!(
+                css_resp
+                    .headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some(VENDOR_ASSET_CACHE_CONTROL)
+            );
+
+            let font_resp = assets.serve(
+                "fonts/inter/inter-latin.0123456789.woff2",
+                &HeaderMap::new(),
+            );
+            assert_eq!(font_resp.status(), StatusCode::OK);
+            assert_eq!(
+                font_resp
+                    .headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some(IMMUTABLE_VENDOR_CACHE_CONTROL)
+            );
+
+            let brand_resp = assets.serve("brand/oneuptime-logo.svg", &HeaderMap::new());
+            assert_eq!(brand_resp.status(), StatusCode::OK);
+            assert_eq!(
+                brand_resp
+                    .headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some(REVALIDATE_ASSET_CACHE_CONTROL)
+            );
+
+            let mermaid_entry = assets.serve("mermaid/mermaid.mjs", &HeaderMap::new());
+            assert_eq!(mermaid_entry.status(), StatusCode::OK);
+            assert_eq!(
+                mermaid_entry
+                    .headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some(REVALIDATE_ASSET_CACHE_CONTROL)
+            );
+
+            let mermaid_chunk = assets.serve("mermaid/chunks/flow-ABCD1234.mjs", &HeaderMap::new());
+            assert_eq!(mermaid_chunk.status(), StatusCode::OK);
+            assert_eq!(
+                mermaid_chunk
+                    .headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some(VENDOR_ASSET_CACHE_CONTROL)
+            );
+
+            // Misses and invalid paths always terminate with 404
+            for bad in [
+                "",
+                "missing.js",
+                "../secret",
+                "brand/missing.svg",
+                "mermaid/not-allowed.js",
+                "mermaid/missing.mjs",
+            ] {
+                assert_eq!(
+                    assets.serve(bad, &HeaderMap::new()).status(),
+                    StatusCode::NOT_FOUND
+                );
+            }
         }
     }
 }

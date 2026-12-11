@@ -2,7 +2,7 @@
 //! plus JS/EJS parity helpers (`#13771`).
 
 use chrono::{Datelike, Utc};
-use minijinja::{AutoEscape, Environment, Error as JinjaError, ErrorKind, State, Value};
+use minijinja::{AutoEscape, Environment, Error as JinjaError, ErrorKind, Output, State, Value};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
@@ -48,6 +48,29 @@ impl std::fmt::Debug for TemplateEngine {
     }
 }
 
+fn write_ejs_escaped_html(out: &mut Output, text: &str) -> Result<(), JinjaError> {
+    let mut last = 0usize;
+    for (idx, ch) in text.char_indices() {
+        let escaped = match ch {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&#39;",
+            _ => continue,
+        };
+        if idx > last {
+            out.write_str(&text[last..idx])?;
+        }
+        out.write_str(escaped)?;
+        last = idx + ch.len_utf8();
+    }
+    if last < text.len() {
+        out.write_str(&text[last..])?;
+    }
+    Ok(())
+}
+
 impl TemplateEngine {
     /// Compiles and registers all embedded templates with the given asset & tag resolvers.
     pub fn new(
@@ -73,6 +96,14 @@ impl TemplateEngine {
                 AutoEscape::Html
             } else {
                 AutoEscape::None
+            }
+        });
+        // Match EJS `escapeXML` (escapes `& < > " '` without rewriting `/` to `&#x2f;`).
+        env.set_formatter(|out, state, value| {
+            if !value.is_safe() && matches!(state.auto_escape(), AutoEscape::Html) {
+                write_ejs_escaped_html(out, &value.to_string())
+            } else {
+                minijinja::escape_formatter(out, state, value)
             }
         });
         env.set_recursion_limit(128);
@@ -851,6 +882,24 @@ mod tests {
         assert!(out.contains("sk=2|2|ib=x|0"));
         let err = custom_template_error("t.html.j2", "boom");
         assert!(err.to_string().contains("boom"));
+
+        // EJS-compatible HTML auto-escaping preserves `/` while escaping `& < > " '`
+        let esc_engine = TemplateEngine::compile_from_pairs(
+            &[("escape.html.j2", "<a href=\"{{ url }}\">{{ text }}</a>")],
+            Arc::new(|p| p.to_string()),
+            Arc::new(|_| None),
+        )?;
+        let escaped = esc_engine.render(
+            "escape.html.j2",
+            &serde_json::json!({
+                "url": "/css/tailwind.0123456789ab.css",
+                "text": "<script>&\"'ok"
+            }),
+        )?;
+        assert_eq!(
+            escaped,
+            "<a href=\"/css/tailwind.0123456789ab.css\">&lt;script&gt;&amp;&quot;&#39;ok</a>"
+        );
         Ok(())
     }
 }
