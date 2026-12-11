@@ -8,8 +8,11 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+axum.workspace = true
 clap.workspace = true
 ou-config.workspace = true
+ou-home.workspace = true
 ou-runtime.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tracing.workspace = true

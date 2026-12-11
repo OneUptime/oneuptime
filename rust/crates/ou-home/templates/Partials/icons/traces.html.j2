@@ -1,0 +1,8 @@
+{# Traces Icon - Waterfall / span diagram #}
+{% set iconSpriteHref = ((productIconSpriteHref) if ((((((((useIconSprite is defined and useIconSprite is not none)) and (useIconSprite))) and ((productIconSpriteHref is defined and productIconSpriteHref is not none)))) and (productIconSpriteHref))) else (none)) %}<svg class="{{ ((iconClass) if ((iconClass is defined and iconClass is not none)) else ("h-5 w-5")) }} text-yellow-600" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
+{% if iconSpriteHref %}  <use href="{{ iconSpriteHref }}#traces"></use>
+{% else %}  <rect x="2" y="3" width="20" height="4" rx="0.5"></rect>
+  <rect x="2" y="10" width="10" height="4" rx="0.5"></rect>
+  <rect x="2" y="17" width="5" height="4" rx="0.5"></rect>
+  <rect x="17" y="17" width="5" height="4" rx="0.5"></rect>
+{% endif %}</svg>

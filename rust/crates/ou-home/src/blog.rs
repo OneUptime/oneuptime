@@ -1,0 +1,1561 @@
+//! Complete blog sync & rendering engine (`BlogAPI.ts`, `BlogPost.ts`, `BlogTag.ts`,
+//! `BlogPagination.ts`, `BlogRelatedPosts.ts`, `BlogPostHistory.ts`, `ShippedBlogHistory.ts`,
+//! `BlogPostUpdatedDate.ts`, `Jobs/UpdateBlog.ts`, `#13773`).
+
+use crate::assets::{notify_indexnow_of_changed_posts, IndexNowSender};
+use crate::catalog::RecentBlogLink;
+use chrono::{DateTime, NaiveDate};
+use flate2::read::GzDecoder;
+use parking_lot::RwLock;
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use pulldown_cmark::{html as cmark_html, Options as CmarkOptions, Parser as CmarkParser};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use unicode_normalization::UnicodeNormalization;
+
+/// Number of blog posts rendered per list page.
+pub const BLOG_PAGE_SIZE: usize = 25;
+/// Maximum number of related posts shown below a blog post.
+pub const RELATED_POSTS_LIMIT: usize = 5;
+/// Maximum newest candidate posts weighed per shared tag.
+pub const RELATED_POSTS_CANDIDATES_PER_TAG: usize = 500;
+
+// ============================================================================
+// BlogTag NFKC Slugifier (`Utils/BlogTag.ts`)
+// ============================================================================
+
+/// Returns the canonical URL slug of a blog tag (matching `packages/Home/Utils/BlogTag.ts`),
+/// or `""` when nothing of the tag can go into a URL.
+pub fn blog_tag_slug(tag: &str) -> String {
+    let nfkc_lower: String = tag.nfkc().flat_map(char::to_lowercase).collect();
+
+    let mut expanded = String::with_capacity(nfkc_lower.len() + 8);
+    for ch in nfkc_lower.chars() {
+        let cp = ch as u32;
+        // Strip variation selectors U+FE00..=U+FE0F and U+E0100..=U+E01EF.
+        if (0xFE00..=0xFE0F).contains(&cp) || (0xE0100..=0xE01EF).contains(&cp) {
+            continue;
+        }
+        // Drop apostrophes (' ‘ ’ ʼ)
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{02BC}') {
+            continue;
+        }
+        match ch {
+            '+' => expanded.push_str("-plus-"),
+            '#' => expanded.push_str("-sharp-"),
+            '&' => expanded.push_str("-and-"),
+            '@' => expanded.push_str("-at-"),
+            other => expanded.push(other),
+        }
+    }
+
+    // Replace anything not letter/mark/number/`._~-` with `-`, collapsing consecutive hyphens.
+    let mut slug = String::with_capacity(expanded.len());
+    let mut prev_hyphen = true;
+    for ch in expanded.chars() {
+        let kept = ch.is_alphanumeric() || matches!(ch, '.' | '_' | '~' | '-');
+        if kept && ch != '-' {
+            slug.push(ch);
+            prev_hyphen = false;
+        } else if !prev_hyphen {
+            slug.push('-');
+            prev_hyphen = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if !slug.is_empty() && slug.chars().all(|c| c == '.') {
+        return String::new();
+    }
+    slug
+}
+
+fn encode_uri_segment(s: &str) -> String {
+    utf8_percent_encode(s, NON_ALPHANUMERIC)
+        .to_string()
+        .replace("%2D", "-")
+        .replace("%5F", "_")
+        .replace("%2E", ".")
+        .replace("%7E", "~")
+}
+
+/// Canonical page path `/blog/tag/<slug>` for a pre-normalized tag slug.
+pub fn blog_tag_page_path(slug: &str) -> String {
+    format!("/blog/tag/{}", encode_uri_segment(slug))
+}
+
+/// Canonical RSS feed path `/blog/tag/<slug>/rss.xml`.
+pub fn blog_tag_feed_path(slug: &str) -> String {
+    format!("{}/rss.xml", blog_tag_page_path(slug))
+}
+
+/// Canonical page path for a raw tag label, or `None` when the tag has no slug.
+pub fn blog_tag_page_path_of_tag(tag: &str) -> Option<String> {
+    let slug = blog_tag_slug(tag);
+    if slug.is_empty() {
+        None
+    } else {
+        Some(blog_tag_page_path(&slug))
+    }
+}
+
+// ============================================================================
+// BlogPagination (`Utils/BlogPagination.ts`)
+// ============================================================================
+
+/// Resolution outcome for a paginated blog list or tag page request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlogPageRequest {
+    Page { page: usize, total_pages: usize },
+    Redirect { page: usize },
+    NotFound,
+}
+
+/// Total number of pages needed for `total_posts` at `BLOG_PAGE_SIZE = 25`.
+pub fn blog_total_pages(total_posts: usize) -> usize {
+    total_posts.div_ceil(BLOG_PAGE_SIZE)
+}
+
+/// Canonical URL path for page `page` under `base_path` (page 1 omits `?page=`).
+pub fn blog_page_path(base_path: &str, page: usize) -> String {
+    if page > 1 {
+        format!("{base_path}?page={page}")
+    } else {
+        base_path.to_string()
+    }
+}
+
+/// Resolves pagination query parameters (`page`, `pageSize`) against `total_posts`.
+pub fn resolve_blog_page_request(
+    raw_query: Option<&str>,
+    total_posts: usize,
+    has_page_when_empty: bool,
+) -> BlogPageRequest {
+    let mut page_values: Vec<String> = Vec::new();
+    let mut has_page_size = false;
+
+    if let Some(q) = raw_query {
+        for pair in q.split('&').filter(|s| !s.is_empty()) {
+            let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = decode_query_key_name(raw_k);
+            if key == "page" {
+                page_values.push(raw_v.to_string());
+            } else if key == "pageSize" {
+                has_page_size = true;
+            }
+        }
+    }
+
+    let mut page: usize = 1;
+    let mut is_written_as_its_url = true;
+
+    if !page_values.is_empty() {
+        if page_values.len() > 1 {
+            return BlogPageRequest::NotFound;
+        }
+        let raw = &page_values[0];
+        if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+            return BlogPageRequest::NotFound;
+        }
+        let Ok(parsed) = raw.parse::<usize>() else {
+            return BlogPageRequest::NotFound;
+        };
+        if parsed < 1 {
+            return BlogPageRequest::NotFound;
+        }
+        page = parsed;
+        is_written_as_its_url = page > 1 && raw == &page.to_string();
+    }
+
+    let min_pages = usize::from(has_page_when_empty);
+    let total_pages = blog_total_pages(total_posts).max(min_pages);
+    if page > total_pages {
+        return BlogPageRequest::NotFound;
+    }
+    if has_page_size || !is_written_as_its_url {
+        return BlogPageRequest::Redirect { page };
+    }
+    BlogPageRequest::Page { page, total_pages }
+}
+
+/// Builds the 301 canonical redirect URL keeping all non-pagination query parameters.
+pub fn blog_pagination_redirect_path(
+    base_path: &str,
+    page: usize,
+    raw_query: Option<&str>,
+) -> String {
+    let dest = blog_page_path(base_path, page);
+    let Some(q) = raw_query.filter(|s| !s.is_empty()) else {
+        return dest;
+    };
+    let kept: Vec<&str> = q
+        .split('&')
+        .filter(|param| {
+            if param.is_empty() {
+                return false;
+            }
+            let raw_k = param.split('=').next().unwrap_or("");
+            let name = decode_query_key_name(raw_k);
+            name != "page" && name != "pageSize"
+        })
+        .collect();
+    if kept.is_empty() {
+        return dest;
+    }
+    let joiner = if dest.contains('?') { '&' } else { '?' };
+    format!("{dest}{joiner}{}", kept.join("&"))
+}
+
+fn decode_query_key_name(raw_key: &str) -> String {
+    let plus_spaced = raw_key.replace('+', " ");
+    let decoded = match percent_encoding::percent_decode_str(&plus_spaced).decode_utf8() {
+        Ok(c) => c.into_owned(),
+        Err(_) => plus_spaced,
+    };
+    decoded.split('[').next().unwrap_or("").to_string()
+}
+
+/// Slices the items belonging to 1-indexed `page`.
+pub fn blog_page_slice<T: Clone>(items: &[T], page: usize) -> Vec<T> {
+    let start = page.saturating_sub(1).saturating_mul(BLOG_PAGE_SIZE);
+    if start >= items.len() {
+        return Vec::new();
+    }
+    let end = (start + BLOG_PAGE_SIZE).min(items.len());
+    items[start..end].to_vec()
+}
+
+// ============================================================================
+// BlogPostUpdatedDate, BlogPostHistory, ShippedBlogHistory
+// ============================================================================
+
+/// A git commit touching blog files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlogHistoryCommit {
+    pub author_name: String,
+    pub author_email: String,
+    pub committed_at: String,
+    pub files: Vec<String>,
+}
+
+/// Public blog author metadata (`Authors.json`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlogPostAuthor {
+    pub username: String,
+    pub github_url: String,
+    pub profile_image_url: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bio: Option<String>,
+}
+
+/// Public contributor displayed on blog lists & posts.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlogPostContributor {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    pub name: String,
+    pub profile_image_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_url: Option<String>,
+}
+
+/// Tag summary (canonical slug + most common display name).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BlogTagSummary {
+    pub slug: String,
+    pub name: String,
+}
+
+/// Lightweight blog post header for lists, sitemaps, RSS feeds, and related posts.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlogPostHeader {
+    pub title: String,
+    pub description: String,
+    pub formatted_post_date: String,
+    pub file_name: String,
+    pub tags: Vec<String>,
+    pub post_date: String,
+    pub blog_url: String,
+    pub author_git_hub_username: String,
+    pub contributors: Vec<BlogPostContributor>,
+}
+
+/// Fully rendered blog post passed to `Blog/Post.html.j2` and `/markdown`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlogPost {
+    pub title: String,
+    pub description: String,
+    pub formatted_post_date: String,
+    pub file_name: String,
+    pub tags: Vec<String>,
+    pub post_date: String,
+    pub blog_url: String,
+    pub contributors: Vec<BlogPostContributor>,
+    pub html_body: String,
+    pub markdown_body: String,
+    pub social_media_image_url: String,
+    pub author: Option<BlogPostAuthor>,
+    pub validation_status: Option<String>,
+    pub validation_date: Option<String>,
+    pub updated_date: Option<String>,
+    pub formatted_updated_date: Option<String>,
+}
+
+/// Extracts `YYYY-MM-DD` UTC day from an ISO 8601 timestamp string.
+pub fn get_utc_day(iso_time: &str) -> Option<String> {
+    let dt = DateTime::parse_from_rfc3339(iso_time.trim()).ok()?;
+    Some(dt.naive_utc().format("%Y-%m-%d").to_string())
+}
+
+/// Returns the post folder name if `file` is `posts/<post>/README.md`.
+pub fn get_post_of_readme(file: &str) -> Option<&str> {
+    let rest = file.strip_prefix("posts/")?;
+    let (post, tail) = rest.split_once('/')?;
+    if !post.is_empty() && tail == "README.md" {
+        Some(post)
+    } else {
+        None
+    }
+}
+
+/// Returns `updated_date` only when strictly later than `post_date`.
+pub fn updated_date_after_publishing(
+    updated_date: Option<&str>,
+    post_date: &str,
+) -> Option<String> {
+    let upd = updated_date?;
+    if upd > post_date {
+        Some(upd.to_string())
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ContributorCommits {
+    key: String,
+    contributor: BlogPostContributor,
+    commits: usize,
+    newest_made_at: i64,
+    newest_place: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+struct PostHistoryEntry {
+    people: Vec<ContributorCommits>,
+    readme_commits: usize,
+    newest_readme_day: Option<String>,
+}
+
+/// Incremental git history accumulator for blog post contributors & updated dates.
+#[derive(Debug, Clone, Default)]
+pub struct BlogPostHistory {
+    pub commit: Option<String>,
+    pub commits_read: usize,
+    posts: HashMap<String, PostHistoryEntry>,
+}
+
+impl BlogPostHistory {
+    /// Creates an empty history accumulator.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds commits (listed newest-first) up to `head_commit`.
+    pub fn add_commits(&mut self, commits: &[BlogHistoryCommit], head_commit: &str) {
+        let mut place = self.commits_read + commits.len() + 1;
+        for c in commits {
+            place = place.saturating_sub(1);
+            let day = get_utc_day(&c.committed_at);
+            let made_at = DateTime::parse_from_rfc3339(c.committed_at.trim())
+                .map_or(i64::MIN, |dt| dt.timestamp());
+            let resolved = resolve_git_author(&c.author_name, &c.author_email);
+            let mut counted = HashSet::new();
+
+            for file in &c.files {
+                let mut parts = file.split('/');
+                if parts.next() != Some("posts") {
+                    continue;
+                }
+                let Some(post_name) = parts.next().filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let entry = self.posts.entry(post_name.to_string()).or_default();
+                if get_post_of_readme(file).is_some() {
+                    entry.readme_commits += 1;
+                    if let Some(ref d) = day {
+                        if entry.newest_readme_day.as_ref().is_none_or(|cur| d > cur) {
+                            entry.newest_readme_day = Some(d.clone());
+                        }
+                    }
+                }
+                let Some((ref key, ref contributor)) = resolved else {
+                    continue;
+                };
+                if !counted.insert(post_name.to_string()) {
+                    continue;
+                }
+                if let Some(existing) = entry.people.iter_mut().find(|p| &p.key == key) {
+                    existing.commits += 1;
+                    if (made_at, place) > (existing.newest_made_at, existing.newest_place) {
+                        existing.contributor = contributor.clone();
+                        existing.newest_made_at = made_at;
+                        existing.newest_place = place;
+                    }
+                } else {
+                    entry.people.push(ContributorCommits {
+                        key: key.clone(),
+                        contributor: contributor.clone(),
+                        commits: 1,
+                        newest_made_at: made_at,
+                        newest_place: place,
+                    });
+                }
+            }
+        }
+        self.commits_read += commits.len();
+        self.commit = Some(head_commit.to_string());
+    }
+
+    /// Returns contributors ordered by commit count desc, then newest commit first.
+    pub fn contributors_of(&self, post: &str) -> Vec<BlogPostContributor> {
+        let Some(entry) = self.posts.get(post) else {
+            return Vec::new();
+        };
+        let mut sorted = entry.people.clone();
+        sorted.sort_by(|a, b| {
+            b.commits
+                .cmp(&a.commits)
+                .then_with(|| b.newest_made_at.cmp(&a.newest_made_at))
+                .then_with(|| b.newest_place.cmp(&a.newest_place))
+        });
+        sorted.into_iter().map(|p| p.contributor).collect()
+    }
+
+    /// Returns the UTC updated day (`YYYY-MM-DD`) when a post's README was modified >1 time.
+    pub fn updated_date_of(&self, post: &str) -> Option<String> {
+        let entry = self.posts.get(post)?;
+        if entry.readme_commits > 1 {
+            entry.newest_readme_day.clone()
+        } else {
+            None
+        }
+    }
+}
+
+fn resolve_git_author(name: &str, email: &str) -> Option<(String, BlogPostContributor)> {
+    let lower_name = name.trim().to_ascii_lowercase();
+    let lower_email = email.trim().to_ascii_lowercase();
+    if lower_name.ends_with("[bot]")
+        || lower_email.ends_with("[bot]@users.noreply.github.com")
+        || lower_name == "github actions"
+        || lower_name == "dependabot"
+    {
+        return None;
+    }
+    let clean_name = name.trim();
+    if clean_name.is_empty() && lower_email.is_empty() {
+        return None;
+    }
+    let username = extract_github_noreply_username(&lower_email);
+    let key = username
+        .as_ref()
+        .map(|u| format!("gh:{u}"))
+        .unwrap_or_else(|| format!("email:{lower_email}"));
+    let contributor = match username {
+        Some(u) => BlogPostContributor {
+            github_url: Some(format!("https://github.com/{u}")),
+            profile_image_url: format!("https://avatars.githubusercontent.com/{u}"),
+            name: if clean_name.is_empty() {
+                u.clone()
+            } else {
+                clean_name.to_string()
+            },
+            username: Some(u),
+        },
+        None => BlogPostContributor {
+            username: None,
+            name: clean_name.to_string(),
+            profile_image_url: String::new(),
+            github_url: None,
+        },
+    };
+    Some((key, contributor))
+}
+
+fn extract_github_noreply_username(lower_email: &str) -> Option<String> {
+    let local = lower_email.strip_suffix("@users.noreply.github.com")?;
+    let user = local.rsplit_once('+').map_or(local, |(_, u)| u);
+    (!user.is_empty()).then(|| user.to_string())
+}
+
+/// Parses precomputed shipped blog history from `<folder>/{commit,format,log.gz}`.
+pub fn read_shipped_blog_history(
+    folder: &Path,
+) -> Result<Option<(String, Vec<BlogHistoryCommit>)>, String> {
+    let commit_path = folder.join("commit");
+    if !commit_path.exists() {
+        return Ok(None);
+    }
+    let commit = std::fs::read_to_string(&commit_path)
+        .map_err(|e| format!("failed to read shipped blog commit: {e}"))?
+        .trim()
+        .to_string();
+    let valid_hash = (commit.len() == 40 || commit.len() == 64)
+        && commit
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !valid_hash {
+        return Err(format!("invalid shipped blog commit hash: {commit}"));
+    }
+    let gz_bytes = std::fs::read(folder.join("log.gz"))
+        .map_err(|e| format!("failed to read shipped blog log.gz: {e}"))?;
+    let mut decoder = GzDecoder::new(&gz_bytes[..]);
+    let mut text = String::new();
+    decoder
+        .read_to_string(&mut text)
+        .map_err(|e| format!("failed to gunzip shipped blog log.gz: {e}"))?;
+    Ok(Some((commit, parse_git_commit_log(&text))))
+}
+
+/// Parses `git log --format="COMMIT_START%x1f%an%x1f%ae%x1f%cI" --name-only` output.
+pub fn parse_git_commit_log(raw: &str) -> Vec<BlogHistoryCommit> {
+    let mut commits = Vec::new();
+    let mut current: Option<BlogHistoryCommit> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("COMMIT_START\x1f") {
+            if let Some(prev) = current.take() {
+                commits.push(prev);
+            }
+            let parts: Vec<&str> = rest.split('\x1f').collect();
+            current = Some(BlogHistoryCommit {
+                author_name: parts.first().copied().unwrap_or("").to_string(),
+                author_email: parts.get(1).copied().unwrap_or("").to_string(),
+                committed_at: parts.get(2).copied().unwrap_or("").to_string(),
+                files: Vec::new(),
+            });
+        } else if let Some(ref mut c) = current {
+            c.files.push(trimmed.to_string());
+        }
+    }
+    if let Some(last) = current {
+        commits.push(last);
+    }
+    commits
+}
+
+// ============================================================================
+// IDF-Weighted Related Posts (`Utils/BlogRelatedPosts.ts`)
+// ============================================================================
+
+/// Precomputed IDF-weighted index over blog posts (ordered newest-first).
+#[derive(Debug, Default)]
+pub struct RelatedPostsIndex {
+    places_of_slug: HashMap<String, Vec<usize>>,
+    slugs_of_place: Vec<Vec<String>>,
+    place_of_file: HashMap<String, usize>,
+}
+
+impl RelatedPostsIndex {
+    /// Builds the related-posts index from a newest-first list of `BlogPostHeader`.
+    pub fn build(posts: &[BlogPostHeader]) -> Self {
+        let mut places_of_slug: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut slugs_of_place = Vec::with_capacity(posts.len());
+        let mut place_of_file = HashMap::with_capacity(posts.len());
+
+        for (place, post) in posts.iter().enumerate() {
+            place_of_file.entry(post.file_name.clone()).or_insert(place);
+            let mut slugs = Vec::new();
+            for tag in &post.tags {
+                let slug = blog_tag_slug(tag);
+                if slug.is_empty() || slugs.contains(&slug) {
+                    continue;
+                }
+                slugs.push(slug.clone());
+                places_of_slug.entry(slug).or_default().push(place);
+            }
+            slugs_of_place.push(slugs);
+        }
+
+        Self {
+            places_of_slug,
+            slugs_of_place,
+            place_of_file,
+        }
+    }
+
+    /// Returns up to `limit` related posts ordered by IDF score desc, newer first on ties.
+    pub fn find_related(
+        &self,
+        posts: &[BlogPostHeader],
+        file_name: &str,
+        limit: usize,
+    ) -> Vec<BlogPostHeader> {
+        let Some(&place) = self.place_of_file.get(file_name) else {
+            return Vec::new();
+        };
+        let total = posts.len() as f64;
+        let mut scores: HashMap<usize, f64> = HashMap::new();
+
+        for slug in &self.slugs_of_place[place] {
+            let Some(places) = self.places_of_slug.get(slug) else {
+                continue;
+            };
+            let weight = (total / (places.len() as f64)).ln();
+            if weight <= 0.0 {
+                continue;
+            }
+            for &other in places.iter().take(RELATED_POSTS_CANDIDATES_PER_TAG) {
+                if other == place {
+                    continue;
+                }
+                *scores.entry(other).or_insert(0.0) += weight;
+            }
+        }
+
+        let mut ranked: Vec<(usize, f64)> = scores.into_iter().collect();
+        ranked.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        ranked
+            .into_iter()
+            .take(limit)
+            .filter_map(|(idx, _)| posts.get(idx).cloned())
+            .collect()
+    }
+}
+
+// ============================================================================
+// Markdown Renderer & Content Negotiation (`pulldown-cmark`, `BlogAPI.ts`)
+// ============================================================================
+
+/// Renders GFM Markdown into HTML using `pulldown-cmark`.
+pub fn render_markdown_to_html(markdown: &str) -> String {
+    let mut opts = CmarkOptions::empty();
+    opts.insert(CmarkOptions::ENABLE_TABLES);
+    opts.insert(CmarkOptions::ENABLE_STRIKETHROUGH);
+    opts.insert(CmarkOptions::ENABLE_TASKLISTS);
+    opts.insert(CmarkOptions::ENABLE_HEADING_ATTRIBUTES);
+    let parser = CmarkParser::new_ext(markdown, opts);
+    let mut html_out = String::with_capacity(markdown.len() * 2);
+    cmark_html::push_html(&mut html_out, parser);
+    html_out
+}
+
+/// Renders a blog post as standalone Markdown for AI agents (`/markdown` and `Accept: text/markdown`).
+pub fn render_blog_post_markdown(post: &BlogPost) -> String {
+    let mut lines = vec![
+        format!("# {}", post.title),
+        String::new(),
+        post.description.trim().to_string(),
+        String::new(),
+        format!("- Published: {}", post.post_date),
+    ];
+    if let Some(ref updated) = post.updated_date {
+        lines.push(format!("- Updated: {updated}"));
+    }
+    if let Some(ref author) = post.author {
+        lines.push(format!(
+            "- Author: [{}]({})",
+            author.name, author.github_url
+        ));
+    }
+    if !post.tags.is_empty() {
+        lines.push(format!("- Tags: {}", post.tags.join(", ")));
+    }
+    lines.push(format!("- Canonical: {}", post.blog_url));
+    lines.push(String::new());
+    lines.push("---".to_string());
+    lines.push(String::new());
+    lines.push(post.markdown_body.clone());
+    lines.join("\n")
+}
+
+/// Negotiates `Accept` header between `text/html` (default) and `text/markdown`.
+/// Returns `true` strictly when the client explicitly ranks `text/markdown` above `text/html`.
+pub fn client_prefers_markdown(accept_header: Option<&str>) -> bool {
+    let Some(raw) = accept_header else {
+        return false;
+    };
+    let mut html_q: Option<f32> = None;
+    let mut md_q: Option<f32> = None;
+    let mut wildcard_q: Option<f32> = None;
+
+    for part in raw.split(',') {
+        let mut segs = part.split(';');
+        let media = segs.next().unwrap_or("").trim().to_ascii_lowercase();
+        let mut q = 1.0f32;
+        for param in segs {
+            if let Some((k, v)) = param.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("q") {
+                    if let Ok(parsed) = v.trim().parse::<f32>() {
+                        q = parsed.clamp(0.0, 1.0);
+                    }
+                }
+            }
+        }
+        match media.as_str() {
+            "text/html" => html_q = Some(html_q.map_or(q, |cur| cur.max(q))),
+            "text/markdown" => md_q = Some(md_q.map_or(q, |cur| cur.max(q))),
+            "*/*" | "text/*" => wildcard_q = Some(wildcard_q.map_or(q, |cur| cur.max(q))),
+            _ => {}
+        }
+    }
+
+    let Some(mq) = md_q else {
+        return false;
+    };
+    if mq <= 0.0 {
+        return false;
+    }
+    let hq = html_q.or(wildcard_q).unwrap_or(0.0);
+    mq > hq
+}
+
+// ============================================================================
+// Filesystem BlogStore & Git Sync Engine (`Utils/BlogPost.ts`, `Jobs/UpdateBlog.ts`)
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawBlogMeta {
+    post: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    author_git_hub_username: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawAuthorMeta {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    github_url: String,
+    #[serde(default)]
+    profile_image_url: String,
+    #[serde(default)]
+    bio: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawValidationJson {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    validated_at: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct BlogCache {
+    posts: Option<Vec<BlogPostHeader>>,
+    tags_md: Option<Vec<String>>,
+    tag_index: HashMap<String, BlogTagSummary>,
+    related_index: Option<RelatedPostsIndex>,
+    authors: Option<HashMap<String, RawAuthorMeta>>,
+    rendered_posts: HashMap<String, BlogPost>,
+    history: BlogPostHistory,
+}
+
+/// Filesystem-backed blog repository reader, cache, and git updater.
+#[derive(Debug)]
+pub struct BlogStore {
+    blog_root: PathBuf,
+    blog_history_root: Option<PathBuf>,
+    home_url: String,
+    cache: RwLock<BlogCache>,
+}
+
+impl BlogStore {
+    /// Creates a `BlogStore` backed by `blog_root` (`Blogs.json`, `Authors.json`, `Tags.md`, `posts/`).
+    pub fn new(blog_root: PathBuf, blog_history_root: Option<PathBuf>, home_url: String) -> Self {
+        Self {
+            blog_root,
+            blog_history_root,
+            home_url: home_url.trim_end_matches('/').to_string(),
+            cache: RwLock::new(BlogCache::default()),
+        }
+    }
+
+    /// Clears all file-derived caches after a git pull while preserving accumulated git history.
+    pub fn clear_caches_after_pull(&self) {
+        let mut c = self.cache.write();
+        c.posts = None;
+        c.tags_md = None;
+        c.tag_index.clear();
+        c.related_index = None;
+        c.authors = None;
+        c.rendered_posts.clear();
+    }
+
+    /// Seeds git history from a shipped history directory (`commit`, `log.gz`) when present.
+    pub fn load_shipped_history(&self) -> Result<bool, String> {
+        let Some(ref dir) = self.blog_history_root else {
+            return Ok(false);
+        };
+        if let Some((commit, commits)) = read_shipped_blog_history(dir)? {
+            self.cache.write().history.add_commits(&commits, &commit);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Loads all blog post headers (newest first), optionally filtered by tag slug.
+    pub fn post_list(&self, tag_slug: Option<&str>) -> Vec<BlogPostHeader> {
+        self.ensure_posts_loaded();
+        let c = self.cache.read();
+        let all = c.posts.as_deref().unwrap_or(&[]);
+        match tag_slug {
+            None => all.to_vec(),
+            Some(slug) => all
+                .iter()
+                .filter(|p| p.tags.iter().any(|t| blog_tag_slug(t) == slug))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// Returns lightweight blog post links for `/llms.txt` and `/llms-full.txt`.
+    pub fn recent_blog_links(&self) -> Vec<RecentBlogLink> {
+        self.post_list(None)
+            .into_iter()
+            .take(30)
+            .map(|p| RecentBlogLink {
+                title: p.title,
+                description: p.description,
+                post_date: p.post_date,
+                blog_url: p.blog_url,
+                tags: p.tags,
+            })
+            .collect()
+    }
+
+    /// Returns featured tags from `Tags.md` (or falls back to top tag names from posts).
+    pub fn featured_tags(&self) -> Vec<String> {
+        {
+            let c = self.cache.read();
+            if let Some(ref tags) = c.tags_md {
+                return tags.clone();
+            }
+        }
+        let tags_path = self.blog_root.join("Tags.md");
+        let parsed: Vec<String> = if let Ok(content) = std::fs::read_to_string(&tags_path) {
+            content
+                .lines()
+                .map(|l| {
+                    l.trim()
+                        .trim_start_matches('-')
+                        .trim_start_matches('*')
+                        .trim()
+                })
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(ToString::to_string)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.cache.write().tags_md = Some(parsed.clone());
+        parsed
+    }
+
+    /// Looks up a tag by its canonical slug (or by normalizing raw tag text).
+    /// Returns `(tag, is_exact_slug_address)`.
+    pub fn find_tag(&self, text: &str) -> Option<(BlogTagSummary, bool)> {
+        self.ensure_posts_loaded();
+        let c = self.cache.read();
+        if let Some(tag) = c.tag_index.get(text) {
+            return Some((tag.clone(), true));
+        }
+        let slug = blog_tag_slug(text);
+        if slug.is_empty() || slug == text {
+            return None;
+        }
+        c.tag_index.get(&slug).map(|tag| (tag.clone(), false))
+    }
+
+    /// Returns up to 5 IDF-weighted related posts for `file_name`.
+    pub fn related_posts(&self, file_name: &str) -> Vec<BlogPostHeader> {
+        self.ensure_posts_loaded();
+        let c = self.cache.read();
+        let Some(posts) = c.posts.as_deref() else {
+            return Vec::new();
+        };
+        let Some(ref index) = c.related_index else {
+            return Vec::new();
+        };
+        index.find_related(posts, file_name, RELATED_POSTS_LIMIT)
+    }
+
+    /// Returns the updated date (`YYYY-MM-DD`) of a post when strictly later than `post_date`.
+    pub fn updated_date_for(&self, file_name: &str, post_date: &str) -> Option<String> {
+        let c = self.cache.read();
+        let upd = c.history.updated_date_of(file_name);
+        updated_date_after_publishing(upd.as_deref(), post_date)
+    }
+
+    /// Loads and renders a full `BlogPost` by folder `file_name`.
+    pub fn get_blog_post(&self, file_name: &str) -> Option<BlogPost> {
+        if !is_safe_segment(file_name) {
+            return None;
+        }
+        {
+            let c = self.cache.read();
+            if let Some(cached) = c.rendered_posts.get(file_name) {
+                return Some(cached.clone());
+            }
+        }
+        self.ensure_posts_loaded();
+        let header = {
+            let c = self.cache.read();
+            c.posts
+                .as_deref()?
+                .iter()
+                .find(|p| p.file_name == file_name)?
+                .clone()
+        };
+
+        let post_dir = self.blog_root.join("posts").join(file_name);
+        let readme_raw = std::fs::read_to_string(post_dir.join("README.md")).ok()?;
+        let markdown_body = strip_leading_markdown_title(&readme_raw);
+        let html_body = render_markdown_to_html(&markdown_body);
+
+        let author = self.resolve_author_profile(&header.author_git_hub_username);
+        let contributors = self.build_post_contributors(file_name, author.as_ref());
+
+        let (validation_status, validation_date) =
+            read_validation_metadata(&post_dir.join("validation.json"));
+        let updated_date = self.updated_date_for(file_name, &header.post_date);
+        let formatted_updated_date = updated_date.as_deref().map(format_human_date);
+
+        let full_blog_url = format!("{}/blog/post/{file_name}/view", self.home_url);
+        let post = BlogPost {
+            title: header.title,
+            description: header.description,
+            formatted_post_date: header.formatted_post_date,
+            file_name: header.file_name,
+            tags: header.tags,
+            post_date: header.post_date,
+            blog_url: full_blog_url,
+            contributors,
+            html_body,
+            markdown_body,
+            social_media_image_url: format!(
+                "{}/blog/post/{file_name}/social-media.png",
+                self.home_url
+            ),
+            author,
+            validation_status,
+            validation_date,
+            updated_date,
+            formatted_updated_date,
+        };
+
+        self.cache
+            .write()
+            .rendered_posts
+            .insert(file_name.to_string(), post.clone());
+        Some(post)
+    }
+
+    /// Renders `posts/<file_name>/validation-summary.md` to HTML if present.
+    pub fn get_validation_summary_html(&self, file_name: &str) -> Option<String> {
+        if !is_safe_segment(file_name) {
+            return None;
+        }
+        let path = self
+            .blog_root
+            .join("posts")
+            .join(file_name)
+            .join("validation-summary.md");
+        let md = std::fs::read_to_string(path).ok()?;
+        Some(render_markdown_to_html(&md))
+    }
+
+    /// Resolves a safe static asset file path under `posts/<post_name>/<file_name>`.
+    pub fn resolve_post_asset(&self, post_name: &str, file_name: &str) -> Option<PathBuf> {
+        if !is_safe_segment(post_name) || !is_safe_segment(file_name) {
+            return None;
+        }
+        let path = self.blog_root.join("posts").join(post_name).join(file_name);
+        path.is_file().then_some(path)
+    }
+
+    /// Runs `git pull`, clears caches, reads newly pulled commits into history, and notifies
+    /// IndexNow for changed posts when `host == "oneuptime.com"`.
+    pub async fn sync_from_git(
+        &self,
+        host: &str,
+        indexnow_sender: Option<&IndexNowSender>,
+    ) -> Result<usize, String> {
+        let before = git_rev_parse_head(&self.blog_root);
+        let pull = Command::new("git")
+            .args(["-C", &self.blog_root.to_string_lossy(), "pull", "--ff-only"])
+            .output()
+            .map_err(|e| format!("failed to spawn git pull: {e}"))?;
+        if !pull.status.success() {
+            return Err(format!(
+                "git pull exited {}: {}",
+                pull.status,
+                String::from_utf8_lossy(&pull.stderr)
+            ));
+        }
+        self.clear_caches_after_pull();
+
+        let after = git_rev_parse_head(&self.blog_root);
+        if let (Some(from), Some(to)) = (before, after) {
+            if from != to {
+                if let Some(commits) = git_log_range(&self.blog_root, &from, &to) {
+                    self.cache.write().history.add_commits(&commits, &to);
+                }
+                let changed = git_diff_names(&self.blog_root, &from, &to);
+                let accepted =
+                    notify_indexnow_of_changed_posts(host, &changed, indexnow_sender).await;
+                return Ok(accepted);
+            }
+        }
+        Ok(0)
+    }
+
+    fn ensure_posts_loaded(&self) {
+        if self.cache.read().posts.is_some() {
+            return;
+        }
+        let blogs_path = self.blog_root.join("Blogs.json");
+        let raw_items: Vec<RawBlogMeta> = std::fs::read_to_string(&blogs_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        let authors_map: HashMap<String, RawAuthorMeta> =
+            std::fs::read_to_string(self.blog_root.join("Authors.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+
+        let mut posts = Vec::with_capacity(raw_items.len());
+        // Reverse so newest posts come first, matching `BlogPost.ts`.
+        for item in raw_items.into_iter().rev() {
+            let post_date = extract_date_prefix(&item.post);
+            let formatted_post_date = format_human_date(&post_date);
+            let mut contributors = Vec::new();
+            if !item.author_git_hub_username.is_empty() {
+                let u = &item.author_git_hub_username;
+                let display_name = authors_map
+                    .get(u)
+                    .map(|a| a.name.clone())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| u.clone());
+                let profile_img = authors_map
+                    .get(u)
+                    .map(|a| a.profile_image_url.clone())
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or_else(|| format!("https://avatars.githubusercontent.com/{u}"));
+                let gh_url = authors_map
+                    .get(u)
+                    .map(|a| a.github_url.clone())
+                    .filter(|g| !g.is_empty())
+                    .unwrap_or_else(|| format!("https://github.com/{u}"));
+                contributors.push(BlogPostContributor {
+                    username: Some(u.clone()),
+                    name: display_name,
+                    profile_image_url: profile_img,
+                    github_url: Some(gh_url),
+                });
+            }
+            posts.push(BlogPostHeader {
+                title: item.title.trim().to_string(),
+                description: item.description.trim().to_string(),
+                formatted_post_date,
+                blog_url: format!("/blog/post/{}/view", item.post),
+                file_name: item.post,
+                tags: item.tags,
+                post_date,
+                author_git_hub_username: item.author_git_hub_username,
+                contributors,
+            });
+        }
+
+        let tag_index = build_tag_index(&posts);
+        let related_index = RelatedPostsIndex::build(&posts);
+        let mut c = self.cache.write();
+        c.authors = Some(authors_map);
+        c.tag_index = tag_index;
+        c.related_index = Some(related_index);
+        c.posts = Some(posts);
+    }
+
+    fn resolve_author_profile(&self, username: &str) -> Option<BlogPostAuthor> {
+        if username.is_empty() {
+            return None;
+        }
+        let c = self.cache.read();
+        if let Some(meta) = c.authors.as_ref().and_then(|m| m.get(username)) {
+            return Some(BlogPostAuthor {
+                username: username.to_string(),
+                github_url: if meta.github_url.is_empty() {
+                    format!("https://github.com/{username}")
+                } else {
+                    meta.github_url.clone()
+                },
+                profile_image_url: if meta.profile_image_url.is_empty() {
+                    format!("https://avatars.githubusercontent.com/{username}")
+                } else {
+                    meta.profile_image_url.clone()
+                },
+                name: if meta.name.is_empty() {
+                    username.to_string()
+                } else {
+                    meta.name.clone()
+                },
+                bio: meta.bio.clone(),
+            });
+        }
+        Some(BlogPostAuthor {
+            username: username.to_string(),
+            github_url: format!("https://github.com/{username}"),
+            profile_image_url: format!("https://avatars.githubusercontent.com/{username}"),
+            name: username.to_string(),
+            bio: None,
+        })
+    }
+
+    fn build_post_contributors(
+        &self,
+        file_name: &str,
+        author: Option<&BlogPostAuthor>,
+    ) -> Vec<BlogPostContributor> {
+        let mut out = Vec::new();
+        let mut seen_names = HashSet::new();
+        if let Some(a) = author {
+            seen_names.insert(a.username.to_ascii_lowercase());
+            out.push(BlogPostContributor {
+                username: Some(a.username.clone()),
+                name: a.name.clone(),
+                profile_image_url: a.profile_image_url.clone(),
+                github_url: Some(a.github_url.clone()),
+            });
+        }
+        let git_contribs = self.cache.read().history.contributors_of(file_name);
+        for gc in git_contribs {
+            let key = gc
+                .username
+                .as_deref()
+                .unwrap_or(&gc.name)
+                .to_ascii_lowercase();
+            if seen_names.insert(key) {
+                out.push(gc);
+            }
+        }
+        out
+    }
+}
+
+fn build_tag_index(posts: &[BlogPostHeader]) -> HashMap<String, BlogTagSummary> {
+    let mut counts: HashMap<String, HashMap<String, usize>> = HashMap::new();
+    for post in posts {
+        for raw_tag in &post.tags {
+            let trimmed = raw_tag.trim();
+            let slug = blog_tag_slug(trimmed);
+            if slug.is_empty() {
+                continue;
+            }
+            *counts
+                .entry(slug)
+                .or_default()
+                .entry(trimmed.to_string())
+                .or_insert(0) += 1;
+        }
+    }
+    let mut index = HashMap::with_capacity(counts.len());
+    for (slug, name_counts) in counts {
+        let best_name = name_counts
+            .into_iter()
+            .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+            .map_or_else(|| slug.clone(), |(n, _)| n);
+        index.insert(
+            slug.clone(),
+            BlogTagSummary {
+                slug,
+                name: best_name,
+            },
+        );
+    }
+    index
+}
+
+fn is_safe_segment(seg: &str) -> bool {
+    if seg.is_empty() || seg.contains('/') || seg.contains('\\') || seg == "." || seg == ".." {
+        return false;
+    }
+    let mut comps = Path::new(seg).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+}
+
+fn extract_date_prefix(file_name: &str) -> String {
+    let parts: Vec<&str> = file_name.split('-').collect();
+    if parts.len() >= 3
+        && parts[0].len() == 4
+        && parts[1].len() == 2
+        && parts[2].len() == 2
+        && parts[0].bytes().all(|b| b.is_ascii_digit())
+        && parts[1].bytes().all(|b| b.is_ascii_digit())
+        && parts[2].bytes().all(|b| b.is_ascii_digit())
+    {
+        return format!("{}-{}-{}", parts[0], parts[1], parts[2]);
+    }
+    "2026-01-01".to_string()
+}
+
+/// Formats `YYYY-MM-DD` as `"Oct 15, 2026"` for blog templates.
+pub fn format_human_date(ymd: &str) -> String {
+    if let Ok(date) = NaiveDate::parse_from_str(ymd, "%Y-%m-%d") {
+        return date.format("%b %d, %Y").to_string();
+    }
+    ymd.to_string()
+}
+
+fn strip_leading_markdown_title(raw: &str) -> String {
+    let mut lines = raw.lines();
+    let Some(first) = lines.next() else {
+        return String::new();
+    };
+    if first.trim_start().starts_with('#') {
+        lines
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim_start()
+            .to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+fn read_validation_metadata(path: &Path) -> (Option<String>, Option<String>) {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return (None, None);
+    };
+    let Ok(parsed) = serde_json::from_str::<RawValidationJson>(&raw) else {
+        return (None, None);
+    };
+    let formatted_date = parsed
+        .validated_at
+        .as_deref()
+        .and_then(|iso| get_utc_day(iso).map(|d| format_human_date(&d)));
+    (parsed.status, formatted_date)
+}
+
+fn git_rev_parse_head(repo: &Path) -> Option<String> {
+    let out = Command::new("git")
+        .args(["-C", &repo.to_string_lossy(), "rev-parse", "HEAD"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+fn git_diff_names(repo: &Path, from: &str, to: &str) -> Vec<String> {
+    let out = Command::new("git")
+        .args([
+            "-C",
+            &repo.to_string_lossy(),
+            "diff",
+            "--name-only",
+            &format!("{from}..{to}"),
+            "--",
+            "posts",
+        ])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(ToString::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn git_log_range(repo: &Path, from: &str, to: &str) -> Option<Vec<BlogHistoryCommit>> {
+    let out = Command::new("git")
+        .args([
+            "-C",
+            &repo.to_string_lossy(),
+            "log",
+            "--format=COMMIT_START%x1f%an%x1f%ae%x1f%cI",
+            "--name-only",
+            &format!("{from}..{to}"),
+            "--",
+            "posts",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(parse_git_commit_log(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Converts a `BlogPost` or `BlogPostHeader` list into JSON for Minijinja templates.
+pub fn serialize_for_template<T: Serialize>(val: &T) -> Value {
+    serde_json::to_value(val).unwrap_or(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+    use tempfile::tempdir;
+
+    #[test]
+    fn blog_tag_slugifier_matches_ts_spec() {
+        assert_eq!(blog_tag_slug("CI/CD"), "ci-cd");
+        assert_eq!(blog_tag_slug("ＣＩ/ＣＤ"), "ci-cd");
+        assert_eq!(blog_tag_slug("C++"), "c-plus-plus");
+        assert_eq!(blog_tag_slug("C#"), "c-sharp");
+        assert_eq!(blog_tag_slug("Q&A"), "q-and-a");
+        assert_eq!(blog_tag_slug("Lambda@Edge"), "lambda-at-edge");
+        assert_eq!(blog_tag_slug("Let's Encrypt"), "lets-encrypt");
+        assert_eq!(blog_tag_slug("Let\u{2019}s Encrypt"), "lets-encrypt");
+        assert_eq!(blog_tag_slug("\u{26A0}\u{FE0F} Alerts"), "alerts");
+        assert_eq!(blog_tag_slug(".."), "");
+        assert_eq!(blog_tag_slug("::"), "");
+        assert_eq!(blog_tag_page_path("ci-cd"), "/blog/tag/ci-cd");
+        assert_eq!(blog_tag_feed_path("ci-cd"), "/blog/tag/ci-cd/rss.xml");
+        assert_eq!(
+            blog_tag_page_path_of_tag("C++"),
+            Some("/blog/tag/c-plus-plus".to_string())
+        );
+        assert_eq!(blog_tag_page_path_of_tag("::"), None);
+    }
+
+    #[test]
+    fn blog_pagination_and_content_negotiation_cover_all_edges() {
+        assert_eq!(
+            resolve_blog_page_request(None, 0, true),
+            BlogPageRequest::Page {
+                page: 1,
+                total_pages: 1
+            }
+        );
+        assert_eq!(
+            resolve_blog_page_request(None, 0, false),
+            BlogPageRequest::NotFound
+        );
+        assert_eq!(
+            resolve_blog_page_request(Some("page=2"), 60, true),
+            BlogPageRequest::Page {
+                page: 2,
+                total_pages: 3
+            }
+        );
+        assert_eq!(
+            resolve_blog_page_request(Some("page=1"), 60, true),
+            BlogPageRequest::Redirect { page: 1 }
+        );
+        assert_eq!(
+            resolve_blog_page_request(Some("page=02"), 60, true),
+            BlogPageRequest::Redirect { page: 2 }
+        );
+        assert_eq!(
+            resolve_blog_page_request(Some("page=2&pageSize=10"), 60, true),
+            BlogPageRequest::Redirect { page: 2 }
+        );
+        assert_eq!(
+            resolve_blog_page_request(Some("page=abc"), 60, true),
+            BlogPageRequest::NotFound
+        );
+        assert_eq!(
+            resolve_blog_page_request(Some("page=0"), 60, true),
+            BlogPageRequest::NotFound
+        );
+        assert_eq!(
+            resolve_blog_page_request(Some("page=1&page=2"), 60, true),
+            BlogPageRequest::NotFound
+        );
+        assert_eq!(
+            resolve_blog_page_request(Some("page=99"), 60, true),
+            BlogPageRequest::NotFound
+        );
+
+        assert_eq!(
+            blog_pagination_redirect_path("/blog", 1, Some("page=1&utm_source=x&pageSize=50")),
+            "/blog?utm_source=x"
+        );
+        assert_eq!(
+            blog_pagination_redirect_path("/blog", 2, Some("page=02&gclid=abc")),
+            "/blog?page=2&gclid=abc"
+        );
+        assert_eq!(blog_pagination_redirect_path("/blog", 1, None), "/blog");
+        assert_eq!(blog_page_slice(&[1, 2, 3], 1), vec![1, 2, 3]);
+        assert!(blog_page_slice(&[1, 2, 3], 2).is_empty());
+
+        // Accept negotiation
+        assert!(!client_prefers_markdown(None));
+        assert!(!client_prefers_markdown(Some("text/html, */*;q=0.8")));
+        assert!(!client_prefers_markdown(Some("*/*")));
+        assert!(client_prefers_markdown(Some(
+            "text/markdown, text/html;q=0.5"
+        )));
+        assert!(client_prefers_markdown(Some("text/markdown")));
+        assert!(!client_prefers_markdown(Some("text/markdown;q=0")));
+    }
+
+    #[test]
+    fn blog_store_history_related_posts_and_markdown_work_end_to_end(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let blog_root = dir.path().join("blog");
+        let hist_root = dir.path().join("blog-history");
+        std::fs::create_dir_all(blog_root.join("posts/2026-10-01-rust-otel"))?;
+        std::fs::create_dir_all(blog_root.join("posts/2026-10-02-typha-deep-dive"))?;
+        std::fs::create_dir_all(blog_root.join("posts/2026-10-03-typha-tuning"))?;
+        std::fs::create_dir_all(&hist_root)?;
+
+        std::fs::write(
+            blog_root.join("Blogs.json"),
+            serde_json::to_string(&serde_json::json!([
+                {
+                    "post": "2026-10-01-rust-otel",
+                    "title": "Rust OpenTelemetry",
+                    "description": "Tracing in Rust",
+                    "tags": ["Rust", "OpenTelemetry"],
+                    "authorGitHubUsername": "alice"
+                },
+                {
+                    "post": "2026-10-02-typha-deep-dive",
+                    "title": "Typha Deep Dive",
+                    "description": "Calico Typha",
+                    "tags": ["Kubernetes", "Typha"],
+                    "authorGitHubUsername": "bob"
+                },
+                {
+                    "post": "2026-10-03-typha-tuning",
+                    "title": "Typha Tuning",
+                    "description": "Scaling Typha",
+                    "tags": ["Kubernetes", "Typha", "CI/CD"],
+                    "authorGitHubUsername": "alice"
+                }
+            ]))?,
+        )?;
+        std::fs::write(
+            blog_root.join("Authors.json"),
+            serde_json::to_string(&serde_json::json!({
+                "alice": {
+                    "name": "Alice Dev",
+                    "githubUrl": "https://github.com/alice",
+                    "profileImageUrl": "https://avatars.githubusercontent.com/alice",
+                    "bio": "Systems engineer"
+                }
+            }))?,
+        )?;
+        std::fs::write(blog_root.join("Tags.md"), "# Tags\n- Rust\n- Kubernetes\n")?;
+        std::fs::write(
+            blog_root.join("posts/2026-10-03-typha-tuning/README.md"),
+            "# Typha Tuning\n\nBody with **bold** and `code`.\n",
+        )?;
+        std::fs::write(
+            blog_root.join("posts/2026-10-03-typha-tuning/validation.json"),
+            r#"{"status":"validated","validatedAt":"2026-10-05T12:00:00Z"}"#,
+        )?;
+        std::fs::write(
+            blog_root.join("posts/2026-10-03-typha-tuning/validation-summary.md"),
+            "## Checks\n- [x] Verified\n",
+        )?;
+        std::fs::write(
+            blog_root.join("posts/2026-10-03-typha-tuning/diagram.png"),
+            b"PNGDATA",
+        )?;
+
+        // Write shipped history log.gz with 2 commits on 2026-10-03-typha-tuning README
+        std::fs::write(hist_root.join("commit"), "a".repeat(40))?;
+        let raw_log = concat!(
+            "COMMIT_START\x1fBob Maintainer\x1f123+bobdev@users.noreply.github.com\x1f2026-10-10T09:00:00Z\n",
+            "posts/2026-10-03-typha-tuning/README.md\n",
+            "COMMIT_START\x1fgithub-actions[bot]\x1f41898282+github-actions[bot]@users.noreply.github.com\x1f2026-10-04T09:00:00Z\n",
+            "posts/2026-10-03-typha-tuning/README.md\n"
+        );
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(raw_log.as_bytes())?;
+        std::fs::write(hist_root.join("log.gz"), gz.finish()?)?;
+
+        let store = BlogStore::new(blog_root, Some(hist_root), "https://oneuptime.com".into());
+        assert!(store.load_shipped_history()?);
+
+        // Newest-first list + tag lookup
+        let list = store.post_list(None);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].file_name, "2026-10-03-typha-tuning");
+        assert_eq!(store.post_list(Some("ci-cd")).len(), 1);
+        assert_eq!(store.featured_tags(), vec!["Rust", "Kubernetes"]);
+        assert_eq!(store.recent_blog_links().len(), 3);
+
+        let (tag_exact, is_addr) = store.find_tag("ci-cd").ok_or("expected ci-cd")?;
+        assert!(is_addr);
+        assert_eq!(tag_exact.name, "CI/CD");
+        let (tag_alias, is_addr_alias) = store.find_tag("CI/CD").ok_or("expected alias")?;
+        assert!(!is_addr_alias);
+        assert_eq!(tag_alias.slug, "ci-cd");
+        assert!(store.find_tag("nonexistent").is_none());
+
+        // IDF-weighted related posts
+        let related = store.related_posts("2026-10-03-typha-tuning");
+        assert_eq!(related.len(), 1);
+        assert_eq!(related[0].file_name, "2026-10-02-typha-deep-dive");
+
+        // Full post load with contributors, validation metadata, updated date & markdown
+        let post = store
+            .get_blog_post("2026-10-03-typha-tuning")
+            .ok_or("expected post")?;
+        assert_eq!(post.updated_date.as_deref(), Some("2026-10-10"));
+        assert_eq!(post.validation_status.as_deref(), Some("validated"));
+        assert_eq!(post.contributors.len(), 2);
+        assert!(post.html_body.contains("<strong>bold</strong>"));
+        let md_out = render_blog_post_markdown(&post);
+        assert!(md_out.contains("# Typha Tuning"));
+        assert!(md_out.contains("- Updated: 2026-10-10"));
+        assert!(md_out
+            .contains("- Canonical: https://oneuptime.com/blog/post/2026-10-03-typha-tuning/view"));
+
+        // Validation summary & post asset safety
+        let vs = store
+            .get_validation_summary_html("2026-10-03-typha-tuning")
+            .ok_or("expected validation summary")?;
+        assert!(vs.contains("Verified"));
+        assert!(store
+            .resolve_post_asset("2026-10-03-typha-tuning", "diagram.png")
+            .is_some());
+        assert!(store.resolve_post_asset("..", "etc/passwd").is_none());
+
+        store.clear_caches_after_pull();
+        assert_eq!(store.post_list(None).len(), 3);
+        Ok(())
+    }
+}

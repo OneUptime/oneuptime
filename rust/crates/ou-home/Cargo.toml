@@ -1,0 +1,38 @@
+[package]
+name = "ou-home"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OneUptime marketing site, blog engine, AI discovery, books reader, and reseller API (Phase 1)"
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+crc32fast.workspace = true
+flate2.workspace = true
+hex.workspace = true
+http.workspace = true
+minijinja.workspace = true
+ou-runtime.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+pulldown-cmark.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+unicode-normalization.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tempfile.workspace = true
+tower.workspace = true

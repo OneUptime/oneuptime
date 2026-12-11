@@ -51,6 +51,16 @@ pub enum Command {
 
 /// Builds the Axum router for the configured `oneuptime` server role.
 pub fn build_app_router(config: &AppConfig, state: RuntimeState) -> Router {
+    if config.role == AppRole::Home {
+        let home_cfg = ou_home::HomeServerConfig {
+            host: config.host.clone(),
+            home_url: format!("{}://{}", config.http_protocol, config.host),
+            ..ou_home::HomeServerConfig::default()
+        };
+        if let Ok(home_state) = ou_home::HomeState::new(home_cfg) {
+            return ou_home::build_home_router(home_state, state);
+        }
+    }
     let role_name = config.role.as_str().to_string();
     let features: Vec<&'static str> = config.enabled_features.iter().map(|f| f.as_str()).collect();
     let base = Router::new().route(

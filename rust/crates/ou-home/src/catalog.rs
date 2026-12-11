@@ -1,0 +1,662 @@
+//! Embedded marketing catalogs, SEO configuration, product comparisons (29),
+//! OpenTelemetry guides (43 + verification digest checks), air-gapped topics (12),
+//! pricing, claims, reviews, OSS friends, books catalog, and AI discovery outputs.
+
+use flate2::read::GzDecoder;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::sync::OnceLock;
+
+/// Deterministic gzipped JSON bundle produced by `Scripts/RustCodegen/ExtractHomeData.js`.
+const HOME_CATALOG_GZ: &[u8] = include_bytes!("../data/home-catalog.json.gz");
+
+/// Parsed marketing catalog bundle embedded in `ou-home`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeCatalog {
+    /// Bundle format version.
+    pub version: u32,
+    /// Canonical production base URL used at extraction time (`https://oneuptime.com`).
+    pub home_url: String,
+    /// Map of route path -> `PageSEOData`.
+    pub page_seo: BTreeMap<String, Value>,
+    /// Optional custom page titles for `/compare/:slug`.
+    pub compare_page_titles: BTreeMap<String, String>,
+    /// All 29 product comparison slugs.
+    pub compare_slugs: Vec<String>,
+    /// Grouped comparison index for `/compare`.
+    pub compare_groups: Value,
+    /// Full `Product` comparison objects keyed by slug.
+    pub compare_products: BTreeMap<String, Value>,
+    /// Full template locals for `/compare/:slug` (`product`, `experience`, etc.).
+    pub compare_page_locals: BTreeMap<String, Value>,
+    /// Pre-rendered Markdown comparison pages keyed by slug.
+    pub compare_markdown: BTreeMap<String, String>,
+    /// Machine-readable `/data/compare.json`.
+    pub compare_index_json: Value,
+    /// Machine-readable `/data/products.json`.
+    pub products_json: Value,
+    /// Pricing data, plans, watched tables, cloud marketplaces, and Markdown.
+    pub pricing: PricingCatalog,
+    /// Governed claims matrix data (`/trust` and `/data/claims.json`).
+    pub claims: ClaimsCatalog,
+    /// Customer reviews (`/`, `/enterprise/demo`, `/enterprise/overview`, `/data/reviews.json`).
+    pub reviews: ReviewsCatalog,
+    /// Open-source friends (`/oss-friends`).
+    pub oss_friends: OssFriendsCatalog,
+    /// Self-hosted page content (`/enterprise/self-hosted`).
+    pub self_hosted: Value,
+    /// Air-gapped hub, product links, and 12 topic pages.
+    pub air_gapped: AirGappedCatalog,
+    /// Databases page content (`/product/databases`).
+    pub databases: Value,
+    /// Queues page content (`/product/queues`).
+    pub queues: Value,
+    /// Cloud recommended monitors (`/product/cloud`).
+    pub cloud_recommended_monitors: Value,
+    /// App platforms page content (`/product/app-platforms`).
+    pub app_platforms: Value,
+    /// CLI tool page content (`/tool/cli`).
+    pub cli: Value,
+    /// MCP server tool page content & Markdown (`/tool/mcp-server`).
+    pub mcp_server: ContentAndMarkdown,
+    /// Resellers page content & Markdown (`/resellers`).
+    pub resellers: ContentAndMarkdown,
+    /// Books catalog (`/books` and `/books/:slug/content.json`).
+    pub books: BooksCatalog,
+    /// OpenTelemetry framework guides (43), index, Markdown, featured cards, and verifications.
+    pub integrations: IntegrationsCatalog,
+    /// AI discovery outputs (`/llms.txt`, `/llms-full.txt`, `/.well-known/mcp.json`, `/*.md`).
+    pub ai_discovery: AiDiscoveryCatalog,
+}
+
+/// Pricing catalog bundle.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PricingCatalog {
+    pub plans: Value,
+    pub raw: Value,
+    pub watched_table_pricing: Value,
+    pub cloud_marketplaces: Value,
+    pub markdown: String,
+}
+
+/// Governed claims catalog bundle.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaimsCatalog {
+    pub statuses: Value,
+    pub categories: Value,
+    pub claims: Value,
+    pub matrix: Value,
+    pub under_review_count: usize,
+}
+
+/// Customer reviews bundle.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewsCatalog {
+    pub all: Value,
+    pub list1: Value,
+    pub list2: Value,
+    pub list3: Value,
+}
+
+/// OSS friends bundle.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OssFriendsCatalog {
+    pub friends: Vec<Value>,
+    pub categories: Vec<String>,
+}
+
+/// Air-gapped hub + 12 topic pages bundle.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AirGappedCatalog {
+    pub hub: Value,
+    pub hub_markdown: String,
+    pub product_links: Value,
+    pub topics: BTreeMap<String, Value>,
+    pub topic_markdown: BTreeMap<String, String>,
+}
+
+/// Generic content + pre-rendered Markdown bundle.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentAndMarkdown {
+    pub content: Value,
+    pub markdown: String,
+}
+
+/// Books catalog entry matching `packages/Home/Utils/Books/BookCatalog.ts`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookDefinition {
+    pub slug: String,
+    pub title: String,
+    pub subtitle: String,
+    pub author: String,
+    pub publisher: String,
+    pub language: String,
+    pub cover_path: String,
+    pub site_url: String,
+    pub epub_url: String,
+    pub pdf_url: String,
+    pub license: BookLicense,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Book license descriptor.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BookLicense {
+    pub name: String,
+    pub url: String,
+}
+
+/// Books catalog wrapper.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BooksCatalog {
+    pub catalog: Vec<BookDefinition>,
+}
+
+/// OpenTelemetry framework guides bundle.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationsCatalog {
+    pub guide_slugs: Vec<String>,
+    pub guides: BTreeMap<String, Value>,
+    pub guide_pages: BTreeMap<String, Value>,
+    pub guide_markdown: BTreeMap<String, String>,
+    pub index: Value,
+    pub index_markdown: String,
+    pub featured_cards: Value,
+    pub verifications: Value,
+}
+
+/// AI discovery outputs bundle.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiDiscoveryCatalog {
+    pub llms_txt: String,
+    pub llms_full_txt: String,
+    pub mcp_manifest: Value,
+    pub page_markdown: BTreeMap<String, String>,
+}
+
+/// Blog link summary appended to `/llms.txt` and `/llms-full.txt` when blog posts exist.
+#[derive(Debug, Clone)]
+pub struct RecentBlogLink {
+    pub title: String,
+    pub description: String,
+    pub post_date: String,
+    pub blog_url: String,
+    pub tags: Vec<String>,
+}
+
+/// Verification report for OpenTelemetry framework guides (`#13772`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtelVerificationReport {
+    pub total_guides: usize,
+    pub verified_guides: usize,
+    pub missing_verifications: Vec<String>,
+}
+
+static CATALOG_INSTANCE: OnceLock<HomeCatalog> = OnceLock::new();
+
+/// Decodes a gzipped `HomeCatalog` payload from bytes.
+pub fn decode_catalog_gz(bytes: &[u8]) -> Result<HomeCatalog, String> {
+    let mut decoder = GzDecoder::new(bytes);
+    let mut json_str = String::new();
+    decoder
+        .read_to_string(&mut json_str)
+        .map_err(|e| format!("failed to gunzip home catalog: {e}"))?;
+    serde_json::from_str(&json_str).map_err(|e| format!("failed to parse home catalog JSON: {e}"))
+}
+
+/// Returns the lazily-decoded singleton `HomeCatalog`.
+pub fn home_catalog() -> &'static HomeCatalog {
+    CATALOG_INSTANCE.get_or_init(|| {
+        decode_catalog_gz(HOME_CATALOG_GZ).unwrap_or_else(|err| {
+            // Unreachable unless the build-time bundle itself is corrupt.
+            tracing::error!("corrupt embedded home-catalog.json.gz: {err}");
+            std::process::abort();
+        })
+    })
+}
+
+/// Replaces the canonical extraction origin (`https://oneuptime.com`) with `home_url`
+/// when serving a non-default origin.
+pub fn rewrite_origin(text: &str, canonical_origin: &str, target_home_url: &str) -> String {
+    let target = target_home_url.trim_end_matches('/');
+    let canonical = canonical_origin.trim_end_matches('/');
+    if target == canonical {
+        return text.to_string();
+    }
+    text.replace(canonical, target)
+}
+
+/// Recursively rewrites string URLs inside a JSON value when `target_home_url != canonical_origin`.
+pub fn rewrite_json_origin(value: &Value, canonical_origin: &str, target_home_url: &str) -> Value {
+    let target = target_home_url.trim_end_matches('/');
+    let canonical = canonical_origin.trim_end_matches('/');
+    if target == canonical {
+        return value.clone();
+    }
+    match value {
+        Value::String(s) => Value::String(s.replace(canonical, target)),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| rewrite_json_origin(v, canonical, target))
+                .collect(),
+        ),
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(k.clone(), rewrite_json_origin(v, canonical, target));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+fn title_case_slug(slug: &str) -> String {
+    slug.split('-')
+        .filter(|part| !part.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+impl HomeCatalog {
+    /// Returns SEO metadata + `fullCanonicalUrl` for `path`, matching `packages/Home/Utils/PageSEO.ts`.
+    pub fn seo_for_path(&self, raw_path: &str, home_url: &str) -> Value {
+        let base_url = home_url.trim_end_matches('/');
+        let path = if raw_path.len() > 1 && raw_path.ends_with('/') {
+            raw_path.trim_end_matches('/')
+        } else {
+            raw_path
+        };
+
+        let mut seo = if let Some(found) = self.page_seo.get(path) {
+            found.clone()
+        } else if let Some(slug) = path.strip_prefix("/compare/") {
+            let product_name = self
+                .compare_products
+                .get(slug)
+                .and_then(|p| p.get("productName"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .unwrap_or_else(|| title_case_slug(slug));
+            let title = self
+                .compare_page_titles
+                .get(slug)
+                .cloned()
+                .unwrap_or_else(|| format!("{product_name} Alternative | OneUptime"));
+            json!({
+                "title": title,
+                "description": format!("{product_name} vs OneUptime: compare architecture, AI root cause, OpenTelemetry observability, on-call, and status pages."),
+                "canonicalPath": path,
+                "twitterCard": "summary_large_image",
+                "pageType": "compare",
+                "breadcrumbs": [
+                    { "name": "Home", "url": "/" },
+                    { "name": "Compare", "url": "/compare" },
+                    { "name": format!("vs {product_name}"), "url": path },
+                ]
+            })
+        } else if let Some(section) = path.strip_prefix("/legal/") {
+            let section_name = title_case_slug(section);
+            json!({
+                "title": format!("{section_name} | Legal | OneUptime"),
+                "description": format!("OneUptime {} legal information and compliance documentation.", section_name.to_lowercase()),
+                "canonicalPath": path,
+                "twitterCard": "summary",
+                "pageType": "legal",
+                "breadcrumbs": [
+                    { "name": "Home", "url": "/" },
+                    { "name": section_name, "url": path },
+                ]
+            })
+        } else {
+            json!({
+                "title": "OneUptime | Complete Observability Platform",
+                "description": "OneUptime monitors websites, APIs, and servers and alerts your team if something goes wrong. It also keeps your customers updated about any downtime.",
+                "canonicalPath": path,
+                "twitterCard": "summary_large_image",
+                "pageType": "other",
+                "ogType": "website",
+            })
+        };
+
+        if let Some(obj) = seo.as_object_mut() {
+            let canonical_path = obj
+                .get("canonicalPath")
+                .and_then(Value::as_str)
+                .unwrap_or(path)
+                .to_string();
+            obj.insert(
+                "fullCanonicalUrl".to_string(),
+                Value::String(format!("{base_url}{canonical_path}")),
+            );
+        }
+        seo
+    }
+
+    /// Looks up a book definition by slug.
+    pub fn book_by_slug(&self, slug: &str) -> Option<&BookDefinition> {
+        self.books.catalog.iter().find(|b| b.slug == slug)
+    }
+
+    /// Returns the primary featured book (`back-to-metal`).
+    pub fn primary_book(&self) -> Option<&BookDefinition> {
+        self.book_by_slug("back-to-metal")
+            .or_else(|| self.books.catalog.first())
+    }
+
+    /// Generates `/.well-known/mcp.json`, honouring `is_oauth_enabled` (`!DISABLE_MCP_OAUTH`).
+    pub fn mcp_manifest(&self, home_url: &str, is_oauth_enabled: bool) -> Value {
+        let mut manifest =
+            rewrite_json_origin(&self.ai_discovery.mcp_manifest, &self.home_url, home_url);
+        if !is_oauth_enabled {
+            if let Some(obj) = manifest.as_object_mut() {
+                if let Some(auth) = obj.get_mut("authentication").and_then(Value::as_object_mut) {
+                    auth.remove("oauth");
+                }
+            }
+        }
+        manifest
+    }
+
+    /// Generates `/llms.txt` with optional live blog post links appended.
+    pub fn llms_txt(&self, home_url: &str, recent_posts: &[RecentBlogLink]) -> String {
+        let mut out = rewrite_origin(&self.ai_discovery.llms_txt, &self.home_url, home_url);
+        if !recent_posts.is_empty() {
+            let base = home_url.trim_end_matches('/');
+            out.push_str("\n## Recent Engineering Blog Posts\n\n");
+            for post in recent_posts.iter().take(15) {
+                let url = if post.blog_url.starts_with("http") {
+                    post.blog_url.clone()
+                } else {
+                    format!("{base}{}", post.blog_url)
+                };
+                out.push_str(&format!(
+                    "- [{}]({}) ({}): {}\n",
+                    post.title, url, post.post_date, post.description
+                ));
+            }
+        }
+        out
+    }
+
+    /// Generates `/llms-full.txt` with optional live blog post links appended.
+    pub fn llms_full_txt(&self, home_url: &str, recent_posts: &[RecentBlogLink]) -> String {
+        let mut out = rewrite_origin(&self.ai_discovery.llms_full_txt, &self.home_url, home_url);
+        if !recent_posts.is_empty() {
+            let base = home_url.trim_end_matches('/');
+            out.push_str("\n## Recent Engineering Blog Posts\n\n");
+            for post in recent_posts.iter().take(25) {
+                let url = if post.blog_url.starts_with("http") {
+                    post.blog_url.clone()
+                } else {
+                    format!("{base}{}", post.blog_url)
+                };
+                out.push_str(&format!(
+                    "- [{}]({}) ({}): {}\n",
+                    post.title, url, post.post_date, post.description
+                ));
+            }
+        }
+        out
+    }
+
+    /// Returns a Markdown mirror for any supported `/*.md` route path (`page_path` without `.md`).
+    pub fn markdown_for_page(
+        &self,
+        page_path: &str,
+        home_url: &str,
+        reseller_inbox: &str,
+    ) -> Option<String> {
+        let raw = if page_path == "/pricing" {
+            Some(self.pricing.markdown.clone())
+        } else if page_path == "/tool/mcp-server" {
+            Some(self.mcp_server.markdown.clone())
+        } else if page_path == "/resellers" {
+            Some(
+                self.resellers
+                    .markdown
+                    .replace("sales@oneuptime.com", reseller_inbox),
+            )
+        } else if page_path == "/enterprise/air-gapped" {
+            Some(self.air_gapped.hub_markdown.clone())
+        } else if let Some(topic) = page_path.strip_prefix("/enterprise/air-gapped/") {
+            self.air_gapped.topic_markdown.get(topic).cloned()
+        } else if page_path == "/integrations" {
+            Some(self.integrations.index_markdown.clone())
+        } else if let Some(slug) = page_path.strip_prefix("/integrations/opentelemetry/") {
+            self.integrations.guide_markdown.get(slug).cloned()
+        } else if let Some(slug) = page_path.strip_prefix("/compare/") {
+            self.compare_markdown.get(slug).cloned()
+        } else {
+            self.ai_discovery.page_markdown.get(page_path).cloned()
+        }?;
+
+        Some(rewrite_origin(&raw, &self.home_url, home_url))
+    }
+
+    /// Returns resellers page content with the configured `inquiry_inbox` substituted.
+    pub fn resellers_content_with_inbox(&self, inquiry_inbox: &str) -> Value {
+        let mut content = self.resellers.content.clone();
+        if let Some(form) = content.get_mut("form").and_then(Value::as_object_mut) {
+            form.insert(
+                "fallbackEmail".to_string(),
+                Value::String(inquiry_inbox.to_string()),
+            );
+        }
+        content
+    }
+
+    /// Verifies that every published OpenTelemetry guide has a verification record in
+    /// `Verifications.json` (`#13772`).
+    pub fn verify_opentelemetry_guides(&self) -> OtelVerificationReport {
+        let records = self
+            .integrations
+            .verifications
+            .get("guides")
+            .and_then(Value::as_object)
+            .or_else(|| self.integrations.verifications.as_object());
+
+        let mut verified = 0usize;
+        let mut missing = Vec::new();
+        for slug in &self.integrations.guide_slugs {
+            let is_present = records.is_some_and(|map| map.contains_key(slug));
+            if is_present {
+                verified += 1;
+            } else {
+                missing.push(slug.clone());
+            }
+        }
+        OtelVerificationReport {
+            total_guides: self.integrations.guide_slugs.len(),
+            verified_guides: verified,
+            missing_verifications: missing,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_catalog_has_all_compares_guides_topics_and_seo() {
+        let cat = home_catalog();
+        assert_eq!(cat.version, 1);
+        assert_eq!(cat.compare_slugs.len(), 29);
+        assert_eq!(cat.compare_products.len(), 29);
+        assert_eq!(cat.compare_page_locals.len(), 29);
+        assert_eq!(cat.integrations.guide_slugs.len(), 43);
+        assert_eq!(cat.integrations.guide_pages.len(), 43);
+        assert_eq!(cat.air_gapped.topics.len(), 12);
+        assert!(cat.page_seo.len() >= 150);
+        assert!(cat.primary_book().is_some());
+        assert_eq!(
+            cat.book_by_slug("back-to-metal").map(|b| b.slug.as_str()),
+            Some("back-to-metal")
+        );
+        assert!(cat.book_by_slug("unknown").is_none());
+
+        let report = cat.verify_opentelemetry_guides();
+        assert_eq!(report.total_guides, 43);
+        assert_eq!(report.verified_guides, 43);
+        assert!(report.missing_verifications.is_empty());
+    }
+
+    #[test]
+    fn seo_markdown_and_origin_rewriting_work_across_all_routes() {
+        let cat = home_catalog();
+
+        // Known page SEO + trailing slash normalization
+        let home_seo = cat.seo_for_path("/", "https://oneuptime.com/");
+        assert_eq!(home_seo["fullCanonicalUrl"], "https://oneuptime.com/");
+        let pricing_seo = cat.seo_for_path("/pricing/", "https://self.example.com");
+        assert_eq!(
+            pricing_seo["fullCanonicalUrl"],
+            "https://self.example.com/pricing"
+        );
+
+        // Dynamic compare fallback + known compare
+        let cmp_seo = cat.seo_for_path("/compare/datadog", "https://oneuptime.com");
+        assert_eq!(cmp_seo["pageType"], "compare");
+        let unknown_cmp = cat.seo_for_path("/compare/custom-tool", "https://oneuptime.com");
+        assert_eq!(unknown_cmp["title"], "Custom Tool Alternative | OneUptime");
+
+        // Dynamic legal fallback
+        let unknown_legal = cat.seo_for_path("/legal/custom-policy", "https://oneuptime.com");
+        assert_eq!(unknown_legal["title"], "Custom Policy | Legal | OneUptime");
+
+        // Generic fallback
+        let fallback = cat.seo_for_path("/does-not-exist", "https://oneuptime.com");
+        assert_eq!(fallback["pageType"], "other");
+
+        // Markdown variants
+        assert!(cat
+            .markdown_for_page("/pricing", "https://oneuptime.com", "sales@oneuptime.com")
+            .is_some());
+        assert!(cat
+            .markdown_for_page(
+                "/tool/mcp-server",
+                "https://custom.example",
+                "sales@oneuptime.com"
+            )
+            .is_some_and(|m| m.contains("https://custom.example")));
+        assert!(cat
+            .markdown_for_page(
+                "/resellers",
+                "https://oneuptime.com",
+                "partners@example.com"
+            )
+            .is_some_and(|m| m.contains("partners@example.com")));
+        assert!(cat
+            .markdown_for_page(
+                "/enterprise/air-gapped",
+                "https://oneuptime.com",
+                "sales@oneuptime.com"
+            )
+            .is_some());
+        assert!(cat
+            .markdown_for_page(
+                "/enterprise/air-gapped/kubernetes",
+                "https://oneuptime.com",
+                "sales@oneuptime.com"
+            )
+            .is_some());
+        assert!(cat
+            .markdown_for_page(
+                "/integrations",
+                "https://oneuptime.com",
+                "sales@oneuptime.com"
+            )
+            .is_some());
+        assert!(cat
+            .markdown_for_page(
+                "/integrations/opentelemetry/express",
+                "https://oneuptime.com",
+                "sales@oneuptime.com"
+            )
+            .is_some());
+        assert!(cat
+            .markdown_for_page(
+                "/compare/datadog",
+                "https://oneuptime.com",
+                "sales@oneuptime.com"
+            )
+            .is_some());
+        assert!(cat
+            .markdown_for_page(
+                "/product/monitoring",
+                "https://oneuptime.com",
+                "sales@oneuptime.com"
+            )
+            .is_some());
+        assert!(cat
+            .markdown_for_page(
+                "/no-such-page",
+                "https://oneuptime.com",
+                "sales@oneuptime.com"
+            )
+            .is_none());
+
+        // MCP manifest OAuth toggle + origin rewrite
+        let mcp_with_oauth = cat.mcp_manifest("https://oneuptime.com", true);
+        assert!(mcp_with_oauth.is_object());
+        let mcp_no_oauth = cat.mcp_manifest("https://self.local", false);
+        assert!(mcp_no_oauth
+            .get("authentication")
+            .and_then(|a| a.get("oauth"))
+            .is_none());
+
+        // llms.txt & llms-full.txt with live blog posts
+        let posts = vec![
+            RecentBlogLink {
+                title: "Post A".into(),
+                description: "Desc A".into(),
+                post_date: "2026-10-01".into(),
+                blog_url: "/blog/post/a/view".into(),
+                tags: vec!["otel".into()],
+            },
+            RecentBlogLink {
+                title: "Post B".into(),
+                description: "Desc B".into(),
+                post_date: "2026-10-02".into(),
+                blog_url: "https://oneuptime.com/blog/post/b/view".into(),
+                tags: vec![],
+            },
+        ];
+        assert!(cat
+            .llms_txt("https://oneuptime.com", &posts)
+            .contains("Post A"));
+        assert!(cat
+            .llms_full_txt("https://oneuptime.com", &posts)
+            .contains("Post B"));
+
+        // Resellers inbox substitution
+        let resellers = cat.resellers_content_with_inbox("channel@example.com");
+        assert_eq!(resellers["form"]["fallbackEmail"], "channel@example.com");
+
+        // Error decoding invalid gzip
+        assert!(decode_catalog_gz(b"not-gzip").is_err());
+    }
+}
