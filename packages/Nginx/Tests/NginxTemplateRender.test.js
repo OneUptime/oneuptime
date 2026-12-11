@@ -27,6 +27,7 @@ const {
   primaryHttp2Environment,
   primaryServerNameEnvironment,
   sslTlsEnvironment,
+  resolverValidEnvironment,
   readTemplate,
   readNginxConf,
   withoutOtlpGrpcPort,
@@ -189,7 +190,9 @@ function render(environment) {
  * envsubst-on-templates.sh exports for the NGINX_LISTEN_ADDRESS it ends up
  * with, on a kernel with IPv6, and the primary server's name the one it
  * exports for HOST; an override names them to differ. NGINX_HTTP2 is what the
- * script exports for the setting (on unless an override says off).
+ * script exports for the setting (on unless an override says off), and
+ * NGINX_RESOLVER_VALID what it exports for that one (30s unless an override
+ * says otherwise).
  */
 function baseEnvironment(overrides = {}) {
   const environment = {};
@@ -242,6 +245,7 @@ function baseEnvironment(overrides = {}) {
       protocols: overrides.NGINX_SSL_PROTOCOLS,
       ecdhCurve: overrides.NGINX_SSL_ECDH_CURVE,
     }),
+    ...resolverValidEnvironment(overrides.NGINX_RESOLVER_VALID),
   };
 }
 
@@ -310,6 +314,32 @@ test(
     const leftovers = [...templateVariables(rendered)];
 
     assert.deepEqual(leftovers, ["NGINX_INGEST_ACCESS_LOG"]);
+  },
+);
+
+test(
+  "the modelled container environment leaves no placeholder value in the render",
+  { skip: hasEnvsubst ? false : "envsubst not on PATH" },
+  () => {
+    /*
+     * baseEnvironment gives every template variable a placeholder, then the
+     * value a container has for each one that the container or
+     * envsubst-on-templates.sh supplies. A variable the script starts to
+     * export keeps its placeholder until NginxConfigParser models it, and the
+     * render holds a value no container has: NGINX_RESOLVER_VALID (#13783)
+     * rendered `valid=dummy-nginx_resolver_valid`, which nginx refuses, and
+     * every test here that starts nginx failed on it (#13808). This names
+     * the variable, and needs no nginx to.
+     */
+    const placeholders = [
+      ...new Set(render(baseEnvironment()).match(/dummy-[a-z0-9_]+/g)),
+    ];
+
+    assert.deepEqual(
+      placeholders,
+      [],
+      "model what envsubst-on-templates.sh exports for these in NginxConfigParser.js, and use it in baseEnvironment",
+    );
   },
 );
 

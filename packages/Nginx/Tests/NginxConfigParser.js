@@ -387,6 +387,38 @@ function sslTlsEnvironment({ protocols = "", ecdhCurve = "" } = {}) {
   };
 }
 
+const DEFAULT_NGINX_RESOLVER_VALID = "30s";
+
+/**
+ * What envsubst-on-templates.sh exports for NGINX_RESOLVER_VALID, the
+ * `valid=` of every resolver line in the template
+ * (`resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};`): how long
+ * nginx keeps an answer when it looks the app's name up (#13783). Docker
+ * Compose sets 5s; the Helm chart sets nothing, which is 30s.
+ *
+ * The setting without its spaces, when that is a whole number of 1 to 6
+ * digits once its leading zeros are gone, at least 1, followed by one of the
+ * units s, m, h or d: " 05s " is "5s". Anything else is 30s, the setting unset
+ * or empty included, and the script warns of a value it does not take: nginx
+ * refuses a `valid=` it cannot read, and the ingress has to start.
+ *
+ * ComposeUpstreamKeepalive.test.js runs the real script and holds it to this.
+ */
+function resolverValidEnvironment(setting = "") {
+  // The script's `tr -d '[:space:]'`.
+  const value = String(setting).replace(/[ \t\n\v\f\r]/g, "");
+  const match = /^([0-9]+)([smhd])$/.exec(value);
+  // Its `sed 's/^0*\([0-9]\)/\1/'`: the leading zeros, never the last digit.
+  const amount = match ? match[1].replace(/^0*([0-9])/, "$1") : "";
+
+  return {
+    NGINX_RESOLVER_VALID:
+      match && amount.length <= 6 && Number(amount) >= 1
+        ? `${amount}${match[2]}`
+        : DEFAULT_NGINX_RESOLVER_VALID,
+  };
+}
+
 function readNginxConf() {
   return fs.readFileSync(NGINX_CONF_PATH, "utf8");
 }
@@ -407,6 +439,8 @@ module.exports = {
   DEFAULT_NGINX_SSL_PROTOCOLS,
   DEFAULT_NGINX_SSL_ECDH_CURVE,
   sslTlsEnvironment,
+  DEFAULT_NGINX_RESOLVER_VALID,
+  resolverValidEnvironment,
   stripComments,
   findBlocks,
   getServerBlocks,
