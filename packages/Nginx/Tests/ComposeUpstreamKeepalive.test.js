@@ -34,10 +34,14 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { NGINX_DIRECTORY } = require("./NginxConfigParser");
+const {
+  NGINX_DIRECTORY,
+  resolverValidEnvironment,
+} = require("./NginxConfigParser");
 const {
   nginxSkipReason,
   renderTemplate,
+  renderTemplateWithOutput,
   scriptSkipReason,
   startNginx,
   wait,
@@ -344,6 +348,88 @@ test(
       assert.ok(
         invalidRendered.includes("resolver 127.0.0.11 valid=30s;"),
         `expected invalid NGINX_RESOLVER_VALID="${invalid}" to fall back to 30s`,
+      );
+    }
+  },
+);
+
+/*
+ * What every resolver line's `valid=` renders as for a setting of
+ * NGINX_RESOLVER_VALID, and whether envsubst-on-templates.sh warns of it:
+ * [the setting (undefined: unset, as the Helm chart leaves it), the
+ * rendered value, a warning]. The suites that render the template without
+ * the script (NginxTemplateRender, OtlpIngestBodySize, PrimaryServerHttp2,
+ * PrimaryServerName, NginxTlsPqc) take the value from NginxConfigParser's
+ * resolverValidEnvironment, which is held to the script here: #13783 gave
+ * them no model, and their renders read `valid=dummy-nginx_resolver_valid`
+ * or `valid=${NGINX_RESOLVER_VALID}`, which nginx refuses (#13808).
+ */
+const RESOLVER_VALID_SETTINGS = [
+  [undefined, "30s", false],
+  ["", "30s", false],
+  [" \t", "30s", false],
+  ["5s", "5s", false],
+  [" 5s\n", "5s", false],
+  ["5 s", "5s", false],
+  ["05s", "5s", false],
+  ["0000001s", "1s", false],
+  ["2m", "2m", false],
+  ["1h", "1h", false],
+  ["1d", "1d", false],
+  ["999999s", "999999s", false],
+  ["30", "30s", true],
+  ["0s", "30s", true],
+  ["000s", "30s", true],
+  ["1000000s", "30s", true],
+  ["5x", "30s", true],
+  ["5S", "30s", true],
+  ["5ms", "30s", true],
+  ["1h30m", "30s", true],
+  ["-5s", "30s", true],
+  ["5s; return 200", "30s", true],
+  ["s", "30s", true],
+];
+
+test(
+  "every resolver line renders the valid= NginxConfigParser models for NGINX_RESOLVER_VALID, set or not, and the script warns of each value it does not take",
+  { skip: scriptSkipReason },
+  () => {
+    for (const [setting, expected, warns] of RESOLVER_VALID_SETTINGS) {
+      const label =
+        setting === undefined
+          ? `${RESOLVER_VALID} unset`
+          : `${RESOLVER_VALID}=${JSON.stringify(setting)}`;
+      const environment = installEnvironment("docker-compose.base.yml", {
+        [RESOLVER_VALID]: setting,
+      });
+
+      if (setting === undefined) {
+        delete environment[RESOLVER_VALID];
+      }
+
+      const { rendered, stderr } = renderTemplateWithOutput(environment);
+      const resolverLines = rendered.split("\n").filter((line) => {
+        return /^\s*resolver\s/.test(line);
+      });
+      const values = resolverLines.map((line) => {
+        const match = /^\s*resolver 127\.0\.0\.11 valid=([^;\s]*);$/.exec(line);
+
+        assert.ok(match, `${label}: unexpected resolver line: ${line}`);
+
+        return match[1];
+      });
+
+      assert.ok(values.length > 0, `${label}: no resolver line rendered`);
+      assert.deepEqual([...new Set(values)], [expected], label);
+      assert.equal(
+        /WARNING: NGINX_RESOLVER_VALID is /.test(stderr),
+        warns,
+        `${label}: ${stderr}`,
+      );
+      assert.deepEqual(
+        resolverValidEnvironment(setting),
+        { [RESOLVER_VALID]: expected },
+        `${label}: NginxConfigParser's model`,
       );
     }
   },
