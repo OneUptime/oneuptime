@@ -14,6 +14,8 @@ import Dictionary from "Common/Types/Dictionary";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
+import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
+import TelemetryIngestionBudgetBatchMeter from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetBatchMeter";
 import LogSeverity from "Common/Types/Log/LogSeverity";
 import { resolveTelemetryRetentionInDays } from "Common/Types/Telemetry/TelemetryRetentionConfig";
 import TelemetryUtil, {
@@ -240,6 +242,8 @@ export default class SyslogIngestService extends OtelIngestBaseService {
       // Whose lines these are: null for most projects (#10102).
       const attribution: TelemetryIngestAttribution | null =
         (req as TelemetryRequest).telemetryIngestAttribution || null;
+      const budgetMeter: TelemetryIngestionBudgetBatchMeter | null =
+        (req as TelemetryRequest).telemetryIngestionBudgetMeter || null;
 
       /*
        * Load pipelines, drop filters, and scrub rules once per batch so
@@ -365,6 +369,7 @@ export default class SyslogIngestService extends OtelIngestBaseService {
               records: 1,
             }))
           ) {
+            budgetMeter?.recordDroppedRows();
             continue;
           }
 
@@ -466,6 +471,7 @@ export default class SyslogIngestService extends OtelIngestBaseService {
             loadedDropFilters.length > 0 &&
             LogDropFilterService.shouldDropLog(logRow, loadedDropFilters)
           ) {
+            budgetMeter?.recordDroppedRows();
             continue;
           }
 
@@ -511,6 +517,10 @@ export default class SyslogIngestService extends OtelIngestBaseService {
           }
 
           dbLogs.push(logRow);
+          budgetMeter?.recordRow({
+            tableName: AnalyticsTableName.Log,
+            row: logRow,
+          });
           processed++;
 
           if (dbLogs.length >= TELEMETRY_LOG_FLUSH_BATCH_SIZE) {

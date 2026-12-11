@@ -654,4 +654,23 @@ describe("a probe's batch, against its teams' and labels' budgets and the usage 
       }),
     ).toEqual([[SHOP.toString(), DEFAULT_SERVICE_NAME]]);
   });
+
+  test("reconciles each project's arrival charge to the stored ClickHouse log row bytes", async () => {
+    budgets.set(SHOP.toString(), GB);
+    const reconcileSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(TelemetryIngestionBudgetCounter, "reconcile")
+      .mockResolvedValue(true);
+
+    await ingest([
+      fromProbe(SWITCH_LINE, "10.0.0.2"),
+      fromProbe(FIREWALL_LINE, "10.0.0.3"),
+    ]);
+
+    expect(reconcileSpy).toHaveBeenCalledTimes(1);
+    const call: { deltaBytes: number; signalSlug: string } = reconcileSpy.mock
+      .calls[0]![0] as { deltaBytes: number; signalSlug: string };
+    expect(call.signalSlug).toBe("logs");
+    // Denormalized ClickHouse Log rows are larger than the raw syslog lines.
+    expect(call.deltaBytes).toBeGreaterThan(0);
+  });
 });

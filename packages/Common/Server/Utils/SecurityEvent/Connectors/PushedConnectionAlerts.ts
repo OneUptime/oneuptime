@@ -1,3 +1,5 @@
+import AnalyticsTableName from "../../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import TelemetryUsageIngestTracker from "../../TelemetryUsage/TelemetryUsageIngestTracker";
 import SecurityEventConnection from "../../../../Models/DatabaseModels/SecurityEventConnection";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../../Types/JSON";
@@ -71,6 +73,8 @@ export interface PushedAlertsResult {
   casesOpened: number;
   // Decisions CrowdSec took on the project's own addresses (#11519).
   ownAddressBans?: number | undefined;
+  // Billable ClickHouse row bytes stored for this batch (for budget settlement).
+  storedBytes?: number | undefined;
 }
 
 const cache: InMemoryTTLCache<SecurityEventConnection | null> =
@@ -263,6 +267,10 @@ export default class PushedConnectionAlerts {
     });
 
     result.stored = rows.length;
+    result.storedBytes = TelemetryUsageIngestTracker.estimateBillableRowsBytes({
+      tableName: AnalyticsTableName.SecurityEvent,
+      rows: rows,
+    });
 
     await RealTimeDetections.screen({ projectId: data.projectId, rows });
 
