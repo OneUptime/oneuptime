@@ -44,7 +44,6 @@ import {
   TELEMETRY_BODY_STORE_COMPRESS,
 } from "../../Config";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
-import TelemetryIngestAttributionSettings from "Common/Server/Utils/Telemetry/TelemetryIngestAttributionSettings";
 import TelemetryIngestionBudget, {
   TelemetryIngestionBudgetAdmission,
   TelemetryIngestionBudgetAdmissionMode,
@@ -850,32 +849,25 @@ export async function admitToTelemetryIngestionBudget(data: {
   }
 
   /*
-   * The job carries what was counted when the worker has something to do
-   * with it: settle a size counted at an estimate, or - for a project with
-   * team or label budgets (#6386) - take back what one of them drops, so it
-   * is not counted against the project's budget too. One lookup in an
-   * in-process set, refreshed once a minute.
+   * Every budgeted batch carries its gate charge to the worker so the worker
+   * can reconcile the arrival wire-byte charge against the stored billable
+   * ClickHouse row bytes (where shared resource attributes expand across rows
+   * or drop filters / team-label budgets discard rows), and take back what a
+   * team or label budget drops (#6386). Unbudgeted projects have no charge and
+   * attach nothing.
    */
   const toDecision: (
     counted: TelemetryIngestionBudgetCharge | null | undefined,
-  ) => Promise<TelemetryIngestionBudgetEnqueueDecision> = async (
+  ) => TelemetryIngestionBudgetEnqueueDecision = (
     counted: TelemetryIngestionBudgetCharge | null | undefined,
-  ): Promise<TelemetryIngestionBudgetEnqueueDecision> => {
+  ): TelemetryIngestionBudgetEnqueueDecision => {
     if (!counted || counted.isPending) {
       return { isAdmitted: true };
     }
 
-    const carries: boolean =
-      !counted.isExact ||
-      (
-        await TelemetryIngestAttributionSettings.getTeamLabelBudgetProjects()
-      ).has(counted.projectId);
-
     return {
       isAdmitted: true,
-      jobCharge: carries
-        ? TelemetryIngestionBudget.toJobCharge(counted)
-        : undefined,
+      jobCharge: TelemetryIngestionBudget.toJobCharge(counted),
     };
   };
 

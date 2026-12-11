@@ -69,7 +69,9 @@ import TelemetryIngestAttribution from "Common/Server/Utils/Telemetry/TelemetryI
 import TelemetryIngestionBudget, {
   TelemetryIngestionBudgetAdmission,
   TelemetryIngestionBudgetAdmissionMode,
+  TelemetryIngestionBudgetJobCharge,
 } from "Common/Server/Utils/Telemetry/TelemetryIngestionBudget";
+import TelemetryIngestionBudgetBatchMeter from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetBatchMeter";
 import { TelemetryIngestBodySize } from "Common/Server/Utils/Telemetry/TelemetryIngestBodySize";
 
 /*
@@ -204,6 +206,10 @@ interface ProbeSyslogProjectBudget {
   isAdmitted: boolean;
   // Its teams', labels' and usage's, or null when it needs none.
   attribution: TelemetryIngestAttribution | null;
+  // What the project's budget counted on arrival, to settle to stored bytes.
+  gateCharge: TelemetryIngestionBudgetJobCharge | null;
+  // Per-project stored ClickHouse row byte accumulator.
+  meter: TelemetryIngestionBudgetBatchMeter | null;
 }
 
 function parseDateOrDefault(value: unknown, fallback: Date): Date {
@@ -424,6 +430,7 @@ export default class ProbeSyslogIngestService {
             records: 1,
           }))
         ) {
+          budget.meter?.recordDroppedRows();
           result.droppedByBudget++;
           continue;
         }
@@ -442,11 +449,16 @@ export default class ProbeSyslogIngestService {
           });
 
         if (!row) {
+          budget?.meter?.recordDroppedRows();
           result.droppedByFilter++;
           continue;
         }
 
         dbLogs.push(row);
+        budget?.meter?.recordRow({
+          tableName: AnalyticsTableName.Log,
+          row: row,
+        });
 
         if (!target.device) {
           result.keptUnmatched++;
@@ -470,6 +482,20 @@ export default class ProbeSyslogIngestService {
        * syslog is in the Logs explorer like any app's.
        */
       TelemetryMilestones.markInserted(AnalyticsTableName.Log, dbLogs);
+    }
+
+    /*
+     * Reconcile each project's arrival charge to the billable ClickHouse row
+     * bytes actually stored (or 0 when filters / team budgets dropped all
+     * rows), so probe syslog budgets match billed ClickHouse bytes too.
+     */
+    for (const budget of budgets.values()) {
+      if (budget.gateCharge && budget.meter?.hasStoredBytesMeasurement()) {
+        await TelemetryIngestionBudget.reconcile({
+          charge: budget.gateCharge,
+          storedBytes: budget.meter.getTotalStoredBytes(),
+        });
+      }
     }
 
     // The logs are stored: each project's hashed addresses go to the vault, on their own.
@@ -554,23 +580,41 @@ export default class ProbeSyslogIngestService {
         });
 
       if (admission.refusal) {
-        budgets.set(key, { isAdmitted: false, attribution: null });
+        budgets.set(key, {
+          isAdmitted: false,
+          attribution: null,
+          gateCharge: null,
+          meter: null,
+        });
         continue;
       }
 
-      budgets.set(key, {
+      const gateCharge: TelemetryIngestionBudgetJobCharge | null =
+        admission.charge
+          ? TelemetryIngestionBudget.toJobCharge(admission.charge)
+          : null;
+      const entry: ProbeSyslogProjectBudget = {
         isAdmitted: true,
         attribution: await TelemetryIngestAttribution.forBatch({
           projectId: share.projectId,
           signal: ProductType.Logs,
           bytes: share.bytes,
           receivedAt: now,
-          gateCharge: admission.charge
-            ? TelemetryIngestionBudget.toJobCharge(admission.charge)
-            : null,
+          gateCharge: gateCharge,
           now: now,
         }),
-      });
+        gateCharge: gateCharge,
+        meter: null,
+      };
+
+      if (gateCharge || entry.attribution) {
+        entry.meter = new TelemetryIngestionBudgetBatchMeter({
+          attribution: entry.attribution,
+          reconcilesGateCharge: Boolean(gateCharge),
+        });
+      }
+
+      budgets.set(key, entry);
     }
 
     return budgets;
