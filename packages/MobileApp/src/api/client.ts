@@ -19,7 +19,10 @@ import {
   getCachedSsoTokens,
 } from "../storage/ssoTokens";
 import { clearProjectSsoDenial, markProjectSsoDenied } from "../sso/ssoDenials";
-import { recordProjectPermissions } from "./projectPermissions";
+import {
+  PERMISSION_SNAPSHOT_PATH,
+  recordProjectPermissions,
+} from "./projectPermissions";
 import {
   forgetInactivityReportedBy,
   getRenewalReport,
@@ -656,6 +659,23 @@ function readTenantId(config: InternalAxiosRequestConfig | undefined): string {
   return "";
 }
 
+/*
+ * The person's permission rows in a project, when an answer about it names
+ * rows the app does not hold (api/projectPermissions): GET
+ * /api/permission-snapshot, as every request goes, with the project's
+ * tenantid. Its own answer names the same rows, which are on their way.
+ */
+const fetchProjectPermissionSnapshot: (
+  projectId: string,
+) => Promise<unknown> = async (projectId: string): Promise<unknown> => {
+  const response: AxiosResponse = await apiClient.get(
+    PERMISSION_SNAPSHOT_PATH,
+    { headers: { tenantid: projectId } },
+  );
+
+  return response.data;
+};
+
 // Response interceptor: normalize OneUptime serialized types then handle 401
 apiClient.interceptors.response.use(
   (response: AxiosResponse) => {
@@ -674,7 +694,11 @@ apiClient.interceptors.response.use(
       clearProjectSsoDenial(tenantId);
 
       // The person's permission rows in the project (api/projectPermissions).
-      recordProjectPermissions(tenantId, response.headers);
+      recordProjectPermissions(
+        tenantId,
+        response.headers,
+        fetchProjectPermissionSnapshot,
+      );
     }
 
     return response;
@@ -708,14 +732,18 @@ apiClient.interceptors.response.use(
     }
 
     /*
-     * A refusal about a project carries the person's rows there too, once
+     * A refusal about a project names the person's rows there too, once
      * the server knows who they are.
      */
     if (error.response) {
       const tenantId: string = readTenantId(originalRequest);
 
       if (tenantId) {
-        recordProjectPermissions(tenantId, error.response.headers);
+        recordProjectPermissions(
+          tenantId,
+          error.response.headers,
+          fetchProjectPermissionSnapshot,
+        );
       }
     }
 
