@@ -30,6 +30,7 @@ import { applyIncidentRelatedRecordPrivacyFilter } from "../Utils/Incident/Incid
 import IncidentRoleFeedText, {
   IncidentRoleAssignmentCause,
 } from "../Utils/Incident/IncidentRoleFeedText";
+import WorkspaceCreatedCardFacts from "../Utils/Workspace/WorkspaceCreatedCardFacts";
 
 /*
  * The names a role row's person and role are written under: the ID column
@@ -368,6 +369,20 @@ export class Service extends ProjectReferencesService<Model> {
         workspaceNotification: {
           sendWorkspaceNotification: true,
           leadWithAuthor: true,
+          /*
+           * What it says, which the incident's Created card may say already
+           * (#13787): the role it was declared with, given as it was.
+           */
+          ...(incidentRoleId
+            ? {
+                createdCardFacts: [
+                  WorkspaceCreatedCardFacts.role({
+                    roleId: incidentRoleId,
+                    userId: userId,
+                  }),
+                ],
+              }
+            : {}),
         },
       });
     }

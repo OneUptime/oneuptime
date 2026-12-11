@@ -65,6 +65,9 @@ import PartialEntity from "../../Types/Database/PartialEntity";
 import NotificationRuleWorkspaceChannel from "../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
 import IncidentEpisodeWorkspaceMessages from "../Utils/Workspace/WorkspaceMessages/IncidentEpisode";
+import WorkspaceCreatedCardLines, {
+  WorkspaceCreatedCard,
+} from "../Utils/Workspace/WorkspaceCreatedCardLines";
 import OwnerRuleAssignment, {
   OwnersAdded,
 } from "../Utils/Rules/OwnerRuleAssignment";
@@ -2302,11 +2305,23 @@ export class Service extends ProjectReferencesService<Model> {
       feedInfoInMarkdown += mdText`⚠️ **Severity**: ${episodeWithState.incidentSeverity.name} \n\n`;
     }
 
+    /*
+     * Who owns it, in its channels only (#13787): read once, for the card's
+     * line and for what it says (createdCardFacts), so the owners it starts
+     * with are not posted again right under it.
+     */
+    const card: WorkspaceCreatedCard = await WorkspaceCreatedCardLines.read({
+      projectId: episode.projectId,
+      recordType: WorkspaceLiveMessageAnnouncementRecordType.IncidentEpisode,
+      recordId: episode.id,
+    });
+
     const episodeCreateMessageBlocks: Array<MessageBlocksByWorkspaceType> =
       await IncidentEpisodeWorkspaceMessages.getIncidentEpisodeCreateMessageBlocks(
         {
           incidentEpisodeId: episode.id,
           projectId: episode.projectId,
+          card: card,
         },
       );
 
@@ -2326,6 +2341,7 @@ export class Service extends ProjectReferencesService<Model> {
           WorkspaceLiveMessageAnnouncementRecordType.IncidentEpisode,
           episode.id,
         ),
+        createdCardFacts: card.facts,
       },
     });
   }
