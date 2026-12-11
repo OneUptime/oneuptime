@@ -228,7 +228,9 @@ async function openAddOwners(): Promise<void> {
 // The picker's list, open: every option's name.
 async function openOwnersList(): Promise<HTMLElement> {
   await act(async (): Promise<void> => {
-    fireEvent.click(within(dialog()).getByRole("button", { name: "Add owner" }));
+    fireEvent.click(
+      within(dialog()).getByRole("button", { name: "Add owner" }),
+    );
   });
 
   const list: HTMLElement = await screen.findByRole("dialog", {
@@ -314,9 +316,9 @@ describe("an OpenStack project's Add Owners (#13790)", () => {
     expect(memberReads.length).toBeGreaterThan(0);
 
     for (const read of memberReads) {
-      expect(
-        String((read.query as Record<string, unknown>)["projectId"]),
-      ).toBe(PROJECT_ID);
+      expect(String((read.query as Record<string, unknown>)["projectId"])).toBe(
+        PROJECT_ID,
+      );
     }
   });
 

@@ -71,9 +71,7 @@ function membershipsOf(userIds: Array<string>): Array<TeamMember> {
 }
 
 function askedIds(request: ListOptions): Array<string> {
-  const userId: unknown = (request.query as Record<string, unknown>)[
-    "userId"
-  ];
+  const userId: unknown = (request.query as Record<string, unknown>)["userId"];
 
   return (userId as Includes).values.map((value: unknown): string => {
     return String(value);

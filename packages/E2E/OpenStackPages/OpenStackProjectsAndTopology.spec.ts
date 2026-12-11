@@ -309,7 +309,9 @@ test.describe("One project's page", () => {
 
     // One Owners picker: the project's people and its teams, no Users dropdown.
     await expect(dialog.getByRole("combobox")).toHaveCount(0);
-    await dialog.getByRole("button", { name: "Add owner", exact: true }).click();
+    await dialog
+      .getByRole("button", { name: "Add owner", exact: true })
+      .click();
     const list: Locator = page.getByRole("dialog", {
       name: "Add owner",
       exact: true,

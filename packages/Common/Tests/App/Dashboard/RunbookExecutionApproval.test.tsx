@@ -458,11 +458,9 @@ describe("a run whose approved step ran", () => {
       modelType: unknown;
       query: Record<string, unknown>;
       select: Record<string, unknown>;
-    }> = listRequests.filter(
-      (request: { modelType: unknown }): boolean => {
-        return request.modelType === User || request.modelType === TeamMember;
-      },
-    );
+    }> = listRequests.filter((request: { modelType: unknown }): boolean => {
+      return request.modelType === User || request.modelType === TeamMember;
+    });
 
     // One read, of the project's memberships, for the one person: asked once.
     expect(peopleReads).toHaveLength(1);
