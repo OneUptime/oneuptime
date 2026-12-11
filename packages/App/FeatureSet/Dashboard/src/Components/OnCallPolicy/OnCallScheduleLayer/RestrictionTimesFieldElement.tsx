@@ -90,8 +90,8 @@ export interface ComponentProps {
   timezone?: string | undefined;
   /*
    * For hours that must hold a window - an on-call rule's working hours
-   * (WorkingHours) - rather than a layer's limits: "No Restrictions" is not
-   * offered, only times of the day or of the week.
+   * (WorkingHours) - rather than a layer's limits: 24/7, the presets and
+   * Custom are not offered, only times of the day or of the week.
    */
   hidesNoRestrictions?: boolean | undefined;
   /*
@@ -337,6 +337,26 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
   const activePreset: RestrictionPresetKind | null = !props.hidesNoRestrictions
     ? detectRestrictionPreset(restrictionTimes, shownTimezone)
     : null;
+
+  /*
+   * Custom, picked on a layer's hours: its times of the day or of the week
+   * open even while they still match a preset, to be changed from there.
+   */
+  const [isCustomChosen, setIsCustomChosen] = useState<boolean>(false);
+
+  /*
+   * A layer's hours are one choice (#13777): 24/7, a preset, or Custom,
+   * which opens the times of the day or of the week. They were preset
+   * buttons over radios that set the same thing - "24/7" over "No
+   * Restrictions", "Business hours" over "Specific Times of the Week" - so
+   * a click on one changed what the other showed. Hours no preset matches
+   * are Custom, and so are hours with a window to check, whose notes are
+   * under its times.
+   */
+  const isCustomSelected: boolean =
+    !props.hidesNoRestrictions &&
+    activePreset !== RestrictionPresetKind.Always &&
+    (isCustomChosen || activePreset === null || windowsToCheck.size > 0);
 
   const isSimpleWeeklyActive: boolean =
     !props.hidesNoRestrictions &&
@@ -1049,11 +1069,43 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
     },
   ];
 
+  // A layer's hours set to Mon–Fri, 9:00–17:00, as the times of the week.
+  const pickBusinessHours: () => void = (): void => {
+    setUseCustomWeeklySpans(false);
+    setSimpleWeeklyDraft({
+      days: [0, 1, 2, 3, 4],
+      from: "09:00",
+      to: "17:00",
+    });
+    updateRestrictionTimes(
+      buildRestrictionPreset(
+        RestrictionPresetKind.BusinessHours,
+        shownTimezone,
+      ),
+    );
+  };
+
+  // The look of a choice, as the Cadence above it draws its own.
+  const getChoiceClassName: (isSelected: boolean) => string = (
+    isSelected: boolean,
+  ): string => {
+    return `rounded-md border px-3 py-1.5 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+      isSelected
+        ? "border-indigo-500 bg-indigo-50 text-indigo-700"
+        : "border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
+    }`;
+  };
+
+  const isEditorShown: boolean =
+    Boolean(props.hidesNoRestrictions) || isCustomSelected;
+
   return (
     <div>
       {!props.hidesNoRestrictions && (
         <div
-          className="mb-3 flex flex-wrap gap-1.5"
+          className="flex flex-wrap gap-1.5"
+          role="group"
+          aria-label={translator.translateText("Active hours")}
           data-testid="restriction-presets"
         >
           {presetButtons.map(
@@ -1062,7 +1114,8 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
               label: string;
               testId: string;
             }): ReactElement => {
-              const isSelected: boolean = activePreset === preset.kind;
+              const isSelected: boolean =
+                !isCustomSelected && activePreset === preset.kind;
 
               return (
                 <button
@@ -1071,18 +1124,14 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
                   aria-pressed={isSelected}
                   data-testid={preset.testId}
                   onClick={() => {
-                    const built: RestrictionTimes = buildRestrictionPreset(
-                      preset.kind,
-                      shownTimezone,
-                    );
+                    setIsCustomChosen(false);
+
                     if (preset.kind === RestrictionPresetKind.BusinessHours) {
-                      setUseCustomWeeklySpans(false);
-                      setSimpleWeeklyDraft({
-                        days: [0, 1, 2, 3, 4],
-                        from: "09:00",
-                        to: "17:00",
-                      });
-                    } else if (
+                      pickBusinessHours();
+                      return;
+                    }
+
+                    if (
                       preset.kind ===
                         RestrictionPresetKind.WeeknightsAndWeekends ||
                       preset.kind === RestrictionPresetKind.WeekdaysOnly
@@ -1093,112 +1142,109 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
                       setUseCustomWeeklySpans(false);
                       setSimpleWeeklyDraft(null);
                     }
-                    updateRestrictionTimes(built);
+                    updateRestrictionTimes(
+                      buildRestrictionPreset(preset.kind, shownTimezone),
+                    );
                   }}
-                  className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
-                    isSelected
-                      ? "border-indigo-500 bg-indigo-50 text-indigo-700"
-                      : "border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
-                  }`}
+                  className={getChoiceClassName(isSelected)}
                 >
                   {translator.translateText(preset.label)}
                 </button>
               );
             },
           )}
+          <button
+            type="button"
+            aria-pressed={isCustomSelected}
+            data-testid="restriction-preset-custom"
+            onClick={() => {
+              setIsCustomChosen(true);
+
+              /*
+               * From around the clock, Custom starts from business hours,
+               * to change from there; from a preset, its own hours.
+               */
+              if (activePreset === RestrictionPresetKind.Always) {
+                pickBusinessHours();
+              }
+            }}
+            className={getChoiceClassName(isCustomSelected)}
+          >
+            {translator.translateText("Custom")}
+          </button>
         </div>
       )}
 
-      <BasicRadioButtons
-        onChange={(value: string) => {
-          /*
-           * BasicRadioButtons also reports its initialValue through onChange,
-           * on mount and whenever it changes - e.g. when the form's saved
-           * value arrives. That is the type already selected, not the user
-           * picking an option, so it must not reset the restrictions to the
-           * defaults below. It did, which replaced a layer's saved hours with
-           * 00:00-01:00 every time its edit form was opened and saved.
-           */
-          if (value === (restrictionTimes?.restrictionType ?? "")) {
-            return;
-          }
+      {isEditorShown && (
+        <div
+          className={props.hidesNoRestrictions ? undefined : "mt-4"}
+          data-testid="restriction-custom-hours"
+        >
+          <BasicRadioButtons
+            onChange={(value: string) => {
+              /*
+               * BasicRadioButtons also reports its initialValue through onChange,
+               * on mount and whenever it changes - e.g. when the form's saved
+               * value arrives. That is the type already selected, not the user
+               * picking an option, so it must not reset the restrictions to the
+               * defaults below. It did, which replaced a layer's saved hours with
+               * 00:00-01:00 every time its edit form was opened and saved.
+               */
+              if (value === (restrictionTimes?.restrictionType ?? "")) {
+                return;
+              }
 
-          const tempRestrictionTimes: RestrictionTimes =
-            getEditableRestrictionTimes();
+              const tempRestrictionTimes: RestrictionTimes =
+                getEditableRestrictionTimes();
 
-          if (value === RestrictionType.None) {
-            // remove all restrictions
-            tempRestrictionTimes.removeAllRestrictions();
-            setUseCustomWeeklySpans(false);
-            setSimpleWeeklyDraft(null);
-            updateRestrictionTimes(tempRestrictionTimes);
-          } else if (value === RestrictionType.Daily) {
-            // remove all restrictions
-            tempRestrictionTimes.removeAllRestrictions();
-            // add daily restriction
-            tempRestrictionTimes.addDefaultDailyRestriction();
-            setUseCustomWeeklySpans(false);
-            setSimpleWeeklyDraft(null);
-            updateRestrictionTimes(tempRestrictionTimes);
-          } else if (value === RestrictionType.Weekly) {
-            if (!props.hidesNoRestrictions) {
-              setUseCustomWeeklySpans(false);
-              setSimpleWeeklyDraft({
-                days: [0, 1, 2, 3, 4],
-                from: "09:00",
-                to: "17:00",
-              });
-              updateRestrictionTimes(
-                buildRestrictionPreset(
-                  RestrictionPresetKind.BusinessHours,
-                  shownTimezone,
-                ),
-              );
-            } else {
-              // remove all restrictions
-              tempRestrictionTimes.removeAllRestrictions();
-              tempRestrictionTimes.restrictionType = RestrictionType.Weekly;
-              tempRestrictionTimes.dayRestrictionTimes = null;
-              tempRestrictionTimes.weeklyRestrictionTimes = [
-                buildDefaultWeeklyRestriction(),
-              ];
-              updateRestrictionTimes(tempRestrictionTimes);
-            }
-          }
-        }}
-        initialValue={restrictionTimes?.restrictionType}
-        /*
-         * In the reader's language: the radio draws its titles as given, so
-         * they were English in every language, beside a same-time error
-         * that names "No Restrictions" in the reader's words.
-         */
-        options={[
-          ...(props.hidesNoRestrictions
-            ? []
-            : [
-                {
-                  title:
-                    translator.translateText("No Restrictions") ||
-                    "No Restrictions",
-                  value: RestrictionType.None,
-                },
-              ]),
-          {
-            title:
-              translator.translateText("Specific Times of the Day") ||
-              "Specific Times of the Day",
-            value: RestrictionType.Daily,
-            children: getDailyRestriction(),
-          },
-          {
-            title:
-              translator.translateText("Specific Times of the Week") ||
-              "Specific Times of the Week",
-            value: RestrictionType.Weekly,
-            children: getWeeklyTimeRestrictions(),
-          },
-        ]}
-      />
+              if (value === RestrictionType.Daily) {
+                // remove all restrictions
+                tempRestrictionTimes.removeAllRestrictions();
+                // add daily restriction
+                tempRestrictionTimes.addDefaultDailyRestriction();
+                setUseCustomWeeklySpans(false);
+                setSimpleWeeklyDraft(null);
+                updateRestrictionTimes(tempRestrictionTimes);
+              } else if (value === RestrictionType.Weekly) {
+                if (!props.hidesNoRestrictions) {
+                  pickBusinessHours();
+                } else {
+                  // remove all restrictions
+                  tempRestrictionTimes.removeAllRestrictions();
+                  tempRestrictionTimes.restrictionType = RestrictionType.Weekly;
+                  tempRestrictionTimes.dayRestrictionTimes = null;
+                  tempRestrictionTimes.weeklyRestrictionTimes = [
+                    buildDefaultWeeklyRestriction(),
+                  ];
+                  updateRestrictionTimes(tempRestrictionTimes);
+                }
+              }
+            }}
+            initialValue={restrictionTimes?.restrictionType}
+            /*
+             * In the reader's language: the radio draws its titles as given,
+             * so they were English in every language. Around the clock is
+             * the 24/7 choice above them (#13777), so no radio says it.
+             */
+            options={[
+              {
+                title:
+                  translator.translateText("Specific Times of the Day") ||
+                  "Specific Times of the Day",
+                value: RestrictionType.Daily,
+                children: getDailyRestriction(),
+              },
+              {
+                title:
+                  translator.translateText("Specific Times of the Week") ||
+                  "Specific Times of the Week",
+                value: RestrictionType.Weekly,
+                children: getWeeklyTimeRestrictions(),
+              },
+            ]}
+          />
+        </div>
+      )}
 
       {restrictionTimes &&
         restrictionTimes.restrictionType !== RestrictionType.None && (
