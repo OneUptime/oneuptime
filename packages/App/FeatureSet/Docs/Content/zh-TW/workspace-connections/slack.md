@@ -121,17 +121,17 @@ SLO 的規則會發布其錯誤預算策略的變化：在 SLO 進入某個級�
 
 頻道保持易讀：每次更新只發布一次，紀錄的第一個狀態寫在宣布該紀錄的訊息裡，而不是單獨發一則訊息。待命策略的一次執行就是一則訊息，隨著上報推進而被編輯：呼叫了誰、呼叫了幾次以及透過什麼方式、誰沒有被呼叫以及原因、誰確認了。只有在需要有人採取行動時才會發布新訊息：某條上報規則沒有呼叫到任何人，或者執行結束時仍沒有人確認。Slack 帳戶未連接到 OneUptime 的人，OneUptime 會加入使用其電子郵件地址的那個 Slack 帳戶。OneUptime 用這兩種方式都找不到的人，或在 Slack 中是訪客的人，無法被加入頻道；OneUptime 在每個頻道中只說一次，用一則列出所有這些人的訊息，名單變長時編輯這則訊息。把該訊息中的 **Connect Slack account** 連結傳給他們，即可一步連接帳戶。紀錄的擁有者或狀態頁面訂閱者已收到通知這件事，保留在 OneUptime 中該紀錄的動態裡。
 
-The message that announces an incident, an alert, an episode or a scheduled maintenance event also says who is on it, above its buttons: who owns it and, for an incident, who holds which incident role, the alerts linked to it and the alert incident rule that declared it. It is edited when one of them changes. What the record starts with is said there, not again in messages of their own: an incident declared from an alert, with an owner rule and an Incident Commander, is one message in its channel, not one each for the alert, the owners and the role. A role, an owner or an alert that comes later is posted as an update. The record's feed in OneUptime keeps an entry for each.
+宣布事件、警示、片段或維護事件的訊息，也會在按鈕上方寫明由誰負責：誰是擁有者；對於事件，還有誰擔任哪個事件角色、與它連結的警示，以及宣告它的警示事件規則。其中任何一項變更時，這則訊息都會被編輯。紀錄一開始就有的內容寫在這則訊息裡，不會再單獨發訊息：一個由警示宣告、帶有擁有者規則和 Incident Commander 的事件，在其頻道中只是一則訊息，而不是警示、擁有者和角色各一則。之後才加入的角色、擁有者或警示會作為更新發布。OneUptime 中該紀錄的動態會為每一項保留一個條目。
 
-對於傳送到現有頻道的事件、警示、事件群組與排程維護，可在規則的**更新**步驟中開啟**在討論串回覆中傳送後續更新**，讓每筆記錄的後續更新集中作為第一則訊息的回覆。開啟**同時在頻道中顯示關鍵更新**後，關鍵更新與值班告警在保留於討論串中的同時，也會同步顯示在頻道訊息流。釘選或回應這些討論串中的回覆時，備註會儲存到該討論串對應的記錄。
+對於傳送到現有頻道的事件、警示、片段與排定維護，可在規則的**更新**步驟中開啟**在討論串回覆中傳送後續更新**，讓每筆記錄的後續更新集中作為第一則訊息的回覆。開啟**同時在頻道中顯示關鍵更新**後，關鍵更新與值班告警在保留於討論串中的同時，也會同步顯示在頻道訊息流。釘選或回應這些討論串中的回覆時，備註會儲存到該討論串對應的記錄。
 
 **專案設定** > **工作區** > **Slack** 列出 OneUptime 看得到的頻道，每個頻道旁邊都有 **傳送測試**。OneUptime 第一次在公開頻道發布時會自行加入。私人頻道只有在 Slack 中邀請 OneUptime 應用程式加入後，才會被列出並可以發布訊息。
 
 通知規則可以屬於團隊。**更多欄位** 下的 **負責團隊** 將規則限定給你選擇的團隊：只有這些團隊的成員與專案管理員可以編輯或刪除它，其他能看到規則的人只能以唯讀方式檢視。請參閱 [屬於團隊的規則](/docs/permissions/index#屬於團隊的規則)。
 
-### Channel topics
+### 頻道主題
 
-A channel a rule creates for an incident, alert, episode or maintenance event says in its topic, beside its name, where the record stands: its severity, state, Incident Commander and title, such as "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". The names are your project's own: its severities, its states and the name of its primary incident role. An alert's topic names no commander, and a maintenance event's says its state and title. A title too long for the topic is cut short. OneUptime sets the topic before anybody joins the channel, and changes it a few seconds after one of these changes, once for changes made together; Slack notes each change in the channel. A topic someone sets in Slack is theirs: OneUptime leaves it as it is until it is cleared. A channel archived when its record is resolved keeps the topic it had. To leave the topic to people, turn off **保持頻道主題為最新** under **更多欄位** in the rule's **目標** step.
+規則為事件、警示、片段或維護事件建立的頻道，會在名稱旁的主題中寫明紀錄的進展：它的嚴重程度、狀態、Incident Commander 和標題，例如 "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike"。這些名稱是你專案自己的：它的嚴重程度、狀態，以及其主要事件角色的名稱。警示的主題不寫 Incident Commander，維護事件的主題寫明它的狀態和標題。對主題來說過長的標題會被截短。OneUptime 會在任何人加入頻道之前設定主題，並在其中某項變更後幾秒鐘更改它，同時進行的多項變更只改一次；Slack 會在頻道中記下每次更改。有人在 Slack 中設定的主題歸其所有：OneUptime 會保持原樣，直到它被清除。紀錄解決時被封存的頻道會保留原有的主題。要把主題交給人來管理，請在規則的 **目標** 步驟中，於 **更多欄位** 下關閉 **保持頻道主題為最新**。
 
 ### 待命訊息
 

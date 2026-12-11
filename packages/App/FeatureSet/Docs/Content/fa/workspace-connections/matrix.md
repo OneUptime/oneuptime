@@ -85,7 +85,7 @@ OneUptime یک اتاق پیام مستقیم با شما می‌سازد یا �
 
 - **اتاق‌های موجود**: نام اتاق‌ها، نام‌های مستعار اتاق (`#ops:matrix.internal.gov`) یا شناسه‌های متعارف اتاق (`!roomid:matrix.internal.gov`) را وارد کنید و با ویرگول از هم جدا کنید.
 - **اتاق‌های خودکار حادثه**: OneUptime برای هر حادثه، هشدار، اپیزود یا رویداد تعمیر و نگهداری، با نمایش پیش‌فرض اتاق در پروژه (به‌طور پیش‌فرض خصوصی و فقط با دعوت) یک اتاق Matrix می‌سازد، پاسخ‌دهندگانی را که حساب Matrix خود را متصل کرده‌اند دعوت می‌کند و دکمهٔ **باز کردن در Matrix** و کارت اعضای **اتاق Matrix** را به صفحهٔ آن رکورد اضافه می‌کند.
-- **Room topics**: a room OneUptime creates for an incident, alert, episode or maintenance event says in its topic where the record stands, and changes as it does, as a Slack channel's topic does: see [Channel topics](/docs/workspace-connections/slack#channel-topics). To leave the topic to people, turn off **به‌روز نگه داشتن موضوع کانال** under **فیلدهای بیشتر** in the rule's **مقصد** step.
+- **موضوع اتاق‌ها**: اتاقی که OneUptime برای یک حادثه، هشدار، اپیزود یا رویداد تعمیر و نگهداری می‌سازد، در موضوعش می‌گوید رکورد در چه وضعی است، و همراه با آن تغییر می‌کند، همان‌طور که موضوع یک کانال Slack: ببینید [موضوع کانال‌ها](/docs/workspace-connections/slack#موضوع-کانالها). برای سپردن موضوع به افراد، **به‌روز نگه داشتن موضوع کانال** را زیر **فیلدهای بیشتر** در مرحله **مقصد** قاعده خاموش کنید.
 - **پیام‌های قالب‌بندی‌شده**: OneUptime هر به‌روزرسانی را هم به صورت متن ساده (`body`) و هم به صورت HTML پاک‌سازی‌شدهٔ `org.matrix.custom.html` (`formatted_body`) ارسال می‌کند و `@room` را در عنوان‌ها یا توضیحات نقل‌شدهٔ حوادث خنثی می‌سازد تا متن نامطمئن هرگز برای کل اتاق اعلان نفرستد.
 
 ## دستورات ربات و Appservice
