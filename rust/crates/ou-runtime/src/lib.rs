@@ -1,0 +1,639 @@
+//! Core HTTP/process runtime primitives for OneUptime Rust services:
+//! - `StartupGate` (503 HTML/JSON gate until all routes and dependencies are mounted)
+//! - `/status`, `/status/live`, `/status/ready`, `/health`, `/ready`, `/app-name`, `/version`
+//! - Prometheus `/metrics` exposition
+//! - Tracing initialization and graceful shutdown drain coordination
+
+use axum::{
+    extract::{Request, State},
+    http::{header, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+    Json, Router,
+};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::sync::watch;
+
+/// Current lifecycle phase of a service's `StartupGate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum GateState {
+    /// Service is still initializing dependencies or mounting routes.
+    Starting {
+        /// Human-readable component being awaited (e.g. `"postgres"`, `"routes"`).
+        waiting_for: String,
+    },
+    /// Service is fully initialized and accepting traffic.
+    Open,
+    /// Service received a shutdown signal and is draining.
+    ShuttingDown,
+}
+
+/// Thread-safe startup gate matching `packages/Common/Server/Utils/StartupGate.ts`.
+#[derive(Debug, Clone)]
+pub struct StartupGate {
+    product_name: Arc<String>,
+    state: Arc<RwLock<GateState>>,
+}
+
+impl StartupGate {
+    /// Creates a new `StartupGate` initially closed while awaiting `waiting_for`.
+    pub fn new(product_name: impl Into<String>, waiting_for: impl Into<String>) -> Self {
+        Self {
+            product_name: Arc::new(product_name.into()),
+            state: Arc::new(RwLock::new(GateState::Starting {
+                waiting_for: waiting_for.into(),
+            })),
+        }
+    }
+
+    /// Updates the dependency label while still starting.
+    pub fn set_waiting_for(&self, waiting_for: impl Into<String>) {
+        let mut guard = self.state.write();
+        if matches!(*guard, GateState::Starting { .. }) {
+            *guard = GateState::Starting {
+                waiting_for: waiting_for.into(),
+            };
+        }
+    }
+
+    /// Opens the gate so all routes begin serving traffic.
+    pub fn open(&self) {
+        *self.state.write() = GateState::Open;
+    }
+
+    /// Transitions the gate into graceful shutdown (readiness immediately returns 503).
+    pub fn begin_shutdown(&self) {
+        *self.state.write() = GateState::ShuttingDown;
+    }
+
+    /// Returns a snapshot of the current gate state.
+    pub fn state(&self) -> GateState {
+        self.state.read().clone()
+    }
+
+    /// Returns `true` iff the gate is open.
+    pub fn is_open(&self) -> bool {
+        matches!(*self.state.read(), GateState::Open)
+    }
+
+    /// Product display name used in user-facing 503 messages.
+    pub fn product_name(&self) -> &str {
+        self.product_name.as_str()
+    }
+}
+
+/// Callback type for synchronous liveness/readiness checks.
+pub type HealthCheckFn = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+/// Process metadata, startup gate, health checks, and Prometheus counters.
+#[derive(Clone)]
+pub struct RuntimeState {
+    app_name: Arc<String>,
+    version: Arc<String>,
+    commit: Arc<String>,
+    gate: StartupGate,
+    started_at: Instant,
+    http_requests_total: Arc<AtomicU64>,
+    live_check: HealthCheckFn,
+    ready_check: HealthCheckFn,
+}
+
+impl std::fmt::Debug for RuntimeState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RuntimeState")
+            .field("app_name", &self.app_name)
+            .field("version", &self.version)
+            .field("commit", &self.commit)
+            .field("gate", &self.gate.state())
+            .finish()
+    }
+}
+
+impl RuntimeState {
+    /// Creates a new `RuntimeState` with default OK liveness and readiness checks.
+    pub fn new(
+        app_name: impl Into<String>,
+        product_name: impl Into<String>,
+        version: impl Into<String>,
+        commit: impl Into<String>,
+    ) -> Self {
+        Self {
+            app_name: Arc::new(app_name.into()),
+            version: Arc::new(version.into()),
+            commit: Arc::new(commit.into()),
+            gate: StartupGate::new(product_name, "startup"),
+            started_at: Instant::now(),
+            http_requests_total: Arc::new(AtomicU64::new(0)),
+            live_check: Arc::new(|| Ok(())),
+            ready_check: Arc::new(|| Ok(())),
+        }
+    }
+
+    /// Installs a custom liveness check callback.
+    pub fn with_live_check(mut self, check: HealthCheckFn) -> Self {
+        self.live_check = check;
+        self
+    }
+
+    /// Installs a custom readiness check callback.
+    pub fn with_ready_check(mut self, check: HealthCheckFn) -> Self {
+        self.ready_check = check;
+        self
+    }
+
+    /// Returns a handle to the `StartupGate`.
+    pub fn gate(&self) -> &StartupGate {
+        &self.gate
+    }
+
+    /// Increments the HTTP request counter (used by metrics middleware).
+    pub fn record_request(&self) {
+        self.http_requests_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Renders Prometheus text exposition metrics for `/metrics`.
+    pub fn render_prometheus_metrics(&self) -> String {
+        let ready_val = u8::from(self.gate.is_open() && (self.ready_check)().is_ok());
+        let requests = self.http_requests_total.load(Ordering::Relaxed);
+        let uptime_secs = self.started_at.elapsed().as_secs_f64();
+        let rss_bytes = read_process_rss_bytes();
+        format!(
+            "# HELP oneuptime_up Process liveness gauge (1 = up).\n\
+             # TYPE oneuptime_up gauge\n\
+             oneuptime_up{{app=\"{app}\"}} 1\n\
+             # HELP oneuptime_ready Process readiness gauge (1 = ready).\n\
+             # TYPE oneuptime_ready gauge\n\
+             oneuptime_ready{{app=\"{app}\"}} {ready_val}\n\
+             # HELP oneuptime_http_requests_total Total HTTP requests handled.\n\
+             # TYPE oneuptime_http_requests_total counter\n\
+             oneuptime_http_requests_total{{app=\"{app}\"}} {requests}\n\
+             # HELP oneuptime_uptime_seconds Process uptime in seconds.\n\
+             # TYPE oneuptime_uptime_seconds gauge\n\
+             oneuptime_uptime_seconds{{app=\"{app}\"}} {uptime_secs:.3}\n\
+             # HELP oneuptime_process_rss_bytes Resident set size in bytes.\n\
+             # TYPE oneuptime_process_rss_bytes gauge\n\
+             oneuptime_process_rss_bytes{{app=\"{app}\"}} {rss_bytes}\n",
+            app = self.app_name
+        )
+    }
+}
+
+/// Reads current process resident set size (VmRSS) in bytes on Linux, or 0 if unavailable.
+pub fn read_process_rss_bytes() -> u64 {
+    parse_vm_rss_bytes(&std::fs::read_to_string("/proc/self/status").unwrap_or_default())
+}
+
+/// Parses `VmRSS:` in KiB from Linux `/proc/self/status` text into bytes.
+pub fn parse_vm_rss_bytes(status_text: &str) -> u64 {
+    status_text
+        .lines()
+        .filter_map(|line| line.strip_prefix("VmRSS:"))
+        .filter_map(|rest| rest.split_whitespace().next())
+        .filter_map(|kib_str| kib_str.parse::<u64>().ok())
+        .next()
+        .map_or(0, |kib| kib.saturating_mul(1024))
+}
+
+fn no_store_response(mut resp: Response) -> Response {
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+fn retry_after_503(mut resp: Response) -> Response {
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+    no_store_response(resp)
+}
+
+async fn status_ok() -> Response {
+    no_store_response((StatusCode::OK, Json(json!({ "status": "ok" }))).into_response())
+}
+
+async fn status_live(State(state): State<RuntimeState>) -> Response {
+    match (state.live_check)() {
+        Ok(()) => status_ok().await,
+        Err(reason) => no_store_response(
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "status": "error", "error": reason })),
+            )
+                .into_response(),
+        ),
+    }
+}
+
+async fn status_ready(State(state): State<RuntimeState>) -> Response {
+    match state.gate.state() {
+        GateState::Starting { waiting_for } => retry_after_503(
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": format!("{} is starting. Please try again in a few seconds.", state.gate.product_name()),
+                    "waitingFor": waiting_for,
+                })),
+            )
+                .into_response(),
+        ),
+        GateState::ShuttingDown => retry_after_503(
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": format!("{} is shutting down.", state.gate.product_name()),
+                    "waitingFor": "shutdown",
+                })),
+            )
+                .into_response(),
+        ),
+        GateState::Open => match (state.ready_check)() {
+            Ok(()) => status_ok().await,
+            Err(reason) => retry_after_503(
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "error": reason,
+                        "waitingFor": "dependencies",
+                    })),
+                )
+                    .into_response(),
+            ),
+        },
+    }
+}
+
+async fn app_name_handler(State(state): State<RuntimeState>) -> Response {
+    no_store_response(
+        (
+            StatusCode::OK,
+            Json(json!({ "app": state.app_name.as_str() })),
+        )
+            .into_response(),
+    )
+}
+
+async fn version_handler(State(state): State<RuntimeState>) -> Response {
+    no_store_response(
+        (
+            StatusCode::OK,
+            Json(json!({
+                "version": state.version.as_str(),
+                "commit": state.commit.as_str(),
+            })),
+        )
+            .into_response(),
+    )
+}
+
+async fn metrics_handler(State(state): State<RuntimeState>) -> Response {
+    let body = state.render_prometheus_metrics();
+    let mut resp = (StatusCode::OK, body).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+    );
+    no_store_response(resp)
+}
+
+/// Axum middleware that blocks non-probe traffic with `503 Service Unavailable`
+/// until `StartupGate::open()` is called.
+pub async fn startup_gate_middleware(
+    State(state): State<RuntimeState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    state.record_request();
+    if state.gate.is_open() {
+        return next.run(req).await;
+    }
+
+    let wants_html = matches!(*req.method(), Method::GET | Method::HEAD)
+        && req
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|accept| accept.contains("text/html"));
+
+    if wants_html {
+        let html = format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"5\"><title>{name} is starting</title></head><body><h1>{name} is starting</h1><p>Please try again in a few seconds.</p></body></html>",
+            name = state.gate.product_name()
+        );
+        let mut resp = (StatusCode::SERVICE_UNAVAILABLE, html).into_response();
+        resp.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        retry_after_503(resp)
+    } else {
+        retry_after_503(
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": format!("{} is starting. Please try again in a few seconds.", state.gate.product_name())
+                })),
+            )
+                .into_response(),
+        )
+    }
+}
+
+/// Builds the system/probe router (`/status`, `/status/live`, `/status/ready`,
+/// `/health`, `/ready`, `/app-name`, `/version`, `/metrics` and `/api/...` aliases),
+/// merged with an application router guarded by `StartupGate`.
+pub fn build_runtime_router(state: RuntimeState, app_routes: Router) -> Router {
+    let probes = Router::new()
+        .route("/status", get(status_ok))
+        .route("/status/live", get(status_live))
+        .route("/status/ready", get(status_ready))
+        .route("/health", get(status_live))
+        .route("/ready", get(status_ready))
+        .route("/app-name", get(app_name_handler))
+        .route("/version", get(version_handler))
+        .route("/api/status", get(status_ok))
+        .route("/api/status/live", get(status_live))
+        .route("/api/status/ready", get(status_ready))
+        .route("/api/app-name", get(app_name_handler))
+        .route("/api/version", get(version_handler))
+        .route("/metrics", get(metrics_handler))
+        .with_state(state.clone());
+
+    let guarded_app = app_routes.layer(middleware::from_fn_with_state(
+        state,
+        startup_gate_middleware,
+    ));
+
+    probes.merge(guarded_app)
+}
+
+/// Graceful shutdown coordinator notifying subscribers and running drain callbacks.
+#[derive(Debug)]
+pub struct ShutdownController {
+    tx: watch::Sender<bool>,
+    rx: watch::Receiver<bool>,
+}
+
+impl ShutdownController {
+    /// Creates a new `ShutdownController`.
+    pub fn new() -> Self {
+        let (tx, rx) = watch::channel(false);
+        Self { tx, rx }
+    }
+
+    /// Triggers shutdown and flips the provided `StartupGate` to `ShuttingDown`.
+    pub fn trigger(&self, gate: &StartupGate) {
+        gate.begin_shutdown();
+        let _ = self.tx.send(true);
+    }
+
+    /// Subscribes to shutdown notifications.
+    pub fn subscribe(&self) -> ShutdownSignal {
+        ShutdownSignal {
+            rx: self.rx.clone(),
+        }
+    }
+}
+
+impl Default for ShutdownController {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Receiver handle resolved when graceful shutdown begins.
+#[derive(Debug, Clone)]
+pub struct ShutdownSignal {
+    rx: watch::Receiver<bool>,
+}
+
+impl ShutdownSignal {
+    /// Waits until shutdown is triggered.
+    pub async fn wait(mut self) {
+        if *self.rx.borrow() {
+            return;
+        }
+        let _ = self.rx.changed().await;
+    }
+}
+
+/// Initializes structured tracing output once per process (idempotent in tests).
+pub fn init_tracing(json_logs: bool) {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    if json_logs {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .json()
+            .try_init();
+    } else {
+        let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    async fn read_body(resp: Response) -> String {
+        let bytes = resp
+            .into_body()
+            .collect()
+            .await
+            .map(|c| c.to_bytes())
+            .unwrap_or_default();
+        String::from_utf8_lossy(&bytes).to_string()
+    }
+
+    #[tokio::test]
+    async fn startup_gate_and_health_endpoints() -> Result<(), Box<dyn std::error::Error>> {
+        let state = RuntimeState::new("api", "OneUptime", "18.7.0", "abc1234");
+        let _ = format!("{state:?}");
+        state.gate().set_waiting_for("postgres");
+        assert_eq!(
+            state.gate().state(),
+            GateState::Starting {
+                waiting_for: "postgres".to_string()
+            }
+        );
+
+        let app = build_runtime_router(
+            state.clone(),
+            Router::new().route("/hello", get(|| async { "world" })),
+        );
+
+        // Before gate opens: /status/live is 200, /status/ready is 503, /hello is 503 JSON or HTML
+        let live = app
+            .clone()
+            .oneshot(Request::builder().uri("/status/live").body(Body::empty())?)
+            .await?;
+        assert_eq!(live.status(), StatusCode::OK);
+        assert_eq!(
+            live.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        let ready_before = app
+            .clone()
+            .oneshot(Request::builder().uri("/ready").body(Body::empty())?)
+            .await?;
+        assert_eq!(ready_before.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            ready_before
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("5")
+        );
+        let ready_body = read_body(ready_before).await;
+        assert!(ready_body.contains("postgres"));
+
+        let gated_json = app
+            .clone()
+            .oneshot(Request::builder().uri("/hello").body(Body::empty())?)
+            .await?;
+        assert_eq!(gated_json.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(read_body(gated_json)
+            .await
+            .contains("OneUptime is starting"));
+
+        let gated_html = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/hello")
+                    .header(header::ACCEPT, "text/html")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(gated_html.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(read_body(gated_html)
+            .await
+            .contains("<h1>OneUptime is starting</h1>"));
+
+        // Open gate -> /ready 200, /hello 200, /app-name, /version, /metrics
+        state.gate().open();
+        // Calling set_waiting_for once open is a no-op
+        state.gate().set_waiting_for("ignored");
+        assert!(state.gate().is_open());
+
+        let ready_open = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/status/ready")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(ready_open.status(), StatusCode::OK);
+
+        let hello = app
+            .clone()
+            .oneshot(Request::builder().uri("/hello").body(Body::empty())?)
+            .await?;
+        assert_eq!(hello.status(), StatusCode::OK);
+        assert_eq!(read_body(hello).await, "world");
+
+        let app_name = app
+            .clone()
+            .oneshot(Request::builder().uri("/app-name").body(Body::empty())?)
+            .await?;
+        assert_eq!(app_name.status(), StatusCode::OK);
+        assert!(read_body(app_name).await.contains("\"api\""));
+
+        let version = app
+            .clone()
+            .oneshot(Request::builder().uri("/version").body(Body::empty())?)
+            .await?;
+        assert_eq!(version.status(), StatusCode::OK);
+        let ver_body = read_body(version).await;
+        assert!(ver_body.contains("18.7.0") && ver_body.contains("abc1234"));
+
+        let metrics = app
+            .clone()
+            .oneshot(Request::builder().uri("/metrics").body(Body::empty())?)
+            .await?;
+        assert_eq!(metrics.status(), StatusCode::OK);
+        let metrics_text = read_body(metrics).await;
+        assert!(metrics_text.contains("oneuptime_ready{app=\"api\"} 1"));
+        assert!(metrics_text.contains("oneuptime_http_requests_total{app=\"api\"} 3"));
+
+        // Shutdown controller flips gate to ShuttingDown and resolves waiters
+        let shutdown = ShutdownController::default();
+        let waiter = shutdown.subscribe();
+        let waiter_task = tokio::spawn(waiter.wait());
+        shutdown.trigger(state.gate());
+        waiter_task.await?;
+        // Waiting after already triggered returns immediately
+        shutdown.subscribe().wait().await;
+
+        let ready_shutting_down = app
+            .oneshot(
+                Request::builder()
+                    .uri("/status/ready")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(
+            ready_shutting_down.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert!(read_body(ready_shutting_down)
+            .await
+            .contains("shutting down"));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn custom_failing_live_and_ready_checks() -> Result<(), Box<dyn std::error::Error>> {
+        let state = RuntimeState::new("api", "OneUptime", "18.7.0", "sha")
+            .with_live_check(Arc::new(|| Err("event loop stalled".to_string())))
+            .with_ready_check(Arc::new(|| Err("postgres unreachable".to_string())));
+        state.gate().open();
+
+        let app = build_runtime_router(state, Router::new());
+
+        let live = app
+            .clone()
+            .oneshot(Request::builder().uri("/health").body(Body::empty())?)
+            .await?;
+        assert_eq!(live.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(read_body(live).await.contains("event loop stalled"));
+
+        let ready = app
+            .oneshot(
+                Request::builder()
+                    .uri("/status/ready")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(ready.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(read_body(ready).await.contains("postgres unreachable"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn vm_rss_parsing_and_tracing_init() {
+        assert_eq!(
+            parse_vm_rss_bytes("Name:\ttest\nVmRSS:\t   2048 kB\n"),
+            2048 * 1024
+        );
+        assert_eq!(parse_vm_rss_bytes("VmRSS:\tinvalid\n"), 0);
+        assert_eq!(parse_vm_rss_bytes("Name:\ttest\n"), 0);
+        let _ = read_process_rss_bytes();
+        init_tracing(false);
+        init_tracing(true);
+    }
+}

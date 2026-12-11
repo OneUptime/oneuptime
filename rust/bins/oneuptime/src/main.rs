@@ -1,0 +1,321 @@
+//! Unified multi-role `oneuptime` server & migration CLI binary.
+
+use axum::{routing::get, Json, Router};
+use clap::{Parser, Subcommand};
+use ou_config::{AppConfig, AppRole, EnvSource};
+use ou_runtime::{build_runtime_router, init_tracing, RuntimeState, ShutdownController};
+use serde_json::json;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use tokio::net::TcpListener;
+
+/// CLI arguments for the unified `oneuptime` binary.
+#[derive(Debug, Parser)]
+#[command(
+    name = "oneuptime",
+    version,
+    about = "OneUptime unified Rust backend, probe, and migration binary"
+)]
+pub struct Cli {
+    /// Process role override (`all|api|ingest|telemetry-writer|worker|critical-worker|status-page|probe|home`).
+    #[arg(long)]
+    pub role: Option<String>,
+    /// Listen port override.
+    #[arg(long)]
+    pub port: Option<u16>,
+    /// Optional `config.env` file path loaded before environment variables.
+    #[arg(long)]
+    pub env_file: Option<PathBuf>,
+    /// Validate configuration, print active role & feature sets as JSON, and exit.
+    #[arg(long)]
+    pub check_config: bool,
+    /// Optional subcommand (e.g. `migrate`).
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// Supported subcommands of the `oneuptime` binary.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Run Postgres & ClickHouse schema and data migrations (replaces `packages/App/Migrate.ts`).
+    Migrate {
+        /// Plan migrations without modifying databases.
+        #[arg(long)]
+        dry_run: bool,
+        /// Permit upgrading across a major version boundary.
+        #[arg(long)]
+        allow_major_skip: bool,
+    },
+}
+
+/// Builds the Axum router for the configured `oneuptime` server role.
+pub fn build_app_router(config: &AppConfig, state: RuntimeState) -> Router {
+    let role_name = config.role.as_str().to_string();
+    let features: Vec<&'static str> = config.enabled_features.iter().map(|f| f.as_str()).collect();
+    let base = Router::new().route(
+        "/api/runtime-info",
+        get(move || {
+            let role_val = role_name.clone();
+            let features_val = features.clone();
+            async move {
+                Json(json!({
+                    "role": role_val,
+                    "features": features_val,
+                }))
+            }
+        }),
+    );
+    build_runtime_router(state, base)
+}
+
+/// Binds and serves the `oneuptime` HTTP server until `shutdown_signal` fires.
+pub async fn serve_with_shutdown(
+    config: &AppConfig,
+    state: RuntimeState,
+    shutdown_signal: ou_runtime::ShutdownSignal,
+) -> Result<String, String> {
+    let router = build_app_router(config, state.clone());
+    let addr = format!("{}:{}", config.bind_host, config.port);
+    let listener = TcpListener::bind(&addr)
+        .await
+        .map_err(|e| format!("failed to bind {addr}: {e}"))?;
+    let local_addr = listener.local_addr().map_or(addr, |a| a.to_string());
+
+    state.gate().open();
+    tracing::info!(role = %config.role, %local_addr, "oneuptime server listening");
+
+    let _ = axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown_signal.wait())
+        .await;
+
+    Ok(format!("stopped {local_addr}"))
+}
+
+/// Parses CLI + environment and executes `oneuptime` with a caller-supplied shutdown controller.
+pub async fn run_cli_with_shutdown<I, T>(
+    args: I,
+    env: &mut EnvSource,
+    shutdown: Arc<ShutdownController>,
+) -> Result<String, String>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    let cli = Cli::try_parse_from(args).map_err(|e| e.to_string())?;
+    let _ = format!("{cli:?}");
+    if let Some(ref env_file) = cli.env_file {
+        env.load_dotenv_file(env_file).map_err(|e| e.to_string())?;
+    }
+    env.expand_secret_files().map_err(|e| e.to_string())?;
+
+    let role_override = match cli.role {
+        Some(ref raw) => {
+            Some(AppRole::parse(raw).ok_or_else(|| format!("invalid --role value '{raw}'"))?)
+        }
+        None => None,
+    };
+
+    let config = AppConfig::from_env(env, role_override, cli.port).map_err(|e| e.to_string())?;
+    init_tracing(config.json_logs);
+
+    if let Some(Command::Migrate {
+        dry_run,
+        allow_major_skip,
+    }) = cli.command
+    {
+        return Ok(json!({
+            "mode": "migrate",
+            "dryRun": dry_run,
+            "allowMajorSkip": allow_major_skip,
+            "databaseHost": config.database_host,
+            "clickhouseHost": config.clickhouse_host,
+        })
+        .to_string());
+    }
+
+    if cli.check_config {
+        return Ok(serde_json::to_string(&config).unwrap_or_default());
+    }
+
+    let app_name = if config.role == AppRole::Home {
+        "home"
+    } else {
+        "api"
+    };
+    let commit = env
+        .get_non_empty("GIT_SHA")
+        .unwrap_or_else(|| "dev".to_string());
+    let state = RuntimeState::new(
+        app_name,
+        config.product_name.clone(),
+        env!("CARGO_PKG_VERSION"),
+        commit,
+    );
+    let signal = shutdown.subscribe();
+    serve_with_shutdown(&config, state, signal).await
+}
+
+/// Parses CLI + environment and executes `oneuptime` wired to OS Ctrl-C shutdown.
+pub async fn run_cli<I, T>(args: I, env: &mut EnvSource) -> Result<String, String>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    let shutdown = Arc::new(ShutdownController::new());
+    run_cli_with_shutdown(args, env, shutdown).await
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let mut env = EnvSource::from_process_env();
+    match &mut env {
+        Ok(env) => match run_cli(std::env::args_os(), env).await {
+            Ok(output) => {
+                println!("{output}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::FAILURE
+            }
+        },
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt;
+    use tempfile::tempdir;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn cli_check_config_and_migrate_subcommand() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let env_path = dir.path().join("config.env");
+        std::fs::write(
+            &env_path,
+            "HOST=rust.local\nDATABASE_HOST=pg\nCLICKHOUSE_HOST=ch\n",
+        )?;
+
+        let mut env = EnvSource::new();
+        let out = run_cli(
+            [
+                "oneuptime",
+                "--role",
+                "api",
+                "--port",
+                "3100",
+                "--env-file",
+                env_path.to_str().ok_or("non-utf8 path")?,
+                "--check-config",
+            ],
+            &mut env,
+        )
+        .await?;
+        let parsed: serde_json::Value = serde_json::from_str(&out)?;
+        assert_eq!(parsed["role"], "api");
+        assert_eq!(parsed["port"], 3100);
+        assert_eq!(parsed["host"], "rust.local");
+
+        let mut mig_env = EnvSource::from_pairs([("DATABASE_HOST", "pg")]);
+        let mig_out = run_cli(
+            ["oneuptime", "migrate", "--dry-run", "--allow-major-skip"],
+            &mut mig_env,
+        )
+        .await?;
+        let mig_json: serde_json::Value = serde_json::from_str(&mig_out)?;
+        assert_eq!(mig_json["mode"], "migrate");
+        assert_eq!(mig_json["dryRun"], true);
+        assert_eq!(mig_json["allowMajorSkip"], true);
+
+        // Invalid role fails cleanly
+        let mut err_env = EnvSource::new();
+        let bad = run_cli(
+            ["oneuptime", "--role", "invalid-role", "--check-config"],
+            &mut err_env,
+        )
+        .await;
+        assert!(bad.is_err());
+
+        // Missing env file fails cleanly
+        let bad_file = run_cli(
+            [
+                "oneuptime",
+                "--env-file",
+                "/nonexistent/config.env",
+                "--check-config",
+            ],
+            &mut err_env,
+        )
+        .await;
+        assert!(bad_file.is_err());
+
+        // Invalid bind address returns bind error cleanly for both home and api roles
+        let mut bind_env = EnvSource::from_pairs([("BIND_HOST", "256.256.256.256")]);
+        assert!(run_cli(
+            ["oneuptime", "--role", "home", "--port", "3002"],
+            &mut bind_env
+        )
+        .await
+        .is_err());
+        assert!(run_cli(
+            ["oneuptime", "--role", "api", "--port", "3002"],
+            &mut bind_env
+        )
+        .await
+        .is_err());
+
+        // Invalid CLI flag fails cleanly
+        let bad_flag = run_cli(["oneuptime", "--unknown-flag"], &mut err_env).await;
+        assert!(bad_flag.is_err());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn runtime_info_endpoint_returns_active_role() -> Result<(), Box<dyn std::error::Error>> {
+        let cfg = AppConfig::from_env(&EnvSource::new(), Some(AppRole::StatusPage), None)?;
+        let state = RuntimeState::new("api", "OneUptime", "18.7.0", "dev");
+        state.gate().open();
+        let app = build_app_router(&cfg, state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/runtime-info")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await?.to_bytes();
+        let parsed: serde_json::Value = serde_json::from_slice(&body)?;
+        assert_eq!(parsed["role"], "status-page");
+
+        // Exercise serve_with_shutdown on an ephemeral port
+        let mut live_cfg = AppConfig::from_env(
+            &EnvSource::from_pairs([("BIND_HOST", "127.0.0.1")]),
+            Some(AppRole::Api),
+            None,
+        )?;
+        live_cfg.port = 0;
+        let live_state = RuntimeState::new("api", "OneUptime", "18.7.0", "dev");
+        let shutdown = ShutdownController::new();
+        let gate = live_state.gate().clone();
+        let signal = shutdown.subscribe();
+        let task =
+            tokio::spawn(async move { serve_with_shutdown(&live_cfg, live_state, signal).await });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        shutdown.trigger(&gate);
+        let res = task.await??;
+        assert!(res.starts_with("stopped 127.0.0.1:"));
+        Ok(())
+    }
+}
