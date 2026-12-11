@@ -9,5 +9,13 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
+ou-agent.workspace = true
 ou-config.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tempfile.workspace = true

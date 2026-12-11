@@ -1705,9 +1705,15 @@ dependencies = [
 name = "oneuptime-agent"
 version = "18.7.0"
 dependencies = [
+ "async-trait",
  "clap",
+ "ou-agent",
  "ou-config",
  "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -1747,6 +1753,39 @@ name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
+
+[[package]]
+name = "ou-agent"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "crc32fast",
+ "flate2",
+ "hex",
+ "http",
+ "http-body-util",
+ "ou-config",
+ "ou-db-ch",
+ "parking_lot",
+ "percent-encoding",
+ "rand 0.8.8",
+ "regex-automata",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "ou-blob"
