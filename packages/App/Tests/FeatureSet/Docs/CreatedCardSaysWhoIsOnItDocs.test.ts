@@ -52,10 +52,15 @@ const PAGES: Array<Page> = [
 ];
 
 function linesOf(language: string, file: string): Array<string> {
-  return fs.readFileSync(path.join(CONTENT, language, file), "utf8").split("\n");
+  return fs
+    .readFileSync(path.join(CONTENT, language, file), "utf8")
+    .split("\n");
 }
 
-function paragraphOf(page: Page, language: string = "en"): {
+function paragraphOf(
+  page: Page,
+  language: string = "en",
+): {
   index: number;
   text: string;
 } {

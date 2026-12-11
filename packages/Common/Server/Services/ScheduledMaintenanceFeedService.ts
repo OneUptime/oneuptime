@@ -180,11 +180,14 @@ export class Service extends ProjectReferencesService<Model> {
     if (
       data.scheduledMaintenanceId &&
       data.projectId &&
-      SCHEDULED_MAINTENANCE_FEED_EVENTS_ON_CREATED_CARD.has(data.scheduledMaintenanceFeedEventType)
+      SCHEDULED_MAINTENANCE_FEED_EVENTS_ON_CREATED_CARD.has(
+        data.scheduledMaintenanceFeedEventType,
+      )
     ) {
       WorkspaceRecordAnnouncementCard.redrawInBackground({
         projectId: data.projectId,
-        recordType: WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance,
+        recordType:
+          WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance,
         recordId: data.scheduledMaintenanceId,
       });
     }

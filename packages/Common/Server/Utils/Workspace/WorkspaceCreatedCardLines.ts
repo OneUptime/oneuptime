@@ -489,7 +489,9 @@ export default class WorkspaceCreatedCardLines {
     }
 
     return {
-      lines: [mdText`🚨 Declared by ${ALERT_INCIDENT_RULE_KIND} **${ruleName}**`],
+      lines: [
+        mdText`🚨 Declared by ${ALERT_INCIDENT_RULE_KIND} **${ruleName}**`,
+      ],
       facts: [WorkspaceCreatedCardFacts.alertIncidentRule(ruleId)],
     };
   }

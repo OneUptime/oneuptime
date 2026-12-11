@@ -46,6 +46,8 @@ const PROJECT_ID: ObjectID = new ObjectID(
 const RECORD_ID: ObjectID = new ObjectID(
   "13787000-0000-4000-8000-000000000002",
 );
+// A user or a team added as an owner, or removed.
+const OWNER_EVENT: RegExp = /^Owner(User|Team)(Added|Removed)$/;
 
 interface FeedKind {
   label: string;
@@ -176,7 +178,7 @@ describe.each(FEED_KINDS)("the feed of $label", (kind: FeedKind) => {
   test("an owner added and removed are both among them", () => {
     const owners: Array<string> = kind.events.filter(
       (eventType: string): boolean => {
-        return /^Owner(User|Team)(Added|Removed)$/.test(eventType);
+        return OWNER_EVENT.test(eventType);
       },
     );
 

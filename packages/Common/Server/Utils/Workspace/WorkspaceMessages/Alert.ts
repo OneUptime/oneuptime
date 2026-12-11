@@ -91,22 +91,22 @@ export default class AlertWorkspaceMessages {
 
     return WorkspaceCreatedCardLines.withLinesInEach({
       blocksByWorkspaceType: [
-          {
-            workspaceType: WorkspaceType.Slack,
-            messageBlocks: slackBlocks,
-          },
-          {
-            workspaceType: WorkspaceType.MicrosoftTeams,
-            messageBlocks: microsoftTeamsBlocks,
-          },
-          {
-            workspaceType: WorkspaceType.Mattermost,
-            messageBlocks: mattermostBlocks,
-          },
-          {
-            workspaceType: WorkspaceType.Matrix,
-            messageBlocks: mattermostBlocks,
-          },
+        {
+          workspaceType: WorkspaceType.Slack,
+          messageBlocks: slackBlocks,
+        },
+        {
+          workspaceType: WorkspaceType.MicrosoftTeams,
+          messageBlocks: microsoftTeamsBlocks,
+        },
+        {
+          workspaceType: WorkspaceType.Mattermost,
+          messageBlocks: mattermostBlocks,
+        },
+        {
+          workspaceType: WorkspaceType.Matrix,
+          messageBlocks: mattermostBlocks,
+        },
       ],
       card: data.card,
     });

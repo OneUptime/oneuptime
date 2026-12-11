@@ -2095,7 +2095,13 @@ describe("the one incident entry for an incident declared from alerts", () => {
       await IncidentAlertService.createDeclaredFromAlertsFeedItem({
         projectId: PROJECT_ID,
         incidentId: INCIDENT_ID,
-        alertIds: [ALERT_ID_2, ObjectID.generate(), ALERT_ID, ALERT_ID_3, ALERT_ID],
+        alertIds: [
+          ALERT_ID_2,
+          ObjectID.generate(),
+          ALERT_ID,
+          ALERT_ID_3,
+          ALERT_ID,
+        ],
         actorUserId: USER_ID,
       });
 

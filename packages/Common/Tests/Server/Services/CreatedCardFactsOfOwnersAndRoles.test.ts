@@ -308,9 +308,7 @@ describe("a role given on an incident", () => {
       .mockResolvedValue(
         mdText`[Incident INC-49](${LINK.toString()})` as never,
       );
-    jest
-      .spyOn(view, "inviteToIncidentChannels")
-      .mockResolvedValue(undefined);
+    jest.spyOn(view, "inviteToIncidentChannels").mockResolvedValue(undefined);
 
     jest
       .spyOn(IncidentFeedService, "createIncidentFeedItem")

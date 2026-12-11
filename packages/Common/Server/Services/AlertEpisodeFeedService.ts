@@ -265,7 +265,9 @@ export class Service extends ProjectReferencesService<Model> {
     if (
       data.alertEpisodeId &&
       data.projectId &&
-      ALERT_EPISODE_FEED_EVENTS_ON_CREATED_CARD.has(data.alertEpisodeFeedEventType)
+      ALERT_EPISODE_FEED_EVENTS_ON_CREATED_CARD.has(
+        data.alertEpisodeFeedEventType,
+      )
     ) {
       WorkspaceRecordAnnouncementCard.redrawInBackground({
         projectId: data.projectId,

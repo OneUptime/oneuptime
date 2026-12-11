@@ -64,7 +64,10 @@ const COMMANDER_LINE: string = "👤 Incident Commander: **Nitin Bharathy**";
 const OWNERS_LINE: string = "👥 Owners: **Overseers** (team)";
 
 const CARD: WorkspaceCreatedCard = {
-  lines: [mdText`👤 Incident Commander: **${"Nitin Bharathy"}**`, mdText`👥 Owners: **${"Overseers"}** (team)`],
+  lines: [
+    mdText`👤 Incident Commander: **${"Nitin Bharathy"}**`,
+    mdText`👥 Owners: **${"Overseers"}** (team)`,
+  ],
   facts: ["Role:r:u", "OwnerTeam:t"],
 };
 
@@ -359,7 +362,12 @@ describe("who is on a record changes", () => {
     kept = [
       keptCard(WorkspaceType.Slack, {
         createdCardFacts: [],
-        cardState: { stateName: "Resolved", stateEmoji: "✅", isResolved: true, isAcknowledged: true },
+        cardState: {
+          stateName: "Resolved",
+          stateEmoji: "✅",
+          isResolved: true,
+          isAcknowledged: true,
+        },
       }),
       keptCard(WorkspaceType.MicrosoftTeams, { createdCardFacts: [] }),
     ];
@@ -418,9 +426,7 @@ describe("who is on a record changes", () => {
         extra: "x",
       } as unknown as WorkspaceLiveMessageCardState),
     ).toEqual({ stateName: "Acknowledged", isResolved: false });
-    expect(WorkspaceRecordAnnouncementCard.getCardState(undefined)).toEqual(
-      {},
-    );
+    expect(WorkspaceRecordAnnouncementCard.getCardState(undefined)).toEqual({});
     expect(WorkspaceRecordAnnouncementCard.getCardState(null)).toEqual({});
   });
 
@@ -453,8 +459,9 @@ describe("drawn again in the background", () => {
 
   test("with no database, nothing", () => {
     jest.spyOn(PostgresAppInstance, "isConnected").mockReturnValue(false);
-    const redrawSpy: SpyInstance<typeof WorkspaceRecordAnnouncementCard.redraw> =
-      jest.spyOn(WorkspaceRecordAnnouncementCard, "redraw");
+    const redrawSpy: SpyInstance<
+      typeof WorkspaceRecordAnnouncementCard.redraw
+    > = jest.spyOn(WorkspaceRecordAnnouncementCard, "redraw");
 
     WorkspaceRecordAnnouncementCard.redrawInBackground(record());
 

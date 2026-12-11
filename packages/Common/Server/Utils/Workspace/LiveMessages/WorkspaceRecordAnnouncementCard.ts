@@ -372,7 +372,9 @@ export default class WorkspaceRecordAnnouncementCard {
    */
   private static async draw(data: {
     record: WorkspaceRecordAnnouncementRedrawInput;
-    stateOf: (keptMessage: WorkspaceLiveMessage) => WorkspaceLiveMessageCardState;
+    stateOf: (
+      keptMessage: WorkspaceLiveMessage,
+    ) => WorkspaceLiveMessageCardState;
     isDrawn: (keptMessage: WorkspaceLiveMessage) => boolean;
     whenReading?: (() => void) | undefined;
   }): Promise<void> {
@@ -405,13 +407,12 @@ export default class WorkspaceRecordAnnouncementCard {
           }
 
           // Who is on the record now: read once for every post of its card.
-          const card: WorkspaceCreatedCard = await WorkspaceCreatedCardLines.read(
-            {
+          const card: WorkspaceCreatedCard =
+            await WorkspaceCreatedCardLines.read({
               projectId: record.projectId,
               recordType: record.recordType,
               recordId: record.recordId,
-            },
-          );
+            });
 
           // The blocks for each state the posts are drawn in: almost always one.
           const blocksByState: Map<

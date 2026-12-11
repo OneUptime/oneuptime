@@ -173,24 +173,22 @@ beforeEach(() => {
     }) as never);
 
   // As every channel line names people: here, by the name on the account.
-  jest
-    .spyOn(FeedPersonName, "readNames")
-    .mockImplementation((async (data: {
-      users: Array<User | null | undefined>;
-    }): Promise<Map<string, string>> => {
-      const names: Map<string, string> = new Map<string, string>();
+  jest.spyOn(FeedPersonName, "readNames").mockImplementation((async (data: {
+    users: Array<User | null | undefined>;
+  }): Promise<Map<string, string>> => {
+    const names: Map<string, string> = new Map<string, string>();
 
-      for (const person of data.users) {
-        if (person?.id) {
-          names.set(
-            person.id.toString().toLowerCase(),
-            person.name?.toString() || "Somebody",
-          );
-        }
+    for (const person of data.users) {
+      if (person?.id) {
+        names.set(
+          person.id.toString().toLowerCase(),
+          person.name?.toString() || "Somebody",
+        );
       }
+    }
 
-      return names;
-    }) as never);
+    return names;
+  }) as never);
 });
 
 afterEach(() => {
@@ -476,7 +474,7 @@ describe("what an incident's Created card says of who is on it", () => {
 });
 
 describe("what other records' Created cards say", () => {
-  for (const [recordType, recordKey] of [
+  test.each([
     [WorkspaceLiveMessageAnnouncementRecordType.Alert, "alertId"],
     [
       WorkspaceLiveMessageAnnouncementRecordType.IncidentEpisode,
@@ -487,8 +485,12 @@ describe("what other records' Created cards say", () => {
       WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance,
       "scheduledMaintenanceId",
     ],
-  ] as Array<[WorkspaceLiveMessageAnnouncementRecordType, string]>) {
-    test(`a ${recordType} says who owns it, and nothing of incident roles or alerts`, async () => {
+  ] as Array<[WorkspaceLiveMessageAnnouncementRecordType, string]>)(
+    "a %s says who owns it, and nothing of incident roles or alerts",
+    async (
+      recordType: WorkspaceLiveMessageAnnouncementRecordType,
+      recordKey: string,
+    ) => {
       const recordId: ObjectID = ObjectID.generate();
       const platform: Team = team("Platform");
 
@@ -512,8 +514,8 @@ describe("what other records' Created cards say", () => {
       expect(memberFind).not.toHaveBeenCalled();
       expect(linkFind).not.toHaveBeenCalled();
       expect(incidentFind).not.toHaveBeenCalled();
-    });
-  }
+    },
+  );
 });
 
 describe("where the lines go on the card", () => {
