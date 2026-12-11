@@ -46,8 +46,8 @@ import {
   HeldRuleRecordCache,
   HeldRuleRecords,
   readHeldRuleRecords,
-  readProjectUsersByIds,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/WorkspaceRuleHeldRecords";
+import ProjectUser from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectUser";
 import {
   afterAll,
   beforeAll,
@@ -569,7 +569,7 @@ describePostgres(
     test("a person whose memberships are all past the first 10,000 is read by their id", async () => {
       harness.routeModelAPIReads({ userId: memberId, projectId: projectId });
 
-      const users: Array<User> = await readProjectUsersByIds({
+      const users: Array<User> = await ProjectUser.readProjectUsersByIds({
         projectId: projectId,
         userIds: [lateUserId.toString(), goneUserId.toString()],
       });

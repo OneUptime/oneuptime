@@ -1,6 +1,7 @@
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import CardListSkeleton from "Common/UI/Components/Skeleton/CardListSkeleton";
 import MonitorStepElement from "./MonitorStep";
+import ProjectUser from "../../../Utils/ProjectUser";
 import { Black } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
@@ -159,6 +160,14 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
        * 10,000 of each, unsorted, and a criteria's policy, label or owner
        * past them was left off what the criteria do.
        *
+       * The people through their memberships of the project
+       * (ProjectUser.readProjectUsersByIds, #13790), never from the User
+       * model: a User is readable only by that user, so a read that named
+       * anyone else was refused for all but a master admin, and every
+       * project member who opened criteria naming another person read
+       * "You do not have permission to access another user's User" in
+       * place of the criteria.
+       *
        * All read together, not one after another.
        */
       const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
@@ -257,11 +266,12 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
           ids: held.teamIds,
           select: { name: true },
         }),
-        RecordsById.read<User>({
-          modelType: User,
-          ids: held.userIds,
-          select: { name: true, email: true },
-        }),
+        projectId
+          ? ProjectUser.readProjectUsersByIds({
+              projectId: projectId,
+              userIds: held.userIds,
+            })
+          : Promise.resolve([]),
       ]);
 
       if (monitorStatusList.data) {
