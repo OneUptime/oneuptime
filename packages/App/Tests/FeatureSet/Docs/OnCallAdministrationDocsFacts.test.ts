@@ -1957,25 +1957,34 @@ describe("when several policies page", () => {
         feed,
         disabled: source.includes("isDisabled={executePolicyLock.isDisabled}"),
       }).toEqual({ feed, disabled: true });
-      // Archived policies page no one, so the form offers none.
+      // Each opens the one Execute On-Call Policy dialog (#13651).
       expect({
         feed,
-        liveOnly: source.includes("query: { isArchived: false },"),
-      }).toEqual({ feed, liveOnly: true });
+        dialog: source.includes("<ExecuteOnCallPoliciesModal"),
+      }).toEqual({ feed, dialog: true });
     }
+
+    // Archived policies page no one, so the dialog offers none.
+    expect(
+      readDashboardSource(
+        "Components/OnCallPolicy/ExecutePolicy/ExecuteOnCallPoliciesModal.tsx",
+      ),
+    ).toContain("query: { isArchived: false },");
   });
 
   /*
    * The incident feed's own docs say what its Execute On-Call Policy does
    * (#7839): it pages until somebody it paged answers, the incident
    * acknowledged or not; it is turned off on a resolved incident; and the
-   * archived policies, which page nobody, are not offered.
+   * archived policies, which page nobody, are not offered. It picks one
+   * policy or several, and each pages its own people (#13651), as the
+   * dialog's description says it.
    */
   it("says on the incident feed's page what Execute On-Call Policy does by where the incident stands", () => {
     const feedPage: string = readPage("en", "incidents/notes-owners-and-feed");
 
     expect(feedPage).toContain(
-      "- **Execute On-Call Policy** — page a policy on demand. It pages the policy's people until one of them answers or the incident is resolved, even when somebody acknowledged the incident already. It is turned off on a resolved incident, and archived policies, which page no one, are not offered.",
+      "- **Execute On-Call Policy** — page one or more policies on demand. Each policy you pick pages its people until one of them answers or the incident is resolved, even when somebody acknowledged the incident already. It is turned off on a resolved incident, and archived policies, which page no one, are not offered.",
     );
 
     // Goes on until answered, whoever acknowledged: a policy started by hand.
@@ -1988,7 +1997,75 @@ describe("when several policies page", () => {
     expect(incidentFeed).toContain(
       "recordType: OnCallPageRecordType.Incident,",
     );
-    expect(incidentFeed).toContain("query: { isArchived: false },");
+    expect(incidentFeed).toContain(
+      "recordType={OnCallPageRecordType.Incident}",
+    );
+    expect(
+      readDashboardSource(
+        "Components/OnCallPolicy/ExecutePolicy/ExecuteOnCallPoliciesModal.tsx",
+      ),
+    ).toContain("query: { isArchived: false },");
+  });
+
+  /*
+   * Slack's and Microsoft Teams' Execute On-Call Policy pick one policy or
+   * several too (#13651): each picked pages its own people, and one that
+   * cannot start leaves the others started and is named, with why - in a
+   * message only the person sees in Slack, in the reply on Teams.
+   * Mattermost's dialog still picks one, and its page says what that one
+   * does.
+   */
+  it("says on the chat pages that Slack and Microsoft Teams pick one or more policies, and Mattermost one", () => {
+    expect(english("workspace-connections/slack")).toContain(
+      "and offers the live on-call policies you may read, to pick one or more. Each policy you pick pages its people until one of them answers or the incident, alert or episode is resolved, even when somebody acknowledged it already, and the form says so under its list. If one cannot start, the others still do, and a message only you see names it, with why.",
+    );
+    expect(english("workspace-connections/microsoft-teams")).toContain(
+      "and offers the live on-call policies the person may read, to pick one or more. Each policy picked pages its people until one of them answers or the incident, alert or episode is resolved, even when somebody acknowledged it already, and the card says so under its list. If one cannot start, the others still do, and the reply names it, with why.",
+    );
+    expect(english("workspace-connections/mattermost")).toContain(
+      "The policy that **Execute On-Call Policy** starts pages its people until one of them answers or the incident, alert or episode is resolved",
+    );
+
+    for (const record of [
+      "Incident",
+      "Alert",
+      "IncidentEpisode",
+      "AlertEpisode",
+    ]) {
+      // Slack's modal and Teams' card: a pick of several.
+      for (const [chat, several] of [
+        [
+          "Slack",
+          "// One policy or several, each started (#13651).\n      multiSelect: true,",
+        ],
+        [
+          "MicrosoftTeams",
+          "// One policy or several, each started (#13651).\n          isMultiSelect: true,",
+        ],
+      ] as const) {
+        expect({
+          chat,
+          record,
+          several: readCommonSource(
+            `Server/Utils/Workspace/${chat}/Actions/${record}.ts`,
+          ).includes(several),
+        }).toEqual({ chat, record, several: true });
+      }
+    }
+
+    // One that cannot start leaves the others started, and is named.
+    const form: string = readCommonSource(
+      "Server/Utils/Workspace/WorkspaceExecuteOnCallPolicyForm.ts",
+    );
+    expect(form).toContain("on-call policies were not started:");
+    expect(form).toContain("on-call policies were started.");
+
+    // Mattermost's dialog picks one, and says so of that one.
+    const mattermost: string = readCommonSource(
+      "Server/Utils/Workspace/Mattermost/MattermostActions.ts",
+    );
+    expect(mattermost).toContain('label: "On-Call Policy",');
+    expect(mattermost).toContain("getExecuteOneOnCallPolicyFormDescription(");
   });
 
   /*

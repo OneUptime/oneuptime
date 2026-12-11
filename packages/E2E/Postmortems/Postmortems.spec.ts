@@ -761,6 +761,220 @@ test.describe("an incident's Postmortem page", () => {
     await screenshot(page, "tab-comment");
   });
 
+  /*
+   * Links in the postmortem (#13701). A click on a link puts the caret in
+   * it, as in every editor, and nothing followed it for anyone who may write
+   * the postmortem. Now the click also shows where it goes, on a card under
+   * it, whose address opens it in a new tab; Ctrl+click (Cmd+click on a
+   * Mac), a middle click and Alt+Enter open it at once. Someone who may only
+   * read it opens it with a click, as any link on a page. Each opens it cut
+   * loose from the postmortem (no window.opener), and none of it types
+   * anything into the postmortem.
+   */
+  const RUNBOOK: string = "https://runbooks.acme.test/postgres-disk";
+
+  // The runbook's site, stood in for by the browser: a page of its own.
+  async function standInForTheRunbook(page: Page): Promise<void> {
+    await page
+      .context()
+      .route("https://runbooks.acme.test/**", async (route: Route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "text/html",
+          body: "<!doctype html><title>Postgres disk runbook</title><p>Runbook</p>",
+        });
+      });
+  }
+
+  // The one tab an action opens, once its page is there; the postmortem's stays.
+  async function opensOneTab(
+    page: Page,
+    action: () => Promise<void>,
+  ): Promise<Page> {
+    const postmortemUrl: string = page.url();
+    const [opened] = await Promise.all([
+      page.context().waitForEvent("page"),
+      action(),
+    ]);
+    await opened.waitForLoadState("domcontentloaded");
+    expect(page.context().pages()).toHaveLength(2);
+    expect(page.url()).toBe(postmortemUrl);
+
+    return opened;
+  }
+
+  async function expectTheRunbookCutLoose(opened: Page): Promise<void> {
+    expect(opened.url()).toBe(RUNBOOK);
+    // Nothing on the runbook's page can reach back into the postmortem.
+    expect(
+      await opened.evaluate((): boolean => {
+        return window.opener === null;
+      }),
+    ).toBe(true);
+    await opened.close();
+  }
+
+  test("a link in the postmortem: a click shows where it goes, and its address, Ctrl+click, a middle click or Alt+Enter opens it in a new tab", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await standInForTheRunbook(page);
+    await openTab(page, "&incident=1&note=rich");
+    await expect(editor(page)).toContainText("ran out of disk space");
+    await expect(page.getByTestId("document-save-status")).toHaveText(/Saved/);
+    const written: string = await serverMarkdown(page);
+
+    const link: Locator = editor(page).locator("a", { hasText: "runbook" });
+    const card: Locator = page.getByTestId("collaborative-editor-link-card");
+    const address: Locator = page.getByTestId(
+      "collaborative-editor-link-card-open",
+    );
+
+    // A click puts the caret in the link, and shows where it goes: nothing opens yet.
+    await link.click();
+    await expect(card).toBeVisible();
+    await expect(address).toHaveText(RUNBOOK);
+    await expect(address).toHaveAttribute("target", "_blank");
+    await expect(card.getByRole("button", { name: "Edit Link" })).toBeVisible();
+    await expect(
+      card.getByRole("button", { name: "Remove Link" }),
+    ).toBeVisible();
+    expect(page.context().pages()).toHaveLength(1);
+
+    // The card hangs under the link, from where it starts.
+    const linkBox: { x: number; y: number; height: number } =
+      (await link.boundingBox())!;
+    const cardBox: { x: number; y: number } = (await card.boundingBox())!;
+    expect(cardBox.y).toBeGreaterThanOrEqual(linkBox.y + linkBox.height);
+    expect(cardBox.y).toBeLessThan(linkBox.y + linkBox.height + 24);
+    expect(Math.abs(cardBox.x - linkBox.x)).toBeLessThan(12);
+    await screenshot(page, "tab-link-card", false);
+
+    // Its address opens the link in a new tab, and the card stays.
+    await expectTheRunbookCutLoose(
+      await opensOneTab(page, async () => {
+        await address.click();
+      }),
+    );
+    await expect(card).toBeVisible();
+
+    // Escape puts the card away, the caret still in the link.
+    await page.keyboard.press("Escape");
+    await expect(card).toHaveCount(0);
+
+    // With the caret in other words, Ctrl+click opens the link at once, and the caret stays there.
+    await editor(page).getByRole("heading", { name: "Root cause" }).click();
+    await expect(card).toHaveCount(0);
+    await expectTheRunbookCutLoose(
+      await opensOneTab(page, async () => {
+        await link.click({ modifiers: ["ControlOrMeta"] });
+      }),
+    );
+    await expect(card).toHaveCount(0);
+    await expect(page.getByTestId("collaborative-editor-toolbar")).toHaveCount(
+      0,
+    );
+
+    // A middle click, as on any link.
+    await expectTheRunbookCutLoose(
+      await opensOneTab(page, async () => {
+        await link.click({ button: "middle" });
+      }),
+    );
+    await expect(card).toHaveCount(0);
+
+    // Alt+Enter, with the caret in the link.
+    await link.click();
+    await expect(card).toBeVisible();
+    await expectTheRunbookCutLoose(
+      await opensOneTab(page, async () => {
+        await page.keyboard.press("Alt+Enter");
+      }),
+    );
+
+    // Nothing was typed into the postmortem on the way, and one tab opened each time.
+    await expect(page.getByTestId("document-save-status")).toHaveText(/Saved/);
+    expect(await serverMarkdown(page)).toBe(written);
+    expect(page.context().pages()).toHaveLength(1);
+  });
+
+  test("a link in the postmortem: Edit Link sends it elsewhere, a bare domain made a web address, and Remove Link leaves its words", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openTab(page, "&incident=1&note=rich");
+    await expect(editor(page)).toContainText("ran out of disk space");
+
+    const card: Locator = page.getByTestId("collaborative-editor-link-card");
+
+    await editor(page).locator("a", { hasText: "runbook" }).click();
+    await card.getByRole("button", { name: "Edit Link" }).click();
+
+    const field: Locator = page.getByTestId(
+      "collaborative-editor-link-address",
+    );
+    await expect(field).toHaveValue(RUNBOOK);
+
+    // javascript: is refused, with why under the field.
+    await field.fill("javascript:alert(document.cookie)");
+    await page.getByTestId("collaborative-editor-apply-link").click();
+    await expect(
+      page
+        .getByTestId("collaborative-editor-selection-menu")
+        .getByRole("alert"),
+    ).toHaveText("Enter a valid URL.");
+    await expect(field).toBeVisible();
+
+    await field.fill("wiki.acme.test/postgres-disk");
+    await field.press("Enter");
+
+    await expect(
+      editor(page).locator("a", { hasText: "runbook" }),
+    ).toHaveAttribute("href", "https://wiki.acme.test/postgres-disk");
+    await expect
+      .poll(async (): Promise<string> => {
+        return await serverMarkdown(page);
+      })
+      .toContain("[runbook](https://wiki.acme.test/postgres-disk)");
+
+    // Remove Link: the words stay, as words.
+    await editor(page).getByRole("heading", { name: "Root cause" }).click();
+    await editor(page).locator("a", { hasText: "runbook" }).click();
+    await card.getByRole("button", { name: "Remove Link" }).click();
+
+    await expect(editor(page).locator("a", { hasText: "runbook" })).toHaveCount(
+      0,
+    );
+    await expect(editor(page)).toContainText("The runbook has the steps");
+    await expect
+      .poll(async (): Promise<string> => {
+        return await serverMarkdown(page);
+      })
+      .toContain("The runbook has the steps");
+  });
+
+  test("a viewer opens a link in the postmortem with a click, in a new tab, with no card", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await standInForTheRunbook(page);
+    await openTab(page, "&incident=1&note=rich&role=viewer");
+    await expect(editor(page)).toContainText("ran out of disk space");
+    await expect(editor(page)).toHaveAttribute("contenteditable", "false");
+
+    await expectTheRunbookCutLoose(
+      await opensOneTab(page, async () => {
+        await editor(page).locator("a", { hasText: "runbook" }).click();
+      }),
+    );
+    await expect(
+      page.getByTestId("collaborative-editor-link-card"),
+    ).toHaveCount(0);
+  });
+
   test("@ in the postmortem lists the project's people; / lists the blocks, the incident's timeline first", async ({
     page,
   }: {

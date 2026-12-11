@@ -4554,8 +4554,15 @@ describe("a form action that happened is never reported as failed (#4111 review)
     stubWrite: () => StubbedWrite;
   };
 
-  // The member's own execution of the policy for the record.
+  // The member's own execution of the policy for the record, still open.
   function stubExecutePolicy(): StubbedWrite {
+    jest.spyOn(WorkspaceMemberActions, "getStanding").mockResolvedValue({
+      isAcknowledged: false,
+      isResolved: false,
+      hasStarted: true,
+      isComplete: false,
+    });
+
     return jest
       .spyOn(WorkspaceMemberActions, "executeOnCallPolicy")
       .mockResolvedValue(undefined);
@@ -4603,7 +4610,7 @@ describe("a form action that happened is never reported as failed (#4111 review)
         MicrosoftTeamsIncidentActionType.SubmitExecuteIncidentOnCallPolicy,
       actionValue: RECORD_ID,
       fields: { onCallPolicy: ON_CALL_POLICY_ID },
-      confirmation: "✅ On-call policy executed successfully.",
+      confirmation: "✅ On-call policy started.",
       stubWrite: stubExecutePolicy,
     },
     {
@@ -4631,7 +4638,7 @@ describe("a form action that happened is never reported as failed (#4111 review)
       action: MicrosoftTeamsAlertActionType.SubmitExecuteAlertOnCallPolicy,
       actionValue: RECORD_ID,
       fields: { onCallPolicy: ON_CALL_POLICY_ID },
-      confirmation: "✅ On-call policy executed successfully.",
+      confirmation: "✅ On-call policy started.",
       stubWrite: stubExecutePolicy,
     },
     {
@@ -4660,7 +4667,7 @@ describe("a form action that happened is never reported as failed (#4111 review)
         MicrosoftTeamsAlertEpisodeActionType.SubmitExecuteAlertEpisodeOnCallPolicy,
       actionValue: RECORD_ID,
       fields: { onCallPolicy: ON_CALL_POLICY_ID },
-      confirmation: "✅ On-call policy executed successfully.",
+      confirmation: "✅ On-call policy started.",
       stubWrite: stubExecutePolicy,
     },
     {
@@ -4690,7 +4697,7 @@ describe("a form action that happened is never reported as failed (#4111 review)
         MicrosoftTeamsIncidentEpisodeActionType.SubmitExecuteIncidentEpisodeOnCallPolicy,
       actionValue: RECORD_ID,
       fields: { onCallPolicy: ON_CALL_POLICY_ID },
-      confirmation: "On-call policy executed successfully.",
+      confirmation: "✅ On-call policy started.",
       stubWrite: stubExecutePolicy,
     },
     {
