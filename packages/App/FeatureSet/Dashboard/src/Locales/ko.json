@@ -36741,7 +36741,6 @@
   "People and teams who will own this incident and be notified about it": "이 인시던트를 소유하고 알림을 받을 사람과 팀",
   "People and teams who will own this incident when it is created.": "이 인시던트가 생성될 때 소유할 사람과 팀입니다.",
   "People anywhere": "모든 국가의 사람",
-  "People are added as they join, not only when the channel is created. Someone without a connected Slack account is named in the channel instead.": "채널을 만들 때뿐 아니라 사람이 합류할 때마다 추가됩니다. Slack 계정이 연결되지 않은 사람은 대신 채널에서 이름으로 언급됩니다.",
   "People are alerted at {{time}} unless OneUptime AI contains this case first.": "OneUptime AI가 이 케이스를 먼저 봉쇄하지 않으면 {{time}}에 사람에게 알립니다.",
   "People can sign in with this provider only while it is on. Turn it on once your identity provider has the URLs OneUptime shows after you save.": "이 공급자가 켜져 있는 동안에만 이 공급자로 로그인할 수 있습니다. 저장 후 OneUptime이 표시하는 URL을 ID 공급자에 등록한 다음 켜세요.",
   "People cannot find these providers by their email on Sign in with SSO until your project verifies a domain: {{names}}. Verify one, then pick it under each provider's Domains.": "프로젝트에서 도메인을 인증하기 전까지는 ‘SSO로 로그인’에서 이메일로 이 공급자들을 찾을 수 없습니다: {{names}}. 도메인을 인증한 다음 각 공급자의 ‘도메인’에서 선택하세요.",
@@ -70250,5 +70249,8 @@
   "Shows the episode's severity, state and title, and changes when they do.": "에피소드의 심각도, 상태, 제목을 보여 주며, 이들이 바뀌면 함께 바뀝니다.",
   "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "에피소드의 심각도, 상태, 인시던트 책임자, 제목을 보여 주며, 이들이 바뀌면 함께 바뀝니다.",
   "Shows the event's state and title, and changes when they do.": "이벤트의 상태와 제목을 보여 주며, 이들이 바뀌면 함께 바뀝니다.",
-  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "인시던트의 심각도, 상태, 인시던트 책임자, 제목을 보여 주며, 이들이 바뀌면 함께 바뀝니다."
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "인시던트의 심각도, 상태, 인시던트 책임자, 제목을 보여 주며, 이들이 바뀌면 함께 바뀝니다.",
+  "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "채널을 만들 때뿐 아니라 사람이 합류할 때마다 추가됩니다. 연결된 계정으로도 이메일 주소로도 OneUptime이 Mattermost에서 찾을 수 없는 사람은 대신 채널에서 이름으로 언급됩니다.",
+  "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "채널을 만들 때뿐 아니라 사람이 합류할 때마다 추가됩니다. 연결된 계정으로도 이메일 주소로도 OneUptime이 Slack에서 찾을 수 없는 사람은 대신 채널에서 이름으로 언급됩니다.",
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "채널을 만들 때뿐 아니라 사람이 합류할 때마다 초대됩니다. 사용자 설정에서 Matrix 계정을 연결하지 않은 사람은 초대되지 않습니다."
 }
