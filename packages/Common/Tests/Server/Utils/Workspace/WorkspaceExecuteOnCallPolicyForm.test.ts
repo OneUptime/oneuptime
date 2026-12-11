@@ -6,7 +6,7 @@ import {
   WORKSPACE_EXECUTE_ON_CALL_POLICY_FIELD,
   WorkspaceOnCallPoliciesExecution,
   getOnCallPoliciesNotStartedAnswer,
-  getOnCallPoliciesStartedText,
+  getOnCallPoliciesStartedMarkdown,
   getOnCallPolicyNotStartedReason,
   isOnCallPolicyRefusal,
   logOnCallPolicyFaults,
@@ -158,8 +158,13 @@ describe("why a policy was not started, as the person is told it", () => {
 
 describe("what a chat says once the policies picked were started", () => {
   test("every one started: as the Dashboard's dialog says it", () => {
-    expect(getOnCallPoliciesStartedText(1)).toBe("On-call policy started.");
-    expect(getOnCallPoliciesStartedText(3)).toBe("3 on-call policies started.");
+    expect(getOnCallPoliciesStartedMarkdown(1).toString()).toBe(
+      "On-call policy started.",
+    );
+    // The count is the only value: the words are as the Dashboard says them.
+    expect(getOnCallPoliciesStartedMarkdown(3).toString()).toBe(
+      "3 on-call policies started.",
+    );
   });
 
   const RESOLVED: BadDataException = new BadDataException(

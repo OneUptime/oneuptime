@@ -224,11 +224,14 @@ export function getOnCallPolicyNotStartedReason(error: unknown): string {
   return ON_CALL_POLICY_NOT_STARTED_FAULT;
 }
 
-// Once every policy picked started: "On-call policy started.", "3 on-call policies started.".
-export function getOnCallPoliciesStartedText(count: number): string {
+/*
+ * Once every policy picked started, as the Dashboard's dialog says it:
+ * "On-call policy started.", "3 on-call policies started.".
+ */
+export function getOnCallPoliciesStartedMarkdown(count: number): MarkdownText {
   return count === 1
-    ? "On-call policy started."
-    : `${count} on-call policies started.`;
+    ? mdText`On-call policy started.`
+    : mdText`${count} on-call policies started.`;
 }
 
 // Over the policies that were not started.

@@ -11,9 +11,10 @@ import { WorkspaceActionResource } from "../../WorkspaceActionAuthorization";
 import {
   WorkspaceOnCallPoliciesExecution,
   getOnCallPoliciesNotStartedAnswer,
-  getOnCallPoliciesStartedText,
+  getOnCallPoliciesStartedMarkdown,
   logOnCallPolicyFaults,
 } from "../../WorkspaceExecuteOnCallPolicyForm";
+import { mdText } from "../../../../../Utils/Markdown/FeedMarkdown";
 import WorkspaceMemberActions, {
   WorkspaceEvent,
   WorkspaceEventRecord,
@@ -100,7 +101,9 @@ export default class MicrosoftTeamsExecuteOnCallPolicies {
     if (execution.notStarted.length === 0) {
       await MicrosoftTeamsReplies.sendBestEffort(
         data.turnContext,
-        `✅ ${getOnCallPoliciesStartedText(execution.started.length)}`,
+        mdText`✅ ${getOnCallPoliciesStartedMarkdown(
+          execution.started.length,
+        )}`.toString(),
       );
     } else {
       // Placed as text: the names are the project's.
