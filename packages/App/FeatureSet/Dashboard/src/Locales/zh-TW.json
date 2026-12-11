@@ -70236,7 +70236,7 @@
   "From and To cannot be the same time. Choose a longer window, or 24/7 to be on call around the clock.": "開始和結束不能是同一時間。請選擇更長的時段，或選擇「24/7」以全天候待命。",
   "Mentioned By User IDs": "Mentioned By User IDs",
   "Select at least one day or active window, or choose 24/7 to be on call around the clock.": "請至少選擇一天或一個啟用時段，或選擇「24/7」以全天候待命。",
-  "This host is monitored out-of-band via a Redfish BMC, so the recommendations below cover bare-metal hardware health: power supplies, drives, thermal sensors, and power state.": "This host is monitored out-of-band via a Redfish BMC, so the recommendations below cover bare-metal hardware health: power supplies, drives, thermal sensors, and power state.",
+  "This host is monitored out-of-band via a Redfish BMC, so the recommendations below cover bare-metal hardware health: power supplies, drives, thermal sensors, and power state.": "此主機透過 Redfish BMC 進行頻外監控，因此下方的建議涵蓋裸機硬體的健康狀態：電源供應器、磁碟機、溫度感測器和電源狀態。",
   "Keep the channel header up to date": "保持頻道標頭為最新",
   "Keep the channel topic up to date": "保持頻道主題為最新",
   "Keeps the channel header up to date.": "保持頻道標頭為最新。",
