@@ -3466,6 +3466,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     allowedValues: Object.values(HostCollectionStatus),
@@ -3609,6 +3610,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Next Collection At",
@@ -3636,6 +3638,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Collection At",
@@ -3663,6 +3666,7 @@ export default class Host extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Successful Collection At",
