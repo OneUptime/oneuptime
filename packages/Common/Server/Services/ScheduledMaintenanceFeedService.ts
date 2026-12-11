@@ -22,6 +22,9 @@ import FeedUpdateKinds, {
 } from "../Utils/Feed/FeedUpdateKinds";
 import { NotificationRuleUpdateKind } from "../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
+import { SCHEDULED_MAINTENANCE_FEED_EVENTS_ON_CREATED_CARD } from "../Utils/Workspace/WorkspaceCreatedCardEvents";
+import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
 
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
@@ -168,6 +171,22 @@ export class Service extends ProjectReferencesService<Model> {
         scheduledMaintenanceId: data.scheduledMaintenanceId?.toString(),
       } as LogAttributes);
       // we dont want to throw the error here, as this is not critical but we still log it.
+    }
+
+    /*
+     * Who is on the maintenance event changed - an owner: its Created card says who
+     * is on it now (#13787), whether or not the entry was written.
+     */
+    if (
+      data.scheduledMaintenanceId &&
+      data.projectId &&
+      SCHEDULED_MAINTENANCE_FEED_EVENTS_ON_CREATED_CARD.has(data.scheduledMaintenanceFeedEventType)
+    ) {
+      WorkspaceRecordAnnouncementCard.redrawInBackground({
+        projectId: data.projectId,
+        recordType: WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance,
+        recordId: data.scheduledMaintenanceId,
+      });
     }
   }
 

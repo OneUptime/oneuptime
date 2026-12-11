@@ -35,6 +35,9 @@ import {
   UNNAMED_API_KEY_NAME,
 } from "../Utils/Feed/FeedApiKeyActor";
 import { WorkflowEventOfRow } from "./DatabaseService";
+import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
+import { INCIDENT_FEED_EVENTS_ON_CREATED_CARD } from "../Utils/Workspace/WorkspaceCreatedCardEvents";
+import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
 
 /*
  * What creating a feed item posted (postIncidentFeedItem): the item, and
@@ -429,6 +432,23 @@ export class Service extends ProjectReferencesService<IncidentFeed> {
       // we dont throw this error as it is not a critical error
     }
 
+
+    /*
+     * Who is on the incident changed - an owner, a role, a linked alert:
+     * its Created card says who is on it now (#13787), whether or not the
+     * entry was written.
+     */
+    if (
+      data.incidentId &&
+      data.projectId &&
+      INCIDENT_FEED_EVENTS_ON_CREATED_CARD.has(data.incidentFeedEventType)
+    ) {
+      WorkspaceRecordAnnouncementCard.redrawInBackground({
+        projectId: data.projectId,
+        recordType: WorkspaceLiveMessageAnnouncementRecordType.Incident,
+        recordId: data.incidentId,
+      });
+    }
     return posted;
   }
 

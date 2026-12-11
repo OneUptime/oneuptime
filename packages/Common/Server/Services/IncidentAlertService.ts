@@ -78,6 +78,7 @@ import FeedApiKeyActorUtil, {
 import RuleFeedMarkdown from "../Utils/Rules/RuleFeedMarkdown";
 import StateChangeFeedEmoji from "../Utils/StateChangeFeedEmoji";
 import { QueryDeepPartialEntity } from "typeorm/query-builder/QueryPartialEntity";
+import WorkspaceCreatedCardFacts from "../Utils/Workspace/WorkspaceCreatedCardFacts";
 
 /*
  * The project's two linked alert switches: acknowledge linked alerts when the
@@ -343,6 +344,12 @@ export interface LinkedAlertMention {
  * typed and cannot become a link, an image, raw HTML or a chat mention in
  * the feed or in the posts.
  */
+// The one entry for an incident declared from alerts, and the alerts it names.
+interface DeclaredFromAlerts {
+  markdown: string;
+  alertIds: Array<ObjectID>;
+}
+
 // How a feed entry names a linked alert or incident.
 interface LinkedRecordMention {
   subject: MarkdownText;
@@ -1166,34 +1173,65 @@ export class Service extends ProjectReferencesService<Model> {
     // The alert incident rule that declared it, when one did, by name.
     declaredByRuleName?: string | undefined;
     /*
+     * That rule's id: what the incident's Created card names it by
+     * (WorkspaceCreatedCardFacts.alertIncidentRule). A rule named without
+     * it, the message is posted wherever its rules send it, card or not.
+     */
+    declaredByRuleId?: ObjectID | undefined;
+    /*
      * When the entry is filed: as the incident's feed starts, ahead of
      * "Incident Created" - declaring the incident from the alerts is what
      * made it (#10911). Now, when not given.
      */
     postedAt?: Date | undefined;
   }): Promise<void> {
-    const markdown: string | null = await this.buildDeclaredFromAlertsMarkdown({
-      projectId: data.projectId,
-      alertIds: data.alertIds,
-      declaredByRuleName: data.declaredByRuleName,
-    });
+    const declared: DeclaredFromAlerts | null =
+      await this.readDeclaredFromAlerts({
+        projectId: data.projectId,
+        alertIds: data.alertIds,
+        declaredByRuleName: data.declaredByRuleName,
+      });
 
-    if (!markdown) {
+    if (!declared) {
       return;
     }
+
+    /*
+     * What it says, which the incident's Created card says too when it was
+     * read after the links were written (#13787): each alert it names, and
+     * the rule that declared it. Its channels heard of them from the card.
+     */
+    const isRuleNamed: boolean = Boolean(data.declaredByRuleName?.trim());
+
+    const createdCardFacts: Array<string> | undefined =
+      isRuleNamed && !data.declaredByRuleId
+        ? undefined
+        : [
+            ...declared.alertIds.map((alertId: ObjectID): string => {
+              return WorkspaceCreatedCardFacts.linkedAlert(alertId);
+            }),
+            ...(isRuleNamed && data.declaredByRuleId
+              ? [
+                  WorkspaceCreatedCardFacts.alertIncidentRule(
+                    data.declaredByRuleId,
+                  ),
+                ]
+              : []),
+          ];
 
     await IncidentFeedService.createIncidentFeedItem({
       incidentId: data.incidentId,
       projectId: data.projectId,
       incidentFeedEventType: IncidentFeedEventType.AlertLinked,
       displayColor: Yellow500,
-      feedInfoInMarkdown: markdown,
+      feedInfoInMarkdown: declared.markdown,
       userId: data.actorUserId,
       apiKeyActor: data.apiKeyActor,
       ...(data.postedAt ? { postedAt: data.postedAt } : {}),
       workspaceNotification: {
         sendWorkspaceNotification: true,
         leadWithAuthor: true,
+        ...(createdCardFacts ? { createdCardFacts: createdCardFacts } : {}),
       },
     });
   }
@@ -1210,6 +1248,18 @@ export class Service extends ProjectReferencesService<Model> {
     alertIds: Array<ObjectID>;
     declaredByRuleName?: string | undefined;
   }): Promise<string | null> {
+    return (await this.readDeclaredFromAlerts(data))?.markdown || null;
+  }
+
+  /*
+   * buildDeclaredFromAlertsMarkdown, with the alerts it names: the ones
+   * found, in that order. Null when none of them exists (any more).
+   */
+  private async readDeclaredFromAlerts(data: {
+    projectId: ObjectID;
+    alertIds: Array<ObjectID>;
+    declaredByRuleName?: string | undefined;
+  }): Promise<DeclaredFromAlerts | null> {
     if (data.alertIds.length === 0) {
       return null;
     }
@@ -1242,6 +1292,7 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     const mentions: Array<LinkedAlertMention> = [];
+    const named: Array<ObjectID> = [];
     const seen: Set<string> = new Set();
 
     for (const alertId of data.alertIds) {
@@ -1253,6 +1304,7 @@ export class Service extends ProjectReferencesService<Model> {
       }
 
       seen.add(key);
+      named.push(new ObjectID(key));
 
       mentions.push({
         label: withNumber(
@@ -1274,12 +1326,15 @@ export class Service extends ProjectReferencesService<Model> {
       return null;
     }
 
-    return getDeclaredFromAlertsMarkdown(
-      mentions,
-      data.declaredByRuleName
-        ? { ruleName: data.declaredByRuleName }
-        : undefined,
-    );
+    return {
+      markdown: getDeclaredFromAlertsMarkdown(
+        mentions,
+        data.declaredByRuleName
+          ? { ruleName: data.declaredByRuleName }
+          : undefined,
+      ),
+      alertIds: named,
+    };
   }
 
   /*

@@ -40,6 +40,12 @@ export interface WorkspaceRecordAnnouncementRedrawInput {
 }
 
 /*
+ * The cards, by key, whose redraw waits in this process and has not read
+ * the record yet (redrawInBackground).
+ */
+const REDRAWS_WAITING: Set<string> = new Set<string>();
+
+/*
  * KEEPS A RECORD'S INITIAL SLACK / MICROSOFT TEAMS / MATTERMOST ANNOUNCEMENT
  * CARD IN SYNC WITH ITS CURRENT STATE.
  *
@@ -110,7 +116,10 @@ export default class WorkspaceRecordAnnouncementCard {
   /*
    * The card is drawn again - with who is on the record now - in the state
    * each post of it showed last, in the background: an owner, a role or a
-   * linked alert changed (#13787). Nothing without a database.
+   * linked alert changed (#13787). A redraw of the record that waits here
+   * already, and has not read it yet, draws this change too: an owner rule
+   * adding five teams draws the card twice at most, not five times.
+   * Nothing without a database.
    */
   public static redrawInBackground(
     data: WorkspaceRecordAnnouncementRedrawInput,
@@ -119,11 +128,37 @@ export default class WorkspaceRecordAnnouncementCard {
       return;
     }
 
-    this.redraw(data).catch((error: Error) => {
-      logger.error(
-        `WorkspaceRecordAnnouncementCard: could not redraw ${data.recordType} ${data.recordId.toString()}: ${error}`,
-      );
-    });
+    const messageKey: string = this.getLiveMessageKey(
+      data.recordType,
+      data.recordId,
+    );
+
+    if (REDRAWS_WAITING.has(messageKey)) {
+      return;
+    }
+
+    REDRAWS_WAITING.add(messageKey);
+
+    const stopWaiting: () => void = (): void => {
+      REDRAWS_WAITING.delete(messageKey);
+    };
+
+    this.redraw(data, { whenReading: stopWaiting })
+      .catch((error: Error) => {
+        logger.error(
+          `WorkspaceRecordAnnouncementCard: could not redraw ${data.recordType} ${data.recordId.toString()}: ${error}`,
+        );
+      })
+      .finally(stopWaiting);
+  }
+
+  // Whether a redraw of the record's card waits here, not yet reading it.
+  public static isRedrawWaiting(
+    data: WorkspaceRecordAnnouncementRedrawInput,
+  ): boolean {
+    return REDRAWS_WAITING.has(
+      this.getLiveMessageKey(data.recordType, data.recordId),
+    );
   }
 
   /*
@@ -273,9 +308,14 @@ export default class WorkspaceRecordAnnouncementCard {
   @CaptureSpan()
   public static async redraw(
     data: WorkspaceRecordAnnouncementRedrawInput,
+    options?: {
+      // Called once the record's lock is held, before anything is read.
+      whenReading?: (() => void) | undefined;
+    },
   ): Promise<void> {
     await this.draw({
       record: data,
+      whenReading: options?.whenReading,
       stateOf: (
         keptMessage: WorkspaceLiveMessage,
       ): WorkspaceLiveMessageCardState => {
@@ -334,6 +374,7 @@ export default class WorkspaceRecordAnnouncementCard {
     record: WorkspaceRecordAnnouncementRedrawInput;
     stateOf: (keptMessage: WorkspaceLiveMessage) => WorkspaceLiveMessageCardState;
     isDrawn: (keptMessage: WorkspaceLiveMessage) => boolean;
+    whenReading?: (() => void) | undefined;
   }): Promise<void> {
     const record: WorkspaceRecordAnnouncementRedrawInput = data.record;
     const messageKey: string = this.getLiveMessageKey(
@@ -345,6 +386,8 @@ export default class WorkspaceRecordAnnouncementCard {
       await WorkspaceLiveMessages.withLock(
         messageKey,
         async (): Promise<void> => {
+          data.whenReading?.();
+
           const kept: Array<WorkspaceLiveMessage> = (
             await WorkspaceLiveMessageService.findByMessageKey({
               projectId: record.projectId,
