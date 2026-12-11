@@ -1317,3 +1317,43 @@ describe("a call's second key", () => {
     expect(sayOf()).not.toContain(ON_CALL_CALL_NOT_ACKNOWLEDGED_SAY_MESSAGE);
   });
 });
+
+describe("pass-on-page Referrer-Policy header", () => {
+  test("GET /pass-on-page/:itemId sets Referrer-Policy: no-referrer", async () => {
+    const handler: RouterFunction = mockRouter.match(
+      "GET",
+      `${BASE}/pass-on-page/:itemId`,
+    ).handlerFunction as RouterFunction;
+
+    const setHeader: jest.Mock = jest.fn();
+    const status: jest.Mock = jest.fn();
+    const res: ExpressResponse = {
+      status: status,
+      send: jest.fn(),
+      setHeader: setHeader,
+    } as unknown as ExpressResponse;
+    status.mockReturnValue(res);
+
+    jest
+      .spyOn(UserOnCallLogTimelineService, "findOneById")
+      .mockResolvedValue(null);
+
+    await handler(
+      {
+        params: { itemId: ITEM.toString() },
+        query: {
+          pageToken: OnCallPageLinkToken.sign({
+            userOnCallLogTimelineId: ITEM,
+          }),
+        },
+        body: {},
+      } as unknown as ExpressRequest,
+      res,
+      ((err: unknown) => {
+        throw err || new Error("the route handler must not fall through");
+      }) as unknown as NextFunction,
+    );
+
+    expect(setHeader).toHaveBeenCalledWith("Referrer-Policy", "no-referrer");
+  });
+});

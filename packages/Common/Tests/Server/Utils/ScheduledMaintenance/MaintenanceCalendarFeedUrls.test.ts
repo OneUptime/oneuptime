@@ -116,12 +116,13 @@ describe("MaintenanceCalendarFeedUrls", () => {
     expect(exempt.length).toBe(3);
 
     /*
-     * The one location for every feed whose path is its credential: the
-     * calendars, and the blocklist feeds (#10345).
+     * The one location for every URL that carries a credential: the
+     * calendars, the blocklist feeds (#10345), and tokenized on-call page
+     * action links.
      */
     for (const line of exempt) {
       expect(line).toContain(
-        "^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/",
+        "^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/",
       );
     }
   });

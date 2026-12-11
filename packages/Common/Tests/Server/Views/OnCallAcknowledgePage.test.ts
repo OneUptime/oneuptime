@@ -770,4 +770,57 @@ describe("the acknowledge page's button", () => {
     expect(html).not.toContain('onsubmit="alert(1)"');
     expect(html).toContain("&lt;script&gt;");
   });
+
+  test("sets no-referrer before any subresource link or script so pageToken never leaks in Referer headers", () => {
+    const passOnView: string = path.join(
+      REPOSITORY_ROOT,
+      "Common",
+      "Server",
+      "Views",
+      "PassOnUserOnCallNotification.ejs",
+    );
+
+    const views: Array<[string, string, Record<string, unknown>]> = [
+      [
+        "acknowledge page",
+        ACKNOWLEDGE_VIEW,
+        { ...ACKNOWLEDGE_BASE, pageTokenParam: "pageToken", pageToken: TOKEN },
+      ],
+      [
+        "pass-on page",
+        passOnView,
+        {
+          title: "Escalate Incident",
+          message: "Pass this page on?",
+          passOnFormUrl: "https://oneuptime.example.com/api/pass-on/1",
+          pageTokenParam: "pageToken",
+          pageToken: TOKEN,
+          passOnText: "Escalate",
+          acknowledgeUrl: "https://oneuptime.example.com/api/acknowledge/1",
+          acknowledgeText: "Acknowledge instead",
+        },
+      ],
+      [
+        "message page",
+        VIEW_MESSAGE_VIEW,
+        {
+          title: "Incident acknowledged",
+          message: "Already acknowledged.",
+        },
+      ],
+    ];
+
+    for (const [label, viewPath, variables] of views) {
+      const html: string = render(viewPath, variables);
+      const referrerMetaIndex: number = html.indexOf(
+        '<meta name="referrer" content="no-referrer" />',
+      );
+      const firstLinkIndex: number = html.indexOf("<link");
+      const firstScriptIndex: number = html.indexOf("<script");
+
+      expect([label, referrerMetaIndex >= 0]).toEqual([label, true]);
+      expect(referrerMetaIndex).toBeLessThan(firstLinkIndex);
+      expect(referrerMetaIndex).toBeLessThan(firstScriptIndex);
+    }
+  });
 });

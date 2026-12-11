@@ -527,6 +527,7 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
         ?.toString()}/acknowledge-page/:itemId`,
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
+          this.setNoReferrerHeader(res);
           return await this.renderAcknowledgePage({
             req: req,
             res: res,
@@ -549,6 +550,7 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
       `${new this.entityType().getCrudApiPath()?.toString()}/acknowledge/:itemId`,
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
+          this.setNoReferrerHeader(res);
           return await this.renderAcknowledgePage({
             req: req,
             res: res,
@@ -595,6 +597,7 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
         ?.toString()}/pass-on-page/:itemId`,
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
+          this.setNoReferrerHeader(res);
           req = req as OneUptimeRequest;
 
           const itemId: ObjectID | null = this.readItemId(req);
@@ -752,6 +755,16 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
         }
       },
     );
+  }
+
+  /*
+   * Keep the page's URL (and its pageToken query parameter) out of Referer
+   * headers on every subresource load, form submission, and Dashboard link.
+   */
+  private setNoReferrerHeader(res: ExpressResponse): void {
+    if (typeof res.setHeader === "function") {
+      res.setHeader("Referrer-Policy", "no-referrer");
+    }
   }
 
   /*
