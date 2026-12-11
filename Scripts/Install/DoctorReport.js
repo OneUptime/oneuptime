@@ -22,6 +22,8 @@ const { uncheckedChecksOf } = require("./UncheckedChecks");
  *   {
  *     schemaVersion: 1,
  *     tool: "npm-run-doctor" | "diagnose-sh" | "quickstart-doctor",
+ *     toolVersion?: the OneUptime release the doctor came from (optional;
+ *                   diagnose.sh writes its release or "unreleased")
  *     version:   the OneUptime version the server says it runs, or null
  *     checkedAt: when the run began (ISO 8601)
  *     target: { kind: "docker-compose" | "docker-compose-quickstart"

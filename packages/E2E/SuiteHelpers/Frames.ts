@@ -237,3 +237,273 @@ export const lineBoxesInOneFrame: LineBoxesInOneFrameFunction = async (
     },
   );
 };
+
+/*
+ * A word target for wordBoxesInOneFrame: all visible words of an element
+ * (wordsOf(locator)), the first run of some words inside it
+ * (wordsOf(locator, "text")), or the first visible character where its first
+ * line starts (firstLineOf(locator)).
+ */
+export interface WordBoxTarget {
+  readonly locator: Locator;
+  readonly mode: "all" | "match" | "first-line";
+  readonly text?: string | undefined;
+}
+
+export type FrameBoxTarget = Locator | WordBoxTarget;
+
+export const wordsOf: (locator: Locator, text?: string) => WordBoxTarget = (
+  locator: Locator,
+  text?: string,
+): WordBoxTarget => {
+  if (text !== undefined) {
+    return { locator, mode: "match", text };
+  }
+
+  return { locator, mode: "all" };
+};
+
+export const firstLineOf: (locator: Locator) => WordBoxTarget = (
+  locator: Locator,
+): WordBoxTarget => {
+  return { locator, mode: "first-line" };
+};
+
+function isWordBoxTarget(target: FrameBoxTarget): target is WordBoxTarget {
+  return (
+    typeof target === "object" &&
+    target !== null &&
+    "locator" in target &&
+    "mode" in target
+  );
+}
+
+interface WordReadSpec {
+  mode: "element" | "all" | "match" | "first-line";
+  text: string | null;
+}
+
+export type WordBoxesInOneFrameFunction = (
+  targets: Array<FrameBoxTarget>,
+) => Promise<Array<FrameBox>>;
+
+/*
+ * The boxes of elements, and of words inside them, read in one frame of the
+ * page they belong to, in the order given. Each locator waits for its
+ * element as boundingBox() does, and an element that is not displayed fails
+ * the read naming it, as boxesInOneFrame does.
+ *
+ * Words and edges of words have no element of their own to pass to
+ * boxesInOneFrame: pass a Locator for an element's bounding box,
+ * wordsOf(locator) for the bounding box of its visible text,
+ * wordsOf(locator, "words") for the first run of "words" in its text nodes,
+ * or firstLineOf(locator) for its first visible character (skipping .sr-only).
+ */
+export const wordBoxesInOneFrame: WordBoxesInOneFrameFunction = async (
+  targets: Array<FrameBoxTarget>,
+): Promise<Array<FrameBox>> => {
+  if (targets.length === 0) {
+    return [];
+  }
+
+  const locators: Array<Locator> = targets.map(
+    (target: FrameBoxTarget): Locator => {
+      return isWordBoxTarget(target) ? target.locator : target;
+    },
+  );
+  const specs: Array<WordReadSpec> = targets.map(
+    (target: FrameBoxTarget): WordReadSpec => {
+      if (!isWordBoxTarget(target)) {
+        return { mode: "element", text: null };
+      }
+
+      return { mode: target.mode, text: target.text ?? null };
+    },
+  );
+  const page: Page = locators[0]!.page();
+  const elements: Array<ElementHandle<HTMLElement | SVGElement>> = [];
+  let drawn: Array<FrameBox | null>;
+
+  try {
+    for (const locator of locators) {
+      elements.push(
+        (await locator.elementHandle()) as ElementHandle<
+          HTMLElement | SVGElement
+        >,
+      );
+    }
+
+    drawn = await page.evaluate(
+      ([nodes, readSpecs]: [
+        Array<HTMLElement | SVGElement>,
+        Array<WordReadSpec>,
+      ]): Array<FrameBox | null> => {
+        const boxOf: (rect: DOMRect) => FrameBox = (
+          rect: DOMRect,
+        ): FrameBox => {
+          return {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+          };
+        };
+
+        return nodes.map(
+          (
+            element: HTMLElement | SVGElement,
+            index: number,
+          ): FrameBox | null => {
+            if (element.getClientRects().length === 0) {
+              return null;
+            }
+
+            const spec: WordReadSpec = readSpecs[index]!;
+
+            if (spec.mode === "element") {
+              return boxOf(element.getBoundingClientRect());
+            }
+
+            const range: Range = document.createRange();
+
+            if (spec.mode === "all") {
+              const walker: TreeWalker = document.createTreeWalker(
+                element,
+                NodeFilter.SHOW_TEXT,
+              );
+              let left: number = Number.POSITIVE_INFINITY;
+              let top: number = Number.POSITIVE_INFINITY;
+              let right: number = Number.NEGATIVE_INFINITY;
+              let bottom: number = Number.NEGATIVE_INFINITY;
+              let foundText: boolean = false;
+
+              for (
+                let node: Node | null = walker.nextNode();
+                node;
+                node = walker.nextNode()
+              ) {
+                if (
+                  (node.parentElement &&
+                    node.parentElement.closest(".sr-only")) ||
+                  !(node.textContent || "").trim()
+                ) {
+                  continue;
+                }
+
+                range.selectNodeContents(node);
+                const rect: DOMRect = range.getBoundingClientRect();
+
+                if (rect.width > 0 || rect.height > 0) {
+                  left = Math.min(left, rect.left);
+                  top = Math.min(top, rect.top);
+                  right = Math.max(right, rect.right);
+                  bottom = Math.max(bottom, rect.bottom);
+                  foundText = true;
+                }
+              }
+
+              if (foundText) {
+                return {
+                  x: left,
+                  y: top,
+                  width: right - left,
+                  height: bottom - top,
+                };
+              }
+
+              range.selectNodeContents(element);
+              return boxOf(range.getBoundingClientRect());
+            }
+
+            if (spec.mode === "first-line") {
+              const walker: TreeWalker = document.createTreeWalker(
+                element,
+                NodeFilter.SHOW_TEXT,
+              );
+              let node: Node | null = walker.nextNode();
+
+              while (
+                node &&
+                ((node.parentElement &&
+                  node.parentElement.closest(".sr-only")) ||
+                  !(node.textContent || "").trim())
+              ) {
+                node = walker.nextNode();
+              }
+
+              if (!node) {
+                throw new Error(
+                  "wordBoxesInOneFrame: element has no visible text for firstLineOf",
+                );
+              }
+
+              const text: string = node.textContent || "";
+              let offset: number = 0;
+
+              while (
+                offset < text.length &&
+                text.charAt(offset).trim() === ""
+              ) {
+                offset++;
+              }
+
+              range.setStart(node, offset);
+              range.setEnd(node, offset + 1);
+              return boxOf(range.getBoundingClientRect());
+            }
+
+            const needle: string = spec.text || "";
+            const walker: TreeWalker = document.createTreeWalker(
+              element,
+              NodeFilter.SHOW_TEXT,
+            );
+
+            for (
+              let node: Node | null = walker.nextNode();
+              node;
+              node = walker.nextNode()
+            ) {
+              const at: number = (node.textContent || "").indexOf(needle);
+
+              if (at >= 0) {
+                range.setStart(node, at);
+                range.setEnd(node, at + needle.length);
+                return boxOf(range.getBoundingClientRect());
+              }
+            }
+
+            throw new Error(`"${needle}" is not in the element's words`);
+          },
+        );
+      },
+      [elements, specs] as [
+        Array<ElementHandle<HTMLElement | SVGElement>>,
+        Array<WordReadSpec>,
+      ],
+    );
+  } finally {
+    await Promise.all(
+      elements.map(
+        (element: ElementHandle<HTMLElement | SVGElement>): Promise<void> => {
+          return element.dispose();
+        },
+      ),
+    );
+  }
+
+  const notDisplayed: Array<string> = locators
+    .filter((_locator: Locator, index: number): boolean => {
+      return drawn[index] === null;
+    })
+    .map((locator: Locator): string => {
+      return String(locator);
+    });
+
+  if (notDisplayed.length > 0) {
+    throw new Error(
+      `wordBoxesInOneFrame: not displayed, so there is no box to compare: ${notDisplayed.join(", ")}`,
+    );
+  }
+
+  return drawn as Array<FrameBox>;
+};

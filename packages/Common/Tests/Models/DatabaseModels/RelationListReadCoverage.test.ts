@@ -380,6 +380,8 @@ const CREDENTIAL_SETTINGS: Record<string, string> = {
     "A call and SMS provider's account token: a status page or an incoming call policy that names one calls and texts through it.",
   NetworkSnmpCredentialProfile:
     "SNMP community strings and keys: a network device or site that names one is polled with them.",
+  HostCredentialProfile:
+    "An agentless host's sign-in (#13586) - an SSH password or private key and its passphrase, a WinRM password, an SNMP community or v3 keys: a host that names one is polled with it by its probe, and a connection test that names one signs in to the address it is given with it, so a caller who may name one could have it sent to a server of their own.",
   VideoCallConnection:
     "A video call provider's authorization: an incident or alert video call that names one starts its meeting through it.",
   ApiKey:
@@ -419,6 +421,8 @@ const CREDENTIAL_REFERENCES: Array<[string, string, string]> = [
   ["IncomingCallPolicy", "projectCallSMSConfig", "ProjectCallSMSConfig"],
   ["NetworkDevice", "snmpCredentialProfile", "NetworkSnmpCredentialProfile"],
   ["NetworkSite", "snmpCredentialProfile", "NetworkSnmpCredentialProfile"],
+  ["Host", "hostCredentialProfile", "HostCredentialProfile"],
+  ["HostConnectionTest", "hostCredentialProfile", "HostCredentialProfile"],
   ["IncidentVideoCall", "videoCallConnection", "VideoCallConnection"],
   ["AlertVideoCall", "videoCallConnection", "VideoCallConnection"],
   ["ApiKeyPermission", "apiKey", "ApiKey"],

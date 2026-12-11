@@ -275,7 +275,8 @@ const composeFile: () => Record<string, any> = (): Record<string, any> => {
  * Variables the compose file's services read from .env: `${NAME}` and
  * `${NAME:-x}` - each one's container name's, the collector's, and the
  * XCP-ng AI agent's (#10998), which read the ones they share with the same
- * default.
+ * default - and the tag of the AI agent's image, the release of the
+ * OneUptime it reports to (#13618).
  */
 const composeVariables: () => Map<string, string | null> = (): Map<
   string,
@@ -285,7 +286,7 @@ const composeVariables: () => Map<string, string | null> = (): Map<
   for (const service of Object.values(
     composeFile()["services"] as Record<
       string,
-      { container_name?: string; environment: Array<string> }
+      { container_name?: string; image?: string; environment: Array<string> }
     >,
   )) {
     const containerName: RegExpMatchArray | null = String(
@@ -293,6 +294,12 @@ const composeVariables: () => Map<string, string | null> = (): Map<
     ).match(/^\$\{([A-Z0-9_]+):-(.*)\}$/);
     if (containerName) {
       variables.set(containerName[1]!, containerName[2]!);
+    }
+    const imageTag: RegExpMatchArray | null = String(service.image || "").match(
+      /:\$\{([A-Z0-9_]+):-(.*)\}$/,
+    );
+    if (imageTag) {
+      variables.set(imageTag[1]!, imageTag[2]!);
     }
     for (const entry of service.environment) {
       // The outer reference of `${XO_NAME:-${XO_ADDRESS:-}}` is XO_NAME.
@@ -1145,6 +1152,13 @@ describe("the Docker Compose install", () => {
         "XO_TLS_SERVER_NAME",
         XCP_NG_AGENT_CONTAINER_NAME_VARIABLE,
         XCP_NG_AI_AGENT_CONTAINER_NAME_VARIABLE,
+        /*
+         * The tag of the AI agent's image (#13618): a OneUptime that runs no
+         * release, as here, writes none, and the compose file's `release`
+         * stands; a release's guide writes its own
+         * (ResourceAiAgentImageRelease).
+         */
+        "ONEUPTIME_AI_AGENT_IMAGE_TAG",
         ...aiAgentOnly,
       ].sort(),
     );
@@ -1293,6 +1307,13 @@ describe("the environment variables table", () => {
     expect(
       rows.get(XCP_NG_AGENT_CONTAINER_NAME_VARIABLE)!.description,
     ).toContain(`(default: \`${XCP_NG_AGENT_CONTAINER}\`)`);
+    // The AI agent's image is the newest release unless .env names one (#13618).
+    expect(composeVariables().get("ONEUPTIME_AI_AGENT_IMAGE_TAG")).toBe(
+      "release",
+    );
+    expect(rows.get("ONEUPTIME_AI_AGENT_IMAGE_TAG")!.description).toContain(
+      "(default: `release`",
+    );
   });
 
   test("the install script writes every variable of the table to .env, quoted for Compose", () => {
@@ -1300,10 +1321,10 @@ describe("the environment variables table", () => {
     const rows: Map<string, { required: string; description: string }> =
       envTableRows(guideFor("install-script"));
     /*
-     * The collector's ten, the AI agent's eleven (#10998), and the two
-     * containers' names.
+     * The collector's ten, the AI agent's eleven (#10998) and its image's
+     * tag (#13618), and the two containers' names.
      */
-    expect(rows.size).toBe(23);
+    expect(rows.size).toBe(24);
     for (const name of rows.keys()) {
       if (name === "XO_SCHEME") {
         // A validated shape (https or http), so it stays bare.

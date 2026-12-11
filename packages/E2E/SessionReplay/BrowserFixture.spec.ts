@@ -26,6 +26,10 @@ const healthRoute: string = `${applicationRoute}/session-replay-health`;
 const policyRoute: string = `${applicationRoute}/session-replay-settings`;
 const documentationRoute: string = `${applicationRoute}/session-replay-documentation`;
 const playerRoute: string = `${listRoute}/${"a".repeat(32)}`;
+// The fixture server's origin (playwright.session-replay-ui.config.ts).
+const fixturePort: string =
+  process.env["SESSION_REPLAY_FIXTURE_PORT"] || "4212";
+const fixtureOrigin: string = `http://127.0.0.1:${fixturePort}`;
 interface FixtureRequest {
   route: string;
   data: Record<string, unknown>;
@@ -814,7 +818,7 @@ test("select text mode copies recorded DOM text while keeping the replay read-on
 }) => {
   test.setTimeout(120000);
   await context.grantPermissions(["clipboard-read", "clipboard-write"], {
-    origin: "http://127.0.0.1:4212",
+    origin: fixtureOrigin,
   });
   await openPlayer(page);
 
@@ -1478,21 +1482,20 @@ test("the mobile list, filters, recording and event search fit a narrow viewport
   await expectNoSidewaysScroll(page, { tolerance: 1 });
   await page.setViewportSize({ width: 390, height: 844 });
   await expectNoSidewaysScroll(page, { tolerance: 1 });
-  const legendBottom: number = await page
+  const legendItems: Array<Locator> = await page
     .getByTestId("timeline-legend")
-    .evaluate((legend: HTMLElement): number => {
-      return Math.max(
-        ...Array.from(legend.children).map((item: Element): number => {
-          return item.getBoundingClientRect().bottom;
-        }),
-      );
-    });
-  const controlsTop: number = await page
-    .getByTestId("replay-controls")
-    .evaluate((controls: HTMLElement): number => {
-      return controls.getBoundingClientRect().top;
-    });
-  expect(legendBottom).toBeLessThanOrEqual(controlsTop);
+    .locator(":scope > *")
+    .all();
+  const [controlsBox, ...legendItemBoxes] = await boxesInOneFrame([
+    page.getByTestId("replay-controls"),
+    ...legendItems,
+  ]);
+  const legendBottom: number = Math.max(
+    ...legendItemBoxes.map((item: FrameBox): number => {
+      return item.y + item.height;
+    }),
+  );
+  expect(legendBottom).toBeLessThanOrEqual(controlsBox!.y);
   await page.getByTestId("rail-search-input").scrollIntoViewIfNeeded();
   await expect(page.getByTestId("rail-row").first()).toBeVisible();
   await screenshot(page, "session-replay-player-mobile");
@@ -2384,9 +2387,10 @@ for (const language of ["de", "ar", "fa"]) {
       await openTabPicker(page);
       await expect(page.getByTestId("replay-tab-option")).toHaveCount(8);
 
-      const picker: ElementBox = await boxOf(
+      const [picker, search] = (await boxesInOneFrame([
         page.getByTestId("replay-tab-picker"),
-      );
+        page.getByTestId("replay-tab-picker-search"),
+      ])) as [FrameBox, FrameBox];
 
       expect({ language, width, left: picker.x >= -1 }).toEqual({
         language,
@@ -2404,9 +2408,6 @@ for (const language of ["de", "ar", "fa"]) {
         expect(picker.width).toBeGreaterThanOrEqual(447);
       }
 
-      const search: ElementBox = await boxOf(
-        page.getByTestId("replay-tab-picker-search"),
-      );
       const painted: Array<boolean> = await page
         .getByTestId("replay-tab-picker")
         .evaluate(

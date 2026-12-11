@@ -2216,29 +2216,58 @@ test.describe("a rule's conditions at every width", () => {
 
       for (const name of ["phone", "dialog", "wide-dialog", "page"]) {
         const entry: Locator = page.getByTestId(`rules-${name}`);
-        const [row] = await readConditions(page, name);
-        const add: Locator = entry.getByTestId("rule-criteria-add");
-        const box: { x: number; width: number } | null =
-          await add.boundingBox();
-        const look: { background: string; border: string } = await add.evaluate(
-          (element: Element): { background: string; border: string } => {
-            const style: CSSStyleDeclaration = getComputedStyle(element);
-            return {
+        await expect(entry.getByTestId("rule-criteria-row-1")).toBeVisible();
+        const drawn: {
+          field: { left: number; right: number };
+          add: {
+            x: number;
+            width: number;
+            background: string;
+            border: string;
+          };
+        } = await entry.evaluate((element: Element) => {
+          const row: Element = element.querySelector(
+            "[data-testid^='rule-criteria-row-']",
+          )!;
+          const fieldRect: DOMRect = (
+            row.children[1] as Element
+          ).getBoundingClientRect();
+          const addElement: Element = element.querySelector(
+            "[data-testid='rule-criteria-add']",
+          )!;
+          const addRect: DOMRect = addElement.getBoundingClientRect();
+          const style: CSSStyleDeclaration = getComputedStyle(addElement);
+
+          return {
+            field: {
+              left: Math.round(fieldRect.left),
+              right: Math.round(fieldRect.right),
+            },
+            add: {
+              x: addRect.left,
+              width: addRect.width,
               background: style.backgroundColor,
               border: style.borderTopColor,
-            };
-          },
-        );
+            },
+          };
+        });
 
-        expect(box).not.toBeNull();
         // A white fill and a grey edge: not the tinted indigo it was.
-        expect([name, look.background]).toEqual([name, "rgb(255, 255, 255)"]);
-        expect([name, look.border]).not.toEqual([name, "rgba(0, 0, 0, 0)"]);
+        expect([name, drawn.add.background]).toEqual([
+          name,
+          "rgb(255, 255, 255)",
+        ]);
+        expect([name, drawn.add.border]).not.toEqual([
+          name,
+          "rgba(0, 0, 0, 0)",
+        ]);
 
         const start: number =
-          lang === "fa" ? Math.round(box!.x + box!.width) : Math.round(box!.x);
+          lang === "fa"
+            ? Math.round(drawn.add.x + drawn.add.width)
+            : Math.round(drawn.add.x);
         const pickersStart: number =
-          lang === "fa" ? row!.field.right : row!.field.left;
+          lang === "fa" ? drawn.field.right : drawn.field.left;
 
         expect([lang, name, Math.abs(start - pickersStart) <= 1]).toEqual([
           lang,
@@ -2971,18 +3000,15 @@ test.describe("on a 390px touch phone", () => {
       expect(row).not.toBeNull();
 
       // Every chip is on the screen, the row on more than one line.
+      const chipBoxes: Array<FrameBox> = await boxesInOneFrame(
+        await chips.getByTestId("filter-attribute-chip").all(),
+      );
       const tops: Array<number> = [];
 
-      for (const chip of await chips
-        .getByTestId("filter-attribute-chip")
-        .all()) {
-        const box: { x: number; y: number; width: number } | null =
-          await chip.boundingBox();
-
-        expect(box).not.toBeNull();
-        expect(box!.x).toBeGreaterThanOrEqual(0);
-        expect(box!.x + box!.width).toBeLessThanOrEqual(viewportWidth);
-        tops.push(Math.round(box!.y));
+      for (const box of chipBoxes) {
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(viewportWidth);
+        tops.push(Math.round(box.y));
       }
 
       expect(new Set(tops).size).toBeGreaterThan(1);
@@ -3220,23 +3246,6 @@ test.describe("a stepped dialog's Next and save, on a 390px touch phone", () => 
  * page loads as a card-shaped skeleton where its first card goes.
  */
 test.describe("empty and loading states keep the page still", () => {
-  interface Box {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-  }
-
-  async function boxOf(locator: Locator): Promise<Box> {
-    const box: Box | null = await locator.boundingBox();
-
-    if (!box) {
-      throw new Error("Not drawn");
-    }
-
-    return box;
-  }
-
   for (const theme of ["light", "dark"]) {
     for (const width of [1280, 390]) {
       test(`at ${width} pixels, ${theme}`, async ({ page }: { page: Page }) => {
@@ -3248,28 +3257,28 @@ test.describe("empty and loading states keep the page still", () => {
 
         // An empty card's message starts near its title, not 208px under it.
         const emptyCard: Locator = page.getByTestId("state-empty-card");
-        const title: Box = await boxOf(
-          emptyCard.getByRole("heading", { name: "Probes", exact: true }),
-        );
         const message: Locator = emptyCard.getByRole("heading", {
           name: "No probes yet",
         });
-        expect(
-          (await boxOf(message)).y - (title.y + title.height),
-        ).toBeLessThan(200);
+        const [title, messageBox] = (await boxesInOneFrame([
+          emptyCard.getByRole("heading", { name: "Probes", exact: true }),
+          message,
+        ])) as [FrameBox, FrameBox];
+        expect(messageBox.y - (title.y + title.height)).toBeLessThan(200);
 
         /*
          * A card that loads is about as tall as the same card empty, with
          * either bar, so nothing under it moves when "No probes yet" arrives.
          */
-        const emptyHeight: number = (await boxOf(emptyCard)).height;
-        for (const loading of [
-          "state-loading-card",
-          "state-page-loader-card",
-        ]) {
-          const loadingHeight: number = (await boxOf(page.getByTestId(loading)))
-            .height;
-          expect(Math.abs(loadingHeight - emptyHeight)).toBeLessThan(48);
+        const [emptyCardBox, ...loadingCardBoxes] = (await boxesInOneFrame([
+          emptyCard,
+          page.getByTestId("state-loading-card"),
+          page.getByTestId("state-page-loader-card"),
+        ])) as [FrameBox, ...Array<FrameBox>];
+        for (const loadingCardBox of loadingCardBoxes) {
+          expect(
+            Math.abs(loadingCardBox.height - emptyCardBox.height),
+          ).toBeLessThan(48);
         }
 
         // Every bar is the same grey.
@@ -3287,15 +3296,14 @@ test.describe("empty and loading states keep the page still", () => {
         expect(new Set(barColours).size).toBe(1);
 
         // An inline state is shorter than a card's, a page's taller.
-        const cardState: number = (
-          await boxOf(page.locator("#state-empty-card-state"))
-        ).height;
-        expect(
-          (await boxOf(page.locator("#state-empty-inline-state"))).height,
-        ).toBeLessThan(cardState);
-        expect(
-          (await boxOf(page.locator("#state-empty-page-state"))).height,
-        ).toBeGreaterThan(cardState);
+        const [cardStateBox, inlineStateBox, pageStateBox] =
+          (await boxesInOneFrame([
+            page.locator("#state-empty-card-state"),
+            page.locator("#state-empty-inline-state"),
+            page.locator("#state-empty-page-state"),
+          ])) as [FrameBox, FrameBox, FrameBox];
+        expect(inlineStateBox.height).toBeLessThan(cardStateBox.height);
+        expect(pageStateBox.height).toBeGreaterThan(cardStateBox.height);
 
         /*
          * A page that loads draws a card-shaped skeleton right under its
@@ -3305,12 +3313,11 @@ test.describe("empty and loading states keep the page still", () => {
         const skeleton: Locator = pageLoading.getByTestId("page-skeleton");
         await expect(skeleton).toBeVisible();
         await expect(pageLoading.getByTestId("bar-loader")).toHaveCount(0);
-        const header: Box = await boxOf(
+        const [header, skeletonBox] = (await boxesInOneFrame([
           pageLoading.getByRole("heading", { name: "Monitor", exact: true }),
-        );
-        expect(
-          (await boxOf(skeleton)).y - (header.y + header.height),
-        ).toBeLessThan(80);
+          skeleton,
+        ])) as [FrameBox, FrameBox];
+        expect(skeletonBox.y - (header.y + header.height)).toBeLessThan(80);
 
         // The skeleton's card is filled as a real card is, in this theme.
         const skeletonFill: Rgba = await paintedBackground(

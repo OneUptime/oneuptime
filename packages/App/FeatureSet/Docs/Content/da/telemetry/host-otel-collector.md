@@ -1602,6 +1602,7 @@ Se [Reducering af den indsamlede datamængde](#reducering-af-den-indsamlede-data
 ## Næste trin
 
 :::cards
+- [Værter uden agent](/docs/telemetry/hosts-agentless): Indsaml data fra Linux-, Windows-, SNMP- eller bare-metal-BMC-værter fra en sonde uden en installeret agent.
 - [Værts-monitor](/docs/monitor/host-monitor): Advar ved CPU, hukommelse, disk og processer.
 - [Log-monitor](/docs/monitor/logs-monitor): Advar ved logmønstre, såsom mislykkede logons i et vindue på 5 minutter.
 - [Eksport til en CMDB](/docs/inventory/cmdb-sync): Send inventarattributterne videre til din CMDB.

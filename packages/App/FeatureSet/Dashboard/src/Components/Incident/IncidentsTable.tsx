@@ -93,6 +93,8 @@ import {
 import NoTemplatesYetModal from "../Template/NoTemplatesYetModal";
 import { getRouteWithComposerOpen } from "../EventNotes/EventNotesUtil";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import TableDate from "Common/UI/Components/Table/TableDate";
+import { getResolvedAtShown } from "../../Utils/EventDuration";
 import { ACTIVE_QUEUE_POLL_INTERVAL_IN_MS } from "Common/UI/Components/ModelTable/LiveRows";
 import { INCIDENTS_LIST_URL_STATE_KEY } from "../../Utils/ListUrlStateKeys";
 
@@ -1077,6 +1079,50 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
             title: "Declared",
             type: FieldType.DateTime,
             hideOnMobile: true,
+          },
+          {
+            /*
+             * When it was resolved (#13650): the start of its run of resolved
+             * states, read with its Duration's, so it costs no request of its
+             * own. Off until someone switches it on under Columns, so the
+             * list is as wide as it was; then under when it was declared
+             * where the list folds. Not a field of the incident, so not
+             * sorted by, and not exported: an export can hold every page's
+             * rows, and these times are read for this page's alone. A date,
+             * kept whole as Declared's is: never cut short in a column of
+             * its own, and on one line under Declared's - "Resolved" before
+             * it, or above it where the two do not fit on one.
+             */
+            id: "resolvedAt",
+            field: {
+              declaredAt: true,
+            },
+            title: "Resolved",
+            type: FieldType.DateTime,
+            isHiddenByDefault: true,
+            disableSort: true,
+            disableCsvExport: true,
+            hideBelowLargeScreen: true,
+            foldInto: "declaredAt",
+            showTitleWhenFolded: true,
+            getElement: (item: Incident): ReactElement => {
+              const incidentId: string = item.id?.toString() || "";
+              const resolvedAt: Date | undefined = getResolvedAtShown({
+                isResolved: isIncidentResolved(item),
+                isLoading: isLoadingIncidentDurations,
+                resolvedAt: incidentId
+                  ? resolvedAtByIncidentId[incidentId]
+                  : undefined,
+              });
+
+              return resolvedAt ? (
+                <span className="whitespace-nowrap">
+                  <TableDate value={resolvedAt} />
+                </span>
+              ) : (
+                <TableEmptyValue />
+              );
+            },
           },
           {
             field: {

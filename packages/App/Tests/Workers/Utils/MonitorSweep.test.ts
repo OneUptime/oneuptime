@@ -17,6 +17,7 @@ import runMonitorSweep, {
   MONITOR_SWEEP_CONCURRENCY,
   MonitorSweepInput,
   MonitorSweepPageContext,
+  runPageMonitorsWithConcurrency,
 } from "../../../FeatureSet/Workers/Utils/MonitorSweep";
 import RunLockUnavailableError from "../../../FeatureSet/Workers/Utils/RunLockUnavailableError";
 import CronRunReport from "../../../FeatureSet/Workers/Utils/CronRunReport";
@@ -596,5 +597,143 @@ describe("bounded monitor sweeps", () => {
     expect(lock).not.toHaveBeenCalled();
     expect(findBy).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
+  });
+});
+
+describe("runPageMonitorsWithConcurrency (#13243)", () => {
+  test("respects custom concurrency and caps in-flight monitor evaluations", async () => {
+    const rows: Array<Monitor> = monitors(9);
+    let active: number = 0;
+    let peak: number = 0;
+    const processed: Array<string> = [];
+
+    await runPageMonitorsWithConcurrency({
+      jobName: "test-page-sweep",
+      monitors: rows,
+      concurrency: 3,
+      isAcquired: (): boolean => {
+        return true;
+      },
+      processMonitor: async (monitor: Monitor): Promise<void> => {
+        active++;
+        peak = Math.max(peak, active);
+        processed.push(monitor.id!.toString());
+        await tick();
+        active--;
+      },
+      report: report,
+    });
+
+    expect(peak).toBe(3);
+    expect(processed).toHaveLength(9);
+    expect(report.hasFailed()).toBe(false);
+  });
+
+  test("losing the lock mid-page lets in-flight evaluations finish, starts no more, and reports only started failures", async () => {
+    const rows: Array<Monitor> = monitors(10);
+    let acquired: boolean = true;
+    const started: Array<string> = [];
+    const finishers: Array<(error?: Error) => void> = [];
+
+    const runPromise: Promise<void> = runPageMonitorsWithConcurrency({
+      jobName: "test-page-sweep",
+      monitors: rows,
+      concurrency: 3,
+      isAcquired: (): boolean => {
+        return acquired;
+      },
+      processMonitor: async (monitor: Monitor): Promise<void> => {
+        started.push(monitor.id!.toString());
+        await new Promise<void>(
+          (resolve: () => void, reject: (err: Error) => void) => {
+            finishers.push((error?: Error) => {
+              if (error) {
+                reject(error);
+              } else {
+                resolve();
+              }
+            });
+          },
+        );
+      },
+      report: report,
+    });
+
+    await tick();
+    expect(started).toEqual([
+      rows[0]!.id!.toString(),
+      rows[1]!.id!.toString(),
+      rows[2]!.id!.toString(),
+    ]);
+
+    // Lock lost while 3 monitors are in flight.
+    acquired = false;
+    finishers[0]!();
+    finishers[1]!(new Error("eval boom"));
+    finishers[2]!();
+
+    await runPromise;
+
+    expect(started).toHaveLength(3);
+    expect(logger.error).toHaveBeenCalledTimes(2);
+    expect(report.getFailure()?.message).toBe(
+      "1 of 3 monitors failed, the first: eval boom",
+    );
+  });
+
+  test("refused monitors are logged at debug and excluded from reported failures alongside real failures", async () => {
+    const rows: Array<Monitor> = monitors(4);
+
+    await runPageMonitorsWithConcurrency({
+      jobName: "test-page-sweep",
+      monitors: rows,
+      concurrency: 2,
+      isAcquired: (): boolean => {
+        return true;
+      },
+      processMonitor: async (monitor: Monitor): Promise<void> => {
+        if (monitor.id!.toString() === rows[0]!.id!.toString()) {
+          throw new BadDataException(ExceptionMessages.MonitorArchived);
+        }
+
+        if (monitor.id!.toString() === rows[2]!.id!.toString()) {
+          throw new Error("db reset");
+        }
+      },
+      report: report,
+    });
+
+    expect(logger.debug).toHaveBeenCalledTimes(1);
+    expect(String((logger.debug as jest.Mock).mock.calls[0]![0])).toContain(
+      rows[0]!.id!.toString(),
+    );
+    expect(String((logger.debug as jest.Mock).mock.calls[0]![0])).toContain(
+      ExceptionMessages.MonitorArchived,
+    );
+    // logMonitorEvaluationError logs the message line and the error object for the one real failure.
+    expect(logger.error).toHaveBeenCalledTimes(2);
+    expect(String((logger.error as jest.Mock).mock.calls[0]![0])).toContain(
+      rows[2]!.id!.toString(),
+    );
+    expect(report.getFailure()?.message).toBe(
+      "1 of 4 monitors failed, the first: db reset",
+    );
+  });
+
+  test("handles an empty monitors page without calling processMonitor or failing the report", async () => {
+    const processMonitor: jest.Mock = jest.fn();
+
+    await runPageMonitorsWithConcurrency({
+      jobName: "test-page-sweep",
+      monitors: [],
+      isAcquired: (): boolean => {
+        return true;
+      },
+      processMonitor: processMonitor,
+      report: report,
+    });
+
+    expect(processMonitor).not.toHaveBeenCalled();
+    expect(report.hasFailed()).toBe(false);
   });
 });

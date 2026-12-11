@@ -112,6 +112,9 @@ function readPackageFile(relative: string): string {
 // Every **bold** name in a piece of markdown, in order.
 const BOLD: RegExp = /\*\*([^*\n]+)\*\*/g;
 
+// A parenthesis in a line of markdown, such as a column's: "(when it was resolved, ...)".
+const PARENTHESIS: RegExp = /\([^()\n]*\)/g;
+
 // A table column's title in the Dashboard's source: `title: "Severity",`.
 const COLUMN_TITLE: RegExp = /title: "([^"\n]+)",/g;
 
@@ -448,7 +451,14 @@ describe("the overview's side menu table is the Alerts side menu", () => {
     const [columnsPart, actionsPart] = listSentence.split(
       "Select alerts to act on several at once:",
     );
-    const columns: Array<string> = boldNames(columnsPart || "");
+    /*
+     * The columns are the bold names outside parentheses: a column's
+     * parenthesis says more of it, and may name what the reader clicks -
+     * Resolved's, where it is turned on (#13650).
+     */
+    const columns: Array<string> = boldNames(
+      (columnsPart || "").replace(PARENTHESIS, ""),
+    );
     const columnsSource: string = alertsTable.slice(
       alertsTable.indexOf("columns={["),
     );
@@ -2546,7 +2556,11 @@ describe("alert episodes and grouping rules", () => {
       "episode.alertSeverityId = data.alert.alertSeverityId;",
     );
     expect(engine).toContain("onlyIfHigher: true,");
-    expect(episodeService).toContain("// Lower order = higher severity");
+    // By the severities' rank: a lower order is the more severe (#13647).
+    expect(episodeService).toContain("await EpisodeSeverityRaise.raise({");
+    expect(
+      readCommonSource("Server/Utils/Episode/EpisodeSeverityRaise.ts"),
+    ).toContain("return data.newOrder < data.currentOrder;");
     expect(page).toContain(
       "It starts with its first alert's severity, and takes the severity of any more severe alert that joins it",
     );

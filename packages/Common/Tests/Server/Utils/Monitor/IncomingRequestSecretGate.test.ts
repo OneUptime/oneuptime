@@ -1,4 +1,5 @@
 import MonitorService from "../../../../Server/Services/MonitorService";
+import IncomingRequestKnownKeyStore from "../../../../Server/Utils/Monitor/IncomingRequestKnownKeyStore";
 import IncomingRequestReceivedAtStore from "../../../../Server/Utils/Monitor/IncomingRequestReceivedAtStore";
 import IncomingRequestSecretActivity from "../../../../Server/Utils/Monitor/IncomingRequestSecretActivity";
 import IncomingRequestMonitorLabels from "../../../../Server/Utils/Monitor/IncomingRequestMonitorLabels";
@@ -110,12 +111,16 @@ const NOT_REQUIRED_YET: IncomingRequestSecretPolicyValue = {
 };
 
 let keptMonitor: MonitorOfSecretKey | null;
+let isKnown: boolean;
 let isTracked: boolean;
 let lookedUpMonitor: Monitor | null;
 let policy: IncomingRequestSecretPolicyValue;
 
 let getMonitor: SpyInstance<typeof MonitorSecretKeyCache.getMonitor>;
 let setMonitor: SpyInstance<typeof MonitorSecretKeyCache.setMonitor>;
+let isKnownSpy: SpyInstance<typeof IncomingRequestKnownKeyStore.isKnown>;
+let rememberKnownSpy: SpyInstance<typeof IncomingRequestKnownKeyStore.remember>;
+let forgetKnownSpy: SpyInstance<typeof IncomingRequestKnownKeyStore.forget>;
 let isTrackedSpy: SpyInstance<typeof IncomingRequestReceivedAtStore.isTracked>;
 // The monitor's lookup by its key: by the key's hash, as it is kept encrypted (#9012).
 let findOneBy: SpyInstance<typeof MonitorService.findOneByPresentedKey>;
@@ -139,6 +144,7 @@ const makeMonitor: (flags?: Partial<Monitor>) => Monitor = (
 
 beforeEach(() => {
   keptMonitor = { monitorId: MONITOR_ID, projectId: PROJECT_ID };
+  isKnown = false;
   isTracked = false;
   lookedUpMonitor = makeMonitor();
   policy = REQUIRED;
@@ -151,6 +157,20 @@ beforeEach(() => {
 
   setMonitor = jest
     .spyOn(MonitorSecretKeyCache, "setMonitor")
+    .mockResolvedValue(undefined);
+
+  isKnownSpy = jest
+    .spyOn(IncomingRequestKnownKeyStore, "isKnown")
+    .mockImplementation(async () => {
+      return isKnown;
+    });
+
+  rememberKnownSpy = jest
+    .spyOn(IncomingRequestKnownKeyStore, "remember")
+    .mockResolvedValue(undefined);
+
+  forgetKnownSpy = jest
+    .spyOn(IncomingRequestKnownKeyStore, "forget")
     .mockResolvedValue(undefined);
 
   isTrackedSpy = jest
@@ -313,6 +333,53 @@ describe("decideAtEdge", () => {
     lookedUpMonitor = null;
 
     expect(await decide([])).toEqual({ mayRecordArrival: false });
+    expect(getPolicy).not.toHaveBeenCalled();
+    expect(forgetKnownSpy).not.toHaveBeenCalled();
+  });
+
+  test("a key known via IncomingRequestKnownKeyStore is looked up, kept, refreshed, and refused without hitting isTracked", async () => {
+    keptMonitor = null;
+    isKnown = true;
+    isTracked = false;
+
+    expect(await decide([hash("wrong-secret")])).toEqual({
+      mayRecordArrival: false,
+      refusalMessage: INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE,
+      refusalKind: IncomingRequestSecretRefusalKind.NotAuthenticated,
+    });
+
+    expect(isKnownSpy).toHaveBeenCalledWith(SECRET_KEY);
+    expect(isTrackedSpy).not.toHaveBeenCalled();
+    expect(findOneBy).toHaveBeenCalledTimes(1);
+    expect(rememberKnownSpy).toHaveBeenCalledWith(SECRET_KEY);
+    expect(setMonitor).toHaveBeenCalledTimes(1);
+  });
+
+  test("a paused monitor known via IncomingRequestKnownKeyStore is refused at the edge without polluting MonitorSecretKeyCache", async () => {
+    keptMonitor = null;
+    isKnown = true;
+    isTracked = false;
+    lookedUpMonitor = makeMonitor({ disableActiveMonitoring: true });
+
+    expect(await decide([hash("wrong-secret")])).toEqual({
+      mayRecordArrival: false,
+      refusalMessage: INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE,
+      refusalKind: IncomingRequestSecretRefusalKind.NotAuthenticated,
+    });
+
+    expect(setMonitor).not.toHaveBeenCalled();
+    expect(rememberKnownSpy).toHaveBeenCalledWith(SECRET_KEY);
+  });
+
+  test("a stale known key whose monitor was deleted is forgotten immediately", async () => {
+    keptMonitor = null;
+    isKnown = true;
+    isTracked = false;
+    lookedUpMonitor = null;
+
+    expect(await decide([])).toEqual({ mayRecordArrival: false });
+    expect(forgetKnownSpy).toHaveBeenCalledWith(SECRET_KEY);
+    expect(rememberKnownSpy).not.toHaveBeenCalled();
     expect(getPolicy).not.toHaveBeenCalled();
   });
 

@@ -83,7 +83,7 @@ När ingen server tar jobb från en kö väntar dess jobb och inget av dem körs
 
 Så får du en server att arbeta med köerna igen:
 
-- **Docker Compose:** ange `DISABLE_QUEUE_WORKERS=false` i `config.env`, så att `app`-containern arbetar med dem. Eller behåll `worker`-containrarna: lägg `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` och `COMPOSE_PROFILES=worker` i `config.env`, så att `npm start` och `npm run update` behåller dem. Kör sedan `npm start`. Om `worker`-containrarna körs läser du deras logg med `npm run logs --services=worker`.
+- **Docker Compose:** ange `DISABLE_QUEUE_WORKERS=false` i `config.env`, så att `app`-containern arbetar med dem. Eller behåll `worker`-containrarna: lägg `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` och `COMPOSE_PROFILES=worker` i `config.env`, så att `npm start` och `npm run update` behåller dem. Kör sedan `npm start`. Om `worker`-containrarna körs läser du deras logg med `npm run logs -- worker`.
 - **Kubernetes:** se varför worker-poddarna inte tar några jobb:
 
   ```bash
@@ -93,7 +93,7 @@ Så får du en server att arbeta med köerna igen:
 
   Poddar som startar om gång på gång har ofta för lite minne: höj `worker.resources` och kör sedan `helm upgrade`.
 
-När köerna är de som `WORKER_QUEUES=-critical` lämnar åt de kritiska arbetarna (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` och `RecordCreatedFollowUp`) nämner lösningen de kritiska arbetarna i stället. På Docker Compose kontrollerar du att `COMPOSE_PROFILES` nämner `critical-worker`, kör `npm start` och läser deras logg med `npm run logs --services=critical-worker`: där säger de köernas jobb varför de misslyckas. På Kubernetes ser du på samma sätt varför `<release>-critical-worker`-poddarna inte tar några jobb, och i deras logg varför de köernas jobb misslyckas; höj `criticalWorker.resources` för poddar som startar om gång på gång. När de kritiska arbetarna hamnar efter nämner OneUptime-hälsa `CRITICAL_WORKER_REPLICAS` på Docker Compose, och `criticalWorker.keda.maxReplicas` eller `criticalWorker.replicaCount` på Kubernetes.
+När köerna är de som `WORKER_QUEUES=-critical` lämnar åt de kritiska arbetarna (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` och `RecordCreatedFollowUp`) nämner lösningen de kritiska arbetarna i stället. På Docker Compose kontrollerar du att `COMPOSE_PROFILES` nämner `critical-worker`, kör `npm start` och läser deras logg med `npm run logs -- critical-worker`: där säger de köernas jobb varför de misslyckas. På Kubernetes ser du på samma sätt varför `<release>-critical-worker`-poddarna inte tar några jobb, och i deras logg varför de köernas jobb misslyckas; höj `criticalWorker.resources` för poddar som startar om gång på gång. När de kritiska arbetarna hamnar efter nämner OneUptime-hälsa `CRITICAL_WORKER_REPLICAS` på Docker Compose, och `criticalWorker.keda.maxReplicas` eller `criticalWorker.replicaCount` på Kubernetes.
 
 Vissa hanterade Valkey- och Redis-tjänster svarar inte på `CLIENT LIST`. Där kan OneUptime inte räkna arbetarna, och säger det i stället för att kalla köerna felfria: överst på **OneUptime-hälsa**, i `npm run doctor` och i `HelmChart/Public/diagnose.sh` nämns **Köarbetare** som en kontroll som inte kunde köras, och sidan Bakgrundsköer visar deras arbetare som okända. En kö vars schemalagda jobb är sena nämns ändå.
 
@@ -111,7 +111,7 @@ Ett jobb som inte har startat, eller som fortsätter att misslyckas, är något 
 
 Ett jobb som har stannat körs igen när dess schema är tillbaka: varje server som arbetar med köerna lägger tillbaka sina scheman när den startar, när dess anslutning till Valkey kommer tillbaka, och inom två minuter efter att Valkey har förlorat ett medan servern körs, genom en `FLUSHALL`, genom att Valkey rensar ut nycklar när dess `maxmemory-policy` inte är `noeviction`, eller genom att det tagits bort i köpanelen. Servern loggar varje schema som den lägger tillbaka som ett fel, med `was missing from Valkey and was added again`. För att se varför ett jobb misslyckas letar du efter jobbets namn i loggen för de servrarna:
 
-- **Docker Compose:** `npm run logs --services=app`, eller `npm run logs --services=worker` när `worker`-containrarna arbetar med köerna.
+- **Docker Compose:** `npm run logs -- app`, eller `npm run logs -- worker` när `worker`-containrarna arbetar med köerna.
 - **Kubernetes:** `kubectl logs deploy/<release>-app`, eller `kubectl logs deploy/<release>-worker` när `worker.enabled` är satt.
 
 ### När bakgrundsjobb fortsätter att misslyckas

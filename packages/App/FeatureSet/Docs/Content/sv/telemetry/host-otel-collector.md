@@ -1602,6 +1602,7 @@ Se [Minska mängden data som samlas in](#minska-mängden-data-som-samlas-in): be
 ## Nästa steg
 
 :::cards
+- [Värdar utan agent](/docs/telemetry/hosts-agentless): Samla in data från Linux-, Windows-, SNMP- eller bare-metal BMC-värdar från en sond utan installerad agent.
 - [Värdövervakning](/docs/monitor/host-monitor): Larma på CPU, minne, disk och processer.
 - [Loggövervakning](/docs/monitor/logs-monitor): Larma på loggmönster, som misslyckade inloggningar inom ett 5-minutersfönster.
 - [Exportera till en CMDB](/docs/inventory/cmdb-sync): Skicka inventarieattributen vidare till din CMDB.

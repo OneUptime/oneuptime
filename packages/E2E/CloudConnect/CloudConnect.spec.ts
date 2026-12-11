@@ -1058,21 +1058,31 @@ test.describe("the connected accounts", () => {
       await page.setViewportSize({ width, height: 900 });
       await open(page, "state=connected");
 
-      const tiles: Array<{ x: number; width: number }> = await page
+      const { tiles, list } = await page
         .getByTestId("cloud-connection-tiles")
-        .locator("li")
-        .evaluateAll((items: Array<Element>) => {
-          return items.map((item: Element) => {
-            const box: DOMRect = item.getBoundingClientRect();
-            return { x: Math.round(box.x), width: Math.round(box.width) };
-          });
-        });
-      const list: { x: number; width: number } = await page
-        .getByTestId("cloud-connection-tiles")
-        .evaluate((element: Element) => {
-          const box: DOMRect = element.getBoundingClientRect();
-          return { x: Math.round(box.x), width: Math.round(box.width) };
-        });
+        .evaluate(
+          (
+            element: Element,
+          ): {
+            tiles: Array<{ x: number; width: number }>;
+            list: { x: number; width: number };
+          } => {
+            const listRect: DOMRect = element.getBoundingClientRect();
+            const items: Array<Element> = Array.from(
+              element.querySelectorAll("li"),
+            );
+            return {
+              list: {
+                x: Math.round(listRect.x),
+                width: Math.round(listRect.width),
+              },
+              tiles: items.map((item: Element) => {
+                const box: DOMRect = item.getBoundingClientRect();
+                return { x: Math.round(box.x), width: Math.round(box.width) };
+              }),
+            };
+          },
+        );
 
       expect(tiles).toHaveLength(3);
       for (const tile of tiles) {
@@ -1853,20 +1863,27 @@ test.describe("an account's pages", () => {
     await expect(countRow(types, "EC2 Instance")).toContainText("24");
     await expect(countRow(regions, "us-east-1")).toContainText("31");
 
-    const tiles: Array<Box> = [];
-    for (const title of [
-      "Resources",
-      "Regions",
-      "Spend this month",
-      "Changes",
-    ]) {
-      tiles.push(await boxOf(tile(page, title)));
-    }
-
-    const [typesBox, regionsBox] = (await boxesOf([
+    const [
+      resourcesTile,
+      regionsTile,
+      spendTile,
+      changesTile,
+      typesBox,
+      regionsBox,
+    ] = (await boxesOf([
+      tile(page, "Resources"),
+      tile(page, "Regions"),
+      tile(page, "Spend this month"),
+      tile(page, "Changes"),
       cardTitled(page, "Resources by Type"),
       cardTitled(page, "Resources by Region"),
-    ])) as [Box, Box];
+    ])) as [Box, Box, Box, Box, Box, Box];
+    const tiles: Array<Box> = [
+      resourcesTile,
+      regionsTile,
+      spendTile,
+      changesTile,
+    ];
 
     if (isDesktop()) {
       // One row of four at 1280.

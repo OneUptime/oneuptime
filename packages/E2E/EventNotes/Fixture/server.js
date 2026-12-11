@@ -15,7 +15,7 @@ const output = path.join(
   repository,
   "output/playwright/event-notes-ui/fixture",
 );
-const port = Number(process.env.EVENT_NOTES_FIXTURE_PORT || 4223);
+const port = Number(process.env.EVENT_NOTES_FIXTURE_PORT || 4229);
 const config = createConfig({
   serviceName: "event-notes-fixture",
   publicPath: "/dist/",

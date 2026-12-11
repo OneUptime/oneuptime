@@ -27,6 +27,9 @@ import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
  * add.
  */
 
+// The fixture server's port (playwright.slo-burn-rate.config.ts).
+const PORT: string = process.env["SLO_BURN_RATE_FIXTURE_PORT"] || "4213";
+
 const ROUTE: string = "/dashboard/10000000-0000-4000-8000-000000000001/slos";
 
 const SCREENSHOTS: string = path.resolve(
@@ -90,7 +93,7 @@ test.beforeEach(async ({ page }: { page: Page }) => {
   await page.route("**/*", async (route: PlaywrightRoute) => {
     const target: URL = new URL(route.request().url());
 
-    if (target.hostname === "127.0.0.1" && target.port === "4213") {
+    if (target.hostname === "127.0.0.1" && target.port === PORT) {
       await route.continue();
       return;
     }

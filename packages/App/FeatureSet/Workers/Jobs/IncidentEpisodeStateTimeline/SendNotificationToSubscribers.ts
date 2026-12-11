@@ -1201,7 +1201,7 @@ RunCron(
               // Each status page with what was sent and what failed, and its subject.
               moreInformationInMarkdown: deliveryMarkdown || undefined,
             });
-          } else if (deliveryRecord.hasMatchedAnySubscriber()) {
+          } else if (deliveryRecord.hasSentAny()) {
             logger.debug(
               "Notification sent to subscribers for episode state change",
               logAttributes,
@@ -1243,13 +1243,14 @@ RunCron(
             });
           }
 
-          // Settle: Success, or Failed with what was sent and failed per page.
+          // Settle: Success, Skipped (nobody notified), or Failed with per-page counts.
+          const settledStatus: StatusPageSubscriberNotificationStatus =
+            deliveryRecord.getNotificationStatus();
+
           await IncidentEpisodeStateTimelineService.updateOneById({
             id: episodeStateTimeline.id!,
             data: {
-              subscriberNotificationStatus: sendFellShort
-                ? StatusPageSubscriberNotificationStatus.Failed
-                : StatusPageSubscriberNotificationStatus.Success,
+              subscriberNotificationStatus: settledStatus,
               subscriberNotificationStatusMessage:
                 deliveryRecord.toStatusMessage({
                   sentMessage:

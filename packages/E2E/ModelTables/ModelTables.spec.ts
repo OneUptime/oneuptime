@@ -481,9 +481,11 @@ test.describe("the Incidents list of the screenshot", () => {
 /*
  * The maintainer, on the alerts list: "why do we have a monitors column when
  * we have monitors in the affected resources anyway? You can remove them in
- * the UI". The screenshot: a Monitor column naming "oneuptime-test - High
- * Node Memory Utili..." beside Affected Resources naming the same monitor
- * again, then the cluster, on every row. The Monitor column is gone.
+ * the UI". The Monitor column is gone, and #13644 refined Affected Resources
+ * to keep rows on one line: concrete linked resources (clusters, databases,
+ * services) show first with a +N popover for extras while omitting the
+ * triggering monitor, and standalone monitor alerts with no linked resources
+ * fall back to naming their monitor.
  */
 test.describe("the Alerts list of the screenshot", () => {
   /*
@@ -528,13 +530,19 @@ test.describe("the Alerts list of the screenshot", () => {
     "oneuptime-test - HPA Saturated at Max Replicas",
   ];
   const CLUSTER: string = "oneuptime-test";
-  // The service ?services=1 links the first alert to as well.
+  // The service ?services=1 links to the first alert (beside the cluster) and second alert (alone).
   const SERVICE: string = "checkout-api";
-  // The first alert's monitor with ?data=long: a name with nowhere to break.
-  const LONG_MONITOR: string =
-    "oneuptime-test - KubeNodeMemoryUtilizationHighOnGeneralPurposePoolNodesInEuWest1";
+  const SERVICE_ID: string = "64000000-0000-4000-8000-000000000001";
+  // The standalone API monitor on the last alert (no linked resources -> monitor fallback).
+  const STANDALONE_MONITOR: string =
+    "public-gateway - Checkout API Latency Elevated";
+  // The standalone monitor with ?data=long: a name with nowhere to break.
+  const LONG_STANDALONE_MONITOR: string =
+    "public-gateway - CheckoutApiLatencyThresholdBreachedAcrossAllEdgeRegionsInEuWest1";
   const PENDING_MONITOR_ID: string = "60000000-0000-4000-8000-000000000013";
-  const FIRST_MONITOR_ID: string = "60000000-0000-4000-8000-000000000011";
+  const STANDALONE_MONITOR_ID: string = "60000000-0000-4000-8000-000000000015";
+  const ALERT_ROW_COUNT: number = 7;
+  const STANDALONE_ROW_INDEX: number = 6;
 
   function rows(page: Page): Locator {
     return bodyRows(page, "alerts-table");
@@ -574,7 +582,7 @@ test.describe("the Alerts list of the screenshot", () => {
     return row.locator("> td").nth(index);
   }
 
-  test("each row names its monitor once: no Monitor column, and Affected Resources lists the monitor first, then the cluster", async ({
+  test("no Monitor column: Affected Resources shows linked resources without repeating the monitor, and falls back to the monitor when none are linked", async ({
     page,
   }: {
     page: Page;
@@ -586,27 +594,42 @@ test.describe("the Alerts list of the screenshot", () => {
       page.getByRole("columnheader", { name: "Monitor", exact: true }),
     ).toHaveCount(0);
 
-    await expect(rows(page)).toHaveCount(6);
+    await expect(rows(page)).toHaveCount(ALERT_ROW_COUNT);
 
     for (const [index, monitorName] of ROW_MONITORS.entries()) {
       const row: Locator = rows(page).nth(index);
-      const resources: Locator = (
-        await cell(page, row, "Affected Resources")
-      ).getByRole("link");
+      const resourcesCell: Locator = await cell(
+        page,
+        row,
+        "Affected Resources",
+      );
+      const resources: Locator = resourcesCell.getByRole("link");
 
-      await expect(resources).toHaveText([monitorName, CLUSTER]);
-      // Once in the row, not twice side by side.
-      await expect(row.getByText(monitorName, { exact: true })).toHaveCount(1);
+      // Concrete cluster linked: shows only the cluster, omitting the triggering monitor.
+      await expect(resources).toHaveText([CLUSTER]);
+      await expect(
+        resourcesCell.getByTestId("affected-resources-more"),
+      ).toHaveCount(0);
+      await expect(row.getByText(monitorName, { exact: true })).toHaveCount(0);
+      await expect(resources.first().locator("svg")).toHaveCount(1);
     }
 
-    // Each name beside its own type's icon: the monitor's, the cluster's.
-    const firstRowLinks: Locator = (
-      await cell(page, rows(page).first(), "Affected Resources")
-    ).getByRole("link");
+    // Standalone monitor alert (no concrete resource linked): falls back to the monitor.
+    const standaloneResources: Locator = await cell(
+      page,
+      rows(page).nth(STANDALONE_ROW_INDEX),
+      "Affected Resources",
+    );
 
-    for (const link of await firstRowLinks.all()) {
-      await expect(link.locator("svg")).toHaveCount(1);
-    }
+    await expect(standaloneResources.getByRole("link")).toHaveText([
+      STANDALONE_MONITOR,
+    ]);
+    await expect(
+      standaloneResources.getByTestId("affected-resources-more"),
+    ).toHaveCount(0);
+    await expect(
+      standaloneResources.getByRole("link").first().locator("svg"),
+    ).toHaveCount(1);
 
     await screenshot(page, "alerts-1280");
   });
@@ -651,23 +674,106 @@ test.describe("the Alerts list of the screenshot", () => {
     await screenshot(page, "alerts-1600");
   });
 
-  test("a monitor named in Affected Resources opens the monitor", async ({
+  test("a standalone alert's monitor named in Affected Resources opens the monitor", async ({
     page,
   }: {
     page: Page;
   }) => {
     await open(page, ALERTS);
 
-    await (await cell(page, rows(page).first(), "Affected Resources"))
-      .getByRole("link", { name: FIRST_MONITOR })
+    await (
+      await cell(
+        page,
+        rows(page).nth(STANDALONE_ROW_INDEX),
+        "Affected Resources",
+      )
+    )
+      .getByRole("link", { name: STANDALONE_MONITOR })
       .click();
 
     await expect
       .poll((): string => {
         return pathOf(page);
       })
-      .toBe(`/dashboard/${PROJECT}/monitors/${FIRST_MONITOR_ID}`);
+      .toBe(`/dashboard/${PROJECT}/monitors/${STANDALONE_MONITOR_ID}`);
     await expect(page.getByTestId("fixture-trail")).toHaveText("Monitor");
+  });
+
+  test("an alert linked to several resources keeps its row to one line with a +N popover, naming each extra resource's type and omitting the monitor", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, `${ALERTS}?services=1`);
+
+    const multiRow: Locator = rows(page).first();
+    const resourcesCell: Locator = await cell(
+      page,
+      multiRow,
+      "Affected Resources",
+    );
+
+    // Primary concrete resource inline; extra service folded into +1; triggering monitor omitted.
+    await expect(resourcesCell.getByRole("link")).toHaveText([CLUSTER]);
+    await expect(
+      multiRow.getByText(FIRST_MONITOR, { exact: true }),
+    ).toHaveCount(0);
+
+    const moreButton: Locator = resourcesCell.getByTestId(
+      "affected-resources-more",
+    );
+
+    await expect(moreButton).toBeVisible();
+    await expect(moreButton).toHaveText("+1");
+    await expect(moreButton).toHaveAttribute("aria-label", "1 more resource");
+
+    /*
+     * Uniform single-line row height: Affected Resources stays on one 24px line,
+     * matching single-resource rows (ALT-9 and ALT-7).
+     */
+    const listBox: Box = await box(
+      resourcesCell.locator('[data-table-list="true"]'),
+    );
+
+    expect(Math.round(listBox.height)).toBe(24);
+
+    const heights: Array<number> = await rowHeights(rows(page));
+
+    expect(Math.abs(heights[0]! - heights[1]!)).toBeLessThanOrEqual(1);
+    expect(Math.abs(heights[0]! - heights[3]!)).toBeLessThanOrEqual(1);
+
+    // Clicking +1 opens the popover without navigating the row.
+    await moreButton.click();
+
+    const popover: Locator = page.getByTestId("affected-resources-popover");
+
+    await expect(popover).toBeVisible();
+    expect((await fixture(page)).navigations).toEqual([]);
+
+    const popoverItems: Locator = popover.getByTestId(
+      "affected-resources-popover-item",
+    );
+
+    await expect(popoverItems).toHaveCount(1);
+    await expect(
+      popoverItems.first().getByRole("link", { name: SERVICE, exact: true }),
+    ).toBeVisible();
+    await expect(popoverItems.first()).toContainText("Service");
+    await expect(popover.getByText(FIRST_MONITOR, { exact: true })).toHaveCount(
+      0,
+    );
+
+    // Clicking the extra resource inside the popover opens its page.
+    await popoverItems
+      .first()
+      .getByRole("link", { name: SERVICE, exact: true })
+      .click();
+
+    await expect
+      .poll((): string => {
+        return pathOf(page);
+      })
+      .toBe(`/dashboard/${PROJECT}/service/${SERVICE_ID}`);
   });
 
   test("an alert with no monitor names what it is about; one linked to nothing shows the quiet dash", async ({
@@ -716,10 +822,22 @@ test.describe("the Alerts list of the screenshot", () => {
 
     await expect(rows(page)).toHaveCount(1);
     await expect(
-      (await cell(page, rows(page).first(), "Affected Resources")).getByRole(
-        "link",
-      ),
-    ).toHaveText([PENDING_MONITOR, CLUSTER]);
+      rows(page).first().getByText("Pod Stuck in Pending", { exact: true }),
+    ).toHaveCount(1);
+
+    const filteredResources: Locator = await cell(
+      page,
+      rows(page).first(),
+      "Affected Resources",
+    );
+
+    await expect(filteredResources.getByRole("link")).toHaveText([CLUSTER]);
+    await expect(
+      filteredResources.getByTestId("affected-resources-more"),
+    ).toHaveCount(0);
+    await expect(
+      rows(page).first().getByText(PENDING_MONITOR, { exact: true }),
+    ).toHaveCount(0);
 
     const alertReads: Array<{ query: Record<string, unknown> }> = (
       await fixture(page)
@@ -740,7 +858,7 @@ test.describe("the Alerts list of the screenshot", () => {
     await screenshot(page, "alerts-filtered-by-monitor-1280");
   });
 
-  test("on a phone, each card names its monitor once, under Affected Resources, with no Monitor line", async ({
+  test("on a phone, cards have no Monitor line: linked rows name their resource and standalone rows fall back to their monitor", async ({
     page,
   }: {
     page: Page;
@@ -749,7 +867,7 @@ test.describe("the Alerts list of the screenshot", () => {
 
     const cards: Locator = page.locator("#alerts-table-body > div");
 
-    await expect(cards).toHaveCount(6);
+    await expect(cards).toHaveCount(ALERT_ROW_COUNT);
 
     const firstCard: Locator = cards.first();
     const fields: Array<string> = (
@@ -761,7 +879,19 @@ test.describe("the Alerts list of the screenshot", () => {
     expect(fields).toContain("Affected Resources");
     expect(fields).not.toContain("Monitor");
     await expect(
+      firstCard.getByRole("link", { name: CLUSTER, exact: true }),
+    ).toHaveCount(1);
+    await expect(
       firstCard.getByText(FIRST_MONITOR, { exact: true }),
+    ).toHaveCount(0);
+
+    const standaloneCard: Locator = cards.nth(STANDALONE_ROW_INDEX);
+
+    await expect(
+      standaloneCard.getByRole("link", {
+        name: STANDALONE_MONITOR,
+        exact: true,
+      }),
     ).toHaveCount(1);
 
     await expectNoSidewaysScroll(page);
@@ -860,24 +990,24 @@ test.describe("the Alerts list of the screenshot", () => {
   }
 
   /*
-   * The Monitor field a card had shown the whole name, wrapping. With the
-   * column gone, the card names its monitor under Affected Resources only,
-   * and that list cut it short - "oneuptime-test - High Node Memory
-   * Utili..." - on a screen with no pointer to show the rest.
+   * On a phone, there is no pointer to show a name cut short in full, so a
+   * card's Affected Resources wraps a long name onto a second line beside its
+   * icon rather than truncating it.
    */
-  test("on a phone, a card names its monitor in full: the name runs onto a second line, which starts beside the icon", async ({
+  test("on a phone, a card names a standalone alert's monitor in full: the name runs onto a second line, which starts beside the icon", async ({
     page,
   }: {
     page: Page;
   }) => {
     await open(page, ALERTS, 390, 900);
 
-    const firstCard: Locator = page.locator("#alerts-table-body > div").first();
+    const cards: Locator = page.locator("#alerts-table-body > div");
+    const standaloneCard: Locator = cards.nth(STANDALONE_ROW_INDEX);
     const layout: NameLayout = await nameLayout(
-      firstCard.getByRole("link", { name: FIRST_MONITOR }),
+      standaloneCard.getByRole("link", { name: STANDALONE_MONITOR }),
     );
 
-    expect(layout.text).toBe(FIRST_MONITOR);
+    expect(layout.text).toBe(STANDALONE_MONITOR);
     expect(layout.isCutShort).toBe(false);
     expect(layout.endsInEllipsis).toBe(false);
     // Too long for one line on a phone: two lines, each beside the icon.
@@ -897,14 +1027,14 @@ test.describe("the Alerts list of the screenshot", () => {
 
     // The cluster, short enough, keeps to one line.
     const cluster: NameLayout = await nameLayout(
-      firstCard.getByRole("link", { name: CLUSTER, exact: true }),
+      cards.first().getByRole("link", { name: CLUSTER, exact: true }),
     );
 
     expect(cluster.lineLefts).toHaveLength(1);
     expect(cluster.isCutShort).toBe(false);
   });
 
-  test("on a phone, a monitor's name with nowhere to break breaks anyway, and nothing passes the screen's edge", async ({
+  test("on a phone, a resource name with nowhere to break breaks anyway, and nothing passes the screen's edge", async ({
     page,
   }: {
     page: Page;
@@ -914,11 +1044,11 @@ test.describe("the Alerts list of the screenshot", () => {
     const layout: NameLayout = await nameLayout(
       page
         .locator("#alerts-table-body > div")
-        .first()
-        .getByRole("link", { name: LONG_MONITOR }),
+        .nth(STANDALONE_ROW_INDEX)
+        .getByRole("link", { name: LONG_STANDALONE_MONITOR }),
     );
 
-    expect(layout.text).toBe(LONG_MONITOR);
+    expect(layout.text).toBe(LONG_STANDALONE_MONITOR);
     expect(layout.isCutShort).toBe(false);
     expect(layout.lineLefts.length).toBeGreaterThanOrEqual(3);
     expect(layout.itemRight).toBeLessThanOrEqual(390);
@@ -927,7 +1057,7 @@ test.describe("the Alerts list of the screenshot", () => {
     await screenshot(page, "alerts-long-390");
   });
 
-  test("on a laptop, a monitor's name cut short at its column's end shows in full under the pointer", async ({
+  test("on a laptop, a long resource name cut short at its column's end shows in full under the pointer", async ({
     page,
   }: {
     page: Page;
@@ -935,8 +1065,12 @@ test.describe("the Alerts list of the screenshot", () => {
     await open(page, ALERTS);
 
     const link: Locator = (
-      await cell(page, rows(page).first(), "Affected Resources")
-    ).getByRole("link", { name: FIRST_MONITOR });
+      await cell(
+        page,
+        rows(page).nth(STANDALONE_ROW_INDEX),
+        "Affected Resources",
+      )
+    ).getByRole("link", { name: STANDALONE_MONITOR });
     const layout: NameLayout = await nameLayout(link);
 
     // A row keeps each name to its one line, ending in "...".
@@ -953,19 +1087,19 @@ test.describe("the Alerts list of the screenshot", () => {
 
     await expect(link.locator("xpath=..")).toHaveAttribute(
       "title",
-      FIRST_MONITOR,
+      STANDALONE_MONITOR,
     );
   });
 
   /*
-   * On a Persian (or an Arabic) page, a row's English monitor name was laid
+   * On a Persian (or an Arabic) page, a row's English resource name was laid
    * out as a line of the page's: too long for its column, it was cut at its
    * start, its "..." on the left and its first words out of sight. Its name
    * is a line of its own beside its icon now (#6740), read left to right:
    * cut at its own end, its start in sight, its icon at the line's start -
    * on the right, as the page's lines start.
    */
-  test("in Persian, a monitor's English name cut short in its row keeps its start: it reads left to right and ends in '...' at its own end, its icon on its right", async ({
+  test("in Persian, an English resource name cut short in its row keeps its start: it reads left to right and ends in '...' at its own end, its icon on its right", async ({
     page,
   }: {
     page: Page;
@@ -973,11 +1107,11 @@ test.describe("the Alerts list of the screenshot", () => {
     await open(page, `${ALERTS}?lang=fa`);
 
     const link: Locator = rows(page)
-      .first()
-      .getByRole("link", { name: FIRST_MONITOR });
+      .nth(STANDALONE_ROW_INDEX)
+      .getByRole("link", { name: STANDALONE_MONITOR });
     const layout: NameLayout = await nameLayout(link);
 
-    expect(layout.text).toBe(FIRST_MONITOR);
+    expect(layout.text).toBe(STANDALONE_MONITOR);
     expect(layout.nameDir).toBe("ltr");
     // One line, cut at its own end, which draws the "...".
     expect(layout.lineLefts).toHaveLength(1);
@@ -995,7 +1129,7 @@ test.describe("the Alerts list of the screenshot", () => {
 
     await expect(link.locator("xpath=..")).toHaveAttribute(
       "title",
-      FIRST_MONITOR,
+      STANDALONE_MONITOR,
     );
 
     // The cluster's name, short enough, is whole, beside its icon.
@@ -1300,8 +1434,8 @@ test.describe("the Alerts list of the screenshot", () => {
       );
 
       const link: Locator = rows(page)
-        .first()
-        .getByRole("link", { name: FIRST_MONITOR });
+        .nth(STANDALONE_ROW_INDEX)
+        .getByRole("link", { name: STANDALONE_MONITOR });
       const layout: NameLayout = await nameLayout(link);
 
       // Long enough to fill its column, as the name of the screenshot is.
@@ -1341,14 +1475,15 @@ test.describe("the Alerts list of the screenshot", () => {
   }
 
   /*
-   * A service among a row's resources (?services=1 links the first alert
-   * to one, after its monitor and the cluster). Its colour stands where
-   * their icons do (ServiceElement's alignWithIcons), so its name starts
-   * where theirs do; and its link, tabbed onto, is as wide as its colour
-   * and name. Drawn as a row of its own, its 12px colour and gap put its
-   * name 8px before theirs, and its link ran the column's whole width: its
-   * ring was cut off at the column's edges, and a click past its name's
-   * end opened the service rather than the row.
+   * A service among the Affected Resources column (?services=1 links the
+   * second alert to checkout-api alone, beside the first alert's cluster and
+   * the standalone alert's monitor). Its colour stands where their icons do
+   * (ServiceElement's alignWithIcons), so its name starts where theirs do down
+   * the column; and its link, tabbed onto, is as wide as its colour and name.
+   * Drawn as a row of its own, its 12px colour and gap put its name 8px before
+   * theirs, and its link ran the column's whole width: its ring was cut off at
+   * the column's edges, and a click past its name's end opened the service
+   * rather than the row.
    */
   interface ResourceStart {
     text: string;
@@ -1365,7 +1500,10 @@ test.describe("the Alerts list of the screenshot", () => {
     markColour: string;
   }
 
-  for (const language of ["en", "fa"]) {
+  for (const [language, width] of [
+    ["en", 1280],
+    ["fa", 1440],
+  ] as Array<[string, number]>) {
     test(`a service's colour stands where the others' icons do, its name starts where theirs do, and its link tabbed onto is as wide as its colour and name (${language})`, async ({
       page,
     }: {
@@ -1376,26 +1514,46 @@ test.describe("the Alerts list of the screenshot", () => {
         language === "en"
           ? `${ALERTS}?services=1`
           : `${ALERTS}?services=1&lang=${language}`,
+        width,
       );
 
-      // The first row's Affected Resources: the cell naming its monitor.
-      const resources: Locator = rows(page)
-        .first()
-        .locator("> td")
-        .filter({
-          has: page.getByRole("link", { name: FIRST_MONITOR, exact: true }),
-        });
+      // Primary resource of row 0 (cluster + +1), row 1 (service), row 6 (monitor).
+      await expect(
+        rows(page).first().getByRole("link", { name: CLUSTER, exact: true }),
+      ).toBeVisible();
+      await expect(
+        rows(page).nth(1).getByRole("link", { name: SERVICE, exact: true }),
+      ).toBeVisible();
+      await expect(
+        rows(page)
+          .nth(STANDALONE_ROW_INDEX)
+          .getByRole("link", { name: STANDALONE_MONITOR, exact: true }),
+      ).toBeVisible();
 
-      await expect(resources.getByRole("link")).toHaveText([
-        FIRST_MONITOR,
-        CLUSTER,
-        SERVICE,
-      ]);
-
-      const starts: Array<ResourceStart> = await resources
+      const starts: Array<ResourceStart> = await page
+        .locator("#alerts-table-body")
         .getByTestId("record-link-name")
         .evaluateAll((names: Array<Element>): Array<ResourceStart> => {
-          return names.map((name: Element): ResourceStart => {
+          const wanted: Array<string> = [
+            "oneuptime-test",
+            "checkout-api",
+            "public-gateway - Checkout API Latency Elevated",
+          ];
+          const picked: Array<Element> = [];
+
+          for (const target of wanted) {
+            const match: Element | undefined = names.find(
+              (name: Element): boolean => {
+                return (name.textContent || "").trim() === target;
+              },
+            );
+
+            if (match) {
+              picked.push(match);
+            }
+          }
+
+          return picked.map((name: Element): ResourceStart => {
             const row: Element = name.parentElement as Element;
             const room: Element = row.firstElementChild!
               .firstElementChild as Element;
@@ -1434,16 +1592,16 @@ test.describe("the Alerts list of the screenshot", () => {
         starts.map((each: ResourceStart): string => {
           return each.text;
         }),
-      ).toEqual([FIRST_MONITOR, CLUSTER, SERVICE]);
+      ).toEqual([CLUSTER, SERVICE, STANDALONE_MONITOR]);
 
-      const monitor: ResourceStart = starts[0]!;
+      const cluster: ResourceStart = starts[0]!;
 
       for (const each of starts) {
-        // Every name starts where the monitor's does.
-        expect(Math.abs(each.nameStart - monitor.nameStart)).toBeLessThan(1);
+        // Every name starts where the cluster's does down the column.
+        expect(Math.abs(each.nameStart - cluster.nameStart)).toBeLessThan(1);
         // After a 20px room, in one place on its line.
-        expect(Math.abs(each.roomLeft - monitor.roomLeft)).toBeLessThan(1);
-        expect(Math.abs(each.roomTop - monitor.roomTop)).toBeLessThan(1);
+        expect(Math.abs(each.roomLeft - cluster.roomLeft)).toBeLessThan(1);
+        expect(Math.abs(each.roomTop - cluster.roomTop)).toBeLessThan(1);
         expect(Math.round(each.roomWidth)).toBe(20);
         expect(Math.round(each.roomHeight)).toBe(20);
         // Its icon or colour in its room's middle.
@@ -1452,9 +1610,9 @@ test.describe("the Alerts list of the screenshot", () => {
       }
 
       // The service's own colour, in the room an icon takes.
-      expect(starts[2]!.markColour).toBe("rgb(99, 102, 241)");
+      expect(starts[1]!.markColour).toBe("rgb(99, 102, 241)");
 
-      const link: Locator = resources.getByRole("link", {
+      const link: Locator = rows(page).nth(1).getByRole("link", {
         name: SERVICE,
         exact: true,
       });
@@ -1463,7 +1621,7 @@ test.describe("the Alerts list of the screenshot", () => {
 
       expectRingRoundIconAndName(await focusedLinkOf(link));
 
-      await screenshot(page, `alerts-${language}-1280-service-focused`);
+      await screenshot(page, `alerts-${language}-${width}-service-focused`);
     });
   }
 
@@ -1477,11 +1635,11 @@ test.describe("the Alerts list of the screenshot", () => {
     const layout: NameLayout = await nameLayout(
       page
         .locator("#alerts-table-body > div")
-        .first()
-        .getByRole("link", { name: LONG_MONITOR }),
+        .nth(STANDALONE_ROW_INDEX)
+        .getByRole("link", { name: LONG_STANDALONE_MONITOR }),
     );
 
-    expect(layout.text).toBe(LONG_MONITOR);
+    expect(layout.text).toBe(LONG_STANDALONE_MONITOR);
     expect(layout.nameDir).toBe("ltr");
     // A card wraps it rather than cut it short.
     expect(layout.isCutShort).toBe(false);
@@ -1570,38 +1728,43 @@ test.describe("the Alerts list of the screenshot", () => {
     await screenshot(page, "alerts-filtered-by-monitor-390");
   });
 
-  test("in the dark theme, the monitor's and the cluster's names read at WCAG AA", async ({
+  test("in the dark theme, the cluster's and the standalone monitor's names read at WCAG AA", async ({
     page,
   }: {
     page: Page;
   }) => {
     await open(page, `${ALERTS}?theme=dark`);
 
-    const resources: Locator = await cell(
-      page,
-      rows(page).first(),
-      "Affected Resources",
-    );
+    for (const rowIndex of [0, STANDALONE_ROW_INDEX]) {
+      const resources: Locator = await cell(
+        page,
+        rows(page).nth(rowIndex),
+        "Affected Resources",
+      );
+      const links: Array<Locator> = await resources.getByRole("link").all();
 
-    for (const link of await resources.getByRole("link").all()) {
-      const colours: { color: string; background: string } =
-        await link.evaluate((element: Element) => {
-          // The first box behind the name that paints a background.
-          let behind: Element | null = element;
-          let background: string = "rgba(0, 0, 0, 0)";
-          while (behind) {
-            background = getComputedStyle(behind).backgroundColor;
-            if (background !== "rgba(0, 0, 0, 0)") {
-              break;
+      expect(links.length).toBeGreaterThan(0);
+
+      for (const link of links) {
+        const colours: { color: string; background: string } =
+          await link.evaluate((element: Element) => {
+            // The first box behind the name that paints a background.
+            let behind: Element | null = element;
+            let background: string = "rgba(0, 0, 0, 0)";
+            while (behind) {
+              background = getComputedStyle(behind).backgroundColor;
+              if (background !== "rgba(0, 0, 0, 0)") {
+                break;
+              }
+              behind = behind.parentElement;
             }
-            behind = behind.parentElement;
-          }
-          return { color: getComputedStyle(element).color, background };
-        });
+            return { color: getComputedStyle(element).color, background };
+          });
 
-      expect(
-        contrast(colours.color, colours.background),
-      ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrast(colours.color, colours.background),
+        ).toBeGreaterThanOrEqual(4.5);
+      }
     }
 
     await screenshot(page, "alerts-1280-dark");
@@ -1747,7 +1910,7 @@ test.describe("the Alerts list of the screenshot", () => {
     // The chip's own clear still works folded.
     await bar.getByRole("button", { name: "Clear Monitor filter" }).click();
 
-    await expect(cards).toHaveCount(6);
+    await expect(cards).toHaveCount(ALERT_ROW_COUNT);
     await expect(
       bar.getByRole("button", { name: "Filter", exact: true }),
     ).toHaveAttribute("aria-expanded", "false");
@@ -2100,18 +2263,54 @@ test.describe("a row's labels, one under another, in natural order", () => {
     await open(page, `${MONITORS}?data=labels`);
 
     const rows: Locator = bodyRows(page, "Monitors-table");
-    const column: { left: number; right: number } = await page
-      .locator("thead th")
-      .filter({ hasText: "Labels" })
-      .evaluate((header: Element): { left: number; right: number } => {
-        const box: DOMRect = header.getBoundingClientRect();
-        return { left: box.left, right: box.right };
-      });
+    const { column, rowsPills } = await page.evaluate(
+      (): {
+        column: { left: number; right: number };
+        rowsPills: Array<Array<PillBox>>;
+      } => {
+        const header: Element = Array.from(
+          document.querySelectorAll("thead th"),
+        ).find((cell: Element): boolean => {
+          return (cell.textContent || "").includes("Labels");
+        })!;
+        const headerRect: DOMRect = header.getBoundingClientRect();
+        const bodyRowElements: Array<Element> = Array.from(
+          document.querySelectorAll("#Monitors-table-body > tr"),
+        ).slice(0, 5);
+
+        return {
+          column: { left: headerRect.left, right: headerRect.right },
+          rowsPills: bodyRowElements.map((row: Element): Array<PillBox> => {
+            const pills: Array<Element> = Array.from(
+              row.querySelectorAll(
+                "[data-testid='table-labels'] [data-testid='pill']",
+              ),
+            );
+            return pills.map((pill: Element): PillBox => {
+              const rect: DOMRect = pill.getBoundingClientRect();
+              const words: Element = pill.querySelector(
+                "[data-testid='pill-text']",
+              ) as Element;
+
+              return {
+                text: (pill.textContent || "").trim(),
+                top: rect.top,
+                bottom: rect.bottom,
+                left: rect.left,
+                right: rect.right,
+                isCut: words.scrollWidth > words.clientWidth,
+                textOverflow: getComputedStyle(words).textOverflow,
+              };
+            });
+          }),
+        };
+      },
+    );
     const longName: string =
       "5.Escalation=Loyalty Platform Engineering, Customer Mobile App Integrations";
 
     for (let index: number = 0; index < 5; index++) {
-      for (const box of await pillBoxes(rows.nth(index))) {
+      for (const box of rowsPills[index]!) {
         // Inside its column, never past its edge.
         expect(box.left).toBeGreaterThanOrEqual(column.left);
         expect(box.right).toBeLessThanOrEqual(column.right + 0.5);
@@ -2129,7 +2328,7 @@ test.describe("a row's labels, one under another, in natural order", () => {
     }
 
     // The longest of the issue's labels, whole, not at the cap.
-    const business: PillBox = (await pillBoxes(rows.nth(1)))[3]!;
+    const business: PillBox = rowsPills[1]![3]!;
     expect(business.text).toBe("4.Business System=Customer Mobile App");
     expect(business.right - business.left).toBeLessThan(320);
 
@@ -2572,12 +2771,15 @@ test.describe("a value too long for its column", () => {
       "false",
     );
 
-    const card: Box = await box(page.getByTestId("card").first());
-
-    for (const view of await page
+    const viewButtons: Array<Locator> = await page
       .getByRole("button", { name: "View Status Page" })
-      .all()) {
-      const button: Box = await box(view);
+      .all();
+    const [card, ...buttons] = (await boxesInOneFrame([
+      page.getByTestId("card").first(),
+      ...viewButtons,
+    ])) as [FrameBox, ...Array<FrameBox>];
+
+    for (const button of buttons) {
       expect(button.x + button.width).toBeLessThanOrEqual(card.x + card.width);
     }
 
@@ -2752,12 +2954,15 @@ test.describe("a row's name uses the room its row has", () => {
     expect(Math.round(measure.height)).toBe(24);
 
     // Every row's View is on the card: nothing scrolls out of sight.
-    const card: Box = await box(page.getByTestId("card").first());
-
-    for (const view of await page
+    const viewButtons: Array<Locator> = await page
       .getByRole("button", { name: "View Status Page" })
-      .all()) {
-      const button: Box = await box(view);
+      .all();
+    const [card, ...buttons] = (await boxesInOneFrame([
+      page.getByTestId("card").first(),
+      ...viewButtons,
+    ])) as [FrameBox, ...Array<FrameBox>];
+
+    for (const button of buttons) {
       expect(button.x + button.width).toBeLessThanOrEqual(card.x + card.width);
     }
 
@@ -2908,22 +3113,35 @@ test.describe("a row's name uses the room its row has", () => {
      * It used to be cut off mid-letter by the cell's clip, no sign there
      * was more: the name line ends in an ellipsis inside its cell now.
      */
-    const cut: { textOverflow: string; isCut: boolean; right: number } =
-      await nameLine.evaluate(
-        (
-          element: Element,
-        ): { textOverflow: string; isCut: boolean; right: number } => {
-          return {
-            textOverflow: getComputedStyle(element).textOverflow,
-            isCut: element.scrollWidth > element.clientWidth,
-            right: element.getBoundingClientRect().right,
-          };
-        },
-      );
+    const cut: {
+      textOverflow: string;
+      isCut: boolean;
+      right: number;
+      cellRight: number;
+    } = await person.evaluate(
+      (
+        container: Element,
+      ): {
+        textOverflow: string;
+        isCut: boolean;
+        right: number;
+        cellRight: number;
+      } => {
+        const element: Element = container.querySelector(
+          "[data-testid='user-name-line']",
+        )!;
+        const cellRect: DOMRect = container.getBoundingClientRect();
+        return {
+          textOverflow: getComputedStyle(element).textOverflow,
+          isCut: element.scrollWidth > element.clientWidth,
+          right: element.getBoundingClientRect().right,
+          cellRight: cellRect.left + cellRect.width,
+        };
+      },
+    );
     expect(cut.textOverflow).toBe("ellipsis");
     expect(cut.isCut).toBe(true);
-    const cell: Box = await box(person);
-    expect(cut.right).toBeLessThanOrEqual(cell.x + cell.width + 1);
+    expect(cut.right).toBeLessThanOrEqual(cut.cellRight + 1);
 
     // The whole name - and the email under it - under the pointer.
     await person.hover();
@@ -3011,12 +3229,15 @@ test.describe("a table gives way before its rows scroll", () => {
   }
 
   async function expectRowButtonsOnTheCard(page: Page): Promise<void> {
-    const card: Box = await box(page.getByTestId("card").first());
-
-    for (const view of await giveRows(page)
+    const viewButtons: Array<Locator> = await giveRows(page)
       .getByRole("button", { name: "View Monitor" })
-      .all()) {
-      const button: Box = await box(view);
+      .all();
+    const [card, ...buttons] = (await boxesInOneFrame([
+      page.getByTestId("card").first(),
+      ...viewButtons,
+    ])) as [FrameBox, ...Array<FrameBox>];
+
+    for (const button of buttons) {
       expect(button.x + button.width).toBeLessThanOrEqual(card.x + card.width);
     }
   }
@@ -3322,12 +3543,15 @@ test.describe("a table gives way before its rows scroll", () => {
     ).toBeLessThanOrEqual(39);
 
     // Each row's buttons on the card, the cells scrolling under them.
-    const card: Box = await box(page.getByTestId("card").first());
-
-    for (const actions of await bodyRows(page, "gallery-wide")
+    const actionCells: Array<Locator> = await bodyRows(page, "gallery-wide")
       .locator("td:last-child")
-      .all()) {
-      const cell: Box = await box(actions);
+      .all();
+    const [card, ...cells] = (await boxesInOneFrame([
+      page.getByTestId("card").first(),
+      ...actionCells,
+    ])) as [FrameBox, ...Array<FrameBox>];
+
+    for (const cell of cells) {
       expect(cell.x + cell.width).toBeLessThanOrEqual(card.x + card.width);
     }
   });
@@ -4113,16 +4337,30 @@ test.describe("on a phone", () => {
   }) => {
     await open(page, `${MONITORS}?data=rich`, 390, 900);
 
-    const [card, title] = (await boxesInOneFrame([
-      page.getByTestId("card").first(),
-      page.getByTestId("card-details-heading").first(),
-    ])) as [FrameBox, FrameBox];
     const cards: Locator = page.locator("#Monitors-table-body > div");
 
     await expect(cards).toHaveCount(4);
 
+    const [card, title, first, select, rowName, field, summary] =
+      (await boxesInOneFrame([
+        page.getByTestId("card").first(),
+        page.getByTestId("card-details-heading").first(),
+        cards.first(),
+        cards.first().locator("input[type=checkbox]"),
+        cards.first().locator("dd").first(),
+        cards.first().locator("dt:not(.sr-only)").first(),
+        page.getByTestId("pagination-summary"),
+      ])) as [
+        FrameBox,
+        FrameBox,
+        FrameBox,
+        FrameBox,
+        FrameBox,
+        FrameBox,
+        FrameBox,
+      ];
+
     // A card runs from the card's left border to its right one.
-    const first: Box = await box(cards.first());
     expect(Math.round(first.x)).toBe(Math.round(card.x) + 1);
     expect(Math.round(first.x + first.width)).toBe(
       Math.round(card.x + card.width) - 1,
@@ -4133,24 +4371,16 @@ test.describe("on a phone", () => {
      * box at the start of its first line, the row's name 12px after it
      * (the box's empty label takes no room), the fields under them.
      */
-    const select: Box = await box(
-      cards.first().locator("input[type=checkbox]"),
-    );
     expect(Math.abs(select.x - title.x)).toBeLessThanOrEqual(1);
 
-    const rowName: Box = await box(cards.first().locator("dd").first());
     expect(Math.round(rowName.x - (select.x + select.width))).toBe(12);
     expect(Math.round(rowName.y)).toBeLessThan(
       Math.round(select.y + select.height),
     );
 
-    const field: Box = await box(
-      cards.first().locator("dt:not(.sr-only)").first(),
-    );
     expect(Math.abs(field.x - title.x)).toBeLessThanOrEqual(1);
 
     // So does the footer's summary.
-    const summary: Box = await box(page.getByTestId("pagination-summary"));
     expect(Math.abs(summary.x - title.x)).toBeLessThanOrEqual(1);
 
     // A ticked card's wash reaches the card's edges too.
@@ -4171,26 +4401,24 @@ test.describe("on a phone", () => {
   }) => {
     await open(page, `${MONITORS}?data=rich`, 390, 900);
 
-    const [title, card] = (await boxesInOneFrame([
+    const slot: Locator = page.getByTestId("model-table-search-slot");
+    const [title, card, foldedSearch, create] = (await boxesInOneFrame([
       page.getByTestId("card-details-heading").first(),
       page.getByTestId("card").first(),
-    ])) as [FrameBox, FrameBox];
+      slot,
+      page.getByRole("button", { name: "Create Monitor" }),
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
     // The card's text runs from its title's start to as far from its right edge.
     const textRight: number = card.x + card.width - (title.x - card.x);
-    const slot: Locator = page.getByTestId("model-table-search-slot");
 
     // Folded: the "Search..." pill fills its line, not 176px at the right.
-    let search: Box = await box(slot);
-    expect(Math.abs(search.x - title.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(search.x + search.width - textRight)).toBeLessThanOrEqual(
-      1,
-    );
+    expect(Math.abs(foldedSearch.x - title.x)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(foldedSearch.x + foldedSearch.width - textRight),
+    ).toBeLessThanOrEqual(1);
 
     // The buttons on the next line, at the right edge.
-    const create: Box = await box(
-      page.getByRole("button", { name: "Create Monitor" }),
-    );
-    expect(create.y).toBeGreaterThan(search.y + search.height - 1);
+    expect(create.y).toBeGreaterThan(foldedSearch.y + foldedSearch.height - 1);
     expect(Math.round(create.height)).toBeLessThanOrEqual(42);
 
     // Opened: the card's width, with the buttons remaining usable below it (#11678).
@@ -4199,11 +4427,11 @@ test.describe("on a phone", () => {
       page.getByPlaceholder("Search monitors by name, description…"),
     ).toBeFocused();
 
-    search = await box(slot);
-    expect(Math.abs(search.x - title.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(search.x + search.width - textRight)).toBeLessThanOrEqual(
-      1,
-    );
+    const openedSearch: Box = await box(slot);
+    expect(Math.abs(openedSearch.x - title.x)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(openedSearch.x + openedSearch.width - textRight),
+    ).toBeLessThanOrEqual(1);
     await expect(
       page.getByRole("button", { name: "Create Monitor" }),
     ).toBeVisible();
@@ -4257,7 +4485,10 @@ test.describe("the header's search, opened on a wide screen", () => {
       page.getByPlaceholder("Search monitors by name, description…"),
     ).toBeFocused();
 
-    const search: Box = await box(page.getByTestId("model-table-search-slot"));
+    const [search, afterHeader] = (await boxesInOneFrame([
+      page.getByTestId("model-table-search-slot"),
+      header,
+    ])) as [FrameBox, FrameBox];
 
     /*
      * The opened search stays centred on the title and keeps the header on
@@ -4266,9 +4497,7 @@ test.describe("the header's search, opened on a wide screen", () => {
     expect(
       Math.abs(search.y + search.height / 2 - (title.y + title.height / 2)),
     ).toBeLessThanOrEqual(2);
-    expect(Math.round((await box(header)).height)).toBe(
-      Math.round(before.height),
-    );
+    expect(Math.round(afterHeader.height)).toBe(Math.round(before.height));
 
     // Tab from the opened search moves into the toolbar buttons kept beside it.
     await page.keyboard.press("Tab");
@@ -5394,11 +5623,18 @@ test.describe("default columns per project", () => {
       .toEqual([
         {
           defaultTableColumns: {
-            "incidents-table": expect.objectContaining({ hidden: ["labels"] }),
+            /*
+             * Labels, switched off here, and Resolved, off until someone
+             * turns it on (#13650): the project keeps both off.
+             */
+            "incidents-table": expect.objectContaining({
+              hidden: ["resolvedAt", "labels"],
+            }),
           },
         },
       ]);
     expect(await headerTitles(page)).not.toContain("Labels");
+    expect(await headerTitles(page)).not.toContain("Resolved");
     // The Owner sees what everyone sees: nothing of their own kept.
     expect(await ownColumns(page)).toBeNull();
 
@@ -5560,6 +5796,406 @@ test.describe("a member who may read none of a list", () => {
     await expectNoSidewaysScroll(page);
 
     await screenshot(page, "no-access-monitors-390-de-dark");
+  });
+});
+
+/*
+ * When each alert or incident was resolved (#13650): "the Alerts page does
+ * not clearly display the time at which an alert was resolved". A Resolved
+ * column, read with Duration's from the same timelines, so it costs no
+ * request of its own. It is off until someone switches it on under Columns,
+ * so the lists are as wide as they were.
+ *
+ * Switched on, it goes where the list has room for it. The alerts list's
+ * card is no wider than about 1435px, on any screen, and its ten columns
+ * fill it: an eleventh folds the list (TableFit), as it is at 1280px, and
+ * the resolved time goes under when the alert was created, named, above how
+ * long it lasted - "Resolved Oct 16, 12:20 AM". With room made for it (some
+ * other columns switched off), it is a column of its own, between Created
+ * (an incident's Declared) and Duration.
+ *
+ * The fixture's resolved alert, HPA Saturated at Max Replicas, was
+ * resolved 40 minutes after it was created; its resolved incidents
+ * (?data=rich) 95 minutes after they were declared. A <time>'s datetime is
+ * the moment itself, whatever the browser's zone.
+ */
+test.describe("a list's Resolved column", () => {
+  const RESOLVED_ALERT: string = "HPA Saturated at Max Replicas";
+  const RESOLVED_ALERT_AT: string = "2026-10-15T23:20:00.000Z";
+  const OPEN_ALERT: string = "Pod Stuck in Pending";
+  const RESOLVED_INCIDENT: string =
+    "Primary database unreachable from the EU West workers";
+  const RESOLVED_INCIDENT_AT: string = "2026-10-13T00:15:00.000Z";
+  const OPEN_INCIDENT: string = "Checkout latency above 2 seconds";
+  const RICH_INCIDENTS: string = `${INCIDENTS}?data=rich`;
+
+  async function titles(page: Page): Promise<Array<string>> {
+    return (await header(page).allInnerTexts()).map((title: string): string => {
+      return title.trim();
+    });
+  }
+
+  // A row's cell under the column of that name.
+  async function cell(
+    page: Page,
+    row: Locator,
+    title: string,
+  ): Promise<Locator> {
+    const index: number = (await titles(page)).indexOf(title);
+
+    expect(index).toBeGreaterThan(-1);
+
+    return row.locator("> td").nth(index);
+  }
+
+  function row(page: Page, tableId: string, title: string): Locator {
+    return bodyRows(page, tableId).filter({ hasText: title });
+  }
+
+  /*
+   * A date kept whole: on one line, never broken between "12:20" and "AM"
+   * where the "Resolved" before it leaves too little of the line.
+   */
+  async function expectDateOnOneLine(date: Locator): Promise<void> {
+    const lineHeight: number = await date.evaluate(
+      (element: Element): number => {
+        return parseFloat(window.getComputedStyle(element).lineHeight);
+      },
+    );
+
+    expect(lineHeight).toBeGreaterThan(0);
+    expect((await box(date)).height).toBeLessThan(lineHeight * 1.5);
+  }
+
+  // The line a cell draws for the Resolved column folded into it.
+  function resolvedLine(page: Page, inCell: Locator): Locator {
+    return inCell.getByTestId("table-folded-value").filter({
+      has: page
+        .getByTestId("table-folded-title")
+        .filter({ hasText: /^Resolved$/ }),
+    });
+  }
+
+  async function openColumns(page: Page): Promise<Locator> {
+    await page.getByRole("button", { name: "More options" }).first().click();
+    await page.getByRole("menuitem", { name: "Columns", exact: true }).click();
+
+    const picker: Locator = page.getByTestId("column-customization-modal");
+
+    await expect(picker).toBeVisible();
+    await expect(page.getByTestId("modal")).toHaveCSS("opacity", "1");
+
+    return picker;
+  }
+
+  /*
+   * Under Columns: Resolved switched on (unless it is already), and the
+   * columns named switched off, to make room for it. Then waits for the
+   * list drawn anew: Resolved as a column of its own, or folded into the
+   * row named as its line, and the table settled - its columns, which a
+   * cell's index is read from, as they stay.
+   */
+  async function chooseColumns(
+    page: Page,
+    data: {
+      off?: Array<string> | undefined;
+      drawn:
+        | { asColumn: true }
+        | { asColumn: false; tableId: string; rowTitle: string };
+    },
+  ): Promise<void> {
+    const picker: Locator = await openColumns(page);
+    const resolved: Locator = picker.getByTestId("column-toggle-resolvedAt");
+
+    if (!(await resolved.isChecked())) {
+      await resolved.check();
+    }
+
+    for (const title of data.off || []) {
+      await picker
+        .getByRole("checkbox", { name: title, exact: true })
+        .uncheck();
+    }
+
+    await page.getByTestId("modal-footer-submit-button").click();
+    await expect(picker).toHaveCount(0);
+    await drawnAnew(page, data.drawn);
+  }
+
+  async function drawnAnew(
+    page: Page,
+    drawn:
+      | { asColumn: true }
+      | { asColumn: false; tableId: string; rowTitle: string },
+  ): Promise<void> {
+    if (drawn.asColumn) {
+      await expect(header(page).filter({ hasText: /^Resolved$/ })).toHaveCount(
+        1,
+      );
+    } else {
+      await expect(
+        row(page, drawn.tableId, drawn.rowTitle)
+          .getByTestId("table-folded-title")
+          .filter({ hasText: /^Resolved$/ }),
+      ).toBeVisible();
+    }
+
+    await expect(
+      page.locator('[data-testid="table-content"][data-settling="true"]'),
+    ).toHaveCount(0);
+  }
+
+  test("it is off until switched on under Columns: the lists are as wide as they were", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, ALERTS, 1600);
+
+    expect(await titles(page)).not.toContain("Resolved");
+    await expect(page.getByTestId("table-folded-title")).toHaveCount(0);
+
+    const picker: Locator = await openColumns(page);
+
+    await expect(picker.getByTestId("column-toggle-resolvedAt")).toBeVisible();
+    await expect(
+      picker.getByTestId("column-toggle-resolvedAt"),
+    ).not.toBeChecked();
+
+    await open(page, RICH_INCIDENTS, 1600);
+    expect(await titles(page)).not.toContain("Resolved");
+    await expect(page.getByTestId("table-folded-title")).toHaveCount(0);
+  });
+
+  test("switched on, a resolved alert's time goes under when it was created, named, above how long it lasted; an alert still open has no such line", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, ALERTS);
+    await chooseColumns(page, {
+      drawn: {
+        asColumn: false,
+        tableId: "alerts-table",
+        rowTitle: RESOLVED_ALERT,
+      },
+    });
+
+    // The list folds, at 1280px as before: no column of its own.
+    expect(await titles(page)).not.toContain("Resolved");
+
+    const created: Locator = await cell(
+      page,
+      row(page, "alerts-table", RESOLVED_ALERT),
+      "Created",
+    );
+    const line: Locator = resolvedLine(page, created);
+
+    await expect(line).toHaveCount(1);
+    await expect(line).toBeVisible();
+    await expect(line.getByTestId("table-date")).toHaveAttribute(
+      "datetime",
+      RESOLVED_ALERT_AT,
+    );
+    // Short in the cell, whole under the pointer, as Created's is.
+    await expect(line.getByTestId("table-date")).not.toHaveText("");
+    await expect(line.getByTestId("table-date")).toHaveAttribute(
+      "title",
+      /2026/,
+    );
+    await expectDateOnOneLine(line.getByTestId("table-date"));
+
+    // When it was resolved, then how long it lasted: the same 40 minutes.
+    const folded: Locator = created.getByTestId("table-folded-value");
+
+    await expect(folded).toHaveCount(2);
+    await expect(folded.nth(0).getByTestId("table-folded-title")).toHaveText(
+      "Resolved",
+    );
+    await expect(folded.nth(1).getByTestId("live-duration")).toHaveText(
+      "40 minutes",
+    );
+
+    // Still open: no Resolved line, its duration alone.
+    const openCreated: Locator = await cell(
+      page,
+      row(page, "alerts-table", OPEN_ALERT),
+      "Created",
+    );
+
+    await expect(openCreated.getByTestId("table-folded-title")).toHaveCount(0);
+    await expect(openCreated.getByTestId("table-folded-value")).toHaveCount(1);
+    // One line in the whole list: the one resolved alert's.
+    await expect(
+      page.getByTestId("table-folded-title").filter({ hasText: /^Resolved$/ }),
+    ).toHaveCount(1);
+
+    await expect(page.getByTestId("table-scroll")).toHaveAttribute(
+      "data-overflowing",
+      "false",
+    );
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "alerts-resolved-1280");
+
+    // A choice of the person's own, kept for the next visit.
+    await open(page, ALERTS);
+    await drawnAnew(page, {
+      asColumn: false,
+      tableId: "alerts-table",
+      rowTitle: RESOLVED_ALERT,
+    });
+    await expect(
+      resolvedLine(
+        page,
+        await cell(page, row(page, "alerts-table", RESOLVED_ALERT), "Created"),
+      ).getByTestId("table-date"),
+    ).toHaveAttribute("datetime", RESOLVED_ALERT_AT);
+
+    // On the widest screen too: the card is no wider, so the list still folds.
+    await open(page, ALERTS, 1920);
+    await drawnAnew(page, {
+      asColumn: false,
+      tableId: "alerts-table",
+      rowTitle: RESOLVED_ALERT,
+    });
+    expect(await titles(page)).not.toContain("Resolved");
+    await expect(
+      resolvedLine(
+        page,
+        await cell(page, row(page, "alerts-table", RESOLVED_ALERT), "Created"),
+      ),
+    ).toHaveCount(1);
+  });
+
+  test("with room made for it, it is a column of its own between Created and Duration: a resolved alert's time, the quiet dash for one still open", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, ALERTS, 1920);
+    await chooseColumns(page, {
+      off: ["Episode", "Labels", "Owners"],
+      drawn: { asColumn: true },
+    });
+
+    const drawn: Array<string> = await titles(page);
+
+    expect(drawn).toContain("Resolved");
+    expect(drawn.indexOf("Resolved")).toBe(drawn.indexOf("Created") + 1);
+    expect(drawn.indexOf("Duration")).toBe(drawn.indexOf("Resolved") + 1);
+    // Every column its own: nothing folds.
+    await expect(page.getByTestId("table-folded-value")).toHaveCount(0);
+
+    const resolved: Locator = (
+      await cell(page, row(page, "alerts-table", RESOLVED_ALERT), "Resolved")
+    ).getByTestId("table-date");
+
+    await expect(resolved).toHaveAttribute("datetime", RESOLVED_ALERT_AT);
+    await expect(resolved).toHaveAttribute("title", /2026/);
+    await expect(
+      (
+        await cell(page, row(page, "alerts-table", RESOLVED_ALERT), "Duration")
+      ).getByTestId("live-duration"),
+    ).toHaveText("40 minutes");
+
+    const stillOpen: Locator = await cell(
+      page,
+      row(page, "alerts-table", OPEN_ALERT),
+      "Resolved",
+    );
+
+    await expect(stillOpen.getByTestId("table-date")).toHaveCount(0);
+    await expect(stillOpen.getByTestId("table-empty-value")).toHaveCount(1);
+
+    // One date in the column: the one resolved alert's.
+    const resolvedIndex: number = drawn.indexOf("Resolved");
+
+    await expect(
+      bodyRows(page, "alerts-table")
+        .locator(`> td:nth-child(${resolvedIndex + 1})`)
+        .getByTestId("table-date"),
+    ).toHaveCount(1);
+
+    await expect(page.getByTestId("table-scroll")).toHaveAttribute(
+      "data-overflowing",
+      "false",
+    );
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "alerts-resolved-column-1920");
+  });
+
+  test("the Incidents list has it too: under Declared where the list folds, and between Declared and Duration with room for it", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, RICH_INCIDENTS);
+    await chooseColumns(page, {
+      drawn: {
+        asColumn: false,
+        tableId: "incidents-table",
+        rowTitle: RESOLVED_INCIDENT,
+      },
+    });
+
+    expect(await titles(page)).not.toContain("Resolved");
+
+    const declared: Locator = await cell(
+      page,
+      row(page, "incidents-table", RESOLVED_INCIDENT),
+      "Declared",
+    );
+
+    await expect(
+      resolvedLine(page, declared).getByTestId("table-date"),
+    ).toHaveAttribute("datetime", RESOLVED_INCIDENT_AT);
+    await expectDateOnOneLine(
+      resolvedLine(page, declared).getByTestId("table-date"),
+    );
+    await expect(
+      resolvedLine(
+        page,
+        await cell(
+          page,
+          row(page, "incidents-table", OPEN_INCIDENT),
+          "Declared",
+        ),
+      ),
+    ).toHaveCount(0);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "incidents-resolved-1280");
+
+    await open(page, RICH_INCIDENTS, 1920);
+    await chooseColumns(page, {
+      off: ["Labels", "Owners"],
+      drawn: { asColumn: true },
+    });
+
+    const drawn: Array<string> = await titles(page);
+
+    expect(drawn.indexOf("Resolved")).toBe(drawn.indexOf("Declared") + 1);
+    expect(drawn.indexOf("Duration")).toBe(drawn.indexOf("Resolved") + 1);
+
+    await expect(
+      (
+        await cell(
+          page,
+          row(page, "incidents-table", RESOLVED_INCIDENT),
+          "Resolved",
+        )
+      ).getByTestId("table-date"),
+    ).toHaveAttribute("datetime", RESOLVED_INCIDENT_AT);
+    await expect(
+      (
+        await cell(
+          page,
+          row(page, "incidents-table", OPEN_INCIDENT),
+          "Resolved",
+        )
+      ).getByTestId("table-empty-value"),
+    ).toHaveCount(1);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "incidents-resolved-column-1920");
   });
 });
 

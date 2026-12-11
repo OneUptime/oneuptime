@@ -1,6 +1,7 @@
 import {
   expect,
   JSHandle,
+  Locator,
   Page,
   Route as PlaywrightRoute,
   test,
@@ -8,14 +9,17 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import {
   pickDropdownOption,
   shownDropdownValueOf,
 } from "../SuiteHelpers/Dropdowns";
+import { withSpacesShown, withUnit } from "../SuiteHelpers/NoBreakSpaces";
 
 const pageErrors: Map<Page, Array<string>> = new Map();
 
+// The fixture server's port (playwright.topology.config.ts).
+const PORT: string = process.env["TOPOLOGY_FIXTURE_PORT"] || "4199";
 const ROUTE: string =
   "/dashboard/10000000-0000-4000-8000-000000000001/topology/overview";
 const SCREENSHOTS: string = path.resolve(
@@ -146,7 +150,7 @@ test.beforeEach(async ({ page }: { page: Page }) => {
     if (
       target.protocol === "http:" &&
       target.hostname === "127.0.0.1" &&
-      target.port === "4199"
+      target.port === PORT
     ) {
       await route.continue();
     } else {
@@ -592,16 +596,9 @@ test("infrastructure draws the traffic between the pods on a node, with its metr
     '.react-flow__edge[aria-label*=" → "]',
   );
   await expect(clusterLines).toHaveCount(5);
-  const labels: Array<{ x: number; y: number; width: number; height: number }> =
-    [];
-  for (const label of await page
-    .locator(".react-flow__edge .react-flow__edge-textwrapper")
-    .all()) {
-    const box: { x: number; y: number; width: number; height: number } | null =
-      await label.boundingBox();
-    expect(box).not.toBeNull();
-    labels.push(box!);
-  }
+  const labels: Array<FrameBox> = await boxesInOneFrame(
+    await page.locator(".react-flow__edge .react-flow__edge-textwrapper").all(),
+  );
   expect(labels).toHaveLength(5);
   labels.forEach(
     (a: { x: number; y: number; width: number; height: number }, i: number) => {
@@ -1022,6 +1019,117 @@ test("network sites lead to a real device map with recoverable progressive contr
   ).toBeVisible();
   await screenshot(page, "network-device-details-synthetic");
   await page.getByRole("button", { name: "Close panel", exact: true }).click();
+});
+
+/*
+ * Issue #13659: the speed each end of a link negotiated, which the interface
+ * row has always known. A port that came up at 100 Mbps where 1 Gbps was
+ * expected is the cabling or negotiation fault a network engineer opens the
+ * link to find. The fixture's London links: the edge router's uplink at
+ * 1 Gbps at both ends, the access switch's uplink at 100 Mbps, and the
+ * reception phone, which reports nothing, on a 100 Mbps switch port.
+ */
+test("a link's drawer shows the speed each end negotiated, and a device's links name it after the port", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  const ROUTER: string = "00000000-0000-4000-8000-000000000101";
+  const CORE: string = "00000000-0000-4000-8000-000000000102";
+  const ACCESS: string = "00000000-0000-4000-8000-000000000103";
+  const PHONE: string = "phone";
+  const ONE_GBPS: string = withUnit(1, "Gbps");
+  const HUNDRED_MBPS: string = withUnit(100, "Mbps");
+
+  await openView(page, "Network");
+  await page.getByTestId("site-card-london").click();
+  await expect(
+    page.locator('[data-testid^="network-topology-node-"]'),
+  ).toHaveCount(7);
+
+  const drawer: Locator = page.getByTestId("side-over");
+  const linkEnds: Locator = drawer.getByTestId("network-topology-link-end");
+  // An end's Speed row: its label, then its value, or no row at all.
+  function speedRow(end: number): Locator {
+    return linkEnds
+      .nth(end)
+      .locator("dl > div")
+      .filter({ has: page.locator("dt", { hasText: /^Speed$/ }) });
+  }
+  async function openLink(a: string, b: string, title: string): Promise<void> {
+    await page
+      .getByTestId(`network-topology-edge-${[a, b].sort().join("::")}`)
+      .press("Enter");
+    await expect(
+      drawer.getByRole("heading", { name: title, exact: true }),
+    ).toBeVisible();
+    await expect(linkEnds).toHaveCount(2);
+  }
+  async function closeDrawer(): Promise<void> {
+    await page
+      .getByRole("button", { name: "Close panel", exact: true })
+      .click();
+    await expect(drawer).toHaveCount(0);
+  }
+
+  // 1 Gbps at both ends, between the status rows and the utilization.
+  await openLink(ROUTER, CORE, "London edge router ↔ London core switch");
+  await expect(linkEnds.nth(0).locator("dt")).toHaveText([
+    "Operational status",
+    "Admin status",
+    "Speed",
+    "Utilization",
+    "In rate",
+    "Out rate",
+  ]);
+  await expect(speedRow(0).locator("dd")).toHaveText(ONE_GBPS);
+  await expect(speedRow(1).locator("dd")).toHaveText(ONE_GBPS);
+  // toHaveText folds white space: read the value to hold its unit to it.
+  expect(
+    withSpacesShown((await speedRow(0).locator("dd").textContent()) || ""),
+  ).toBe(withSpacesShown(ONE_GBPS));
+  await screenshot(page, "network-link-speed-synthetic");
+  await closeDrawer();
+
+  // The gigabit uplink that came up at 100 Mbps reads so at both ends.
+  await openLink(CORE, ACCESS, "London core switch ↔ Office access switch");
+  await expect(speedRow(0).locator("dd")).toHaveText(HUNDRED_MBPS);
+  await expect(speedRow(1).locator("dd")).toHaveText(HUNDRED_MBPS);
+  await closeDrawer();
+
+  // The phone's end has no interface row: no Speed row, not the switch's.
+  await openLink(ACCESS, PHONE, "Office access switch ↔ Reception phone");
+  await expect(speedRow(0).locator("dd")).toHaveText(HUNDRED_MBPS);
+  await expect(speedRow(1)).toHaveCount(0);
+  await expect(linkEnds.nth(1)).toContainText(
+    "No interface metrics for this end.",
+  );
+  await closeDrawer();
+
+  // The phone's drawer names the speed of the switch port it hangs off.
+  await page.getByTestId(`network-topology-node-${PHONE}`).press("Enter");
+  await expect(
+    drawer.getByRole("heading", { name: "Reception phone", exact: true }),
+  ).toBeVisible();
+  await expect(
+    drawer.getByText(`SW PORT · ${HUNDRED_MBPS}`, { exact: true }),
+  ).toBeVisible();
+  await screenshot(page, "network-device-link-speed-synthetic");
+  await closeDrawer();
+
+  // The core switch's: each port with its own speed; none where none is known.
+  await page.getByTestId(`network-topology-node-${CORE}`).press("Enter");
+  await expect(
+    drawer.getByRole("heading", { name: "London core switch", exact: true }),
+  ).toBeVisible();
+  for (const line of [
+    `Gi1/0/1 · ${ONE_GBPS}`,
+    `Gi1/0/2 · ${HUNDRED_MBPS}`,
+    "Gi1/0/3",
+  ]) {
+    await expect(drawer.getByText(line, { exact: true })).toBeVisible();
+  }
+  await closeDrawer();
 });
 
 test("all views fit a phone and topology tabs support keyboard navigation", async ({
@@ -2529,12 +2637,12 @@ test("tabbing through a zoomed-in map keeps it on the canvas", async ({
         `${pass.name} went through the map's connections and cards, zoomed in ${zoomPoint.where}`,
       ).toBeGreaterThanOrEqual(TAB_PRESSES - 1);
       // A scrolled box takes the map's controls with it; they are in place.
-      const zoomIn: ScreenBox | null = await canvas
-        .getByRole("button", { name: "zoom in", exact: true })
-        .boundingBox();
-      expect(zoomIn, "the zoom-in control is drawn").not.toBeNull();
+      const [zoomIn, canvasBox] = (await boxesInOneFrame([
+        canvas.getByRole("button", { name: "zoom in", exact: true }),
+        canvas,
+      ])) as [FrameBox, FrameBox];
       expect(
-        boxWithin(zoomIn!, (await serviceMapCanvas(page)).canvas),
+        boxWithin(zoomIn, canvasBox),
         `the map's controls are on the canvas after ${pass.name}, zoomed in ${zoomPoint.where}`,
       ).toBe(true);
 
@@ -2596,14 +2704,14 @@ test("focus moving up and down a zoomed-in column brings each card onto the canv
     flowView(zoomed.transform).zoom,
     "zoomed in at the bottom of the left-hand column",
   ).toBeGreaterThan(flowView(fitted.transform).zoom * 4);
-  const topCard: ScreenBox | null = await page
-    .locator(`.react-flow__node[data-id="${top}"]`)
-    .boundingBox();
-  expect(topCard, "the column's top card is drawn").not.toBeNull();
+  const [topCard, canvasBox] = (await boxesInOneFrame([
+    page.locator(`.react-flow__node[data-id="${top}"]`),
+    page.getByTestId("service-map-canvas"),
+  ])) as [FrameBox, FrameBox];
   expect(
-    topCard!.y + topCard!.height,
+    topCard.y + topCard.height,
     "the column's top card is far above the canvas, zoomed in at its bottom",
-  ).toBeLessThan(zoomed.canvas.y);
+  ).toBeLessThan(canvasBox.y);
 
   // Up the column, down it and up again: above the view, below it, above.
   const steps: Array<{ which: string; id: string }> = [

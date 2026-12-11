@@ -71,12 +71,14 @@ import {
 import { getMigrationFixOn } from "../../../Types/InstallationHealth/MigrateJob";
 import InstanceCapacityUtil, {
   INSTANCE_CAPACITY_SETTINGS,
+  INSTANCE_CAPACITY_WORKERS_SETTINGS_FOR_BOTH,
   InstanceCapacityFacts,
   InstanceCapacityResult,
   InstanceCapacitySetting,
   InstanceCapacitySettingSentence,
   InstanceCapacityValkey,
 } from "../../../Types/InstanceCapacity/InstanceCapacity";
+import { QueueJobsRunBy } from "../../../Types/InstanceCapacity/QueueWait";
 import {
   ServerInstallKind,
   ServerSetupCheckId,
@@ -2182,6 +2184,170 @@ describe("the Capacity page's and its emails' settings", () => {
           template: INSTANCE_CAPACITY_SETTINGS[setting].template,
           slots: INSTANCE_CAPACITY_SETTINGS[setting].slots,
         });
+      }
+    }
+  });
+
+  /*
+   * #13030: when OneUptime cannot tell how it was installed (Unknown or
+   * undefined), every install-agnostic Capacity setting names BOTH Docker
+   * Compose and Kubernetes/Helm, never Helm values alone. And for Workers,
+   * when queueJobsRunBy is known, it names the tier that runs the jobs
+   * (app, workers, or critical workers) in both installs' words.
+   */
+  test("when the install is unknown, every install-agnostic Capacity setting names both Docker Compose and Kubernetes, never Helm alone (#13030)", () => {
+    const INSTALL_AGNOSTIC_SETTINGS: Array<InstanceCapacitySetting> = [
+      InstanceCapacitySetting.ValkeyMemory,
+      InstanceCapacitySetting.Workers,
+      InstanceCapacitySetting.TelemetryWriters,
+      InstanceCapacitySetting.PgBouncer,
+      InstanceCapacitySetting.PgBouncerPools,
+      InstanceCapacitySetting.PostgresDiskExternal,
+      InstanceCapacitySetting.ClickhouseDisk,
+      InstanceCapacitySetting.ProbeCapacity,
+    ];
+    const NAMES_DOCKER_COMPOSE: RegExp = /Docker Compose/;
+    const NAMES_KUBERNETES_OR_HELM: RegExp =
+      /Kubernetes|Helm|valkey\.master|pgbouncer\.defaultPoolSize/;
+
+    for (const setting of INSTALL_AGNOSTIC_SETTINGS) {
+      for (const installKind of [ServerInstallKind.Unknown, undefined]) {
+        const sentence: InstanceCapacitySettingSentence =
+          InstanceCapacityUtil.getSettingSentence(setting, installKind);
+        const text: string = fillTemplate(sentence.template, {
+          share: "75%",
+          persistenceShare: "60%",
+          ...sentence.slots,
+        });
+
+        expect({
+          setting,
+          installKind,
+          compose: NAMES_DOCKER_COMPOSE.test(text),
+          kubernetes: NAMES_KUBERNETES_OR_HELM.test(text),
+        }).toEqual({
+          setting,
+          installKind,
+          compose: true,
+          kubernetes: true,
+        });
+      }
+    }
+
+    // Known installs stay single-install for every setting and every queueJobsRunBy tier.
+    const HELM_VALUES: RegExp =
+      /keda|replicaCount|pgbouncer\.enabled|databaseMaxOpenConnections|\bHelm\b|\bhelm\b|valkey\.master|clickhouse\.persistence|postgresql\.primary|postgresOperator\.cnpg|externalPostgres\.volumeSize/;
+
+    for (const runBy of [
+      undefined,
+      QueueJobsRunBy.App,
+      QueueJobsRunBy.Workers,
+      QueueJobsRunBy.CriticalWorkers,
+    ]) {
+      const composeSentence: InstanceCapacitySettingSentence =
+        InstanceCapacityUtil.getSettingSentence(
+          InstanceCapacitySetting.Workers,
+          ServerInstallKind.DockerCompose,
+          runBy,
+        );
+      const composeText: string = fillTemplate(
+        composeSentence.template,
+        composeSentence.slots,
+      );
+
+      expect(HELM_VALUES.test(composeText)).toBe(false);
+
+      const kubernetesSentence: InstanceCapacitySettingSentence =
+        InstanceCapacityUtil.getSettingSentence(
+          InstanceCapacitySetting.Workers,
+          ServerInstallKind.Kubernetes,
+          runBy,
+        );
+      const kubernetesText: string = fillTemplate(
+        kubernetesSentence.template,
+        kubernetesSentence.slots,
+      );
+
+      expect(COMPOSE_ONLY.test(kubernetesText)).toBe(false);
+
+      const quickstartSentence: InstanceCapacitySettingSentence =
+        InstanceCapacityUtil.getSettingSentence(
+          InstanceCapacitySetting.Workers,
+          QUICKSTART,
+          runBy,
+        );
+      const quickstartText: string = fillTemplate(
+        quickstartSentence.template,
+        quickstartSentence.slots,
+      );
+
+      expect(NOT_ON_THE_QUICKSTART.exec(quickstartText)?.[0]).toBeUndefined();
+
+      // Unknown and undefined agree for every queueJobsRunBy tier and name both installs.
+      const unknownSentence: InstanceCapacitySettingSentence =
+        InstanceCapacityUtil.getSettingSentence(
+          InstanceCapacitySetting.Workers,
+          ServerInstallKind.Unknown,
+          runBy,
+        );
+      const undefinedSentence: InstanceCapacitySettingSentence =
+        InstanceCapacityUtil.getSettingSentence(
+          InstanceCapacitySetting.Workers,
+          undefined,
+          runBy,
+        );
+
+      expect(unknownSentence).toEqual(undefinedSentence);
+
+      const unknownText: string = fillTemplate(
+        unknownSentence.template,
+        unknownSentence.slots,
+      );
+
+      expect(NAMES_DOCKER_COMPOSE.test(unknownText)).toBe(true);
+      expect(NAMES_KUBERNETES_OR_HELM.test(unknownText)).toBe(true);
+
+      if (runBy) {
+        expect(unknownSentence).toBe(
+          INSTANCE_CAPACITY_WORKERS_SETTINGS_FOR_BOTH[runBy],
+        );
+      }
+    }
+
+    // When the app runs the jobs on an unknown install, never name worker.replicaCount.
+    const appOnUnknown: InstanceCapacitySettingSentence =
+      InstanceCapacityUtil.getSettingSentence(
+        InstanceCapacitySetting.Workers,
+        ServerInstallKind.Unknown,
+        QueueJobsRunBy.App,
+      );
+    const appText: string = fillTemplate(
+      appOnUnknown.template,
+      appOnUnknown.slots,
+    );
+
+    expect(appText).toContain("COMPOSE_PROFILES=worker");
+    expect(appText).toContain("app.replicaCount");
+    expect(appText).toContain("worker.enabled");
+    expect(appText).not.toContain("worker.replicaCount");
+
+    // Every both-installs workers sentence is in every checked Admin Dashboard locale.
+    for (const language of ["en", "de", "fa", "ja", "ar", "zh-CN"]) {
+      const locale: Record<string, unknown> = readLocale(language);
+
+      for (const sentence of Object.values(
+        INSTANCE_CAPACITY_WORKERS_SETTINGS_FOR_BOTH,
+      )) {
+        const template: string = sentence.template;
+
+        expect({ language, template, has: typeof locale[template] }).toEqual({
+          language,
+          template,
+          has: "string",
+        });
+        expect(
+          getTemplatePlaceholders(String(locale[template])).sort(),
+        ).toEqual(getTemplatePlaceholders(template).sort());
       }
     }
   });

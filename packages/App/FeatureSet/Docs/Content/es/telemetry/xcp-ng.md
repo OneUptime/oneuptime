@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` es el `host` o el `host:port` de Xen Orchestra, sin `https://`. Pon el secreto del plugin entre comillas simples y escribe cada `$` que contenga como `$$`: el colector vuelve a leer el valor una vez más y tomaría un `$` por el inicio de una variable. Un secreto con una `'` no puede ir entre comillas simples: deja que lo escriba el script de instalación, o elige otro secreto en Xen Orchestra.
@@ -207,6 +208,7 @@ El script de instalación las escribe en `/opt/oneuptime-xcp-ng-agent/.env`; una
 | `ONEUPTIME_AI_ALLOW_WRITES` | No | `true` permite al agente de IA aplicar correcciones, con el token para cambios. Cualquier otro valor lo mantiene en solo lectura. |
 | `ONEUPTIME_AI_WRITE_TARGETS` | No | Los `vm/<uuid>`, `host/<uuid>`, `pbd/<uuid>` o `schedule/<uuid>` que puede tocar una corrección, separados por comas, `*` para cualquier secuencia de caracteres. Vacío: todos. |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | No | Lo mismo, para lo que OneUptime AI nunca debe cambiar, lo apruebe quien lo apruebe: la VM en la que se ejecuta el agente de IA, y la de Xen Orchestra. |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | No | La etiqueta de la imagen del agente de IA: la versión del OneUptime al que informa, que el script de instalación escribe, para que nunca vaya por delante de su OneUptime. Vacío: `release`, la versión más reciente. |
 | `LOG_LEVEL` | No | El nivel de registro del agente de IA: `debug`, `info` (el predeterminado), `warn` o `error`. |
 | `COMPOSE_PROFILES` | No | `xcp-ng-ai-agent` arranca el agente de IA. El script de instalación lo escribe cuando el token de lectura está definido, y lo quita cuando no lo está. |
 | `XCP_NG_AGENT_CONTAINER_NAME` | No | El nombre del contenedor del agente. Por defecto, `oneuptime-xcp-ng-agent`. El agente de un segundo Xen Orchestra en la misma máquina necesita uno propio: consulta [Leer varios Xen Orchestra](#leer-varios-xen-orchestra). El script de instalación nombra un agente nuevo según su carpeta, salvo que lo establezcas tú, y lo conserva cuando vuelves a ejecutar el script. |

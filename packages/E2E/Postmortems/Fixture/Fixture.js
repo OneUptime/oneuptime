@@ -36,6 +36,12 @@
  *                      shows, and he types a sentence into it (#12070)
  *   - live=readonly    the live postmortem lets the page read it, not
  *                      change it; live=refused refuses the page outright
+ *   - frame=app        the page inside the app's own frame, as src/App.tsx
+ *                      draws it: the real master page
+ *                      (Common/UI/Components/MasterPage), its stand-in
+ *                      header and product bar sticky over the page as it
+ *                      scrolls, their height published as
+ *                      --app-header-height (#13602)
  *
  * The postmortem is the live document a page edits together with everyone
  * else on it (LiveDocument.js, in place of Realtime.openPostmortemDocument):
@@ -69,6 +75,7 @@ import PostmortemStatusesPage from "../../../App/FeatureSet/Dashboard/src/Pages/
 import IncidentsSideMenu from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/SideMenu";
 import IncidentViewSideMenu from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/SideMenu";
 import Page from "Common/UI/Components/Page/Page";
+import MasterPage from "Common/UI/Components/MasterPage/MasterPage";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentOwnerTeam from "Common/Models/DatabaseModels/IncidentOwnerTeam";
@@ -131,6 +138,7 @@ const language = ["de", "fa"].includes(params.get("lang"))
 let failNextMove = params.get("fail") === "move";
 const failOwnerAdds = params.get("fail") === "owner-add";
 const isOwnedByNobody = params.get("owners") === "none";
+const isInAppFrame = params.get("frame") === "app";
 
 window.__fixture = {
   updates: [],
@@ -1173,25 +1181,67 @@ if (window.location.pathname !== target) {
   window.history.replaceState(null, "", target + window.location.search);
 }
 
+const routes = (
+  <Routes>
+    <PageRoute
+      path="/dashboard/:projectId/incidents/postmortems"
+      element={<Shell kind="list" />}
+    />
+    <PageRoute
+      path="/dashboard/:projectId/incidents/settings/postmortem-statuses"
+      element={<Shell kind="settings" />}
+    />
+    <PageRoute
+      path="/dashboard/:projectId/incidents/:id/postmortem"
+      element={<Shell kind="tab" />}
+    />
+  </Routes>
+);
+
+/*
+ * frame=app: the app's frame around the page, as src/App.tsx draws it - the
+ * real master page, sticky over what scrolls under it, with a stand-in
+ * header (the Dashboard's is 64px high, as this one) and product bar.
+ */
+function AppFrame(props) {
+  return (
+    <MasterPage
+      isLoading={false}
+      error=""
+      className="flex flex-col min-h-screen"
+      header={
+        <header
+          className="flex h-16 items-center gap-3 bg-white px-6 text-sm font-semibold text-gray-800 shadow-sm"
+          data-testid="fixture-app-header"
+        >
+          <a href={`/dashboard/${PROJECT_ID}/incidents/postmortems`}>
+            OneUptime
+          </a>
+        </header>
+      }
+      navBar={
+        <nav
+          aria-label="Products"
+          className="flex h-12 items-center gap-6 border-b border-gray-200 bg-white px-6 text-sm text-gray-600"
+          data-testid="fixture-app-nav"
+        >
+          <a href={`/dashboard/${PROJECT_ID}/incidents/postmortems`}>
+            Incidents
+          </a>
+        </nav>
+      }
+    >
+      {props.children}
+    </MasterPage>
+  );
+}
+
 /*
  * Navigates as the Dashboard does (its src/Index.tsx): each navigation renders
  * at once, not in a React transition (Tests/Ops/E2EFixtureRouters).
  */
 createRoot(document.getElementById("root")).render(
   <BrowserRouter useTransitions={false}>
-    <Routes>
-      <PageRoute
-        path="/dashboard/:projectId/incidents/postmortems"
-        element={<Shell kind="list" />}
-      />
-      <PageRoute
-        path="/dashboard/:projectId/incidents/settings/postmortem-statuses"
-        element={<Shell kind="settings" />}
-      />
-      <PageRoute
-        path="/dashboard/:projectId/incidents/:id/postmortem"
-        element={<Shell kind="tab" />}
-      />
-    </Routes>
+    {isInAppFrame ? <AppFrame>{routes}</AppFrame> : routes}
   </BrowserRouter>,
 );

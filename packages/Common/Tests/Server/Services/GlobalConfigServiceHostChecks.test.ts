@@ -74,7 +74,7 @@ function report(source: HostChecksSource): HostChecksReport {
         level: "fix",
         component: "app",
         title: "app restarted 6 times in the last hour.",
-        fix: "Run npm run logs --services=app.",
+        fix: "Run npm run logs -- app.",
       },
     ],
     skipped: [],

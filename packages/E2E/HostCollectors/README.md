@@ -19,7 +19,7 @@ npm run test-host-collectors-ui
 
 `Fixture/server.js` bundles the production layouts and pages with esbuild, serves them with the
 same Tailwind build, `tailwind.config`, `Theme.css` and Inter production uses, and listens on
-`127.0.0.1:4371` (`HOST_COLLECTORS_FIXTURE_PORT`). No Docker, no database, no sign-in. Only the
+`127.0.0.1:4372` (`HOST_COLLECTORS_FIXTURE_PORT`). No Docker, no database, no sign-in. Only the
 `ModelAPI` / `API` data boundary and the signed-in user are replaced, and a save of a config's
 YAML is checked by the real `HostCollectorConfigPolicy`, as the server checks it, so a refused
 save shows the server's own words. A count (the hosts that run a config, those it failed on,

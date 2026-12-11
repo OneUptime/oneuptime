@@ -1631,7 +1631,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fixOn: {
       [ServerInstallKind.DockerCompose]: translationKey(
-        "Set VALKEY_APPEND_ONLY=yes in config.env and run npm start, so Valkey keeps its queued jobs across a restart. It then writes every change to a file in its volume, which takes disk space and a little latency. Read its log (npm run logs --services=valkey) for why it restarted.",
+        "Set VALKEY_APPEND_ONLY=yes in config.env and run npm start, so Valkey keeps its queued jobs across a restart. It then writes every change to a file in its volume, which takes disk space and a little latency. Read its log (npm run logs -- valkey) for why it restarted.",
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
         "Set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade, so Valkey keeps its queued jobs across a restart. It then writes every change to a volume, which wants a fast disk and adds a little latency, and its memory limit is set lower. Read the Valkey pod's events and log for why it restarted.",
@@ -1851,7 +1851,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     // On Kubernetes the chart's migrate Job runs them, not a restart (MigrateJob, #12889).
     fixOn: {
       [ServerInstallKind.DockerCompose]: translationKey(
-        "Fix what the error names, then restart OneUptime so the migration runs again: npm stop, then npm start. The app's log: npm run logs --services=app.",
+        "Fix what the error names, then restart OneUptime so the migration runs again: npm stop, then npm start. The app's log: npm run logs -- app.",
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
         "Fix what the error names, then run the migrate Job again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync. Its log: kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1.",
@@ -1873,7 +1873,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
     fixOn: {
       [ServerInstallKind.DockerCompose]: translationKey(
-        "Wait a few minutes. If they do not finish, read the app's log with npm run logs --services=app, then restart OneUptime: npm stop, then npm start.",
+        "Wait a few minutes. If they do not finish, read the app's log with npm run logs -- app, then restart OneUptime: npm stop, then npm start.",
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
         "Wait a few minutes: the migrate Job runs them. If they do not finish, read its log with kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1, then run it again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync.",

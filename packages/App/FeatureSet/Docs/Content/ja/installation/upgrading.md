@@ -87,7 +87,7 @@ kubectl get pods -n <namespace>
 @tab Docker Compose
 アプリは起動時にマイグレーションを実行します。ログを読んでから、OneUptime を再起動します:
 ```bash
-npm run logs --services=app
+npm run logs -- app
 npm stop
 npm start
 ```

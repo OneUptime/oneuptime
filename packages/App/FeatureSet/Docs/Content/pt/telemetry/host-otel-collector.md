@@ -1602,6 +1602,7 @@ Veja [Reduzindo o volume de dados coletados](#reduzindo-o-volume-de-dados-coleta
 ## Próximos passos
 
 :::cards
+- [Hosts sem agente](/docs/telemetry/hosts-agentless): Consulte hosts Linux, Windows, SNMP ou BMC bare-metal a partir de uma sonda sem nenhum agente instalado.
 - [Monitor de hosts](/docs/monitor/host-monitor): Alerte sobre CPU, memória, disco e processos.
 - [Monitor de logs](/docs/monitor/logs-monitor): Alerte sobre padrões de log, como logons com falha em uma janela de 5 minutos.
 - [Exportar para um CMDB](/docs/inventory/cmdb-sync): Envie os atributos de inventário para o seu CMDB.

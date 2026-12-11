@@ -1602,6 +1602,7 @@ sudo bash install.sh
 ## 后续步骤
 
 :::cards
+- [无需代理的主机](/docs/telemetry/hosts-agentless): 无需安装代理，通过探测器轮询 Linux、Windows、SNMP 或裸金属 BMC 主机。
 - [主机监控](/docs/monitor/host-monitor): 针对 CPU、内存、磁盘和进程发出警报。
 - [日志监控](/docs/monitor/logs-monitor): 针对日志模式发出警报，例如 5 分钟窗口内的登录失败。
 - [导出到 CMDB](/docs/inventory/cmdb-sync): 把清单属性发送到你的 CMDB。

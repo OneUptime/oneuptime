@@ -21,7 +21,7 @@ host: oneuptime.example.com
 scale: small
 ```
 
-`scale` dimensiona ogni pod e ogni volume. `small` esegue un pod per ogni servizio, per un team o una prova. `medium` ne esegue due per ogni servizio, con l'autoscaling, per la produzione. Con `scale: auto`, il chart sceglie tra i due in base ai nodi del tuo cluster. [Dimensionamento](/docs/installation/sizing) indica quanta telemetria conserva ciascuno. Senza `scale`, ogni servizio esegue un pod con poca CPU e poca memoria, e le note di installazione dicono che cosa resta escluso.
+`scale` dimensiona ogni pod e ogni volume. `small` esegue un pod per ogni servizio, per un team o una prova. `medium` ne esegue due per ogni servizio, con l'autoscaling, per la produzione. Con `scale: auto`, il chart sceglie tra i due in base ai nodi del tuo cluster. [Dimensionamento](/docs/installation/sizing) indica quanta telemetria conserva ciascuno. Senza `scale`, ogni servizio esegue un pod con poca CPU e poca memoria, e le note di installazione dicono che cosa resta escluso. Oppure lascia che uno script legga il tuo cluster e scriva `values.yaml` per te: vedi [Oppure fallo scrivere a configure.sh](#oppure-fallo-scrivere-a-configuresh).
 
 Poi installa il chart:
 
@@ -33,6 +33,38 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 **Ha funzionato quando** `kubectl get pods` mostra ogni pod `Running` e l'indirizzo apre OneUptime. La [Guida al self-hosting](/docs/installation/self-hosting-guide) prosegue da lì: HTTPS, l'account di amministrazione, poi email, SMS e chiamate.
 
 Per verificarlo dall'interno del cluster, esegui `helm test my-oneuptime --logs`. Chiede a OneUptime che cosa non va in lui, come un database che non riesce a raggiungere o una migrazione fallita, e stampa ogni problema con la sua soluzione. I passi di configurazione che un server nuovo ha ancora aperti, come l'email e HTTPS, vengono elencati e non lo fanno fallire.
+
+### Oppure fallo scrivere a configure.sh
+
+`configure.sh` legge il tuo cluster, pone le stesse domande dell'installer Docker Compose e scrive un `values.yaml` commentato per il chart:
+
+```bash
+curl -fsSLO https://helm-chart.oneuptime.com/configure.sh
+bash configure.sh
+```
+
+Chiede l'indirizzo che gli utenti apriranno; come raggiungono OneUptime (il load balancer proprio del chart, il tuo controller ingress, il tuo Gateway o una porta su ogni nodo); dove termina HTTPS (al gateway del chart con un certificato Let's Encrypt, al tuo controller ingress, Gateway o proxy, oppure da nessuna parte); la dimensione; eventuali database tuoi; e se il chart viene installato da uno strumento GitOps. Ogni domanda propone la risposta adatta al cluster letto.
+
+Legge il cluster del contesto corrente di `kubectl` con `kubectl get` e non vi modifica nulla:
+
+- i nodi, per vedere su quale cloud girano e che cosa sceglierebbe `scale: auto` da essi;
+- se un Service di tipo `LoadBalancer` riceve un indirizzo lì: i load balancer di un cloud, MetalLB o Cilium;
+- le classi ingress, i Gateway e i ClusterIssuer di cert-manager;
+- le StorageClass: quando nessuna è predefinita, lo segnala e propone quelle presenti;
+- il livello di Pod Security del namespace e se il cluster è OpenShift o GKE Autopilot;
+- se KEDA o CloudNativePG è già in esecuzione lì;
+- a cosa risolve l'indirizzo.
+
+I valori che scrive indicano con una sola parola ciascuno come gli utenti raggiungono OneUptime e dove termina TLS, `exposure` e `tls`, con un commento su ogni impostazione. Li verifica rispetto al chart con `helm template`, poi stampa il comando `helm upgrade --install` che installa OneUptime con essi. Non chiede alcuna password e non ne scrive nessuna su file. I tuoi database esterni e uno strumento GitOps che renderizza il chart con `helm template` richiedono dei Secret, e per quelli scrive `oneuptime-secrets.sh`, i comandi `kubectl create secret` da eseguire una volta prima della prima installazione.
+
+Per eseguirlo senza domande, ad esempio in CI, imposta `ONEUPTIME_HOST` e qualsiasi altra risposta come variabile; `bash configure.sh --help` le elenca:
+
+```bash
+ONEUPTIME_HOST=oneuptime.example.com ONEUPTIME_EXPOSURE=ingress \
+  ONEUPTIME_TLS=external ONEUPTIME_SCALE=medium bash configure.sh
+```
+
+Richiede `kubectl` e `helm`, e bash 3.2 o successivo, il `/bin/bash` di macOS. Senza un cluster raggiungibile, scrive i valori a partire dalle sole tue risposte.
 
 ### Creare l'account di amministrazione
 

@@ -1848,9 +1848,15 @@ Also:
 
 - **Batches:** `worker.telemetryFanInMaxBatchRows` and
   `worker.telemetryFanInMaxWaitMs` set how many rows a batch holds and how long
-  a row waits for one. With very large rows, such as log bodies of several KB,
-  lower `telemetryFanInMaxBatchRows`, so a batch sent to the writer tier stays
-  well under its 50 MB request limit.
+  a row waits for one, paired with `worker.telemetryFanInMaxBatchBytes` (32 MiB)
+  and `worker.telemetryFanInMaxPendingBytes` (128 MiB) to bound batch and buffer
+  memory under wide rows. Session replay chunks use their own row cap,
+  `worker.telemetryFanInMaxBatchRowsSessionReplay` (`2000`), because each row
+  carries a decompressed rrweb payload. With very large rows, such as log bodies
+  of several KB, lower `telemetryFanInMaxBatchRows` or
+  `telemetryFanInMaxBatchBytes`, so a batch sent to the writer tier stays well
+  under its 50 MB request limit. The same keys exist under `app:` and
+  `telemetryWriter:`.
 - **Writer memory:** `telemetryWriter.maxInflightRequests` bounds a writer
   pod's memory. Raise the pod's resources together with it.
 - **ClickHouse pools:** `worker.clickhouseMaxOpenConnections` and
@@ -1898,6 +1904,13 @@ for what each setting does.
 | `sessionReplay.trustedGeoHeader`             | The one request header, lowercased, whose country is recorded with a session, such as `cf-ipcountry` behind Cloudflare. Name it only when your edge always writes it itself. | `""` (no country) |
 | `sessionReplay.inlineStagingMaxBytes`        | Chunks up to this many bytes ride in the queue job; a larger one waits in Valkey until a worker stores it. | `65536` |
 | `sessionReplay.workerConcurrency`            | Chunks one pod decodes and stores at once.                                                           | `20` |
+
+To tune how many session replay chunks the fan-in writer puts in one ClickHouse
+insert (`TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY`, default `2000`), set
+`app.telemetryFanInMaxBatchRowsSessionReplay`,
+`worker.telemetryFanInMaxBatchRowsSessionReplay`, and
+`telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay` — see
+[Sizing ClickHouse inserts](#sizing-clickhouse-inserts).
 
 ## Private network access
 

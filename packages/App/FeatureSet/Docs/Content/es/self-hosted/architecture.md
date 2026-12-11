@@ -83,7 +83,7 @@ Cuando ningún servidor toma trabajos de una cola, sus trabajos esperan y ningun
 
 Para que un servidor vuelva a procesar las colas:
 
-- **Docker Compose:** define `DISABLE_QUEUE_WORKERS=false` en `config.env`, para que el contenedor `app` las procese. O conserva los contenedores `worker`: pon `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` y `COMPOSE_PROFILES=worker` en `config.env`, para que `npm start` y `npm run update` los conserven. Después ejecuta `npm start`. Si los contenedores `worker` se ejecutan, lee su registro con `npm run logs --services=worker`.
+- **Docker Compose:** define `DISABLE_QUEUE_WORKERS=false` en `config.env`, para que el contenedor `app` las procese. O conserva los contenedores `worker`: pon `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` y `COMPOSE_PROFILES=worker` en `config.env`, para que `npm start` y `npm run update` los conserven. Después ejecuta `npm start`. Si los contenedores `worker` se ejecutan, lee su registro con `npm run logs -- worker`.
 - **Kubernetes:** averigua por qué los pods worker no toman trabajos:
 
   ```bash
@@ -93,7 +93,7 @@ Para que un servidor vuelva a procesar las colas:
 
   Los pods que se reinician una y otra vez suelen ir cortos de memoria: aumenta `worker.resources` y después ejecuta `helm upgrade`.
 
-Cuando las colas son las que `WORKER_QUEUES=-critical` deja a los workers críticos (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` y `RecordCreatedFollowUp`), la solución nombra en su lugar a los workers críticos. En Docker Compose, comprueba que `COMPOSE_PROFILES` nombra `critical-worker`, ejecuta `npm start` y lee su registro con `npm run logs --services=critical-worker`: los trabajos de esas colas dicen ahí por qué fallan. En Kubernetes, averigua de la misma forma por qué los pods `<release>-critical-worker` no toman trabajos, y en su registro por qué fallan los trabajos de esas colas; aumenta `criticalWorker.resources` para los pods que se reinician una y otra vez. Cuando los workers críticos se retrasan, Estado de OneUptime nombra `CRITICAL_WORKER_REPLICAS` en Docker Compose, y `criticalWorker.keda.maxReplicas` o `criticalWorker.replicaCount` en Kubernetes.
+Cuando las colas son las que `WORKER_QUEUES=-critical` deja a los workers críticos (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` y `RecordCreatedFollowUp`), la solución nombra en su lugar a los workers críticos. En Docker Compose, comprueba que `COMPOSE_PROFILES` nombra `critical-worker`, ejecuta `npm start` y lee su registro con `npm run logs -- critical-worker`: los trabajos de esas colas dicen ahí por qué fallan. En Kubernetes, averigua de la misma forma por qué los pods `<release>-critical-worker` no toman trabajos, y en su registro por qué fallan los trabajos de esas colas; aumenta `criticalWorker.resources` para los pods que se reinician una y otra vez. Cuando los workers críticos se retrasan, Estado de OneUptime nombra `CRITICAL_WORKER_REPLICAS` en Docker Compose, y `criticalWorker.keda.maxReplicas` o `criticalWorker.replicaCount` en Kubernetes.
 
 Algunos servicios gestionados de Valkey y Redis no responden a `CLIENT LIST`. En ellos, OneUptime no puede contar los workers, y lo dice en lugar de dar las colas por sanas: la parte superior de **Estado de OneUptime**, `npm run doctor` y `HelmChart/Public/diagnose.sh` nombran **Workers de colas** como una comprobación que no pudo ejecutarse, y la página Colas en segundo plano muestra sus workers como desconocidos. Una cola cuyos trabajos programados van con retraso se sigue nombrando.
 
@@ -111,7 +111,7 @@ Un trabajo que no ha empezado, o que sigue fallando, es algo que arreglar cuando
 
 Un trabajo que se detuvo vuelve a ejecutarse en cuanto vuelve su programación: cada servidor que procesa las colas vuelve a poner sus programaciones al arrancar, cuando vuelve su conexión con Valkey, y en los dos minutos siguientes a que Valkey pierda una mientras se ejecuta, por un `FLUSHALL`, por un desalojo cuando su `maxmemory-policy` no es `noeviction`, o por una eliminación en el panel de colas. Registra como error cada programación que vuelve a poner, con `was missing from Valkey and was added again`. Para ver por qué falla un trabajo, busca el nombre del trabajo en el registro de esos servidores:
 
-- **Docker Compose:** `npm run logs --services=app`, o `npm run logs --services=worker` cuando los contenedores `worker` procesan las colas.
+- **Docker Compose:** `npm run logs -- app`, o `npm run logs -- worker` cuando los contenedores `worker` procesan las colas.
 - **Kubernetes:** `kubectl logs deploy/<release>-app`, o `kubectl logs deploy/<release>-worker` cuando `worker.enabled` está definido.
 
 ### Cuando los trabajos en segundo plano siguen fallando

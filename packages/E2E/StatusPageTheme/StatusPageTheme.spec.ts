@@ -9,7 +9,7 @@ import {
   TestInfo,
 } from "@playwright/test";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A status page's theme, in a real browser, on the real status page: its own
@@ -1500,16 +1500,18 @@ test.describe("the SSO page", () => {
 
     await expect(providers).toHaveCount(3);
 
-    const boxes: Array<{
-      x: number;
-      y: number;
-      width: number;
-      height: number;
-    }> = [];
-
-    for (let index: number = 0; index < 3; index++) {
-      boxes.push((await providers.nth(index).boundingBox())!);
-    }
+    const [firstProvider, secondProvider, thirdProvider, back] =
+      (await boxesInOneFrame([
+        providers.nth(0),
+        providers.nth(1),
+        providers.nth(2),
+        page.getByRole("link", { name: "Sign in with password" }),
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
+    const boxes: Array<FrameBox> = [
+      firstProvider,
+      secondProvider,
+      thirdProvider,
+    ];
 
     // As far apart from one list to the other as within one.
     const firstGap: number = boxes[1]!.y - (boxes[0]!.y + boxes[0]!.height);
@@ -1519,10 +1521,6 @@ test.describe("the SSO page", () => {
     expect(secondGap).toBeLessThan(16);
 
     // Every card as wide as Sign in with password, in line with it.
-    const back: { x: number; width: number } = (await page
-      .getByRole("link", { name: "Sign in with password" })
-      .boundingBox())!;
-
     for (const box of boxes) {
       expect(Math.abs(box.x - back.x)).toBeLessThanOrEqual(1);
       expect(Math.abs(box.width - back.width)).toBeLessThanOrEqual(1);

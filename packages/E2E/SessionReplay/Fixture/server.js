@@ -16,9 +16,11 @@ const port = Number(process.env.SESSION_REPLAY_FIXTURE_PORT || 4212);
  * different site, so the replay document, which is the Dashboard's origin,
  * fetches the recorded page's images, stylesheet and fonts cross-site, as
  * it does from a real recorded site. Bound to 127.0.0.1 like the page;
- * Chromium reaches localhost there.
+ * Chromium reaches localhost there. On a port no other suite uses
+ * (Tests/Ops/E2EConfigsReadTheirFixturePorts.test.js): the config does not
+ * wait on it, so Scripts/RunUiSuites.js cannot keep another suite off it.
  */
-const assetPort = Number(process.env.SESSION_REPLAY_ASSET_PORT || 4213);
+const assetPort = Number(process.env.SESSION_REPLAY_ASSET_PORT || 4215);
 const assetOrigin = `http://localhost:${assetPort}`;
 const config = createConfig({
   serviceName: "session-replay-fixture",

@@ -681,6 +681,7 @@ export default class AiFirstResponderEligibility {
             _id: QueryHelper.any(Array.from(new Set(alertIds))),
             monitorId: data.monitorId,
           },
+          upTo: 1,
           props: { isRoot: true },
         })
       ).toNumber() > 0

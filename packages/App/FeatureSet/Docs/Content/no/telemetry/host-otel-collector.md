@@ -1602,6 +1602,7 @@ Se [Redusere mengden data som samles inn](#redusere-mengden-data-som-samles-inn)
 ## Neste trinn
 
 :::cards
+- [Verter uten agent](/docs/telemetry/hosts-agentless): Hent data fra Linux-, Windows-, SNMP- eller bare-metal BMC-verter fra en sonde uten at en agent er installert.
 - [Verts-monitor](/docs/monitor/host-monitor): Varsle på CPU, minne, disk og prosesser.
 - [Logg-monitor](/docs/monitor/logs-monitor): Varsle på loggmønstre, som mislykkede pålogginger i et 5-minutters vindu.
 - [Eksportere til en CMDB](/docs/inventory/cmdb-sync): Send inventarattributtene videre til CMDB-en din.

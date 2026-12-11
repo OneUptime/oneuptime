@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-La chaîne de connexion : `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime lit `pg_class`, `pg_stat_user_tables` et `pg_attribute` : une table a changé quand ses compteurs d'insertions, de mises à jour ou de suppressions ont bougé, et a été lue quand ses compteurs de parcours ont bougé.
+Nécessite PostgreSQL 10 ou une version ultérieure. La chaîne de connexion : `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime lit `pg_class`, `pg_stat_user_tables` et `pg_attribute` : une table a changé quand ses compteurs d'insertions, de mises à jour ou de suppressions ont bougé, et a été lue quand ses compteurs de parcours ont bougé.
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` permet à OneUptime de voir les écritures et les lectures entre deux collectes ; sans lui, `information_schema.TABLES` indique tout de même quand chaque table a changé pour la dernière fois. Nommez une base de données pour ne surveiller qu'elle, ou omettez-la (et accordez les droits sur `*.*` au lieu de `orders.*`) pour surveiller toutes les bases de données que le compte peut lire, sauf celles du serveur.
+Nécessite MySQL 5.7 ou une version ultérieure, ou MariaDB 10.1 ou une version ultérieure. `performance_schema` permet à OneUptime de voir les écritures et les lectures entre deux collectes ; sans lui, `information_schema.TABLES` indique tout de même quand chaque table a changé pour la dernière fois. Nommez une base de données pour ne surveiller qu'elle, ou omettez-la (et accordez les droits sur `*.*` au lieu de `orders.*`) pour surveiller toutes les bases de données que le compte peut lire, sauf celles du serveur.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-Oracle est lu par son propre protocole, sans client Oracle à installer : `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. L'utilisateur voit les tables qu'il peut lire : accordez `READ` sur chaque table à surveiller, ce qui lui permet de les interroger sans jamais les verrouiller ni les modifier. `SELECT_CATALOG_ROLE` permet à OneUptime de lire la taille de chaque table, et `ALL_TAB_MODIFICATIONS` donne les inserts, updates et deletes de chaque table depuis ses dernières statistiques, et quand elle a changé pour la dernière fois.
+Nécessite Oracle Database 12.1 ou une version ultérieure. Oracle est lu par son propre protocole, sans client Oracle à installer : `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. L'utilisateur voit les tables qu'il peut lire : accordez `READ` sur chaque table à surveiller, ce qui lui permet de les interroger sans jamais les verrouiller ni les modifier. `SELECT_CATALOG_ROLE` permet à OneUptime de lire la taille de chaque table, et `ALL_TAB_MODIFICATIONS` donne les inserts, updates et deletes de chaque table depuis ses dernières statistiques, et quand elle a changé pour la dernière fois.
 @tab Amazon Athena
 Une base de données Glue est une base de données. Ses tables et vues, leurs colonnes et statistiques, et le dernier commit de chaque table Iceberg viennent de l'API du Glue Data Catalog, qui ne lit aucune donnée et ne coûte rien. Les contrôles s'exécutent comme des requêtes Athena dans le workgroup que vous indiquez. Connectez-vous avec les clés d'un utilisateur ou d'un rôle IAM autorisé à appeler `glue:GetDatabase` et `glue:GetTables` et, pour les contrôles, à exécuter des requêtes Athena dans le workgroup avec un accès en lecture aux données des tables :
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-MongoDB est lu par son propre pilote : `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`, ou `mongodb://` avec les hôtes d'un replica set. Une base nommée dans le chemin est la seule surveillée ; sans elle, chaque base que l'utilisateur peut lire est surveillée, et `{ role: "read", db: "orders" }` à la place de `readAnyDatabase` le limite à une seule. Les documents, la taille et les écritures de chaque collection viennent de `$collStats`, et le moment où elle a reçu son dernier document, de son `_id` le plus récent. Ses champs viennent du schéma JSON de son validateur, ou sinon des noms et types des champs de ses 100 documents les plus récents, calculés dans la base pour qu'aucune valeur n'en sorte. Les documents sont lus sur un secondaire quand il y en a un, et un contrôle personnalisé est un pipeline d'agrégation, en JSON.
+Nécessite MongoDB 4.4 ou une version ultérieure. MongoDB est lu par son propre pilote : `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`, ou `mongodb://` avec les hôtes d'un replica set. Une base nommée dans le chemin est la seule surveillée ; sans elle, chaque base que l'utilisateur peut lire est surveillée, et `{ role: "read", db: "orders" }` à la place de `readAnyDatabase` le limite à une seule. Les documents, la taille et les écritures de chaque collection viennent de `$collStats`, et le moment où elle a reçu son dernier document, de son `_id` le plus récent. Ses champs viennent du schéma JSON de son validateur, ou sinon des noms et types des champs de ses 100 documents les plus récents, calculés dans la base pour qu'aucune valeur n'en sorte. Les documents sont lus sur un secondaire quand il y en a un, et un contrôle personnalisé est un pipeline d'agrégation, en JSON.
 @tab Microsoft Dataverse
 OneUptime se connecte à l'environnement en tant qu'application. Inscrivez-en une dans Microsoft Entra ID et donnez-lui un secret client. Ajoutez-la ensuite à l'environnement en tant qu'utilisateur d'application : dans le Power Platform admin center, ouvrez l'environnement, puis **Settings** > **Users + permissions** > **Application users** > **New app user**. Donnez-lui un rôle de sécurité qui peut lire les tables que vous surveillez.
 

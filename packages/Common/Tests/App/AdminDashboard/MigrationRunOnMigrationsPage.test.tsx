@@ -232,7 +232,7 @@ describe("the latest run, as the Migrations page draws it", () => {
     expect(stopped).toContain("restart the app");
     // Docker Compose's way, then Kubernetes', naming the pod it shows.
     expect(stopped).toContain(
-      "npm run logs --services=app, then npm stop and npm start",
+      "npm run logs -- app, then npm stop and npm start",
     );
     expect(stopped).toContain(
       "kubectl describe pod on the pod under Applied by, then kubectl rollout restart on the app's Deployment",
@@ -306,7 +306,7 @@ describe("the latest run, as the Migrations page draws it", () => {
     ]) {
       expect(
         getMigrationRunStoppedWords(MigrationRunRunner.AppBoot, installKind),
-      ).toContain("npm run logs --services=app, then npm stop and npm start");
+      ).toContain("npm run logs -- app, then npm stop and npm start");
     }
   });
 

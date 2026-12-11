@@ -24,6 +24,7 @@ import {
   isNonActionableIngestError,
   logMonitorEvaluationError,
 } from "Common/Server/Utils/Monitor/NonActionableIngestError";
+import IncomingRequestKnownKeyStore from "Common/Server/Utils/Monitor/IncomingRequestKnownKeyStore";
 import IncomingRequestReceivedAtStore from "Common/Server/Utils/Monitor/IncomingRequestReceivedAtStore";
 import MonitorHeartbeatState, {
   HeartbeatKind,
@@ -100,6 +101,20 @@ const checkHeartbeatPage: (
   monitors: Array<Monitor>,
   context: MonitorSweepPageContext,
 ): Promise<void> => {
+  if (monitors.length > 0 && context.isAcquired()) {
+    /*
+     * Keep every enabled Incoming Request monitor's URL key registered as
+     * known at the ingest edge in one pipelined Redis round trip — including
+     * monitors with no Incoming Request time-window criteria (which are
+     * skipped below and never enter IncomingRequestReceivedAtStore).
+     */
+    await IncomingRequestKnownKeyStore.rememberBatch(
+      monitors.map((monitor: Monitor): ObjectID | undefined => {
+        return monitor.incomingRequestSecretKey;
+      }),
+    );
+  }
+
   const monitorsWithSteps: Array<Monitor> = monitors.filter(
     (monitor: Monitor): boolean => {
       if (!monitor.monitorSteps || !monitor.id) {
@@ -139,6 +154,9 @@ const checkHeartbeatPage: (
     await forEachWithConcurrency<Monitor>({
       items: monitorsToStamp,
       concurrency: MONITOR_SWEEP_CONCURRENCY,
+      shouldStop: (): boolean => {
+        return !context.isAcquired();
+      },
       /*
        * A monitor whose stamp could not be written is not evaluated this
        * sweep, and fails the run (#13052).
@@ -147,9 +165,6 @@ const checkHeartbeatPage: (
       what: "status check time writes",
       isExpected: isNonActionableIngestError,
       work: async (monitor: Monitor): Promise<void> => {
-        if (!context.isAcquired()) {
-          return;
-        }
         await MonitorService.updateColumnsByIdWithoutHooks({
           id: monitor.id!,
           data: {
@@ -390,6 +405,9 @@ const checkHeartbeatPage: (
   }>({
     items: dueCandidates,
     concurrency: MONITOR_SWEEP_CONCURRENCY,
+    shouldStop: (): boolean => {
+      return !context.isAcquired();
+    },
     /*
      * A monitor whose evaluation failed fails the run, once the others were
      * evaluated (#13052); one refused because it stopped being monitored
@@ -402,9 +420,6 @@ const checkHeartbeatPage: (
       monitor: Monitor;
       request: IncomingMonitorRequest;
     }): Promise<void> => {
-      if (!context.isAcquired()) {
-        return;
-      }
       logger.debug(
         `Processing incoming request monitor: ${candidate.monitor.id?.toString()}`,
       );

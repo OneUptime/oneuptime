@@ -87,7 +87,7 @@ kubectl get pods -n <namespace>
 @tab Docker Compose
 Приложение выполняет миграции при запуске. Прочитайте его журнал, затем перезапустите OneUptime:
 ```bash
-npm run logs --services=app
+npm run logs -- app
 npm stop
 npm start
 ```

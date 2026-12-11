@@ -47,6 +47,12 @@ interface SecretFlagsUpdate {
 
 interface ProfileWriteCarryForward {
   flagUpdates?: Array<SecretFlagsUpdate> | undefined;
+  /*
+   * A create's presence flags, decided from the secrets as sent (by the
+   * time the record is written they are encrypted) and written once the
+   * create has passed its permission checks (onCreatePermitted).
+   */
+  createFlags?: Partial<Model> | undefined;
 }
 
 type DataRecord = Record<string, unknown>;
@@ -153,26 +159,37 @@ export class Service extends DatabaseService<Model> {
       throw new BadDataException(validationError);
     }
 
-    // Set server-maintained presence flags on initial create.
-    createBy.data.isPasswordSet = isNonEmptyString(createBy.data.password);
-    createBy.data.isSshPrivateKeySet = isNonEmptyString(
-      createBy.data.sshPrivateKey,
-    );
-    createBy.data.isSshPassphraseSet = isNonEmptyString(
-      createBy.data.sshPassphrase,
-    );
-    createBy.data.isSnmpCommunitySet = isNonEmptyString(
-      createBy.data.snmpCommunity,
-    );
-    createBy.data.isSnmpV3AuthKeySet = isNonEmptyString(
-      createBy.data.snmpV3AuthKey,
-    );
-    createBy.data.isSnmpV3PrivKeySet = isNonEmptyString(
-      createBy.data.snmpV3PrivKey,
-    );
-    createBy.data.credentialsUpdatedAt = OneUptimeDate.getCurrentDate();
+    /*
+     * The server-maintained presence flags, decided here from the secrets as
+     * sent and written in onCreatePermitted: no caller may create them, and
+     * stamped here they were held against the caller's column permissions,
+     * refusing every profile the dashboard saved, its project owner's
+     * included (HookWritesCallersMayMake).
+     */
+    const carryForward: ProfileWriteCarryForward = {
+      createFlags: {
+        isPasswordSet: isNonEmptyString(createBy.data.password),
+        isSshPrivateKeySet: isNonEmptyString(createBy.data.sshPrivateKey),
+        isSshPassphraseSet: isNonEmptyString(createBy.data.sshPassphrase),
+        isSnmpCommunitySet: isNonEmptyString(createBy.data.snmpCommunity),
+        isSnmpV3AuthKeySet: isNonEmptyString(createBy.data.snmpV3AuthKey),
+        isSnmpV3PrivKeySet: isNonEmptyString(createBy.data.snmpV3PrivKey),
+        credentialsUpdatedAt: OneUptimeDate.getCurrentDate(),
+      },
+    };
 
-    return { createBy, carryForward: null };
+    return { createBy, carryForward };
+  }
+
+  // The presence flags onBeforeCreate decided, once the create is permitted.
+  @CaptureSpan()
+  protected override async onCreatePermitted(
+    onCreate: OnCreate<Model>,
+  ): Promise<void> {
+    const carry: ProfileWriteCarryForward | null =
+      (onCreate.carryForward as ProfileWriteCarryForward | null) || null;
+
+    Object.assign(onCreate.createBy.data, carry?.createFlags || {});
   }
 
   @CaptureSpan()

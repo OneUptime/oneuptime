@@ -7,6 +7,12 @@ const WIDE_VIEWPORT: { width: number; height: number } = {
   height: 1200,
 };
 
+/*
+ * SLO_BURN_RATE_FIXTURE_PORT moves the fixture off 4213: the server and
+ * this config alike (Tests/Ops/E2EConfigsReadTheirFixturePorts.test.js).
+ */
+const port: string = process.env["SLO_BURN_RATE_FIXTURE_PORT"] || "4213";
+
 export default defineConfig({
   testDir: "./SloBurnRate",
   testMatch: "**/*.spec.ts",
@@ -30,7 +36,7 @@ export default defineConfig({
     },
   ],
   use: {
-    baseURL: "http://127.0.0.1:4213",
+    baseURL: `http://127.0.0.1:${port}`,
     viewport: WIDE_VIEWPORT,
     timezoneId: "UTC",
     locale: "en-GB",
@@ -40,7 +46,7 @@ export default defineConfig({
   webServer: {
     command: "node SloBurnRate/Fixture/server.js",
     cwd: path.resolve(__dirname),
-    url: "http://127.0.0.1:4213",
+    url: `http://127.0.0.1:${port}`,
     timeout: 300000,
     reuseExistingServer: !process.env["CI"],
   },

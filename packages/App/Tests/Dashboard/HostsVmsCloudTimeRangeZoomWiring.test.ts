@@ -230,7 +230,7 @@ describe.each([
 
 describe("section hints on the pages with rows of chart cards", () => {
   test.each([
-    ["Pages/Host/View/Overview.tsx", 2],
+    ["Pages/Host/View/Overview.tsx", 3],
     ["Pages/Host/View/ProcessView.tsx", 1],
     ["Pages/Host/View/ServiceView.tsx", 1],
     ["Pages/Host/View/SystemdUnitView.tsx", 1],

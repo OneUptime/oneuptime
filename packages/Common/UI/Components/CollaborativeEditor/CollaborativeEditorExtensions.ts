@@ -1,6 +1,9 @@
+import { CaretBelowPageHeader } from "./CaretBelowPageHeader";
+import { isCaretInSight } from "./InSight";
 import { KeepCaretInPlace } from "./KeepCaretInPlace";
 import SuggestionMenuStore, {
   SuggestionCaretRect,
+  SuggestionMenuState,
 } from "./SuggestionMenuStore";
 import { COLLABORATIVE_DOCUMENT_FIELD } from "../../../Utils/CollaborativeDocument/DocumentJson";
 import { parseMarkdownImageSize } from "../../../Utils/Markdown/MarkdownImageSize";
@@ -58,7 +61,8 @@ export type {
  *     was left on, moves with them, and is never published;
  *   - everyone else's cursor and selection, in their colour, with their name;
  *   - the writer's own line kept where it is on the screen while others
- *     write above it (KeepCaretInPlace).
+ *     write above it (KeepCaretInPlace), and brought into view below the
+ *     page's sticky header, not under it (CaretBelowPageHeader).
  */
 
 export interface MentionCandidate {
@@ -175,6 +179,10 @@ export const MENTION_PLUGIN_KEY: PluginKey = new PluginKey("mention");
  * new ones are on their way, so the menu keeps those it shows (#13584) -
  * where the caret is now, read again as the page scrolls, the editor the
  * menu belongs to, and how to put the menu away as Escape does (#13598).
+ *
+ * A menu is drawn only while its "/" or "@" can be seen (#13602). An arrow
+ * moving through one scrolled out of sight brings them back into view, as
+ * typing does, so the pick it moves is seen as it moves.
  */
 export const createSuggestionRenderer: <T>(
   store: SuggestionMenuStore<T>,
@@ -213,7 +221,20 @@ export const createSuggestionRenderer: <T>(
       onStart: show,
       onUpdate: show,
       onKeyDown: (props: SuggestionKeyDownProps): boolean => {
-        return store.handleKey(props.event.key);
+        const isAnswered: boolean = store.handleKey(props.event.key);
+        const key: string = props.event.key;
+
+        if (isAnswered && (key === "ArrowDown" || key === "ArrowUp")) {
+          const shown: SuggestionMenuState<T> = store.getState();
+          const caret: SuggestionCaretRect | null =
+            shown.getCaret?.() || shown.caret;
+
+          if (caret && shown.owner && !isCaretInSight(caret, shown.owner)) {
+            props.view.dispatch(props.view.state.tr.scrollIntoView());
+          }
+        }
+
+        return isAnswered;
       },
       onExit: (): void => {
         store.close();
@@ -319,6 +340,8 @@ interface PageEscapeOptions {
  * those lists, which take an Escape while they are open, and true only when
  * the page used it - one Escape never does two things. The menu over
  * selected words takes its Escape before the editor hears it (SelectionMenu).
+ * A list or that menu whose words are out of sight takes none (#13602): a
+ * hidden list is put away as the Escape passes on to here (SuggestionMenu).
  */
 export const PageEscape: Extension<PageEscapeOptions> =
   Extension.create<PageEscapeOptions>({
@@ -489,6 +512,7 @@ export const buildCollaborativeEditorExtensions: (
   }
 
   extensions.push(KeepCaretInPlace);
+  extensions.push(CaretBelowPageHeader);
 
   return extensions;
 };

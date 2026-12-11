@@ -1,13 +1,14 @@
 import AppLink from "../AppLink/AppLink";
 import CopyableCommand from "../SetupGuide/CopyableCommand";
+import { formatCompactDuration } from "../../Utils/Milliseconds";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Host from "Common/Models/DatabaseModels/Host";
 import HostConnectionTest from "Common/Models/DatabaseModels/HostConnectionTest";
 import HostCredentialProfile from "Common/Models/DatabaseModels/HostCredentialProfile";
 import Probe from "Common/Models/DatabaseModels/Probe";
-import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import HostCollectionErrorCode, {
   HostCollectionErrorUtil,
 } from "Common/Types/HostCollection/HostCollectionErrorCode";
@@ -21,22 +22,37 @@ import {
   HostPresentedIdentity,
 } from "Common/Types/HostCollection/HostProbeCollection";
 import IconProp from "Common/Types/Icon/IconProp";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 import ObjectID from "Common/Types/ObjectID";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
+import Dropdown, {
+  DropdownOption,
+  DropdownValue,
+} from "Common/UI/Components/Dropdown/Dropdown";
+import {
+  findDropdownOption,
+  getNamedDropdownOption,
+  readPickedDropdownValue,
+} from "Common/UI/Components/Dropdown/DropdownChoices";
 import FoldedSection from "Common/UI/Components/FoldedSection/FoldedSection";
+import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/FoldedSection/FoldedSectionTitles";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -59,69 +75,91 @@ interface ProtocolCardInfo {
 const PROTOCOL_CARDS: Array<ProtocolCardInfo> = [
   {
     protocol: HostCollectionProtocol.SSH,
-    title: "Linux / BSD (SSH)",
-    subtitle:
+    title: translationKey("Linux / BSD (SSH)"),
+    subtitle: translationKey(
       "Read-only /proc, disks, top processes, and systemd units over SSH (port 22). No sudo.",
+    ),
     icon: IconProp.Terminal,
-    setupTitle: "Create a read-only Linux monitoring user (no sudo)",
+    setupTitle: translationKey(
+      "Create a read-only Linux monitoring user (no sudo)",
+    ),
     setupCommand:
       "sudo useradd -r -m -s /bin/sh oneuptime && sudo install -d -m 700 -o oneuptime -g oneuptime /home/oneuptime/.ssh && echo '<YOUR_PUBLIC_KEY>' | sudo tee /home/oneuptime/.ssh/authorized_keys >/dev/null && sudo chmod 600 /home/oneuptime/.ssh/authorized_keys && sudo chown oneuptime:oneuptime /home/oneuptime/.ssh/authorized_keys",
-    setupNote:
+    setupNote: translationKey(
       "OneUptime reads /proc, df, and systemctl list-units only — no sudo or root privileges required.",
+    ),
   },
   {
     protocol: HostCollectionProtocol.WinRM,
-    title: "Windows (WinRM / WMI)",
-    subtitle:
+    title: translationKey("Windows (WinRM / WMI)"),
+    subtitle: translationKey(
       "Read-only WMI queries over HTTPS (port 5986) for CPU, RAM, disks, and Windows services.",
+    ),
     icon: IconProp.ComputerDesktop,
-    setupTitle:
+    setupTitle: translationKey(
       "Enable WinRM HTTPS and grant read-only WMI access (PowerShell)",
+    ),
     setupCommand:
       'winrm quickconfig -transport:https -quiet; Add-LocalGroupMember -Group "WinRMRemoteWMIUsers__" -Member "oneuptime"; Add-LocalGroupMember -Group "Performance Monitor Users" -Member "oneuptime"',
-    setupNote:
+    setupNote: translationKey(
       "Uses read-only WS-Man WQL queries (never runs PowerShell or cmd.exe). Grant Read + Remote Enable on WMI root\\cimv2.",
+    ),
   },
   {
     protocol: HostCollectionProtocol.SNMP,
-    title: "SNMP (v2c / v3)",
-    subtitle:
+    title: translationKey("SNMP (v2c / v3)"),
+    subtitle: translationKey(
       "Poll HOST-RESOURCES-MIB, UCD-SNMP-MIB, and IF-MIB for legacy OSes, NAS, and appliances.",
+    ),
     icon: IconProp.Signal,
-    setupTitle: "Install read-only snmpd (Debian / Ubuntu)",
+    setupTitle: translationKey("Install read-only snmpd (Debian / Ubuntu)"),
     setupCommand:
       "sudo apt-get update && sudo apt-get install -y snmpd && sudo systemctl enable --now snmpd",
-    setupNote:
+    setupNote: translationKey(
       "SNMPv3 with authPriv is recommended. Allow UDP port 161 from your OneUptime Probe.",
+    ),
   },
   {
     protocol: HostCollectionProtocol.Redfish,
-    title: "Bare-Metal BMC (Redfish)",
-    subtitle:
+    title: translationKey("Bare-Metal BMC (Redfish)"),
+    subtitle: translationKey(
       "Out-of-band power, thermal, fan, PSU, and physical drive health for iDRAC, HPE iLO, Supermicro, XCC.",
-    icon: IconProp.CpuChip,
-    setupTitle: "Create a ReadOnly Redfish user on your BMC",
+    ),
+    icon: IconProp.CPUChip,
+    setupTitle: translationKey("Create a ReadOnly Redfish user on your BMC"),
     setupCommand:
       "# In Dell iDRAC, HPE iLO, Supermicro, or Lenovo XCC:\n# 1. Enable Redfish API over HTTPS (TCP 443)\n# 2. Create a local user with the ReadOnly role",
-    setupNote:
+    setupNote: translationKey(
       "Monitors bare-metal hardware even when the operating system is crashed or powered off.",
+    ),
   },
 ];
 
 const TEST_POLL_INTERVAL_MS: number = 1500;
 const TEST_POLL_MAX_ATTEMPTS: number = 30;
 
-function formatBytesGiB(bytes: number | undefined): string {
+export function formatBytesGiB(
+  bytes: number | undefined,
+  language?: string | undefined,
+): string {
   if (!bytes || bytes <= 0) {
     return "";
   }
 
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GiB`;
+  const figure: string = formatReaderFigure(bytes / (1024 * 1024 * 1024), {
+    decimals: 1,
+    language,
+  });
+
+  return `${figure}${NO_BREAK_SPACE}GiB`;
 }
 
 const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
   props: AddAgentlessHostFormProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
+  const probeInputId: string = useId();
+  const profileInputId: string = useId();
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
 
   const [protocol, setProtocol] = useState<HostCollectionProtocol>(
@@ -182,7 +220,6 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
         select: {
           _id: true,
           name: true,
-          isGlobalProbe: true,
         },
         sort: {},
       }),
@@ -232,7 +269,12 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
     return () => {
       isActive = false;
     };
-  }, [projectId]);
+    /*
+     * The project by its id: getCurrentProjectId() makes a new ObjectID on
+     * every render, and with it here the lists this sets drew the form
+     * again and asked for them again, without end.
+     */
+  }, [projectId?.toString()]);
 
   const matchingProfiles: Array<HostCredentialProfile> = useMemo(() => {
     return profiles.filter((p: HostCredentialProfile): boolean => {
@@ -324,13 +366,14 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
         testModel.trustedIdentityFingerprint = fp;
       }
 
-      const created: HTTPResponse<HostConnectionTest> =
+      const createdTest: HostConnectionTest = (
         await ModelAPI.create<HostConnectionTest>({
           model: testModel,
           modelType: HostConnectionTest,
-        });
+        })
+      ).data as HostConnectionTest;
 
-      const createdId: ObjectID | null = created.data.id;
+      const createdId: ObjectID | null = createdTest.id;
 
       if (!createdId) {
         setIsTesting(false);
@@ -355,7 +398,8 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
                 errorMessage: true,
                 summary: true,
                 presentedIdentity: true,
-                durationInMs: true,
+                startedAt: true,
+                completedAt: true,
               },
             });
 
@@ -451,18 +495,65 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
         host.trustedIdentityFingerprint = trustedFingerprint.trim();
       }
 
-      const created: HTTPResponse<Host> = await ModelAPI.create<Host>({
-        model: host,
-        modelType: Host,
-      });
+      const createdHost: Host = (
+        await ModelAPI.create<Host>({
+          model: host,
+          modelType: Host,
+        })
+      ).data as Host;
 
       setIsSaving(false);
-      props.onHostCreated?.(created.data);
+      props.onHostCreated?.(createdHost);
     } catch (err) {
       setFormError(API.getFriendlyMessage(err));
       setIsSaving(false);
     }
   };
+
+  const probeOptions: Array<DropdownOption> = useMemo(() => {
+    return probes.map((p: Probe): DropdownOption => {
+      const id: string = p._id?.toString() || "";
+      return getNamedDropdownOption(id, p.name || id);
+    });
+  }, [probes]);
+
+  const profileOptions: Array<DropdownOption> = useMemo(() => {
+    return matchingProfiles.map(
+      (profile: HostCredentialProfile): DropdownOption => {
+        const id: string = profile._id?.toString() || "";
+        const label: string = profile.username
+          ? `${profile.name || id} (${profile.username})`
+          : profile.name || id;
+        return getNamedDropdownOption(id, label);
+      },
+    );
+  }, [matchingProfiles]);
+
+  const noProbesText: string = translator.translateTemplate(
+    "No project probes found",
+  );
+  const noProfilesText: string = translator.translateTemplate(
+    "No {{protocol}} credential profiles yet",
+    { protocol },
+  );
+
+  const pollIntervalText: string = formatCompactDuration(translator, {
+    minutes: intervalMinutes,
+  });
+  const moreFieldsSummary: string =
+    HostCollectionProtocolUtil.supportsIdentityPinning(protocol) &&
+    trustedFingerprint
+      ? translator.translateTemplate(
+          "Port {{port}}, poll every {{interval}}, fingerprint pinned",
+          {
+            port: String(port),
+            interval: pollIntervalText,
+          },
+        )
+      : translator.translateTemplate("Port {{port}}, poll every {{interval}}", {
+          port: String(port),
+          interval: pollIntervalText,
+        });
 
   const presentedIdentity: HostPresentedIdentity | undefined =
     testResult?.presentedIdentity;
@@ -481,7 +572,7 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
       {/* Step 1: Protocol selector */}
       <div>
         <div className="mb-2 text-sm font-medium text-gray-900">
-          Choose protocol
+          {translator.translateText("Choose protocol")}
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {PROTOCOL_CARDS.map((card: ProtocolCardInfo): ReactElement => {
@@ -510,10 +601,10 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
                 />
                 <div className="min-w-0">
                   <div className="text-sm font-medium text-gray-900">
-                    {card.title}
+                    {translator.translateText(card.title)}
                   </div>
                   <div className="mt-0.5 text-xs text-gray-600">
-                    {card.subtitle}
+                    {translator.translateText(card.subtitle)}
                   </div>
                 </div>
               </button>
@@ -521,17 +612,21 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
           })}
         </div>
         <p className="mt-2 text-xs text-gray-500">
-          Prefer cloud or hypervisor discovery without per-host credentials?
-          Connect AWS / Azure / GCP under{" "}
-          <AppLink
-            to={RouteUtil.populateRouteParams(
-              RouteMap[PageMap.CLOUD_ACCOUNTS] as Route,
-            )}
-            className="font-medium text-indigo-600 hover:underline"
-          >
-            Cloud Accounts
-          </AppLink>{" "}
-          or VMware / OpenStack under Infrastructure.
+          <TranslatedSentence
+            template="Prefer cloud or hypervisor discovery without per-host credentials? Connect AWS / Azure / GCP under {{cloudAccounts}} or VMware / OpenStack under Infrastructure."
+            slots={{
+              cloudAccounts: (
+                <AppLink
+                  to={RouteUtil.populateRouteParams(
+                    RouteMap[PageMap.CLOUD_ACCOUNTS] as Route,
+                  )}
+                  className="font-medium text-indigo-600 hover:underline"
+                >
+                  {translator.translateTemplate("Cloud Accounts")}
+                </AppLink>
+              ),
+            }}
+          />
         </p>
       </div>
 
@@ -539,7 +634,7 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div>
           <label className="block text-sm font-medium text-gray-700">
-            Host Address (IP or DNS)
+            {translator.translateText("Host Address (IP or DNS)")}
           </label>
           <input
             type="text"
@@ -547,14 +642,16 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
               setAddress(e.target.value);
             }}
-            placeholder="10.0.1.25 or web-01.internal"
+            placeholder={translator.translateText(
+              "10.0.1.25 or web-01.internal",
+            )}
             className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
           />
         </div>
 
         <div>
           <label className="block text-sm font-medium text-gray-700">
-            Display Name (Optional)
+            {translator.translateText("Display Name (Optional)")}
           </label>
           <input
             type="text"
@@ -562,47 +659,57 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
               setName(e.target.value);
             }}
-            placeholder="Production Web 01"
+            placeholder={translator.translateText("Production Web 01")}
             className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
           />
         </div>
 
         <div>
-          <label className="block text-sm font-medium text-gray-700">
-            Probe
-          </label>
-          <select
-            value={probeId}
-            disabled={isLoadingOptions}
-            onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-              setProbeId(e.target.value);
-            }}
-            className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
+          <label
+            htmlFor={probeInputId}
+            className="block text-sm font-medium text-gray-700"
           >
-            {probes.length === 0 ? (
-              <option value="">No project probes found</option>
-            ) : (
-              probes.map((p: Probe): ReactElement => {
-                return (
-                  <option
-                    key={p._id?.toString()}
-                    value={p._id?.toString() || ""}
-                  >
-                    {p.name || p._id?.toString()}
-                  </option>
-                );
-              })
-            )}
-          </select>
+            {translator.translateText("Probe")}
+          </label>
+          <div className="mt-1">
+            <Dropdown
+              inputId={probeInputId}
+              dataTestId="agentless-probe-dropdown"
+              options={probeOptions}
+              value={findDropdownOption(probeOptions, probeId)}
+              isLoading={isLoadingOptions}
+              disabled={isLoadingOptions}
+              isClearable={false}
+              placeholder={
+                probes.length === 0
+                  ? noProbesText
+                  : translator.translateText("Select a probe")
+              }
+              isPlaceholderTranslated={true}
+              noOptionsMessage={(): string => {
+                return noProbesText;
+              }}
+              onChange={(
+                next: DropdownValue | Array<DropdownValue> | null,
+              ): void => {
+                setProbeId(readPickedDropdownValue(next) || "");
+              }}
+            />
+          </div>
           <p className="mt-1 text-xs text-gray-500">
-            Must be able to reach this host over your network.
+            {translator.translateText(
+              "Must be able to reach this host over your network.",
+            )}
           </p>
         </div>
 
         <div>
           <div className="flex items-center justify-between">
-            <label className="block text-sm font-medium text-gray-700">
-              Credential Profile
+            <label
+              htmlFor={profileInputId}
+              className="block text-sm font-medium text-gray-700"
+            >
+              {translator.translateText("Credential Profile")}
             </label>
             <AppLink
               to={RouteUtil.populateRouteParams(
@@ -610,35 +717,34 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
               )}
               className="text-xs font-medium text-indigo-600 hover:underline"
             >
-              Manage profiles
+              {translator.translateTemplate("Manage profiles")}
             </AppLink>
           </div>
-          <select
-            value={credentialProfileId}
-            disabled={isLoadingOptions}
-            onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-              setCredentialProfileId(e.target.value);
-            }}
-            className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
-          >
-            {matchingProfiles.length === 0 ? (
-              <option value="">No {protocol} credential profiles yet</option>
-            ) : (
-              matchingProfiles.map(
-                (profile: HostCredentialProfile): ReactElement => {
-                  return (
-                    <option
-                      key={profile._id?.toString()}
-                      value={profile._id?.toString() || ""}
-                    >
-                      {profile.name}
-                      {profile.username ? ` (${profile.username})` : ""}
-                    </option>
-                  );
-                },
-              )
-            )}
-          </select>
+          <div className="mt-1">
+            <Dropdown
+              inputId={profileInputId}
+              dataTestId="agentless-profile-dropdown"
+              options={profileOptions}
+              value={findDropdownOption(profileOptions, credentialProfileId)}
+              isLoading={isLoadingOptions}
+              disabled={isLoadingOptions}
+              isClearable={false}
+              placeholder={
+                matchingProfiles.length === 0
+                  ? noProfilesText
+                  : translator.translateText("Select a profile")
+              }
+              isPlaceholderTranslated={true}
+              noOptionsMessage={(): string => {
+                return noProfilesText;
+              }}
+              onChange={(
+                next: DropdownValue | Array<DropdownValue> | null,
+              ): void => {
+                setCredentialProfileId(readPickedDropdownValue(next) || "");
+              }}
+            />
+          </div>
         </div>
       </div>
 
@@ -650,25 +756,22 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
       >
         <div className="space-y-2 pt-2">
           <CopyableCommand command={selectedCard.setupCommand} />
-          <p className="text-xs text-gray-600">{selectedCard.setupNote}</p>
+          <p className="text-xs text-gray-600">
+            {translator.translateText(selectedCard.setupNote)}
+          </p>
         </div>
       </FoldedSection>
 
-      {/* Advanced settings (folded by default to avoid decision paralysis) */}
+      {/* More fields (folded by default to avoid decision paralysis) */}
       <FoldedSection
-        title="Advanced"
-        summary={`Port ${port}, poll every ${intervalMinutes}m${
-          HostCollectionProtocolUtil.supportsIdentityPinning(protocol) &&
-          trustedFingerprint
-            ? ", fingerprint pinned"
-            : ""
-        }`}
+        title={MORE_FIELDS_SECTION_TITLE}
+        summary={moreFieldsSummary}
         defaultCollapsed={true}
       >
         <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-2">
           <div>
             <label className="block text-sm font-medium text-gray-700">
-              Port
+              {translator.translateText("Port")}
             </label>
             <input
               type="number"
@@ -684,7 +787,7 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
 
           <div>
             <label className="block text-sm font-medium text-gray-700">
-              Poll Interval (minutes)
+              {translator.translateText("Poll Interval (minutes)")}
             </label>
             <input
               type="number"
@@ -742,8 +845,9 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
           {HostCollectionProtocolUtil.supportsIdentityPinning(protocol) && (
             <div className="sm:col-span-2">
               <label className="block text-sm font-medium text-gray-700">
-                Trusted SHA-256 Fingerprint (Optional — or trust during Test
-                Connection)
+                {translator.translateText(
+                  "Trusted SHA-256 Fingerprint (Optional — or trust during Test Connection)",
+                )}
               </label>
               <input
                 type="text"
@@ -751,7 +855,9 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                   setTrustedFingerprint(e.target.value);
                 }}
-                placeholder="SHA256:... or AB:CD:EF:..."
+                placeholder={translator.translateText(
+                  "SHA256:... or AB:CD:EF:...",
+                )}
                 className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 font-mono text-xs text-gray-900"
               />
             </div>
@@ -768,29 +874,51 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
           data-testid="agentless-tofu-card"
         >
           <div className="text-sm font-medium text-gray-900">
-            Verify host identity before sending credentials
+            {translator.translateText(
+              "Verify host identity before sending credentials",
+            )}
           </div>
           <p className="mt-1 text-xs text-gray-700">
             {testResult?.errorMessage ||
-              "Confirm this fingerprint matches your host before trusting it."}
+              translator.translateText(
+                "Confirm this fingerprint matches your host before trusting it.",
+              )}
           </p>
           <div className="mt-2 rounded border border-gray-200 bg-white p-2 font-mono text-xs text-gray-800">
             <div>
-              Fingerprint:{" "}
-              {presentedIdentity.sshFingerprint ||
-                presentedIdentity.fingerprint256}
+              {translator.translateTemplate("Fingerprint: {{value}}", {
+                value:
+                  presentedIdentity.sshFingerprint ||
+                  presentedIdentity.fingerprint256,
+              })}
             </div>
             {presentedIdentity.keyType && (
-              <div>Key Type: {presentedIdentity.keyType}</div>
+              <div>
+                {translator.translateTemplate("Key Type: {{value}}", {
+                  value: presentedIdentity.keyType,
+                })}
+              </div>
             )}
             {presentedIdentity.subject && (
-              <div>Subject: {presentedIdentity.subject}</div>
+              <div>
+                {translator.translateTemplate("Subject: {{value}}", {
+                  value: presentedIdentity.subject,
+                })}
+              </div>
             )}
             {presentedIdentity.issuer && (
-              <div>Issuer: {presentedIdentity.issuer}</div>
+              <div>
+                {translator.translateTemplate("Issuer: {{value}}", {
+                  value: presentedIdentity.issuer,
+                })}
+              </div>
             )}
             {presentedIdentity.validTo && (
-              <div>Valid Until: {presentedIdentity.validTo}</div>
+              <div>
+                {translator.translateTemplate("Valid Until: {{value}}", {
+                  value: presentedIdentity.validTo,
+                })}
+              </div>
             )}
           </div>
           <div className="mt-3">
@@ -826,22 +954,48 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
             data-testid="agentless-test-success"
           >
             <div className="text-sm font-medium text-green-700">
-              Connection succeeded
-              {testResult.durationInMs ? ` (${testResult.durationInMs}ms)` : ""}
+              {translator.translateText("Connection succeeded")}
             </div>
             {summary && (
               <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-700">
-                {summary.hostname && <span>Host: {summary.hostname}</span>}
-                {summary.osDescription && (
-                  <span>OS: {summary.osDescription}</span>
+                {summary.hostname && (
+                  <span>
+                    {translator.translateTemplate("Host: {{value}}", {
+                      value: summary.hostname,
+                    })}
+                  </span>
                 )}
-                {summary.cpuCores && <span>CPUs: {summary.cpuCores}</span>}
+                {summary.osDescription && (
+                  <span>
+                    {translator.translateTemplate("OS: {{value}}", {
+                      value: summary.osDescription,
+                    })}
+                  </span>
+                )}
+                {summary.cpuCores && (
+                  <span>
+                    {translator.translateTemplate("CPUs: {{value}}", {
+                      value: translator.formatNumber(summary.cpuCores),
+                    })}
+                  </span>
+                )}
                 {summary.totalMemoryBytes && (
-                  <span>RAM: {formatBytesGiB(summary.totalMemoryBytes)}</span>
+                  <span>
+                    {translator.translateTemplate("RAM: {{value}}", {
+                      value: formatBytesGiB(
+                        summary.totalMemoryBytes,
+                        translator.language,
+                      ),
+                    })}
+                  </span>
                 )}
                 {summary.manufacturer && (
                   <span>
-                    Hardware: {summary.manufacturer} {summary.model || ""}
+                    {translator.translateTemplate("Hardware: {{value}}", {
+                      value: [summary.manufacturer, summary.model]
+                        .filter(Boolean)
+                        .join(" "),
+                    })}
                   </span>
                 )}
               </div>

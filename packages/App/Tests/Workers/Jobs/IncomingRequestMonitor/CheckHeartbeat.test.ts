@@ -154,6 +154,7 @@ import MonitorHeartbeatState, {
   HeartbeatKind,
 } from "Common/Server/Utils/Monitor/MonitorHeartbeatState";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
+import IncomingRequestKnownKeyStore from "Common/Server/Utils/Monitor/IncomingRequestKnownKeyStore";
 import IncomingRequestReceivedAtStore from "Common/Server/Utils/Monitor/IncomingRequestReceivedAtStore";
 import IncomingRequestCriteria from "Common/Server/Utils/Monitor/Criteria/IncomingRequestCriteria";
 import ReceivingCoverage from "Common/Server/Utils/Telemetry/ReceivingCoverage";
@@ -746,6 +747,36 @@ describe("IncomingRequestMonitor:CheckHeartbeat judges arrivals, not processing"
       const args: FindByArgs = call[0] as FindByArgs;
       expect(args.select["incomingRequestSecretKey"]).toBe(true);
     }
+  });
+
+  test("the sweep batch-remembers keys for all enabled Incoming Request monitors, including body-only webhook monitors", async () => {
+    const bodyOnlyKey: ObjectID = new ObjectID("secret-body-only-monitor");
+    const rememberBatchSpy: jest.SpiedFunction<
+      typeof IncomingRequestKnownKeyStore.rememberBatch
+    > = jest
+      .spyOn(IncomingRequestKnownKeyStore, "rememberBatch")
+      .mockResolvedValue(undefined);
+
+    const bodyOnlyMonitor: Monitor = makeMonitor({
+      id: MONITOR_B_ID,
+      monitorSteps: stepsWithCheckOn(CheckOn.RequestBody),
+      incomingRequestSecretKey: bodyOnlyKey,
+    });
+
+    monitorService.findBy.mockResolvedValueOnce([
+      heartbeatMonitor(persistedAt(LAST_PERSISTED)),
+      bodyOnlyMonitor,
+    ]);
+
+    await runWorkerTick();
+
+    expect(rememberBatchSpy).toHaveBeenCalledTimes(1);
+    expect(rememberBatchSpy).toHaveBeenCalledWith([SECRET_KEY, bodyOnlyKey]);
+    // Body-only monitors still never enter IncomingRequestReceivedAtStore.
+    expect(trackMock).toHaveBeenCalledTimes(1);
+    expect(
+      (trackMock.mock.calls[0]![0] as { secretKey: ObjectID }).secretKey,
+    ).toBe(SECRET_KEY);
   });
 
   test("a heartbeat that arrived but is still queued keeps the monitor online", async () => {

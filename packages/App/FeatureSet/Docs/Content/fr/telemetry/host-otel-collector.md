@@ -1602,6 +1602,7 @@ Voir [Réduire le volume de données collectées](#réduire-le-volume-de-donnée
 ## Étapes suivantes
 
 :::cards
+- [Hôtes sans agent](/docs/telemetry/hosts-agentless): Interroger des hôtes Linux, Windows, SNMP ou BMC bare-metal depuis une sonde sans agent installé.
 - [Surveillance des hôtes](/docs/monitor/host-monitor): Alerter sur le CPU, la mémoire, le disque et les processus.
 - [Surveillance des journaux](/docs/monitor/logs-monitor): Alerter sur des motifs de journaux, comme des échecs de connexion sur une fenêtre de 5 minutes.
 - [Exporter vers une CMDB](/docs/inventory/cmdb-sync): Transmettre les attributs d'inventaire à votre CMDB.

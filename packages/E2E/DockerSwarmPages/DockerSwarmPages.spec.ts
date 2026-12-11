@@ -1046,9 +1046,11 @@ async function expectShowMoreOpensAll(
 
   await expect(toggle).toHaveText("Show more");
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  const closed: Box = await boxOf(description);
+  const [closed, toggleBox] = (await boxesInOneFrame([
+    description,
+    toggle,
+  ])) as [FrameBox, FrameBox];
   expect(closed.height).toBeLessThanOrEqual(2 * lineHeight + 1);
-  const toggleBox: Box = await boxOf(toggle);
   expect(toggleBox.y).toBeGreaterThanOrEqual(closed.y + closed.height - 0.5);
   // Its padding pulled back by as much: its words start where the text does.
   expect(Math.abs(toggleBox.x + 6 - closed.x)).toBeLessThanOrEqual(1);
@@ -1614,12 +1616,15 @@ test.describe("the Overview of a swarm in trouble", () => {
     await openOverview(page, TROUBLE);
 
     const card: Locator = page.getByTestId("docker-swarm-needs-attention");
-    const cardBox: Box = await boxOf(card);
-    expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(PHONE.width + 0.5);
-    for (const reason of await page
+    const reasonLocators: Array<Locator> = await page
       .getByTestId("docker-swarm-needs-attention-reason")
-      .all()) {
-      const box: Box = await boxOf(reason);
+      .all();
+    const [cardBox, ...reasonBoxes] = (await boxesInOneFrame([
+      card,
+      ...reasonLocators,
+    ])) as [FrameBox, ...Array<FrameBox>];
+    expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(PHONE.width + 0.5);
+    for (const box of reasonBoxes) {
       expect(box.x + box.width).toBeLessThanOrEqual(
         cardBox.x + cardBox.width + 0.5,
       );

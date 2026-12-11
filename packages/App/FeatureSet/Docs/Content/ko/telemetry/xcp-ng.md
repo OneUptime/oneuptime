@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS`는 Xen Orchestra의 `host` 또는 `host:port`이며, `https://`는 붙이지 않습니다. 플러그인의 시크릿은 작은따옴표로 감싸고, 그 안의 모든 `$`는 `$$`로 씁니다. 수집기가 값을 한 번 더 읽기 때문에 `$`를 변수의 시작으로 오해합니다. `'`가 들어 있는 시크릿은 작은따옴표로 감쌀 수 없습니다. 설치 스크립트가 쓰게 하거나 Xen Orchestra에서 다른 시크릿을 고르세요.
@@ -207,6 +208,7 @@ key = '/etc/ssl/xo/key.pem'
 | `ONEUPTIME_AI_ALLOW_WRITES` | 아니요 | `true`이면 AI 에이전트가 변경용 토큰으로 수정을 적용할 수 있습니다. 그 밖의 값이면 읽기 전용으로 유지됩니다. |
 | `ONEUPTIME_AI_WRITE_TARGETS` | 아니요 | 수정이 건드릴 수 있는 대상(`vm/<uuid>`, `host/<uuid>`, `pbd/<uuid>` 또는 `schedule/<uuid>`), 쉼표로 구분. `*`는 임의의 문자열과 일치합니다. 비어 있으면 모두. |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | 아니요 | 같은 형식으로, 누가 승인하든 OneUptime AI가 절대 변경하면 안 되는 것: AI 에이전트가 실행되는 VM과 Xen Orchestra 자체의 VM. |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | 아니요 | AI 에이전트의 이미지 태그. 보고하는 OneUptime의 릴리스로 설치 스크립트가 쓰므로, AI 에이전트가 OneUptime보다 앞서 실행되지 않습니다. 비어 있으면 `release`(최신 릴리스)입니다. |
 | `LOG_LEVEL` | 아니요 | AI 에이전트의 로그 수준: `debug`, `info`(기본값), `warn` 또는 `error`. |
 | `COMPOSE_PROFILES` | 아니요 | `xcp-ng-ai-agent`이면 AI 에이전트가 시작됩니다. 설치 스크립트는 읽기 토큰이 설정되어 있으면 이 값을 쓰고, 그렇지 않으면 뺍니다. |
 | `XCP_NG_AGENT_CONTAINER_NAME` | 아니요 | 에이전트의 컨테이너 이름입니다. 기본값은 `oneuptime-xcp-ng-agent`입니다. 같은 머신에 있는 두 번째 Xen Orchestra의 에이전트에는 고유한 이름이 필요합니다. [여러 Xen Orchestra 읽기](#여러-xen-orchestra-읽기)를 참고하세요. 설치 스크립트는 이 값을 설정하지 않으면 새 에이전트의 이름을 폴더 이름을 따서 짓고, 스크립트를 다시 실행해도 그 이름을 유지합니다. |

@@ -19,21 +19,28 @@ import EpisodeMembersAddedPost from "../../../Server/Utils/Episode/EpisodeMember
 import EpisodeMembersBatch from "../../../Server/Utils/Episode/EpisodeMembersBatch";
 import logger from "../../../Server/Utils/Logger";
 import WaitingRunsOnRecordChange from "../../../Server/Utils/OnCall/WaitingRunsOnRecordChange";
+import { CreatedRecordType } from "../../../Server/Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
 import RuleSetCache from "../../../Server/Utils/Rules/RuleSetCache";
 import WorkflowPrincipal from "../../../Server/Utils/Workflow/WorkflowPrincipal";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertEpisode from "../../../Models/DatabaseModels/AlertEpisode";
+import { AlertEpisodeFeedEventType } from "../../../Models/DatabaseModels/AlertEpisodeFeed";
 import AlertEpisodeMember from "../../../Models/DatabaseModels/AlertEpisodeMember";
 import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
 import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
 import DatabaseBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentEpisode from "../../../Models/DatabaseModels/IncidentEpisode";
+import { IncidentEpisodeFeedEventType } from "../../../Models/DatabaseModels/IncidentEpisodeFeed";
 import IncidentEpisodeMember from "../../../Models/DatabaseModels/IncidentEpisodeMember";
 import IncidentGroupingRule from "../../../Models/DatabaseModels/IncidentGroupingRule";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import { Orange500, Red500, Yellow500 } from "../../../Types/BrandColors";
+import Color from "../../../Types/Color";
+import OneUptimeDate from "../../../Types/Date";
 import { EpisodeMembersAddResult } from "../../../Types/Episode/EpisodeMembersAdd";
+import BadDataException from "../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
@@ -79,7 +86,8 @@ jest.mock("../../../Server/Utils/Logger");
  * The member services, the episode services' raise and update hook, and the
  * grouping engines run as written. The reads and writes around them are
  * stand-ins: one episode, at a severity its service reads and its raise
- * writes, the project's severities, and the records with theirs. A member
+ * writes - held to the version it read (#13647) - the project's severities,
+ * and the records with theirs. A member
  * create runs the member service's own success hook, as DatabaseService runs
  * it once the row is in.
  */
@@ -106,10 +114,13 @@ const MAJOR_ID: string = "0193c0de-13a6-4aaa-8bbb-0000000000c2";
 const MINOR_ID: string = "0193c0de-13a6-4aaa-8bbb-0000000000c3";
 
 // The project's severities: the lower the order, the more severe.
-const SEVERITIES: Record<string, { order: number; name: string }> = {
-  [CRITICAL_ID]: { order: 1, name: "Critical" },
-  [MAJOR_ID]: { order: 2, name: "Major" },
-  [MINOR_ID]: { order: 3, name: "Minor" },
+const SEVERITIES: Record<
+  string,
+  { order: number; name: string; color: Color }
+> = {
+  [CRITICAL_ID]: { order: 1, name: "Critical", color: Red500 },
+  [MAJOR_ID]: { order: 2, name: "Major", color: Orange500 },
+  [MINOR_ID]: { order: 3, name: "Minor", color: Yellow500 },
 };
 
 const EPISODE_TITLE: string = "Checkout degradation";
@@ -142,6 +153,17 @@ interface Kind {
   severityService: AnyService;
   episodeFeedService: AnyService;
   episodeFeedMethod: string;
+  feedEventTypeKey:
+    | "alertEpisodeFeedEventType"
+    | "incidentEpisodeFeedEventType";
+  addedEventType: AlertEpisodeFeedEventType | IncidentEpisodeFeedEventType;
+  severityChangedEventType:
+    | AlertEpisodeFeedEventType
+    | IncidentEpisodeFeedEventType;
+  createAddedFeedMethod:
+    | "createAlertsAddedFeedItem"
+    | "createIncidentsAddedFeedItem";
+  memberType: CreatedRecordType;
   recordFeedService: AnyService;
   recordFeedMethod: string;
   engine: AnyService;
@@ -166,6 +188,7 @@ interface Kind {
   episode: (severityId: string | null) => DatabaseBaseModel;
   rule: () => DatabaseBaseModel;
   group: (record: DatabaseBaseModel) => Promise<GroupingResult>;
+  updateSeverity: (severityId: string, onlyIfHigher: boolean) => Promise<void>;
   // Each raise asked of the episode's service so far.
   raisesAsked: () => Array<RaiseAsked>;
 }
@@ -181,6 +204,11 @@ const KINDS: Array<Kind> = [
     severityService: AlertSeverityService as unknown as AnyService,
     episodeFeedService: AlertEpisodeFeedService as unknown as AnyService,
     episodeFeedMethod: "createAlertEpisodeFeedItem",
+    feedEventTypeKey: "alertEpisodeFeedEventType",
+    addedEventType: AlertEpisodeFeedEventType.AlertAdded,
+    severityChangedEventType: AlertEpisodeFeedEventType.SeverityChanged,
+    createAddedFeedMethod: "createAlertsAddedFeedItem",
+    memberType: CreatedRecordType.Alert,
     recordFeedService: AlertFeedService as unknown as AnyService,
     recordFeedMethod: "createAlertFeedItem",
     engine: AlertGroupingEngineService as unknown as AnyService,
@@ -205,6 +233,7 @@ const KINDS: Array<Kind> = [
       episode.title = EPISODE_TITLE;
       episode.episodeNumberWithPrefix = "AE-7";
       episode.isPrivate = false;
+      episode.version = world.episodeVersion;
 
       // Its severity, with the order the raise compares (alertSeverity.order).
       if (severityId) {
@@ -226,6 +255,16 @@ const KINDS: Array<Kind> = [
     },
     group: (record: DatabaseBaseModel): Promise<GroupingResult> => {
       return AlertGroupingEngineService.processAlert(record as Alert, {});
+    },
+    updateSeverity: async (
+      severityId: string,
+      onlyIfHigher: boolean,
+    ): Promise<void> => {
+      await AlertEpisodeService.updateEpisodeSeverity({
+        episodeId: EPISODE_ID,
+        severityId: new ObjectID(severityId),
+        onlyIfHigher: onlyIfHigher,
+      });
     },
     raisesAsked: (): Array<RaiseAsked> => {
       return jest
@@ -253,6 +292,11 @@ const KINDS: Array<Kind> = [
     severityService: IncidentSeverityService as unknown as AnyService,
     episodeFeedService: IncidentEpisodeFeedService as unknown as AnyService,
     episodeFeedMethod: "createIncidentEpisodeFeedItem",
+    feedEventTypeKey: "incidentEpisodeFeedEventType",
+    addedEventType: IncidentEpisodeFeedEventType.IncidentAdded,
+    severityChangedEventType: IncidentEpisodeFeedEventType.SeverityChanged,
+    createAddedFeedMethod: "createIncidentsAddedFeedItem",
+    memberType: CreatedRecordType.Incident,
     recordFeedService: IncidentFeedService as unknown as AnyService,
     recordFeedMethod: "createIncidentFeedItem",
     engine: IncidentGroupingEngineService as unknown as AnyService,
@@ -277,9 +321,15 @@ const KINDS: Array<Kind> = [
       episode.title = EPISODE_TITLE;
       episode.episodeNumberWithPrefix = "IE-7";
       episode.isPrivate = false;
+      episode.version = world.episodeVersion;
 
+      // Its severity, with the order the raise compares (incidentSeverity.order).
       if (severityId) {
+        const severity: IncidentSeverity = new IncidentSeverity();
+        severity._id = severityId;
+        severity.order = SEVERITIES[severityId]!.order;
         episode.incidentSeverityId = new ObjectID(severityId);
+        episode.incidentSeverity = severity;
       }
 
       return episode;
@@ -295,6 +345,16 @@ const KINDS: Array<Kind> = [
       return IncidentGroupingEngineService.processIncident(
         record as Incident,
         {},
+      );
+    },
+    updateSeverity: async (
+      severityId: string,
+      onlyIfHigher: boolean,
+    ): Promise<void> => {
+      await IncidentEpisodeService.updateEpisodeSeverity(
+        EPISODE_ID,
+        new ObjectID(severityId),
+        onlyIfHigher,
       );
     },
     raisesAsked: (): Array<RaiseAsked> => {
@@ -338,10 +398,27 @@ function valuesOf(model: DatabaseBaseModel): Record<string, unknown> {
   return model as unknown as Record<string, unknown>;
 }
 
+interface FeedEntry {
+  markdown: string;
+  eventType: string;
+  displayColor: Color | undefined;
+  postedAt: Date;
+  insertedSeq: number;
+}
+
 // What the stand-ins hold, per test.
 interface World {
   // The episode's severity: what its service reads, and what a raise writes.
   episodeSeverityId: string | null;
+  /*
+   * The episode's version, which every write of it moves on: a raise's
+   * write is held to the one it read (EpisodeSeverityRaise, #13647).
+   */
+  episodeVersion: number;
+  // Monotonic DB timestamp advanced on episode updates (onUpdatedAt, #13666).
+  updatedAtMs: number;
+  // Simulated wall clock when a feed entry omits postedAt.
+  wallClockMs: number;
   // The records there are, and the severity each has.
   records: Record<string, string | null>;
   /*
@@ -350,6 +427,8 @@ interface World {
    * each start of its runs waiting for working hours ("waiting runs").
    */
   events: Array<string>;
+  // Each episode feed item written, with its event type, color, and postedAt.
+  feedEntries: Array<FeedEntry>;
 }
 
 let world: World;
@@ -376,7 +455,8 @@ function recordRow(kind: Kind, id: string): DatabaseBaseModel | null {
 }
 
 function severityRow(kind: Kind, id: string): DatabaseBaseModel | null {
-  const known: { order: number; name: string } | undefined = SEVERITIES[id];
+  const known: { order: number; name: string; color: Color } | undefined =
+    SEVERITIES[id];
 
   if (!known) {
     return null;
@@ -387,6 +467,7 @@ function severityRow(kind: Kind, id: string): DatabaseBaseModel | null {
   values["_id"] = id;
   values["order"] = known.order;
   values["name"] = known.name;
+  values["color"] = known.color;
   return severity;
 }
 
@@ -453,44 +534,98 @@ function stubWorld(kind: Kind): void {
   // The episode's feed, in the order it is written.
   jest
     .spyOn(kind.episodeFeedService, kind.episodeFeedMethod)
-    .mockImplementation((async (entry: { feedInfoInMarkdown: string }) => {
+    .mockImplementation((async (entry: {
+      feedInfoInMarkdown: string;
+      displayColor?: Color | undefined;
+      postedAt?: Date | undefined;
+      [key: string]: unknown;
+    }) => {
+      world.wallClockMs++;
       world.events.push(`entry: ${entry.feedInfoInMarkdown}`);
+      world.feedEntries.push({
+        markdown: entry.feedInfoInMarkdown,
+        eventType: String(entry[kind.feedEventTypeKey] || ""),
+        displayColor: entry.displayColor,
+        postedAt: entry.postedAt ?? new Date(world.wallClockMs),
+        insertedSeq: world.feedEntries.length + 1,
+      });
     }) as never);
 
   /*
-   * The episode's write: its severity, as a raise writes it - then the
-   * episode service's own onUpdateSuccess, as DatabaseService runs it once
-   * the row is written.
+   * The episode's write: its severity, as a raise writes it - by id, or by
+   * a query that names the version the raise read, written only while the
+   * episode is still at it - then the episode service's own onUpdateSuccess
+   * with the row written, as DatabaseService runs it.
    */
+  const writeEpisode: (update: {
+    query: JSONObject;
+    data: JSONObject;
+    onUpdatedAt?: ((updatedAt: Date) => void) | undefined;
+    props: DatabaseCommonInteractionProps;
+  }) => Promise<number> = async (update: {
+    query: JSONObject;
+    data: JSONObject;
+    onUpdatedAt?: ((updatedAt: Date) => void) | undefined;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<number> => {
+    const expectedVersion: unknown = update.query["version"];
+    const isWritten: boolean =
+      typeof expectedVersion !== "number" ||
+      expectedVersion === world.episodeVersion;
+    const severityId: unknown = update.data[kind.severityIdColumn];
+
+    if (isWritten) {
+      world.episodeVersion++;
+      world.updatedAtMs = Math.max(world.wallClockMs, world.updatedAtMs) + 1;
+      update.onUpdatedAt?.(new Date(world.updatedAtMs));
+    }
+
+    if (isWritten && severityId) {
+      world.episodeSeverityId = idOf(severityId);
+      world.events.push(
+        `severity: ${SEVERITIES[world.episodeSeverityId]!.name}`,
+      );
+    }
+
+    await hookOf(kind.episodeService, "onUpdateSuccess")(
+      {
+        updateBy: {
+          query: update.query,
+          data: update.data,
+          props: update.props,
+        },
+        carryForward: null,
+      },
+      isWritten ? [EPISODE_ID] : [],
+    );
+
+    return isWritten ? 1 : 0;
+  };
+
   jest
     .spyOn(kind.episodeService, "updateOneById")
     .mockImplementation((async (update: {
       id: ObjectID;
       data: JSONObject;
+      onUpdatedAt?: ((updatedAt: Date) => void) | undefined;
       props: DatabaseCommonInteractionProps;
     }) => {
-      const severityId: unknown = update.data[kind.severityIdColumn];
-
-      if (severityId) {
-        world.episodeSeverityId = idOf(severityId);
-        world.events.push(
-          `severity: ${SEVERITIES[world.episodeSeverityId]!.name}`,
-        );
-      }
-
-      await hookOf(kind.episodeService, "onUpdateSuccess")(
-        {
-          updateBy: {
-            query: { _id: update.id },
-            data: update.data,
-            props: update.props,
-          },
-          carryForward: null,
-        },
-        [update.id],
-      );
-
-      return 1;
+      return await writeEpisode({
+        query: { _id: update.id },
+        data: update.data,
+        onUpdatedAt: update.onUpdatedAt,
+        props: update.props,
+      });
+    }) as never);
+  jest
+    .spyOn(kind.episodeService, "updateOneBy")
+    .mockImplementation((async (update: {
+      query: JSONObject;
+      data: JSONObject;
+      onUpdatedAt?: ((updatedAt: Date) => void) | undefined;
+      props: DatabaseCommonInteractionProps;
+    }) => {
+      return await writeEpisode(update);
     }) as never);
 
   // Its runs waiting for working hours, as a write of its severity starts them.
@@ -634,6 +769,13 @@ function entries(): Array<string> {
   });
 }
 
+function feedOrderedByPostedAt(): Array<FeedEntry> {
+  return [...world.feedEntries].sort((a: FeedEntry, b: FeedEntry): number => {
+    const diff: number = a.postedAt.getTime() - b.postedAt.getTime();
+    return diff !== 0 ? diff : a.insertedSeq - b.insertedSeq;
+  });
+}
+
 function severityWrites(): Array<string> {
   return world.events.filter((event: string): boolean => {
     return event.startsWith("severity: ");
@@ -653,8 +795,12 @@ describe.each(KINDS)(
   "an $name added to an episode on its own (#13623)",
   (kind: Kind) => {
     beforeEach(() => {
+      const startMs: number = Date.parse("2026-12-10T10:00:00.000Z");
       world = {
         episodeSeverityId: MINOR_ID,
+        episodeVersion: 1,
+        updatedAtMs: startMs,
+        wallClockMs: startMs,
         records: {
           [recordId(1)]: CRITICAL_ID,
           [recordId(2)]: MINOR_ID,
@@ -662,6 +808,7 @@ describe.each(KINDS)(
           [recordId(4)]: null,
         },
         events: [],
+        feedEntries: [],
       };
       stubWorld(kind);
     });
@@ -707,23 +854,28 @@ describe.each(KINDS)(
       expect(world.events.slice(raised + 1)).toContain("waiting runs");
     });
 
-    test("the feed reads what happened, then what that changed: the entry naming it, then the severity it raised", async () => {
+    test("the feed reads what happened, then what that changed: the entry naming it, then the severity it raised (#13648)", async () => {
       await addOnItsOwn(kind, recordId(1), userProps());
 
       const added: string = `entry: **${kind.label} #1** added to episode: Title of 001`;
+      const severityEntry: string =
+        "entry: Episode severity changed to **Critical**";
 
-      if (kind.name === "incident") {
-        // An incident episode's raise says so in its feed.
-        expect(entries()).toEqual([
-          added,
-          "entry: Episode severity changed to **Critical**",
-        ]);
-      } else {
-        expect(entries()).toEqual([added]);
-      }
-
+      expect(entries()).toEqual([added, severityEntry]);
       expect(world.events.indexOf(added)).toBeLessThan(
         world.events.indexOf("severity: Critical"),
+      );
+      expect(world.events.indexOf("severity: Critical")).toBeLessThan(
+        world.events.indexOf(severityEntry),
+      );
+
+      const ordered: Array<FeedEntry> = feedOrderedByPostedAt();
+      expect(ordered).toHaveLength(2);
+      expect(ordered[0]!.eventType).toBe(kind.addedEventType);
+      expect(ordered[1]!.eventType).toBe(kind.severityChangedEventType);
+      expect(ordered[1]!.displayColor).toEqual(Red500);
+      expect(ordered[0]!.postedAt.getTime()).toBeLessThan(
+        ordered[1]!.postedAt.getTime(),
       );
     });
 
@@ -785,6 +937,9 @@ describe.each(KINDS)(
       expect(world.episodeSeverityId).toBe(MINOR_ID);
       expect(severityWrites()).toEqual([]);
       expect(kind.raisesAsked()).toEqual([]);
+      expect(entries()).toEqual([
+        `entry: **${kind.label} #4** added to episode: Title of 004`,
+      ]);
     });
 
     test("one of several added together leaves the severity to whoever adds them", async () => {
@@ -808,20 +963,25 @@ describe.each(KINDS)(
   "the episode's severity is raised once, however $plural join it",
   (kind: Kind) => {
     beforeEach(() => {
+      const startMs: number = Date.parse("2026-12-10T10:00:00.000Z");
       world = {
         episodeSeverityId: MINOR_ID,
+        episodeVersion: 1,
+        updatedAtMs: startMs,
+        wallClockMs: startMs,
         records: {
           [recordId(1)]: MAJOR_ID,
           [recordId(2)]: CRITICAL_ID,
           [recordId(3)]: MINOR_ID,
         },
         events: [],
+        feedEntries: [],
       };
       stubWorld(kind);
       createRunsItsHook(kind);
     });
 
-    test(`several added together (Add ${kind.plural === "alerts" ? "Alerts" : "Incidents"}): raised once, to the most severe of them, after the one entry naming them`, async () => {
+    test(`several added together (Add ${kind.plural === "alerts" ? "Alerts" : "Incidents"}): raised once, to the most severe of them, after the one entry naming them (#13648)`, async () => {
       // None of them is in this episode, or in another, yet.
       jest.spyOn(kind.memberService, "findBy").mockResolvedValue([] as never);
 
@@ -842,10 +1002,41 @@ describe.each(KINDS)(
         },
       ]);
       expect(severityWrites()).toEqual(["severity: Critical"]);
-      expect(entries()[0]).toContain(`**3 ${kind.plural}** added to episode:`);
+      expect(entries()).toEqual([
+        expect.stringContaining(`**3 ${kind.plural}** added to episode:`),
+        "entry: Episode severity changed to **Critical**",
+      ]);
       expect(world.events.indexOf(entries()[0]!)).toBeLessThan(
         world.events.indexOf("severity: Critical"),
       );
+      const ordered: Array<FeedEntry> = feedOrderedByPostedAt();
+      expect(ordered).toHaveLength(2);
+      expect(ordered[0]!.eventType).toBe(kind.addedEventType);
+      expect(ordered[1]!.eventType).toBe(kind.severityChangedEventType);
+      expect(ordered[1]!.displayColor).toEqual(Red500);
+      expect(ordered[0]!.postedAt.getTime()).toBeLessThan(
+        ordered[1]!.postedAt.getTime(),
+      );
+    });
+
+    test(`several added together (Add ${kind.plural === "alerts" ? "Alerts" : "Incidents"}) that are no more severe than the episode write only the "added" entry (#13648)`, async () => {
+      world.episodeSeverityId = MAJOR_ID;
+      jest.spyOn(kind.memberService, "findBy").mockResolvedValue([] as never);
+
+      const result: EpisodeMembersAddResult = (await kind.memberService[
+        kind.addMethod
+      ]!({
+        [kind.episodeIdColumn]: EPISODE_ID.toString(),
+        [kind.idsKey]: [recordId(1), recordId(3)],
+        props: userProps(),
+      })) as EpisodeMembersAddResult;
+
+      expect(result.added).toEqual([recordId(1), recordId(3)]);
+      expect(world.episodeSeverityId).toBe(MAJOR_ID);
+      expect(severityWrites()).toEqual([]);
+      expect(entries()).toEqual([
+        expect.stringContaining(`**2 ${kind.plural}** added to episode:`),
+      ]);
     });
 
     test("an episode created with them keeps the severity it was created with: none of its founding members raises it", async () => {
@@ -859,9 +1050,10 @@ describe.each(KINDS)(
       expect(kind.memberService["create"]).toHaveBeenCalledTimes(2);
       expect(kind.raisesAsked()).toEqual([]);
       expect(world.episodeSeverityId).toBe(MINOR_ID);
+      expect(entries()).toEqual([]);
     });
 
-    test("a grouping rule's add: raised once, by the rule, after the entry naming it", async () => {
+    function stubRuleJoinOpenEpisode(): void {
       jest
         .spyOn(RuleSetCache, "findEnabledRules")
         .mockResolvedValue([kind.rule()] as never);
@@ -883,6 +1075,10 @@ describe.each(KINDS)(
       readEpisodesAgainAsFound(kind.engine);
       jest.spyOn(Semaphore, "lock").mockResolvedValue({ key: "x" } as never);
       jest.spyOn(Semaphore, "release").mockResolvedValue(undefined as never);
+    }
+
+    test("a grouping rule's add: raised once, by the rule, after the entry naming it (#13648)", async () => {
+      stubRuleJoinOpenEpisode();
       // No line to wait in (no Valkey): its entry is written as it joins.
       jest.spyOn(EpisodeMembersAddedPost, "queue").mockResolvedValue(false);
 
@@ -902,12 +1098,107 @@ describe.each(KINDS)(
         },
       ]);
       expect(severityWrites()).toEqual(["severity: Critical"]);
+      expect(entries()).toEqual([
+        `entry: **${kind.label} #2** added to episode: Title of 002`,
+        "entry: Episode severity changed to **Critical**",
+      ]);
       expect(world.events.indexOf(entries()[0]!)).toBeLessThan(
         world.events.indexOf("severity: Critical"),
       );
+      const ordered: Array<FeedEntry> = feedOrderedByPostedAt();
+      expect(ordered).toHaveLength(2);
+      expect(ordered[0]!.eventType).toBe(kind.addedEventType);
+      expect(ordered[1]!.eventType).toBe(kind.severityChangedEventType);
+      expect(ordered[1]!.displayColor).toEqual(Red500);
+      expect(ordered[0]!.postedAt.getTime()).toBeLessThan(
+        ordered[1]!.postedAt.getTime(),
+      );
     });
 
-    test(`one added by hand for OneUptime (${kind.manualAddMethod}): raised once, by its member's own create`, async () => {
+    test("REGRESSION (#13648): a grouping rule's join whose 'added' entry is held back (EpisodeMembersAddedPost) still orders 'added' before 'Episode severity changed to ...'", async () => {
+      stubRuleJoinOpenEpisode();
+
+      const firstAddedAt: Date = new Date(world.wallClockMs);
+      let queuedIds: Array<ObjectID> = [];
+
+      jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(firstAddedAt);
+      jest
+        .spyOn(EpisodeMembersAddedPost, "queue")
+        .mockImplementation((async (queued: {
+          memberType: CreatedRecordType;
+          recordIds: Array<ObjectID>;
+        }): Promise<boolean> => {
+          expect(queued.memberType).toBe(kind.memberType);
+          queuedIds = queued.recordIds;
+          return true;
+        }) as never);
+
+      const record: DatabaseBaseModel = recordRow(kind, recordId(2))!;
+      const result: GroupingResult = await kind.group(record);
+
+      expect(result).toEqual(
+        expect.objectContaining({ grouped: true, isNewEpisode: false }),
+      );
+      expect(queuedIds).toHaveLength(1);
+
+      // Immediately after the rule runs, only SeverityChanged has been written so far.
+      expect(entries()).toEqual([
+        "entry: Episode severity changed to **Critical**",
+      ]);
+
+      // 10 seconds later, EpisodeMembersAddedPost's job writes the held "added" entry at firstAddedAt.
+      world.wallClockMs += EpisodeMembersAddedPost.WINDOW_MS;
+      await kind.memberService[kind.createAddedFeedMethod]!({
+        projectId: PROJECT_ID,
+        [kind.episodeIdColumn]: EPISODE_ID,
+        [kind.idsKey]: queuedIds,
+        addedByUserId: undefined,
+        postedAt: firstAddedAt,
+      });
+
+      // Insertion order was SeverityChanged, then Added.
+      expect(entries()).toEqual([
+        "entry: Episode severity changed to **Critical**",
+        `entry: **${kind.label} #2** added to episode: Title of 002`,
+      ]);
+
+      // Ordered by postedAt (as the feed displays it): Added, then SeverityChanged.
+      const ordered: Array<FeedEntry> = feedOrderedByPostedAt();
+      expect(
+        ordered.map((entry: FeedEntry): string => {
+          return entry.markdown;
+        }),
+      ).toEqual([
+        `**${kind.label} #2** added to episode: Title of 002`,
+        "Episode severity changed to **Critical**",
+      ]);
+      expect(ordered[0]!.eventType).toBe(kind.addedEventType);
+      expect(ordered[1]!.eventType).toBe(kind.severityChangedEventType);
+      expect(ordered[1]!.displayColor).toEqual(Red500);
+      expect(ordered[0]!.postedAt.getTime()).toBeLessThan(
+        ordered[1]!.postedAt.getTime(),
+      );
+    });
+
+    test("a grouping rule's join of a less severe record writes only the 'added' entry, with no severity entry (#13648)", async () => {
+      world.episodeSeverityId = MAJOR_ID;
+      stubRuleJoinOpenEpisode();
+      jest.spyOn(EpisodeMembersAddedPost, "queue").mockResolvedValue(false);
+
+      const record: DatabaseBaseModel = recordRow(kind, recordId(3))!;
+      const result: GroupingResult = await kind.group(record);
+
+      expect(result).toEqual(
+        expect.objectContaining({ grouped: true, isNewEpisode: false }),
+      );
+      expect(world.episodeSeverityId).toBe(MAJOR_ID);
+      expect(severityWrites()).toEqual([]);
+      expect(entries()).toEqual([
+        `entry: **${kind.label} #3** added to episode: Title of 003`,
+      ]);
+    });
+
+    test(`one added by hand for OneUptime (${kind.manualAddMethod}): raised once, by its member's own create, with its feed entry after "added" (#13648)`, async () => {
       const record: DatabaseBaseModel = recordRow(kind, recordId(2))!;
 
       await kind.engine[kind.manualAddMethod]!(record, EPISODE_ID);
@@ -921,6 +1212,85 @@ describe.each(KINDS)(
         },
       ]);
       expect(severityWrites()).toEqual(["severity: Critical"]);
+      expect(entries()).toEqual([
+        `entry: **${kind.label} #2** added to episode: Title of 002`,
+        "entry: Episode severity changed to **Critical**",
+      ]);
+      const ordered: Array<FeedEntry> = feedOrderedByPostedAt();
+      expect(ordered[0]!.eventType).toBe(kind.addedEventType);
+      expect(ordered[1]!.eventType).toBe(kind.severityChangedEventType);
+      expect(ordered[1]!.displayColor).toEqual(Red500);
+      expect(ordered[0]!.postedAt.getTime()).toBeLessThan(
+        ordered[1]!.postedAt.getTime(),
+      );
+    });
+
+    test(`one less severe added by hand (${kind.manualAddMethod}) writes only the "added" entry, with no severity entry (#13648)`, async () => {
+      world.episodeSeverityId = MAJOR_ID;
+      const record: DatabaseBaseModel = recordRow(kind, recordId(3))!;
+
+      await kind.engine[kind.manualAddMethod]!(record, EPISODE_ID);
+
+      expect(world.episodeSeverityId).toBe(MAJOR_ID);
+      expect(severityWrites()).toEqual([]);
+      expect(entries()).toEqual([
+        `entry: **${kind.label} #3** added to episode: Title of 003`,
+      ]);
+    });
+
+    test("unconditional update (onlyIfHigher=false) writes SeverityChanged in the severity's color, stamped at updatedAt (#13648)", async () => {
+      world.episodeSeverityId = CRITICAL_ID;
+
+      await kind.updateSeverity(MAJOR_ID, false);
+
+      expect(world.episodeSeverityId).toBe(MAJOR_ID);
+      expect(world.feedEntries).toHaveLength(1);
+      expect(world.feedEntries[0]).toEqual(
+        expect.objectContaining({
+          markdown: "Episode severity changed to **Major**",
+          eventType: kind.severityChangedEventType,
+          displayColor: Orange500,
+          postedAt: new Date(world.updatedAtMs),
+        }),
+      );
+    });
+
+    test("a severity without color or name falls back to Yellow500 and Unknown (#13648)", async () => {
+      jest
+        .spyOn(kind.severityService, "findOneById")
+        .mockImplementation((async (read: { id: ObjectID | string }) => {
+          const row: DatabaseBaseModel | null = severityRow(
+            kind,
+            idOf(read.id),
+          );
+          if (row && idOf(read.id) === CRITICAL_ID) {
+            valuesOf(row)["color"] = undefined;
+            valuesOf(row)["name"] = undefined;
+          }
+          return row;
+        }) as never);
+
+      await kind.updateSeverity(CRITICAL_ID, true);
+
+      expect(world.feedEntries).toHaveLength(1);
+      expect(world.feedEntries[0]).toEqual(
+        expect.objectContaining({
+          markdown: "Episode severity changed to **Unknown**",
+          eventType: kind.severityChangedEventType,
+          displayColor: Yellow500,
+        }),
+      );
+    });
+
+    test("unconditional update on a missing episode throws BadDataException and writes no feed entry (#13648)", async () => {
+      jest
+        .spyOn(kind.episodeService, "findOneById")
+        .mockResolvedValue(null as never);
+
+      await expect(kind.updateSeverity(CRITICAL_ID, false)).rejects.toThrow(
+        BadDataException,
+      );
+      expect(world.feedEntries).toEqual([]);
     });
   },
 );

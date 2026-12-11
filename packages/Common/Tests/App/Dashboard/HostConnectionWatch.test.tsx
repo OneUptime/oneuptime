@@ -29,6 +29,7 @@ import HostConnectionWatch, {
   HOST_HAND_OVER_WAITING_TEXT,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/HostCollector/HostConnectionWatch";
 import {
+  HOST_ANDROID_CONNECTION_HELP_TEXT,
   HOST_CONNECTION_HELP_AFTER_MS,
   HOST_CONNECTION_HELP_TEXT,
   HOST_CONNECTION_STAGE_SENTENCES,
@@ -152,6 +153,7 @@ interface ServerHost {
   name: string;
   hostIdentifier: string;
   osType?: string | undefined;
+  createdAt?: Date | undefined;
   collectorRegisteredAt?: Date | undefined;
   lastSeenAt?: Date | undefined;
   collectorInstanceUid?: string | undefined;
@@ -193,6 +195,19 @@ function matches(record: ServerHost, query: Record<string, unknown>): boolean {
       !record.collectorRegisteredAt ||
       record.collectorRegisteredAt.getTime() < start.getTime()
     ) {
+      return false;
+    }
+  }
+
+  const osType: unknown = query["osType"];
+  if (typeof osType === "string" && record.osType !== osType) {
+    return false;
+  }
+
+  const createdAt: unknown = query["createdAt"];
+  if (createdAt instanceof GreaterThanOrEqual) {
+    const start: Date = createdAt.value as Date;
+    if (!record.createdAt || record.createdAt.getTime() < start.getTime()) {
       return false;
     }
   }
@@ -917,5 +932,50 @@ describe("in the Add Host guide", () => {
     await nextLook();
     expect(onHostReporting).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("host-connection-reporting")).toBeInTheDocument();
+  });
+
+  test("picking Android watches newly created Android devices over OTLP instead of collectorRegisteredAt", async () => {
+    await act(async () => {
+      render(
+        <MemoryRouter>
+          <AddHostGuide
+            onHostConnected={onHostConnected}
+            onHostReporting={onHostReporting}
+          />
+        </MemoryRouter>,
+      );
+    });
+    await flush();
+
+    fireEvent.click(screen.getByRole("radio", { name: /Android/ }));
+    await flush();
+
+    // After waiting long enough, Android help names the OTLP address and shows no shell log command.
+    await advance(HOST_CONNECTION_HELP_AFTER_MS);
+    const address: string = `${getConfiguredOneUptimeUrl().replace(/\/+$/, "")}/otlp`;
+    expect(
+      readable(screen.getByTestId("host-connection-help").textContent),
+    ).toContain(
+      worded("en", HOST_ANDROID_CONNECTION_HELP_TEXT, { address: address }),
+    );
+    expect(screen.queryByTestId("host-connection-log-command")).toBeNull();
+
+    // An Android device reporting for the first time has osType=android, createdAt and lastSeenAt (no OpAMP collector).
+    hosts.push({
+      _id: "30000000-0000-4000-8000-000000000209",
+      name: "ESP-ID-KIOSK1",
+      hostIdentifier: "esp-id-kiosk1",
+      osType: "android",
+      createdAt: new Date(),
+      lastSeenAt: new Date(),
+    });
+    await nextLook();
+
+    expect(onHostConnected).toHaveBeenCalledTimes(1);
+    expect(onHostReporting).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("host-connection-reporting")).toBeInTheDocument();
+    expect(screen.getByTestId("connected-host-name")).toHaveTextContent(
+      "ESP-ID-KIOSK1",
+    );
   });
 });

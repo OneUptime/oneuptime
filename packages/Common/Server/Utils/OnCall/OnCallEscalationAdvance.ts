@@ -5,6 +5,7 @@ import OnCallDutyPolicyExecutionLogTimeline from "../../../Models/DatabaseModels
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
+import { isOnCallPageAgainRun } from "../../../Types/OnCallDutyPolicy/OnCallAcknowledgementTimeout";
 import { getOnCallPolicyRepeatsAllowed } from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRepeat";
 import {
   ON_CALL_POLICY_RUN_EVERYBODY_PASSED_ON_MESSAGE,
@@ -45,6 +46,7 @@ import {
   getOnCallLevelsBefore,
   getOnCallPolicyFirstLevel,
   getOnCallRunLaterLevels,
+  hasOnCallRunStartedALevel,
   isOnCallRunPastFirstLevel,
   OnCallRunPlace,
   sortOnCallPolicyLevels,
@@ -562,6 +564,19 @@ export default class OnCallEscalationAdvance {
     // Who passed this run's page on: its later rules and repeats pass them over.
     const passedOnUserIds: Array<ObjectID> =
       await this.getPassedOnUserIds(runId);
+
+    /*
+     * A run handed over to its escalation before its first level ever
+     * started (its server stopped right after creation or after claiming
+     * from Waiting, or its start failed before Level 1) may be missing its
+     * "started" entry in its record's feed (#13627). Ensure it is written
+     * once before Level 1 pages; never throws so paging always proceeds.
+     */
+    if (!hasOnCallRunStartedALevel(run) && !isOnCallPageAgainRun(run)) {
+      await OnCallDutyPolicyExecutionLogService.recoverStartedFeedEntryForEscalation(
+        run,
+      );
+    }
 
     /*
      * Where the run is: the level it is on, placed among the policy's

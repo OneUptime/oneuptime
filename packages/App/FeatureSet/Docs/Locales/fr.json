@@ -352,6 +352,7 @@
     "Fluentd": "Fluentd",
     "Syslog": "Syslog",
     "Hosts": "Hôtes",
+    "Hosts Without an Agent": "Hôtes sans agent",
     "Host OpenTelemetry Collector": "Collecteur OpenTelemetry sur l'hôte",
     "Kubernetes Agent": "Agent Kubernetes",
     "Docker Agent": "Agent Docker",

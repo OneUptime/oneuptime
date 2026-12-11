@@ -139,7 +139,7 @@ const STOPPED_WORDS: Record<MigrationRunRunner, string> = {
     "It stopped saying it goes on: what applied it was killed, or lost the database, before it could say how it ended. On Kubernetes, see why with kubectl describe job on the migrate Job, then delete the Job and run helm upgrade again.",
   ),
   [MigrationRunRunner.AppBoot]: translationKey(
-    "It stopped saying it goes on: OneUptime was killed, or lost the database, before it could say how the run ended. OneUptime applied these migrations as it started, and applies the ones left when it starts again: see why it stopped in the app's log, then restart the app. On Docker Compose: npm run logs --services=app, then npm stop and npm start. On Kubernetes: kubectl describe pod on the pod under Applied by, then kubectl rollout restart on the app's Deployment.",
+    "It stopped saying it goes on: OneUptime was killed, or lost the database, before it could say how the run ended. OneUptime applied these migrations as it started, and applies the ones left when it starts again: see why it stopped in the app's log, then restart the app. On Docker Compose: npm run logs -- app, then npm stop and npm start. On Kubernetes: kubectl describe pod on the pod under Applied by, then kubectl rollout restart on the app's Deployment.",
   ),
 };
 

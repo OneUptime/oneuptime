@@ -21,7 +21,7 @@ host: oneuptime.example.com
 scale: small
 ```
 
-`scale` sizes every pod and volume. `small` runs one pod of each service, for one team or a trial. `medium` runs two of each, with autoscaling, for production. With `scale: auto`, the chart chooses between the two from your cluster's nodes. [Sizing](/docs/installation/sizing) says how much telemetry each keeps. Without `scale`, each service runs one pod with little CPU and memory, and the install notes say what that leaves out.
+`scale` sizes every pod and volume. `small` runs one pod of each service, for one team or a trial. `medium` runs two of each, with autoscaling, for production. With `scale: auto`, the chart chooses between the two from your cluster's nodes. [Sizing](/docs/installation/sizing) says how much telemetry each keeps. Without `scale`, each service runs one pod with little CPU and memory, and the install notes say what that leaves out. Or have a script read your cluster and write `values.yaml` for you: see [Or have configure.sh write it](#or-have-configuresh-write-it).
 
 Then install the chart:
 
@@ -33,6 +33,38 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 **It worked when** `kubectl get pods` shows every pod `Running` and the address opens OneUptime. The [Self-Hosting Guide](/docs/installation/self-hosting-guide) goes on from there: HTTPS, the admin account, and email, SMS and calls.
 
 To check it from inside the cluster, run `helm test my-oneuptime --logs`. It asks OneUptime what is wrong with itself, such as a database it cannot reach or a migration that failed, and prints each problem with its fix. The setup steps a new server still has open, such as email and HTTPS, are listed and do not fail it.
+
+### Or have configure.sh write it
+
+`configure.sh` reads your cluster, asks what the Docker Compose installer asks, and writes a commented `values.yaml` for the chart:
+
+```bash
+curl -fsSLO https://helm-chart.oneuptime.com/configure.sh
+bash configure.sh
+```
+
+It asks for the address people open; how they reach OneUptime (the chart's own load balancer, your ingress controller, your Gateway, or a port on every node); where HTTPS ends (at the chart's gateway with a certificate from Let's Encrypt, at your ingress controller, Gateway or proxy, or nowhere); the size; databases of your own, if any; and whether a GitOps tool installs the chart. Each question offers the answer that suits the cluster it read.
+
+It reads the cluster of `kubectl`'s current context with `kubectl get`, and changes nothing there:
+
+- the nodes, to see which cloud they run on and what `scale: auto` would choose from them;
+- whether a `LoadBalancer` Service gets an address there: a cloud's load balancers, MetalLB or Cilium;
+- the ingress classes, Gateways and cert-manager's ClusterIssuers;
+- the StorageClasses: when none is the default, it says so and offers those there are;
+- the namespace's Pod Security level, and whether the cluster is OpenShift or GKE Autopilot;
+- whether KEDA or CloudNativePG already runs there;
+- what the address resolves to.
+
+The values it writes say how people reach OneUptime and where TLS ends in one word each, `exposure` and `tls`, with a comment on each setting. It checks them against the chart with `helm template`, then prints the `helm upgrade --install` command that installs OneUptime with them. It asks for no password and writes none to a file. Databases of your own, and a GitOps tool that renders the chart with `helm template`, need Secrets, and for those it writes `oneuptime-secrets.sh`, the `kubectl create secret` commands to run once before the first install.
+
+To run it without questions, in CI for instance, set `ONEUPTIME_HOST` and any other answer as a variable; `bash configure.sh --help` lists them:
+
+```bash
+ONEUPTIME_HOST=oneuptime.example.com ONEUPTIME_EXPOSURE=ingress \
+  ONEUPTIME_TLS=external ONEUPTIME_SCALE=medium bash configure.sh
+```
+
+It needs `kubectl` and `helm`, and bash 3.2 or later, the `/bin/bash` of macOS. Without a cluster it can reach, it writes the values from your answers alone.
 
 ### Create the admin account
 

@@ -16,10 +16,12 @@ import {
   describeEndpoint,
   edgeKeyForEdge,
   edgeStrokeWidthForEdge,
+  formatLinkSpeed,
   formatMbps,
   formatUtilization,
   isolationReasonForNode,
   linkSourceLabelsForEdge,
+  linkSpeedInMbps,
   linkStateForEdge,
   maxUtilizationForEdge,
   nodeMatchesSearch,
@@ -32,7 +34,7 @@ import {
  * 5px max stroke, and case-insensitive search across name/sysName/vendor.
  * This file covers the rest of the surface: max-utilization selection,
  * classification edge cases, clamping, edge keys, search trimming, and the
- * tooltip formatting helpers.
+ * tooltip formatting helpers, a port's negotiated speed among them.
  */
 
 const baseEdge: NetworkTopologyEdge = {
@@ -624,6 +626,97 @@ describe("formatUtilization", () => {
   });
 });
 
+/*
+ * The speed a port negotiated (#13659), as a network engineer says it: a
+ * port at "100 Mbps" where "1 Gbps" was expected is the cabling or
+ * auto-negotiation fault the link drawer is opened to find.
+ */
+describe("formatLinkSpeed", () => {
+  test.each([
+    [10, "10\u00A0Mbps"],
+    [100, "100\u00A0Mbps"],
+    [155, "155\u00A0Mbps"],
+    [1000, "1\u00A0Gbps"],
+    [1200, "1.2\u00A0Gbps"],
+    [2500, "2.5\u00A0Gbps"],
+    [10000, "10\u00A0Gbps"],
+    [400000, "400\u00A0Gbps"],
+  ])(
+    "writes %p Mbps as %p, with no trailing zeros",
+    (mbps: number, written: string) => {
+      expect(formatLinkSpeed(mbps)).toBe(written);
+    },
+  );
+
+  test("keeps one decimal at most", () => {
+    // An OC-3's 155.52 Mbps, a T1's 1.544 Mbps.
+    expect(formatLinkSpeed(155.52)).toBe("155.5\u00A0Mbps");
+    expect(formatLinkSpeed(1.544)).toBe("1.5\u00A0Mbps");
+    expect(formatLinkSpeed(2.048)).toBe("2\u00A0Mbps");
+  });
+
+  test("moves to the next unit when the figure rounds up to a thousand", () => {
+    expect(formatLinkSpeed(999.96)).toBe("1\u00A0Gbps");
+    expect(formatLinkSpeed(999.94)).toBe("999.9\u00A0Mbps");
+    expect(formatLinkSpeed(0.99996)).toBe("1\u00A0Mbps");
+  });
+
+  test("writes a speed below 1 Mbps in kbps, never as a fraction of a megabit", () => {
+    expect(formatLinkSpeed(0.064)).toBe("64\u00A0kbps");
+    expect(formatLinkSpeed(0.9999)).toBe("999.9\u00A0kbps");
+  });
+
+  test("writes even the smallest speed an agent reports as more than 0", () => {
+    // The row holds ifSpeed's bits per second over a million, unrounded.
+    expect(formatLinkSpeed(0.000001)).toBe("1\u00A0bps");
+    expect(formatLinkSpeed(0.00003)).toBe("30\u00A0bps");
+  });
+
+  test("writes a 1.6 Tbps port or port channel in Tbps", () => {
+    expect(formatLinkSpeed(1600000)).toBe("1.6\u00A0Tbps");
+    expect(formatLinkSpeed(999999.96)).toBe("1\u00A0Tbps");
+  });
+
+  test("keeps the figure and its unit on one line", () => {
+    expect(formatLinkSpeed(2500)).not.toContain(" ");
+  });
+
+  test.each([[0], [-1], [-1000], [NaN], [Infinity], [undefined], [null]])(
+    "writes nothing for a speed nobody knows: %p",
+    (mbps: number | null | undefined) => {
+      expect(formatLinkSpeed(mbps)).toBeUndefined();
+    },
+  );
+});
+
+describe("linkSpeedInMbps", () => {
+  test("is this end's own speed, even when the far end reports another", () => {
+    expect(linkSpeedInMbps({ speedInMbps: 100 }, { speedInMbps: 1000 })).toBe(
+      100,
+    );
+  });
+
+  test("is the far end's when this end reports none", () => {
+    // An access point nothing polls, on a switch port that knows its speed.
+    expect(linkSpeedInMbps(undefined, { speedInMbps: 1000 })).toBe(1000);
+    expect(linkSpeedInMbps({ interfaceIndex: 3 }, { speedInMbps: 1000 })).toBe(
+      1000,
+    );
+  });
+
+  test("reads a 0 at this end as no speed, so the far end's stands", () => {
+    expect(linkSpeedInMbps({ speedInMbps: 0 }, { speedInMbps: 100 })).toBe(100);
+  });
+
+  test("is undefined when neither end knows", () => {
+    expect(linkSpeedInMbps(undefined, undefined)).toBeUndefined();
+    expect(linkSpeedInMbps({ interfaceIndex: 1 }, undefined)).toBeUndefined();
+    expect(
+      linkSpeedInMbps({ speedInMbps: 0 }, { speedInMbps: NaN }),
+    ).toBeUndefined();
+  });
+});
+
 describe("describeEndpoint", () => {
   test("falls back to the port label when there is no endpoint data", () => {
     expect(describeEndpoint(undefined, "Gi0/2")).toBe("Gi0/2");
@@ -684,6 +777,67 @@ describe("describeEndpoint", () => {
     expect(
       describeEndpoint({ interfaceName: "Gi0/1", inRateMbps: 5 }, undefined),
     ).toBe("Gi0/1 · ↓5.0\u00A0Mbps ↑—");
+  });
+
+  test("puts the port's negotiated speed right after its name", () => {
+    expect(
+      describeEndpoint(
+        {
+          interfaceName: "Gi0/1",
+          speedInMbps: 1000,
+          utilizationPercent: 4,
+          inRateMbps: 1.2,
+          outRateMbps: 0.3,
+        },
+        undefined,
+      ),
+    ).toBe("Gi0/1 · 1\u00A0Gbps · 4% · ↓1.2\u00A0Mbps ↑0.3\u00A0Mbps");
+  });
+
+  test("keeps the speed of a port that is down beside the down marker", () => {
+    expect(
+      describeEndpoint(
+        { interfaceName: "Gi0/1", isOperationallyUp: false, speedInMbps: 100 },
+        undefined,
+      ),
+    ).toBe("Gi0/1 · 100\u00A0Mbps · down");
+  });
+
+  test("takes the far end's speed when this end reports none", () => {
+    // An unmanaged phone's end, on a switch port that came up at 100 Mbps.
+    expect(describeEndpoint(undefined, "SW PORT", { speedInMbps: 100 })).toBe(
+      "SW PORT · 100\u00A0Mbps",
+    );
+    expect(
+      describeEndpoint(
+        { interfaceName: "eth0", utilizationPercent: 2 },
+        undefined,
+        { speedInMbps: 1000 },
+      ),
+    ).toBe("eth0 · 1\u00A0Gbps · 2%");
+  });
+
+  test("keeps this end's own speed over the far end's", () => {
+    expect(
+      describeEndpoint(
+        { interfaceName: "Gi0/1", speedInMbps: 100 },
+        undefined,
+        {
+          speedInMbps: 1000,
+        },
+      ),
+    ).toBe("Gi0/1 · 100\u00A0Mbps");
+  });
+
+  test("writes no speed when neither end knows one", () => {
+    expect(
+      describeEndpoint({ interfaceName: "Gi0/1", speedInMbps: 0 }, undefined, {
+        speedInMbps: 0,
+      }),
+    ).toBe("Gi0/1");
+    expect(describeEndpoint({ interfaceName: "Gi0/1" }, undefined)).toBe(
+      "Gi0/1",
+    );
   });
 });
 

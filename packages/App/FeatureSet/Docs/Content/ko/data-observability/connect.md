@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-연결 문자열은 `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require` 입니다. OneUptime은 `pg_class`, `pg_stat_user_tables`, `pg_attribute` 를 읽습니다. 삽입, 업데이트, 삭제 카운터가 움직이면 테이블이 바뀐 것이고, 스캔 카운터가 움직이면 테이블이 읽힌 것입니다.
+PostgreSQL 10 이상이 필요합니다. 연결 문자열은 `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require` 입니다. OneUptime은 `pg_class`, `pg_stat_user_tables`, `pg_attribute` 를 읽습니다. 삽입, 업데이트, 삭제 카운터가 움직이면 테이블이 바뀐 것이고, 스캔 카운터가 움직이면 테이블이 읽힌 것입니다.
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` 가 있으면 OneUptime이 수집과 수집 사이의 쓰기와 읽기를 볼 수 있습니다. 없더라도 `information_schema.TABLES` 로 각 테이블이 마지막으로 바뀐 시점은 알 수 있습니다. 데이터베이스를 지정하면 그 데이터베이스만 지켜보고, 비워 두고 `orders.*` 대신 `*.*` 에 권한을 부여하면 서버 자체 데이터베이스를 제외한, 로그인이 읽을 수 있는 모든 데이터베이스를 지켜봅니다.
+MySQL 5.7 이상 또는 MariaDB 10.1 이상이 필요합니다. `performance_schema` 가 있으면 OneUptime이 수집과 수집 사이의 쓰기와 읽기를 볼 수 있습니다. 없더라도 `information_schema.TABLES` 로 각 테이블이 마지막으로 바뀐 시점은 알 수 있습니다. 데이터베이스를 지정하면 그 데이터베이스만 지켜보고, 비워 두고 `orders.*` 대신 `*.*` 에 권한을 부여하면 서버 자체 데이터베이스를 제외한, 로그인이 읽을 수 있는 모든 데이터베이스를 지켜봅니다.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-Oracle은 Oracle 클라이언트를 설치하지 않고 자체 프로토콜로 읽습니다: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. 로그인은 읽을 수 있는 테이블만 봅니다. 모니터링할 각 테이블에 `READ`를 부여하세요. 쿼리는 할 수 있지만 잠그거나 변경할 수는 없습니다. `SELECT_CATALOG_ROLE`로 OneUptime은 모든 테이블의 크기를 읽고, `ALL_TAB_MODIFICATIONS`는 각 테이블의 마지막 통계 이후의 삽입, 업데이트, 삭제와 마지막 변경 시각을 제공합니다.
+Oracle Database 12.1 이상이 필요합니다. Oracle은 Oracle 클라이언트를 설치하지 않고 자체 프로토콜로 읽습니다: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. 로그인은 읽을 수 있는 테이블만 봅니다. 모니터링할 각 테이블에 `READ`를 부여하세요. 쿼리는 할 수 있지만 잠그거나 변경할 수는 없습니다. `SELECT_CATALOG_ROLE`로 OneUptime은 모든 테이블의 크기를 읽고, `ALL_TAB_MODIFICATIONS`는 각 테이블의 마지막 통계 이후의 삽입, 업데이트, 삭제와 마지막 변경 시각을 제공합니다.
 @tab Amazon Athena
 하나의 Glue 데이터베이스가 하나의 데이터베이스입니다. 테이블과 뷰, 그 열과 통계, 각 Iceberg 테이블의 마지막 커밋은 Glue Data Catalog API에서 읽으며, 데이터는 읽지 않고 비용도 들지 않습니다. 검사는 지정한 워크그룹에서 Athena 쿼리로 실행됩니다. `glue:GetDatabase`와 `glue:GetTables`를 호출할 수 있고, 검사를 위해 테이블 데이터에 대한 읽기 권한으로 워크그룹에서 Athena 쿼리를 실행할 수 있는 IAM 사용자 또는 역할의 키로 연결하세요:
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-MongoDB는 자체 드라이버로 읽습니다: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/` 또는 레플리카 세트의 호스트를 지정한 `mongodb://`. 경로에 데이터베이스가 있으면 그 데이터베이스만 모니터링합니다. 없으면 로그인이 읽을 수 있는 모든 데이터베이스를 모니터링하며, `readAnyDatabase` 대신 `{ role: "read", db: "orders" }`를 부여하면 하나로 제한됩니다. 각 컬렉션의 문서, 크기, 쓰기는 `$collStats`에서, 마지막으로 문서를 받은 시각은 가장 최신 `_id`에서 가져옵니다. 필드는 검증기의 JSON 스키마에서, 없으면 가장 최신 문서 100개의 필드 이름과 유형에서 가져오며, 데이터베이스 안에서 계산되므로 어떤 값도 밖으로 나가지 않습니다. 문서는 세컨더리가 있으면 세컨더리에서 읽고, 사용자 지정 검사는 JSON 형식의 집계 파이프라인입니다.
+MongoDB 4.4 이상이 필요합니다. MongoDB는 자체 드라이버로 읽습니다: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/` 또는 레플리카 세트의 호스트를 지정한 `mongodb://`. 경로에 데이터베이스가 있으면 그 데이터베이스만 모니터링합니다. 없으면 로그인이 읽을 수 있는 모든 데이터베이스를 모니터링하며, `readAnyDatabase` 대신 `{ role: "read", db: "orders" }`를 부여하면 하나로 제한됩니다. 각 컬렉션의 문서, 크기, 쓰기는 `$collStats`에서, 마지막으로 문서를 받은 시각은 가장 최신 `_id`에서 가져옵니다. 필드는 검증기의 JSON 스키마에서, 없으면 가장 최신 문서 100개의 필드 이름과 유형에서 가져오며, 데이터베이스 안에서 계산되므로 어떤 값도 밖으로 나가지 않습니다. 문서는 세컨더리가 있으면 세컨더리에서 읽고, 사용자 지정 검사는 JSON 형식의 집계 파이프라인입니다.
 @tab Microsoft Dataverse
 OneUptime은 앱으로 환경에 로그인합니다. Microsoft Entra ID에 앱을 등록하고 클라이언트 시크릿을 만듭니다. 그런 다음 그 앱을 애플리케이션 사용자로 환경에 추가합니다: Power Platform admin center에서 환경을 열고 **Settings** > **Users + permissions** > **Application users** > **New app user** 를 선택합니다. 감시할 테이블을 읽을 수 있는 보안 역할을 부여하세요.
 

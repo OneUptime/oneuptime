@@ -2511,12 +2511,15 @@ test.describe("Create Monitor's plainer fields", () => {
     const list: Locator = page.getByRole("navigation", { name: "Progress" });
     await expect(list).toBeVisible({ timeout: 30000 });
 
-    const titleHeights: Array<number> = [];
-    for (const step of await list.getByRole("listitem").all()) {
-      titleHeights.push((await boxOf(step)).height);
-    }
+    const steps: Array<Locator> = await list.getByRole("listitem").all();
+    const [listBox, ...stepBoxes] = await boxesInOneFrame([list, ...steps]);
+    const titleHeights: Array<number> = stepBoxes.map(
+      (stepBox: FrameBox): number => {
+        return stepBox.height;
+      },
+    );
 
-    return { width: (await boxOf(list)).width, titleHeights: titleHeights };
+    return { width: listBox!.width, titleHeights: titleHeights };
   }
 
   test("the step list keeps every title on one line, and its width, on every step", async ({

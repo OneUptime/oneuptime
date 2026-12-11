@@ -44,7 +44,10 @@ const artifacts: string = path.resolve(
 const applicationRoute: string =
   "/dashboard/10000000-0000-4000-8000-000000000001/rum/20000000-0000-4000-8000-000000000001";
 const playerRoute: string = `${applicationRoute}/session-replay/${"a".repeat(32)}`;
-const fixtureOrigin: string = "http://127.0.0.1:4212";
+// The fixture server's origin (playwright.session-replay-ui.config.ts).
+const fixturePort: string =
+  process.env["SESSION_REPLAY_FIXTURE_PORT"] || "4212";
+const fixtureOrigin: string = `http://127.0.0.1:${fixturePort}`;
 const stageIframeSelector: string = '[data-testid="replay-stage"] iframe';
 /*
  * The recorded viewports, from the manifest header and the Meta event in
@@ -1440,12 +1443,64 @@ test("the downloaded picture is the paused page, pixel for pixel on flat colour"
   const points: Array<PixelPoint> = [];
   const expected: Array<{ label: string; colour: Rgb }> = [];
 
-  for (const target of targets) {
-    const onStage: ElementBox = toRecordedBox(
-      projection,
-      await boxOf(replayFrame(page).locator(target.selector).first()),
-    );
-    const live: LiveElement = await liveElement(page, target.selector);
+  const measuredTargets: Array<{
+    stageBox: ElementBox;
+    live: LiveElement;
+  }> = await page.evaluate(
+    ([iframeSelector, selectors]: [string, Array<string>]): Array<{
+      stageBox: ElementBox;
+      live: LiveElement;
+    }> => {
+      const iframe: HTMLIFrameElement = document.querySelector(
+        iframeSelector,
+      ) as HTMLIFrameElement;
+      const iframeRect: DOMRect = iframe.getBoundingClientRect();
+      const recordedWidthAttr: number = Number(iframe.getAttribute("width"));
+      const scale: number = iframeRect.width / recordedWidthAttr;
+      const doc: Document = iframe.contentDocument!;
+
+      return selectors.map(
+        (selector: string): { stageBox: ElementBox; live: LiveElement } => {
+          const element: Element = doc.querySelector(selector)!;
+          const rect: DOMRect = element.getBoundingClientRect();
+          const style: CSSStyleDeclaration =
+            doc.defaultView!.getComputedStyle(element);
+
+          return {
+            stageBox: {
+              x: iframeRect.left + rect.left * scale,
+              y: iframeRect.top + rect.top * scale,
+              width: rect.width * scale,
+              height: rect.height * scale,
+            },
+            live: {
+              left: rect.left,
+              top: rect.top,
+              width: rect.width,
+              height: rect.height,
+              background: style.backgroundColor,
+              color: style.color,
+            },
+          };
+        },
+      );
+    },
+    [
+      stageIframeSelector,
+      targets.map((target: { selector: string }): string => {
+        return target.selector;
+      }),
+    ] as [string, Array<string>],
+  );
+
+  for (let index: number = 0; index < targets.length; index++) {
+    const target: {
+      label: string;
+      selector: string;
+      at: (box: ElementBox) => PixelPoint;
+    } = targets[index]!;
+    const { stageBox, live } = measuredTargets[index]!;
+    const onStage: ElementBox = toRecordedBox(projection, stageBox);
 
     /* The stage draws the document where its own layout puts it. */
     expect(Math.abs(onStage.x - live.left)).toBeLessThanOrEqual(1.5);
@@ -2887,16 +2942,14 @@ test("a card closed from the keyboard hands the focus back to its dock button", 
         element.scrollIntoView({ block: "start" });
       });
 
-    const [stage, urlBar] = (await boxesInOneFrame([
+    const play: Locator = page.getByTestId("replay-overlay-paused");
+    const [stage, urlBar, playBox, dockBox, pillBox] = (await boxesInOneFrame([
       page.getByTestId("replay-stage-container"),
       page.getByTestId("replay-url-bar"),
-    ])) as [FrameBox, FrameBox];
-    const play: Locator = page.getByTestId("replay-overlay-paused");
-    const [playBox, dockBox, pillBox] = (await boxesInOneFrame([
       play,
       dock(page),
       pill,
-    ])) as [FrameBox, FrameBox, FrameBox];
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox, FrameBox];
 
     /* On the stage, on every side, with the dock. */
     expectWithin(pillBox, stage, "the pill on the stage");
@@ -2971,11 +3024,17 @@ test("a card closed from the keyboard hands the focus back to its dock button", 
       `Copied to clipboard: ${sizeDetail(await devicePixelRatio(page))}`,
     );
 
-    const copyPillBox: ElementBox = await boxOf(pill);
+    const [copyPillBox, copyStage, copyPlayBox, copyDockBox] =
+      (await boxesInOneFrame([
+        pill,
+        page.getByTestId("replay-stage-container"),
+        play,
+        dock(page),
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
-    expectWithin(copyPillBox, stage, "the copy pill on the stage");
-    expect(overlaps(copyPillBox, playBox)).toBe(false);
-    expect(overlaps(copyPillBox, await boxOf(dock(page)))).toBe(false);
+    expectWithin(copyPillBox, copyStage, "the copy pill on the stage");
+    expect(overlaps(copyPillBox, copyPlayBox)).toBe(false);
+    expect(overlaps(copyPillBox, copyDockBox)).toBe(false);
 
     /* Its Dismiss closes it and hands the focus back to Copy. */
     await page.getByTestId("replay-screenshot-preview-dismiss").click();
@@ -3082,23 +3141,48 @@ test("the picture does not depend on how the stage is fitted or scrolled", async
     })
     .toBeGreaterThan(0);
 
-  const dockAfter: ElementBox = await boxOf(dock(page));
+  const dockHandle: ElementHandle<Element> = (await dock(
+    page,
+  ).elementHandle()) as ElementHandle<Element>;
+  const stageHandle: ElementHandle<HTMLElement> =
+    (await stage.elementHandle()) as ElementHandle<HTMLElement>;
+  let afterZoom: { dockAfter: ElementBox; clientRight: number };
+  try {
+    afterZoom = await page.evaluate(
+      ([dockElement, stageElement]: [Element, HTMLElement]): {
+        dockAfter: ElementBox;
+        clientRight: number;
+      } => {
+        const dockRect: DOMRect = dockElement.getBoundingClientRect();
+
+        return {
+          dockAfter: {
+            x: dockRect.x,
+            y: dockRect.y,
+            width: dockRect.width,
+            height: dockRect.height,
+          },
+          clientRight:
+            stageElement.getBoundingClientRect().left +
+            stageElement.clientLeft +
+            stageElement.clientWidth,
+        };
+      },
+      [dockHandle, stageHandle] as [
+        ElementHandle<Element>,
+        ElementHandle<HTMLElement>,
+      ],
+    );
+  } finally {
+    await Promise.all([dockHandle.dispose(), stageHandle.dispose()]);
+  }
+  const { dockAfter, clientRight } = afterZoom;
 
   /* Drawn over the scroll box, not in it: the scroll does not move it. */
   expect(Math.abs(dockAfter.x - dockBefore.x)).toBeLessThan(0.5);
   expect(Math.abs(dockAfter.y - dockBefore.y)).toBeLessThan(0.5);
 
   /* Clear of the stage's scrollbar: inside its client box. */
-  const clientRight: number = await stage.evaluate(
-    (element: HTMLElement): number => {
-      return (
-        element.getBoundingClientRect().left +
-        element.clientLeft +
-        element.clientWidth
-      );
-    },
-  );
-
   expect(dockAfter.x + dockAfter.width).toBeLessThanOrEqual(clientRight);
 
   const widened: SavedScreenshot = await downloadFrame(page);

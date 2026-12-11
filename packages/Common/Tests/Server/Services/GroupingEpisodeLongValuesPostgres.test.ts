@@ -1,7 +1,10 @@
 import Alert from "../../../Models/DatabaseModels/Alert";
+import AlertEpisodeMember from "../../../Models/DatabaseModels/AlertEpisodeMember";
 import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
 import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
+import DatabaseBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "../../../Models/DatabaseModels/Incident";
+import IncidentEpisodeMember from "../../../Models/DatabaseModels/IncidentEpisodeMember";
 import IncidentGroupingRule from "../../../Models/DatabaseModels/IncidentGroupingRule";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import Entities from "../../../Models/DatabaseModels/Index";
@@ -12,6 +15,7 @@ import Semaphore, {
 import AlertEpisodeLabelRuleEngineService from "../../../Server/Services/AlertEpisodeLabelRuleEngineService";
 import AlertEpisodeOnCallRuleEngineService from "../../../Server/Services/AlertEpisodeOnCallRuleEngineService";
 import AlertEpisodeOwnerRuleEngineService from "../../../Server/Services/AlertEpisodeOwnerRuleEngineService";
+import AlertEpisodeMemberService from "../../../Server/Services/AlertEpisodeMemberService";
 import AlertEpisodeService from "../../../Server/Services/AlertEpisodeService";
 import AlertGroupingEngineService, {
   GroupingResult,
@@ -20,6 +24,7 @@ import DatabaseService from "../../../Server/Services/DatabaseService";
 import IncidentEpisodeLabelRuleEngineService from "../../../Server/Services/IncidentEpisodeLabelRuleEngineService";
 import IncidentEpisodeOnCallRuleEngineService from "../../../Server/Services/IncidentEpisodeOnCallRuleEngineService";
 import IncidentEpisodeOwnerRuleEngineService from "../../../Server/Services/IncidentEpisodeOwnerRuleEngineService";
+import IncidentEpisodeMemberService from "../../../Server/Services/IncidentEpisodeMemberService";
 import IncidentEpisodeService from "../../../Server/Services/IncidentEpisodeService";
 import IncidentGroupingEngineService from "../../../Server/Services/IncidentGroupingEngineService";
 import WorkspaceNotificationRuleService from "../../../Server/Services/WorkspaceNotificationRuleService";
@@ -70,7 +75,10 @@ import { DataSource } from "typeorm";
  *     into another episode before the rule added it - in a project that
  *     allows a record in only one - names the episode it opens after the
  *     records that joined it, makes it as severe as theirs, and keeps that
- *     name as the next one joins (#13624).
+ *     name as the next one joins (#13624);
+ *   - and a record put in that episode on its own, once the rename has read
+ *     the records it holds, keeps the episode at its own severity (#13647)
+ *     and at its real count in its title and description (#13665).
  *
  * Opt in with RUN_POSTGRES_GROUPING_EPISODE_LONG_VALUES_TESTS=true against a
  * database the registered migrations have been applied to, e.g.
@@ -168,6 +176,10 @@ interface Kind {
   countVariable: string;
   engine: AnyService;
   episodeService: AnyService;
+  // A record put in an episode on its own: the member's own create (#13647).
+  memberService: AnyService;
+  memberModel: { new (): DatabaseBaseModel };
+  recordIdKey: "incidentId" | "alertId";
   ownerEngine: AnyService;
   labelEngine: AnyService;
   onCallEngine: AnyService;
@@ -205,6 +217,9 @@ const KINDS: Array<Kind> = [
     countVariable: "{{incidentCount}}",
     engine: IncidentGroupingEngineService as unknown as AnyService,
     episodeService: IncidentEpisodeService as unknown as AnyService,
+    memberService: IncidentEpisodeMemberService as unknown as AnyService,
+    memberModel: IncidentEpisodeMember,
+    recordIdKey: "incidentId",
     ownerEngine: IncidentEpisodeOwnerRuleEngineService as unknown as AnyService,
     labelEngine: IncidentEpisodeLabelRuleEngineService as unknown as AnyService,
     onCallEngine:
@@ -281,6 +296,9 @@ const KINDS: Array<Kind> = [
     countVariable: "{{alertCount}}",
     engine: AlertGroupingEngineService as unknown as AnyService,
     episodeService: AlertEpisodeService as unknown as AnyService,
+    memberService: AlertEpisodeMemberService as unknown as AnyService,
+    memberModel: AlertEpisodeMember,
+    recordIdKey: "alertId",
     ownerEngine: AlertEpisodeOwnerRuleEngineService as unknown as AnyService,
     labelEngine: AlertEpisodeLabelRuleEngineService as unknown as AnyService,
     onCallEngine: AlertEpisodeOnCallRuleEngineService as unknown as AnyService,
@@ -691,6 +709,47 @@ describePostgres(
       return rows[0]?.severityId || null;
     }
 
+    /*
+     * The record put in an episode on its own, as a person puts one in
+     * through the API: the member's own create, every hook real - it counts
+     * the record, and raises the episode's severity to its own when that is
+     * the more severe (#13623).
+     */
+    async function addOnItsOwn(
+      kind: Kind,
+      seeded: Seeded,
+      episodeId: ObjectID,
+      record: GroupedRecord,
+    ): Promise<void> {
+      const member: DatabaseBaseModel = new kind.memberModel();
+      member.setColumnValue("projectId", seeded.projectId);
+      member.setColumnValue(kind.episodeIdKey, episodeId);
+      member.setColumnValue(kind.recordIdKey, record.id!);
+
+      await kind.memberService["create"]!({
+        data: member,
+        props: {
+          isRoot: true,
+        },
+      });
+    }
+
+    // An episode's "severity changed" entries, as stored (#13648).
+    async function severityChangedEntriesOf(
+      kind: Kind,
+      episodeId: ObjectID,
+    ): Promise<Array<string>> {
+      const lower: string = kind.name.toLowerCase();
+      const rows: Array<{ markdown: string }> = await database.query(
+        `SELECT "feedInfoInMarkdown" AS "markdown" FROM "${kind.name}EpisodeFeed" WHERE "${lower}EpisodeId" = $1 AND "${lower}EpisodeFeedEventType" = 'SeverityChanged' ORDER BY "postedAt", "createdAt"`,
+        [episodeId.toString()],
+      );
+
+      return rows.map((row: { markdown: string }): string => {
+        return row.markdown;
+      });
+    }
+
     // Groups the record as its create does, and waits for a new episode's chain.
     async function group(
       kind: Kind,
@@ -1073,6 +1132,527 @@ describePostgres(
           );
         } finally {
           waitingRead.mockRestore();
+        }
+      });
+
+      /*
+       * A RECORD PUT IN THE NEW EPISODE ON ITS OWN AS THE RULE NAMES IT KEEPS
+       * THE EPISODE AT ITS SEVERITY (#13647). As above, the rule opens the
+       * episode with the oldest record that waited - Critical - which a
+       * person then put in another episode, so the rule names it after the
+       * Minor ones that joined and writes it Minor. Once that rename has read
+       * the records the episode holds, and before its write, a person puts a
+       * Critical record in the episode through the member's own create: it
+       * counts it, and compares its severity with the episode's - Critical,
+       * as it was opened - and raises nothing. The rename's write then left
+       * the episode Minor, holding a Critical record. Once it is in, the
+       * episode is raised again to the records it holds: Critical.
+       */
+      test("REGRESSION (#13647): a record put in the new episode on its own once the rule's rename read the records it holds keeps the episode at its severity", async () => {
+        const seeded: Seeded = await seed(kind, {
+          titleTemplate: `${kind.titleVariable} (${kind.countVariable})`,
+          descriptionTemplate: kind.descriptionVariable,
+          waitFor: 3,
+          time: TIME_SETTINGS_OFF,
+        });
+        const minorSeverityId: ObjectID = await insertSeverity(kind, seeded, {
+          name: "Minor",
+          order: 3,
+        });
+
+        await database.query(
+          `UPDATE "Project" SET "${kind.oneEpisodeColumn}" = true WHERE "_id" = $1`,
+          [seeded.projectId.toString()],
+        );
+
+        // The oldest waits, Critical; the next waits too, Minor.
+        const oldest: GroupedRecord = await insertRecord(kind, seeded, {
+          title: "Checkout is down",
+          description: "First",
+        });
+        expect((await group(kind, oldest)).isWaitingForMore).toBe(true);
+
+        const older: GroupedRecord = await insertRecord(kind, seeded, {
+          title: "Checkout is slow",
+          description: "Second",
+          severityId: minorSeverityId,
+        });
+        expect((await group(kind, older)).isWaitingForMore).toBe(true);
+
+        // Critical, in no episode: the one a person puts in the new episode.
+        const byHand: GroupedRecord = await insertRecord(kind, seeded, {
+          title: "Orders are not saved",
+          description: "By hand",
+        });
+
+        // A person takes the oldest once the rule has read the ones that waited.
+        const readWaiting: AnyFunction = kind.engine[kind.waitingMethod]!.bind(
+          kind.engine,
+        );
+        const waitingRead: jest.Spied<AnyFunction> = jest
+          .spyOn(kind.engine, kind.waitingMethod)
+          .mockImplementation(
+            async (...args: Array<any>): Promise<Array<GroupedRecord>> => {
+              const waiting: Array<GroupedRecord> = await readWaiting(...args);
+
+              await putInAnotherEpisode(kind, seeded, oldest);
+
+              return waiting;
+            },
+          );
+
+        // And puts byHand in the new episode as the rename's write lands.
+        const writeById: AnyFunction = kind.episodeService[
+          "updateOneById"
+        ]!.bind(kind.episodeService);
+        let isPutInByHand: boolean = false;
+        const renameWrite: jest.Spied<AnyFunction> = jest
+          .spyOn(kind.episodeService, "updateOneById")
+          .mockImplementation(
+            async (update: {
+              id: ObjectID;
+              data: Record<string, unknown>;
+            }): Promise<number> => {
+              if (
+                !isPutInByHand &&
+                Object.prototype.hasOwnProperty.call(update.data, "title")
+              ) {
+                isPutInByHand = true;
+                await addOnItsOwn(kind, seeded, update.id, byHand);
+              }
+
+              return await writeById(update);
+            },
+          );
+
+        try {
+          const newest: GroupedRecord = await insertRecord(kind, seeded, {
+            title: "Checkout is flaky",
+            description: "Third",
+            severityId: minorSeverityId,
+          });
+
+          const opened: GroupingResult = await group(kind, newest);
+
+          expect(opened.grouped).toBe(true);
+          expect(opened.isNewEpisode).toBe(true);
+          expect(isPutInByHand).toBe(true);
+
+          expect(await recordIdsInEpisode(kind, opened.episodeId!)).toEqual([
+            older.id!.toString(),
+            newest.id!.toString(),
+            byHand.id!.toString(),
+          ]);
+
+          // Critical, for the record put in by hand: not Minor, as the rename read them.
+          expect(await severityIdOfEpisode(kind, opened.episodeId!)).toBe(
+            seeded.severityId.toString(),
+          );
+          expect(
+            await severityChangedEntriesOf(kind, opened.episodeId!),
+          ).toEqual(["Episode severity changed to **Critical**"]);
+
+          // Title reflects all 3 records in the episode, not the stale 2 read before rename (#13665).
+          const episode: StoredEpisode = await episodeOf(
+            kind,
+            opened.episodeId!,
+          );
+          expect(episode.count).toBe(3);
+          expect(episode.title).toBe("Checkout is slow (3)");
+          expect(episode.titleTemplate).toBe(
+            `Checkout is slow (${kind.countVariable})`,
+          );
+          expect(episode.description).toBe("Second");
+        } finally {
+          waitingRead.mockRestore();
+          renameWrite.mockRestore();
+        }
+      });
+
+      /*
+       * MULTIPLE STANDALONE JOINS MID-RENAME AND MID-REFRESH (#13665). One
+       * record joins on its own just before the rename's updateOneById, and
+       * a second joins on its own right before the post-rename refresh's
+       * compare-and-set lands: Postgres rejects the first CAS at count 3
+       * because the count moved to 4, the refresh retries, and both title
+       * and description settle accurately at (4).
+       */
+      test("REGRESSION (#13665): concurrent standalone joins mid-rename and mid-refresh retry CAS on Postgres and leave title and description at the real count", async () => {
+        const seeded: Seeded = await seed(kind, {
+          titleTemplate: `${kind.titleVariable} (${kind.countVariable})`,
+          descriptionTemplate: `${kind.descriptionVariable} (${kind.countVariable})`,
+          waitFor: 3,
+          time: TIME_SETTINGS_OFF,
+        });
+        const minorSeverityId: ObjectID = await insertSeverity(kind, seeded, {
+          name: "Minor",
+          order: 3,
+        });
+
+        await database.query(
+          `UPDATE "Project" SET "${kind.oneEpisodeColumn}" = true WHERE "_id" = $1`,
+          [seeded.projectId.toString()],
+        );
+
+        const oldest: GroupedRecord = await insertRecord(kind, seeded, {
+          title: "Checkout is down",
+          description: "First",
+        });
+        expect((await group(kind, oldest)).isWaitingForMore).toBe(true);
+
+        const older: GroupedRecord = await insertRecord(kind, seeded, {
+          title: "Checkout is slow",
+          description: "Second",
+          severityId: minorSeverityId,
+        });
+        expect((await group(kind, older)).isWaitingForMore).toBe(true);
+
+        const byHandFirst: GroupedRecord = await insertRecord(kind, seeded, {
+          title: "Orders lag",
+          description: "By hand 1",
+          severityId: minorSeverityId,
+        });
+        const byHandSecond: GroupedRecord = await insertRecord(kind, seeded, {
+          title: "Orders lag more",
+          description: "By hand 2",
+          severityId: minorSeverityId,
+        });
+
+        const readWaiting: AnyFunction = kind.engine[kind.waitingMethod]!.bind(
+          kind.engine,
+        );
+        const waitingRead: jest.Spied<AnyFunction> = jest
+          .spyOn(kind.engine, kind.waitingMethod)
+          .mockImplementation(
+            async (...args: Array<any>): Promise<Array<GroupedRecord>> => {
+              const waiting: Array<GroupedRecord> = await readWaiting(...args);
+
+              await putInAnotherEpisode(kind, seeded, oldest);
+
+              return waiting;
+            },
+          );
+
+        const writeById: AnyFunction = kind.episodeService[
+          "updateOneById"
+        ]!.bind(kind.episodeService);
+        let isFirstPutIn: boolean = false;
+        const renameWrite: jest.Spied<AnyFunction> = jest
+          .spyOn(kind.episodeService, "updateOneById")
+          .mockImplementation(
+            async (update: {
+              id: ObjectID;
+              data: Record<string, unknown>;
+            }): Promise<number> => {
+              if (
+                !isFirstPutIn &&
+                Object.prototype.hasOwnProperty.call(update.data, "title")
+              ) {
+                isFirstPutIn = true;
+                await addOnItsOwn(kind, seeded, update.id, byHandFirst);
+              }
+
+              return await writeById(update);
+            },
+          );
+
+        const realCas: AnyFunction = kind.episodeService[
+          "compareAndSetColumnsByIdWithoutHooks"
+        ]!.bind(kind.episodeService);
+        let isSecondPutIn: boolean = false;
+        const secondAdd: { promise?: Promise<void>; release?: () => void } = {};
+        let resolveSecondAddCasReached: (() => void) | null = null;
+        const secondAddCasReached: Promise<void> = new Promise<void>(
+          (resolve: () => void) => {
+            resolveSecondAddCasReached = resolve;
+          },
+        );
+        let isHoldingSecondAddCas: boolean = false;
+        let staleCount3CasLanded: boolean | undefined = undefined;
+        let retryCount4CasLanded: boolean | undefined = undefined;
+
+        const casSpy: jest.Spied<AnyFunction> = jest
+          .spyOn(kind.episodeService, "compareAndSetColumnsByIdWithoutHooks")
+          .mockImplementation(
+            async (input: {
+              id: ObjectID;
+              data: Record<string, unknown>;
+              expectedData: Record<string, unknown>;
+            }): Promise<boolean> => {
+              const isNewTemplate: boolean =
+                typeof input.expectedData["titleTemplate"] === "string" &&
+                input.expectedData["titleTemplate"].startsWith(
+                  "Checkout is slow",
+                );
+
+              if (
+                isFirstPutIn &&
+                isNewTemplate &&
+                input.expectedData[kind.countColumn] === 3 &&
+                !isSecondPutIn
+              ) {
+                isSecondPutIn = true;
+                /*
+                 * Start byHandSecond's real member create so its count
+                 * increment advances the row from 3 to 4 while its own text
+                 * CAS pauses - forcing attempt 1's CAS at count 3 to miss on
+                 * Postgres and attempt 2's CAS at count 4 to land.
+                 */
+                secondAdd.promise = addOnItsOwn(
+                  kind,
+                  seeded,
+                  input.id,
+                  byHandSecond,
+                );
+                await secondAddCasReached;
+
+                const landed: boolean = await realCas(input);
+                staleCount3CasLanded = landed;
+                return landed;
+              }
+
+              if (
+                isSecondPutIn &&
+                isNewTemplate &&
+                input.expectedData[kind.countColumn] === 4 &&
+                !isHoldingSecondAddCas
+              ) {
+                isHoldingSecondAddCas = true;
+                resolveSecondAddCasReached!();
+                await new Promise<void>((resume: () => void) => {
+                  secondAdd.release = resume;
+                });
+
+                return await realCas(input);
+              }
+
+              const landed: boolean = await realCas(input);
+
+              if (
+                isHoldingSecondAddCas &&
+                isNewTemplate &&
+                input.expectedData[kind.countColumn] === 4 &&
+                retryCount4CasLanded === undefined
+              ) {
+                retryCount4CasLanded = landed;
+              }
+
+              return landed;
+            },
+          );
+
+        try {
+          const newest: GroupedRecord = await insertRecord(kind, seeded, {
+            title: "Checkout is flaky",
+            description: "Third",
+            severityId: minorSeverityId,
+          });
+
+          const opened: GroupingResult = await group(kind, newest);
+
+          expect(opened.grouped).toBe(true);
+          expect(opened.isNewEpisode).toBe(true);
+          expect(isFirstPutIn).toBe(true);
+          expect(isSecondPutIn).toBe(true);
+          // Postgres rejected attempt 1 at count 3 and landed attempt 2 at count 4.
+          expect(staleCount3CasLanded).toBe(false);
+          expect(retryCount4CasLanded).toBe(true);
+
+          // Release byHandSecond's paused CAS and confirm the final row stays at (4).
+          expect(secondAdd.release).toBeDefined();
+          secondAdd.release!();
+          expect(secondAdd.promise).toBeDefined();
+          await secondAdd.promise!;
+
+          expect(await recordIdsInEpisode(kind, opened.episodeId!)).toEqual([
+            older.id!.toString(),
+            newest.id!.toString(),
+            byHandFirst.id!.toString(),
+            byHandSecond.id!.toString(),
+          ]);
+
+          const episode: StoredEpisode = await episodeOf(
+            kind,
+            opened.episodeId!,
+          );
+          expect(episode.count).toBe(4);
+          expect(episode.title).toBe("Checkout is slow (4)");
+          expect(episode.description).toBe("Second (4)");
+          expect(episode.titleTemplate).toBe(
+            `Checkout is slow (${kind.countVariable})`,
+          );
+          expect(episode.descriptionTemplate).toBe(
+            `Second (${kind.countVariable})`,
+          );
+        } finally {
+          if (secondAdd.release) {
+            secondAdd.release();
+          }
+          waitingRead.mockRestore();
+          renameWrite.mockRestore();
+          casSpy.mockRestore();
+        }
+      });
+
+      /*
+       * IN-FLIGHT OLD-TEMPLATE ADD CANNOT OVERWRITE RENAMED EPISODE (#13665).
+       * A standalone add increments the count and reads the opening record's
+       * template before the rename's updateOneById, then tries to land its
+       * compare-and-set after the rename and refresh have finished: Postgres
+       * rejects the stale write because titleTemplate changed.
+       */
+      test("REGRESSION (#13665): an in-flight standalone add holding the opening template cannot overwrite the renamed title on Postgres", async () => {
+        const seeded: Seeded = await seed(kind, {
+          titleTemplate: `${kind.titleVariable} (${kind.countVariable})`,
+          descriptionTemplate: kind.descriptionVariable,
+          waitFor: 3,
+          time: TIME_SETTINGS_OFF,
+        });
+        const minorSeverityId: ObjectID = await insertSeverity(kind, seeded, {
+          name: "Minor",
+          order: 3,
+        });
+
+        await database.query(
+          `UPDATE "Project" SET "${kind.oneEpisodeColumn}" = true WHERE "_id" = $1`,
+          [seeded.projectId.toString()],
+        );
+
+        const oldest: GroupedRecord = await insertRecord(kind, seeded, {
+          title: "Checkout is down",
+          description: "First",
+        });
+        expect((await group(kind, oldest)).isWaitingForMore).toBe(true);
+
+        const older: GroupedRecord = await insertRecord(kind, seeded, {
+          title: "Checkout is slow",
+          description: "Second",
+          severityId: minorSeverityId,
+        });
+        expect((await group(kind, older)).isWaitingForMore).toBe(true);
+
+        const byHand: GroupedRecord = await insertRecord(kind, seeded, {
+          title: "Orders lag",
+          description: "By hand",
+          severityId: minorSeverityId,
+        });
+
+        const readWaiting: AnyFunction = kind.engine[kind.waitingMethod]!.bind(
+          kind.engine,
+        );
+        const waitingRead: jest.Spied<AnyFunction> = jest
+          .spyOn(kind.engine, kind.waitingMethod)
+          .mockImplementation(
+            async (...args: Array<any>): Promise<Array<GroupedRecord>> => {
+              const waiting: Array<GroupedRecord> = await readWaiting(...args);
+
+              await putInAnotherEpisode(kind, seeded, oldest);
+
+              return waiting;
+            },
+          );
+
+        const realCas: AnyFunction = kind.episodeService[
+          "compareAndSetColumnsByIdWithoutHooks"
+        ]!.bind(kind.episodeService);
+        const staleAdd: { promise?: Promise<void>; release?: () => void } = {};
+        let resolveStaleCasReached: (() => void) | null = null;
+        const staleCasReached: Promise<void> = new Promise<void>(
+          (resolve: () => void) => {
+            resolveStaleCasReached = resolve;
+          },
+        );
+        let isHoldingStale: boolean = false;
+        let staleCasResult: boolean | undefined = undefined;
+
+        const casSpy: jest.Spied<AnyFunction> = jest
+          .spyOn(kind.episodeService, "compareAndSetColumnsByIdWithoutHooks")
+          .mockImplementation(
+            async (input: {
+              id: ObjectID;
+              data: Record<string, unknown>;
+              expectedData: Record<string, unknown>;
+            }): Promise<boolean> => {
+              if (
+                !isHoldingStale &&
+                input.expectedData[kind.countColumn] === 3 &&
+                typeof input.expectedData["titleTemplate"] === "string" &&
+                input.expectedData["titleTemplate"].startsWith(
+                  "Checkout is down",
+                )
+              ) {
+                isHoldingStale = true;
+                resolveStaleCasReached!();
+                await new Promise<void>((resume: () => void) => {
+                  staleAdd.release = resume;
+                });
+                const landed: boolean = await realCas(input);
+                staleCasResult = landed;
+                return landed;
+              }
+
+              return await realCas(input);
+            },
+          );
+
+        const writeById: AnyFunction = kind.episodeService[
+          "updateOneById"
+        ]!.bind(kind.episodeService);
+        const renameWrite: jest.Spied<AnyFunction> = jest
+          .spyOn(kind.episodeService, "updateOneById")
+          .mockImplementation(
+            async (update: {
+              id: ObjectID;
+              data: Record<string, unknown>;
+            }): Promise<number> => {
+              if (
+                !staleAdd.promise &&
+                Object.prototype.hasOwnProperty.call(update.data, "title")
+              ) {
+                staleAdd.promise = addOnItsOwn(kind, seeded, update.id, byHand);
+                await staleCasReached;
+              }
+
+              return await writeById(update);
+            },
+          );
+
+        try {
+          const newest: GroupedRecord = await insertRecord(kind, seeded, {
+            title: "Checkout is flaky",
+            description: "Third",
+            severityId: minorSeverityId,
+          });
+
+          const opened: GroupingResult = await group(kind, newest);
+
+          expect(opened.grouped).toBe(true);
+          expect(opened.isNewEpisode).toBe(true);
+          expect(staleAdd.release).toBeDefined();
+
+          staleAdd.release!();
+          expect(staleAdd.promise).toBeDefined();
+          await staleAdd.promise!;
+
+          // Postgres itself rejected the old-template CAS write.
+          expect(staleCasResult).toBe(false);
+
+          const episode: StoredEpisode = await episodeOf(
+            kind,
+            opened.episodeId!,
+          );
+          expect(episode.count).toBe(3);
+          expect(episode.title).toBe("Checkout is slow (3)");
+          expect(episode.titleTemplate).toBe(
+            `Checkout is slow (${kind.countVariable})`,
+          );
+        } finally {
+          if (staleAdd.release) {
+            staleAdd.release();
+          }
+          waitingRead.mockRestore();
+          renameWrite.mockRestore();
+          casSpy.mockRestore();
         }
       });
     });

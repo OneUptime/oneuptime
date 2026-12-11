@@ -52,7 +52,7 @@ const reportOf = () => {
         { id: "container-restarting", component: "app" },
         "fix",
         "The app service restarted 6 times in the last hour.",
-        "Run npm run logs --services=app to see why it stops.",
+        "Run npm run logs -- app to see why it stops.",
         ["Error: connect ECONNREFUSED 10.0.0.4:5432"],
       ),
       finding(
@@ -115,7 +115,7 @@ describe("what the server is sent", () => {
         source: "host",
         component: "app",
         title: "The app service restarted 6 times in the last hour.",
-        fix: "Run npm run logs --services=app to see why it stops.",
+        fix: "Run npm run logs -- app to see why it stops.",
         details: [],
       },
       {

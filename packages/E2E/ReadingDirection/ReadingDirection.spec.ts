@@ -1,6 +1,12 @@
-import { ElementHandle, expect, Locator, Page, test } from "@playwright/test";
+import { expect, Locator, Page, test } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
+import {
+  FrameBox,
+  FrameBoxTarget,
+  wordBoxesInOneFrame,
+  wordsOf,
+} from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { expectPageLoadsOnlyItsLanguage } from "../SuiteHelpers/LocaleChunks";
 
@@ -74,107 +80,30 @@ type Drawn = Locator | [Locator] | [Locator, string];
 const boxesOf: (targets: Array<Drawn>) => Promise<Array<Box>> = async (
   targets: Array<Drawn>,
 ): Promise<Array<Box>> => {
-  const locators: Array<Locator> = targets.map((target: Drawn): Locator => {
-    return Array.isArray(target) ? target[0] : target;
-  });
-  // null: the element itself; "": all of its words; else the first run of it.
-  const words: Array<string | null> = targets.map(
-    (target: Drawn): string | null => {
-      return Array.isArray(target) ? target[1] ?? "" : null;
+  const frameTargets: Array<FrameBoxTarget> = targets.map(
+    (target: Drawn): FrameBoxTarget => {
+      if (!Array.isArray(target)) {
+        return target;
+      }
+
+      return target.length === 2
+        ? wordsOf(target[0], target[1])
+        : wordsOf(target[0]);
     },
   );
-  const elements: Array<ElementHandle<Element>> = [];
-  let drawn: Array<Box | null>;
 
-  try {
-    for (const locator of locators) {
-      elements.push((await locator.elementHandle()) as ElementHandle<Element>);
-    }
-
-    drawn = await locators[0]!.page().evaluate(
-      ([nodes, wanted]: [
-        Array<Element>,
-        Array<string | null>,
-      ]): Array<Box | null> => {
-        const boxOfRect: (rect: DOMRect) => Box = (rect: DOMRect): Box => {
-          return {
-            left: rect.left,
-            right: rect.right,
-            top: rect.top,
-            bottom: rect.bottom,
-            width: rect.width,
-            height: rect.height,
-          };
-        };
-
-        return nodes.map((element: Element, index: number): Box | null => {
-          const needle: string | null = wanted[index]!;
-
-          // Not displayed: no box at all.
-          if (element.getClientRects().length === 0) {
-            return null;
-          }
-          if (needle === null) {
-            return boxOfRect(element.getBoundingClientRect());
-          }
-
-          const range: Range = document.createRange();
-
-          if (needle === "") {
-            range.selectNodeContents(element);
-            return boxOfRect(range.getBoundingClientRect());
-          }
-
-          const walker: TreeWalker = document.createTreeWalker(
-            element,
-            NodeFilter.SHOW_TEXT,
-          );
-
-          for (
-            let node: Node | null = walker.nextNode();
-            node;
-            node = walker.nextNode()
-          ) {
-            const at: number = (node.textContent || "").indexOf(needle);
-
-            if (at >= 0) {
-              range.setStart(node, at);
-              range.setEnd(node, at + needle.length);
-              return boxOfRect(range.getBoundingClientRect());
-            }
-          }
-
-          throw new Error(`"${needle}" is not in the element's words`);
-        });
-      },
-      [elements, words] as [
-        Array<ElementHandle<Element>>,
-        Array<string | null>,
-      ],
-    );
-  } finally {
-    await Promise.all(
-      elements.map((element: ElementHandle<Element>): Promise<void> => {
-        return element.dispose();
-      }),
-    );
-  }
-
-  const notDisplayed: Array<string> = locators
-    .filter((_locator: Locator, index: number): boolean => {
-      return drawn[index] === null;
-    })
-    .map((locator: Locator): string => {
-      return String(locator);
-    });
-
-  if (notDisplayed.length > 0) {
-    throw new Error(
-      `boxesOf: not displayed, so there is no box to compare: ${notDisplayed.join(", ")}`,
-    );
-  }
-
-  return drawn as Array<Box>;
+  return (await wordBoxesInOneFrame(frameTargets)).map(
+    (drawn: FrameBox): Box => {
+      return {
+        left: drawn.x,
+        right: drawn.x + drawn.width,
+        top: drawn.y,
+        bottom: drawn.y + drawn.height,
+        width: drawn.width,
+        height: drawn.height,
+      };
+    },
+  );
 };
 
 const open: (
@@ -716,13 +645,12 @@ test.describe("notes read the way they are written", () => {
     expect(await list.locator("bdi").count()).toBe(0);
 
     // Each item's words start at its bullet's side, the left, not across the card.
-    const listBox: Box = await boxOf(list);
+    const itemLocators: Array<Locator> = await list.locator("li a").all();
+    const [listBox, ...itemBoxes] = await boxesOf([list, ...itemLocators]);
 
-    for (const item of await list.locator("li a").all()) {
-      const itemBox: Box = await boxOf(item);
-
-      expect(itemBox.left - listBox.left).toBeLessThanOrEqual(25);
-      expect(listBox.right - itemBox.right).toBeGreaterThan(100);
+    for (const itemBox of itemBoxes) {
+      expect(itemBox.left - listBox!.left).toBeLessThanOrEqual(25);
+      expect(listBox!.right - itemBox.right).toBeGreaterThan(100);
     }
   });
 
@@ -746,33 +674,20 @@ test.describe("notes read the way they are written", () => {
     expect(await english.getAttribute("dir")).toBe("ltr");
     expect(await english.textContent()).toBe("Restart the checkout service.");
 
-    // The English item starts where the Persian ones do: at the list's right, beside its bullet.
-    const persianRight: number = (await boxOf(items[0]!)).right;
-    const englishBox: Box = await boxOf(english);
+    /*
+     * The English item starts where the Persian ones do: at the list's right, beside its bullet.
+     * Its full stop is drawn at its end - the right - not before its first word.
+     */
+    const [firstItem, thirdItem, englishBox, fullStop] = (await boxesOf([
+      items[0]!,
+      items[2]!,
+      english,
+      [english, "."],
+    ])) as [Box, Box, Box, Box];
+    const persianRight: number = firstItem.right;
 
-    expect(
-      Math.abs((await boxOf(items[2]!)).right - persianRight),
-    ).toBeLessThan(1);
+    expect(Math.abs(thirdItem.right - persianRight)).toBeLessThan(1);
     expect(persianRight - englishBox.right).toBeLessThan(2);
-
-    // Its full stop is drawn at its end - the right - not before its first word.
-    const fullStop: Box = await english.evaluate((element: Element): Box => {
-      const text: Text = element.firstChild as Text;
-      const range: Range = document.createRange();
-      range.setStart(text, text.length - 1);
-      range.setEnd(text, text.length);
-      const rect: DOMRect = range.getBoundingClientRect();
-
-      return {
-        left: rect.left,
-        right: rect.right,
-        top: rect.top,
-        bottom: rect.bottom,
-        width: rect.width,
-        height: rect.height,
-      };
-    });
-
     expect(englishBox.right - fullStop.right).toBeLessThan(1);
   });
 

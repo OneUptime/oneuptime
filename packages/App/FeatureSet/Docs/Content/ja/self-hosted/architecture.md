@@ -83,7 +83,7 @@ OneUptime が自ら行うことのほとんどは、Valkey のキューを通じ
 
 サーバーにもう一度キューを処理させるには:
 
-- **Docker Compose:** `config.env` で `DISABLE_QUEUE_WORKERS=false` を設定し、`app` コンテナに処理させます。または `worker` コンテナを残します。`npm start` と `npm run update` がそれらを残すよう、`config.env` に `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` と `COMPOSE_PROFILES=worker` を書きます。それから `npm start` を実行します。`worker` コンテナが動いている場合は、`npm run logs --services=worker` でそのログを読みます。
+- **Docker Compose:** `config.env` で `DISABLE_QUEUE_WORKERS=false` を設定し、`app` コンテナに処理させます。または `worker` コンテナを残します。`npm start` と `npm run update` がそれらを残すよう、`config.env` に `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` と `COMPOSE_PROFILES=worker` を書きます。それから `npm start` を実行します。`worker` コンテナが動いている場合は、`npm run logs -- worker` でそのログを読みます。
 - **Kubernetes:** ワーカーの Pod がジョブを受け取らない理由を確認します:
 
   ```bash
@@ -93,7 +93,7 @@ OneUptime が自ら行うことのほとんどは、Valkey のキューを通じ
 
   再起動を繰り返す Pod は、メモリーが足りないことがよくあります。`worker.resources` を上げてから、`helm upgrade` を実行します。
 
-そのキューが `WORKER_QUEUES=-critical` によってクリティカルワーカーに任されたもの (`WorkerCritical`、`MonitorIngest`、`TelemetryMonitorEvaluation`、`RecordCreatedFollowUp`) である場合、直し方は代わりにクリティカルワーカーを示します。Docker Compose では、`COMPOSE_PROFILES` に `critical-worker` が含まれていることを確認して `npm start` を実行し、`npm run logs --services=critical-worker` でそのログを読みます。それらのキューのジョブが失敗する理由がそこに書かれています。Kubernetes では、同じ方法で `<release>-critical-worker` Pod がジョブを受け取らない理由を確認し、そのログでそれらのキューのジョブが失敗する理由を確認します。再起動を繰り返す Pod には `criticalWorker.resources` を上げます。クリティカルワーカーの処理が遅れているときは、OneUptime のヘルスが、Docker Compose では `CRITICAL_WORKER_REPLICAS` を、Kubernetes では `criticalWorker.keda.maxReplicas` または `criticalWorker.replicaCount` を示します。
+そのキューが `WORKER_QUEUES=-critical` によってクリティカルワーカーに任されたもの (`WorkerCritical`、`MonitorIngest`、`TelemetryMonitorEvaluation`、`RecordCreatedFollowUp`) である場合、直し方は代わりにクリティカルワーカーを示します。Docker Compose では、`COMPOSE_PROFILES` に `critical-worker` が含まれていることを確認して `npm start` を実行し、`npm run logs -- critical-worker` でそのログを読みます。それらのキューのジョブが失敗する理由がそこに書かれています。Kubernetes では、同じ方法で `<release>-critical-worker` Pod がジョブを受け取らない理由を確認し、そのログでそれらのキューのジョブが失敗する理由を確認します。再起動を繰り返す Pod には `criticalWorker.resources` を上げます。クリティカルワーカーの処理が遅れているときは、OneUptime のヘルスが、Docker Compose では `CRITICAL_WORKER_REPLICAS` を、Kubernetes では `criticalWorker.keda.maxReplicas` または `criticalWorker.replicaCount` を示します。
 
 マネージドの Valkey や Redis のサービスの中には、`CLIENT LIST` に応答しないものがあります。その場合 OneUptime はワーカーを数えられず、キューを正常と言う代わりにそう伝えます。 **OneUptime のヘルス** の上部、`npm run doctor`、`HelmChart/Public/diagnose.sh` は **キューワーカー** を実行できなかったチェックとして示し、バックグラウンドキューのページはそのワーカーを不明と表示します。スケジュールされたジョブが遅れているキューは、それでも示されます。
 
@@ -111,7 +111,7 @@ OneUptime は、これらのキューでおよそ 280 のスケジュールさ�
 
 止まったジョブは、スケジュールが戻れば再び実行されます。キューを処理する各サーバーは、起動時と Valkey への接続が戻ったときにスケジュールを戻し、実行中に Valkey がスケジュールを失ったときも二分以内に戻します。`FLUSHALL`、`maxmemory-policy` が `noeviction` でないときのエビクション、キューのダッシュボードでの削除のいずれで失われた場合もです。戻した各スケジュールは、`was missing from Valkey and was added again` を含むエラーとしてログに記録されます。ジョブが失敗する理由を知るには、それらのサーバーのログでジョブの名前を探します:
 
-- **Docker Compose:** `npm run logs --services=app`。`worker` コンテナがキューを処理している場合は `npm run logs --services=worker`。
+- **Docker Compose:** `npm run logs -- app`。`worker` コンテナがキューを処理している場合は `npm run logs -- worker`。
 - **Kubernetes:** `kubectl logs deploy/<release>-app`。`worker.enabled` が設定されている場合は `kubectl logs deploy/<release>-worker`。
 
 ### バックグラウンドジョブが失敗し続けるとき

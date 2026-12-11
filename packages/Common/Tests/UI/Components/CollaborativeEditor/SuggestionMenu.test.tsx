@@ -9,6 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
+import { Transaction } from "@tiptap/pm/state";
 import React, { ReactElement } from "react";
 import * as Y from "yjs";
 import {
@@ -17,6 +18,7 @@ import {
   SlashCommandItem,
 } from "../../../../UI/Components/CollaborativeEditor/CollaborativeEditorExtensions";
 import SuggestionMenu from "../../../../UI/Components/CollaborativeEditor/SuggestionMenu";
+import { LAYERED_POPOVER_HIDDEN_ATTRIBUTE } from "../../../../UI/Components/Tooltip/LayeredPopover";
 import SuggestionMenuStore, {
   SuggestionCaretRect,
   SuggestionMenuShowData,
@@ -40,6 +42,11 @@ import {
  *     away as Escape does, and nothing in front of the editor - a dialog,
  *     a menu - has them drawn over it. The "/" menu stayed up over the
  *     Version History dialog.
+ *   - They are drawn while their "/" or "@" can be seen (#13602): past the
+ *     window's edge, under the page's sticky header or under the
+ *     full-screen view's bar, they are hidden - open, placed, their pick
+ *     kept - and come back with them. An arrow moving through a hidden one
+ *     brings its "/" back into view, as typing does.
  */
 
 const WORDS: string = "The disk filled up at 09:12.";
@@ -100,7 +107,56 @@ afterEach(() => {
   }
 
   document.body.innerHTML = "";
+  document.documentElement.style.removeProperty("--app-header-height");
 });
+
+// Where a browser would draw `element` on the window: jsdom draws nothing.
+function placeAt(
+  element: HTMLElement,
+  box: { left: number; top: number; width: number; height: number },
+): void {
+  element.getBoundingClientRect = (): DOMRect => {
+    return {
+      x: box.left,
+      y: box.top,
+      left: box.left,
+      top: box.top,
+      width: box.width,
+      height: box.height,
+      right: box.left + box.width,
+      bottom: box.top + box.height,
+      toJSON: (): string => {
+        return "";
+      },
+    } as DOMRect;
+  };
+}
+
+/*
+ * The full-screen view's scrolling box, under its bar: the window's top
+ * 64px are the bar's, and what scrolls up past the box's top goes under it.
+ */
+function fullScreenScroller(): HTMLElement {
+  const scroller: HTMLElement = document.createElement("div");
+  scroller.style.overflowY = "auto";
+  placeAt(scroller, { left: 0, top: 64, width: 1024, height: 704 });
+  document.body.appendChild(scroller);
+  return scroller;
+}
+
+/*
+ * Whether the menu is hidden where it is, still open: its layer marked, so
+ * Tooltip.css hides it whole - nothing of it drawn, pressed or read out.
+ */
+function isHidden(): boolean {
+  const layer: Element | null = document.querySelector(
+    '[data-testid="block-menu"]',
+  );
+
+  expect(layer).not.toBeNull();
+
+  return layer!.hasAttribute(LAYERED_POPOVER_HIDDEN_ATTRIBUTE);
+}
 
 function renderMenu<T>(
   store: SuggestionMenuStore<T>,
@@ -139,14 +195,14 @@ describe("the menu drawn from what the editor says", () => {
     show: (data?: Partial<SuggestionMenuShowData<string>>) => void;
   }
 
-  // A menu belonging to an editor - a box on the page - with the caret where `caret` says.
-  function drawn(): Drawn {
+  // A menu belonging to an editor - a box in `parent` - with the caret where `caret` says.
+  function drawn(parent: HTMLElement = document.body): Drawn {
     const store: SuggestionMenuStore<string> =
       new SuggestionMenuStore<string>();
     const owner: HTMLElement = document.createElement("div");
     owner.setAttribute("data-testid", "editor");
     owner.tabIndex = 0;
-    document.body.appendChild(owner);
+    parent.appendChild(owner);
 
     const caret: { current: SuggestionCaretRect | null } = {
       current: { left: 100, top: 200, height: 18 },
@@ -433,6 +489,111 @@ describe("the menu drawn from what the editor says", () => {
     expect(listbox()).toBeInTheDocument();
   });
 
+  test("hidden once its '/' has scrolled past the window's top - open, placed, its pick kept - and drawn again as it comes back (#13602)", () => {
+    const menu: Drawn = drawn();
+
+    menu.show();
+    act(() => {
+      menu.store.select(2);
+    });
+
+    // The "/" 40px above the window, the list hanging under it still in it.
+    menu.caret.current = { left: 100, top: -40, height: 18 };
+    act(() => {
+      fireEvent.scroll(window);
+    });
+
+    expect(isHidden()).toBe(true);
+    expect(menu.store.getState().isOpen).toBe(true);
+    expect(screen.getByTestId("block-menu-caret").style.top).toBe("-40px");
+
+    menu.caret.current = { left: 100, top: 300, height: 18 };
+    act(() => {
+      fireEvent.scroll(window);
+    });
+
+    expect(isHidden()).toBe(false);
+    expect(selectedOption()).toHaveTextContent("Heading 2");
+    expect(menu.dismissed.count).toBe(0);
+  });
+
+  test("hidden while its '/' is under the page's sticky header, and drawn as it comes out from under it (#13602)", () => {
+    document.documentElement.style.setProperty("--app-header-height", "64px");
+    const menu: Drawn = drawn();
+
+    menu.caret.current = { left: 100, top: 30, height: 18 };
+    menu.show();
+
+    expect(isHidden()).toBe(true);
+
+    menu.caret.current = { left: 100, top: 120, height: 18 };
+    act(() => {
+      fireEvent.scroll(window);
+    });
+
+    expect(isHidden()).toBe(false);
+  });
+
+  test("hidden while the full-screen view's box has scrolled its '/' up under the view's bar (#13602)", () => {
+    const scroller: HTMLElement = fullScreenScroller();
+    const menu: Drawn = drawn(scroller);
+
+    menu.show();
+
+    expect(isHidden()).toBe(false);
+
+    // Inside the window, but above the box: under the bar.
+    menu.caret.current = { left: 100, top: 24, height: 18 };
+    act(() => {
+      fireEvent.scroll(scroller);
+    });
+
+    expect(isHidden()).toBe(true);
+
+    menu.caret.current = { left: 100, top: 80, height: 18 };
+    act(() => {
+      fireEvent.scroll(scroller);
+    });
+
+    expect(isHidden()).toBe(false);
+  });
+
+  test("a hidden list scrolls nothing - the page included - and its pick is scrolled into view once it is seen (#13602)", () => {
+    const scrolled: Array<string> = [];
+    const original: typeof HTMLElement.prototype.scrollIntoView =
+      HTMLElement.prototype.scrollIntoView;
+
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement): void {
+      scrolled.push(this.textContent || "");
+    };
+
+    try {
+      const menu: Drawn = drawn();
+
+      menu.show();
+      scrolled.length = 0;
+
+      menu.caret.current = { left: 100, top: -40, height: 18 };
+      act(() => {
+        fireEvent.scroll(window);
+      });
+      act(() => {
+        menu.store.select(3);
+      });
+
+      expect(scrolled).toEqual([]);
+
+      menu.caret.current = { left: 100, top: 300, height: 18 };
+      act(() => {
+        fireEvent.scroll(window);
+      });
+
+      expect(scrolled).toEqual(["Bulleted List"]);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+    }
+  });
+
   test("once closed, it hears no press and no focus", () => {
     const menu: Drawn = drawn();
 
@@ -457,9 +618,13 @@ describe("the '/' menu on a real editor", () => {
     ran: Array<string>;
   }
 
-  function openWithSlashMenu(): Opened {
+  function openWithSlashMenu(
+    parent: HTMLElement = document.body,
+    // The page's part of an Escape no part of the editor used: true when it used it.
+    onEscape?: (event: KeyboardEvent) => boolean,
+  ): Opened {
     const element: HTMLElement = document.createElement("div");
-    document.body.appendChild(element);
+    parent.appendChild(element);
 
     const yDocument: Y.Doc = createYDocFromMarkdown(WORDS);
     const store: SuggestionMenuStore<SlashCommandItem> =
@@ -488,6 +653,7 @@ describe("the '/' menu on a real editor", () => {
         getSlashItems: (): Array<SlashCommandItem> => {
           return items;
         },
+        onEscape: onEscape,
       }),
     });
 
@@ -570,6 +736,122 @@ describe("the '/' menu on a real editor", () => {
     press(opened.editor, "Enter", 13);
 
     expect(opened.ran).toEqual(["Heading 2"]);
+  });
+
+  // Whether each of the editor's changes from here on asks to bring the caret into view.
+  function watchScrolls(editor: Editor): Array<boolean> {
+    const scrolls: Array<boolean> = [];
+
+    editor.on(
+      "transaction",
+      ({ transaction }: { transaction: Transaction }): void => {
+        scrolls.push(transaction.scrolledIntoView);
+      },
+    );
+
+    return scrolls;
+  }
+
+  test("an arrow moving through a list whose '/' is out of sight brings the '/' back into view, as typing does (#13602)", async () => {
+    // jsdom measures the "/" at the window's top-left: the box is below it.
+    const opened: Opened = openWithSlashMenu(fullScreenScroller());
+
+    await act(async () => {
+      opened.editor.commands.focus("end");
+      opened.editor.commands.insertContent(" /");
+    });
+    await waitFor(() => {
+      expect(opened.store.getState().items).toHaveLength(4);
+    });
+
+    expect(isHidden()).toBe(true);
+
+    const scrolls: Array<boolean> = watchScrolls(opened.editor);
+
+    press(opened.editor, "ArrowDown", 40);
+
+    expect(opened.store.getState().selectedIndex).toBe(1);
+    expect(scrolls).toEqual([true]);
+
+    press(opened.editor, "ArrowUp", 38);
+
+    expect(opened.store.getState().selectedIndex).toBe(0);
+    expect(scrolls).toEqual([true, true]);
+  });
+
+  test("an arrow moving through a list in sight scrolls nothing", async () => {
+    const opened: Opened = openWithSlashMenu();
+
+    await typeSlash(opened);
+
+    const scrolls: Array<boolean> = watchScrolls(opened.editor);
+
+    press(opened.editor, "ArrowDown", 40);
+
+    expect(selectedOption()).toHaveTextContent("Heading 1");
+    expect(scrolls).toEqual([]);
+  });
+
+  test("Escape while its '/' is out of sight is the page's - full screen leaves on it, not on the next - and the list goes with it, for good on those words (#13602)", async () => {
+    const heardByPage: Array<string> = [];
+    // jsdom measures the "/" at the window's top-left: above the box, under its bar.
+    const opened: Opened = openWithSlashMenu(
+      fullScreenScroller(),
+      (event: KeyboardEvent): boolean => {
+        heardByPage.push(event.key);
+        return true;
+      },
+    );
+
+    await act(async () => {
+      opened.editor.commands.focus("end");
+      opened.editor.commands.insertContent(" /");
+    });
+    await waitFor(() => {
+      expect(opened.store.getState().items).toHaveLength(4);
+    });
+
+    expect(isHidden()).toBe(true);
+
+    press(opened.editor, "Escape", 27);
+
+    expect(heardByPage).toEqual(["Escape"]);
+    expect(opened.store.getState().isOpen).toBe(false);
+    expect(
+      SLASH_COMMANDS_PLUGIN_KEY.getState(opened.editor.state)?.active,
+    ).toBe(false);
+
+    // More letters typed on the same words do not open it again.
+    await act(async () => {
+      opened.editor.commands.insertContent("h");
+    });
+
+    expect(opened.store.getState().isOpen).toBe(false);
+  });
+
+  test("Escape while its '/' can be seen closes the list and is spent there: the page hears nothing", async () => {
+    const heardByPage: Array<string> = [];
+    const opened: Opened = openWithSlashMenu(
+      document.body,
+      (event: KeyboardEvent): boolean => {
+        heardByPage.push(event.key);
+        return true;
+      },
+    );
+
+    await typeSlash(opened);
+
+    expect(isHidden()).toBe(false);
+
+    press(opened.editor, "Escape", 27);
+
+    expect(opened.store.getState().isOpen).toBe(false);
+    expect(heardByPage).toEqual([]);
+
+    // The next Escape, with nothing open, is the page's.
+    press(opened.editor, "Escape", 27);
+
+    expect(heardByPage).toEqual(["Escape"]);
   });
 
   test("a press outside puts it away for good on those words, as Escape does (#13598)", async () => {

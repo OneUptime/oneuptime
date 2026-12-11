@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` est le `host` ou le `host:port` de Xen Orchestra, sans `https://`. Mettez le secret du plugin entre apostrophes simples et écrivez chaque `$` qu'il contient sous la forme `$$` : le collecteur relit la valeur une fois de plus, et prendrait un `$` pour le début d'une variable. Un secret qui contient un `'` ne peut pas aller entre apostrophes simples : laissez le script d'installation l'écrire, ou choisissez un autre secret dans Xen Orchestra.
@@ -207,6 +208,7 @@ Le script d'installation les écrit dans `/opt/oneuptime-xcp-ng-agent/.env` ; un
 | `ONEUPTIME_AI_ALLOW_WRITES` | Non | `true` permet à l'agent IA d'appliquer des corrections, avec le jeton pour les modifications. Toute autre valeur le laisse en lecture seule. |
 | `ONEUPTIME_AI_WRITE_TARGETS` | Non | Les `vm/<uuid>`, `host/<uuid>`, `pbd/<uuid>` ou `schedule/<uuid>` qu'une correction peut toucher, séparés par des virgules, `*` pour n'importe quelle suite de caractères. Vide : tous. |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | Non | De même, pour ce que OneUptime AI ne doit jamais modifier, quelle que soit la personne qui l'approuve : la VM dans laquelle s'exécute l'agent IA, et celle de Xen Orchestra. |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | Non | Le tag de l'image de l'agent IA : la version du OneUptime auquel il rend compte, que le script d'installation écrit, pour qu'il ne soit jamais en avance sur son OneUptime. Vide : `release`, la version la plus récente. |
 | `LOG_LEVEL` | Non | Le niveau de journalisation de l'agent IA : `debug`, `info` (par défaut), `warn` ou `error`. |
 | `COMPOSE_PROFILES` | Non | `xcp-ng-ai-agent` démarre l'agent IA. Le script d'installation l'écrit quand le jeton de lecture est défini, et le retire quand il ne l'est pas. |
 | `XCP_NG_AGENT_CONTAINER_NAME` | Non | Le nom du conteneur de l'agent. Par défaut, `oneuptime-xcp-ng-agent`. L'agent d'un deuxième Xen Orchestra sur la même machine a besoin du sien : voir [Lire plusieurs Xen Orchestra](#lire-plusieurs-xen-orchestra). Le script d'installation nomme un nouvel agent d'après son dossier, sauf si vous le définissez, et le conserve quand vous relancez le script. |

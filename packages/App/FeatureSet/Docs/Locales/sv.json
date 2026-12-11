@@ -352,6 +352,7 @@
     "Fluentd": "Fluentd",
     "Syslog": "Syslog",
     "Hosts": "Värdar",
+    "Hosts Without an Agent": "Värdar utan agent",
     "Host OpenTelemetry Collector": "OpenTelemetry-collector på värden",
     "Kubernetes Agent": "Kubernetes-agent",
     "Docker Agent": "Docker-agent",

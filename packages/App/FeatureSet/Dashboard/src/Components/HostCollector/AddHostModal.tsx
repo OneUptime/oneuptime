@@ -1,10 +1,13 @@
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import Host from "Common/Models/DatabaseModels/Host";
 import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import FleetBaselineAlertsPanel from "../Recommendations/FleetBaselineAlertsPanel";
 import AddAgentlessHostForm from "./AddAgentlessHostForm";
 import AddHostGuide from "./AddHostGuide";
+import BulkAddAgentlessHostsForm from "./BulkAddAgentlessHostsForm";
 
 /*
  * Add Host on the Hosts list: two simple ways to monitor a host —
@@ -29,8 +32,12 @@ export interface ComponentProps {
 const AddHostModal: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [mode, setMode] = useState<AddHostMode>(
     props.initialMode || "collector",
+  );
+  const [agentlessScope, setAgentlessScope] = useState<"single" | "bulk">(
+    "single",
   );
 
   return (
@@ -63,7 +70,7 @@ const AddHostModal: FunctionComponent<ComponentProps> = (
                 : "rounded-md px-3 py-2 text-sm font-medium text-gray-600 hover:text-gray-900"
             }
           >
-            Install Collector (Recommended)
+            {translator.translateText("Install Collector (Recommended)")}
           </button>
           <button
             type="button"
@@ -78,7 +85,7 @@ const AddHostModal: FunctionComponent<ComponentProps> = (
                 : "rounded-md px-3 py-2 text-sm font-medium text-gray-600 hover:text-gray-900"
             }
           >
-            Monitor Without an Agent
+            {translator.translateText("Monitor Without an Agent")}
           </button>
         </div>
 
@@ -94,12 +101,50 @@ const AddHostModal: FunctionComponent<ComponentProps> = (
             />
           </>
         ) : (
-          <AddAgentlessHostForm
-            onHostCreated={(host: Host) => {
-              props.onHostConnected?.(host);
-              props.onClose();
-            }}
-          />
+          <div className="space-y-4">
+            <div className="flex items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setAgentlessScope("single");
+                }}
+                className={
+                  agentlessScope === "single"
+                    ? "rounded-full border border-indigo-500 bg-indigo-50 px-3 py-1 font-medium text-indigo-700"
+                    : "rounded-full border border-gray-200 bg-white px-3 py-1 font-medium text-gray-600 hover:bg-gray-50"
+                }
+              >
+                {translator.translateText("Single host")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAgentlessScope("bulk");
+                }}
+                className={
+                  agentlessScope === "bulk"
+                    ? "rounded-full border border-indigo-500 bg-indigo-50 px-3 py-1 font-medium text-indigo-700"
+                    : "rounded-full border border-gray-200 bg-white px-3 py-1 font-medium text-gray-600 hover:bg-gray-50"
+                }
+              >
+                {translator.translateText("Bulk import (CSV / list)")}
+              </button>
+            </div>
+            {agentlessScope === "single" ? (
+              <AddAgentlessHostForm
+                onHostCreated={(host: Host) => {
+                  props.onHostConnected?.(host);
+                  props.onClose();
+                }}
+              />
+            ) : (
+              <BulkAddAgentlessHostsForm
+                onImportComplete={() => {
+                  props.onHostConnected?.(new Host());
+                }}
+              />
+            )}
+          </div>
         )}
       </div>
     </Modal>

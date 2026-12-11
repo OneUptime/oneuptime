@@ -1,6 +1,7 @@
 import PageComponentProps from "../PageComponentProps";
 import HostCredentialProfile from "Common/Models/DatabaseModels/HostCredentialProfile";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import Color from "Common/Types/Color";
 import HostCollectionProtocol, {
   HostCollectionProtocolUtil,
 } from "Common/Types/HostCollection/HostCollectionProtocol";
@@ -8,16 +9,19 @@ import HostCredentialAuthMethod from "Common/Types/HostCollection/HostCredential
 import SnmpAuthProtocol from "Common/Types/Monitor/SnmpMonitor/SnmpAuthProtocol";
 import SnmpPrivProtocol from "Common/Types/Monitor/SnmpMonitor/SnmpPrivProtocol";
 import SnmpSecurityLevel from "Common/Types/Monitor/SnmpMonitor/SnmpSecurityLevel";
-import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
-import { FormValues } from "Common/UI/Components/Forms/Form";
+import { EMPTY_VALUE_MARK } from "Common/UI/Components/Detail/EmptyValue";
+import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Pill from "Common/UI/Components/Pill/Pill";
-import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import DropdownUtil from "Common/UI/Utils/Dropdown";
 import ProjectUtil from "Common/UI/Utils/Project";
-import Color from "Common/Types/Color";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
 
 const PROTOCOL_OPTIONS: Array<{ value: string; label: string }> = [
@@ -78,7 +82,7 @@ const AUTH_METHOD_OPTIONS: Array<{ value: string; label: string }> = [
   },
 ];
 
-function getAuthMethodLabel(
+export function getAuthMethodLabel(
   method: HostCredentialAuthMethod | undefined,
 ): string {
   switch (method) {
@@ -97,11 +101,11 @@ function getAuthMethodLabel(
     case HostCredentialAuthMethod.RedfishBasic:
       return "Redfish Basic";
     default:
-      return method || "-";
+      return method || EMPTY_VALUE_MARK;
   }
 }
 
-function getSavedSecretSummary(item: HostCredentialProfile): string {
+export function getSavedSecretSummary(item: HostCredentialProfile): string {
   const parts: Array<string> = [];
 
   if (item.isSshPrivateKeySet) {
@@ -131,19 +135,19 @@ function getSavedSecretSummary(item: HostCredentialProfile): string {
   return parts.join(", ");
 }
 
+const MORE_BASIC_FIELDS: FormFieldCollapsibleSection<HostCredentialProfile> =
+  getAdvancedFormSection<HostCredentialProfile>();
+
+const MORE_CREDENTIAL_FIELDS: FormFieldCollapsibleSection<HostCredentialProfile> =
+  getAdvancedFormSection<HostCredentialProfile>({
+    id: "credentials-more",
+  });
+
 const HostCredentialProfiles: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   return (
     <Fragment>
-      <div className="mb-4">
-        <Alert
-          type={AlertType.INFO}
-          strongTitle="Write-only encrypted credentials."
-          title="Secrets saved here are encrypted at rest and never returned to the dashboard or API. Only custom probes you deploy receive them in memory when polling assigned hosts."
-        />
-      </div>
-
       <ModelTable<HostCredentialProfile>
         modelType={HostCredentialProfile}
         id="host-credential-profiles-table"
@@ -156,13 +160,29 @@ const HostCredentialProfiles: FunctionComponent<
         isEditable={true}
         isCreateable={true}
         isViewable={false}
-        createVerb="Create Credential Profile"
         sortBy="name"
         sortOrder={SortOrder.Ascending}
+        searchableFields={["name", "description", "username"]}
+        filters={[
+          {
+            field: {
+              name: true,
+            },
+            title: "Name",
+            type: FieldType.Text,
+          },
+          {
+            field: {
+              username: true,
+            },
+            title: "Username",
+            type: FieldType.Text,
+          },
+        ]}
         cardProps={{
           title: "Credential Profiles",
           description:
-            "Reusable read-only credentials for monitoring Linux (SSH), Windows (WinRM/WMI), SNMP, and bare-metal BMC (Redfish) hosts without an agent.",
+            "Reusable read-only credentials for SSH, WinRM, SNMP, and Redfish hosts. Secrets are encrypted at rest and never returned to the dashboard or API.",
         }}
         noItemsMessage="No credential profiles yet. Create one to share encrypted read-only credentials across your agentless hosts."
         selectMoreFields={{
@@ -173,30 +193,40 @@ const HostCredentialProfiles: FunctionComponent<
           isSnmpV3AuthKeySet: true,
           isSnmpV3PrivKeySet: true,
         }}
+        formSteps={[
+          {
+            title: "Basic Info",
+            id: "basic-info",
+          },
+          {
+            title: "Credentials",
+            id: "credentials",
+          },
+          {
+            title: "SNMPv3 Security",
+            id: "snmp-v3",
+            showIf: (values: FormValues<HostCredentialProfile>): boolean => {
+              return values.authMethod === HostCredentialAuthMethod.SnmpV3;
+            },
+          },
+        ]}
         formFields={[
           {
             field: {
               name: true,
             },
             title: "Name",
+            stepId: "basic-info",
             fieldType: FormFieldSchemaType.Text,
             required: true,
             placeholder: "Production Linux SSH (read-only)",
           },
           {
             field: {
-              description: true,
-            },
-            title: "Description",
-            fieldType: FormFieldSchemaType.LongText,
-            required: false,
-            placeholder: "Dedicated unprivileged oneuptime user for web fleet",
-          },
-          {
-            field: {
               protocol: true,
             },
             title: "Protocol",
+            stepId: "basic-info",
             fieldType: FormFieldSchemaType.Dropdown,
             required: true,
             dropdownOptions: PROTOCOL_OPTIONS,
@@ -207,15 +237,28 @@ const HostCredentialProfiles: FunctionComponent<
               authMethod: true,
             },
             title: "Authentication Method",
+            stepId: "basic-info",
             fieldType: FormFieldSchemaType.Dropdown,
             required: true,
             dropdownOptions: AUTH_METHOD_OPTIONS,
           },
           {
             field: {
+              description: true,
+            },
+            title: "Description",
+            stepId: "basic-info",
+            fieldType: FormFieldSchemaType.LongText,
+            required: false,
+            placeholder: "Dedicated unprivileged oneuptime user for web fleet",
+            collapsibleSection: MORE_BASIC_FIELDS,
+          },
+          {
+            field: {
               username: true,
             },
             title: "Username",
+            stepId: "credentials",
             fieldType: FormFieldSchemaType.Text,
             required: false,
             placeholder: "oneuptime",
@@ -225,23 +268,10 @@ const HostCredentialProfiles: FunctionComponent<
           },
           {
             field: {
-              winRmDomain: true,
-            },
-            title: "Windows Domain (Optional)",
-            fieldType: FormFieldSchemaType.Text,
-            required: false,
-            placeholder: "CORP",
-            description:
-              "Leave empty for local accounts or UPN usernames (user@domain.local).",
-            showIf: (values: FormValues<HostCredentialProfile>): boolean => {
-              return values.authMethod === HostCredentialAuthMethod.WinRmNtlm;
-            },
-          },
-          {
-            field: {
               sshPrivateKey: true,
             },
             title: "SSH Private Key (PEM / OpenSSH)",
+            stepId: "credentials",
             fieldType: FormFieldSchemaType.LongText,
             required: false,
             placeholder: "-----BEGIN OPENSSH PRIVATE KEY-----",
@@ -253,20 +283,10 @@ const HostCredentialProfiles: FunctionComponent<
           },
           {
             field: {
-              sshPassphrase: true,
-            },
-            title: "SSH Key Passphrase (Optional)",
-            fieldType: FormFieldSchemaType.Password,
-            required: false,
-            showIf: (values: FormValues<HostCredentialProfile>): boolean => {
-              return values.authMethod === HostCredentialAuthMethod.SshKey;
-            },
-          },
-          {
-            field: {
               password: true,
             },
             title: "Password",
+            stepId: "credentials",
             fieldType: FormFieldSchemaType.Password,
             required: false,
             description:
@@ -285,6 +305,7 @@ const HostCredentialProfiles: FunctionComponent<
               snmpCommunity: true,
             },
             title: "SNMPv2c Community String",
+            stepId: "credentials",
             fieldType: FormFieldSchemaType.Password,
             required: false,
             placeholder: "public",
@@ -294,9 +315,39 @@ const HostCredentialProfiles: FunctionComponent<
           },
           {
             field: {
+              winRmDomain: true,
+            },
+            title: "Windows Domain",
+            stepId: "credentials",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            placeholder: "CORP",
+            description:
+              "Leave empty for local accounts or UPN usernames (user@domain.local).",
+            collapsibleSection: MORE_CREDENTIAL_FIELDS,
+            showIf: (values: FormValues<HostCredentialProfile>): boolean => {
+              return values.authMethod === HostCredentialAuthMethod.WinRmNtlm;
+            },
+          },
+          {
+            field: {
+              sshPassphrase: true,
+            },
+            title: "SSH Key Passphrase",
+            stepId: "credentials",
+            fieldType: FormFieldSchemaType.Password,
+            required: false,
+            collapsibleSection: MORE_CREDENTIAL_FIELDS,
+            showIf: (values: FormValues<HostCredentialProfile>): boolean => {
+              return values.authMethod === HostCredentialAuthMethod.SshKey;
+            },
+          },
+          {
+            field: {
               snmpV3SecurityLevel: true,
             },
             title: "SNMPv3 Security Level",
+            stepId: "snmp-v3",
             fieldType: FormFieldSchemaType.Dropdown,
             required: false,
             dropdownOptions:
@@ -310,6 +361,7 @@ const HostCredentialProfiles: FunctionComponent<
               snmpV3AuthProtocol: true,
             },
             title: "SNMPv3 Auth Protocol",
+            stepId: "snmp-v3",
             fieldType: FormFieldSchemaType.Dropdown,
             required: false,
             dropdownOptions:
@@ -326,6 +378,7 @@ const HostCredentialProfiles: FunctionComponent<
               snmpV3AuthKey: true,
             },
             title: "SNMPv3 Auth Passphrase",
+            stepId: "snmp-v3",
             fieldType: FormFieldSchemaType.Password,
             required: false,
             showIf: (values: FormValues<HostCredentialProfile>): boolean => {
@@ -340,6 +393,7 @@ const HostCredentialProfiles: FunctionComponent<
               snmpV3PrivProtocol: true,
             },
             title: "SNMPv3 Privacy Protocol",
+            stepId: "snmp-v3",
             fieldType: FormFieldSchemaType.Dropdown,
             required: false,
             dropdownOptions:
@@ -356,6 +410,7 @@ const HostCredentialProfiles: FunctionComponent<
               snmpV3PrivKey: true,
             },
             title: "SNMPv3 Privacy Passphrase",
+            stepId: "snmp-v3",
             fieldType: FormFieldSchemaType.Password,
             required: false,
             showIf: (values: FormValues<HostCredentialProfile>): boolean => {
@@ -381,13 +436,16 @@ const HostCredentialProfiles: FunctionComponent<
             title: "Protocol",
             type: FieldType.Element,
             getElement: (item: HostCredentialProfile): ReactElement => {
+              if (!item.protocol) {
+                return <TableEmptyValue />;
+              }
+
               return (
                 <Pill
-                  text={
-                    item.protocol
-                      ? HostCollectionProtocolUtil.getDisplayName(item.protocol)
-                      : "-"
-                  }
+                  text={HostCollectionProtocolUtil.getDisplayName(
+                    item.protocol,
+                  )}
+                  isUserContent={true}
                   color={new Color("#4f46e5")}
                 />
               );
@@ -400,7 +458,11 @@ const HostCredentialProfiles: FunctionComponent<
             title: "Authentication",
             type: FieldType.Element,
             getElement: (item: HostCredentialProfile): ReactElement => {
-              return <span>{getAuthMethodLabel(item.authMethod)}</span>;
+              return (
+                <span>
+                  {getValueOrQuietDash(getAuthMethodLabel(item.authMethod))}
+                </span>
+              );
             },
           },
           {

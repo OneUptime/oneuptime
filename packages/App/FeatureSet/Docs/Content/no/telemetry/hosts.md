@@ -47,7 +47,7 @@ OneUptimes standard leser CPU, minne, disker, filsystemer, nettverk og prosesser
 :::steps
 ### Åpne Legg til vert
 
-Åpne **Produkter → Infrastruktur → Verter** og velg **Legg til vert**. Velg hva verten kjører: Linux, Windows eller macOS. Nodene i en Kubernetes-klynge overvåkes i stedet av [Kubernetes Agent](/docs/telemetry/kubernetes-agent).
+Åpne **Produkter → Infrastruktur → Verter** og velg **Legg til vert**. Velg hva verten kjører: Linux, Windows eller macOS. Nodene i en Kubernetes-klynge overvåkes i stedet av [Kubernetes Agent](/docs/telemetry/kubernetes-agent). Android-kiosker, POS-terminaler og håndholdte enheter bruker [Android-agent](/docs/telemetry/android-agent).
 
 ### Velg en inntaksnøkkel
 
@@ -276,8 +276,10 @@ OneUptime viser heller ingen tall enn et gammelt: verten har ikke rapportert på
 ## Neste steg
 
 :::cards
+- [Verter uten agent](/docs/telemetry/hosts-agentless): Overvåk Linux-, Windows-, SNMP- eller bare-metal BMC-verter fra en sonde uten å installere en agent.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Installer innsamleren og skriv konfigurasjonen selv i stedet.
 - [Vertsmonitor](/docs/monitor/host-monitor): Bli varslet om det vertene dine rapporterer.
 - [Inntaksnøkler](/docs/telemetry/ingestion-keys): Opprett, avgrens og roter nøklene vertene sender med.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Overvåk nodene og arbeidsbelastningene i en klynge.
+- [Android-agent](/docs/telemetry/android-agent): Overvåk Android-kiosker, POS-terminaler og håndholdte enheter via enhetsbehandleren.
 :::

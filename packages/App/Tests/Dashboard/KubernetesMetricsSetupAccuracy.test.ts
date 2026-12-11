@@ -19,6 +19,10 @@ import {
   KUBERNETES_AGENT_HELM_NAMESPACE,
   KUBERNETES_AGENT_HELM_RELEASE,
 } from "../../FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/DocumentationMarkdown";
+import {
+  getKubernetesAgentChartVersionFlag,
+  KUBERNETES_AGENT_CHART_VERSION_FLAG_PLACEHOLDER,
+} from "../../FeatureSet/Docs/Utils/Placeholders";
 
 /*
  * What the Kubernetes Control Plane and Service Mesh tabs tell a reader to
@@ -91,7 +95,17 @@ const COLLECTOR_DEPLOYMENT: string = fs.readFileSync(
   path.join(CHART_DIR, "templates/deployment.yaml"),
   "utf8",
 );
-const DOCS: string = fs.readFileSync(DOCS_PAGE, "utf8");
+/*
+ * The page as a OneUptime running a release serves it: its helm commands pin
+ * the kubernetes-agent chart to that release (#13618), as each hint pins it
+ * to the release the Dashboard runs (AppVersion). The hints held to the page
+ * are built for the same release.
+ */
+const RELEASE_VERSION: string = "18.6.0";
+const DOCS: string = fs
+  .readFileSync(DOCS_PAGE, "utf8")
+  .split(KUBERNETES_AGENT_CHART_VERSION_FLAG_PLACEHOLDER)
+  .join(getKubernetesAgentChartVersionFlag(RELEASE_VERSION));
 
 const SETUPS: Array<KubernetesMetricsSetup> = getAllKubernetesMetricsSetups();
 const SETUP_ROWS: Array<[string, KubernetesMetricsSetup]> = SETUPS.map(
@@ -669,6 +683,7 @@ describe("the hints on an OpenShift cluster", () => {
       getKubernetesMetricsSetupCommand(
         KubernetesMetricsSource.Etcd,
         OPENSHIFT,
+        RELEASE_VERSION,
       )!,
     );
     expect(section).toContain("`--set controlPlane.enabled=true`");
@@ -735,7 +750,11 @@ describe("the docs each hint links to", () => {
       expect(section).toContain(`controlPlane.${component}.endpoints`);
     }
     expect(section).toContain(
-      getKubernetesMetricsSetupCommand(KubernetesMetricsSource.ApiServer)!,
+      getKubernetesMetricsSetupCommand(
+        KubernetesMetricsSource.ApiServer,
+        undefined,
+        RELEASE_VERSION,
+      )!,
     );
 
     // What turning it on reads, and what the rest of the control plane needs.
@@ -756,7 +775,11 @@ describe("the docs each hint links to", () => {
     const section: string = docsSection("Enable CoreDNS Metrics");
 
     expect(section).toContain(
-      getKubernetesMetricsSetupCommand(KubernetesMetricsSource.CoreDns)!,
+      getKubernetesMetricsSetupCommand(
+        KubernetesMetricsSource.CoreDns,
+        undefined,
+        RELEASE_VERSION,
+      )!,
     );
     for (const value of Object.values(
       setupOf(KubernetesMetricsSource.CoreDns).code,
@@ -771,7 +794,11 @@ describe("the docs each hint links to", () => {
     const section: string = docsSection("Enable Service Mesh Metrics");
 
     expect(section).toContain(
-      getKubernetesMetricsSetupCommand(KubernetesMetricsSource.Istio)!,
+      getKubernetesMetricsSetupCommand(
+        KubernetesMetricsSource.Istio,
+        undefined,
+        RELEASE_VERSION,
+      )!,
     );
     expect(section).toContain("`istio`");
     expect(section).toContain("`linkerd`");

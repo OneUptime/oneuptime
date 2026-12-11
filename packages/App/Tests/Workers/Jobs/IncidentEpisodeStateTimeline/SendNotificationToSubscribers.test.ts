@@ -1326,11 +1326,11 @@ describe("IncidentEpisodeStateTimeline status pages that hide episodes", () => {
     );
     expect(statusWrites()[statusWrites().length - 1]).toEqual({
       subscriberNotificationStatus:
-        StatusPageSubscriberNotificationStatus.Success,
+        StatusPageSubscriberNotificationStatus.Skipped,
       subscriberNotificationStatusMessage:
         /*
-         * Every page hides episodes: nothing was sent, and the message says
-         * so rather than that everyone was sent it.
+         * Every page hides episodes: nothing was sent, and the status and
+         * message say so rather than that everyone was sent it.
          */
         "Not sent to any subscriber: no status page was sent this notification. Acme: not sent, this status page does not show episodes.",
     });

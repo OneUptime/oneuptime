@@ -44,17 +44,20 @@ receivers:
       container.uptime:
         enabled: true
     # Copy the labels Swarm puts on every task container onto the metrics of
-    # that container, as RESOURCE attributes (the receiver puts them on the
-    # resource, next to container.name and container.image.name, so
-    # OneUptime stores them resource.-prefixed; a container that is not a
-    # task lacks the labels, and the attributes are simply absent). They are
-    # what a Docker Swarm monitor's Service Name filter matches and what
+    # that container, as `container.label.<key>` RESOURCE attributes (verified
+    # against otel/opentelemetry-collector-contrib:0.166.0; a container that is
+    # not a task lacks the labels, and the attributes are simply absent).
+    # transform/swarm-task-labels below renames them onto
+    # docker.swarm.service.name and docker.swarm.node.id (the same resource
+    # attributes inventory-snapshot.sh stamps, next to container.name and
+    # container.image.name, so OneUptime stores them resource.-prefixed). They
+    # are what a Docker Swarm monitor's Service Name filter matches and what
     # names a task's service and node in its incidents. Swarm labels a task
     # with its node's ID only: the node's NAME is stamped from
     # DOCKER_SWARM_NODE_NAME, by transform/swarm-node-name below.
-    container_labels_to_metric_labels:
-      com.docker.swarm.service.name: docker.swarm.service.name
-      com.docker.swarm.node.id: docker.swarm.node.id
+    container_labels_to_resource_attributes:
+      - strict: com.docker.swarm.service.name
+      - strict: com.docker.swarm.node.id
 
   # Container stdout/stderr logs (powers the cluster Logs tab).
   filelog:
@@ -649,6 +652,20 @@ processors:
           - set(metric.description, "CPU used over each collection interval, where 100% is one full CPU core.") where metric.name == "container.cpu.utilization"
           - set(metric.unit, "%") where metric.name == "container.memory.percent"
           - set(metric.description, "Memory in use as a percent of the container's limit, or of host memory if it has none.") where metric.name == "container.memory.percent"
+  # Rename the Swarm task labels docker_stats copies as container.label.*
+  # onto docker.swarm.service.name and docker.swarm.node.id (matching
+  # inventory-snapshot.sh and every Docker Swarm monitor filter and alert).
+  # Runs on metrics only: docker_stats feeds only the metrics pipeline, and a
+  # container that is not a Swarm task simply lacks both attributes.
+  transform/swarm-task-labels:
+    error_mode: ignore
+    metric_statements:
+      - context: resource
+        statements:
+          - set(resource.attributes["docker.swarm.service.name"], resource.attributes["container.label.com.docker.swarm.service.name"]) where resource.attributes["container.label.com.docker.swarm.service.name"] != nil
+          - delete_key(resource.attributes, "container.label.com.docker.swarm.service.name")
+          - set(resource.attributes["docker.swarm.node.id"], resource.attributes["container.label.com.docker.swarm.node.id"]) where resource.attributes["container.label.com.docker.swarm.node.id"] != nil
+          - delete_key(resource.attributes, "container.label.com.docker.swarm.node.id")
   # The node's name, from DOCKER_SWARM_NODE_NAME, as docker.swarm.node.name
   # on the node's container metrics and logs (install.sh writes the node's
   # hostname, the name `docker node ls` shows). Left off entirely when the
@@ -725,6 +742,7 @@ service:
           cumulative_to_delta/cpu-utilization,
           delta_to_rate/cpu-utilization,
           transform/percent-units,
+          transform/swarm-task-labels,
           transform/swarm-node-name,
           resource,
           batch,

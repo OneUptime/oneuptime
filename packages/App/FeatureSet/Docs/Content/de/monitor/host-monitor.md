@@ -268,6 +268,7 @@ In der Abfrage ist **Gruppieren nach** nicht gesetzt. Jede Prüfung liest dann n
 ## Nächste Schritte
 
 :::cards
+- [Hosts ohne Agent](/docs/telemetry/hosts-agentless): Linux-, Windows-, SNMP- oder Bare-Metal-BMC-Hosts über eine Sonde ohne Agent überwachen.
 - [Host-OpenTelemetry-Collector](/docs/telemetry/host-otel-collector): Den Collector installieren und konfigurieren, den dieser Monitor liest.
 - [Server- / VM-Überwachung](/docs/monitor/server-monitor): Der Monitor für Rechner, an den ein Agent Berichte sendet.
 - [Metriken-Überwachung](/docs/monitor/metrics-monitor): Bei jeder Metrik warnen, über Hosts und Dienste hinweg.

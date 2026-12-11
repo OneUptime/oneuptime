@@ -332,9 +332,21 @@ export class Service extends ProjectReferencesService<Model> {
       }
     }
 
-    createBy.data.status = HostConnectionTestStatus.Pending;
-
     return { createBy, carryForward: null };
+  }
+
+  /*
+   * A test starts Pending, whoever starts it. Written here, after every
+   * permission check: status is OneUptime's to write, which no caller may
+   * create, and stamped in onBeforeCreate it was held against the caller's
+   * column permissions, refusing every test the dashboard started, its
+   * project owner's included (HookWritesCallersMayMake).
+   */
+  @CaptureSpan()
+  protected override async onCreatePermitted(
+    onCreate: OnCreate<Model>,
+  ): Promise<void> {
+    onCreate.createBy.data.status = HostConnectionTestStatus.Pending;
   }
 
   @CaptureSpan()

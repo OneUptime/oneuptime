@@ -13,6 +13,7 @@ import Email from "../../../../Types/Email";
 import ObjectID from "../../../../Types/ObjectID";
 import Phone from "../../../../Types/Phone";
 import StatusPageSubscriberNotificationMethod from "../../../../Types/StatusPage/StatusPageSubscriberNotificationMethod";
+import StatusPageSubscriberNotificationStatus from "../../../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
 
@@ -1214,7 +1215,7 @@ describe("SubscriberNotificationDeliveryRecord sent and failed, in the feed and 
     );
   });
 
-  test("a page the send went to, with no subscriber matched, still leads with the job's line", () => {
+  test("a page the send went to, with no subscriber matched, says nobody was sent it", () => {
     const record: SubscriberNotificationDeliveryRecord =
       new SubscriberNotificationDeliveryRecord({ dedupeEmailAndSms: false });
 
@@ -1226,7 +1227,9 @@ describe("SubscriberNotificationDeliveryRecord sent and failed, in the feed and 
         sentMessage: "Sent.",
         retryScope: SubscriberNotificationRetryScope.EveryPage,
       }),
-    ).toBe("Sent. Site 03: nothing sent, no subscriber matched.");
+    ).toBe(
+      "Not sent to any subscriber. Site 03: nothing sent, no subscriber matched.",
+    );
   });
 
   test("records whether any subscriber's preferences let the send through", () => {
@@ -1236,6 +1239,106 @@ describe("SubscriberNotificationDeliveryRecord sent and failed, in the feed and 
     expect(record.hasMatchedAnySubscriber()).toBe(false);
     record.recordSubscriberMatched();
     expect(record.hasMatchedAnySubscriber()).toBe(true);
+  });
+
+  describe("getNotificationStatus", () => {
+    test("returns Skipped when no status page lists what the notification is about", () => {
+      const record: SubscriberNotificationDeliveryRecord =
+        new SubscriberNotificationDeliveryRecord({ dedupeEmailAndSms: false });
+
+      expect(record.hasSentAny()).toBe(false);
+      expect(record.getNotificationStatus()).toBe(
+        StatusPageSubscriberNotificationStatus.Skipped,
+      );
+    });
+
+    test("returns Skipped when every page was excluded or passed over", () => {
+      const record: SubscriberNotificationDeliveryRecord =
+        new SubscriberNotificationDeliveryRecord({ dedupeEmailAndSms: false });
+
+      record.addExcludedStatusPages([
+        {
+          statusPage: site03,
+          reason: StatusPageExclusionReason.OnlyShowsScopedIncidents,
+        },
+      ]);
+      record.skipStatusPage(
+        site07,
+        StatusPageDeliverySkipReason.HidesIncidents,
+      );
+
+      expect(record.getNotificationStatus()).toBe(
+        StatusPageSubscriberNotificationStatus.Skipped,
+      );
+    });
+
+    test("returns Skipped when a page was visited but had no matching subscribers", () => {
+      const record: SubscriberNotificationDeliveryRecord =
+        new SubscriberNotificationDeliveryRecord({ dedupeEmailAndSms: false });
+
+      record.startStatusPage(site03);
+      record.finishStatusPage(site03);
+
+      expect(record.hasSentAny()).toBe(false);
+      expect(record.getNotificationStatus()).toBe(
+        StatusPageSubscriberNotificationStatus.Skipped,
+      );
+    });
+
+    test("returns Success when at least one message went out and nothing failed", () => {
+      const record: SubscriberNotificationDeliveryRecord =
+        new SubscriberNotificationDeliveryRecord({ dedupeEmailAndSms: false });
+
+      record.startStatusPage(site03);
+      record.recordSent({
+        statusPage: site03,
+        method: StatusPageSubscriberNotificationMethod.Email,
+      });
+      record.finishStatusPage(site03);
+
+      expect(record.hasSentAny()).toBe(true);
+      expect(record.getNotificationStatus()).toBe(
+        StatusPageSubscriberNotificationStatus.Success,
+      );
+    });
+
+    test("returns Success when no new messages went out in this run but earlier runs already notified status pages", () => {
+      const record: SubscriberNotificationDeliveryRecord =
+        new SubscriberNotificationDeliveryRecord({ dedupeEmailAndSms: false });
+
+      record.skipStatusPage(
+        site03,
+        StatusPageDeliverySkipReason.AlreadyNotified,
+      );
+
+      expect(
+        record.getNotificationStatus({
+          hasPreviouslyNotifiedStatusPages: true,
+        }),
+      ).toBe(StatusPageSubscriberNotificationStatus.Success);
+    });
+
+    test("returns Failed whenever any message failed, even if others succeeded or earlier pages were notified", () => {
+      const record: SubscriberNotificationDeliveryRecord =
+        new SubscriberNotificationDeliveryRecord({ dedupeEmailAndSms: false });
+
+      record.startStatusPage(site03);
+      record.recordSent({
+        statusPage: site03,
+        method: StatusPageSubscriberNotificationMethod.Email,
+      });
+      record.recordFailed({
+        statusPage: site03,
+        method: StatusPageSubscriberNotificationMethod.SMS,
+      });
+      record.finishStatusPage(site03);
+
+      expect(
+        record.getNotificationStatus({
+          hasPreviouslyNotifiedStatusPages: true,
+        }),
+      ).toBe(StatusPageSubscriberNotificationStatus.Failed);
+    });
   });
 });
 

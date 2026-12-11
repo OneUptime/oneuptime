@@ -83,7 +83,7 @@ Quand aucun serveur ne prend les tâches d'une file, ses tâches attendent et au
 
 Pour qu'un serveur traite de nouveau les files d'attente :
 
-- **Docker Compose :** définissez `DISABLE_QUEUE_WORKERS=false` dans `config.env`, pour que le conteneur `app` les traite. Ou gardez les conteneurs `worker` : mettez `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` et `COMPOSE_PROFILES=worker` dans `config.env`, pour que `npm start` et `npm run update` les conservent. Exécutez ensuite `npm start`. Si les conteneurs `worker` tournent, lisez leur journal avec `npm run logs --services=worker`.
+- **Docker Compose :** définissez `DISABLE_QUEUE_WORKERS=false` dans `config.env`, pour que le conteneur `app` les traite. Ou gardez les conteneurs `worker` : mettez `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` et `COMPOSE_PROFILES=worker` dans `config.env`, pour que `npm start` et `npm run update` les conservent. Exécutez ensuite `npm start`. Si les conteneurs `worker` tournent, lisez leur journal avec `npm run logs -- worker`.
 - **Kubernetes :** voyez pourquoi les pods worker ne prennent aucune tâche :
 
   ```bash
@@ -93,7 +93,7 @@ Pour qu'un serveur traite de nouveau les files d'attente :
 
   Les pods qui redémarrent sans cesse manquent souvent de mémoire : augmentez `worker.resources`, puis exécutez `helm upgrade`.
 
-Quand les files sont celles que `WORKER_QUEUES=-critical` laisse aux workers critiques (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` et `RecordCreatedFollowUp`), la correction nomme plutôt les workers critiques. Avec Docker Compose, vérifiez que `COMPOSE_PROFILES` nomme `critical-worker`, exécutez `npm start`, et lisez leur journal avec `npm run logs --services=critical-worker` : les tâches de ces files y disent pourquoi elles échouent. Sur Kubernetes, voyez de la même façon pourquoi les pods `<release>-critical-worker` ne prennent aucune tâche, et dans leur journal pourquoi les tâches de ces files échouent ; augmentez `criticalWorker.resources` pour des pods qui redémarrent sans cesse. Quand les workers critiques prennent du retard, Santé OneUptime nomme `CRITICAL_WORKER_REPLICAS` avec Docker Compose, et `criticalWorker.keda.maxReplicas` ou `criticalWorker.replicaCount` sur Kubernetes.
+Quand les files sont celles que `WORKER_QUEUES=-critical` laisse aux workers critiques (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` et `RecordCreatedFollowUp`), la correction nomme plutôt les workers critiques. Avec Docker Compose, vérifiez que `COMPOSE_PROFILES` nomme `critical-worker`, exécutez `npm start`, et lisez leur journal avec `npm run logs -- critical-worker` : les tâches de ces files y disent pourquoi elles échouent. Sur Kubernetes, voyez de la même façon pourquoi les pods `<release>-critical-worker` ne prennent aucune tâche, et dans leur journal pourquoi les tâches de ces files échouent ; augmentez `criticalWorker.resources` pour des pods qui redémarrent sans cesse. Quand les workers critiques prennent du retard, Santé OneUptime nomme `CRITICAL_WORKER_REPLICAS` avec Docker Compose, et `criticalWorker.keda.maxReplicas` ou `criticalWorker.replicaCount` sur Kubernetes.
 
 Certains services Valkey et Redis managés ne répondent pas à `CLIENT LIST`. OneUptime ne peut alors pas compter les workers, et le dit plutôt que de déclarer les files en bonne santé : le haut de **Santé OneUptime**, `npm run doctor` et `HelmChart/Public/diagnose.sh` nomment **Workers des files d'attente** comme une vérification qui n'a pas pu s'exécuter, et la page Files d'attente en arrière-plan affiche leurs workers comme inconnus. Une file dont les tâches planifiées sont en retard est quand même nommée.
 
@@ -111,7 +111,7 @@ Une tâche qui n'a pas démarré, ou qui échoue sans cesse, est un point à cor
 
 Une tâche qui s'est arrêtée s'exécute de nouveau dès que sa planification est revenue : chaque serveur qui traite les files remet ses planifications en place à son démarrage, quand sa connexion à Valkey revient, et dans les deux minutes après que Valkey en a perdu une pendant qu'il tourne, à cause d'un `FLUSHALL`, d'une éviction quand sa `maxmemory-policy` n'est pas `noeviction`, ou d'une suppression dans le tableau de bord des files. Il journalise chaque planification qu'il remet en place comme une erreur, avec `was missing from Valkey and was added again`. Pour voir pourquoi une tâche échoue, lisez le journal de ces serveurs pour le nom de la tâche :
 
-- **Docker Compose :** `npm run logs --services=app`, ou `npm run logs --services=worker` quand les conteneurs `worker` traitent les files.
+- **Docker Compose :** `npm run logs -- app`, ou `npm run logs -- worker` quand les conteneurs `worker` traitent les files.
 - **Kubernetes :** `kubectl logs deploy/<release>-app`, ou `kubectl logs deploy/<release>-worker` quand `worker.enabled` est défini.
 
 ### Quand des tâches en arrière-plan échouent sans cesse

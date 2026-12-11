@@ -409,6 +409,31 @@ export class Service extends DatabaseService<IncidentState> {
   }
 
   /*
+   * The project's created state IDs (isCreatedState = true), read from the
+   * cached project state list so callers like DashboardHeaderCountsAPI can
+   * filter by currentIncidentStateId = ANY(...) without joining IncidentState.
+   */
+  @CaptureSpan()
+  public async getCreatedIncidentStateIds(
+    projectId: ObjectID,
+  ): Promise<Array<ObjectID>> {
+    const states: Array<IncidentState> = await this.getAllIncidentStates({
+      projectId: projectId,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return states
+      .filter((state: IncidentState): boolean => {
+        return Boolean(state.isCreatedState && state.id);
+      })
+      .map((state: IncidentState): ObjectID => {
+        return state.id!;
+      });
+  }
+
+  /*
    * Whether an incident (or an incident episode) in `incidentStateId` is
    * resolved (Common/Utils/ResolvedState). False for a state that is not
    * the project's.

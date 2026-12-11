@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 69680,
-    "untranslated": 7355
+    "keys": 69679,
+    "untranslated": 7354
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -62,6 +62,7 @@
     "CPU Ready",
     "CPU Ready {{percent}}",
     "CPUs",
+    "CPUs: {{value}}",
     "Cache",
     "Canonical Sunbeam",
     "Celsius",
@@ -153,10 +154,12 @@
     "HH",
     "HTTP {{status}}",
     "Hardware",
+    "Hardware: {{value}}",
     "Hash",
     "Hertz",
     "Hong Kong (+852)",
     "Host",
+    "Host: {{value}}",
     "HostProcess",
     "Hosts",
     "ICMP (ping)",
@@ -310,6 +313,7 @@
     "Purity//FA 6.7.3 · 48 volumes · 12 hosts",
     "Push",
     "Qtree",
+    "RAM: {{value}}",
     "RTT",
     "RX",
     "RabbitMQ",
@@ -336,6 +340,7 @@
     "SLO {{name}}",
     "SLOs",
     "SLOs ({{count}})",
+    "SNMPv2c (Community String)",
     "SQL Server",
     "SSH",
     "SVM",

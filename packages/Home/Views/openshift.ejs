@@ -29,7 +29,7 @@
 
   const installSteps = [
     'Log in to your cluster with <code class="rounded bg-gray-200/70 px-1 py-0.5 text-xs">oc login</code>.',
-    'Run <code class="rounded bg-gray-200/70 px-1 py-0.5 text-xs">helm install</code> with <code class="rounded bg-gray-200/70 px-1 py-0.5 text-xs">--set preset=openshift</code>.',
+    'Run <code class="rounded bg-gray-200/70 px-1 py-0.5 text-xs">helm install</code> with <code class="rounded bg-gray-200/70 px-1 py-0.5 text-xs">--set preset=openshift</code>, and <code class="rounded bg-gray-200/70 px-1 py-0.5 text-xs">--version</code> set to the release your OneUptime runs.',
     'Open the Kubernetes product. Your cluster is there, labelled OpenShift.',
   ];
 
@@ -182,7 +182,7 @@
 helm repo add oneuptime https://helm-chart.oneuptime.com
 helm repo update
 
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent --version &lt;version&gt; \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \

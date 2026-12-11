@@ -8,9 +8,14 @@ import DockerResourceService, {
 import PodmanResourceService, {
   ParsedPodmanContainer,
 } from "Common/Server/Services/PodmanResourceService";
+import DockerSwarmResourceService from "Common/Server/Services/DockerSwarmResourceService";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import TelemetryUtil from "Common/Server/Utils/Telemetry/Telemetry";
-import { CONTAINER_CLASSIFIER_LABEL_KEYS } from "Common/Types/DatabaseServer/DatabaseContainerClassifier";
+import {
+  CONTAINER_CLASSIFIER_LABEL_KEYS,
+  CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX,
+} from "Common/Types/DatabaseServer/DatabaseContainerClassifier";
+import Metric from "Common/Models/AnalyticsModels/Metric";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
@@ -185,12 +190,60 @@ describe("the Docker container snapshot, from the real docker_stats capture", ()
     );
   });
 
+  test("backward compatibility: older agents sending bare labels via container_labels_to_metric_labels still populate container rows", async () => {
+    const upsert: jest.SpyInstance = setupIngest("docker");
+
+    await OtelMetricsIngestService.processMetricsFromQueue(
+      request(
+        CAPTURED_CONTAINERS.map((container: CapturedContainer): JSONObject => {
+          return capturedResourceMetrics(container, "docker", "metric_labels");
+        }),
+      ),
+    );
+
+    const rows: Map<string, ParsedDockerContainer | ParsedPodmanContainer> =
+      written(upsert);
+    for (const container of CAPTURED_CONTAINERS) {
+      const row: ParsedDockerContainer | ParsedPodmanContainer = rows.get(
+        container.name,
+      )!;
+      expect(row.labels ?? null).toEqual(capturedLabels(container));
+    }
+  });
+
+  test("when both container.label.<key> and legacy <key> are present, container.label.<key> wins", async () => {
+    const upsert: jest.SpyInstance = setupIngest("docker");
+    const block: JSONObject = capturedResourceMetrics(
+      CAPTURED_CONTAINERS[3]!,
+      "docker",
+      "resource_attributes",
+    );
+    const resource: JSONObject = block["resource"] as JSONObject;
+    (resource["attributes"] as Array<JSONObject>).push({
+      key: "com.docker.compose.project",
+      value: { stringValue: "legacy-project" },
+    });
+
+    await OtelMetricsIngestService.processMetricsFromQueue(request([block]));
+
+    const row: ParsedDockerContainer | ParsedPodmanContainer = written(
+      upsert,
+    ).get("e2e-docker-spans-compose-postgres-1")!;
+    expect(row.labels?.["com.docker.compose.project"]).toBe(
+      "e2e-docker-spans-compose",
+    );
+  });
+
   test("only the classifier's label keys become labels — never another resource attribute", async () => {
     const upsert: jest.SpyInstance = setupIngest("docker");
     const block: JSONObject = capturedResourceMetrics(CAPTURED_CONTAINERS[3]!);
     const resource: JSONObject = block["resource"] as JSONObject;
     (resource["attributes"] as Array<JSONObject>).push(
       { key: "com.example.secret", value: { stringValue: "hunter2" } },
+      {
+        key: `${CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX}com.example.secret`,
+        value: { stringValue: "hunter2" },
+      },
       { key: "container.command_line", value: { stringValue: "postgres" } },
     );
 
@@ -231,26 +284,143 @@ describe("the Docker container snapshot, from the real docker_stats capture", ()
 });
 
 describe("the Podman container snapshot", () => {
-  test("carries the same labels and start time (Podman's Docker-compatible API)", async () => {
-    const upsert: jest.SpyInstance = setupIngest("podman");
+  test.each(["resource_attributes", "metric_labels"] as const)(
+    "carries the same labels and start time (%s, Podman's Docker-compatible API)",
+    async (labelStyle: "resource_attributes" | "metric_labels") => {
+      const upsert: jest.SpyInstance = setupIngest("podman");
+
+      await OtelMetricsIngestService.processMetricsFromQueue(
+        request(
+          CAPTURED_CONTAINERS.map(
+            (container: CapturedContainer): JSONObject => {
+              return capturedResourceMetrics(container, "podman", labelStyle);
+            },
+          ),
+        ),
+      );
+
+      const rows: Map<string, ParsedDockerContainer | ParsedPodmanContainer> =
+        written(upsert);
+      for (const container of CAPTURED_CONTAINERS) {
+        const row: ParsedDockerContainer | ParsedPodmanContainer = rows.get(
+          container.name,
+        )!;
+        expect(row.labels ?? null).toEqual(capturedLabels(container));
+        expect(row.startedAt).toEqual(capturedStartedAt(container));
+      }
+    },
+  );
+});
+
+describe("Docker Swarm metrics with container.label.<key> resource attributes", () => {
+  test("files container.label.com.docker.swarm.* under resource.docker.swarm.service.name and resource.docker.swarm.node.id", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const service: Record<string, any> =
+      OtelMetricsIngestService as unknown as {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        [key: string]: any;
+      };
+    const submitted: Array<Metric> = [];
+    jest.spyOn(service, "runBatchHostEnrichment").mockResolvedValue(undefined);
+    jest
+      .spyOn(service, "submitMetricsBuffer")
+      .mockImplementation(async (buffer: unknown) => {
+        if (Array.isArray(buffer)) {
+          submitted.push(...(buffer as Array<Metric>));
+        }
+      });
+    for (const method of [
+      ...OTHER_DISCOVERIES_RETURNING_NULL,
+      "autoDiscoverDockerHost",
+      "autoDiscoverPodmanHost",
+    ]) {
+      if (
+        method !== "autoDiscoverDockerSwarmCluster" &&
+        typeof service[method] === "function"
+      ) {
+        jest.spyOn(service, method).mockResolvedValue(null);
+      }
+    }
+    jest
+      .spyOn(DockerSwarmResourceService, "bulkUpdateLatestMetrics")
+      .mockResolvedValue(undefined);
+    jest
+      .spyOn(service, "autoDiscoverDockerSwarmCluster")
+      .mockResolvedValue(HOST_ID);
+    jest.spyOn(service, "resolveTelemetryResource").mockResolvedValue({
+      serviceName: "docker-swarm/prod-swarm",
+      primaryEntityId: SERVICE_ID,
+      primaryEntityType: ServiceType.DockerSwarmCluster,
+      dataRententionInDays: 15,
+      serviceRetentionConfig: null,
+      serviceRetentionInDays: null,
+      projectRetentionConfig: null,
+      projectRetentionInDays: 15,
+    });
+    jest
+      .spyOn(MetricPipelineRuleService, "loadRules")
+      .mockResolvedValue({ projectRules: [], rulesByServiceId: new Map() });
+    jest
+      .spyOn(TelemetryUtil, "indexMetricNameServiceNameMap")
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .mockResolvedValue(undefined as any);
+
+    const swarmBlock: JSONObject = {
+      resource: {
+        attributes: [
+          {
+            key: "docker.swarm.cluster.name",
+            value: { stringValue: "prod-swarm" },
+          },
+          { key: "container.runtime", value: { stringValue: "docker" } },
+          {
+            key: "container.name",
+            value: { stringValue: "shop_api.1.x7y8z9abcdefghijklmnopqrs" },
+          },
+          {
+            key: "container.label.com.docker.swarm.service.name",
+            value: { stringValue: "shop_api" },
+          },
+          {
+            key: "container.label.com.docker.swarm.node.id",
+            value: { stringValue: "6b9e8xyl1u9e3jg1dyvq6ocb8" },
+          },
+        ],
+      },
+      scopeMetrics: [
+        {
+          scope: {
+            name: "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/dockerstatsreceiver",
+            version: "0.166.0",
+          },
+          metrics: [
+            {
+              name: "container.memory.percent",
+              unit: "%",
+              gauge: {
+                dataPoints: [
+                  {
+                    timeUnixNano: "1790298620523629320",
+                    asDouble: 42.5,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
 
     await OtelMetricsIngestService.processMetricsFromQueue(
-      request(
-        CAPTURED_CONTAINERS.map((container: CapturedContainer): JSONObject => {
-          return capturedResourceMetrics(container, "podman");
-        }),
-      ),
+      request([swarmBlock]),
     );
 
-    const rows: Map<string, ParsedDockerContainer | ParsedPodmanContainer> =
-      written(upsert);
-    for (const container of CAPTURED_CONTAINERS) {
-      const row: ParsedDockerContainer | ParsedPodmanContainer = rows.get(
-        container.name,
-      )!;
-      expect(row.labels ?? null).toEqual(capturedLabels(container));
-      expect(row.startedAt).toEqual(capturedStartedAt(container));
-    }
+    expect(submitted.length).toBeGreaterThan(0);
+    const attrs: JSONObject = submitted[0]!.attributes as JSONObject;
+    expect(attrs["resource.docker.swarm.service.name"]).toBe("shop_api");
+    expect(attrs["resource.docker.swarm.node.id"]).toBe(
+      "6b9e8xyl1u9e3jg1dyvq6ocb8",
+    );
   });
 });
 
@@ -306,9 +476,36 @@ function mapUnder(
   return map;
 }
 
+// The `- strict: <value>` entries one indentation level under `name:`.
+function strictListUnder(section: Array<string>, name: string): Array<string> {
+  const start: number = section.findIndex((line: string): boolean => {
+    return line.trim() === `${name}:`;
+  });
+  if (start < 0) {
+    return [];
+  }
+  const indent: number = section[start]!.search(/\S/);
+  const list: Array<string> = [];
+  const strictEntryPattern: RegExp = /^-\s+strict:\s*(\S+)$/;
+  for (const line of section.slice(start + 1)) {
+    if (!line.trim() || line.trim().startsWith("#")) {
+      continue;
+    }
+    const lineIndent: number = line.search(/\S/);
+    if (lineIndent <= indent) {
+      break;
+    }
+    const match: RegExpMatchArray | null = strictEntryPattern.exec(line.trim());
+    if (match && lineIndent === indent + 2) {
+      list.push(match[1]!);
+    }
+  }
+  return list;
+}
+
 describe("the agents copy exactly the labels the classifier reads", () => {
   test.each(["DockerAgent", "PodmanAgent"])(
-    "%s maps CONTAINER_CLASSIFIER_LABEL_KEYS onto resource attributes of the same name, and never the command line",
+    "%s copies CONTAINER_CLASSIFIER_LABEL_KEYS via container_labels_to_resource_attributes, never the deprecated container_labels_to_metric_labels or command line",
     (agent: string) => {
       const config: string = fs.readFileSync(
         path.resolve(
@@ -321,16 +518,18 @@ describe("the agents copy exactly the labels the classifier reads", () => {
       );
       const section: Array<string> = dockerStatsSection(config);
 
-      const mapping: Record<string, string> = mapUnder(
-        section,
-        "container_labels_to_metric_labels",
+      expect(mapUnder(section, "container_labels_to_metric_labels")).toEqual(
+        {},
       );
-      expect(Object.keys(mapping).sort()).toEqual(
+      expect(config).not.toContain("container_labels_to_metric_labels");
+
+      const strictLabels: Array<string> = strictListUnder(
+        section,
+        "container_labels_to_resource_attributes",
+      );
+      expect([...strictLabels].sort()).toEqual(
         [...CONTAINER_CLASSIFIER_LABEL_KEYS].sort(),
       );
-      for (const [label, attribute] of Object.entries(mapping)) {
-        expect(attribute).toBe(label);
-      }
 
       // The start time comes from container.uptime.
       expect(section.join("\n")).toMatch(

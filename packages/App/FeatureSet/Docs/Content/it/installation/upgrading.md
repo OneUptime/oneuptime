@@ -87,7 +87,7 @@ Una nuova versione aggiorna il vostro database con le migrazioni. Quando una fal
 @tab Docker Compose
 L'applicazione esegue le migrazioni all'avvio. Leggete il suo log, poi riavviate OneUptime:
 ```bash
-npm run logs --services=app
+npm run logs -- app
 npm stop
 npm start
 ```

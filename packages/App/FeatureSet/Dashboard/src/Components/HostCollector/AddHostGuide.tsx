@@ -51,6 +51,10 @@ export const ADD_HOST_WAIT_STEP_DESCRIPTION: string = translationKey(
   "It shows up under Hosts as soon as it connects, with the config OneUptime sent it.",
 );
 
+export const ADD_HOST_ANDROID_WAIT_STEP_DESCRIPTION: string = translationKey(
+  "It shows up under Hosts and Inventory as soon as the Android agent reports.",
+);
+
 export const ADD_HOST_AI_AGENT_TOGGLE_TITLE: string = translationKey(
   "Include Host AI agent (read-only)",
 );
@@ -89,11 +93,33 @@ export interface ComponentProps {
 }
 
 /*
- * Under the three systems, while adding hosts: a cluster's nodes are not
+ * Under the four systems, while adding hosts: a cluster's nodes are not
  * added here, the Kubernetes agent monitors them - and where to set it up.
+ * When Android is picked, also offer a direct link to Managed Devices so
+ * Esper / Intune / Workspace ONE / SOTI fleets can be imported too.
  */
-const KubernetesNodesNote: FunctionComponent = (): ReactElement => {
+const KubernetesNodesNote: FunctionComponent<{
+  isAndroid?: boolean | undefined;
+}> = (props: { isAndroid?: boolean | undefined }): ReactElement => {
   const translator: Translator = useTranslator();
+
+  if (props.isAndroid) {
+    return (
+      <span data-testid="add-host-android-mdm-note">
+        {translator.translateText(
+          "Managing a fleet with Esper, Intune, Workspace ONE or SOTI?",
+        )}{" "}
+        <AppLink
+          to={RouteUtil.populateRouteParams(
+            RouteMap[PageMap.INVENTORY_MANAGED_DEVICES] as Route,
+          )}
+          className="font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
+        >
+          {translator.translateTemplate("Connect your device manager")}
+        </AppLink>
+      </span>
+    );
+  }
 
   return (
     <span data-testid="add-host-kubernetes-note">
@@ -140,8 +166,14 @@ const AddHostGuide: FunctionComponent<ComponentProps> = (
       isBare={props.isBare}
       newKeyName={translationKey("Hosts key")}
       optionsLabel="What does the host run?"
-      options={getHostAddOptions(props.osType)}
-      optionsNote={props.hostId ? undefined : <KubernetesNodesNote />}
+      options={getHostAddOptions(props.osType, {
+        includeAndroid: !props.hostId && !props.replaceExisting,
+      })}
+      optionsNote={
+        props.hostId ? undefined : (
+          <KubernetesNodesNote isAndroid={selectedOption === "android"} />
+        )
+      }
       initialOption={
         props.osType
           ? getHostAddOptionForOsType(props.osType)
@@ -177,12 +209,22 @@ const AddHostGuide: FunctionComponent<ComponentProps> = (
         title: translator.translateTemplate("Wait for the host"),
         description: props.hostId
           ? undefined
-          : translator.translateTemplate(ADD_HOST_WAIT_STEP_DESCRIPTION),
+          : translator.translateTemplate(
+              selectedOption === "android"
+                ? ADD_HOST_ANDROID_WAIT_STEP_DESCRIPTION
+                : ADD_HOST_WAIT_STEP_DESCRIPTION,
+            ),
         content: (
           <HostConnectionWatch
+            key={selectedOption === "android" ? "android" : "collector"}
             since={since}
             hostId={props.hostId}
-            osType={getHostAddOptionOsType(selectedOption)}
+            osType={
+              selectedOption === "android"
+                ? undefined
+                : getHostAddOptionOsType(selectedOption)
+            }
+            isAndroid={selectedOption === "android"}
             onHostConnected={props.onHostConnected}
             onHostReporting={props.onHostReporting}
           />

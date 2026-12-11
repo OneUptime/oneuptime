@@ -194,9 +194,15 @@ import ModelType from "../Types/ModelType";
  * joined `closed-loop` (with the read-only verdict tool also in `sre`, 3,336
  * bytes total), taking `?toolsets=all` (509 tools) from 421,026 to 424,362
  * bytes while the default `core` profile stayed unchanged at 60 tools under
- * 64,000 bytes.
+ * 64,000 bytes. 427,000 on 2026-12-11 (#13586): agentless host collection
+ * gave Host ten fields a create or an update writes (its collection method,
+ * protocol, address, port, TLS, probe, credential profile, trusted
+ * fingerprint, interval and options), which `create_host` and `update_host`
+ * each name and type with no description to trim (537 bytes apiece), taking
+ * `?toolsets=all` (509 tools) from 424,678 to 425,752 bytes while the default
+ * `core` profile, whose one Host tool is `list_hosts`, stayed unchanged.
  */
-const MAX_TOOLS_LIST_BYTES: number = 425_500;
+const MAX_TOOLS_LIST_BYTES: number = 427_000;
 
 /*
  * The budget for the default curated `core` profile served at `/mcp`. 60,000

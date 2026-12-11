@@ -278,20 +278,57 @@ const networkNodes = [
     vlanId: 20,
   },
 ];
+/*
+ * The state of each end's port, where its interface row is known: what the
+ * link drawer lists for that end, the speed the port negotiated among it
+ * (issue #13659). The edge router's uplink runs at 1 Gbps at both ends; the
+ * access switch's gigabit uplink came up at 100 Mbps, the classic cabling
+ * fault; the reception phone, which nothing polls, has no row of its own,
+ * on a switch port at 100 Mbps. The rest report nothing.
+ */
+const portState = (interfaceIndex, speedInMbps, readings = {}) => ({
+  interfaceIndex,
+  isOperationallyUp: true,
+  isAdministrativelyUp: true,
+  speedInMbps,
+  ...readings,
+});
 const networkEdges = [
-  ["router-a", "switch-core", "Gi0/1", "Gi1/0/1"],
-  ["switch-core", "switch-access", "Gi1/0/2", "Gi1/0/1"],
+  [
+    "router-a",
+    "switch-core",
+    "Gi0/1",
+    "Gi1/0/1",
+    portState(1, 1000, {
+      utilizationPercent: 4,
+      inRateMbps: 1.2,
+      outRateMbps: 0.3,
+    }),
+    portState(1, 1000),
+  ],
+  [
+    "switch-core",
+    "switch-access",
+    "Gi1/0/2",
+    "Gi1/0/1",
+    portState(2, 100),
+    portState(1, 100),
+  ],
   ["switch-core", "firewall", "Gi1/0/3", "port1"],
-  ["switch-access", "phone", "Gi1/0/4", "SW PORT"],
+  ["switch-access", "phone", "Gi1/0/4", "SW PORT", portState(4, 100)],
   ["switch-access", "endpoint-10", "Gi1/0/5", "eth0"],
   ["switch-access", "endpoint-20", "Gi1/0/6", "eth0"],
-].map(([fromNodeId, toNodeId, fromPort, toPort]) => ({
-  fromNodeId,
-  toNodeId,
-  fromPort,
-  toPort,
-  protocols: ["lldp"],
-}));
+].map(
+  ([fromNodeId, toNodeId, fromPort, toPort, fromInterface, toInterface]) => ({
+    fromNodeId,
+    toNodeId,
+    fromPort,
+    toPort,
+    protocols: ["lldp"],
+    fromInterface,
+    toInterface,
+  }),
+);
 // Monitored devices use the same UUID identity format as the API, so their
 // real detail drawer can build inventory links without a fixture-only shortcut.
 const managedIds = new Map(

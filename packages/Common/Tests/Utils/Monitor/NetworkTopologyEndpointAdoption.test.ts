@@ -173,6 +173,7 @@ describe("NetworkTopologyUtil.buildTopology — endpoints that are managed devic
           interfaceIndex: 7,
           name: "GigabitEthernet1/0/7",
           isOperationallyUp: true,
+          speedInMbps: 100,
           utilizationPercent: 3,
         },
       ];
@@ -198,6 +199,8 @@ describe("NetworkTopologyUtil.buildTopology — endpoints that are managed devic
         interfaceIndex: 7,
         interfaceName: "GigabitEthernet1/0/7",
         isOperationallyUp: true,
+        // The speed the switch port negotiated with the register (#13659).
+        speedInMbps: 100,
         utilizationPercent: 3,
       });
       expect(edge.toPort).toBeUndefined();
@@ -1479,8 +1482,8 @@ describe("NetworkTopologyUtil.buildTopology — endpoints that are managed devic
       /*
        * Re-patch lag: LLDP still says port 7, the forwarding table already
        * says port 9. Splicing the two field by field labelled port 7 with
-       * port 9's name and painted it with port 9's state. The protocol's
-       * end stays exactly as reported until the two agree.
+       * port 9's name and painted it with port 9's state and speed. The
+       * protocol's end stays exactly as reported until the two agree.
        */
       const result: TopologyBuildResult = NetworkTopologyUtil.buildTopology(
         [
@@ -1506,6 +1509,7 @@ describe("NetworkTopologyUtil.buildTopology — endpoints that are managed devic
             interfaceIndex: 9,
             name: "Gi1/0/9",
             isOperationallyUp: false,
+            speedInMbps: 100,
             utilizationPercent: 80,
           },
         ],
@@ -1531,6 +1535,7 @@ describe("NetworkTopologyUtil.buildTopology — endpoints that are managed devic
         interfaceName: undefined,
         isOperationallyUp: undefined,
         isAdministrativelyUp: undefined,
+        speedInMbps: undefined,
         utilizationPercent: undefined,
         inRateMbps: undefined,
         outRateMbps: undefined,

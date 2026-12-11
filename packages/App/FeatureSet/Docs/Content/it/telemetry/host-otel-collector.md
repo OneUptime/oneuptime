@@ -1602,6 +1602,7 @@ Vedi [Ridurre il volume dei dati raccolti](#ridurre-il-volume-dei-dati-raccolti)
 ## Passaggi successivi
 
 :::cards
+- [Host senza agent](/docs/telemetry/hosts-agentless): Interrogare host Linux, Windows, SNMP o BMC bare-metal da una sonda senza alcun agent installato.
 - [Monitor host](/docs/monitor/host-monitor): Ricevere avvisi su CPU, memoria, disco e processi.
 - [Monitor log](/docs/monitor/logs-monitor): Ricevere avvisi su pattern nei log, come gli accessi non riusciti in una finestra di 5 minuti.
 - [Esportare in un CMDB](/docs/inventory/cmdb-sync): Inoltrare gli attributi di inventario al tuo CMDB.

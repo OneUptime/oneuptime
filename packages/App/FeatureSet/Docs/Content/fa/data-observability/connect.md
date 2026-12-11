@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-رشته اتصال: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime جدول‌های `pg_class`، `pg_stat_user_tables` و `pg_attribute` را می‌خواند: یک جدول وقتی تغییر کرده است که شمارنده‌های درج، به‌روزرسانی یا حذف آن جابه‌جا شده باشند، و وقتی خوانده شده است که شمارنده‌های اسکن آن جابه‌جا شده باشند.
+به PostgreSQL 10 یا جدیدتر نیاز دارد. رشته اتصال: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime جدول‌های `pg_class`، `pg_stat_user_tables` و `pg_attribute` را می‌خواند: یک جدول وقتی تغییر کرده است که شمارنده‌های درج، به‌روزرسانی یا حذف آن جابه‌جا شده باشند، و وقتی خوانده شده است که شمارنده‌های اسکن آن جابه‌جا شده باشند.
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` به OneUptime اجازه می‌دهد نوشتن‌ها و خواندن‌های میان دو جمع‌آوری را ببیند؛ بدون آن هم `information_schema.TABLES` همچنان می‌گوید هر جدول آخرین بار کی تغییر کرده است. نام یک پایگاه داده را بنویسید تا فقط همان پایش شود، یا آن را خالی بگذارید (و به‌جای `orders.*` روی `*.*` دسترسی بدهید) تا همهٔ پایگاه‌های داده‌ای که حساب کاربری می‌تواند بخواند، به‌جز پایگاه‌های دادهٔ خود سرور، پایش شوند.
+به MySQL 5.7 یا جدیدتر یا MariaDB 10.1 یا جدیدتر نیاز دارد. `performance_schema` به OneUptime اجازه می‌دهد نوشتن‌ها و خواندن‌های میان دو جمع‌آوری را ببیند؛ بدون آن هم `information_schema.TABLES` همچنان می‌گوید هر جدول آخرین بار کی تغییر کرده است. نام یک پایگاه داده را بنویسید تا فقط همان پایش شود، یا آن را خالی بگذارید (و به‌جای `orders.*` روی `*.*` دسترسی بدهید) تا همهٔ پایگاه‌های داده‌ای که حساب کاربری می‌تواند بخواند، به‌جز پایگاه‌های دادهٔ خود سرور، پایش شوند.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-Oracle از طریق پروتکل خودش و بدون نصب کلاینت Oracle خوانده می‌شود: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. این کاربر جدول‌هایی را می‌بیند که اجازهٔ خواندنشان را دارد: برای هر جدولی که باید پایش شود `READ` بدهید؛ با آن می‌تواند پرس‌وجو کند و هرگز قفل یا تغییر نمی‌دهد. `SELECT_CATALOG_ROLE` به OneUptime اجازه می‌دهد اندازهٔ هر جدول را بخواند، و `ALL_TAB_MODIFICATIONS` درج‌ها، به‌روزرسانی‌ها و حذف‌های هر جدول از آخرین آمارش و زمان آخرین تغییرش را می‌دهد.
+به Oracle Database 12.1 یا جدیدتر نیاز دارد. Oracle از طریق پروتکل خودش و بدون نصب کلاینت Oracle خوانده می‌شود: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. این کاربر جدول‌هایی را می‌بیند که اجازهٔ خواندنشان را دارد: برای هر جدولی که باید پایش شود `READ` بدهید؛ با آن می‌تواند پرس‌وجو کند و هرگز قفل یا تغییر نمی‌دهد. `SELECT_CATALOG_ROLE` به OneUptime اجازه می‌دهد اندازهٔ هر جدول را بخواند، و `ALL_TAB_MODIFICATIONS` درج‌ها، به‌روزرسانی‌ها و حذف‌های هر جدول از آخرین آمارش و زمان آخرین تغییرش را می‌دهد.
 @tab Amazon Athena
 یک پایگاه دادهٔ Glue یک پایگاه داده است. جدول‌ها و نماهای آن، ستون‌ها و آمارشان، و آخرین commit هر جدول Iceberg از API ‏Glue Data Catalog می‌آید که هیچ داده‌ای نمی‌خواند و هزینه‌ای ندارد. بررسی‌ها به‌صورت پرس‌وجوهای Athena در workgroup‌ای که نام می‌برید اجرا می‌شوند. با کلیدهای یک کاربر یا نقش IAM وصل شوید که بتواند `glue:GetDatabase` و `glue:GetTables` را فراخوانی کند و برای بررسی‌ها پرس‌وجوهای Athena را در workgroup با دسترسی خواندن به دادهٔ جدول‌ها اجرا کند:
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-MongoDB با درایور خودش خوانده می‌شود: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`، یا `mongodb://` با میزبان‌های یک replica set. پایگاه داده‌ای که در مسیر آمده تنها پایگاه دادهٔ پایش‌شده است؛ بدون آن، هر پایگاه داده‌ای که این کاربر اجازهٔ خواندنش را دارد پایش می‌شود، و `{ role: "read", db: "orders" }` به جای `readAnyDatabase` آن را به یکی محدود می‌کند. اسناد، اندازه و نوشتن‌های هر کالکشن از `$collStats` می‌آیند، و زمان دریافت آخرین سند از جدیدترین `_id` آن. فیلدهای آن از اسکیمای JSON اعتبارسنج آن می‌آیند، یا در غیر این صورت از نام‌ها و نوع‌های فیلدهای 100 سند جدیدتر آن، که در خود پایگاه داده محاسبه می‌شوند تا هیچ مقداری از آن بیرون نرود. اسناد در صورت وجود روی یک secondary خوانده می‌شوند، و بررسی سفارشی یک پایپ‌لاین تجمیع به صورت JSON است.
+به MongoDB 4.4 یا جدیدتر نیاز دارد. MongoDB با درایور خودش خوانده می‌شود: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`، یا `mongodb://` با میزبان‌های یک replica set. پایگاه داده‌ای که در مسیر آمده تنها پایگاه دادهٔ پایش‌شده است؛ بدون آن، هر پایگاه داده‌ای که این کاربر اجازهٔ خواندنش را دارد پایش می‌شود، و `{ role: "read", db: "orders" }` به جای `readAnyDatabase` آن را به یکی محدود می‌کند. اسناد، اندازه و نوشتن‌های هر کالکشن از `$collStats` می‌آیند، و زمان دریافت آخرین سند از جدیدترین `_id` آن. فیلدهای آن از اسکیمای JSON اعتبارسنج آن می‌آیند، یا در غیر این صورت از نام‌ها و نوع‌های فیلدهای 100 سند جدیدتر آن، که در خود پایگاه داده محاسبه می‌شوند تا هیچ مقداری از آن بیرون نرود. اسناد در صورت وجود روی یک secondary خوانده می‌شوند، و بررسی سفارشی یک پایپ‌لاین تجمیع به صورت JSON است.
 @tab Microsoft Dataverse
 OneUptime به‌عنوان یک برنامه وارد محیط می‌شود. یک برنامه در Microsoft Entra ID ثبت کنید و به آن یک راز کلاینت بدهید. سپس آن را به‌عنوان کاربر برنامه به محیط اضافه کنید: در Power Platform admin center محیط را باز کنید و سپس **Settings** > **Users + permissions** > **Application users** > **New app user** را برگزینید. به آن یک نقش امنیتی بدهید که اجازهٔ خواندن جدول‌هایی را داشته باشد که زیر نظر دارید.
 

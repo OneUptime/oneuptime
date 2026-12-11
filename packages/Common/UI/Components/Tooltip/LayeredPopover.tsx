@@ -119,6 +119,12 @@ interface LayeredPopoverPlacementProps {
   gap?: number | undefined;
   // Minimum distance kept from the viewport's edges, in pixels (default 8).
   windowPaddingPx?: number | undefined;
+  /*
+   * Hidden by its owner, still open and placed where it is, so it comes
+   * back as it was: not drawn, pressed or read out, and nothing of it left
+   * over what is under it - a menu whose words are out of sight (#13602).
+   */
+  isHidden?: boolean | undefined;
   dataTestId?: string | undefined;
 }
 
@@ -160,6 +166,10 @@ export const LAYERED_POPOVER_CLASS_NAME: string = "layered-popover";
  */
 export const LAYERED_POPOVER_ENTERED_ATTRIBUTE: string =
   "data-layered-popover-entered";
+
+// Set on the layer's own element while its owner hides it (isHidden; Tooltip.css).
+export const LAYERED_POPOVER_HIDDEN_ATTRIBUTE: string =
+  "data-layered-popover-hidden";
 
 const ENTRANCE_ANIMATION_NAMES: ReadonlySet<string> = new Set([
   "ou-popover-enter-down",
@@ -289,7 +299,7 @@ const getWindowWidth: (element: Element) => number = (
   );
 };
 
-interface ViewportBounds {
+export interface ViewportBounds {
   top: number;
   bottom: number;
   left: number;
@@ -301,7 +311,7 @@ interface ViewportBounds {
  * element when the control lives inside one (matching getTooltipLayer), else
  * the page's viewport.
  */
-const getViewportBounds: (reference: Element) => ViewportBounds = (
+export const getViewportBounds: (reference: Element) => ViewportBounds = (
   reference: Element,
 ): ViewportBounds => {
   const fullscreenElement: Element | null =
@@ -360,36 +370,104 @@ const createsFixedContainingBlock: (style: CSSStyleDeclaration) => boolean = (
 };
 
 /*
- * Whether an ancestor clipping box (a scrolling table, a side panel body, a
- * card with overflow hidden) has clipped the trigger completely out of view on
- * an axis that actually clips. Document scroll on html/body (and on an active
- * fullscreen root, where getTooltipLayer mounts the popover) is excluded: a
- * popover in that root flow scrolls with its trigger and remains anchored to
- * it.
+ * A box that cuts off what overflows it: the part of it its content is drawn
+ * in (inside its borders and scrollbars), on the axes it cuts on.
  */
-export const isReferenceClippedByAncestor: (reference: Element) => boolean = (
-  reference: Element,
-): boolean => {
-  const view: Window | null = reference.ownerDocument.defaultView;
+export interface ClipBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  clipsX: boolean;
+  clipsY: boolean;
+}
 
-  if (!view) {
-    return false;
+const getClipBoxOf: (
+  element: Element,
+  style: CSSStyleDeclaration,
+) => ClipBox | null = (
+  element: Element,
+  style: CSSStyleDeclaration,
+): ClipBox | null => {
+  const overflowX: string = style.overflowX || style.overflow || "";
+  const overflowY: string = style.overflowY || style.overflow || "";
+  const clipsX: boolean = CLIPPING_OVERFLOW_PATTERN.test(overflowX);
+  const clipsY: boolean = CLIPPING_OVERFLOW_PATTERN.test(overflowY);
+
+  if (!clipsX && !clipsY) {
+    return null;
   }
 
-  const refRect: DOMRect = reference.getBoundingClientRect();
-  const docElement: Element = reference.ownerDocument.documentElement;
-  const body: Element = reference.ownerDocument.body;
+  const box: DOMRect = element.getBoundingClientRect();
+  const left: number =
+    element.clientWidth > 0 ? box.left + element.clientLeft : box.left;
+  const right: number =
+    element.clientWidth > 0 ? left + element.clientWidth : box.right;
+  const top: number =
+    element.clientHeight > 0 ? box.top + element.clientTop : box.top;
+  const bottom: number =
+    element.clientHeight > 0 ? top + element.clientHeight : box.bottom;
+
+  return {
+    left: left,
+    top: top,
+    right: right,
+    bottom: bottom,
+    clipsX: clipsX,
+    clipsY: clipsY,
+  };
+};
+
+/*
+ * The boxes around an element that cut off what overflows them - a scrolling
+ * table, a side panel body, a card with overflow hidden - innermost first,
+ * and the element's own as well with `isOwnIncluded`: it cuts off what is
+ * drawn inside it, not itself. An ancestor a fixed box escapes, being no
+ * containing block of it, cuts nothing of it. Document scroll on html/body
+ * (and on an active fullscreen root, where getTooltipLayer mounts the
+ * popover) is not among them: that is the window (getViewportBounds).
+ */
+export const getClipBoxesAround: (
+  element: Element,
+  isOwnIncluded: boolean,
+) => Array<ClipBox> = (
+  element: Element,
+  isOwnIncluded: boolean,
+): Array<ClipBox> => {
+  const view: Window | null = element.ownerDocument.defaultView;
+
+  if (!view) {
+    return [];
+  }
+
+  const docElement: Element = element.ownerDocument.documentElement;
+  const body: Element = element.ownerDocument.body;
   const fullscreenElement: Element | null =
-    reference.ownerDocument.fullscreenElement || null;
+    element.ownerDocument.fullscreenElement || null;
   const rootContainer: Element | null =
     fullscreenElement &&
-    fullscreenElement !== reference &&
-    fullscreenElement.contains(reference)
+    fullscreenElement !== element &&
+    fullscreenElement.contains(element)
       ? fullscreenElement
       : null;
+  const clips: Array<ClipBox> = [];
+  const ownStyle: CSSStyleDeclaration = view.getComputedStyle(element);
 
-  let isFixed: boolean = view.getComputedStyle(reference).position === "fixed";
-  let parent: Element | null = reference.parentElement;
+  if (
+    isOwnIncluded &&
+    element !== body &&
+    element !== docElement &&
+    element !== rootContainer
+  ) {
+    const own: ClipBox | null = getClipBoxOf(element, ownStyle);
+
+    if (own) {
+      clips.push(own);
+    }
+  }
+
+  let isFixed: boolean = ownStyle.position === "fixed";
+  let parent: Element | null = element.parentElement;
 
   while (
     parent &&
@@ -410,34 +488,39 @@ export const isReferenceClippedByAncestor: (reference: Element) => boolean = (
       isFixed = true;
     }
 
-    const overflowX: string = style.overflowX || style.overflow || "";
-    const overflowY: string = style.overflowY || style.overflow || "";
-    const clipsX: boolean = CLIPPING_OVERFLOW_PATTERN.test(overflowX);
-    const clipsY: boolean = CLIPPING_OVERFLOW_PATTERN.test(overflowY);
+    const clip: ClipBox | null = getClipBoxOf(parent, style);
 
-    if (clipsX || clipsY) {
-      const box: DOMRect = parent.getBoundingClientRect();
-      const clipLeft: number =
-        parent.clientWidth > 0 ? box.left + parent.clientLeft : box.left;
-      const clipRight: number =
-        parent.clientWidth > 0 ? clipLeft + parent.clientWidth : box.right;
-      const clipTop: number =
-        parent.clientHeight > 0 ? box.top + parent.clientTop : box.top;
-      const clipBottom: number =
-        parent.clientHeight > 0 ? clipTop + parent.clientHeight : box.bottom;
-
-      if (
-        (clipsY && (refRect.bottom <= clipTop || refRect.top >= clipBottom)) ||
-        (clipsX && (refRect.right <= clipLeft || refRect.left >= clipRight))
-      ) {
-        return true;
-      }
+    if (clip) {
+      clips.push(clip);
     }
 
     parent = parent.parentElement;
   }
 
-  return false;
+  return clips;
+};
+
+/*
+ * Whether an ancestor clipping box (a scrolling table, a side panel body, a
+ * card with overflow hidden) has clipped the trigger completely out of view on
+ * an axis that actually clips. Document scroll on html/body (and on an active
+ * fullscreen root, where getTooltipLayer mounts the popover) is excluded: a
+ * popover in that root flow scrolls with its trigger and remains anchored to
+ * it.
+ */
+export const isReferenceClippedByAncestor: (reference: Element) => boolean = (
+  reference: Element,
+): boolean => {
+  const refRect: DOMRect = reference.getBoundingClientRect();
+
+  return getClipBoxesAround(reference, false).some((clip: ClipBox): boolean => {
+    return (
+      (clip.clipsY &&
+        (refRect.bottom <= clip.top || refRect.top >= clip.bottom)) ||
+      (clip.clipsX &&
+        (refRect.right <= clip.left || refRect.left >= clip.right))
+    );
+  });
 };
 
 // The menu: the layer's one child.
@@ -810,6 +893,19 @@ const LayeredPopover: FunctionComponent<ComponentProps> = (
       popper.removeAttribute("data-testid");
     }
   }, [popper, props.dataTestId]);
+
+  // Hidden or shown before the frame is painted, as it is placed.
+  useLayoutEffect(() => {
+    if (!popper) {
+      return;
+    }
+
+    if (props.isHidden) {
+      popper.setAttribute(LAYERED_POPOVER_HIDDEN_ATTRIBUTE, "true");
+    } else {
+      popper.removeAttribute(LAYERED_POPOVER_HIDDEN_ATTRIBUTE);
+    }
+  }, [popper, props.isHidden]);
 
   /*
    * On the page before what it holds is: a field in it that focuses itself

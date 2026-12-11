@@ -1397,6 +1397,16 @@ describe("Incident:SendPostmortemNotificationToSubscribers, with a status page s
     expect(feedItems()[0]!["moreInformationInMarkdown"]).toContain(
       "**Not sent to 10 status pages that only show incidents limited to them:**",
     );
+    const updateCalls: Array<JSONObject> = mock(
+      IncidentService.updateOneById,
+    ).mock.calls.map((call: Array<unknown>): JSONObject => {
+      return (call[0] as { data: JSONObject }).data;
+    });
+    expect(
+      updateCalls[updateCalls.length - 1]![
+        "subscriberNotificationStatusOnPostmortemPublished"
+      ],
+    ).toBe(StatusPageSubscriberNotificationStatus.Skipped);
   });
 
   test("someone on both selected pages gets one email and one SMS, but each page's webhook", async () => {

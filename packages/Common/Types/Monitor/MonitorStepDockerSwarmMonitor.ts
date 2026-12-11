@@ -14,12 +14,16 @@ import { escapeWildcards } from "../BaseDatabase/WildcardPattern";
  *    and `container.runtime=docker` on every one;
  *  - the OneUptime Docker Swarm Agent's config copies two of the labels
  *    Swarm puts on every task container onto that resource
- *    (`container_labels_to_metric_labels`): `com.docker.swarm.service.name`
- *    as `docker.swarm.service.name` and `com.docker.swarm.node.id` as
- *    `docker.swarm.node.id`. Swarm labels a task with its node's ID only, so
- *    the node's name, `docker.swarm.node.name`, comes from the agent's
- *    DOCKER_SWARM_NODE_NAME (install.sh writes the node's hostname, as
- *    `docker node ls` shows it) and is left off when that is empty;
+ *    (`container_labels_to_resource_attributes`, which writes
+ *    `container.label.<key>`): `transform/swarm-task-labels` (and server-side
+ *    ingest for any collector that sends `container.label.*` directly) files
+ *    `com.docker.swarm.service.name` as `docker.swarm.service.name` and
+ *    `com.docker.swarm.node.id` as `docker.swarm.node.id`, matching the
+ *    attributes `inventory-snapshot.sh` stamps. Swarm labels a task with its
+ *    node's ID only, so the node's name, `docker.swarm.node.name`, comes from
+ *    the agent's DOCKER_SWARM_NODE_NAME (install.sh writes the node's
+ *    hostname, as `docker node ls` shows it) and is left off when that is
+ *    empty;
  *  - the agent stamps `docker.swarm.cluster.name` on everything, and never
  *    `host.name` (with `container.runtime`, that would register every node
  *    as a Docker Host of its own).

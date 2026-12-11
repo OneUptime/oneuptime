@@ -182,7 +182,7 @@ export const INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX: Readonly<{
   quickstart: QUEUE_JOBS_ON_QUICKSTART[QueueJobsRunBy.Workers],
   // Each queue without a worker is one the critical workers take (#12914).
   criticalWorkersOnDockerCompose: translationKey(
-    "WORKER_QUEUES in config.env leaves these queues to the critical-worker containers, and none of them takes jobs. Check that COMPOSE_PROFILES in config.env names critical-worker, run npm start, and read their log with npm run logs --services=critical-worker.",
+    "WORKER_QUEUES in config.env leaves these queues to the critical-worker containers, and none of them takes jobs. Check that COMPOSE_PROFILES in config.env names critical-worker, run npm start, and read their log with npm run logs -- critical-worker.",
   ),
   criticalWorkersOnKubernetes: translationKey(
     "The critical worker pods work these queues here (criticalWorker.enabled), and none of them takes jobs. See why with kubectl get pods -l app={{criticalWorkerDeployment}} and kubectl logs deploy/{{criticalWorkerDeployment}}.",

@@ -47,14 +47,12 @@ test("shows live large-range progress, zero-response progress and retained parti
   );
   await expect(active).toContainText("6,144 of 15,360 addresses swept");
   await expect(active).toContainText("Running for");
-  const actionBox: Awaited<ReturnType<Locator["boundingBox"]>> = await active
-    .getByRole("button", { name: /Review/ })
-    .boundingBox();
-  expect(actionBox).not.toBeNull();
-  expect(actionBox!.x + actionBox!.width).toBeLessThanOrEqual(1440);
-  const rowBox: Awaited<ReturnType<Locator["boundingBox"]>> =
-    await active.boundingBox();
-  expect(rowBox!.height).toBeLessThan(260);
+  const [actionBox, rowBox] = (await boxesInOneFrame([
+    active.getByRole("button", { name: /Review/ }),
+    active,
+  ])) as [FrameBox, FrameBox];
+  expect(actionBox.x + actionBox.width).toBeLessThanOrEqual(1440);
+  expect(rowBox.height).toBeLessThan(260);
   const silent: Locator = page
     .getByRole("row")
     .filter({ hasText: "Branch offices" });
@@ -484,19 +482,19 @@ test("Show details reveals the rest of a long status message and Hide details re
   await show.click();
   await expect(hide).toHaveAttribute("aria-expanded", "true");
   await expect(show).toHaveCount(0);
-  const expandedBox: Awaited<ReturnType<Locator["boundingBox"]>> =
-    await message.boundingBox();
-  expect(expandedBox!.height).toBeCloseTo(collapsed.fullHeight, 0);
-  expect(expandedBox!.height).toBeGreaterThan(collapsed.height);
+  const [expandedBox, hideBox] = (await boxesInOneFrame([message, hide])) as [
+    FrameBox,
+    FrameBox,
+  ];
+  expect(expandedBox.height).toBeCloseTo(collapsed.fullHeight, 0);
+  expect(expandedBox.height).toBeGreaterThan(collapsed.height);
   expect(
     await message.evaluate((element: HTMLElement): boolean => {
       return element.scrollHeight <= element.clientHeight + 1;
     }),
   ).toBe(true);
-  const hideBox: Awaited<ReturnType<Locator["boundingBox"]>> =
-    await hide.boundingBox();
-  expect(hideBox!.y).toBeGreaterThanOrEqual(
-    expandedBox!.y + expandedBox!.height - 1,
+  expect(hideBox.y).toBeGreaterThanOrEqual(
+    expandedBox.y + expandedBox.height - 1,
   );
   await expect(row.getByText(/Legacy v2c community\.$/)).toHaveCount(1);
   await row.screenshot({

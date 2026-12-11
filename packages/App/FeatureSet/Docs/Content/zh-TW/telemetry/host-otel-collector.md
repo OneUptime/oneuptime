@@ -1602,6 +1602,7 @@ sudo bash install.sh
 ## 後續步驟
 
 :::cards
+- [免代理程式的主機](/docs/telemetry/hosts-agentless): 無需安裝代理程式，透過探測器輪詢 Linux、Windows、SNMP 或裸機 BMC 主機。
 - [主機監控](/docs/monitor/host-monitor): 針對 CPU、記憶體、磁碟和處理程序發出警示。
 - [日誌監控](/docs/monitor/logs-monitor): 針對日誌模式發出警示，例如 5 分鐘時間範圍內的登入失敗。
 - [匯出至 CMDB](/docs/inventory/cmdb-sync): 將清單屬性傳送到你的 CMDB。

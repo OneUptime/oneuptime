@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 69680,
-    "untranslated": 2093
+    "keys": 69679,
+    "untranslated": 2092
   },
   "sameAsEnglish": [
     "\"/health\"",
@@ -233,6 +233,7 @@
     "HTTP {{status}}",
     "HackerBay, Inc.",
     "Hardware",
+    "Hardware: {{value}}",
     "Hash",
     "Honduras",
     "Hong Kong",
@@ -240,6 +241,7 @@
     "Horizontal Pod Autoscalers",
     "Host",
     "Host ",
+    "Host: {{value}}",
     "HostProcess",
     "Hosts",
     "ICMP (ping)",
@@ -408,6 +410,7 @@
     "Pull requests",
     "Push",
     "Qtree",
+    "RAM: {{value}}",
     "RTT",
     "RX",
     "RabbitMQ",

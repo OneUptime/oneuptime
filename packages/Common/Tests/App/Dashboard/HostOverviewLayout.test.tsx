@@ -646,3 +646,111 @@ describe("the charts", () => {
     }
   });
 });
+
+describe("Android host overview", () => {
+  test("surfaces Battery and Temperature tiles and charts, explains missing CPU, and omits server-only process fields", async () => {
+    const androidHost: Record<string, unknown> = {
+      ...reportingHost(),
+      name: "ESP-ID-KIOSK1",
+      hostIdentifier: "esp-id-kiosk1",
+      osType: "android",
+      osVersion: "Android Version 14 (Build UP1A.231005.007 API level 34)",
+      processCount: null,
+    };
+    getItemMock.mockResolvedValue(androidHost);
+    aggregateMock.mockImplementation((call: unknown) => {
+      const c: AggregateCall = call as AggregateCall;
+      switch (c.aggregateBy.query.name) {
+        case "system.cpu.utilization":
+          return Promise.resolve({ data: [] });
+        case "system.memory.utilization":
+          return Promise.resolve({
+            data: perMinute(() => {
+              return 0.45;
+            }),
+          });
+        case "system.filesystem.usage":
+          return Promise.resolve({ data: mountRows("/data", 20, 80) });
+        case "oneuptime.host.heartbeat":
+          return Promise.resolve({
+            data: perMinute(() => {
+              return 1;
+            }),
+          });
+        case "hw.battery.charge":
+          return Promise.resolve({
+            data: perMinute(() => {
+              return 0.84;
+            }),
+          });
+        case "android.battery.plugged":
+          return Promise.resolve({
+            data: perMinute(() => {
+              return 1;
+            }),
+          });
+        case "hw.temperature":
+          return Promise.resolve({
+            data: perMinute(() => {
+              return 34.5;
+            }),
+          });
+        case "android.thermal.status":
+          return Promise.resolve({
+            data: perMinute(() => {
+              return 2;
+            }),
+          });
+        default:
+          return Promise.resolve({ data: [] });
+      }
+    });
+
+    await renderOverview();
+
+    // Battery and Temperature tiles replace Load avg (1m) and Processes.
+    expect(screen.getByText("84.0%")).toBeInTheDocument();
+    expect(screen.getByText("Plugged in")).toBeInTheDocument();
+    expect(screen.getByText("34.5 °C")).toBeInTheDocument();
+    expect(screen.getByText("Moderate")).toBeInTheDocument();
+    expect(
+      screen.getByText("Unavailable without device owner"),
+    ).toBeInTheDocument();
+
+    expect(screen.queryByText("Load avg (1m)")).toBeNull();
+    expect(screen.queryByText("Processes")).toBeNull();
+
+    // Power and thermal chart section is drawn alongside Resource usage.
+    expect(
+      screen.getByTestId("host-android-power-thermal-charts"),
+    ).toBeInTheDocument();
+    expect(screen.getAllByTestId("line-chart")).toHaveLength(7);
+
+    // Server-only cached process count is left out of Host Details.
+    expect(screen.queryByText("Process Count (cached)")).toBeNull();
+  });
+
+  test("Linux hosts never query Android battery/thermal metrics or render the Power and thermal section", async () => {
+    getItemMock.mockResolvedValue(reportingHost());
+    aggregateMock.mockImplementation((call: unknown) => {
+      return Promise.resolve({
+        data: rowsWithLoad(1)(call as AggregateCall),
+      });
+    });
+
+    await renderOverview();
+
+    const queriedMetrics: Array<string> = aggregateMock.mock.calls.map(
+      (call: Array<unknown>): string => {
+        return (call[0] as AggregateCall).aggregateBy.query.name;
+      },
+    );
+    expect(queriedMetrics).not.toContain("hw.battery.charge");
+    expect(queriedMetrics).not.toContain("android.battery.plugged");
+    expect(queriedMetrics).not.toContain("hw.temperature");
+    expect(queriedMetrics).not.toContain("android.thermal.status");
+    expect(
+      screen.queryByTestId("host-android-power-thermal-charts"),
+    ).toBeNull();
+  });
+});
