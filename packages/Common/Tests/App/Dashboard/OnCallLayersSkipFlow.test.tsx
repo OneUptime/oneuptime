@@ -524,14 +524,23 @@ describe("Skip until... on the Layers page", () => {
       `Away until ${formatShiftInstant(back, "UTC")}`,
     );
 
-    // His next turn is Carol's, covering for him.
+    /*
+     * His next turn is Carol's, covering for him: in the final schedule,
+     * which lists the one layer's turns (#13777) - on its Up next card or
+     * among the hand-offs after it.
+     */
     await waitFor(() => {
-      const pills: Array<string> = screen
-        .queryAllByTestId("rotation-covering-pill")
-        .map((pill: HTMLElement): string => {
-          return pill.textContent || "";
-        });
-      expect(pills).toContain("Covering for Bob Berg");
+      const marks: Array<string> = [
+        ...screen.queryAllByTestId("up-next-override"),
+        ...screen.queryAllByTestId("upcoming-override-pill"),
+      ].map((mark: HTMLElement): string => {
+        return mark.textContent || "";
+      });
+      expect(
+        marks.some((mark: string): boolean => {
+          return mark.includes("Covering for Bob Berg");
+        }),
+      ).toBe(true);
     });
   });
 

@@ -35,7 +35,7 @@ flowchart TB
     carol -->|"tilbake til den første"| alice
 ```
 
-**Hvem bytter på å ha vakt?** er valgfritt. Lar du det stå tomt, starter vaktplanen uten lag: den setter ingen på vakt før du legger til et lag på siden **Lag**. Spørsmålet stilles bare til dem som kan legge til lag.
+**Hvem bytter på å ha vakt?** er valgfritt. Lar du det stå tomt, starter vaktplanen uten lag: den setter ingen på vakt før du legger til et lag på siden **Lag**. Den siden åpnes med **Layer 1** klar til å fylles ut, og ingenting lagres før du klikker **Lagre endringer**. Spørsmålet stilles bare til dem som kan legge til lag.
 
 Alt annet ligger under **Flere felt**, slått sammen til du åpner det:
 
@@ -68,11 +68,11 @@ flowchart TB
 | Felt | Hva det angir |
 | --- | --- |
 | **Lagnavn** | Hva laget dekker, for eksempel "Primær på hverdager". |
-| **Rotasjonen starter** | Datoen og klokkeslettet lagets rotasjon begynner. |
-| **Bytt hver** | Hvor ofte vakten går videre til neste person i laget. |
-| **Tidspunkt for første overlevering** | Den første overleveringen til neste person, ved eller etter starten. Senere overleveringer følger hvert rotasjonsintervall. |
-| **Begrensninger** | Timene laget har vakt (**Aktive timer**): **Ingen begrensninger**, **Bestemte tidspunkter på dagen** eller **Bestemte tidspunkter i uken**, i vaktplanens tidssone. Utenfor dem tar lavere lag over. |
+| **Frekvens** | Hvor lenge hver tur varer: **Daglig**, **Ukentlig** eller **Egendefinert**, som settes under **Bytt hver**. |
+| **Overleveringsdag og -tid** | Når hver tur går videre til neste person: en dag og et klokkeslett for turer som telles i uker, ellers bare **Overleveringstid**. |
+| **Aktive timer** | Timene laget har vakt, i vaktplanens tidssone: **24/7**, **Arbeidstid (man–fre, 9:00–17:00)**, **Ukedagskvelder og helger**, **Bare ukedager** eller **Egendefinert**, for **Bestemte tidspunkter på dagen** eller **Bestemte tidspunkter i uken**. Utenfor dem tar lavere lag over. |
 | **Helligdager** | En helligdagskalender med helligdager laget har fri på, eller **Ingen: har vakt også på helligdager**. Se [Helligdager](#helligdager). |
+| **Gjeldende fra** | Under **Flere felt**: når den første personen i laget får vakt. |
 
 Et tidsrom under **Bestemte tidspunkter i uken** går fra dagen og klokkeslettet under **Fra:** til dagen og klokkeslettet under **Til:**, og dagene det viser, er dagene det har vakt. Et tidsrom der tidene faller på andre dager enn dem det ble lagret med, for eksempel et som er skrevet gjennom API-et med tidene datert på andre dager, eller et som ble lagret før vaktplanens tidssone ble endret, er merket med **Aktive timer å sjekke** på laget sitt og viser under seg hvilke dager det ble lagret som. Det har fortsatt vakt de viste dagene, og **Lagre endringer** holder det der: velg dagene du mener, før du lagrer.
 

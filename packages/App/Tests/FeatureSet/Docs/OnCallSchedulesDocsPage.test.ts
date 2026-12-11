@@ -309,6 +309,108 @@ const LAYER_CONFIG_FORM_FILE: string =
   "App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerConfigForm.tsx";
 const RUN_STATUS_FILE: string =
   "Common/Types/OnCallDutyPolicy/OnCallDutyPolicyStatus.ts";
+const RESTRICTION_FIELD_FILE: string =
+  "App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/RestrictionTimesFieldElement.tsx";
+
+/*
+ * A layer's fields, as its form draws them (#13777): the table named fields
+ * the form no longer has (Rotation starts at, First hand-off time) and the
+ * radios Active hours lost (No Restrictions). The choices of Active hours
+ * are one row: 24/7, the presets and Custom, which opens the times of the
+ * day or of the week.
+ */
+const LAYER_FIELD_LABELS: Array<{ label: string; drawnBy: Array<string> }> = [
+  {
+    label: "Layer name",
+    drawnBy: [LAYER_CONFIG_FORM_FILE, 'title="Layer name"'],
+  },
+  { label: "Cadence", drawnBy: [LAYER_CONFIG_FORM_FILE, 'title="Cadence"'] },
+  {
+    label: "Daily",
+    drawnBy: [LAYER_CONFIG_FORM_FILE, 'translationKey("Daily")'],
+  },
+  {
+    label: "Weekly",
+    drawnBy: [LAYER_CONFIG_FORM_FILE, 'translationKey("Weekly")'],
+  },
+  {
+    label: "Custom",
+    drawnBy: [LAYER_CONFIG_FORM_FILE, 'translationKey("Custom")'],
+  },
+  {
+    label: "Rotate every",
+    drawnBy: [LAYER_CONFIG_FORM_FILE, 'title="Rotate every"'],
+  },
+  {
+    label: "Handoff day and time",
+    drawnBy: [
+      LAYER_CONFIG_FORM_FILE,
+      'title={showHandOffDay ? "Handoff day and time" : "Handoff time"}',
+    ],
+  },
+  {
+    label: "Handoff time",
+    drawnBy: [
+      LAYER_CONFIG_FORM_FILE,
+      'title={showHandOffDay ? "Handoff day and time" : "Handoff time"}',
+    ],
+  },
+  {
+    label: "Active hours",
+    drawnBy: [
+      LAYER_CONFIG_FORM_FILE,
+      'translator.translateText("Active hours")',
+    ],
+  },
+  {
+    label: "24/7",
+    drawnBy: [RESTRICTION_FIELD_FILE, 'translationKey("24/7")'],
+  },
+  {
+    label: "Business hours (Mon–Fri, 9:00–17:00)",
+    drawnBy: [
+      RESTRICTION_FIELD_FILE,
+      'translationKey("Business hours (Mon–Fri, 9:00–17:00)")',
+    ],
+  },
+  {
+    label: "Weeknights & weekends",
+    drawnBy: [
+      RESTRICTION_FIELD_FILE,
+      'translationKey("Weeknights & weekends")',
+    ],
+  },
+  {
+    label: "Weekdays only",
+    drawnBy: [RESTRICTION_FIELD_FILE, 'translationKey("Weekdays only")'],
+  },
+  {
+    label: "Specific Times of the Day",
+    drawnBy: [
+      RESTRICTION_FIELD_FILE,
+      'translator.translateText("Specific Times of the Day")',
+    ],
+  },
+  {
+    label: "Specific Times of the Week",
+    drawnBy: [
+      RESTRICTION_FIELD_FILE,
+      'translator.translateText("Specific Times of the Week")',
+    ],
+  },
+  {
+    label: "Effective from",
+    drawnBy: [LAYER_CONFIG_FORM_FILE, 'title="Effective from"'],
+  },
+];
+
+// Names the layer form no longer draws.
+const RETIRED_LAYER_FIELD_LABELS: Array<string> = [
+  "Rotation starts at",
+  "First hand-off time",
+  "Restrictions",
+  "No Restrictions",
+];
 
 const ON_CALL_HOURS_LABELS: Array<{ label: string; drawnBy: Array<string> }> = [
   {
@@ -673,6 +775,43 @@ describe("the On-Call Schedules docs page", () => {
 
       expect(first).toContain(`**${QUESTION}** is optional`);
       expect(first).toContain("puts nobody on call until you add a layer");
+    });
+
+    it("names a layer's fields as its form draws them (#13777)", () => {
+      const layers: string = pageSections[1]!.body;
+
+      for (const entry of LAYER_FIELD_LABELS) {
+        expect({
+          label: entry.label,
+          named: layers.includes(`**${entry.label}**`),
+          drawn: readRepoFile(entry.drawnBy[0]!).includes(entry.drawnBy[1]!),
+        }).toEqual({ label: entry.label, named: true, drawn: true });
+      }
+
+      for (const retired of RETIRED_LAYER_FIELD_LABELS) {
+        expect({ retired, named: layers.includes(`**${retired}**`) }).toEqual({
+          retired,
+          named: false,
+        });
+      }
+
+      // The radio for around the clock is gone; 24/7 is that choice.
+      expect(readRepoFile(RESTRICTION_FIELD_FILE)).not.toContain(
+        'translateText("No Restrictions")',
+      );
+    });
+
+    it("says a schedule with no layers opens on Layer 1, saved only by Save changes (#13777)", () => {
+      const first: string = pageSections[0]!.body;
+
+      expect(first).toContain(
+        `That page opens with **${getLayerName(1)}** ready to fill in, and nothing is saved until you click **Save changes**.`,
+      );
+
+      // Staged in the page's draft, and left out of Save while untouched.
+      const layersSource: string = readRepoFile(LAYERS_FILE);
+      expect(layersSource).toContain("stageStarterLayer(saved.timezone)");
+      expect(layersSource).toContain("untouchedStarterLayerId");
     });
 
     it("says Add Layer starts a layer the same way", () => {
@@ -1301,6 +1440,21 @@ describe("the On-Call Schedules docs page", () => {
           lang,
           found: first.includes(`**${getLayerName(1)}**`),
         }).toEqual({ lang, found: true });
+
+        // The staged first layer waits for Save changes (#13777).
+        expect({
+          lang,
+          found: first.includes(`**${dashboard["Save changes"]}**`),
+        }).toEqual({ lang, found: true });
+
+        // A layer's fields, as the form draws them in that language.
+        for (const entry of LAYER_FIELD_LABELS) {
+          expect({
+            lang,
+            label: entry.label,
+            found: layers.includes(`**${dashboard[entry.label]}**`),
+          }).toEqual({ lang, label: entry.label, found: true });
+        }
 
         expect({
           lang,
