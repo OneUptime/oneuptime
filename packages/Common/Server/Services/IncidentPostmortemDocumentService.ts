@@ -4,6 +4,7 @@ import Incident from "../../Models/DatabaseModels/Incident";
 import Model from "../../Models/DatabaseModels/IncidentPostmortemDocument";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import WriteSource from "../../Types/BaseDatabase/WriteSource";
+import Dictionary from "../../Types/Dictionary";
 import ObjectID from "../../Types/ObjectID";
 import {
   MAX_POSTMORTEM_DOCUMENT_BYTES,
@@ -20,7 +21,9 @@ import {
   createYDocFromMarkdown,
   createYDocFromState,
   encodeYDocState,
+  DecodedYjsUpdate,
   getDocumentFragment,
+  getMentionedIdsInsertedBy,
   mergeMarkdownIntoYFragment,
   yDocToMarkdown,
 } from "../../Utils/CollaborativeDocument/DocumentYjs";
@@ -70,7 +73,7 @@ const TABLE: string = '"IncidentPostmortemDocument"';
 const EDIT_TABLE: string = '"IncidentPostmortemDocumentEdit"';
 
 // The columns read to change a row.
-const ROW_COLUMNS: string = `"projectId", "incidentId", "state", "writtenMarkdown", "isWriteBackPending", "lastEditedAt", "lastEditedByUserId", "editingStartedAt", "editingStartedMarkdown", "editingUserIds", "mentionedUserIds", "pendingEditCount", "pendingEditBytes"`;
+const ROW_COLUMNS: string = `"projectId", "incidentId", "state", "writtenMarkdown", "isWriteBackPending", "lastEditedAt", "lastEditedByUserId", "editingStartedAt", "editingStartedMarkdown", "editingUserIds", "mentionedUserIds", "mentionedByUserIds", "pendingEditCount", "pendingEditBytes"`;
 
 /*
  * How many edits, or how many bytes of them, may wait in a document's log
@@ -94,6 +97,12 @@ export interface PostmortemDocumentRow {
   editingStartedMarkdown: string | null;
   editingUserIds: Array<string> | null;
   mentionedUserIds: Array<string> | null;
+  /*
+   * Who mentioned the people the open session's edits mention (#13703): by
+   * the mentioned person's id, the id of the person whose edit put the
+   * first mention of them in.
+   */
+  mentionedByUserIds: Dictionary<string> | null;
   // The edits waiting in the document's log, and the bytes they take.
   pendingEditCount: number;
   pendingEditBytes: number;
@@ -111,6 +120,15 @@ export interface KeptPostmortemEdit {
   isChanged: boolean;
   // Whether the document's log is long enough to be folded now (compact).
   isFoldDue: boolean;
+}
+
+// An edit to add to a document's log, as it was read.
+interface PostmortemEditToAdd {
+  incidentId: ObjectID;
+  update: Uint8Array;
+  userId: ObjectID | null;
+  // The people the edit itself puts a mention of in (#13703).
+  mentionedUserIds: Array<string>;
 }
 
 // The edits waiting in a document's log, as adding one left them.
@@ -159,6 +177,13 @@ export interface ClosedPostmortemEditingSession {
   // The people the document mentioned before this session, and now.
   mentionedUserIdsBefore: Array<string>;
   mentionedUserIds: Array<string>;
+  /*
+   * Who mentioned whom, as the session's edits said (#13703): by the
+   * mentioned person's id, the id of the person whose edit put the first
+   * mention of them in. Someone mentioned by no edit the session's App
+   * servers read - one of the release before kept it - is not here.
+   */
+  mentionedByUserIds: Dictionary<string>;
 }
 
 export interface MergedPostmortemNote {
@@ -218,6 +243,68 @@ const toIdList: (value: unknown) => Array<string> | null = (
     });
 };
 
+/*
+ * A map of ids to ids as the driver hands it over (jsonb: an object, or text
+ * of one): each key and value an id, in lower case; any other entry left
+ * out. Null for anything that is no such map.
+ */
+const toIdMap: (value: unknown) => Dictionary<string> | null = (
+  value: unknown,
+): Dictionary<string> | null => {
+  let map: unknown = value;
+
+  if (typeof value === "string") {
+    try {
+      map = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+
+  if (!map || typeof map !== "object" || Array.isArray(map)) {
+    return null;
+  }
+
+  const ids: Dictionary<string> = {};
+
+  for (const [key, id] of Object.entries(map as Record<string, unknown>)) {
+    if (
+      ObjectID.isValidUUID(key) &&
+      typeof id === "string" &&
+      ObjectID.isValidUUID(id)
+    ) {
+      ids[key.toLowerCase()] = id.toLowerCase();
+    }
+  }
+
+  return ids;
+};
+
+/*
+ * The people an edit mentions anew, each as mentioned by its editor, as the
+ * jsonb an edit merges in; null when it mentions nobody, or nobody edited.
+ */
+export const toMentionedByUserIdsJson: (data: {
+  mentionedUserIds: Array<string>;
+  editorUserId: ObjectID | null;
+}) => string | null = (data: {
+  mentionedUserIds: Array<string>;
+  editorUserId: ObjectID | null;
+}): string | null => {
+  if (!data.editorUserId || data.mentionedUserIds.length === 0) {
+    return null;
+  }
+
+  const editor: string = data.editorUserId.toString().toLowerCase();
+  const mentionedBy: Dictionary<string> = {};
+
+  for (const id of data.mentionedUserIds) {
+    mentionedBy[id.toLowerCase()] = editor;
+  }
+
+  return JSON.stringify(mentionedBy);
+};
+
 // A count as the driver hands it over: a number, or text of one; else none.
 const toCount: (value: unknown) => number = (value: unknown): number => {
   const count: number = Number(value);
@@ -250,6 +337,7 @@ export const readPostmortemDocumentRow: (
         : null,
     editingUserIds: toIdList(raw["editingUserIds"]),
     mentionedUserIds: toIdList(raw["mentionedUserIds"]),
+    mentionedByUserIds: toIdMap(raw["mentionedByUserIds"]),
     pendingEditCount: toCount(raw["pendingEditCount"]),
     pendingEditBytes: toCount(raw["pendingEditBytes"]),
   };
@@ -762,8 +850,10 @@ export class Service extends DatabaseService<Model> {
       );
     }
 
+    let decoded: DecodedYjsUpdate;
+
     try {
-      Y.decodeUpdate(data.update);
+      decoded = Y.decodeUpdate(data.update);
     } catch {
       throw new PostmortemDocumentRefusedException(
         PostmortemDocumentRefusal.InvalidRequest,
@@ -783,9 +873,16 @@ export class Service extends DatabaseService<Model> {
       return { isChanged: false, isFoldDue: false };
     }
 
+    const edit: PostmortemEditToAdd = {
+      incidentId: data.incidentId,
+      update: data.update,
+      userId: data.userId,
+      mentionedUserIds: getMentionedIdsInsertedBy(decoded),
+    };
+
     const added: PendingPostmortemEdits | null = await this.addEdit(
       this.getRepository().manager,
-      data,
+      edit,
     );
 
     if (added) {
@@ -819,7 +916,7 @@ export class Service extends DatabaseService<Model> {
           }
 
           const addedOnceFolded: PendingPostmortemEdits | null =
-            await this.addEdit(manager, data);
+            await this.addEdit(manager, edit);
 
           return addedOnceFolded
             ? { isChanged: true, isFoldDue: isFoldDue(addedOnceFolded) }
@@ -862,18 +959,26 @@ export class Service extends DatabaseService<Model> {
    * MAX_POSTMORTEM_DOCUMENT_BYTES: one statement, so both or neither. The
    * state's size is read from its length, which does not read the state.
    * Null when the edit was not added: no document, or no room for it.
+   *
+   * The people the edit mentions anew are kept as mentioned by its editor
+   * (#13703), for the message that tells them once the session closes: who
+   * edits after them in the same session never becomes who mentioned them.
+   * The first edit to mention someone names them, so a page that writes a
+   * mention again as it takes in someone else's edit does not take it
+   * over. An edit that opens a session starts the session's list afresh.
    */
   private async addEdit(
     manager: EntityManager,
-    data: {
-      incidentId: ObjectID;
-      update: Uint8Array;
-      userId: ObjectID | null;
-    },
+    data: PostmortemEditToAdd,
   ): Promise<PendingPostmortemEdits | null> {
     const editor: string | null = data.userId
       ? JSON.stringify([data.userId.toString().toLowerCase()])
       : null;
+
+    const mentionedBy: string | null = toMentionedByUserIdsJson({
+      mentionedUserIds: data.mentionedUserIds,
+      editorUserId: data.userId,
+    });
 
     const rows: Array<Record<string, unknown>> = await manager.query(
       `WITH "kept" AS (
@@ -887,6 +992,11 @@ export class Service extends DatabaseService<Model> {
              WHEN $3::jsonb IS NULL THEN "editingUserIds"
              WHEN COALESCE("editingUserIds", '[]'::jsonb) @> $3::jsonb THEN "editingUserIds"
              ELSE COALESCE("editingUserIds", '[]'::jsonb) || $3::jsonb
+           END,
+           "mentionedByUserIds" = CASE
+             WHEN "editingStartedAt" IS NULL THEN $7::jsonb
+             WHEN $7::jsonb IS NULL THEN "mentionedByUserIds"
+             ELSE $7::jsonb || COALESCE("mentionedByUserIds", '{}'::jsonb)
            END,
            "pendingEditCount" = "pendingEditCount" + 1,
            "pendingEditBytes" = "pendingEditBytes" + $4::integer,
@@ -907,6 +1017,7 @@ export class Service extends DatabaseService<Model> {
         data.update.byteLength,
         MAX_POSTMORTEM_DOCUMENT_BYTES,
         Buffer.from(data.update),
+        mentionedBy,
       ],
     );
 
@@ -1160,7 +1271,7 @@ export class Service extends DatabaseService<Model> {
         );
 
         await manager.query(
-          `UPDATE ${TABLE} SET "editingStartedAt" = NULL, "editingStartedMarkdown" = NULL, "editingUserIds" = NULL, "mentionedUserIds" = $2::jsonb, "updatedAt" = now(), "version" = "version" + 1 WHERE "incidentId" = $1`,
+          `UPDATE ${TABLE} SET "editingStartedAt" = NULL, "editingStartedMarkdown" = NULL, "editingUserIds" = NULL, "mentionedUserIds" = $2::jsonb, "mentionedByUserIds" = NULL, "updatedAt" = now(), "version" = "version" + 1 WHERE "incidentId" = $1`,
           [data.incidentId.toString(), JSON.stringify(mentioned)],
         );
 
@@ -1182,6 +1293,7 @@ export class Service extends DatabaseService<Model> {
           state: state,
           mentionedUserIdsBefore: mentionedBefore,
           mentionedUserIds: mentionedNow,
+          mentionedByUserIds: row.mentionedByUserIds || {},
         };
       },
     );

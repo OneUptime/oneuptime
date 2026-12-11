@@ -52,6 +52,7 @@ import {
 import Incident from "../../../Models/DatabaseModels/Incident";
 import User from "../../../Models/DatabaseModels/User";
 import QueryDeepPartialEntity from "../../../Types/Database/PartialEntity";
+import Dictionary from "../../../Types/Dictionary";
 import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import { PostmortemDocumentEventKind } from "../../../Types/Realtime/PostmortemDocumentMessages";
@@ -955,8 +956,8 @@ export default class PostmortemCollaboration {
    * What an editing session leaves, once it closes:
    *
    *   - the people the postmortem mentions now that it did not before are
-   *     told (PostmortemMentionNotifications), as the person who last edited
-   *     it, whatever else the session did;
+   *     told (PostmortemMentionNotifications), each as the person whose edit
+   *     mentioned them, whatever else the session did (#13703);
    *   - a session that changed the postmortem says so once in the incident's
    *     feed and its channels, and is kept as a version (#12076).
    */
@@ -972,15 +973,24 @@ export default class PostmortemCollaboration {
       },
     );
 
-    if (newlyMentioned.length > 0) {
+    /*
+     * One message for each person who mentioned someone: theirs is the name
+     * it gives, and they are never told of their own mention. One that
+     * fails is logged, and the others are still sent.
+     */
+    for (const mentions of groupMentionsByAuthor({
+      userIds: newlyMentioned,
+      mentionedByUserIds: closed.mentionedByUserIds,
+      editorUserIds: closed.editorUserIds,
+    })) {
       try {
         await PostmortemMentionNotifications.notify({
           projectId: closed.projectId,
           incidentId: closed.incidentId,
-          userIds: newlyMentioned,
-          mentionedByUserId: closed.lastEditedByUserId,
+          userIds: mentions.userIds,
+          mentionedByUserId: mentions.mentionedByUserId,
           place: PostmortemMentionPlace.Postmortem,
-          text: getMentionContext(closed.state, newlyMentioned),
+          text: getMentionContext(closed.state, mentions.userIds),
         });
       } catch (error) {
         logger.error(error, {
@@ -1057,6 +1067,74 @@ export default class PostmortemCollaboration {
     >();
   }
 }
+
+// People a closed session newly mentions, all mentioned by one person.
+export interface PostmortemMentionsByAuthor {
+  // Who mentioned them; null when no one can be named.
+  mentionedByUserId: ObjectID | null;
+  userIds: Array<string>;
+}
+
+/*
+ * The people a closed session newly mentions, by who mentioned them
+ * (#13703): each as the person whose edit put the first mention of them
+ * in, as the session's edits said - never simply who edited last, who may
+ * have written something else, or nothing but what their page wrote again
+ * as it took in someone else's edit.
+ *
+ * Someone no edit says who mentioned - an App server of the release before
+ * kept the edit - was mentioned by the session's one editor when it had
+ * one; when it had several, by no one named, so the message says
+ * "Someone" rather than the name of an editor who may not have written
+ * it. An edit is believed only of a person who edited in the session.
+ *
+ * The groups in the order their first person comes in `userIds`, and each
+ * person in that order.
+ */
+export const groupMentionsByAuthor: (data: {
+  userIds: Array<string>;
+  mentionedByUserIds: Dictionary<string>;
+  editorUserIds: Array<ObjectID>;
+}) => Array<PostmortemMentionsByAuthor> = (data: {
+  userIds: Array<string>;
+  mentionedByUserIds: Dictionary<string>;
+  editorUserIds: Array<ObjectID>;
+}): Array<PostmortemMentionsByAuthor> => {
+  const editors: Set<string> = new Set<string>(
+    data.editorUserIds.map((id: ObjectID): string => {
+      return id.toString().toLowerCase();
+    }),
+  );
+  const soleEditor: string | null =
+    editors.size === 1 ? Array.from(editors)[0]! : null;
+
+  const groups: Map<string, PostmortemMentionsByAuthor> = new Map<
+    string,
+    PostmortemMentionsByAuthor
+  >();
+
+  for (const userId of data.userIds) {
+    const said: string | undefined =
+      data.mentionedByUserIds[userId.toLowerCase()];
+    const author: string | null =
+      said && editors.has(said.toLowerCase()) ? said.toLowerCase() : soleEditor;
+    const key: string = author || "";
+
+    let group: PostmortemMentionsByAuthor | undefined = groups.get(key);
+
+    if (!group) {
+      group = {
+        mentionedByUserId: author ? new ObjectID(author) : null,
+        userIds: [],
+      };
+      groups.set(key, group);
+    }
+
+    group.userIds.push(userId);
+  }
+
+  return Array.from(groups.values());
+};
 
 /*
  * The words around the first of the people mentioned: the block the

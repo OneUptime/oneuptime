@@ -9,6 +9,7 @@ import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
+import Dictionary from "../../Types/Dictionary";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
@@ -348,6 +349,24 @@ export default class IncidentPostmortemDocument extends BaseModel {
     nullable: true,
   })
   public mentionedUserIds?: Array<string> = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Mentioned By User IDs",
+    description:
+      "Who mentioned each person the editing session still open mentions: by the mentioned person's ID, the ID of the person whose edit first put a mention of them in. Empty while nobody is editing.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public mentionedByUserIds?: Dictionary<string> = undefined;
 
   @ColumnAccessControl({
     create: [],
