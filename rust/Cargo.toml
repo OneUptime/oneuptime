@@ -4,6 +4,7 @@ members = [
     "crates/ou-config",
     "crates/ou-runtime",
     "crates/ou-wire",
+    "crates/ou-schema-ir",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
@@ -29,6 +30,7 @@ panic = "deny"
 [workspace.dependencies]
 axum = { version = "0.8", features = ["macros", "ws"] }
 clap = { version = "4", features = ["derive", "env"] }
+flate2 = "1"
 http = "1"
 http-body-util = "0.1"
 parking_lot = "0.12"
