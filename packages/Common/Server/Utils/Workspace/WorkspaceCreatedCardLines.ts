@@ -20,7 +20,9 @@ import AlertService from "../../Services/AlertService";
 import IncidentAlertService from "../../Services/IncidentAlertService";
 import IncidentMemberService from "../../Services/IncidentMemberService";
 import IncidentService from "../../Services/IncidentService";
+import type { MessageBlocksByWorkspaceType } from "../../Services/WorkspaceNotificationRuleService";
 import FeedPersonName from "../Feed/FeedPersonName";
+import { FEED_NOBODY_NAMED } from "../Feed/FeedPersonNameRule";
 import logger, { LogAttributes } from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import WorkspaceCreatedCardFacts from "./WorkspaceCreatedCardFacts";
@@ -189,6 +191,24 @@ export default class WorkspaceCreatedCardLines {
     return blocks;
   }
 
+  // withLines, for the blocks of each workspace a record's Created message is drawn for.
+  public static withLinesInEach(data: {
+    blocksByWorkspaceType: Array<MessageBlocksByWorkspaceType>;
+    card: WorkspaceCreatedCard | null | undefined;
+  }): Array<MessageBlocksByWorkspaceType> {
+    return data.blocksByWorkspaceType.map(
+      (entry: MessageBlocksByWorkspaceType): MessageBlocksByWorkspaceType => {
+        return {
+          workspaceType: entry.workspaceType,
+          messageBlocks: this.withLines({
+            blocks: entry.messageBlocks,
+            card: data.card,
+          }),
+        };
+      },
+    );
+  }
+
   /*
    * "👤 Incident Commander: **Ana Lee** · Scribe: **Bob Ray**": the
    * incident's roles and who holds each, its primary roles first, then in
@@ -260,7 +280,8 @@ export default class WorkspaceCreatedCardLines {
           roleName: member.incidentRole?.name || "Role",
           userId: member.userId!,
           name:
-            names.get(member.userId!.toString().toLowerCase()) || "Somebody",
+            names.get(member.userId!.toString().toLowerCase()) ||
+            FEED_NOBODY_NAMED,
         };
       },
     );
@@ -314,7 +335,7 @@ export default class WorkspaceCreatedCardLines {
         return mdText`**${team.name?.trim() || "Unnamed team"}** (team)`;
       }),
       ...owners.users.map((user: User): MarkdownText => {
-        return mdText`**${names.get(user.id!.toString().toLowerCase()) || "Somebody"}**`;
+        return mdText`**${names.get(user.id!.toString().toLowerCase()) || FEED_NOBODY_NAMED}**`;
       }),
     ];
 

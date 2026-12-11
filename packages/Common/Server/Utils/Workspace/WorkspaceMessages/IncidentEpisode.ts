@@ -11,6 +11,9 @@ import SlackIncidentEpisodeMessages from "../Slack/Messages/IncidentEpisode";
 import { WorkspaceRecordActionState } from "../WorkspaceIncidentActions";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import WorkspaceChannelName from "../../../../Utils/Workspace/WorkspaceChannelName";
+import WorkspaceCreatedCardLines, {
+  WorkspaceCreatedCard,
+} from "../WorkspaceCreatedCardLines";
 
 export default class IncidentEpisodeWorkspaceMessages {
   @CaptureSpan()
@@ -53,6 +56,11 @@ export default class IncidentEpisodeWorkspaceMessages {
     incidentEpisodeId: ObjectID;
     projectId: ObjectID;
     state?: WorkspaceRecordActionState | undefined;
+    /*
+     * Who is on the record (WorkspaceCreatedCardLines, #13787): its lines
+     * go under the divider. None when left out.
+     */
+    card?: WorkspaceCreatedCard | null | undefined;
   }): Promise<Array<MessageBlocksByWorkspaceType>> {
     const { incidentEpisodeId, projectId, state } = data;
 
@@ -77,23 +85,26 @@ export default class IncidentEpisodeWorkspaceMessages {
         state: state,
       });
 
-    return [
-      {
-        workspaceType: WorkspaceType.Slack,
-        messageBlocks: slackBlocks,
-      },
-      {
-        workspaceType: WorkspaceType.MicrosoftTeams,
-        messageBlocks: microsoftTeamsBlocks,
-      },
-      {
-        workspaceType: WorkspaceType.Mattermost,
-        messageBlocks: mattermostBlocks,
-      },
-      {
-        workspaceType: WorkspaceType.Matrix,
-        messageBlocks: mattermostBlocks,
-      },
-    ];
+    return WorkspaceCreatedCardLines.withLinesInEach({
+      blocksByWorkspaceType: [
+          {
+            workspaceType: WorkspaceType.Slack,
+            messageBlocks: slackBlocks,
+          },
+          {
+            workspaceType: WorkspaceType.MicrosoftTeams,
+            messageBlocks: microsoftTeamsBlocks,
+          },
+          {
+            workspaceType: WorkspaceType.Mattermost,
+            messageBlocks: mattermostBlocks,
+          },
+          {
+            workspaceType: WorkspaceType.Matrix,
+            messageBlocks: mattermostBlocks,
+          },
+      ],
+      card: data.card,
+    });
   }
 }

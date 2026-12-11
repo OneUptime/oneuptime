@@ -151,7 +151,12 @@ import WorkspaceRecordOwners, {
   OwnedRecordKey,
 } from "../Utils/Workspace/WorkspaceRecordOwners";
 import WorkspaceCreatedMessageFirst from "../Utils/Workspace/WorkspaceCreatedMessageFirst";
-import WorkspaceCreatedCardFacts from "../Utils/Workspace/WorkspaceCreatedCardFacts";
+import WorkspaceCreatedCardFacts, {
+  WorkspaceCreatedCardChannel,
+  WorkspaceCreatedCardCoverage,
+  WorkspaceCreatedCardRecord,
+} from "../Utils/Workspace/WorkspaceCreatedCardFacts";
+import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
 import WorkspaceMarkdownNotificationJSON from "../Utils/Workspace/WorkspaceMarkdownNotificationJSON";
 import { JSONObject } from "../../Types/JSON";
 import NotificationRuleConditionIds from "../Utils/Workspace/NotificationRuleConditionIds";
@@ -2389,33 +2394,59 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
   /*
    * A message held back until its record's Created card was out
    * (WorkspaceCreatedMessageFirst), in its turn, here or on the App server
-   * that took it over: posted - unless the card, as it was posted, shows
-   * everything the message says (WorkspaceCreatedCardFacts, #13787). The
-   * owners, roles and alerts a record starts with are on its card then, and
-   * "Added team Platform as the owner" right under it said it again, with a
-   * notification of its own. Asked only of a message that says such a
-   * thing; any doubt posts it.
+   * that took it over: posted - but not in a channel whose card, as it was
+   * posted there, shows everything the message says
+   * (WorkspaceCreatedCardFacts, #13787). The owners, roles and alerts a
+   * record starts with are on its card then, and "Added team Platform as
+   * the owner" right under it said it again, with a notification of its
+   * own. Asked only of a message that says such a thing; any doubt posts
+   * it. A card that read the record before what the message says came in
+   * is drawn again, so it shows it too.
    */
   private async postHeldWorkspaceMarkdownNotification(
     data: WorkspaceMarkdownNotification,
   ): Promise<void> {
     if (
-      await WorkspaceCreatedCardFacts.areShownOnCard({
+      WorkspaceCreatedCardFacts.cleanFacts(
+        data.workspaceNotification.createdCardFacts,
+      ).length === 0
+    ) {
+      await this.postWorkspaceMarkdownNotification(data);
+      return;
+    }
+
+    const coverage: WorkspaceCreatedCardCoverage =
+      await WorkspaceCreatedCardFacts.whereShown({
         projectId: data.projectId,
         notificationFor: data.notificationFor,
         facts: data.workspaceNotification.createdCardFacts,
-      })
-    ) {
+      });
+
+    if (coverage.isMissingFromACard) {
+      const record: WorkspaceCreatedCardRecord | null =
+        WorkspaceCreatedCardFacts.getRecord(data.notificationFor);
+
+      if (record) {
+        WorkspaceRecordAnnouncementCard.redrawInBackground({
+          projectId: data.projectId,
+          recordType: record.recordType,
+          recordId: record.recordId,
+        });
+      }
+    }
+
+    if (coverage.shownIn.length > 0) {
       logger.debug(
-        "A message held for a record's Created card is not posted: the card shows what it says.",
+        `A message held for a record's Created card is not posted in ${coverage.shownIn.length} channel(s): the card there shows what it says.`,
         {
           projectId: data.projectId?.toString(),
         } as LogAttributes,
       );
-      return;
     }
 
-    await this.postWorkspaceMarkdownNotification(data);
+    await this.postWorkspaceMarkdownNotification(data, {
+      exceptChannels: coverage.shownIn,
+    });
   }
 
   /*
@@ -2902,6 +2933,14 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
   @CaptureSpan()
   private async postWorkspaceMarkdownNotification(
     data: WorkspaceMarkdownNotification,
+    options?: {
+      /*
+       * Channels and chats, by id, the message is not posted in: those
+       * whose Created card says what it says already (#13787,
+       * postHeldWorkspaceMarkdownNotification).
+       */
+      exceptChannels?: Array<WorkspaceCreatedCardChannel> | undefined;
+    },
   ): Promise<void> {
     /*
      * What the message reads on its way out, read once for it: the
@@ -3042,7 +3081,26 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
           post: post,
         });
 
-      for (const destination of destinations) {
+      // The channels whose Created card says what the message says (#13787).
+      const cardChannelIds: Array<string> = (options?.exceptChannels || [])
+        .filter((channel: WorkspaceCreatedCardChannel): boolean => {
+          return (
+            channel.workspaceType === messageBlocksByWorkspaceType.workspaceType
+          );
+        })
+        .map((channel: WorkspaceCreatedCardChannel): string => {
+          return channel.channelId;
+        });
+
+      for (const wantedDestination of destinations) {
+        const destination: WorkspaceMessagePayload | null =
+          this.leaveOutChannels(wantedDestination, cardChannelIds);
+
+        // Every channel it names has the record's card, which says it.
+        if (!destination) {
+          continue;
+        }
+
         const isSkippingHere: boolean = Boolean(
           exceptChannel &&
             exceptChannel.channelId &&
@@ -3084,7 +3142,12 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
            * sent: the sender leaves it out then (exceptChannelIds).
            */
           ...(isSkippingHere
-            ? { exceptChannelIds: [exceptChannel!.channelId] }
+            ? {
+                exceptChannelIds: [
+                  ...(destination.exceptChannelIds || []),
+                  exceptChannel!.channelId,
+                ],
+              }
             : {}),
         });
       }
@@ -3182,6 +3245,57 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
         } as LogAttributes);
       }
     }
+  }
+
+  /*
+   * A destination without the channels and chats `channelIds` names (#13787):
+   * those named by id - a record's own channels, Microsoft Teams chats - are
+   * taken out, and those named by name are left out by the sender once it
+   * has found them (exceptChannelIds). Null when nothing is left of it. The
+   * destination itself is not changed.
+   */
+  public leaveOutChannels(
+    destination: WorkspaceMessagePayload,
+    channelIds: ReadonlyArray<string>,
+  ): WorkspaceMessagePayload | null {
+    if (channelIds.length === 0) {
+      return destination;
+    }
+
+    const isKept: (channelId: string) => boolean = (
+      channelId: string,
+    ): boolean => {
+      return !channelIds.includes(channelId);
+    };
+
+    const keptChannelIds: Array<string> = destination.channelIds.filter(isKept);
+    const keptChatIds: Array<string> | undefined =
+      destination.chatIds?.filter(isKept);
+
+    if (
+      keptChannelIds.length === 0 &&
+      destination.channelNames.length === 0 &&
+      (keptChatIds || []).length === 0
+    ) {
+      return null;
+    }
+
+    const exceptChannelIds: Array<string> = [
+      ...(destination.exceptChannelIds || []),
+    ];
+
+    for (const channelId of channelIds) {
+      if (!exceptChannelIds.includes(channelId)) {
+        exceptChannelIds.push(channelId);
+      }
+    }
+
+    return {
+      ...destination,
+      channelIds: keptChannelIds,
+      ...(keptChatIds ? { chatIds: keptChatIds } : {}),
+      exceptChannelIds: exceptChannelIds,
+    };
   }
 
   /*
