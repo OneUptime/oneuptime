@@ -34,7 +34,11 @@ import TelemetryFanInWriter, {
 } from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
 import SecurityEventConnection from "Common/Models/DatabaseModels/SecurityEventConnection";
 import SecurityEventConnectorProvider from "Common/Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
-import PushedConnectionAlerts from "Common/Server/Utils/SecurityEvent/Connectors/PushedConnectionAlerts";
+import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
+import TelemetryIngestionBudgetBatchMeter from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetBatchMeter";
+import PushedConnectionAlerts, {
+  PushedAlertsResult,
+} from "Common/Server/Utils/SecurityEvent/Connectors/PushedConnectionAlerts";
 import {
   PUSHED_CONNECTION_HEADER,
   PUSHED_CONNECTION_QUERY_PARAM,
@@ -140,6 +144,8 @@ export default class SecurityEventsIngestService extends OtelIngestBaseService {
 
     try {
       const projectId: ObjectID = (req as TelemetryRequest).projectId;
+      const budgetMeter: TelemetryIngestionBudgetBatchMeter | null =
+        (req as TelemetryRequest).telemetryIngestionBudgetMeter || null;
       const body: JSONObject = (req.body || {}) as JSONObject;
       const entries: Array<JSONObject> = this.extractEventsFromBody(
         body["events"],
@@ -216,11 +222,18 @@ export default class SecurityEventsIngestService extends OtelIngestBaseService {
         }
 
         if (connection) {
-          await PushedConnectionAlerts.receive({
-            projectId,
-            connection,
-            events: normalizedEvents,
-          });
+          const pushedResult: PushedAlertsResult =
+            await PushedConnectionAlerts.receive({
+              projectId,
+              connection,
+              events: normalizedEvents,
+            });
+
+          if (pushedResult.storedBytes !== undefined) {
+            budgetMeter?.recordPrecomputedBytes(pushedResult.storedBytes);
+          } else if (pushedResult.duplicates > 0) {
+            budgetMeter?.recordDroppedRows();
+          }
 
           return;
         }
@@ -268,14 +281,17 @@ export default class SecurityEventsIngestService extends OtelIngestBaseService {
             await eventLoopBudget.handBack();
           }
 
-          dbRows.push(
-            this.toDbRow({
-              normalized,
-              projectId,
-              serviceMetadata,
-              retentionDays,
-            }),
-          );
+          const dbRow: JSONObject = this.toDbRow({
+            normalized,
+            projectId,
+            serviceMetadata,
+            retentionDays,
+          });
+          dbRows.push(dbRow);
+          budgetMeter?.recordRow({
+            tableName: AnalyticsTableName.SecurityEvent,
+            row: dbRow,
+          });
           processed++;
 
           if (dbRows.length >= TELEMETRY_LOG_FLUSH_BATCH_SIZE) {

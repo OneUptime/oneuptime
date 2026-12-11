@@ -199,6 +199,9 @@ export default class TelemetryIngestAttribution {
    * seen) adds its records to the first offer.
    */
   private entries: Map<string, AttributedResource> = new Map();
+  private storedBytesByEntity: Map<string, number> = new Map();
+  private hasStoredBytes: boolean = false;
+  private reconcilesGateChargeExternally: boolean = false;
   private used: Map<string, number> | null = null;
   private isSettled: boolean = false;
 
@@ -489,6 +492,51 @@ export default class TelemetryIngestAttribution {
   }
 
   /*
+   * Mark that the caller reconciles the project's and key's gate charge
+   * directly to this batch's stored ClickHouse row bytes, so settle() skips
+   * the separate wire-byte gate refund once stored bytes are measured.
+   */
+  public markGateChargeReconciledExternally(): void {
+    this.reconcilesGateChargeExternally = true;
+  }
+
+  /*
+   * Mark that the ingest service measured stored ClickHouse bytes for this
+   * batch (including when all records were dropped and 0 billable bytes were
+   * stored).
+   */
+  public markStoredBytesMeasured(): void {
+    this.hasStoredBytes = true;
+  }
+
+  /*
+   * Add stored billable ClickHouse row bytes for a resource of this batch,
+   * matching the byte formula TelemetryUsageBillingService bills by so team
+   * and label budgets and usage metrics align with project budgets and bills.
+   */
+  public recordStoredBytes(data: {
+    primaryEntityId: ObjectID | string;
+    primaryEntityType: string;
+    bytes: number;
+  }): void {
+    this.hasStoredBytes = true;
+
+    if (!Number.isFinite(data.bytes) || data.bytes <= 0) {
+      return;
+    }
+
+    const key: string = this.entityKey(
+      data.primaryEntityId,
+      data.primaryEntityType,
+    );
+
+    this.storedBytesByEntity.set(
+      key,
+      (this.storedBytesByEntity.get(key) || 0) + Math.floor(data.bytes),
+    );
+  }
+
+  /*
    * Count the batch, once its records are processed: in one round trip.
    * Once only; never throws.
    */
@@ -519,13 +567,60 @@ export default class TelemetryIngestAttribution {
         return;
       }
 
-      const shares: Array<number> = shareTelemetryIngestBytes(
+      const wireShares: Array<number> = shareTelemetryIngestBytes(
         this.data.bytes,
         entries.map((entry: AttributedResource): number => {
           return entry.resource.records;
         }),
       );
       const admittedCount: number = admitted.length;
+
+      /*
+       * When the ingest service measured stored ClickHouse row bytes, charge
+       * admitted resources at their exact stored bytes (splitting by record
+       * count if one entity appeared under multiple names in the same batch).
+       * Dropped resources (skipped before rows were built) keep their wire
+       * share as droppedBytes.
+       */
+      const shares: Array<number> = [...wireShares];
+
+      if (this.hasStoredBytes && admittedCount > 0) {
+        const admittedByEntity: Map<string, Array<number>> = new Map();
+
+        for (let at: number = 0; at < admittedCount; at++) {
+          const entry: AttributedResource = admitted[at]!;
+          const key: string = this.entityKey(
+            entry.resource.primaryEntityId,
+            entry.resource.primaryEntityType,
+          );
+          const indexes: Array<number> | undefined = admittedByEntity.get(key);
+
+          if (indexes) {
+            indexes.push(at);
+          } else {
+            admittedByEntity.set(key, [at]);
+          }
+        }
+
+        for (const [key, indexes] of admittedByEntity) {
+          const entityBytes: number = this.storedBytesByEntity.get(key) || 0;
+
+          if (indexes.length === 1) {
+            shares[indexes[0]!] = entityBytes;
+          } else {
+            const split: Array<number> = shareTelemetryIngestBytes(
+              entityBytes,
+              indexes.map((at: number): number => {
+                return admitted[at]!.resource.records;
+              }),
+            );
+
+            indexes.forEach((at: number, idx: number): void => {
+              shares[at] = split[idx]!;
+            });
+          }
+        }
+      }
 
       const scopes: Array<TelemetryIngestAttributionScopeCharge> = [];
 
@@ -560,11 +655,22 @@ export default class TelemetryIngestAttribution {
         }
       });
 
-      const refundBytes: number = shares
-        .slice(admittedCount)
-        .reduce((sum: number, share: number): number => {
-          return sum + share;
-        }, 0);
+      /*
+       * When the caller settles the project's and key's gate charge directly
+       * to this batch's stored ClickHouse bytes, dropped resources are
+       * already excluded from that stored total, so do not refund wire bytes
+       * a second time here.
+       */
+      const shouldRefundGate: boolean = !(
+        this.hasStoredBytes && this.reconcilesGateChargeExternally
+      );
+      const refundBytes: number = shouldRefundGate
+        ? wireShares
+            .slice(admittedCount)
+            .reduce((sum: number, share: number): number => {
+              return sum + share;
+            }, 0)
+        : 0;
 
       const usage: Array<TelemetryIngestAttributionUsage> = [];
 
@@ -813,6 +919,13 @@ export default class TelemetryIngestAttribution {
    */
   private entryKey(resource: TelemetryIngestAttributionResource): string {
     return `${resource.primaryEntityId.toString()}\u0000${resource.primaryEntityType}\u0000${resource.name}`;
+  }
+
+  private entityKey(
+    primaryEntityId: ObjectID | string,
+    primaryEntityType: string,
+  ): string {
+    return `${primaryEntityId.toString()}\u0000${primaryEntityType || ""}`;
   }
 
   private stateKey(): string {

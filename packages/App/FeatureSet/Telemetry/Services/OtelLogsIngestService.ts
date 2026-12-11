@@ -48,6 +48,7 @@ import LogSeverity, {
 import { resolveTelemetryRetentionInDays } from "Common/Types/Telemetry/TelemetryRetentionConfig";
 import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
 import TelemetryUsageIngestTracker from "Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker";
+import TelemetryIngestionBudgetBatchMeter from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetBatchMeter";
 import {
   IngestionStamp,
   getIngestionStamp,
@@ -442,6 +443,8 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
       // Whose telemetry the batch is: null for most projects (#6355, #6386).
       const attribution: TelemetryIngestAttribution | null =
         (req as TelemetryRequest).telemetryIngestAttribution || null;
+      const budgetMeter: TelemetryIngestionBudgetBatchMeter | null =
+        (req as TelemetryRequest).telemetryIngestionBudgetMeter || null;
 
       const dbLogs: Array<JSONObject> = [];
       /*
@@ -860,6 +863,7 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
               records: countOtlpLogRecords(resourceLog),
             }))
           ) {
+            budgetMeter?.recordDroppedRows();
             continue;
           }
 
@@ -1576,6 +1580,7 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                         loadedDropFilters,
                       )
                     ) {
+                      budgetMeter?.recordDroppedRows();
                       continue;
                     }
 
@@ -1669,6 +1674,7 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                    * the record as it arrived (arrivedRow).
                    */
                   if (TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED) {
+                    const exceptionsBefore: number = dbExceptions.length;
                     try {
                       await this.collectExceptionFromLog({
                         logRow,
@@ -1697,6 +1703,18 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                         }`,
                       );
                     }
+                    if (budgetMeter) {
+                      for (
+                        let idx: number = exceptionsBefore;
+                        idx < dbExceptions.length;
+                        idx++
+                      ) {
+                        budgetMeter.recordRow({
+                          tableName: AnalyticsTableName.ExceptionInstance,
+                          row: dbExceptions[idx]!,
+                        });
+                      }
+                    }
                   }
 
                   if (heldK8sRecord && kubernetesClusterId) {
@@ -1707,6 +1725,10 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                     });
                   } else {
                     dbLogs.push(logRow);
+                    budgetMeter?.recordRow({
+                      tableName: AnalyticsTableName.Log,
+                      row: logRow,
+                    });
                   }
                   totalLogsProcessed++;
 
@@ -1759,19 +1781,32 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
         }
       }
 
-      // The batch's attribution, counted in one round trip (#6355, #6386).
-      await attribution?.settle();
-
       /*
        * The k8s objects unchanged since their rows were last written in
        * full are only seen again: their rows say so, and their held Log
        * rows go. Every other held row is stored with the rest (#12488).
+       * Released before attribution.settle() so stored row bytes include
+       * released rows (and suppressed unchanged rows count as dropped).
        */
       if (!k8sInventory.isEmpty()) {
-        for (const row of await k8sInventory.releaseLogRows({ projectId })) {
+        const releasedRows: Array<JSONObject> =
+          await k8sInventory.releaseLogRows({ projectId });
+
+        if (releasedRows.length === 0) {
+          budgetMeter?.recordDroppedRows();
+        }
+
+        for (const row of releasedRows) {
           dbLogs.push(row);
+          budgetMeter?.recordRow({
+            tableName: AnalyticsTableName.Log,
+            row: row,
+          });
         }
       }
+
+      // The batch's attribution, counted in one round trip (#6355, #6386).
+      await attribution?.settle();
 
       await this.submitLogsBuffer(dbLogs, pendingAcks, true);
 

@@ -56,7 +56,9 @@ import {
   ProfileStackBatch,
 } from "Common/Server/Utils/Profile/ProfileStackStore";
 import { CloudAppTelemetrySignal } from "Common/Types/Cloud/CloudAppTelemetrySignal";
+import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
 import TelemetryIngestAttribution from "Common/Server/Utils/Telemetry/TelemetryIngestAttribution";
+import TelemetryIngestionBudgetBatchMeter from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetBatchMeter";
 import { countOtlpProfiles } from "Common/Utils/Telemetry/OtlpRecordCount";
 
 type ParsedUnixNano = {
@@ -325,6 +327,8 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
       // Whose telemetry the batch is: null for most projects (#6355, #6386).
       const attribution: TelemetryIngestAttribution | null =
         (req as TelemetryRequest).telemetryIngestAttribution || null;
+      const budgetMeter: TelemetryIngestionBudgetBatchMeter | null =
+        (req as TelemetryRequest).telemetryIngestionBudgetMeter || null;
 
       for (const resourceProfile of resourceProfiles) {
         try {
@@ -442,6 +446,7 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
               records: countOtlpProfiles(resourceProfile),
             }))
           ) {
+            budgetMeter?.recordDroppedRows();
             continue;
           }
 
@@ -918,6 +923,10 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
                       });
 
                       dbSamples.push(sampleRow);
+                      budgetMeter?.recordRow({
+                        tableName: AnalyticsTableName.ProfileSample,
+                        row: sampleRow,
+                      });
 
                       if (
                         dbSamples.length >=
@@ -1008,6 +1017,10 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
                   });
 
                   dbProfiles.push(profileRow);
+                  budgetMeter?.recordRow({
+                    tableName: AnalyticsTableName.Profile,
+                    row: profileRow,
+                  });
                   totalProfilesProcessed++;
 
                   if (dbProfiles.length >= TELEMETRY_PROFILE_FLUSH_BATCH_SIZE) {
