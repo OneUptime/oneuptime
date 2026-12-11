@@ -38,6 +38,7 @@ const {
   readNginxConf,
   readTemplate,
   sslTlsEnvironment,
+  resolverValidEnvironment,
   stripComments,
   withoutOtlpGrpcPort,
   withoutProxyProtocol,
@@ -449,6 +450,7 @@ test(
         ...primaryServerNameEnvironment(host),
         ...primaryHttp2Environment("on"),
         ...sslTlsEnvironment(),
+        ...resolverValidEnvironment(),
         PROVISION_SSL_CERTIFICATE_DIRECTIVE: `    ssl_certificate ${cert.certificate};`,
         PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: `    ssl_certificate_key ${cert.key};`,
       };

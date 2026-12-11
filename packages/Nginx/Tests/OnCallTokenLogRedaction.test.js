@@ -22,6 +22,8 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
 const test = require("node:test");
 
 const { readNginxConf, stripComments } = require("./NginxConfigParser");
@@ -60,9 +62,10 @@ function refererMapRegex() {
 
   assert.ok(ruleLine, "expected a regex rule in $oneuptime_logged_referer map");
 
-  const match = /^"~(\*)?([^"]+)"\s+"\$oneuptime_referer_base\?\[REDACTED\]";$/.exec(
-    ruleLine,
-  );
+  const match =
+    /^"~(\*)?([^"]+)"\s+"\$oneuptime_referer_base\?\[REDACTED\]";$/.exec(
+      ruleLine,
+    );
 
   assert.ok(
     match,
@@ -166,32 +169,67 @@ function requestNginx(port, address, headers = {}, method = "GET") {
   });
 }
 
-function readAccessLog(nginx) {
-  return fs.existsSync(nginx.accessLog)
-    ? fs.readFileSync(nginx.accessLog, "utf8")
-    : "";
+// The logs nginx.conf names, in the prefix startNginx gives nginx.
+function accessLogOf(nginx) {
+  return path.join(nginx.prefix, "logs", "access.log");
 }
 
-function readErrorLog(nginx) {
-  return fs.existsSync(nginx.errorLog)
-    ? fs.readFileSync(nginx.errorLog, "utf8")
-    : "";
+function errorLogOf(nginx) {
+  return path.join(nginx.prefix, "logs", "error.log");
 }
 
+function readLog(file) {
+  return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+}
+
+/*
+ * The log in `file` once `holds` is true of it, within 10 seconds. The
+ * access log is buffered (buffer=64k flush=10s in nginx.conf), so nginx is
+ * asked to reopen its logs each time, which writes out what it holds.
+ */
+async function logOnceItHolds(nginx, file, holds, description) {
+  const deadline = Date.now() + 10000;
+
+  while (Date.now() < deadline) {
+    nginx.process.kill("SIGUSR1");
+    await wait(200);
+
+    const log = readLog(file);
+
+    if (holds(log)) {
+      return log;
+    }
+  }
+
+  assert.fail(`${description}: ${readLog(file)}`);
+}
+
+// The access log once it has a line naming `marker`, and that line.
 async function waitForAccessLine(nginx, marker) {
-  let matched = null;
+  const log = await logOnceItHolds(
+    nginx,
+    accessLogOf(nginx),
+    (text) => {
+      return text.includes(marker);
+    },
+    `no access line names ${marker}`,
+  );
 
-  await wait(() => {
-    const lines = readAccessLog(nginx).split("\n");
-    matched = lines.find((line) => {
-      return line.includes(marker);
-    });
-    return Boolean(matched);
-  });
-
-  return matched;
+  return {
+    log,
+    line: log.split("\n").find((candidate) => {
+      return candidate.includes(marker);
+    }),
+  };
 }
 
+/*
+ * A stock install's container environment, IPv4 only, in front of the app
+ * on `appPort`. Docker Compose, its quickstart and the Helm chart always give
+ * the ingress NGINX_LISTEN_ADDRESS and NGINX_LISTEN_OPTIONS (empty unless
+ * set), and run.sh exports NGINX_RESOLVER: without them the script leaves
+ * ${NGINX_LISTEN_ADDRESS} in every listen, and nginx does not start (#13808).
+ */
 function containerEnvironment(appPort) {
   return {
     HOST: ONEUPTIME_HOST,
@@ -201,10 +239,15 @@ function containerEnvironment(appPort) {
     INGEST_PORT: String(appPort),
     SERVER_HOME_HOSTNAME: "127.0.0.1",
     HOME_PORT: String(appPort),
-    SERVER_REALTIME_HOSTNAME: "127.0.0.1",
-    REALTIME_PORT: String(appPort),
     BILLING_ENABLED: "false",
-    PROVISION_SSL: "false",
+    NGINX_RESOLVER: "127.0.0.1",
+    NGINX_LISTEN_ADDRESS: "",
+    NGINX_LISTEN_OPTIONS: "",
+    // No IPv6 twin on [::]:7849, which every nginx started here would share.
+    NGINX_IPV6_SUPPORT_FILE: path.join(
+      os.tmpdir(),
+      `oneuptime-no-ipv6-${process.pid}-absent`,
+    ),
     NGINX_UPSTREAM_KEEPALIVE: "false",
     NGINX_STATUS_PAGE_PROXY_CACHE: "false",
   };
@@ -279,17 +322,24 @@ test(
 
     // Send a normal logged sentinel after them and wait for nginx to flush it,
     // proving the log is live and none of the tokenized requests were logged.
-    const sentinel = "/api/user-notification-log-timeline/get-list?sentinel=flush-check";
+    const sentinel =
+      "/api/user-notification-log-timeline/get-list?sentinel=flush-check";
     const sentinelAnswer = await requestNginx(nginx.port, sentinel);
     assert.equal(sentinelAnswer.status, 200);
-    await waitForAccessLine(nginx, "sentinel=flush-check");
 
-    const accessLog = readAccessLog(nginx);
+    const { log: accessLog } = await waitForAccessLine(
+      nginx,
+      "sentinel=flush-check",
+    );
+
     assert.ok(!accessLog.includes(SAMPLE_JWT), accessLog);
     assert.ok(!accessLog.includes("acknowledge-page"), accessLog);
     assert.ok(!accessLog.includes("pass-on-page"), accessLog);
     assert.ok(!accessLog.includes("gather-input"), accessLog);
-    assert.ok(!accessLog.includes("custom-notification-channel/page"), accessLog);
+    assert.ok(
+      !accessLog.includes("custom-notification-channel/page"),
+      accessLog,
+    );
   },
 );
 
@@ -314,11 +364,15 @@ test(
       );
       assert.equal(normalAnswer.status, 502);
 
-      await wait(() => {
-        return readErrorLog(downNginx).includes("/api/error-log-sentinel");
-      });
+      const errorLog = await logOnceItHolds(
+        downNginx,
+        errorLogOf(downNginx),
+        (text) => {
+          return text.includes("/api/error-log-sentinel");
+        },
+        "the error log does not name /api/error-log-sentinel",
+      );
 
-      const errorLog = readErrorLog(downNginx);
       assert.ok(!errorLog.includes(SAMPLE_JWT), errorLog);
       assert.ok(!errorLog.includes("acknowledge-page"), errorLog);
     } finally {
@@ -339,7 +393,7 @@ test(
     });
     assert.equal(redactedAnswer.status, 200);
 
-    const redactedLine = await waitForAccessLine(nginx, assetPath);
+    const { line: redactedLine } = await waitForAccessLine(nginx, assetPath);
     assert.ok(!redactedLine.includes(SAMPLE_JWT), redactedLine);
     assert.ok(
       redactedLine.includes(
@@ -356,7 +410,7 @@ test(
     });
     assert.equal(normalAnswer.status, 200);
 
-    const normalLine = await waitForAccessLine(nginx, normalPath);
+    const { line: normalLine } = await waitForAccessLine(nginx, normalPath);
     assert.ok(normalLine.includes(`"${normalReferer}"`), normalLine);
   },
 );

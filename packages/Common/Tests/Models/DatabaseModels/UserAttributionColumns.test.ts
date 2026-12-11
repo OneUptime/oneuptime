@@ -50,24 +50,74 @@ interface AttributionColumn {
   modelType: ModelType;
 }
 
-/*
- * Columns that name a person by text beside a deleted project: written once,
- * by OneUptime, when the project is deleted, and closed to every request by
- * their own declarations.
- */
-const SNAPSHOT_COLUMNS: ReadonlyArray<string> = [
-  "DeletedProject.projectCreatedByUserName",
-  "DeletedProject.projectCreatedByUserEmail",
-  "DeletedProject.projectDeletedByUserName",
-  "DeletedProject.projectDeletedByUserEmail",
-];
-
 // Anything that reads like "<act> by user": the rule's name, or near it.
 const LOOKS_LIKE_A_PERSON_WHO_ACTED: RegExp = /By[A-Z]?\w*User/;
+
+/*
+ * The rule holds who did something to a record as one person: a user's ID,
+ * or the relation to that user. Such a column named near the rule's name
+ * has a name to fix, never an exception: the rule must cover it. A column
+ * can also be named for a person's act and hold what the rule has no shape
+ * for:
+ *
+ *  - who created and who deleted a project, by name and email, as text kept
+ *    beside the deleted project (DeletedProject), written once by OneUptime
+ *    as the project is deleted;
+ *  - who mentioned each person an open editing session of a postmortem
+ *    mentions, as a map from the mentioned person's ID to the ID of the
+ *    person whose edit first mentioned them
+ *    (IncidentPostmortemDocument.mentionedByUserIds, #13703), written by
+ *    OneUptime from each edit's editor and read for the email that tells
+ *    them.
+ *
+ * Neither is a request's to say, any more than the rule's own columns are.
+ * Each is held to its own declaration instead: closed to every create and
+ * update (below).
+ */
+function isOfTheRulesShape(
+  metadata: TableColumnMetadata | null | undefined,
+): boolean {
+  return (
+    metadata?.type === TableColumnType.ObjectID ||
+    metadata?.type === TableColumnType.Entity
+  );
+}
 
 function tableOf(modelType: ModelType): string {
   return new modelType().tableName || modelType.name;
 }
+
+interface ColumnOutsideTheRule {
+  name: string;
+  accessControl: ColumnAccessControl | null;
+}
+
+/*
+ * Every column named for a person's act that the rule does not cover and
+ * has no shape for, on every model.
+ */
+const NAMED_FOR_AN_ACT_OUTSIDE_THE_RULE: Array<ColumnOutsideTheRule> = (
+  Models as Array<ModelType>
+).flatMap((modelType: ModelType): Array<ColumnOutsideTheRule> => {
+  const model: DatabaseBaseModel = new modelType();
+  const covered: Array<string> = UserAttribution.getColumns(model);
+
+  return model
+    .getTableColumns()
+    .columns.filter((column: string): boolean => {
+      return (
+        LOOKS_LIKE_A_PERSON_WHO_ACTED.test(column) &&
+        !covered.includes(column) &&
+        !isOfTheRulesShape(model.getTableColumnMetadata(column))
+      );
+    })
+    .map((column: string): ColumnOutsideTheRule => {
+      return {
+        name: `${tableOf(modelType)}.${column}`,
+        accessControl: model.getColumnAccessControlFor(column),
+      };
+    });
+});
 
 const ATTRIBUTION_COLUMNS: Array<AttributionColumn> = (
   Models as Array<ModelType>
@@ -138,14 +188,12 @@ describe("which columns record a person doing something", () => {
       const covered: Array<string> = UserAttribution.getColumns(model);
 
       for (const column of model.getTableColumns().columns) {
-        const name: string = `${tableOf(modelType)}.${column}`;
-
         if (
           LOOKS_LIKE_A_PERSON_WHO_ACTED.test(column) &&
           !covered.includes(column) &&
-          !SNAPSHOT_COLUMNS.includes(name)
+          isOfTheRulesShape(model.getTableColumnMetadata(column))
         ) {
-          uncovered.push(name);
+          uncovered.push(`${tableOf(modelType)}.${column}`);
         }
       }
     }
@@ -153,26 +201,70 @@ describe("which columns record a person doing something", () => {
     expect(uncovered).toEqual([]);
   });
 
-  test("the text kept beside a deleted project is closed to every request", () => {
-    for (const name of SNAPSHOT_COLUMNS) {
-      const [table, column] = name.split(".") as [string, string];
+  test("one the rule has no shape for is closed to every write, by its own declaration", () => {
+    const writable: Array<string> = [];
+
+    for (const entry of NAMED_FOR_AN_ACT_OUTSIDE_THE_RULE) {
+      if ((entry.accessControl?.create || []).length > 0) {
+        writable.push(`${entry.name} (create)`);
+      }
+
+      if ((entry.accessControl?.update || []).length > 0) {
+        writable.push(`${entry.name} (update)`);
+      }
+    }
+
+    expect(writable).toEqual([]);
+
+    // The sweep finds the columns named above.
+    expect(
+      NAMED_FOR_AN_ACT_OUTSIDE_THE_RULE.map(
+        (entry: ColumnOutsideTheRule): string => {
+          return entry.name;
+        },
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        "DeletedProject.projectCreatedByUserName",
+        "DeletedProject.projectCreatedByUserEmail",
+        "DeletedProject.projectDeletedByUserName",
+        "DeletedProject.projectDeletedByUserEmail",
+        "IncidentPostmortemDocument.mentionedByUserIds",
+      ]),
+    );
+  });
+
+  /*
+   * What decides which of the two a column is: its shape, never its name
+   * alone. A user's ID or a relation named near the rule's name is still
+   * the rule's to cover; text or a map of IDs is not.
+   */
+  test("the shape decides: a user's ID or a relation is the rule's, text and a map of IDs are not", () => {
+    const shapeOf: (table: string, column: string) => boolean = (
+      table: string,
+      column: string,
+    ): boolean => {
       const modelType: ModelType = (Models as Array<ModelType>).find(
         (candidate: ModelType): boolean => {
           return tableOf(candidate) === table;
         },
       )!;
-      const accessControl: ColumnAccessControl | null =
-        new modelType().getColumnAccessControlFor(column);
 
-      expect({ name, create: accessControl?.create || [] }).toEqual({
-        name,
-        create: [],
-      });
-      expect({ name, update: accessControl?.update || [] }).toEqual({
-        name,
-        update: [],
-      });
-    }
+      return isOfTheRulesShape(new modelType().getTableColumnMetadata(column));
+    };
+
+    expect(shapeOf("Incident", "createdByUserId")).toBe(true);
+    expect(shapeOf("Incident", "createdByUser")).toBe(true);
+    expect(shapeOf("IncidentPostmortemDocument", "lastEditedByUserId")).toBe(
+      true,
+    );
+    expect(shapeOf("DeletedProject", "projectDeletedByUserId")).toBe(true);
+
+    expect(shapeOf("DeletedProject", "projectDeletedByUserName")).toBe(false);
+    expect(shapeOf("DeletedProject", "projectDeletedByUserEmail")).toBe(false);
+    expect(shapeOf("IncidentPostmortemDocument", "mentionedByUserIds")).toBe(
+      false,
+    );
   });
 
   test("each is a user's id or the relation to that user, or the time a switch was turned", () => {

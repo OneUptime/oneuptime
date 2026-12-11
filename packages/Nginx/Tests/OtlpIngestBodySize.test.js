@@ -52,6 +52,7 @@ const {
   primaryHttp2Environment,
   primaryServerNameEnvironment,
   sslTlsEnvironment,
+  resolverValidEnvironment,
   readNginxConf,
   readTemplate,
   resolveLocation,
@@ -691,7 +692,9 @@ const INGRESS_HOST = "oneuptime.example.com";
  * envsubst-on-templates.sh exports for the NGINX_LISTEN_ADDRESS it ends up
  * with, on a kernel with IPv6, and the primary server's name the one it
  * exports for HOST; an override names them to differ. NGINX_HTTP2 is what the
- * script exports for the setting (on unless an override says off).
+ * script exports for the setting (on unless an override says off), and
+ * NGINX_RESOLVER_VALID what it exports for that one (30s unless an override
+ * says otherwise).
  */
 function baseEnvironment(overrides = {}) {
   const environment = {};
@@ -740,6 +743,7 @@ function baseEnvironment(overrides = {}) {
       protocols: overrides.NGINX_SSL_PROTOCOLS,
       ecdhCurve: overrides.NGINX_SSL_ECDH_CURVE,
     }),
+    ...resolverValidEnvironment(overrides.NGINX_RESOLVER_VALID),
   };
 }
 
