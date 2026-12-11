@@ -348,6 +348,7 @@ function renderModelled(setting, { certificate, key, overrides = {} }) {
   const containerEnv = containerEnvironment(overrides);
   const environment = {
     ...containerEnv,
+    NGINX_RESOLVER_VALID: overrides.NGINX_RESOLVER_VALID || "30s",
     SERVER_INGEST_HOSTNAME:
       overrides.SERVER_INGEST_HOSTNAME || containerEnv.SERVER_APP_HOSTNAME,
     INGEST_PORT: overrides.INGEST_PORT || containerEnv.APP_PORT,
