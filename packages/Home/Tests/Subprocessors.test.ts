@@ -54,7 +54,8 @@ describe("Rendered /legal/subprocessors page", () => {
   });
 
   test("lists OneUptime affiliates", () => {
-    expect(pageText).toContain("OneUptime Limited > United Kingdom");
+    expect(pageText).toContain("Elkrem Limited > United Kingdom");
+    expect(pageText).not.toContain("OneUptime Limited");
     expect(pageText).toContain("HackerBay, Inc. > United States.");
   });
 });
