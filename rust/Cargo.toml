@@ -16,6 +16,7 @@ members = [
     "crates/ou-jobs",
     "crates/ou-harness",
     "crates/ou-home",
+    "crates/ou-cli",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
@@ -81,12 +82,14 @@ unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 
+ou-cli = { version = "18.7.0", path = "crates/ou-cli" }
 ou-config = { version = "18.7.0", path = "crates/ou-config" }
 ou-db-ch = { version = "18.7.0", path = "crates/ou-db-ch" }
 ou-db-pg = { version = "18.7.0", path = "crates/ou-db-pg" }
 ou-home = { version = "18.7.0", path = "crates/ou-home" }
 ou-http-kit = { version = "18.7.0", path = "crates/ou-http-kit" }
 ou-runtime = { version = "18.7.0", path = "crates/ou-runtime" }
+ou-schema-ir = { version = "18.7.0", path = "crates/ou-schema-ir" }
 ou-wire = { version = "18.7.0", path = "crates/ou-wire" }
 
 [profile.release]

@@ -1,0 +1,28 @@
+[package]
+name = "ou-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native Rust OneUptime CLI library (Phase 2.7, replacing packages/CLI)"
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+flate2.workspace = true
+http.workspace = true
+ou-config.workspace = true
+ou-schema-ir.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tempfile.workspace = true
