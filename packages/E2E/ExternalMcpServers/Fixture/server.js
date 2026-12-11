@@ -18,7 +18,7 @@ const output = path.join(
   repository,
   "output/playwright/external-mcp-servers-ui/fixture",
 );
-const port = Number(process.env.EXTERNAL_MCP_SERVERS_FIXTURE_PORT || 4397);
+const port = Number(process.env.EXTERNAL_MCP_SERVERS_FIXTURE_PORT || 4396);
 const config = createConfig({
   serviceName: "external-mcp-servers-fixture",
   publicPath: "/dist/",

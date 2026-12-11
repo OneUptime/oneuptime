@@ -93,7 +93,7 @@ AI 代理页面上代理状态旁边 **⋯** 菜单中的 **测试连接** 会�
 
 ## 安装 AI 代理
 
-所有资源 AI 代理都是同一个镜像 `oneuptime/resource-ai-agent:release`。在采集器旁边或主机上运行时，它不需要在仪表板中做任何设置：一旦运行，它就会向 OneUptime 注册，并在一分钟内出现在资源的 AI 代理页面上。云账户的代理运行在该账户中，由账户页面为它写出的一条命令启动（参见 [在云账户中](#在云账户中)）。
+所有资源 AI 代理都是同一个镜像 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`。在采集器旁边或主机上运行时，它不需要在仪表板中做任何设置：一旦运行，它就会向 OneUptime 注册，并在一分钟内出现在资源的 AI 代理页面上。云账户的代理运行在该账户中，由账户页面为它写出的一条命令启动（参见 [在云账户中](#在云账户中)）。
 
 ### 在采集器旁边
 
@@ -126,7 +126,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `DOCKER_HOST_NAME` 必须是 Docker 代理上报的名称。Docker 和 Podman 安装程序接受 `--no-ai-agent`（或 `ONEUPTIME_INSTALL_AI_AGENT=false`）来省略 AI 代理，Docker Swarm 安装程序也一样。以后要在不运行它的情况下运行采集器，请从 `docker-compose.yml` 中删除其 AI 代理服务，或用 `docker rm -f` 删除其容器。

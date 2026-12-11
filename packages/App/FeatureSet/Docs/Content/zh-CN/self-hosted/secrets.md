@@ -130,6 +130,8 @@ npm run rotate-encryption-secret -- --apply
 
 它在开始之前会先询问你。然后它会在 `config.env` 旁边复制一份，为 `ENCRYPTION_SECRET` 设置一个新的随机值，把旧值赋给 `ENCRYPTION_SECRET_PREVIOUS`，用这两个密钥重启 OneUptime，并用新密钥重新加密每个存储的值。
 
+When `ENCRYPTION_SECRET` is read from a file (`ENCRYPTION_SECRET_FILE`), `npm run rotate-encryption-secret -- --apply` changes nothing and prints the steps to rotate it without putting either key in `config.env`: copy the current key into a second secret file, mount it for the app, set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path, put a new key (`openssl rand -hex 32`) in the file `ENCRYPTION_SECRET_FILE` names, then run `npm run rotate-encryption-secret -- --apply` again. When the rotation has no API keys or SCIM tokens left to hash again, remove `ENCRYPTION_SECRET_PREVIOUS_FILE` from `config.env`, remove the old key file, and run `npm start`.
+
 ### 从 config.env 中去掉旧密钥
 
 不时再次运行 `npm run rotate-encryption-secret`。当它不再列出任何需要重新计算哈希的 API 密钥或 SCIM 令牌，或者你已经为它列出的那些创建了新的之后，从 `config.env` 中去掉 `ENCRYPTION_SECRET_PREVIOUS` 并运行 `npm start`。到那时还没有登录过的用户，需要重置密码后再登录。在轮换完成之前，OneUptime 没有旧密钥就不会启动：请把它放回去，然后再次运行轮换。
@@ -145,7 +147,7 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
-如果密钥保存在 `ENCRYPTION_SECRET_FILE` 指定的文件中，请改为从该文件的密钥存储中取得这个值。
+With the key in a file that `ENCRYPTION_SECRET_FILE` names (for example, mounted from a Secrets Store CSI volume), you do not need to copy the old key into a Kubernetes Secret: store the old key in a second file in the same secret store (such as `/mnt/secrets/encryption-secret-previous`) and point `encryptionSecretRotation.previousSecret.file` at it in the next step.
 
 ### 用两个密钥运行 Pod
 
@@ -162,7 +164,13 @@ encryptionSecretRotation:
 
 等待每个 Pod 都运行新的 release：仍然只用旧密钥运行的 Pod 写入的值，轮换必须重新找出来。
 
-如果密钥保存在文件中，而该文件优先于 `encryptionSecret`，请保持 `encryptionSecret` 不变：指定旧密钥，升级，并等待每个 Pod 都运行新的 release。然后把新密钥放进该文件的密钥存储，并重启这些 Pod，因为它们只在启动时读取该文件：`kubectl rollout restart deployment -n <namespace>`。轮换 Job 也读取同一个文件。
+With the key in a file, which wins over `encryptionSecret`, leave `encryptionSecret` as it is: point `encryptionSecretRotation.previousSecret.file` at the mounted file holding the old key (which sets `ENCRYPTION_SECRET_PREVIOUS_FILE`, keeping the old key out of Kubernetes Secrets), upgrade, and wait for every pod to run the new release. Then put the new key in the file's secret store, and restart the pods, which read the file only as they start: `kubectl rollout restart deployment -n <namespace>`. The rotation Job mounts the same chart-wide volumes and reads both files:
+
+```yaml title="values.yaml"
+encryptionSecretRotation:
+  previousSecret:
+    file: /mnt/secrets/encryption-secret-previous
+```
 
 ### 运行轮换 Job
 

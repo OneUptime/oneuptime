@@ -11,6 +11,7 @@ import InstanceCapacityUtil, {
   INSTANCE_CAPACITY_STATES,
   INSTANCE_CAPACITY_TELEMETRY_QUEUE,
   INSTANCE_CAPACITY_TITLES,
+  INSTANCE_CAPACITY_WORKERS_SETTINGS_FOR_BOTH,
   InstanceCapacityAnswer,
   InstanceCapacityCheck,
   InstanceCapacityClickhouseDiskReading,
@@ -38,6 +39,7 @@ import InstanceCapacityUtil, {
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { PostgresVolumeSource } from "../../../Types/InstallationHealth/PostgresDisk";
 import { InstanceCapacityPgBouncerReading } from "../../../Types/InstanceCapacity/PgBouncerPools";
+import { QueueJobsRunBy } from "../../../Types/InstanceCapacity/QueueWait";
 import {
   createTranslator,
   getTemplatePlaceholders,
@@ -1385,13 +1387,18 @@ describe("what a check says, in English", () => {
     expect(InstanceCapacityUtil.formatDuration(1000, ENGLISH)).toBe("1 second");
   });
 
-  test("the setting for the workers and for the telemetry writers", () => {
-    const sentence: (setting: InstanceCapacitySetting) => string = (
+  test("the setting for the workers and for the telemetry writers names both installs when the install is unknown (#13030)", () => {
+    const sentence: (
       setting: InstanceCapacitySetting,
+      overrides?: Partial<InstanceCapacityResult>,
+    ) => string = (
+      setting: InstanceCapacitySetting,
+      overrides: Partial<InstanceCapacityResult> = {},
     ): string => {
       const said: InstanceCapacityWords = words({
         ...queueWaiting(0, false),
         setting,
+        ...overrides,
       });
 
       return ENGLISH.translateTemplate(said.setting.template, {
@@ -1401,10 +1408,34 @@ describe("what a check says, in English", () => {
     };
 
     expect(sentence(InstanceCapacitySetting.Workers)).toBe(
-      "Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount.",
+      "Let more workers run: on Docker Compose, start the worker profile of docker-compose.scale.yml and raise WORKER_REPLICAS; on Kubernetes, raise worker.keda.maxReplicas with KEDA, or worker.replicaCount.",
+    );
+    expect(
+      sentence(InstanceCapacitySetting.Workers, {
+        installKind: ServerInstallKind.Unknown,
+        queueJobsRunBy: QueueJobsRunBy.App,
+      }),
+    ).toBe(
+      "The app runs the background jobs: on Docker Compose, give it more memory and CPU or start the worker profile of docker-compose.scale.yml (COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml and COMPOSE_PROFILES=worker in config.env, with DISABLE_QUEUE_WORKERS=true); on Kubernetes, raise app.replicaCount (app.keda.maxReplicas with KEDA), or turn on the worker tier (worker.enabled).",
+    );
+    expect(
+      sentence(InstanceCapacitySetting.Workers, {
+        installKind: ServerInstallKind.Unknown,
+        queueJobsRunBy: QueueJobsRunBy.Workers,
+      }),
+    ).toBe(
+      "Let more workers run: on Docker Compose, raise WORKER_REPLICAS or WORKER_CONCURRENCY in config.env; on Kubernetes, raise worker.keda.maxReplicas with KEDA, or worker.replicaCount.",
+    );
+    expect(
+      sentence(InstanceCapacitySetting.Workers, {
+        installKind: ServerInstallKind.Unknown,
+        queueJobsRunBy: QueueJobsRunBy.CriticalWorkers,
+      }),
+    ).toBe(
+      "Let more critical workers run: on Docker Compose, raise CRITICAL_WORKER_REPLICAS in config.env; on Kubernetes, raise criticalWorker.keda.maxReplicas with KEDA, or criticalWorker.replicaCount.",
     );
     expect(sentence(InstanceCapacitySetting.TelemetryWriters)).toBe(
-      "The telemetry writers are turning inserts away: raise telemetryWriter.replicaCount.",
+      "The telemetry writers are turning inserts away: on Docker Compose, raise TELEMETRY_WRITER_REPLICAS in config.env; on Kubernetes, raise telemetryWriter.replicaCount in the Helm values.",
     );
   });
 
@@ -1425,10 +1456,19 @@ describe("what a check says, in English", () => {
       "Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS.",
     ]);
     expect(said.setting.slots).toEqual({
+      composeMaxConnections: "POSTGRES_MAX_CONNECTIONS",
       pgbouncer: "pgbouncer.enabled: true",
       maxOpenConnections: "deployment.databaseMaxOpenConnections",
       maxConnections: "max_connections",
     });
+    expect(
+      ENGLISH.translateTemplate(said.setting.template, {
+        ...said.setting.values,
+        ...said.setting.slots,
+      }),
+    ).toBe(
+      "Turn on PgBouncer or raise PostgreSQL's connection limit: on Docker Compose, start the pgbouncer profile of docker-compose.scale.yml or raise POSTGRES_MAX_CONNECTIONS in config.env; on Kubernetes, set pgbouncer.enabled: true, lower deployment.databaseMaxOpenConnections, or raise PostgreSQL's max_connections.",
+    );
   });
 
   test("ClickHouse's disk: the fullest disk, its lines, and the setting for how the server was installed", () => {
@@ -1539,6 +1579,22 @@ describe("what a check says, in English", () => {
         ].sort(),
       ).toEqual(getTemplatePlaceholders(said.setting.template).sort());
     }
+
+    for (const runBy of Object.values(QueueJobsRunBy)) {
+      const said: InstanceCapacityWords = words({
+        ...queueWaiting(0, false),
+        setting: InstanceCapacitySetting.Workers,
+        installKind: ServerInstallKind.Unknown,
+        queueJobsRunBy: runBy,
+      });
+
+      expect(
+        [
+          ...Object.keys(said.setting.slots),
+          ...Object.keys(said.setting.values),
+        ].sort(),
+      ).toEqual(getTemplatePlaceholders(said.setting.template).sort());
+    }
   });
 });
 
@@ -1627,12 +1683,20 @@ describe("what a check says, in the reader's language", () => {
           return setting.template;
         },
       ),
+      ...Object.values(INSTANCE_CAPACITY_WORKERS_SETTINGS_FOR_BOTH).map(
+        (setting: { template: string }): string => {
+          return setting.template;
+        },
+      ),
     ];
 
-    for (const language of ["de", "fa", "ja", "ar", "zh-CN"]) {
+    for (const language of TRANSLATED_LANGUAGES) {
       const locale: Record<string, unknown> = readAdminDashboardLocale(
         language,
       ) as Record<string, unknown>;
+      const server: Translator = getServerTranslator(language, {
+        readByAPerson: true,
+      });
 
       for (const key of keys) {
         expect({ language, key, has: typeof locale[key] }).toEqual({
@@ -1642,6 +1706,26 @@ describe("what a check says, in the reader's language", () => {
         });
         expect(getTemplatePlaceholders(String(locale[key])).sort()).toEqual(
           getTemplatePlaceholders(key).sort(),
+        );
+      }
+
+      for (const setting of [
+        ...Object.values(INSTANCE_CAPACITY_SETTINGS),
+        ...Object.values(INSTANCE_CAPACITY_WORKERS_SETTINGS_FOR_BOTH),
+      ]) {
+        const translated: string = server.translateText(setting.template) || "";
+
+        expect({
+          language,
+          template: setting.template,
+          translated: translated.length > 0 && translated !== setting.template,
+        }).toEqual({
+          language,
+          template: setting.template,
+          translated: true,
+        });
+        expect(getTemplatePlaceholders(translated).sort()).toEqual(
+          getTemplatePlaceholders(setting.template).sort(),
         );
       }
     }

@@ -445,6 +445,29 @@ jobs:
           npm run prerun
           bash ./Scripts/GHA/warm_base_images.sh ./packages/App/Dockerfile ./packages/Nginx/Dockerfile
 
+      # The ingress's HTTPS goes on this runner's loopback address, port 8443,
+      # not on port 443 of every address, where docker-compose.base.yml
+      # publishes it by default. Nothing here uses it: every request is plain
+      # HTTP on port 80, and with PROVISION_SSL off status-check asks nothing
+      # over HTTPS. And on some runner hosts something holds port 443: on
+      # 2026-12-09 (run 48254436840) all three bring-up attempts below failed
+      # on "failed to bind host port 0.0.0.0:443/tcp: address already in use",
+      # before any test ran (#13514). It goes in config.env, not in the step's
+      # env: `npm run dev` hands Compose config.env's values over the
+      # environment's (Scripts/Install/WithConfig.sh), and the prerun it runs
+      # again keeps a value config.env already has.
+      # Tests/Ops/IngressPortsInCi.test.js holds every job that starts the
+      # stack to it.
+      - name: Publish the ingress's HTTPS on 127.0.0.1:8443
+        run: node ./Scripts/Install/ReplaceValueInConfig.js STATUS_PAGE_HTTPS_PORT 127.0.0.1:8443
+
+      # What listens on ports 80 and 443, where the ingress goes by default,
+      # and on 8443, before the stack starts: when a port the ingress needs is
+      # taken, the log names the process that holds it (#13514). It never
+      # fails the job.
+      - name: Show what listens on ports 80, 443 and 8443
+        run: sudo -n ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 )' || true
+
       # Infra bring-up is the only step that legitimately flakes (image pulls,
       # slow service boot), so it is the only step that gets retried. The test
       # suite itself runs exactly once — retrying it would mask real provider

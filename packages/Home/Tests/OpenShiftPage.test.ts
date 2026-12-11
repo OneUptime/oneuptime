@@ -51,6 +51,16 @@ const OPENSHIFT_DOCS: string = "/docs/telemetry/kubernetes-agent#openshift";
 const ALERTMANAGER_DOCS: string = "/docs/integrations/prometheus-alertmanager";
 const OPENTELEMETRY_DOCS: string = "/docs/telemetry/open-telemetry";
 
+/*
+ * The docs' helm commands carry this placeholder for the --version of the
+ * chart release that matches the OneUptime serving them
+ * (packages/App/FeatureSet/Docs/Utils/Placeholders.ts, #13618). The page,
+ * served by no install, writes the release as <version>.
+ */
+const DOCS_CHART_VERSION_FLAG_PLACEHOLDER: string =
+  "{{KUBERNETES_AGENT_CHART_VERSION_FLAG}}";
+const PAGE_CHART_VERSION_FLAG: string = " --version <version>";
+
 const TRADEMARK_NOTE: string =
   "Red Hat and OpenShift are trademarks of Red Hat, Inc. OneUptime is not affiliated with or endorsed by Red Hat.";
 
@@ -316,7 +326,36 @@ describe("the page's install command is the product's", () => {
     const inTheDocs: string = installCommandInTheDocs();
 
     expect(inTheDocs).toContain("--set preset=openshift");
-    expect(command).toBe(inTheDocs);
+    expect(command).toBeDefined();
+    /*
+     * The docs name the chart release of the OneUptime that serves them,
+     * where the page, which no install serves, writes <version> (#13618), as
+     * the air-gapped pages do for a probe's or a Runner's release.
+     */
+    expect(
+      command!
+        .split(PAGE_CHART_VERSION_FLAG)
+        .join(DOCS_CHART_VERSION_FLAG_PLACEHOLDER),
+    ).toBe(inTheDocs);
+  });
+
+  test("it pins the chart to the release the reader's OneUptime runs, as the docs do", () => {
+    const command: string | undefined = commandsOnThePage().find(
+      (candidate: string): boolean => {
+        return candidate.startsWith("helm install");
+      },
+    );
+
+    expect(command).toContain(
+      `oneuptime/kubernetes-agent${PAGE_CHART_VERSION_FLAG} `,
+    );
+    expect(installCommandInTheDocs()).toContain(
+      `oneuptime/kubernetes-agent${DOCS_CHART_VERSION_FLAG_PLACEHOLDER} `,
+    );
+    // The page says what <version> stands for.
+    expect(words).toContain(
+      "Run helm install with --set preset=openshift, and --version set to the release your OneUptime runs.",
+    );
   });
 
   test("it passes aiAgent.enabled=true explicitly because the chart leaves it off by default", () => {

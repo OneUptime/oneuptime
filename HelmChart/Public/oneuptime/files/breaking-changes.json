@@ -1,6 +1,12 @@
 {
-  "through": "18.5.0",
+  "through": "18.7.0",
   "releases": [
+    {
+      "version": "18.7.0",
+      "breakingChanges": [
+        "Data Observability: MongoDB data stores are read with driver 7.10.0, fixed for GHSA-qmhq-mh7j-xr7c, and need MongoDB 4.4 or later (#13597)"
+      ]
+    },
     {
       "version": "18.5.0",
       "breakingChanges": [

@@ -265,14 +265,8 @@ describe("EmailRollupFlushRunner - one flush", () => {
       expect(batch.sentAt).toBeNull();
       expect(batch.statusMessage).toBe("SMTP connection refused");
 
-      /*
-       * Logged TWICE, and both are wanted. The first is the flush recording
-       * why this batch failed. The second is the guard withSendTimeout
-       * attaches to the losing side of its Promise.race: the send's rejection
-       * is still unhandled once the race has settled, and an unhandled
-       * rejection can take the worker down.
-       */
-      expect(harness.errors).toEqual([boom, boom]);
+      // Logged once when the flush records why this batch failed.
+      expect(harness.errors).toEqual([boom]);
     });
 
     test("a hostile error message is truncated to the statusMessage column length", async () => {
@@ -1060,7 +1054,7 @@ describe("EmailRollupFlushRunner - one flush", () => {
       expect(batch.sentAt).toBeNull();
       expect(batch.itemCount).toBe(2);
       expect(batch.statusMessage).toContain(
-        `did not complete within ${ROLLUP_SEND_TIMEOUT_MS}ms`,
+        `did not answer within ${ROLLUP_SEND_TIMEOUT_MS}\u00A0ms.`,
       );
 
       /*

@@ -1,5 +1,6 @@
 import RemediationVerifier from "../../../../Server/Utils/AutoRemediation/RemediationVerifier";
 import CommandPlanExecutor from "../../../../Server/Utils/AutoRemediation/CommandPlanExecutor";
+import { DECLARED_CODE_ROLLED_BACK_MESSAGE } from "../../../../Server/Utils/AutoRemediation/DeclaredCodeChanges";
 import GitOpsInspector from "../../../../Server/Utils/AI/Remediation/GitOpsInspector";
 import GitOpsLastingFixTrigger, {
   GitOpsLastingFixOutcomeKind,
@@ -11,7 +12,11 @@ import IncidentService from "../../../../Server/Services/IncidentService";
 import IncidentStateService from "../../../../Server/Services/IncidentStateService";
 import MonitorService from "../../../../Server/Services/MonitorService";
 import MonitorStatusService from "../../../../Server/Services/MonitorStatusService";
+import Semaphore, {
+  SemaphoreMutex,
+} from "../../../../Server/Infrastructure/Semaphore";
 import logger from "../../../../Server/Utils/Logger";
+import ServerProducts from "../../../../Server/Utils/ServerProducts/ServerProducts";
 import AutoRemediationSuggestion from "../../../../Models/DatabaseModels/AutoRemediationSuggestion";
 import Incident from "../../../../Models/DatabaseModels/Incident";
 import Monitor from "../../../../Models/DatabaseModels/Monitor";
@@ -20,6 +25,7 @@ import AutoRemediationSuggestionType from "../../../../Types/AutoRemediation/Aut
 import AutoRemediationVerificationStatus from "../../../../Types/AutoRemediation/AutoRemediationVerificationStatus";
 import {
   AiRemediationCommandGitOps,
+  AiRemediationGitOpsLastingFixStatus,
   AiRemediationRevertWatch,
   GitOpsController,
 } from "../../../../Types/AutoRemediation/AiRemediationGitOps";
@@ -50,7 +56,9 @@ import type { SpyInstance } from "jest-mock";
  *   - reads are spaced while the window is open, never before a
  *     conclusion, and a read that fails leaves the monitors to decide;
  *   - its lasting GitOps pull request is looked at once verification has
- *     ended, and for a fix that failed it only after its rollback (#13500).
+ *     ended, and for a fix that failed it only after its rollback (#13500);
+ *     one proposed for a fix that was then rolled back is withdrawn, on the
+ *     plan and on the feed (#13507).
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -564,5 +572,129 @@ describe("a plan with nothing watched", () => {
     expect(writtenVerification()?.status).toBe(
       AutoRemediationVerificationStatus.Verified,
     );
+  });
+});
+
+/*
+ * The rollback path, through to the feed (#13507): a lasting GitOps pull
+ * request proposed while a fix ran stayed proposed on the incident's feed
+ * once the fix failed and was rolled back, though its card no longer
+ * offered it and the server refused it. Once the rollback settled, the
+ * real trigger now marks the proposal withdrawn on the plan and says so on
+ * the feed.
+ */
+describe("a fix rolled back after a lasting pull request was proposed for it", () => {
+  const PROPOSAL: Record<string, unknown> = {
+    status: "proposed",
+    triggerReason: "temporary-mutation",
+    repositoryId: "99999999-9999-4999-8999-999999999999",
+    repositoryFullName: "acme/k8s-gitops",
+    triggeredAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+  };
+
+  // The suggestion as the trigger reads it once the rollback settled.
+  function storedRolledBack(): AutoRemediationSuggestion {
+    const proposed: Record<string, unknown> = plan({
+      gitOps: ARGO,
+      revertWatch: watch(),
+    });
+    const [step] = proposed["commands"] as Array<Record<string, unknown>>;
+
+    return {
+      id: SUGGESTION_ID,
+      projectId: PROJECT_ID,
+      verificationStatus: AutoRemediationVerificationStatus.Failed,
+      commandPlan: {
+        ...proposed,
+        commands: [
+          {
+            ...step,
+            gitOpsLastingFix: PROPOSAL,
+            rollbackExecution: { status: "Succeeded", exitCode: 0 },
+          },
+        ],
+        rollbackStatus: AiRemediationRollbackStatus.Completed,
+      },
+    } as unknown as AutoRemediationSuggestion;
+  }
+
+  it("withdraws the proposal once the rollback settled: marked on the plan, and said on the feed", async () => {
+    // The real trigger, reading the suggestion as stored.
+    triggerLastingFix.mockRestore();
+    jest
+      .spyOn(Semaphore, "lock")
+      .mockResolvedValue({ id: "lock-1" } as unknown as SemaphoreMutex);
+    jest.spyOn(Semaphore, "release").mockResolvedValue(undefined);
+    jest
+      .spyOn(ServerProducts, "getOffReasonOfServerWork")
+      .mockResolvedValue(null);
+    jest
+      .spyOn(AutoRemediationSuggestionService, "findOneBy")
+      .mockResolvedValue(storedRolledBack());
+    const recordLastingFix: SpyInstance<
+      typeof CommandPlanExecutor.recordGitOpsLastingFix
+    > = jest
+      .spyOn(CommandPlanExecutor, "recordGitOpsLastingFix")
+      .mockResolvedValue(undefined);
+    const feed: SpyInstance<typeof IncidentFeedService.createIncidentFeedItem> =
+      jest
+        .spyOn(IncidentFeedService, "createIncidentFeedItem")
+        .mockResolvedValue(undefined as never);
+    rollback.mockResolvedValue({
+      rollbackStatus: AiRemediationRollbackStatus.Completed,
+      rolledBack: 1,
+      failed: 0,
+      leftForHuman: 0,
+      summary: "Rolled back 1 command(s).",
+    });
+
+    // The fix failed for another reason: the monitors never recovered.
+    mockPending(
+      pending({ gitOps: ARGO, revertWatch: watch(), deadline: PAST }),
+    );
+    mockMonitorsOperational(false);
+
+    await RemediationVerifier.verifyPendingRemediations();
+
+    expect(writtenVerification()?.status).toBe(
+      AutoRemediationVerificationStatus.Failed,
+    );
+    expect(rollback).toHaveBeenCalledTimes(1);
+
+    // Marked withdrawn on the plan, once the rollback ran.
+    expect(recordLastingFix).toHaveBeenCalledTimes(1);
+    expect(recordLastingFix).toHaveBeenCalledWith({
+      suggestionId: SUGGESTION_ID,
+      sequence: 1,
+      lastingFix: expect.objectContaining({
+        status: AiRemediationGitOpsLastingFixStatus.Withdrawn,
+        repositoryFullName: "acme/k8s-gitops",
+      }),
+    });
+    expect(rollback.mock.invocationCallOrder[0]!).toBeLessThan(
+      recordLastingFix.mock.invocationCallOrder[0]!,
+    );
+
+    // And said on the incident's feed, beside the verification's own note.
+    const withdrawn: Array<string> = feed.mock.calls
+      .map(
+        (
+          call: Parameters<typeof IncidentFeedService.createIncidentFeedItem>,
+        ): string => {
+          return String(call[0].feedInfoInMarkdown);
+        },
+      )
+      .filter((note: string): boolean => {
+        return note.includes("withdrew");
+      });
+
+    expect(withdrawn).toHaveLength(1);
+    expect(withdrawn[0]).toContain(
+      "AI withdrew the lasting GitOps pull request it proposed in acme/k8s-gitops: Set spec.replicas to 3 on deployment/web in namespace shop.",
+    );
+    expect(withdrawn[0]).toContain(DECLARED_CODE_ROLLED_BACK_MESSAGE);
+
+    // The follow-up round still starts.
+    expect(followUp).toHaveBeenCalledTimes(1);
   });
 });

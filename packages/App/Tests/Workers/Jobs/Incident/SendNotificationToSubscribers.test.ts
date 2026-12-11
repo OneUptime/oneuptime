@@ -1505,9 +1505,9 @@ describe("Incident:SendNotificationToSubscribers, with a status page scope", () 
       "**Not sent to 10 status pages that only show incidents limited to them:** Site 01, Site 02",
     );
 
-    // Settled, with nothing recorded as told.
+    // Settled as Skipped (nobody notified), with nothing recorded as told.
     expect(finalWrite()["subscriberNotificationStatusOnIncidentCreated"]).toBe(
-      StatusPageSubscriberNotificationStatus.Success,
+      StatusPageSubscriberNotificationStatus.Skipped,
     );
     expect(finalWrite()["statusPagesNotifiedOnCreation"]).toEqual([]);
     /*
@@ -1517,6 +1517,75 @@ describe("Incident:SendNotificationToSubscribers, with a status page scope", () 
     expect(finalWrite()["subscriberNotificationStatusMessage"]).toBe(
       "Not sent to any subscriber: no status page was sent this notification. Left out by its status page scope: 10 status pages that only show incidents limited to them.",
     );
+  });
+
+  test("an incident whose monitor is not on any status page settles as Skipped, never Success", async () => {
+    storedScopes = {};
+    mock(StatusPageResourceService.findByMonitors).mockResolvedValue(
+      [] as never,
+    );
+    pages = [];
+    subscribers = [];
+
+    await runJob();
+
+    expect(sentMail()).toHaveLength(0);
+    expect(feedItems()).toHaveLength(1);
+    expect(feedItems()[0]!["displayColor"]).toEqual(Yellow500);
+    expect(feedItems()[0]!["feedInfoInMarkdown"]).toContain(
+      "No notification sent to subscribers",
+    );
+    expect(finalWrite()["subscriberNotificationStatusOnIncidentCreated"]).toBe(
+      StatusPageSubscriberNotificationStatus.Skipped,
+    );
+    expect(finalWrite()["statusPagesNotifiedOnCreation"]).toEqual([]);
+    expect(finalWrite()["subscriberNotificationStatusMessage"]).toBe(
+      "Not sent to any subscriber: no status page was sent this notification. No status page lists what it is about.",
+    );
+  });
+
+  test("an incident whose status page has no matching subscribers settles as Skipped, never Success", async () => {
+    storedScopes = {};
+    pages = [sitePage(3)];
+    mock(StatusPageResourceService.findByMonitors).mockResolvedValue([
+      siteResource(3),
+    ] as never);
+    subscribers = [];
+
+    await runJob();
+
+    expect(sentMail()).toHaveLength(0);
+    expect(feedItems()).toHaveLength(1);
+    expect(feedItems()[0]!["displayColor"]).toEqual(Yellow500);
+    expect(feedItems()[0]!["feedInfoInMarkdown"]).toContain(
+      "No notification sent to subscribers",
+    );
+    expect(finalWrite()["subscriberNotificationStatusOnIncidentCreated"]).toBe(
+      StatusPageSubscriberNotificationStatus.Skipped,
+    );
+    expect(finalWrite()["subscriberNotificationStatusMessage"]).toBe(
+      "Not sent to any subscriber. Site 03: nothing sent, no subscriber matched.",
+    );
+  });
+
+  test("an incident that already notified earlier status pages stays Success when a follow-up run reaches no new subscribers", async () => {
+    storedScopes = { [INCIDENT_ID.toString()]: scopedTo([3, 7]) };
+    pages = [sitePage(3), sitePage(7, { showIncidentsOnStatusPage: false })];
+    mock(StatusPageResourceService.findByMonitors).mockResolvedValue([
+      siteResource(3),
+      siteResource(7),
+    ] as never);
+    pendingIncidents = [scopedIncident([3])];
+
+    await runJob();
+
+    expect(sentMail()).toHaveLength(0);
+    expect(finalWrite()["subscriberNotificationStatusOnIncidentCreated"]).toBe(
+      StatusPageSubscriberNotificationStatus.Success,
+    );
+    expect(finalWrite()["statusPagesNotifiedOnCreation"]).toEqual([
+      sitePageId(3).toString().toLowerCase(),
+    ]);
   });
 
   test("a scoped incident whose other pages only show scoped incidents names them as outside its scope", async () => {

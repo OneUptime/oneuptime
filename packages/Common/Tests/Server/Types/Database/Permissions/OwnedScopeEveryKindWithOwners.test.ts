@@ -479,7 +479,13 @@ async function recordScopeOf(
 // What the member owns: OWNED_ID, of every kind.
 function ownsOnly(id: string): void {
   jest
-    .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
+    .spyOn(
+      // Private: jest.spyOn names public methods, so through a view typed as it is.
+      OwnedScopePermission as unknown as {
+        getAllowedResourceIds: (typeof OwnedScopePermission)["getAllowedResourceIds"];
+      },
+      "getAllowedResourceIds",
+    )
     .mockResolvedValue([new ObjectID(id)] as never);
   readOwnedRecordsAsLists();
 }
@@ -1151,6 +1157,7 @@ const NAMES_A_KIND_AS_IT_IS: Record<string, string> = {
   "EmailLog.onCallDutyPolicySchedule": LOGS_A_NOTIFICATION,
   "GlobalProbeSnmpTrapReport.probe":
     "one project's share of a global probe's SNMP trap report, written by OneUptime alone as the probe reports and read as a project probe's own report is: no member picks or changes the probe it names",
+  "HostConnectionTest.probe": PICKS_A_PROBE,
   "NetworkDeviceDiagnostic.probe": PICKS_A_PROBE,
   "NetworkDeviceDiscoveryScan.probe": PICKS_A_PROBE,
   "DataSecurityScan.probe": PICKS_A_PROBE,

@@ -120,15 +120,16 @@ function readJson(relativePath) {
 
 /*
  * A reference to the image with a tag: the repository (Docker Hub, or GHCR's
- * ghcr.io/oneuptime/...), a colon, then a `${...}` expansion, a `<...>`
- * placeholder, or a tag as Docker reads one: a word character, then up to 127
- * word characters, dots and dashes. So what follows a tag is never read as
- * part of it: the `#` that ends a sed replacement, or a `\n` in a string. A
- * sed pattern for any tag (`:[A-Za-z0-9._-]*`) names no tag. Built from
- * REPOSITORY so this file never spells out a reference itself.
+ * ghcr.io/oneuptime/...), a colon, then a `${...}` expansion, a `{{...}}`
+ * docs placeholder, a `<...>` placeholder, or a tag as Docker reads one: a
+ * word character, then up to 127 word characters, dots and dashes. So what
+ * follows a tag is never read as part of it: the `#` that ends a sed
+ * replacement, or a `\n` in a string. A sed pattern for any tag
+ * (`:[A-Za-z0-9._:${}-]*`) names no tag. Built from REPOSITORY so this file
+ * never spells out a reference itself.
  */
 const IMAGE_REFERENCE = new RegExp(
-  `${REPOSITORY.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")}:(\\$\\{[^}]*\\}|<[^>\\s]+>|\\w[\\w.-]{0,127})?`,
+  `${REPOSITORY.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")}:(\\$\\{[^}]*\\}|\\{\\{[A-Z0-9_]+\\}\\}|<[^>\\s]+>|\\w[\\w.-]{0,127})?`,
   "g",
 );
 
@@ -146,13 +147,18 @@ function tagsReferencedIn(text) {
 
 /**
  * Whether a referenced tag is one the workflows publish (or one that is not
- * written down here at all: an expansion, a documentation placeholder, or a
- * reference whose tag is added by code).
+ * written down here at all: an expansion, a docs/documentation placeholder,
+ * or a reference whose tag is added by code).
  * @param {string} tag
  * @returns {boolean}
  */
 function published(tag) {
-  if (tag === "" || tag.startsWith("$") || /^<[^>]+>$/.test(tag)) {
+  if (
+    tag === "" ||
+    tag.startsWith("$") ||
+    /^\{\{[A-Z0-9_]+\}\}$/.test(tag) ||
+    /^<[^>]+>$/.test(tag)
+  ) {
     return true;
   }
   if (MOVING_TAGS.includes(tag)) {

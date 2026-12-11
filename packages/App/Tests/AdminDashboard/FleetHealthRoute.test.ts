@@ -37,7 +37,8 @@ import {
 } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 
 /*
- * WHAT ONEUPTIME HEALTH > FLEET IS SENT (#12966): every global probe,
+ * WHAT THE FLEET ON ONEUPTIME HEALTH > GLOBAL PROBES IS SENT (#12966,
+ * #13563): every global probe,
  * connected or not, with what its status is read from, its release and its
  * replicas that report; every global Runner OneUptime Health hears from
  * (GlobalRunnerHeartbeatsReader), with the release Health > Versions reads.
@@ -288,6 +289,72 @@ describe("the fleet", () => {
         },
       ),
     ).toEqual([FRANKFURT]);
+  });
+
+  /*
+   * What Health > Global Probes marks against this server's release
+   * (#12026, #13123): what the probe reported, never Probe.probeVersion,
+   * a label no probe sets and 1.0.0 unless someone typed one.
+   */
+  test("a global probe's release is the one it reported, never its 1.0.0 label", async () => {
+    const withLabel: (row: Probe) => Probe = (row: Probe): Probe => {
+      row.probeVersion = new Version("1.0.0");
+      return row;
+    };
+
+    findProbes.mockResolvedValue([
+      withLabel(
+        probe({
+          id: FRANKFURT,
+          name: "A release",
+          isConnected: true,
+          lastAlive: new Date("2026-12-05T11:59:30.000Z"),
+          reportedVersion: "v18.2.1",
+        }),
+      ),
+      withLabel(
+        probe({
+          id: TOKYO,
+          name: "B no release",
+          isConnected: false,
+          lastAlive: new Date("2026-12-05T11:00:00.000Z"),
+          reportedVersion: "unknown",
+        }),
+      ),
+      withLabel(
+        probe({
+          id: RUNNER,
+          name: "C never reported",
+          isConnected: false,
+          lastAlive: new Date("2026-12-05T11:00:00.000Z"),
+        }),
+      ),
+      withLabel(
+        probe({
+          id: NOT_HEARD_FROM,
+          name: "D blank",
+          isConnected: false,
+          lastAlive: new Date("2026-12-05T11:00:00.000Z"),
+          reportedVersion: "   ",
+        }),
+      ),
+    ] as never);
+
+    const fleet: InstallationFleet = await readInstallationFleet();
+
+    expect(
+      (fleet.globalProbes || []).map(
+        (row: { name: string; version: string | null }) => {
+          return [row.name, row.version];
+        },
+      ),
+    ).toEqual([
+      ["A release", "18.2.1"],
+      // A build that is no release, as it said it.
+      ["B no release", "unknown"],
+      ["C never reported", null],
+      ["D blank", null],
+    ]);
   });
 
   test("every global Runner OneUptime Health hears from, with the release Health > Versions reads", async () => {

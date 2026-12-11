@@ -511,6 +511,8 @@
   "Copy failed": "Kopieringen misslyckades",
   "Hide": "Dölj",
   "Pages in this section": "Sidor i det här avsnittet",
+  "Collapse sidebar": "Fäll ihop sidofältet",
+  "Expand sidebar": "Fäll ut sidofältet",
   "Navigate to": "Navigera till",
   "Navigation": "Navigering",
   "markdownCallouts": {

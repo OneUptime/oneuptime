@@ -410,12 +410,12 @@ interface OwnersAddedCall {
 }
 
 function recordOwnersAdded(
-  service: { addOwners: unknown },
+  service: { addOwners: (...args: Array<never>) => Promise<unknown> },
   calls: Array<OwnersAddedCall>,
   // Where the take-over's steps are logged: "owners", as each add happens.
   steps?: Array<string>,
 ): void {
-  jest.spyOn(service as never, "addOwners" as never).mockImplementation(((
+  jest.spyOn(service, "addOwners").mockImplementation(((
     _projectId: ObjectID,
     _recordId: ObjectID,
     userIds: Array<ObjectID>,

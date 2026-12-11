@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` 是 Xen Orchestra 的 `host` 或 `host:port`，不带 `https://`。请用单引号括起插件的密钥，并把其中的每个 `$` 写成 `$$`：收集器会再读取一次该值，会把 `$` 当作变量的开头。含有 `'` 的密钥无法放在单引号中：请让安装脚本来写入它，或在 Xen Orchestra 中选择另一个密钥。
@@ -207,6 +208,7 @@ key = '/etc/ssl/xo/key.pem'
 | `ONEUPTIME_AI_ALLOW_WRITES` | 否 | `true` 让 AI 代理使用更改令牌应用修复。其他任何值都会让它保持只读。 |
 | `ONEUPTIME_AI_WRITE_TARGETS` | 否 | 修复可以触及的 `vm/<uuid>`、`host/<uuid>`、`pbd/<uuid>` 或 `schedule/<uuid>`，以逗号分隔，`*` 匹配任意字符序列。留空：全部。 |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | 否 | 同上，用于 OneUptime AI 绝不能更改的内容，无论由谁批准：AI 代理运行所在的虚拟机，以及 Xen Orchestra 自己的虚拟机。 |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | 否 | AI 代理的镜像标签：它所报告的 OneUptime 的版本，由安装脚本写入，使它永远不会领先于它的 OneUptime。留空：`release`，即最新版本。 |
 | `LOG_LEVEL` | 否 | AI 代理的日志级别：`debug`、`info`（默认）、`warn` 或 `error`。 |
 | `COMPOSE_PROFILES` | 否 | `xcp-ng-ai-agent` 会启动 AI 代理。安装脚本会在设置了读取令牌时写入它，未设置时将其移除。 |
 | `XCP_NG_AGENT_CONTAINER_NAME` | 否 | 代理的容器名称。默认是 `oneuptime-xcp-ng-agent`。同一台机器上第二个 Xen Orchestra 的代理需要自己的容器名称：参见 [读取多个 Xen Orchestra](#读取多个-xen-orchestra)。除非你自行设置，否则安装脚本会按新代理的文件夹为它命名，并在你再次运行脚本时保留该名称。 |
@@ -313,7 +315,7 @@ processors:
 
 ## AI 代理
 
-代理的 `docker-compose.yml` 还包含 **XCP-ng AI 代理** `oneuptime-xcp-ng-ai-agent`（镜像 `oneuptime/resource-ai-agent:release`），位于 `xcp-ng-ai-agent` profile 下。当 OneUptime AI 调查某个资源池上的事件或警报时，它会通过该代理运行只读的 `xo-cli` REST 命令，例如 `xo-cli rest get vms fields=name_label,power_state filter=power_state:Halted` 或 `xo-cli rest get pbds fields=attached,host,SR filter=!attached?`，并且只有在你允许时才会应用修复，例如启动虚拟机或接入存储库的 PBD。其中并没有 `xo-cli` 二进制文件：每条命令都会变成对 Xen Orchestra REST API 的恰好一次调用，使用采集器所用的地址和 `xo-ca.pem`。它会出现在 OneUptime 中该资源池的 **AI 代理** 页面上。
+代理的 `docker-compose.yml` 还包含 **XCP-ng AI 代理** `oneuptime-xcp-ng-ai-agent`（镜像 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`），位于 `xcp-ng-ai-agent` profile 下。当 OneUptime AI 调查某个资源池上的事件或警报时，它会通过该代理运行只读的 `xo-cli` REST 命令，例如 `xo-cli rest get vms fields=name_label,power_state filter=power_state:Halted` 或 `xo-cli rest get pbds fields=attached,host,SR filter=!attached?`，并且只有在你允许时才会应用修复，例如启动虚拟机或接入存储库的 PBD。其中并没有 `xo-cli` 二进制文件：每条命令都会变成对 Xen Orchestra REST API 的恰好一次调用，使用采集器所用的地址和 `xo-ca.pem`。它会出现在 OneUptime 中该资源池的 **AI 代理** 页面上。
 
 - **它需要一个自己的只读令牌。** OpenMetrics 密钥只能读取指标，因此 AI 代理使用 `ONEUPTIME_AI_XO_READ_TOKEN` 读取 Xen Orchestra 的 REST API（Xen Orchestra 6.9 或更高版本），这是一个只持有内置 **Read only** 角色副本的 Xen Orchestra 用户的令牌。设置好它后运行 `install.sh`，或者在首次安装询问时输入它：脚本会询问 Xen Orchestra 是否认识该令牌，把它保存在权限为 600 的 `.env` 中，并启动 AI 代理。在代理运行任何内容之前，以及每 5 分钟，它都会检查该令牌只能读取：管理员的令牌，或其角色允许更改的令牌，什么都不会运行。
 - **每个 AI 代理对应一个资源池。** `XCP_NG_POOL_ID` 是它所服务的资源池，即资源池的 **设置** 中显示的 XAPI UUID。留空时，它服务其令牌能看到的唯一资源池。对于拥有多个资源池的 Xen Orchestra，代理的 README 说明了如何为每个资源池再运行一个。由探测器读取的资源池不需要 XCP-ng 代理：README 还说明了如何从同一个 `docker-compose.yml` 为它单独运行 AI 代理。

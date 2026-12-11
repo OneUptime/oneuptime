@@ -1,14 +1,18 @@
 import DocsPlaceholders, {
   CROSSPLANE_PROVIDER_VERSION_PLACEHOLDER,
   IP_WHITELIST_PLACEHOLDER,
+  KUBERNETES_AGENT_CHART_VERSION_FLAG_PLACEHOLDER,
   PROBE_IMAGE_TAG_PLACEHOLDER,
   RELEASE_GIT_REF_PLACEHOLDER,
+  RESOURCE_AI_AGENT_IMAGE_TAG_PLACEHOLDER,
   RUNNER_IMAGE_TAG_PLACEHOLDER,
   TERRAFORM_PROVIDER_MAJOR_PLACEHOLDER,
   TERRAFORM_PROVIDER_MATCHING_PLACEHOLDER,
   TERRAFORM_PROVIDER_VERSION_PLACEHOLDER,
+  getKubernetesAgentChartVersionFlag,
   getProbeImageTag,
   getReleaseGitRef,
+  getResourceAiAgentImageTag,
   getRunnerImageTag,
 } from "../../../FeatureSet/Docs/Utils/Placeholders";
 import {
@@ -374,6 +378,75 @@ describe("DocsPlaceholders", () => {
   });
 
   /*
+   * The resource AI agent's image tag (#13276): the docs name the release
+   * this OneUptime runs, and "release" on development builds.
+   */
+  describe("the resource AI agent's image tag", () => {
+    it("is the release OneUptime runs", () => {
+      expect(getResourceAiAgentImageTag("18.3.0")).toBe("18.3.0");
+      expect(getResourceAiAgentImageTag("v18.3.0")).toBe("18.3.0");
+    });
+
+    it("is the newest release when OneUptime runs none", () => {
+      for (const version of ["unknown", "", "1.0.0", "18.4.0-rc.1"]) {
+        expect({ version, tag: getResourceAiAgentImageTag(version) }).toEqual({
+          version,
+          tag: "release",
+        });
+      }
+    });
+
+    it("is what the token renders, in code and in prose alike", () => {
+      expect(
+        DocsPlaceholders.render(
+          `Run \`oneuptime/resource-ai-agent:${RESOURCE_AI_AGENT_IMAGE_TAG_PLACEHOLDER}\`.\n\n\`\`\`bash\ndocker pull oneuptime/resource-ai-agent:${RESOURCE_AI_AGENT_IMAGE_TAG_PLACEHOLDER}\n\`\`\``,
+          "en",
+        ),
+      ).toBe(
+        `Run \`oneuptime/resource-ai-agent:${getResourceAiAgentImageTag()}\`.\n\n\`\`\`bash\ndocker pull oneuptime/resource-ai-agent:${getResourceAiAgentImageTag()}\n\`\`\``,
+      );
+    });
+  });
+
+  /*
+   * The kubernetes-agent Helm chart version flag (#13276): pins `--version
+   * <release>` on published releases and renders empty on development builds.
+   */
+  describe("the kubernetes-agent chart version flag", () => {
+    it("pins the release version for a published OneUptime release", () => {
+      expect(getKubernetesAgentChartVersionFlag("18.3.0")).toBe(
+        " --version 18.3.0",
+      );
+      expect(getKubernetesAgentChartVersionFlag("v18.3.0")).toBe(
+        " --version 18.3.0",
+      );
+    });
+
+    it("renders empty when OneUptime runs no release", () => {
+      for (const version of ["unknown", "", "1.0.0", "18.4.0-rc.1"]) {
+        expect({
+          version,
+          flag: getKubernetesAgentChartVersionFlag(version),
+        }).toEqual({
+          version,
+          flag: "",
+        });
+      }
+    });
+
+    it("substitutes cleanly inside Helm install and upgrade commands", () => {
+      expect(
+        DocsPlaceholders.render(
+          `helm upgrade kubernetes-agent oneuptime/kubernetes-agent${KUBERNETES_AGENT_CHART_VERSION_FLAG_PLACEHOLDER} \\\n  --namespace oneuptime-agent`,
+          "en",
+        ),
+      ).toBe(
+        `helm upgrade kubernetes-agent oneuptime/kubernetes-agent${getKubernetesAgentChartVersionFlag()} \\\n  --namespace oneuptime-agent`,
+      );
+    });
+  });
+
+  /*
    * The docs link to the Helm chart's guides of the release the OneUptime
    * serving them runs, not to whatever main holds now (#13234).
    */
@@ -483,6 +556,8 @@ describe("DocsPlaceholders", () => {
       CROSSPLANE_PROVIDER_VERSION_PLACEHOLDER,
       PROBE_IMAGE_TAG_PLACEHOLDER,
       RUNNER_IMAGE_TAG_PLACEHOLDER,
+      RESOURCE_AI_AGENT_IMAGE_TAG_PLACEHOLDER,
+      KUBERNETES_AGENT_CHART_VERSION_FLAG_PLACEHOLDER,
       RELEASE_GIT_REF_PLACEHOLDER,
       CLI_RESOURCE_COMMANDS_PLACEHOLDER,
       AZURE_STREAM_KEPT_METRICS_PLACEHOLDER,

@@ -65,7 +65,7 @@ Open **Alerts** from the **Products** menu in the top bar. The alerts list is at
 
 **Alerts** and **Episodes** are open; **AI**, **Workspace**, **Rules**, **Settings** and **Developer** start folded, and a section opens by itself when you are on one of its pages. Alert configuration lives here, not in **Project Settings**.
 
-The list shows **Alert Number**, **Title**, **State**, **Severity**, **Affected Resources** (the alert's monitor first), **Created**, **Duration**, **Labels** and **Owners**. Select alerts to act on several at once: **Acknowledge**, **Resolve**, **Change State**, **Change Severity**, **Assign to Me**, **Add Owner**, **Remove Owner**, **Add Labels**, **Remove Labels**, **Link to Incident**, **Declare Incident** or delete them.
+The list shows **Alert Number**, **Title**, **State**, **Severity**, **Affected Resources** (linked infrastructure or services, or the alert's monitor if none are linked), **Created**, **Resolved** (when it was resolved, off until you turn it on under **Columns** in the list's **⋯** menu), **Duration**, **Episode**, **Labels** and **Owners**. Select alerts to act on several at once: **Acknowledge**, **Resolve**, **Change State**, **Change Severity**, **Assign to Me**, **Add Owner**, **Remove Owner**, **Add Labels**, **Remove Labels**, **Link to Incident**, **Declare Incident** or delete them.
 
 Each alert's **⋯** menu, at the end of its row, does the same for that alert alone: **Acknowledge** and **Resolve** while the alert can make that move, **Change State**, **Change Severity**, **Assign to Me** until you own it, and **Add Owner** to hand it to someone else.
 
@@ -99,8 +99,8 @@ The moment an alert is created, OneUptime works through these steps, in this ord
 2. **Privacy rules run first**, so everything after them sees whether the alert is private.
 3. **Owners and labels are added**: the ones the monitor's criteria or the request names, then those of matching owner and label rules.
 4. **On-call rules add their policies**, then runbook rules start the runbooks that match.
-5. **On-call policies run.** Every policy on the alert pages its people in parallel; one failing does not stop the others. Then the first incident rule that matches declares an incident from the alert, right away or once its wait is up.
-6. **Grouping rules put it into an episode**, when one matches. See [Alert Episodes & Grouping Rules](/docs/alerts/episodes).
+5. **Grouping rules put it into an episode**, when one matches. See [Alert Episodes & Grouping Rules](/docs/alerts/episodes).
+6. **On-call policies run.** Every policy on the alert pages its people in parallel; one failing does not stop the others. Then the first incident rule that matches declares an incident from the alert, right away or once its wait is up.
 7. **The feed and your chat tools hear of it.** An **Alert Created** entry is written to the **Alert Feed**, as its first entry, and the channels your Slack and Microsoft Teams rules name are told; a rule can create a channel for the alert. The rules see the owners and labels the alert was created with, so a rule that asks who owns an alert, or how it is labelled, posts it too. Whatever was said about the alert meanwhile, such as the owners just added and who was paged, follows **Alert Created** in those channels. Paging never waits for Slack or Microsoft Teams: when they are slow, only these messages are late, and a channel created for the alert adds the people already paged when its rule adds on-call responders.
 8. **Reminders are scheduled**, when a reminder rule matches, and **OneUptime AI** investigates the alert when **Investigate new alerts** is on at **Alerts → AI → Settings**, and fixes it when **Fix new alerts automatically** is on. See [AI SRE](/docs/ai/ai-sre).
 

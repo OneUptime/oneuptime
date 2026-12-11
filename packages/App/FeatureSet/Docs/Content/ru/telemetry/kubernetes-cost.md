@@ -42,7 +42,7 @@ OpenCost оценивает узлы по публичным прайс-лист
 ### Обновите агент
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.enabled=true
@@ -72,7 +72,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 Затем обзор кластера называет ваш движок и сообщает, что встроенный OpenCost не нужен. Отключите его:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.engine.url=auto

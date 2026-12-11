@@ -47,7 +47,7 @@ La configuration par défaut de OneUptime lit le processeur, la mémoire, les di
 :::steps
 ### Ouvrir Ajouter un hôte
 
-Ouvrez **Produits → Infrastructure → Hôtes** et sélectionnez **Ajouter un hôte**. Choisissez ce qu'exécute l'hôte : Linux, Windows ou macOS. Les nœuds d'un cluster Kubernetes sont plutôt surveillés par le [Kubernetes Agent](/docs/telemetry/kubernetes-agent).
+Ouvrez **Produits → Infrastructure → Hôtes** et sélectionnez **Ajouter un hôte**. Choisissez ce qu'exécute l'hôte : Linux, Windows ou macOS. Les nœuds d'un cluster Kubernetes sont plutôt surveillés par le [Kubernetes Agent](/docs/telemetry/kubernetes-agent). Les bornes Android, terminaux de paiement et terminaux mobiles utilisent l'[Agent Android](/docs/telemetry/android-agent).
 
 ### Choisir une clé d'ingestion
 
@@ -276,8 +276,10 @@ OneUptime préfère n'afficher aucun chiffre plutôt qu'un ancien : l'hôte n'a 
 ## Étapes suivantes
 
 :::cards
+- [Hôtes sans agent](/docs/telemetry/hosts-agentless): Surveiller des hôtes Linux, Windows, SNMP ou BMC bare-metal depuis une sonde sans installer d'agent.
 - [OpenTelemetry Collector pour hôtes](/docs/telemetry/host-otel-collector): Installer le collecteur et écrire sa configuration vous-même à la place.
 - [Moniteur d'hôte](/docs/monitor/host-monitor): Être alerté sur ce que remontent vos hôtes.
 - [Clés d'ingestion](/docs/telemetry/ingestion-keys): Créer, restreindre et renouveler les clés avec lesquelles les hôtes envoient.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Surveiller les nœuds et les workloads d'un cluster.
+- [Agent Android](/docs/telemetry/android-agent): Surveiller les bornes Android, terminaux de paiement et terminaux mobiles via votre gestionnaire d'appareils.
 :::

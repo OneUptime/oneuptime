@@ -205,11 +205,11 @@ function prepareRun(data: {
   workflowRow.isEnabled = true;
 
   jest
-    .spyOn(WorkflowService as never, "findOneById")
+    .spyOn(WorkflowService, "findOneById")
     .mockResolvedValue(workflowRow as never);
 
   const updateLog: RecordedSpy = jest
-    .spyOn(WorkflowLogService as never, "updateColumnsByIdWithoutHooks")
+    .spyOn(WorkflowLogService, "updateColumnsByIdWithoutHooks")
     .mockResolvedValue(undefined as never) as unknown as RecordedSpy;
 
   jest

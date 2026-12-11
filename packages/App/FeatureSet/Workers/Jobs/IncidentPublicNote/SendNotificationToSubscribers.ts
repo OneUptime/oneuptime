@@ -1112,7 +1112,7 @@ ${FeedMarkdown.asMarkdown(incidentPublicNote.note)}`.toString(),
           sendWorkspaceNotification: true,
         },
       });
-    } else if (deliveryRecord.hasMatchedAnySubscriber()) {
+    } else if (deliveryRecord.hasSentAny()) {
       logger.debug(
         `Notification sent to subscribers for public note added to incident: ${incident.id}`,
         logAttributes,
@@ -1174,20 +1174,21 @@ ${FeedMarkdown.asMarkdown(incidentPublicNote.note)}`.toString(),
       });
     }
 
-    // Settle: Success, or Failed with what was sent and failed per page.
+    // Settle: Success, Skipped (nobody notified), or Failed with per-page counts.
+    const settledStatus: StatusPageSubscriberNotificationStatus =
+      deliveryRecord.getNotificationStatus();
+
     await setNotificationStatus({
       noteId: incidentPublicNote.id!,
       trigger: trigger,
-      status: sendFellShort
-        ? StatusPageSubscriberNotificationStatus.Failed
-        : StatusPageSubscriberNotificationStatus.Success,
+      status: settledStatus,
       message: deliveryRecord.toStatusMessage({
         sentMessage: copy.successMessage,
         retryScope: SubscriberNotificationRetryScope.EveryPage,
       }),
     });
     logger.debug(
-      `Incident public note ${incidentPublicNote.id} marked as ${sendFellShort ? "Failed" : "Success"} for subscriber notifications.`,
+      `Incident public note ${incidentPublicNote.id} marked as ${settledStatus} for subscriber notifications.`,
       logAttributes,
     );
   } catch (err) {

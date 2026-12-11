@@ -484,6 +484,26 @@ describePostgres(
         });
 
         test("the job's read of the holds that ran out goes through their partial index", async () => {
+          /*
+           * The table as it is in production, and the statistics that say
+           * so: nearly every record told long ago, the few being created
+           * held (the index's own note on the model). On the handful of
+           * rows the cases above leave, which the planner has never read,
+           * every index of the table costs the same, and since #13691
+           * added ("projectId", "isPrivate") INCLUDE ("_id") WHERE
+           * "deletedAt" IS NULL the plan read that one, filtering every
+           * live row by the hold.
+           */
+          const severityColumn: string =
+            kind === "Alert" ? "alertSeverityId" : "incidentSeverityId";
+          await database.query(
+            `INSERT INTO "${schema}"."${kind}" ("_id", "projectId", "title", "current${kind}StateId", "${severityColumn}", "version", "${notifiedColumn}", "createdNotificationHeldAt", "createdAt", "deletedAt"${kind === "Incident" ? ', "slug"' : ""})
+           SELECT gen_random_uuid(), $1, 'Told long ago', gen_random_uuid(), gen_random_uuid(), 1, true, NULL, now() - interval '30 days', NULL${kind === "Incident" ? ", 'told-' || gen_random_uuid()" : ""}
+           FROM generate_series(1, 2000)`,
+            [OTHER_PROJECT_ID.toString()],
+          );
+          await database.query(`ANALYZE "${schema}"."${kind}"`);
+
           const queryRunner: ReturnType<DataSource["createQueryRunner"]> =
             database.createQueryRunner();
 
@@ -510,6 +530,7 @@ describePostgres(
             expect(indexes).toHaveLength(1);
             expect(text).toContain(indexes[0]!.indexname);
           } finally {
+            await queryRunner.query("RESET enable_seqscan");
             await queryRunner.release();
           }
         });

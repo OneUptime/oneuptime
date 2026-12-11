@@ -57,8 +57,10 @@ function makeStatusPage(showUptimeHistoryInDays: number | undefined): {
 }
 
 type Spies = {
-  findOneBySpy: jest.SpyInstance;
-  timelineSpy: jest.SpyInstance;
+  findOneBySpy: jest.Spied<typeof StatusPageService.findOneBy>;
+  timelineSpy: jest.Spied<
+    typeof StatusPageService.getMonitorStatusTimelineForStatusPage
+  >;
 };
 
 /*
@@ -67,50 +69,40 @@ type Spies = {
  * computation itself.
  */
 function mockEmptyStatusPage(statusPage: StatusPage): Spies {
-  const findOneBySpy: jest.SpyInstance = (
-    jest.spyOn(StatusPageService, "findOneBy") as unknown as jest.SpyInstance
-  ).mockResolvedValue(statusPage as never);
+  const findOneBySpy: jest.Spied<typeof StatusPageService.findOneBy> = jest
+    .spyOn(StatusPageService, "findOneBy")
+    .mockResolvedValue(statusPage as never);
 
-  (
-    jest.spyOn(MonitorStatusService, "findBy") as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest.spyOn(MonitorStatusService, "findBy").mockResolvedValue([] as never);
 
-  (
-    jest.spyOn(StatusPageGroupService, "findBy") as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest.spyOn(StatusPageGroupService, "findBy").mockResolvedValue([] as never);
 
-  (
-    jest.spyOn(
-      StatusPageResourceService,
-      "findBy",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  jest
+    .spyOn(StatusPageResourceService, "findBy")
+    .mockResolvedValue([] as never);
 
-  (
-    jest.spyOn(
-      MonitorGroupService,
-      "getMonitorGroupResourcesByGroupIds",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue({} as never);
+  jest
+    .spyOn(MonitorGroupService, "getMonitorGroupResourcesByGroupIds")
+    .mockResolvedValue({} as never);
 
-  (
-    jest.spyOn(
-      MonitorGroupService,
-      "getCurrentStatusesForMonitorGroups",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue({} as never);
+  jest
+    .spyOn(MonitorGroupService, "getCurrentStatusesForMonitorGroups")
+    .mockResolvedValue({} as never);
 
-  const timelineSpy: jest.SpyInstance = (
-    jest.spyOn(
-      StatusPageService,
-      "getMonitorStatusTimelineForStatusPage",
-    ) as unknown as jest.SpyInstance
-  ).mockResolvedValue([] as never);
+  const timelineSpy: jest.Spied<
+    typeof StatusPageService.getMonitorStatusTimelineForStatusPage
+  > = jest
+    .spyOn(StatusPageService, "getMonitorStatusTimelineForStatusPage")
+    .mockResolvedValue([] as never);
 
   return { findOneBySpy, timelineSpy };
 }
 
-function timelineArgs(timelineSpy: jest.SpyInstance): TimelineHelperArgs {
+function timelineArgs(
+  timelineSpy: jest.Spied<
+    typeof StatusPageService.getMonitorStatusTimelineForStatusPage
+  >,
+): TimelineHelperArgs {
   expect(timelineSpy).toHaveBeenCalledTimes(1);
   return timelineSpy.mock.calls[0]![0] as TimelineHelperArgs;
 }
@@ -178,10 +170,8 @@ describe("StatusPageAPI.getStatusPageResourcesAndTimelines timeline window", () 
     test("are forwarded verbatim to the timeline query and returned unchanged", async () => {
       const { statusPageId, statusPage } = makeStatusPage(45);
       const spies: Spies = mockEmptyStatusPage(statusPage);
-      const getSomeDaysAgoSpy: jest.SpyInstance = jest.spyOn(
-        OneUptimeDate,
-        "getSomeDaysAgo",
-      ) as unknown as jest.SpyInstance;
+      const getSomeDaysAgoSpy: jest.Spied<typeof OneUptimeDate.getSomeDaysAgo> =
+        jest.spyOn(OneUptimeDate, "getSomeDaysAgo");
       const api: StatusPageAPI = new StatusPageAPI();
 
       const explicitStartDate: Date = new Date("2026-01-05T00:00:00.000Z");

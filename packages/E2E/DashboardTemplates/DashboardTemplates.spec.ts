@@ -333,11 +333,15 @@ test.describe("Create a dashboard", () => {
      * One line each: every row as tall as the others. The list draws a line
      * above every row but the first, so the first is a pixel shorter.
      */
-    const heights: Array<number> = [];
-
-    for (const name of RECOMMENDED) {
-      heights.push((await boxOf(templateRow(dialog, name))).height);
-    }
+    const heights: Array<number> = (
+      await boxesInOneFrame(
+        RECOMMENDED.map((name: string): Locator => {
+          return templateRow(dialog, name);
+        }),
+      )
+    ).map((drawn: FrameBox): number => {
+      return drawn.height;
+    });
 
     expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(
       1.5,
@@ -413,24 +417,22 @@ test.describe("Create a dashboard", () => {
     await templateRow(dialog, "Kubernetes Dashboard").click();
 
     const details: Locator = dialog.getByTestId("dashboard-template-details");
-    const labels: Array<Box> = [];
-
-    for (const label of await details.locator("dt").all()) {
-      labels.push(await boxOf(label));
-    }
-
-    const chips: Array<Box> = [];
-
-    for (const chip of await details
+    const labelLocators: Array<Locator> = await details.locator("dt").all();
+    const chipLocators: Array<Locator> = await details
       .getByTestId("dashboard-template-details-widget")
-      .all()) {
-      chips.push(await boxOf(chip));
-    }
-
-    const firstChip: Box = chips[0] as Box;
-    const variable: Box = await boxOf(
+      .all();
+    const drawn: Array<FrameBox> = await boxesInOneFrame([
+      ...labelLocators,
+      ...chipLocators,
       details.getByTestId("dashboard-template-details-variable").first(),
+    ]);
+    const labels: Array<Box> = drawn.slice(0, labelLocators.length);
+    const chips: Array<Box> = drawn.slice(
+      labelLocators.length,
+      labelLocators.length + chipLocators.length,
     );
+    const firstChip: Box = chips[0] as Box;
+    const variable: Box = drawn[drawn.length - 1] as Box;
 
     // The labels' column ends at its longest label, well short of 9rem.
     expect(labels).toHaveLength(2);
@@ -871,13 +873,15 @@ test.describe("Create a dashboard", () => {
     }
 
     // The widget chips wrap inside the row, never past it.
-    const row: Box = await boxOf(templateRow(dialog, "Kubernetes Dashboard"));
-
-    for (const chip of await dialog
+    const chipLocators: Array<Locator> = await dialog
       .getByTestId("dashboard-template-details-widget")
-      .all()) {
-      const chipBox: Box = await boxOf(chip);
+      .all();
+    const [row, ...chipBoxes] = (await boxesInOneFrame([
+      templateRow(dialog, "Kubernetes Dashboard"),
+      ...chipLocators,
+    ])) as [FrameBox, ...Array<FrameBox>];
 
+    for (const chipBox of chipBoxes) {
       expect(chipBox.x + chipBox.width).toBeLessThanOrEqual(
         row.x + row.width + 1,
       );

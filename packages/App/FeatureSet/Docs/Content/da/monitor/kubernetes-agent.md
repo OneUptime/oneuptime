@@ -64,7 +64,7 @@ helm repo update
 Erstat URL'en med din OneUptime-URL, og de to pladsholdere med din indtagelsesnøgle og clusterets navn:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
@@ -108,7 +108,7 @@ På OpenShift er `restricted-v2` standard-SCC'en (security context constraint), 
 :::tabs
 @tab Standard
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -116,7 +116,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab GKE Autopilot
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -125,7 +125,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab EKS Fargate
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -134,7 +134,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab OpenShift
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -150,7 +150,7 @@ Hvis en administrator ikke vil tilføje en SCC, så installer i stedet med `--se
 Labels, du angiver ved installationen, knyttes til clusteret og til de services og værter, som denne agent rapporterer. `--set oneuptime.labels.<key>=<value>` bliver til en projektlabel ved navn `<key>:<value>`:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
@@ -175,7 +175,7 @@ clusterName: prod
 ```
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   -f values.yaml
 ```
@@ -201,7 +201,7 @@ Windows-noder kører aldrig en agent-pod. Data på clusterniveau om dem og deres
 For også at indsamle logs fra pods på Windows-noder slår du hybridtilstanden til:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set logs.windowsPods.enabled=true
 ```
@@ -259,7 +259,7 @@ OBI fører også sporet videre gennem et kald: når pod A kalder pod B over HTTP
 - **Enhver anden loglinje** indsamles uændret, uden koblingen, medmindre du også sætter `ebpf.logEnricher.plainText=true`. OBI tilføjer så ` trace_id=… span_id=…` til den, og node-collectoren flytter id'erne over på logposten og fjerner dem fra linjen, så OneUptime viser den, som din app skrev den. Linjen i containerens logfil, som `kubectl logs` udskriver, beholder annotationen.
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.logToTraceCorrelation=true
 ```
@@ -396,7 +396,7 @@ Chartets [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_G
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values
 ```
@@ -406,7 +406,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```bash
 helm repo update
 helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.yaml && \
-  helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+  helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent -f values.yaml
 ```
 
@@ -442,7 +442,7 @@ Clusteret blokerer `hostPath`. Skift til et preset, der læser logs gennem Kuber
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set preset=gke-autopilot
@@ -490,7 +490,7 @@ En APM-agent, der indlæses gennem `LD_PRELOAD`, er i de samme pods: se [APM-age
 Fordel namespaces på flere releases, hver installeret med sine egne namespace-regler:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent \
+helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --set preset=gke-autopilot \
   --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
   ...

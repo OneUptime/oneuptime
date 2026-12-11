@@ -482,6 +482,8 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "Host",
     "HostCollectorConfig",
     "HostCollectorConfigVersion",
+    "HostConnectionTest",
+    "HostCredentialProfile",
     "HostFeed",
     "HostLabelRule",
     "HostLogSession",

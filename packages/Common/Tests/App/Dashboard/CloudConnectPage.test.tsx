@@ -17,10 +17,13 @@ import {
 } from "@testing-library/react";
 import * as React from "react";
 import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Project from "../../../Models/DatabaseModels/Project";
 import Route from "../../../Types/API/Route";
 import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
 import { CloudConnectionAwsRoleSetup } from "../../../Types/CloudConnection/CloudConnectionSetupCommands";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import ListResult from "../../../Types/BaseDatabase/ListResult";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import API from "../../../UI/Utils/API/API";
@@ -261,8 +264,8 @@ let roleSetupForTest: JSONObject | Error = {
 };
 let createGate: PermissionGateResult = { isAllowed: true };
 let updateGate: PermissionGateResult = { isAllowed: true };
-let getListSpy: jest.SpyInstance<any, any>;
-let getSpy: jest.SpyInstance<any, any>;
+let getListSpy: jest.Spied<typeof ModelAPI.getList>;
+let getSpy: jest.Spied<typeof API.get>;
 
 const pageProps: PageComponentProps = {
   pageRoute: new Route(`/dashboard/${PROJECT_ID}/cloud/connect`),
@@ -295,26 +298,26 @@ beforeEach(() => {
     },
   };
 
-  getListSpy = getJestSpyOn(ModelAPI, "getList").mockImplementation(
-    async (): Promise<unknown> => {
+  getListSpy = jest
+    .spyOn(ModelAPI, "getList")
+    .mockImplementation(async (): Promise<ListResult<BaseModel>> => {
       return {
         data: connectionsForTest,
         count: connectionsForTest.length,
         skip: 0,
         limit: 100,
       };
-    },
-  );
+    });
 
-  getSpy = getJestSpyOn(API, "get").mockImplementation(
-    async (): Promise<unknown> => {
+  getSpy = jest
+    .spyOn(API, "get")
+    .mockImplementation(async (): Promise<HTTPResponse<JSONObject>> => {
       if (roleSetupForTest instanceof Error) {
         throw roleSetupForTest;
       }
 
-      return { data: roleSetupForTest };
-    },
-  );
+      return new HTTPResponse<JSONObject>(200, roleSetupForTest, {});
+    });
 
   getJestSpyOn(PermissionGate, "check").mockImplementation(
     (_model: unknown, action: ModelAction): PermissionGateResult => {
@@ -613,10 +616,9 @@ describe("saving", () => {
     const made: CloudConnection = connection(CloudProvider.AWS);
     made.id = new ObjectID(NEW_CONNECTION_ID);
     made.name = "Saved";
-    const getItemSpy: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "getItem",
-    ).mockResolvedValue(made);
+    const getItemSpy: jest.Spied<typeof ModelAPI.getItem> = jest
+      .spyOn(ModelAPI, "getItem")
+      .mockResolvedValue(made);
 
     await openPage();
     await connect("aws");
@@ -716,10 +718,9 @@ describe("saving", () => {
   });
 
   test("a connection that could not be read says so in the dialog, which stays open; nothing else opens", async () => {
-    const getItemSpy: jest.SpyInstance<any, any> = getJestSpyOn(
-      ModelAPI,
-      "getItem",
-    ).mockResolvedValue(null);
+    const getItemSpy: jest.Spied<typeof ModelAPI.getItem> = jest
+      .spyOn(ModelAPI, "getItem")
+      .mockResolvedValue(null);
 
     await openPage();
     await connect("gcp");
@@ -741,7 +742,7 @@ describe("saving", () => {
   });
 
   test("Not now leaves logs for later: nothing is read, nothing opens", async () => {
-    const getItemSpy: jest.SpyInstance<any, any> = getJestSpyOn(
+    const getItemSpy: jest.Spied<typeof ModelAPI.getItem> = jest.spyOn(
       ModelAPI,
       "getItem",
     );
@@ -877,7 +878,7 @@ describe("rights and plans", () => {
  */
 describe("a link naming a connection (#11039)", () => {
   const LINKED_ID: string = "5d0c2a7e-0000-4000-8000-00000000c0de";
-  let getItemSpy: jest.SpyInstance<any, any>;
+  let getItemSpy: jest.Spied<typeof ModelAPI.getItem>;
   let linkedForTest: CloudConnection | null | Error = null;
 
   beforeEach(() => {
@@ -887,15 +888,15 @@ describe("a link naming a connection (#11039)", () => {
     linked.config = { authMethod: "aws-role", securityCaseChecks: "off" };
     linkedForTest = linked;
 
-    getItemSpy = getJestSpyOn(ModelAPI, "getItem").mockImplementation(
-      async (): Promise<unknown> => {
+    getItemSpy = jest
+      .spyOn(ModelAPI, "getItem")
+      .mockImplementation(async (): Promise<BaseModel | null> => {
         if (linkedForTest instanceof Error) {
           throw linkedForTest;
         }
 
         return linkedForTest;
-      },
-    );
+      });
   });
 
   test("opens that connection's form to edit, read with its name, cloud and settings - never its credentials", async () => {
@@ -984,8 +985,8 @@ describe("a link naming a connection (#11039)", () => {
 
   test("the list is on that connection from the start, before its name is read: never every connection first", async () => {
     updateGate = { isAllowed: false, disabledReason: "Read only." };
-    getItemSpy.mockImplementation((): Promise<unknown> => {
-      return new Promise<unknown>(() => {
+    getItemSpy.mockImplementation((): Promise<BaseModel | null> => {
+      return new Promise<BaseModel | null>(() => {
         // Never answered: the name is still being read.
       });
     });
@@ -1160,7 +1161,7 @@ describe("a link naming a connection (#11039)", () => {
  */
 describe("a link to a connection's logs (#12549)", () => {
   const LINKED_ID: string = "5d0c2a7e-0000-4000-8000-00000000c0de";
-  let getItemSpy: jest.SpyInstance<any, any>;
+  let getItemSpy: jest.Spied<typeof ModelAPI.getItem>;
   let linkedForTest: CloudConnection | null | Error = null;
 
   beforeEach(() => {
@@ -1174,15 +1175,15 @@ describe("a link to a connection's logs (#12549)", () => {
     };
     linkedForTest = linked;
 
-    getItemSpy = getJestSpyOn(ModelAPI, "getItem").mockImplementation(
-      async (): Promise<unknown> => {
+    getItemSpy = jest
+      .spyOn(ModelAPI, "getItem")
+      .mockImplementation(async (): Promise<BaseModel | null> => {
         if (linkedForTest instanceof Error) {
           throw linkedForTest;
         }
 
         return linkedForTest;
-      },
-    );
+      });
   });
 
   test("opens its streaming dialog on its logs, read with what the dialog needs - never its credentials", async () => {
@@ -1294,7 +1295,7 @@ describe("a link to a connection's logs (#12549)", () => {
     const notACloud: CloudConnection = connection(CloudProvider.AWS);
     notACloud.id = new ObjectID(LINKED_ID);
     notACloud.provider = "not-a-cloud" as unknown as CloudProvider;
-    const asked: jest.SpyInstance<any, any> = getItemSpy;
+    const asked: jest.Spied<typeof ModelAPI.getItem> = getItemSpy;
 
     for (const linked of [null, new Error("Not found"), notACloud]) {
       linkedForTest = linked;

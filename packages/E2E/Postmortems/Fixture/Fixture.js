@@ -26,12 +26,22 @@
  *   - fail=owner-add   every owner the postmortem's Add owners list adds is
  *                      refused, as the server refuses a second row for an
  *                      owner
- *   - lang=de          the Dashboard's German words
+ *   - lang=de          the Dashboard's German words; lang=fa its Persian
+ *                      ones, the page right to left
+ *   - note=rich        the postmortem written with every kind of block it
+ *                      holds - a table, tasks, code, a quote, a link, a
+ *                      picture - so its printout shows them all (#13585)
  *   - theme=dark       dark mode (set before the bundle by server.js)
  *   - collaborator=bob Bob Jones writes the postmortem too: his cursor
  *                      shows, and he types a sentence into it (#12070)
  *   - live=readonly    the live postmortem lets the page read it, not
  *                      change it; live=refused refuses the page outright
+ *   - frame=app        the page inside the app's own frame, as src/App.tsx
+ *                      draws it: the real master page
+ *                      (Common/UI/Components/MasterPage), its stand-in
+ *                      header and product bar sticky over the page as it
+ *                      scrolls, their height published as
+ *                      --app-header-height (#13602)
  *
  * The postmortem is the live document a page edits together with everyone
  * else on it (LiveDocument.js, in place of Realtime.openPostmortemDocument):
@@ -57,6 +67,7 @@ import {
 } from "react-router-dom";
 import i18next from "i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
+import { setPageLanguage } from "Common/UI/Utils/PageLanguage";
 import { initReactI18next } from "react-i18next";
 import PostmortemsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/Postmortems";
 import IncidentPostmortemPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/Postmortem";
@@ -64,6 +75,7 @@ import PostmortemStatusesPage from "../../../App/FeatureSet/Dashboard/src/Pages/
 import IncidentsSideMenu from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/SideMenu";
 import IncidentViewSideMenu from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/SideMenu";
 import Page from "Common/UI/Components/Page/Page";
+import MasterPage from "Common/UI/Components/MasterPage/MasterPage";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentOwnerTeam from "Common/Models/DatabaseModels/IncidentOwnerTeam";
@@ -120,10 +132,13 @@ const templateCount = Math.min(
   2,
   Math.max(0, Number(params.get("templates") ?? 2)),
 );
-const language = params.get("lang") === "de" ? "de" : "en";
+const language = ["de", "fa"].includes(params.get("lang"))
+  ? params.get("lang")
+  : "en";
 let failNextMove = params.get("fail") === "move";
 const failOwnerAdds = params.get("fail") === "owner-add";
 const isOwnedByNobody = params.get("owners") === "none";
+const isInAppFrame = params.get("frame") === "app";
 
 window.__fixture = {
   updates: [],
@@ -365,7 +380,7 @@ const TEAMS = [
   }),
 ];
 
-const NOTE = `## Summary
+const PLAIN_NOTE = `## Summary
 
 The primary Postgres node ran out of disk space at 09:12 UTC. Writes failed for 23 minutes, and the checkout API returned errors to about 4% of customers.
 
@@ -373,6 +388,39 @@ The primary Postgres node ran out of disk space at 09:12 UTC. Writes failed for 
 
 1. Alert at 80% disk usage instead of 95%.
 2. Automate WAL archiving to object storage.`;
+
+const RICH_NOTE = `## Summary
+
+The primary Postgres node ran out of disk space at 09:12 UTC. Writes failed for 23 minutes, and the checkout API returned errors to about **4% of customers**. The [runbook](https://runbooks.acme.test/postgres-disk) has the steps that brought it back.
+
+## Timeline
+
+| Time (UTC) | What happened |
+| --- | --- |
+| 09:12 | The primary's disk filled up, and writes failed. |
+| 09:16 | Alice Smith acknowledged the page. |
+| 09:35 | Old WAL files were removed, and writes recovered. |
+
+## Root cause
+
+WAL archiving had failed since the bucket's credentials were rotated, so WAL files piled up on the primary:
+
+![Disk usage on the primary, 08:00 to 10:00 UTC](/pictures/disk-usage.svg)
+
+\`\`\`
+LOG:  archive command failed with exit code 1
+DETAIL:  The failed archive command was: wal-g wal-push /var/lib/postgresql/16/main/pg_wal/000000010000000A000000F3 --config /etc/wal-g/config.json
+\`\`\`
+
+> The 95% disk alert went to a channel nobody watches at night.
+
+## Action items
+
+- [x] Alert at 80% disk usage instead of 95%.
+- [ ] Automate WAL archiving to object storage.
+- [ ] Page the on-call engineer, not a channel, for disk alerts.`;
+
+const NOTE = params.get("note") === "rich" ? RICH_NOTE : PLAIN_NOTE;
 
 function incident(number, fields) {
   const postmortemStatus = statusNumbered(fields.statusNumber);
@@ -1034,15 +1082,18 @@ API.get = async () => {
  * turned off, as the Dashboard's own setup does.
  */
 /*
- * English, the fallback, is in the bundle; German is a chunk of its own,
- * loaded only by a page drawn in that language, as the Dashboard loads a
- * locale (src/Utils/I18nLocaleLoader.ts), and built as the Dashboard ships
- * them (server.js, SuiteHelpers/FixtureLocalesBuild.js). Imported whole,
- * they were parsed on every page load of every test (#8366).
+ * English, the fallback, is in the bundle; German and Persian are chunks
+ * of their own, loaded only by a page drawn in that language, as the
+ * Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as
+ * the Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
  */
 const LOCALE_LOADERS = {
   de: () => {
     return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
   },
 };
 
@@ -1060,7 +1111,8 @@ await i18next.use(initReactI18next).init({
 });
 // Dates in the reader's language ("vor 2 Stunden"), as Utils/i18n.ts sets them.
 followLanguageForDates(i18next);
-document.documentElement.lang = language;
+// <html lang>, and Persian right to left, as production's followLanguageForPage sets them.
+setPageLanguage(language);
 
 // ---- the pages ---------------------------------------------------------------
 
@@ -1129,25 +1181,67 @@ if (window.location.pathname !== target) {
   window.history.replaceState(null, "", target + window.location.search);
 }
 
+const routes = (
+  <Routes>
+    <PageRoute
+      path="/dashboard/:projectId/incidents/postmortems"
+      element={<Shell kind="list" />}
+    />
+    <PageRoute
+      path="/dashboard/:projectId/incidents/settings/postmortem-statuses"
+      element={<Shell kind="settings" />}
+    />
+    <PageRoute
+      path="/dashboard/:projectId/incidents/:id/postmortem"
+      element={<Shell kind="tab" />}
+    />
+  </Routes>
+);
+
+/*
+ * frame=app: the app's frame around the page, as src/App.tsx draws it - the
+ * real master page, sticky over what scrolls under it, with a stand-in
+ * header (the Dashboard's is 64px high, as this one) and product bar.
+ */
+function AppFrame(props) {
+  return (
+    <MasterPage
+      isLoading={false}
+      error=""
+      className="flex flex-col min-h-screen"
+      header={
+        <header
+          className="flex h-16 items-center gap-3 bg-white px-6 text-sm font-semibold text-gray-800 shadow-sm"
+          data-testid="fixture-app-header"
+        >
+          <a href={`/dashboard/${PROJECT_ID}/incidents/postmortems`}>
+            OneUptime
+          </a>
+        </header>
+      }
+      navBar={
+        <nav
+          aria-label="Products"
+          className="flex h-12 items-center gap-6 border-b border-gray-200 bg-white px-6 text-sm text-gray-600"
+          data-testid="fixture-app-nav"
+        >
+          <a href={`/dashboard/${PROJECT_ID}/incidents/postmortems`}>
+            Incidents
+          </a>
+        </nav>
+      }
+    >
+      {props.children}
+    </MasterPage>
+  );
+}
+
 /*
  * Navigates as the Dashboard does (its src/Index.tsx): each navigation renders
  * at once, not in a React transition (Tests/Ops/E2EFixtureRouters).
  */
 createRoot(document.getElementById("root")).render(
   <BrowserRouter useTransitions={false}>
-    <Routes>
-      <PageRoute
-        path="/dashboard/:projectId/incidents/postmortems"
-        element={<Shell kind="list" />}
-      />
-      <PageRoute
-        path="/dashboard/:projectId/incidents/settings/postmortem-statuses"
-        element={<Shell kind="settings" />}
-      />
-      <PageRoute
-        path="/dashboard/:projectId/incidents/:id/postmortem"
-        element={<Shell kind="tab" />}
-      />
-    </Routes>
+    {isInAppFrame ? <AppFrame>{routes}</AppFrame> : routes}
   </BrowserRouter>,
 );

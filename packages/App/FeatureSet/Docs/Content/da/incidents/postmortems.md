@@ -62,7 +62,7 @@ For at skrive uden andet på skærmen skal du klikke på **Fuld skærm**, den fi
 
 Drøft postmortem der, hvor den skrives. **Kommentarer**, ved siden af postmortem på en bred skærm og ellers under den, viser de åbne tråde: først dem på postmortemmens ord i den rækkefølge, ordene kommer i, derefter dem på hele postmortem. Panelet vises, mens der er åbne tråde, og knappen med deres antal i kortets hoved, **Vis kommentarer** eller **Skjul kommentarer**, viser og skjuler det.
 
-- For at kommentere nogle ord skal du markere dem og klikke på **Kommentar** i menuen over dem. Ordene forbliver fremhævet, mens tråden er åben: klik på dem for at åbne tråden, eller klik på trådens citat af dem for at finde dem.
+- For at kommentere nogle ord skal du markere dem og klikke på **Kommentar** i menuen over dem. Ordene forbliver fremhævet, mens tråden er åben: klik på dem for at åbne tråden, eller klik på tråden for at finde dem: de kommer til syne og lyser op et øjeblik.
 - For at kommentere hele postmortem skal du klikke på **Kommentér postmortem**, plusknappen øverst i **Kommentarer**. På en postmortem, som ingen har kommenteret endnu, åbner **Vis kommentarer** panelet **Kommentarer** med feltet til den første kommentar.
 - **Svar** under en tråd besvarer den, og **Løs**, fluebenet på dens første kommentar, lukker den. **Vis løste tråde** viser de lukkede, hver med, hvem der løste den, og **Genåbn**, som står i stedet for **Løs**, åbner en igen.
 - I en kommentars menu **⋯** kan dens forfatter redigere den med **Rediger**, og dens forfatter, en Projektejer eller en Projektadministrator kan slette den med **Slet**. Slettes den kommentar, der starter en tråd, slettes dens svar også.
@@ -85,7 +85,7 @@ At kommentere kræver rollen Projektejer, Projektadministrator, Projektmedlem, H
 
 Klik på en version for at læse den: **Ændringer siden da** viser de linjer, der er tilføjet og fjernet siden, og **Som den lød** viser versionen, som den var. **Gendan denne version** får postmortem til at lyde, som den gjorde dengang, for alle, der skriver den. Det, den sagde lige før, gemmes først som en version, så en gendannelse også kan fortrydes.
 
-For at bruge postmortem et andet sted skal du åbne den samme menu **⋯**: **Kopiér som Markdown** kopierer den, som den lyder nu, og **Download som Markdown** gemmer den som en fil opkaldt efter hændelsen, for eksempel `incident-42-postmortem.md`. Alle, der kan læse postmortem, kan gøre begge dele.
+For at bruge postmortem et andet sted skal du åbne den samme menu **⋯**: **Kopiér som Markdown** kopierer den, som den lyder nu, **Download som Markdown** gemmer den som en fil opkaldt efter hændelsen, for eksempel `incident-42-postmortem.md`, og **Udskriv eller gem som PDF** åbner din browsers udskriftsdialog, hvor du kan udskrive den eller gemme den som PDF. Kun postmortem udskrives: hændelsens navn og de fakta, den er skrevet ud fra, og derefter det, den siger, uden dens kommentarer. Udskriver du siden fra din browser med Ctrl+P (⌘P på en Mac), udskrives det samme. Alle, der kan læse postmortem, kan gøre alle tre ting.
 
 At gemme en version kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med tilladelsen Create Postmortem Version, og at gendanne en kræver desuden, at man kan skrive postmortem. At læse versioner kræver det samme som at læse hændelsen. En version ændres aldrig, og kun Projektejere og Projektadministratorer kan slette en, via API'et.
 

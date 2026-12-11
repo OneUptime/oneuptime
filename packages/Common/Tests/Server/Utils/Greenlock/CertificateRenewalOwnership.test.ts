@@ -81,6 +81,11 @@ type ServiceUnderTest = {
   getOwnedDomains: (domains: Array<string>) => Promise<Array<string>>;
 };
 
+// The services whose certificates these cases renew.
+type DomainService =
+  | typeof StatusPageDomainService
+  | typeof DashboardDomainService;
+
 function expiringInDays(domain: string, days: number): Certificate {
   return {
     domain: domain,
@@ -196,17 +201,17 @@ function setUpWorld(data: {
     );
 
   const wireDomainService: (
-    service: unknown,
+    service: DomainService,
     rows: () => Array<string>,
     cnameChecks: Array<string>,
     notified: Array<string>,
   ) => void = (
-    service: unknown,
+    service: DomainService,
     rows: () => Array<string>,
     cnameChecks: Array<string>,
     notified: Array<string>,
   ): void => {
-    jest.spyOn(service as never, "findBy").mockImplementation((async (findBy: {
+    jest.spyOn(service, "findBy").mockImplementation((async (findBy: {
       query: { fullDomain: unknown };
     }) => {
       const asked: Array<string> = inList(findBy.query.fullDomain);
@@ -224,7 +229,7 @@ function setUpWorld(data: {
         });
     }) as never);
 
-    jest.spyOn(service as never, "isCnameValid").mockImplementation((async (
+    jest.spyOn(service, "isCnameValid").mockImplementation((async (
       fullDomain: string,
     ): Promise<boolean> => {
       cnameChecks.push(fullDomain);
@@ -236,14 +241,12 @@ function setUpWorld(data: {
       return !world.brokenCnames.has(fullDomain);
     }) as never);
 
-    jest
-      .spyOn(service as never, "updateOneBy")
-      .mockImplementation((async (updateBy: {
-        query: { fullDomain: string };
-      }): Promise<number> => {
-        notified.push(updateBy.query.fullDomain);
-        return 1;
-      }) as never);
+    jest.spyOn(service, "updateOneBy").mockImplementation((async (updateBy: {
+      query: { fullDomain: string };
+    }): Promise<number> => {
+      notified.push(updateBy.query.fullDomain);
+      return 1;
+    }) as never);
   };
 
   wireDomainService(
@@ -580,34 +583,34 @@ describe("the regression, with each service's real CNAME check", () => {
     jest.restoreAllMocks();
   });
 
-  type RegressionCase = [string, ServiceUnderTest, string];
+  type RegressionCase = [string, DomainService, string];
 
   const cases: Array<RegressionCase> = [
     [
       "the status page run keeps a dashboard certificate that came due",
-      StatusPageDomainService as unknown as ServiceUnderTest,
+      StatusPageDomainService,
       DASHBOARD_DOMAINS[0]!,
     ],
     [
       "the status page run keeps the primary host's certificate that came due",
-      StatusPageDomainService as unknown as ServiceUnderTest,
+      StatusPageDomainService,
       PRIMARY_HOST,
     ],
     [
       "the dashboard run keeps a status page certificate that came due",
-      DashboardDomainService as unknown as ServiceUnderTest,
+      DashboardDomainService,
       STATUS_PAGE_DOMAINS[0]!,
     ],
     [
       "the dashboard run keeps the primary host's certificate that came due",
-      DashboardDomainService as unknown as ServiceUnderTest,
+      DashboardDomainService,
       PRIMARY_HOST,
     ],
   ];
 
   test.each(cases)(
     "%s",
-    async (_name: string, service: ServiceUnderTest, foreignDomain: string) => {
+    async (_name: string, service: DomainService, foreignDomain: string) => {
       const deleted: Array<string> = [];
       const ordered: Array<string> = [];
 
@@ -644,11 +647,9 @@ describe("the regression, with each service's real CNAME check", () => {
         );
 
       // The caller has no row for the foreign domain, in either lookup.
-      jest.spyOn(service as never, "findBy").mockResolvedValue([] as never);
-      jest
-        .spyOn(service as never, "findOneBy")
-        .mockResolvedValue(null as never);
-      jest.spyOn(service as never, "updateOneBy").mockResolvedValue(0 as never);
+      jest.spyOn(service, "findBy").mockResolvedValue([] as never);
+      jest.spyOn(service, "findOneBy").mockResolvedValue(null as never);
+      jest.spyOn(service, "updateOneBy").mockResolvedValue(0 as never);
 
       // This false is what the old run acted on: it removed the certificate.
       await expect(
@@ -1058,10 +1059,10 @@ describe("each run's cap", () => {
   });
 });
 
-describe.each([
-  ["StatusPageDomainService", StatusPageDomainService as unknown],
-  ["DashboardDomainService", DashboardDomainService as unknown],
-])("%s.getOwnedDomains", (_name: string, service: unknown) => {
+describe.each<[string, DomainService]>([
+  ["StatusPageDomainService", StatusPageDomainService],
+  ["DashboardDomainService", DashboardDomainService],
+])("%s.getOwnedDomains", (_name: string, service: DomainService) => {
   let findByCalls: Array<{
     query: { fullDomain: unknown };
     select: Record<string, unknown>;
@@ -1077,7 +1078,7 @@ describe.each([
       return { inList: values.map(String) };
     }) as never);
 
-    jest.spyOn(service as never, "findBy").mockImplementation((async (call: {
+    jest.spyOn(service, "findBy").mockImplementation((async (call: {
       query: { fullDomain: unknown };
       select: Record<string, unknown>;
       props: Record<string, unknown>;

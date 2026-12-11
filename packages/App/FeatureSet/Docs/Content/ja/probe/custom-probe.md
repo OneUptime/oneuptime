@@ -450,6 +450,8 @@ Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptimeが混雑している間にプローブのメモリに保持する未送信ネットワーク機器ポーリング結果の最大件数（1〜20000）。 |
 | `PROBE_SEND_RECENT_LOGS` | `true` | `false` にすると、プローブがログに記録した警告とエラー、OneUptime に接続できなかった時点、起動時の設定を、チェックインで一切送りません。それらはプローブ自身のログに残ります。 [チェックイン時にプローブが送るもの](#チェックイン時にプローブが送るもの) を参照してください。 |
 
+For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.
+
 ### ネットワーク検出
 
 | 変数 | デフォルト | 役割 |
@@ -564,6 +566,8 @@ OneUptime がプローブに作業を渡していないために、プローブ�
 - OneUptime Cloud のプローブと同じように、公開アドレスのチェックの失敗結果を、サイトに再び接続できるまで保留します。そのため、それらのモニターは一斉にダウンせず、ステータスを保ちます。チェックが失敗するとサイトにもう一度問い合わせるため、保留は最初の失敗から始まります。プライベートアドレス（RFC 1918、CGNAT、IPv6 のユニークローカルアドレス、単一ラベルの名前、`.local` や `.internal` で終わる名前、そうしたアドレスに名前解決される名前）のチェックは引き続き報告され、Test Monitor の実行もすべて報告されます。
 
 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` を設定すると、失敗したチェックをすべてそのまま報告します。エアギャップのネットワークにあるプローブのように、起動してからこれらのサイトに一度も接続できていないプローブは、結果を保留しません。これまでどおりすべてのチェックを報告します。
+
+For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
 
 複数のプローブが同じモニターをチェックしている場合、OneUptime は、ほかのプローブが成功するチェックに失敗するプローブも示します。過去 10 分間にほかのプローブが稼働中と確認したモニターのうち 10 個以上について、そのチェックの 80% を超えて失敗している場合です。OneUptime のヘルスと、カスタムプローブのページの **ほかのプローブ** にそう表示されます。
 

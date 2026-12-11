@@ -44,14 +44,15 @@ function statusPageDomainWith(statusPageId: ObjectID): StatusPageDomain {
   } as unknown as StatusPageDomain;
 }
 
-function spyOnDomainFindOneBy(): jest.SpyInstance {
-  return jest.spyOn(
-    StatusPageDomainService,
-    "findOneBy",
-  ) as unknown as jest.SpyInstance;
+function spyOnDomainFindOneBy(): jest.Spied<
+  typeof StatusPageDomainService.findOneBy
+> {
+  return jest.spyOn(StatusPageDomainService, "findOneBy");
 }
 
-function queriedDomains(spy: jest.SpyInstance): Array<string> {
+function queriedDomains(
+  spy: jest.Spied<typeof StatusPageDomainService.findOneBy>,
+): Array<string> {
   return spy.mock.calls.map((call: Array<unknown>) => {
     const args: Record<string, any> = call[0] as Record<string, any>;
     return args["query"]["fullDomain"] as string;
@@ -73,7 +74,7 @@ describe("StatusPageService domain resolution cache", () => {
   });
 
   test("caches a successful resolution: second call within TTL issues no query", async () => {
-    const domainSpy: jest.SpyInstance =
+    const domainSpy: jest.Spied<typeof StatusPageDomainService.findOneBy> =
       spyOnDomainFindOneBy().mockResolvedValue(
         statusPageDomainWith(new ObjectID(VALID_UUID)) as never,
       );
@@ -89,7 +90,7 @@ describe("StatusPageService domain resolution cache", () => {
   });
 
   test("does not cache a miss: two calls for an unknown domain issue two queries", async () => {
-    const domainSpy: jest.SpyInstance =
+    const domainSpy: jest.Spied<typeof StatusPageDomainService.findOneBy> =
       spyOnDomainFindOneBy().mockResolvedValue(null as never);
 
     await expect(
@@ -109,7 +110,7 @@ describe("StatusPageService domain resolution cache", () => {
       return nowMs;
     });
 
-    const domainSpy: jest.SpyInstance =
+    const domainSpy: jest.Spied<typeof StatusPageDomainService.findOneBy> =
       spyOnDomainFindOneBy().mockResolvedValue(
         statusPageDomainWith(new ObjectID(VALID_UUID)) as never,
       );
@@ -133,7 +134,7 @@ describe("StatusPageService domain resolution cache", () => {
   });
 
   test("keys are exactly as case-sensitive as the query: differently-cased domains each query", async () => {
-    const domainSpy: jest.SpyInstance =
+    const domainSpy: jest.Spied<typeof StatusPageDomainService.findOneBy> =
       spyOnDomainFindOneBy().mockResolvedValue(
         statusPageDomainWith(new ObjectID(VALID_UUID)) as never,
       );
@@ -154,7 +155,7 @@ describe("StatusPageService domain resolution cache", () => {
   });
 
   test("clearStatusPageDomainToIdCache(domain) evicts only that domain", async () => {
-    const domainSpy: jest.SpyInstance =
+    const domainSpy: jest.Spied<typeof StatusPageDomainService.findOneBy> =
       spyOnDomainFindOneBy().mockImplementation(((
         options: Record<string, any>,
       ): Promise<StatusPageDomain> => {
@@ -185,7 +186,7 @@ describe("StatusPageService domain resolution cache", () => {
   });
 
   test("clearStatusPageDomainToIdCache() with no argument clears everything", async () => {
-    const domainSpy: jest.SpyInstance =
+    const domainSpy: jest.Spied<typeof StatusPageDomainService.findOneBy> =
       spyOnDomainFindOneBy().mockResolvedValue(
         statusPageDomainWith(new ObjectID(VALID_UUID)) as never,
       );
@@ -202,7 +203,8 @@ describe("StatusPageService domain resolution cache", () => {
   });
 
   test("UUID input never touches the domain cache or the domain service", async () => {
-    const domainSpy: jest.SpyInstance = spyOnDomainFindOneBy();
+    const domainSpy: jest.Spied<typeof StatusPageDomainService.findOneBy> =
+      spyOnDomainFindOneBy();
 
     const result: ObjectID | null =
       await StatusPageService.resolveStatusPageIdOrNull(VALID_UUID);
@@ -212,7 +214,8 @@ describe("StatusPageService domain resolution cache", () => {
   });
 
   test("invalid dotless input returns null without querying", async () => {
-    const domainSpy: jest.SpyInstance = spyOnDomainFindOneBy();
+    const domainSpy: jest.Spied<typeof StatusPageDomainService.findOneBy> =
+      spyOnDomainFindOneBy();
 
     await expect(
       StatusPageService.resolveStatusPageIdOrNull("localhost"),

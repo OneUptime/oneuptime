@@ -394,7 +394,7 @@ export default class UndeliveredLevelWorld extends EmptyLevelWorld {
    */
   private installRunWrites(): void {
     jest
-      .spyOn(OnCallDutyPolicyExecutionLogService as never, "getRepository")
+      .spyOn(OnCallDutyPolicyExecutionLogService, "getRepository")
       .mockReturnValue({
         update: async (
           criteria: Record<string, unknown>,

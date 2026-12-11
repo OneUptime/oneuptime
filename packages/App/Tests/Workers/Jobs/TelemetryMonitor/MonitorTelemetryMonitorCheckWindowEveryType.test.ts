@@ -122,11 +122,13 @@ import {
 // The check was due at a monitor's own moment: 10:01:07.123.
 const DUE_AT: Date = new Date("2026-11-27T10:01:07.123Z");
 
-const metricAggregateBy: jest.Mock =
-  MetricService.aggregateBy as unknown as jest.Mock;
-const metricFindBy: jest.Mock = MetricService.findBy as unknown as jest.Mock;
-const metricReadSeriesArrivals: jest.Mock =
-  MetricService.readSeriesArrivals as unknown as jest.Mock;
+const metricAggregateBy: jest.MockedFunction<typeof MetricService.aggregateBy> =
+  jest.mocked(MetricService.aggregateBy);
+const metricFindBy: jest.MockedFunction<typeof MetricService.findBy> =
+  jest.mocked(MetricService.findBy);
+const metricReadSeriesArrivals: jest.MockedFunction<
+  typeof MetricService.readSeriesArrivals
+> = jest.mocked(MetricService.readSeriesArrivals);
 
 function view(): MetricsViewConfig {
   return {
@@ -300,14 +302,12 @@ beforeEach(() => {
   metricAggregateBy.mockResolvedValue({ data: [] } as AggregatedResult);
   metricFindBy.mockResolvedValue([]);
   metricReadSeriesArrivals.mockResolvedValue([]);
-  (MetricTypeService.findBy as unknown as jest.Mock).mockResolvedValue([]);
-  (
-    HostService.getExpectedHostIdentifiers as unknown as jest.Mock
-  ).mockResolvedValue([]);
-  (IoTFleetService.findOneBy as unknown as jest.Mock).mockResolvedValue(null);
-  (
-    IoTDeviceCredentialService.getExpectedDeviceExternalIds as unknown as jest.Mock
-  ).mockResolvedValue([]);
+  jest.mocked(MetricTypeService.findBy).mockResolvedValue([]);
+  jest.mocked(HostService.getExpectedHostIdentifiers).mockResolvedValue([]);
+  jest.mocked(IoTFleetService.findOneBy).mockResolvedValue(null);
+  jest
+    .mocked(IoTDeviceCredentialService.getExpectedDeviceExternalIds)
+    .mockResolvedValue([]);
 });
 
 describe("every metric-backed check is known to this suite", () => {

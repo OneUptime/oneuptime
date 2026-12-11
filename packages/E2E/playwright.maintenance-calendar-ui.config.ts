@@ -27,7 +27,7 @@ import { HOST_RESOLVER_RULE } from "./MaintenanceCalendar/StatusPageOrigins";
  * navigator.clipboard (MaintenanceCalendar/StatusPageOrigins.ts, #5132).
  */
 
-const port: string = process.env["MAINTENANCE_CALENDAR_FIXTURE_PORT"] || "4341";
+const port: string = process.env["MAINTENANCE_CALENDAR_FIXTURE_PORT"] || "4342";
 
 export default defineConfig({
   testDir: "./MaintenanceCalendar",

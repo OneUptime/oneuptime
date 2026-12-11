@@ -94,16 +94,16 @@ describe("QueueWorkflow in a blocked project", () => {
 
   beforeEach(() => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(workflowRow() as never);
     createLog = jest
-      .spyOn(WorkflowLogService as never, "create")
+      .spyOn(WorkflowLogService, "create")
       .mockResolvedValue(new WorkflowLog() as never) as unknown as RecordedSpy;
     addJob = jest
-      .spyOn(Queue as never, "addJob")
+      .spyOn(Queue, "addJob")
       .mockResolvedValue({} as never) as unknown as RecordedSpy;
     currentPlan = jest
-      .spyOn(ProjectService as never, "getCurrentPlan")
+      .spyOn(ProjectService, "getCurrentPlan")
       .mockResolvedValue({
         plan: null,
         isSubscriptionUnpaid: false,
@@ -143,10 +143,15 @@ describe("QueueWorkflow in a blocked project", () => {
   test("lets a schedule be registered, so it fires again once unblocked", async () => {
     // The schedule's own reads: its variables, and the check after the job is added.
     jest
-      .spyOn(QueueWorkflow as never, "resolveScheduleCron")
+      .spyOn(
+        QueueWorkflow as unknown as {
+          resolveScheduleCron: (typeof QueueWorkflow)["resolveScheduleCron"];
+        },
+        "resolveScheduleCron",
+      )
       .mockResolvedValue({ cron: "*/5 * * * *", error: null } as never);
     jest
-      .spyOn(QueueWorkflow as never, "reconcileSchedule")
+      .spyOn(QueueWorkflow, "reconcileSchedule")
       .mockResolvedValue(undefined as never);
 
     await QueueWorkflow.addWorkflowToQueue(
@@ -178,10 +183,10 @@ describe("the runner, for a run that got past the queue before the block", () =>
 
   beforeEach(() => {
     updateLog = jest
-      .spyOn(WorkflowLogService as never, "updateColumnsByIdWithoutHooks")
+      .spyOn(WorkflowLogService, "updateColumnsByIdWithoutHooks")
       .mockResolvedValue(undefined as never) as unknown as RecordedSpy;
     createLog = jest
-      .spyOn(WorkflowLogService as never, "create")
+      .spyOn(WorkflowLogService, "create")
       .mockResolvedValue(new WorkflowLog() as never) as unknown as RecordedSpy;
     removeWorkflow = jest
       .spyOn(QueueWorkflow, "removeWorkflow")
@@ -196,12 +201,12 @@ describe("the runner, for a run that got past the queue before the block", () =>
 
   test("a queued run is closed as an error that says why, keeping its log", async () => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(workflowRow() as never);
     const existing: WorkflowLog = new WorkflowLog();
     existing.logs = "10:00:00: Workflow scheduled.";
     jest
-      .spyOn(WorkflowLogService as never, "findOneById")
+      .spyOn(WorkflowLogService, "findOneById")
       .mockResolvedValue(existing as never);
 
     const runner: RunWorkflow = new RunWorkflow();
@@ -233,7 +238,7 @@ describe("the runner, for a run that got past the queue before the block", () =>
 
   test("a run waking from a Sleep step is cancelled", async () => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(workflowRow() as never);
     const sleeping: WorkflowLog = new WorkflowLog();
     sleeping.logs = "10:00:00: Sleeping for 1 hour.";
@@ -243,7 +248,7 @@ describe("the runner, for a run that got past the queue before the block", () =>
       componentReturnValues: {},
     };
     jest
-      .spyOn(WorkflowLogService as never, "findOneById")
+      .spyOn(WorkflowLogService, "findOneById")
       .mockResolvedValue(sleeping as never);
 
     const runner: RunWorkflow = new RunWorkflow();
@@ -266,7 +271,7 @@ describe("the runner, for a run that got past the queue before the block", () =>
 
   test("a schedule's firing writes nothing and keeps the schedule", async () => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(workflowRow() as never);
 
     const runner: RunWorkflow = new RunWorkflow();
@@ -285,10 +290,10 @@ describe("the runner, for a run that got past the queue before the block", () =>
 
   test("an archived workflow keeps its own answer, asked first", async () => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(workflowRow({ isArchived: true }) as never);
     jest
-      .spyOn(WorkflowLogService as never, "findOneById")
+      .spyOn(WorkflowLogService, "findOneById")
       .mockResolvedValue(new WorkflowLog() as never);
 
     const runner: RunWorkflow = new RunWorkflow();

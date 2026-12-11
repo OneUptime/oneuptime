@@ -501,17 +501,35 @@ const judge = (dump, secret, previousSecret, options) => {
 
 /*
  * Pure: the answer when config.env names a file the app reads
- * ENCRYPTION_SECRET from (ENCRYPTION_SECRET_FILE, #12881), else null. The
- * key is then not in config.env, and the file's path is one inside the
- * app's containers, such as a Docker secret's, which this server need not
- * have: it cannot tell, and says why, so restore.sh reminds rather than
- * stops.
+ * ENCRYPTION_SECRET or ENCRYPTION_SECRET_PREVIOUS from
+ * (ENCRYPTION_SECRET_FILE, #12881; ENCRYPTION_SECRET_PREVIOUS_FILE, #13039),
+ * else null. The key is then not in config.env, and the file's path is one
+ * inside the app's containers, such as a Docker secret's, which this server
+ * need not have: it cannot tell, and says why, so restore.sh reminds rather
+ * than stops.
  */
 const keyFileAnswer = (env) => {
   const file = String((env && env.ENCRYPTION_SECRET_FILE) || "").trim();
+  const previousFile = String(
+    (env && env.ENCRYPTION_SECRET_PREVIOUS_FILE) || "",
+  ).trim();
 
-  if (!file) {
+  if (!file && !previousFile) {
     return null;
+  }
+
+  if (file && previousFile) {
+    return {
+      exitCode: EXIT_CANNOT_TELL,
+      line: `ENCRYPTION_SECRET is read from ${file} (ENCRYPTION_SECRET_FILE) and ENCRYPTION_SECRET_PREVIOUS from ${previousFile} (ENCRYPTION_SECRET_PREVIOUS_FILE) inside OneUptime's containers, so this backup's keys were not checked: make sure those files hold the keys of the installation that made this backup.`,
+    };
+  }
+
+  if (previousFile) {
+    return {
+      exitCode: EXIT_CANNOT_TELL,
+      line: `ENCRYPTION_SECRET_PREVIOUS is read from ${previousFile}, the file ENCRYPTION_SECRET_PREVIOUS_FILE in config.env names, inside OneUptime's containers, so this backup's keys were not checked: make sure ENCRYPTION_SECRET and that file hold the keys of the installation that made this backup.`,
+    };
   }
 
   return {

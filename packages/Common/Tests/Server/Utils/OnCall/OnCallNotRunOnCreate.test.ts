@@ -4,6 +4,7 @@ import IncidentEpisodeFeedService from "../../../../Server/Services/IncidentEpis
 import IncidentFeedService from "../../../../Server/Services/IncidentFeedService";
 import OnCallDutyPolicyService from "../../../../Server/Services/OnCallDutyPolicyService";
 import OnCallNotRunOnCreate, {
+  ON_CALL_NOT_RUN_FEED_TITLE,
   OnCallNotRunRecord,
 } from "../../../../Server/Utils/OnCall/OnCallNotRunOnCreate";
 import { AlertEpisodeFeedEventType } from "../../../../Models/DatabaseModels/AlertEpisodeFeed";
@@ -22,6 +23,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 
 jest.mock("../../../../Server/Utils/Logger");
 
@@ -470,4 +472,199 @@ describe("OnCallNotRunOnCreate.createFeedItem - the line, in the record's own fe
 
     expect(written).toEqual([]);
   });
+});
+
+/*
+ * WRITTEN ONCE, HOWEVER OFTEN ITS RECORD'S PAGING STEP RUNS (#13554).
+ *
+ * The record's paging step claims the start of its on-call policies, then
+ * writes the line. A later run of that step - its follow-up job's, after a
+ * run that stopped in between or failed to write the line - finds the start
+ * claimed, and asks the record's feed whether the line is in (hasFeedItem)
+ * before it writes it. The line is written so that a failed write throws,
+ * and fails the step, which the job runs again.
+ */
+describe("OnCallNotRunOnCreate - the line, written once however often its record's paging step runs (#13554)", () => {
+  const RECORD_ID: ObjectID = new ObjectID(
+    "0193c0de-5a7e-4ddd-8eee-0000000000d2",
+  );
+
+  type FeedCall = (item: {
+    query: Record<string, unknown>;
+    select: Record<string, unknown>;
+    props: Record<string, unknown>;
+  }) => Promise<unknown>;
+
+  interface FeedOfRecord {
+    name: string;
+    record: OnCallNotRunRecord;
+    feedService: unknown;
+    // Writes one entry to it: createIncidentFeedItem and the like.
+    write: string;
+    recordKey: string;
+    eventTypeKey: string;
+    eventType: string;
+  }
+
+  const FEEDS_OF_RECORDS: Array<FeedOfRecord> = [
+    {
+      name: "an incident",
+      record: { incidentId: RECORD_ID },
+      feedService: IncidentFeedService,
+      write: "createIncidentFeedItem",
+      recordKey: "incidentId",
+      eventTypeKey: "incidentFeedEventType",
+      eventType: IncidentFeedEventType.OnCallPolicy,
+    },
+    {
+      name: "an alert",
+      record: { alertId: RECORD_ID },
+      feedService: AlertFeedService,
+      write: "createAlertFeedItem",
+      recordKey: "alertId",
+      eventTypeKey: "alertFeedEventType",
+      eventType: AlertFeedEventType.OnCallPolicy,
+    },
+    {
+      name: "an alert episode",
+      record: { alertEpisodeId: RECORD_ID },
+      feedService: AlertEpisodeFeedService,
+      write: "createAlertEpisodeFeedItem",
+      recordKey: "alertEpisodeId",
+      eventTypeKey: "alertEpisodeFeedEventType",
+      eventType: AlertEpisodeFeedEventType.OnCallPolicy,
+    },
+    {
+      name: "an incident episode",
+      record: { incidentEpisodeId: RECORD_ID },
+      feedService: IncidentEpisodeFeedService,
+      write: "createIncidentEpisodeFeedItem",
+      recordKey: "incidentEpisodeId",
+      eventTypeKey: "incidentEpisodeFeedEventType",
+      eventType: IncidentEpisodeFeedEventType.OnCallPolicy,
+    },
+  ];
+
+  function feedOf(feed: FeedOfRecord): Record<string, FeedCall> {
+    return feed.feedService as Record<string, FeedCall>;
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test.each(FEEDS_OF_RECORDS)(
+    "$name: its own on-call entries are read, by the words the line opens with, as OneUptime - whether one is there is the answer",
+    async (feed: FeedOfRecord) => {
+      const read: Mock<FeedCall> = jest.fn<FeedCall>();
+      read.mockResolvedValueOnce({ _id: "an entry" });
+      read.mockResolvedValueOnce(null);
+      jest.spyOn(feedOf(feed), "findOneBy").mockImplementation(read);
+
+      await expect(
+        OnCallNotRunOnCreate.hasFeedItem({
+          record: feed.record,
+          projectId: PROJECT_ID,
+        }),
+      ).resolves.toBe(true);
+      await expect(
+        OnCallNotRunOnCreate.hasFeedItem({
+          record: feed.record,
+          projectId: PROJECT_ID,
+        }),
+      ).resolves.toBe(false);
+
+      const asked: Parameters<FeedCall>[0] = read.mock.calls[0]![0];
+      const query: Record<string, unknown> = asked.query;
+      const text: {
+        getSql: (alias: string) => string;
+        objectLiteralParameters: Record<string, unknown>;
+      } = query["feedInfoInMarkdown"] as {
+        getSql: (alias: string) => string;
+        objectLiteralParameters: Record<string, unknown>;
+      };
+
+      expect(Object.keys(query).sort()).toEqual(
+        [
+          feed.recordKey,
+          "projectId",
+          feed.eventTypeKey,
+          "feedInfoInMarkdown",
+        ].sort(),
+      );
+      expect(String(query[feed.recordKey])).toBe(RECORD_ID.toString());
+      expect(String(query["projectId"])).toBe(PROJECT_ID.toString());
+      expect(query[feed.eventTypeKey]).toBe(feed.eventType);
+      // Its text, as a case-insensitive LIKE (QueryHelper.search).
+      expect(text.getSql("COLUMN")).toContain("CAST(COLUMN AS TEXT) ILIKE");
+      expect(Object.values(text.objectLiteralParameters)).toEqual([
+        "%no one was paged.%",
+      ]);
+      expect(asked.select).toEqual({ _id: true });
+      expect(asked.props).toEqual({ isRoot: true });
+    },
+  );
+
+  test.each(FEEDS_OF_RECORDS)(
+    "$name: a read that fails throws, so its paging step runs again",
+    async (feed: FeedOfRecord) => {
+      jest
+        .spyOn(feedOf(feed), "findOneBy")
+        .mockRejectedValue(new Error("The database is gone"));
+
+      await expect(
+        OnCallNotRunOnCreate.hasFeedItem({
+          record: feed.record,
+          projectId: PROJECT_ID,
+        }),
+      ).rejects.toThrow("The database is gone");
+    },
+  );
+
+  test("every line opens with the words a later run looks for", () => {
+    expect(ON_CALL_NOT_RUN_FEED_TITLE).toBe("No one was paged.");
+
+    for (const stage of [StartingStage.Acknowledged, StartingStage.Resolved]) {
+      for (const noun of ["incident", "alert", "episode"]) {
+        expect(
+          OnCallNotRunOnCreate.getMarkdown({
+            noun: noun,
+            stage: stage,
+            policyNames: ["Primary", "Database"],
+          }).toString(),
+        ).toContain(`📞 **${ON_CALL_NOT_RUN_FEED_TITLE}** This ${noun} `);
+      }
+    }
+  });
+
+  test.each(FEEDS_OF_RECORDS)(
+    "$name: the line is written so that a failed write throws - its paging step fails with it, and runs again",
+    async (feed: FeedOfRecord) => {
+      const written: Mock<FeedCall> = jest.fn<FeedCall>();
+      written.mockResolvedValue(undefined);
+      jest.spyOn(feedOf(feed), feed.write).mockImplementation(written);
+      jest
+        .spyOn(OnCallDutyPolicyService, "findBy")
+        .mockImplementation((async (): Promise<Array<OnCallDutyPolicy>> => {
+          const policy: OnCallDutyPolicy = new OnCallDutyPolicy();
+          policy._id = PRIMARY;
+          policy.name = "Primary";
+          return [policy];
+        }) as never);
+
+      await OnCallNotRunOnCreate.createFeedItem({
+        record: feed.record,
+        projectId: PROJECT_ID,
+        stage: StartingStage.Acknowledged,
+        policies: listed([PRIMARY]),
+      });
+
+      expect(written).toHaveBeenCalledTimes(1);
+      expect(
+        (written.mock.calls[0]![0] as unknown as Record<string, unknown>)[
+          "throwIfNotWritten"
+        ],
+      ).toBe(true);
+    },
+  );
 });

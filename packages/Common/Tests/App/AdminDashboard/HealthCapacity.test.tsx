@@ -85,6 +85,7 @@ import InstanceCapacityUtil, {
   INSTANCE_CAPACITY_SETTINGS,
   INSTANCE_CAPACITY_STATES,
   INSTANCE_CAPACITY_TITLES,
+  INSTANCE_CAPACITY_WORKERS_SETTINGS_FOR_BOTH,
   InstanceCapacityAnswer,
   InstanceCapacityCheck,
   InstanceCapacityFacts,
@@ -96,6 +97,7 @@ import {
   InstanceCapacityForecastBasis,
   InstanceCapacityTrendPoint,
 } from "../../../Types/InstanceCapacity/InstanceCapacityForecast";
+import { QueueJobsRunBy } from "../../../Types/InstanceCapacity/QueueWait";
 import { JSONObject } from "../../../Types/JSON";
 import { PostgresVolumeSource } from "../../../Types/InstallationHealth/PostgresDisk";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
@@ -474,10 +476,12 @@ describe("the capacity checks", () => {
       "maxmemory",
     ]);
     expect(settings(InstanceCapacityCheck.QueueBacklog)).toEqual([
+      "WORKER_REPLICAS",
       "worker.keda.maxReplicas",
       "worker.replicaCount",
     ]);
     expect(settings(InstanceCapacityCheck.PostgresConnections)).toEqual([
+      "POSTGRES_MAX_CONNECTIONS",
       "pgbouncer.enabled: true",
       "deployment.databaseMaxOpenConnections",
       "max_connections",
@@ -510,6 +514,61 @@ describe("the capacity checks", () => {
     ).toBe(
       "Give Valkey more memory: raise valkey.master.resources.limits.memory, of which Valkey uses 75% (60% with persistence), or set valkey.maxmemory. On Docker Compose, raise VALKEY_MAX_MEMORY. On an external Valkey, raise its maxmemory.",
     );
+  });
+
+  test("when the install cannot be told, workers, telemetry writers and PgBouncer name both Docker Compose and Kubernetes (#13030)", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        installKind: ServerInstallKind.Unknown,
+        queueJobsRunBy: QueueJobsRunBy.App,
+      }),
+    );
+
+    await renderIn("en");
+
+    const queueText: string = withoutIsolateMarks(
+      within(row(InstanceCapacityCheck.QueueBacklog)).getByTestId(
+        "capacity-setting",
+      ).textContent || "",
+    );
+
+    expect(queueText).toContain("Docker Compose");
+    expect(queueText).toContain("COMPOSE_PROFILES=worker");
+    expect(queueText).toContain("Kubernetes");
+    expect(queueText).toContain("app.replicaCount");
+    expect(queueText).not.toContain("worker.replicaCount");
+
+    const postgresText: string = withoutIsolateMarks(
+      within(row(InstanceCapacityCheck.PostgresConnections)).getByTestId(
+        "capacity-setting",
+      ).textContent || "",
+    );
+
+    expect(postgresText).toContain("Docker Compose");
+    expect(postgresText).toContain("POSTGRES_MAX_CONNECTIONS");
+    expect(postgresText).toContain("Kubernetes");
+    expect(postgresText).toContain("pgbouncer.enabled: true");
+
+    cleanup();
+    respond(
+      answerOf({
+        ...busyFacts(),
+        installKind: ServerInstallKind.Unknown,
+        isTelemetryWriterShedding: true,
+      }),
+    );
+
+    await renderIn("en");
+
+    const writerText: string = withoutIsolateMarks(
+      within(row(InstanceCapacityCheck.QueueBacklog)).getByTestId(
+        "capacity-setting",
+      ).textContent || "",
+    );
+
+    expect(writerText).toContain("TELEMETRY_WRITER_REPLICAS");
+    expect(writerText).toContain("telemetryWriter.replicaCount");
   });
 
   test("ClickHouse's disk names the way to give it room for how the server was installed (#12783)", async () => {
@@ -766,6 +825,11 @@ const PAGE_WORDS: Array<string> = [
   CAPACITY_TREND_COPY.range,
   CAPACITY_TREND_COPY.point,
   ...Object.values(INSTANCE_CAPACITY_SETTINGS).map(
+    (setting: { template: string }): string => {
+      return setting.template;
+    },
+  ),
+  ...Object.values(INSTANCE_CAPACITY_WORKERS_SETTINGS_FOR_BOTH).map(
     (setting: { template: string }): string => {
       return setting.template;
     },

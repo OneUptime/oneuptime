@@ -255,7 +255,8 @@ const NO_AUTO_RESOLVE: Dictionary<Array<string>> = {};
  * Answer it with a severity of the monitor's own project.
  */
 function registerSeverity(
-  service: { findOneBy: unknown },
+  // Answered whatever it is asked.
+  service: { findOneBy(findBy: unknown): Promise<DatabaseBaseModel | null> },
   severity: DatabaseBaseModel,
   id: ObjectID,
 ): void {
@@ -263,10 +264,10 @@ function registerSeverity(
   severity.setValue("projectId", PROJECT_ID);
 
   jest
-    .spyOn(service as never, "findOneBy" as never)
-    .mockImplementation((async (): Promise<DatabaseBaseModel> => {
+    .spyOn(service, "findOneBy")
+    .mockImplementation(async (): Promise<DatabaseBaseModel> => {
       return severity;
-    }) as never);
+    });
 }
 
 let createdAlerts: Array<Alert> = [];

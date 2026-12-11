@@ -1,4 +1,4 @@
-import { expect, Locator, Page, test } from "@playwright/test";
+import { expect, Locator, Page, Route, test } from "@playwright/test";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import fs from "fs/promises";
 import path from "path";
@@ -1051,6 +1051,382 @@ test.describe("an incident's Postmortem page", () => {
     await expect(fullScreenButton(page)).toBeFocused();
   });
 
+  /*
+   * #13602: the "/" and "@" lists, and the menu over selected words, hang
+   * from words of the postmortem. Scrolled out of sight - past the window's
+   * edge, under the full-screen view's bar, under the app's sticky header -
+   * the words take them with them, and bring them back as they were. Before,
+   * a list stayed on the screen while any of it was in the window: over the
+   * view's bar, over the header, over lines it had nothing to do with.
+   */
+  const BLOCK_MENU: string = "collaborative-editor-block-menu";
+  const MENTION_MENU: string = "collaborative-editor-mention-menu";
+
+  function blockList(page: Page): Locator {
+    return page.getByRole("listbox", { name: "Blocks" });
+  }
+
+  // The list as it is on the page, drawn or hidden: a role query skips a hidden one.
+  function blockListDrawnOrNot(page: Page): Locator {
+    return page.getByRole("listbox", { name: "Blocks", includeHidden: true });
+  }
+
+  function pickedBlock(page: Page): Locator {
+    return blockListDrawnOrNot(page).locator('[aria-selected="true"]');
+  }
+
+  function line(page: Page, number: number): Locator {
+    return editor(page).getByText(`What we learned, line ${number}.`, {
+      exact: true,
+    });
+  }
+
+  /*
+   * The pointer off where a list opens: a list picks what the pointer is
+   * over, and a click leaves it on the line the list then opens under.
+   */
+  async function movePointerAway(page: Page): Promise<void> {
+    await page.mouse.move(1, (page.viewportSize()?.height || 900) - 1);
+  }
+
+  // A "/" typed on a line of its own, after line `after` of those written.
+  async function slashAfterLine(page: Page, after: number): Promise<void> {
+    await line(page, after).click();
+    await movePointerAway(page);
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("/");
+    await expect(blockList(page)).toBeVisible();
+  }
+
+  // Where the "/" or "@" a menu hangs from is on the window.
+  async function caretTop(page: Page, menu: string): Promise<number> {
+    return await page
+      .getByTestId(`${menu}-caret`)
+      .evaluate((caret: Element): number => {
+        return caret.getBoundingClientRect().top;
+      });
+  }
+
+  /*
+   * Scrolls the page - or the box with the test id `scroller` - until the
+   * "/" or "@" the menu hangs from is `top` px from the window's top, and
+   * the menu has followed it.
+   */
+  async function scrollCaretTo(
+    page: Page,
+    menu: string,
+    top: number,
+    scroller: string | null = null,
+  ): Promise<void> {
+    await page.evaluate(
+      (where: { menu: string; top: number; scroller: string | null }): void => {
+        const caret: Element = document.querySelector(
+          `[data-testid="${where.menu}-caret"]`,
+        )!;
+        const box: Element = where.scroller
+          ? document.querySelector(`[data-testid="${where.scroller}"]`)!
+          : document.scrollingElement || document.documentElement;
+
+        box.scrollBy(0, caret.getBoundingClientRect().top - where.top);
+      },
+      { menu: menu, top: top, scroller: scroller },
+    );
+    await expect
+      .poll(async (): Promise<number> => {
+        return Math.abs((await caretTop(page, menu)) - top);
+      })
+      .toBeLessThanOrEqual(1);
+  }
+
+  /*
+   * Whether `cover` (a bar or a header) is what is seen where the list -
+   * drawn or not - stands over it. Fails first if they do not overlap, so
+   * the check is never made where there is nothing to see.
+   */
+  async function isSeenOverList(
+    page: Page,
+    menu: string,
+    cover: string,
+  ): Promise<boolean> {
+    return await page.evaluate(
+      (where: { menu: string; cover: string }): boolean => {
+        const list: Element = document.querySelector(
+          `[data-testid="${where.menu}"] [role="listbox"]`,
+        )!;
+        const over: Element = document.querySelector(
+          `[data-testid="${where.cover}"]`,
+        )!;
+        const listBox: DOMRect = list.getBoundingClientRect();
+        const overBox: DOMRect = over.getBoundingClientRect();
+        const top: number = Math.max(listBox.top, overBox.top);
+        const bottom: number = Math.min(listBox.bottom, overBox.bottom);
+
+        if (bottom - top < 4) {
+          throw new Error(
+            `The list (${listBox.top}..${listBox.bottom}) is not over ${where.cover} (${overBox.top}..${overBox.bottom})`,
+          );
+        }
+
+        return over.contains(
+          document.elementFromPoint(
+            listBox.left + listBox.width / 2,
+            (top + bottom) / 2,
+          ),
+        );
+      },
+      { menu: menu, cover: cover },
+    );
+  }
+
+  test("the / list goes with its line as the page scrolls it out of sight, and comes back with it, its pick as it was (#13602)", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+    await writeLines(page, 60);
+    await slashAfterLine(page, 30);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await expect(pickedBlock(page)).toContainText("Heading 1");
+
+    // Its "/" just past the window's top, the list under it still in the window: hidden, and still open.
+    await scrollCaretTo(page, BLOCK_MENU, -30);
+    await expect(blockList(page)).toBeHidden();
+    await expect(blockListDrawnOrNot(page)).toHaveCount(1);
+    await screenshot(page, "tab-slash-menu-scrolled-away", false);
+
+    // Back in the window: drawn again, Heading 1 still picked.
+    await scrollCaretTo(page, BLOCK_MENU, 400);
+    await expect(blockList(page)).toBeVisible();
+    await expect(pickedBlock(page)).toContainText("Heading 1");
+
+    // Past the window's foot, the list turned up over it: hidden too.
+    await scrollCaretTo(page, BLOCK_MENU, 905);
+    await expect(blockList(page)).toBeHidden();
+
+    // Back, Enter inserts the block picked.
+    await scrollCaretTo(page, BLOCK_MENU, 300);
+    await expect(blockList(page)).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(blockListDrawnOrNot(page)).toHaveCount(0);
+    await expect(editor(page).locator("h1")).toHaveCount(1);
+  });
+
+  test("full screen, the / list goes with its line up under the view's bar, and comes back with it (#13602)", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+    await writeLines(page, 60);
+    await goFullScreen(page);
+    await slashAfterLine(page, 30);
+
+    const boxTop: number = await topOf(page.getByTestId("postmortem-scroller"));
+    expect(boxTop).toBe(64);
+
+    // Its "/" in the window, but scrolled up out of the view's box: under its bar.
+    await scrollCaretTo(page, BLOCK_MENU, boxTop - 40, "postmortem-scroller");
+    await expect(blockList(page)).toBeHidden();
+    // Where the list would stand over the bar, the bar is what is seen.
+    expect(
+      await isSeenOverList(page, BLOCK_MENU, "postmortem-full-screen-bar"),
+    ).toBe(true);
+    await screenshot(page, "tab-full-screen-slash-menu-under-bar", false);
+
+    await scrollCaretTo(page, BLOCK_MENU, 300, "postmortem-scroller");
+    await expect(blockList(page)).toBeVisible();
+    await screenshot(page, "tab-full-screen-slash-menu-back", false);
+
+    // Under the bar again, Esc is the page's: full screen ends on the first press, the list with it.
+    await scrollCaretTo(page, BLOCK_MENU, boxTop - 40, "postmortem-scroller");
+    await expect(blockList(page)).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(postmortemView(page)).toHaveAttribute(
+      "data-full-screen",
+      "false",
+    );
+    await expect(blockListDrawnOrNot(page)).toHaveCount(0);
+    await expect(editor(page)).toBeFocused();
+  });
+
+  test("frame=app: the / list goes with its line under the app's sticky header, and a letter typed brings the line out from under it, the list with it (#13602)", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page, "&frame=app");
+
+    // The app's header and product bar, sticky over the page as it scrolls.
+    const headerHeight: number = await page.evaluate((): number => {
+      return parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue(
+          "--app-header-height",
+        ),
+      );
+    });
+    expect(headerHeight).toBeGreaterThanOrEqual(100);
+
+    await writeLines(page, 60);
+    await slashAfterLine(page, 30);
+
+    // Its "/" in the window, but under the header.
+    await scrollCaretTo(page, BLOCK_MENU, headerHeight - 50);
+    await expect(blockList(page)).toBeHidden();
+    // Where the list would stand over the product bar under the header, the bar is what is seen.
+    expect(await isSeenOverList(page, BLOCK_MENU, "fixture-app-nav")).toBe(
+      true,
+    );
+    await screenshot(page, "tab-app-header-slash-menu-under-header", false);
+
+    // Typing brings the caret into view below the header, not under it.
+    await page.keyboard.type("head");
+    await expect(blockList(page)).toBeVisible();
+    await expect(blockList(page).getByRole("option").first()).toContainText(
+      "Heading 1",
+    );
+
+    const slashTop: number = await caretTop(page, BLOCK_MENU);
+    expect(slashTop).toBeGreaterThanOrEqual(headerHeight);
+    expect(slashTop).toBeLessThanOrEqual(headerHeight + 12);
+    await screenshot(page, "tab-app-header-slash-menu-typed", false);
+
+    // An arrow does too, and moves the pick.
+    await scrollCaretTo(page, BLOCK_MENU, headerHeight - 50);
+    await expect(blockList(page)).toBeHidden();
+    await page.keyboard.press("ArrowDown");
+    await expect(blockList(page)).toBeVisible();
+    await expect(pickedBlock(page)).toContainText("Heading 2");
+    expect(await caretTop(page, BLOCK_MENU)).toBeGreaterThanOrEqual(
+      headerHeight,
+    );
+  });
+
+  test("an arrow pressed in a / list whose line has scrolled out of sight brings the line back, and the next block is picked (#13602)", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+    await writeLines(page, 60);
+    await slashAfterLine(page, 30);
+
+    await scrollCaretTo(page, BLOCK_MENU, -300);
+    await expect(blockList(page)).toBeHidden();
+
+    await page.keyboard.press("ArrowDown");
+    await expect(blockList(page)).toBeVisible();
+    await expect(pickedBlock(page)).toContainText("Postmortem Sections");
+    expect(await caretTop(page, BLOCK_MENU)).toBeGreaterThanOrEqual(0);
+
+    // Up, from below the window's foot, the same.
+    await scrollCaretTo(page, BLOCK_MENU, 1000);
+    await expect(blockList(page)).toBeHidden();
+
+    await page.keyboard.press("ArrowUp");
+    await expect(blockList(page)).toBeVisible();
+    await expect(pickedBlock(page)).toContainText("Incident Timeline");
+    expect(await caretTop(page, BLOCK_MENU)).toBeLessThan(900);
+  });
+
+  test("the @ list goes with its line too, and comes back with it to name the one picked (#13602)", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+    await writeLines(page, 60);
+    await line(page, 30).click();
+    await movePointerAway(page);
+    await page.keyboard.press("End");
+    await page.keyboard.type(" Owner: @Bob");
+
+    const people: Locator = page.getByRole("listbox", {
+      name: "People to mention",
+    });
+    const bobPicked: Locator = people.getByRole("option", {
+      name: /Bob Jones/,
+      selected: true,
+    });
+
+    // The fixture lists everyone, Alice Smith first: Bob Jones is picked with the arrow.
+    await expect(
+      people.getByRole("option", { name: /Bob Jones/ }),
+    ).toBeVisible();
+    await page.keyboard.press("ArrowDown");
+    await expect(bobPicked).toBeVisible();
+
+    await scrollCaretTo(page, MENTION_MENU, -30);
+    await expect(people).toBeHidden();
+
+    await scrollCaretTo(page, MENTION_MENU, 400);
+    await expect(people).toBeVisible();
+    await expect(bobPicked).toBeVisible();
+
+    await page.keyboard.press("Enter");
+    await expect(
+      editor(page).locator(".collaborative-editor-mention").first(),
+    ).toContainText("Bob Jones");
+  });
+
+  test("full screen, the menu over selected words goes with them under the view's bar, and Esc then leaves full screen at once (#13602)", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+    await writeLines(page, 60);
+    await goFullScreen(page);
+
+    const toolbar: Locator = page.getByTestId("collaborative-editor-toolbar");
+    const scroller: Locator = page.getByTestId("postmortem-scroller");
+
+    // Line 30 selected, from its end back to its start.
+    await line(page, 30).click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Shift+Home");
+    await expect(toolbar).toBeVisible();
+
+    // Scrolls the view's box until line 30 is `top` px from the window's top.
+    const scrollLineTo: (top: number) => Promise<void> = async (
+      top: number,
+    ): Promise<void> => {
+      const by: number = (await topOf(line(page, 30))) - top;
+      await scroller.evaluate((box: Element, by: number): void => {
+        box.scrollBy(0, by);
+      }, by);
+      await expect
+        .poll(async (): Promise<number> => {
+          return Math.abs((await topOf(line(page, 30))) - top);
+        })
+        .toBeLessThanOrEqual(1);
+    };
+
+    // Under the bar: gone with its words, which stay selected.
+    await scrollLineTo(24);
+    await expect(toolbar).toHaveCount(0);
+    expect(
+      await page.evaluate((): string => {
+        return window.getSelection()!.toString();
+      }),
+    ).toBe("What we learned, line 30.");
+
+    // Back with them.
+    await scrollLineTo(300);
+    await expect(toolbar).toBeVisible();
+
+    // Under the bar again, Esc is the page's: full screen ends on the first press.
+    await scrollLineTo(24);
+    await expect(toolbar).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(postmortemView(page)).toHaveAttribute(
+      "data-full-screen",
+      "false",
+    );
+  });
+
   test("full screen, the comments stay beside the postmortem as it scrolls", async ({
     page,
   }: {
@@ -1087,6 +1463,136 @@ test.describe("an incident's Postmortem page", () => {
       page.getByTestId("postmortem-comment-quote").first(),
     ).toBeVisible();
     await screenshot(page, "tab-full-screen-scrolled", false);
+  });
+
+  /*
+   * #13590: pressing a thread beside the postmortem took the postmortem to
+   * its words only on the page - full screen, the thread brought itself into
+   * view as well, in the same view, and that second smooth scroll stopped
+   * the first: the postmortem did not move. And a second press on the quote
+   * let the words go instead of showing them again.
+   */
+  test("full screen, pressing a thread brings its words into view and lights them up, every time; a press elsewhere lets it go", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+    await writeLines(page, 60);
+    await goFullScreen(page);
+
+    const scroller: Locator = page.getByTestId("postmortem-scroller");
+    const thread: Locator = page.locator(
+      '[data-testid="postmortem-comment-thread"][data-thread-id="e0000000-0000-4000-8000-000000000001"]',
+    );
+    const words: Locator = editor(page)
+      .locator('[data-comment-thread="e0000000-0000-4000-8000-000000000001"]')
+      .first();
+
+    // Whether the words are wholly in the view the postmortem scrolls in.
+    const areWordsInView: () => Promise<boolean> =
+      async (): Promise<boolean> => {
+        return await words.evaluate((element: Element): boolean => {
+          const view: DOMRect = document
+            .querySelector('[data-testid="postmortem-scroller"]')!
+            .getBoundingClientRect();
+          const box: DOMRect = element.getBoundingClientRect();
+
+          return box.top >= view.top && box.bottom <= view.bottom;
+        });
+      };
+
+    const readToTheEnd: () => Promise<void> = async (): Promise<void> => {
+      await scroller.evaluate((element: Element): void => {
+        element.scrollTop = element.scrollHeight;
+      });
+      await expect.poll(areWordsInView).toBe(false);
+    };
+
+    // Read to the end: the words, near the top, are out of view; their thread is beside the end.
+    await readToTheEnd();
+    await expect(thread).toBeInViewport();
+
+    // Pressed on what it says - not its quote, nor a button.
+    await thread
+      .getByText("Do we know why the 95% disk alert did not page anyone?")
+      .click();
+
+    // Lit up as they come...
+    expect(
+      await words.evaluate((element: Element): number => {
+        return element.getAnimations().length;
+      }),
+    ).toBe(1);
+    await expect(thread).toHaveAttribute("data-active", "true");
+    // ...into view, the thread still beside them.
+    await expect.poll(areWordsInView).toBe(true);
+    await expect(thread).toBeInViewport();
+    await screenshot(page, "tab-full-screen-thread-words-shown", false);
+
+    // Away again, and its quote pressed while it is the open one: the words come back.
+    await readToTheEnd();
+    await thread.getByTestId("postmortem-comment-quote").click();
+
+    await expect.poll(areWordsInView).toBe(true);
+    await expect(thread).toHaveAttribute("data-active", "true");
+
+    // A press elsewhere in the postmortem lets the thread go.
+    await editor(page)
+      .getByText("Alert at 80% disk usage instead of 95%.")
+      .click();
+
+    await expect(thread).toHaveAttribute("data-active", "false");
+  });
+
+  test("Resolve and the ⋯ beside it look alike and answer the pointer alike: bare icons, washed grey under it", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+
+    const thread: Locator = page.locator(
+      '[data-testid="postmortem-comment-thread"][data-thread-id="e0000000-0000-4000-8000-000000000001"]',
+    );
+    const resolve: Locator = thread.getByTestId("postmortem-comment-resolve");
+    const more: Locator = thread
+      .getByRole("button", { name: "More actions" })
+      .first();
+
+    const fillOf: (locator: Locator) => Promise<string> = async (
+      locator: Locator,
+    ): Promise<string> => {
+      return await locator.evaluate((element: Element): string => {
+        return window.getComputedStyle(element).backgroundColor;
+      });
+    };
+
+    await expect(resolve).toHaveAccessibleName("Resolve");
+    // At rest, nothing behind either icon.
+    expect(await fillOf(resolve)).toBe("rgba(0, 0, 0, 0)");
+    expect(await fillOf(more)).toBe("rgba(0, 0, 0, 0)");
+
+    // Under the pointer, the same grey wash.
+    await resolve.hover();
+    await expect
+      .poll(async (): Promise<string> => {
+        return await fillOf(resolve);
+      })
+      .toBe("rgb(243, 244, 246)");
+
+    await more.hover();
+    await expect
+      .poll(async (): Promise<string> => {
+        return await fillOf(more);
+      })
+      .toBe("rgb(243, 244, 246)");
+
+    // The same box, so the two sit level: read in one frame.
+    const [resolveBox, moreBox] = await boxesInOneFrame([resolve, more]);
+
+    expect(resolveBox!.width).toBe(moreBox!.width);
+    expect(resolveBox!.height).toBe(moreBox!.height);
   });
 
   test("the words being read stay where they were on the screen, going in and coming out", async ({
@@ -1243,6 +1749,634 @@ test.describe("an incident's Postmortem page", () => {
     expect(looks.view).not.toBe("rgb(248, 249, 251)");
     expect(looks.bar).not.toBe("rgb(255, 255, 255)");
     await screenshot(page, "tab-full-screen-dark", false);
+  });
+
+  /*
+   * Print or Save as PDF (#13585): the browser's print dialog, which prints
+   * the postmortem alone. No dialog opens in a test: the page's
+   * window.print says beforeprint, as the browser does as its dialog opens,
+   * and closeThePrintDialog says afterprint, as it does once the dialog is
+   * closed. In between the page is drawn for paper - an A4 sheet's width,
+   * print media - and savePdf saves it as the dialog's Save as PDF does.
+   */
+  function printout(page: Page): Locator {
+    return page.getByTestId("postmortem-printout");
+  }
+
+  interface PictureAtPrint {
+    alt: string;
+    isDrawn: boolean;
+    width: number;
+  }
+
+  async function catchThePrintDialog(page: Page): Promise<void> {
+    await page.evaluate((): void => {
+      const shown: Window & {
+        printDialogsOpened?: number;
+        printDialogOpenedAt?: number;
+        picturesAtPrint?: Array<PictureAtPrint>;
+      } = window;
+
+      shown.printDialogsOpened = 0;
+      window.print = (): void => {
+        shown.printDialogsOpened = (shown.printDialogsOpened || 0) + 1;
+        shown.printDialogOpenedAt = performance.now();
+        window.dispatchEvent(new Event("beforeprint"));
+        // The printout's pictures as the dialog draws its sheets.
+        shown.picturesAtPrint = Array.from(
+          document.querySelectorAll<HTMLImageElement>(
+            '[data-testid="postmortem-printout"] img',
+          ),
+        ).map((picture: HTMLImageElement): PictureAtPrint => {
+          return {
+            alt: picture.alt,
+            isDrawn: picture.complete && picture.naturalWidth > 0,
+            width: picture.naturalWidth,
+          };
+        });
+      };
+    });
+  }
+
+  async function picturesAtPrint(page: Page): Promise<Array<PictureAtPrint>> {
+    return await page.evaluate((): Array<PictureAtPrint> => {
+      return (
+        (window as Window & { picturesAtPrint?: Array<PictureAtPrint> })
+          .picturesAtPrint || []
+      );
+    });
+  }
+
+  // The rich postmortem's picture, held on its way until the test lets it come.
+  async function holdThePicture(page: Page): Promise<() => void> {
+    let letItCome: () => void = (): void => {};
+    const held: Promise<void> = new Promise<void>(
+      (resolve: () => void): void => {
+        letItCome = resolve;
+      },
+    );
+
+    await page.route(
+      "**/pictures/disk-usage.svg",
+      async (route: Route): Promise<void> => {
+        await held;
+        await route.continue();
+      },
+    );
+
+    return (): void => {
+      letItCome();
+    };
+  }
+
+  const DISK_USAGE: string = "Disk usage on the primary, 08:00 to 10:00 UTC";
+
+  async function printDialogsOpened(page: Page): Promise<number> {
+    return await page.evaluate((): number => {
+      return (
+        (window as Window & { printDialogsOpened?: number })
+          .printDialogsOpened || 0
+      );
+    });
+  }
+
+  /*
+   * The page's own clock, and when the dialog opened by it: a wait read on it
+   * leaves out the test's own round trips and polls.
+   */
+  async function pageClock(page: Page): Promise<number> {
+    return await page.evaluate((): number => {
+      return performance.now();
+    });
+  }
+
+  async function printDialogOpenedAt(page: Page): Promise<number> {
+    return await page.evaluate((): number => {
+      return (
+        (window as Window & { printDialogOpenedAt?: number })
+          .printDialogOpenedAt ?? Number.NaN
+      );
+    });
+  }
+
+  // The browser's own Print (Ctrl+P, ⌘P on a Mac): its dialog says beforeprint as it opens.
+  async function pressTheBrowsersPrint(page: Page): Promise<void> {
+    await page.evaluate((): void => {
+      window.dispatchEvent(new Event("beforeprint"));
+    });
+  }
+
+  async function drawForPaper(page: Page): Promise<void> {
+    // An A4 sheet's width inside its margins (210mm less 16mm a side), at 96 dots an inch.
+    await page.setViewportSize({ width: 673, height: 952 });
+    await page.emulateMedia({ media: "print" });
+  }
+
+  async function closeThePrintDialog(page: Page): Promise<void> {
+    await page.evaluate((): void => {
+      window.dispatchEvent(new Event("afterprint"));
+    });
+    await page.emulateMedia({ media: "screen" });
+  }
+
+  // What a sheet shows of the page: the body's own children that are drawn.
+  async function onPaper(page: Page): Promise<Array<string>> {
+    return await page.evaluate((): Array<string> => {
+      return Array.from(document.body.children)
+        .filter((child: Element): boolean => {
+          return window.getComputedStyle(child).display !== "none";
+        })
+        .map((child: Element): string => {
+          return (
+            child.getAttribute("data-testid") || child.tagName.toLowerCase()
+          );
+        });
+    });
+  }
+
+  // Saved as the print dialog's Save as PDF saves it, beside the screenshots.
+  async function savePdf(page: Page, name: string): Promise<void> {
+    await fs.mkdir(SCREENSHOTS, { recursive: true });
+
+    const pdf: Buffer = await page.pdf({
+      path: path.join(SCREENSHOTS, `${name}.pdf`),
+      format: "A4",
+      preferCSSPageSize: true,
+      printBackground: true,
+    });
+
+    expect(pdf.subarray(0, 5).toString("latin1")).toBe("%PDF-");
+  }
+
+  test("Print or Save as PDF: the postmortem alone on paper, named after its incident - its facts, then what it says, without its comments - and the page as it was after", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page);
+
+    const pageTitle: string = await page.title();
+
+    await catchThePrintDialog(page);
+    await page.getByRole("button", { name: "More postmortem options" }).click();
+
+    const item: Locator = page.getByRole("menuitem", {
+      name: "Print or Save as PDF",
+    });
+
+    // Right after Download Markdown, and as tall as it: its words on one line.
+    const items: Array<string> = await page
+      .getByRole("menuitem")
+      .allTextContents();
+    expect(items.indexOf("Print or Save as PDF")).toBe(
+      items.indexOf("Download Markdown") + 1,
+    );
+    const [printBox, downloadBox] = await boxesInOneFrame([
+      item,
+      page.getByRole("menuitem", { name: "Download Markdown" }),
+    ]);
+    expect(printBox!.height).toBe(downloadBox!.height);
+    await screenshot(page, "tab-print-menu", false);
+
+    // Nothing is printed until it prints.
+    await expect(printout(page)).toHaveCount(0);
+    await item.click();
+    expect(await printDialogsOpened(page)).toBe(1);
+
+    // Behind the dialog the screen is as it was: the printout is never drawn on it.
+    await expect(printout(page)).toHaveCount(1);
+    await expect(printout(page)).toBeHidden();
+    await expect(editor(page)).toBeVisible();
+
+    // On paper, the postmortem alone, the page named after it: the name a PDF it saves takes.
+    await drawForPaper(page);
+    expect(await onPaper(page)).toEqual(["postmortem-printout"]);
+    await expect(page).toHaveTitle(
+      "Postmortem · INC-101 · Checkout API errors after Postgres disk filled up",
+    );
+    await expect(
+      printout(page).locator(".postmortem-printout-eyebrow"),
+    ).toHaveText("Postmortem · INC-101");
+    await expect(printout(page).getByRole("heading", { level: 1 })).toHaveText(
+      "Checkout API errors after Postgres disk filled up",
+    );
+
+    // The facts on the card, read off the incident.
+    const facts: Locator = printout(page).locator("[data-fact]");
+    await expect(facts.locator("dt")).toHaveText([
+      "Severity",
+      "Started",
+      "Time to acknowledge",
+      "Time to resolve",
+    ]);
+    await expect(facts.locator("dd").nth(0)).toHaveText("Critical");
+    await expect(facts.locator("dd").nth(2)).toHaveText("4 minutes");
+    await expect(facts.locator("dd").nth(3)).toHaveText("23 minutes");
+
+    // Then what it says, the words a thread is on as plain as the rest: no comments on paper.
+    const body: Locator = printout(page).locator(".postmortem-printout-body");
+    await expect(body.locator("h2")).toHaveText(["Summary", "Action items"]);
+    await expect(body.locator(":scope > p")).toHaveText(
+      "The primary Postgres node ran out of disk space at 09:12 UTC. Writes failed for 23 minutes, and the checkout API returned errors to about 4% of customers.",
+    );
+    await expect(body.locator("ol > li")).toHaveText([
+      "Alert at 80% disk usage instead of 95%.",
+      "Automate WAL archiving to object storage.",
+    ]);
+    await expect(
+      printout(page).locator(
+        "[data-comment-thread], button, input, [contenteditable]",
+      ),
+    ).toHaveCount(0);
+    await expect(printout(page)).not.toContainText("Do we know why");
+
+    await screenshot(page, "tab-print");
+    await savePdf(page, "tab-print");
+
+    // The dialog closed, printed or not: the page as it was.
+    await closeThePrintDialog(page);
+    await expect(printout(page)).toHaveCount(0);
+    await expect(page).toHaveTitle(pageTitle);
+    await expect(page.locator("html")).not.toHaveClass(/postmortem-printing/);
+    await expect(editor(page)).toBeVisible();
+    await expect(editor(page)).toHaveAttribute("contenteditable", "true");
+  });
+
+  test("the browser's own Print (Ctrl+P) prints it too, as it reads now - full screen and in dark mode, as dark words on white paper", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openWritten(page, "&theme=dark");
+
+    // Words just written, a person mentioned in them: printed before they are saved.
+    await editor(page)
+      .getByText(/Automate WAL archiving/)
+      .click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" Owner: @Bo");
+    await page
+      .getByRole("listbox", { name: "People to mention" })
+      .getByRole("option", { name: /Bob Jones/ })
+      .click();
+    await expect(
+      editor(page).locator(".collaborative-editor-mention"),
+    ).toContainText("Bob Jones");
+    await goFullScreen(page);
+
+    await pressTheBrowsersPrint(page);
+    await drawForPaper(page);
+    expect(await onPaper(page)).toEqual(["postmortem-printout"]);
+
+    const body: Locator = printout(page).locator(".postmortem-printout-body");
+    await expect(body.locator("ol > li").last()).toHaveText(
+      "Automate WAL archiving to object storage. Owner: @Bob Jones",
+    );
+    await expect(body.locator(".postmortem-printout-mention")).toHaveText(
+      "@Bob Jones",
+    );
+
+    /*
+     * White paper whatever the page's theme, and the printout from the
+     * sheet's top edge: not the page held still behind full screen.
+     */
+    const looks: {
+      paper: string;
+      scheme: string;
+      title: string;
+      words: string;
+      top: number;
+      left: number;
+    } = await page.evaluate(
+      (): {
+        paper: string;
+        scheme: string;
+        title: string;
+        words: string;
+        top: number;
+        left: number;
+      } => {
+        const shown: Element = document.querySelector(
+          '[data-testid="postmortem-printout"]',
+        )!;
+        const box: DOMRect = shown.getBoundingClientRect();
+
+        return {
+          paper: window.getComputedStyle(document.body).backgroundColor,
+          scheme: window.getComputedStyle(document.documentElement).colorScheme,
+          title: window.getComputedStyle(shown.querySelector("h1")!).color,
+          words: window.getComputedStyle(
+            shown.querySelector(".postmortem-printout-body p")!,
+          ).color,
+          top: box.top + window.scrollY,
+          left: box.left + window.scrollX,
+        };
+      },
+    );
+    expect(looks).toEqual({
+      paper: "rgb(255, 255, 255)",
+      scheme: "light",
+      title: "rgb(17, 24, 39)",
+      words: "rgb(31, 41, 55)",
+      top: 0,
+      left: 0,
+    });
+
+    await screenshot(page, "tab-print-dark");
+    await savePdf(page, "tab-print-dark");
+
+    // The dialog closed: still full screen, the words just written still there.
+    await closeThePrintDialog(page);
+    await expect(printout(page)).toHaveCount(0);
+    await expect(postmortemView(page)).toHaveAttribute(
+      "data-full-screen",
+      "true",
+    );
+    await expect(
+      editor(page).locator(".collaborative-editor-mention"),
+    ).toContainText("Bob Jones");
+  });
+
+  test("every kind of block prints as it reads: a table, tasks ticked or not, code, a quote, a picture, a link and bold words", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openTab(page, "&incident=1&note=rich");
+    await expect(editor(page)).toContainText("ran out of disk space");
+
+    await pressTheBrowsersPrint(page);
+    await drawForPaper(page);
+
+    const body: Locator = printout(page).locator(".postmortem-printout-body");
+    await expect(body.locator("h2")).toHaveText([
+      "Summary",
+      "Timeline",
+      "Root cause",
+      "Action items",
+    ]);
+    await expect(body.locator("strong")).toHaveText("4% of customers");
+    await expect(body.getByRole("link", { name: "runbook" })).toHaveAttribute(
+      "href",
+      "https://runbooks.acme.test/postgres-disk",
+    );
+
+    const table: Locator = body.locator("table");
+    await expect(table.locator("thead th")).toHaveText([
+      "Time (UTC)",
+      "What happened",
+    ]);
+    await expect(table.locator("tbody tr")).toHaveCount(3);
+    await expect(table.locator("tbody tr").first().locator("td")).toHaveText([
+      "09:12",
+      "The primary's disk filled up, and writes failed.",
+    ]);
+    await expect(body.locator("pre code")).toContainText(
+      "LOG:  archive command failed with exit code 1",
+    );
+    await expect(body.locator("blockquote")).toHaveText(
+      "The 95% disk alert went to a channel nobody watches at night.",
+    );
+    await expect(body.getByRole("img", { name: DISK_USAGE })).toHaveAttribute(
+      "src",
+      "/pictures/disk-usage.svg",
+    );
+    await expect
+      .poll(async (): Promise<number> => {
+        return await body
+          .getByRole("img", { name: DISK_USAGE })
+          .evaluate((picture: HTMLImageElement): number => {
+            return picture.naturalWidth;
+          });
+      })
+      .toBe(640);
+
+    // The tasks, each ticked or not; the one done is struck through.
+    const tasks: Locator = body.locator(".postmortem-printout-task");
+    await expect(tasks).toHaveText([
+      "✓Alert at 80% disk usage instead of 95%.",
+      "Automate WAL archiving to object storage.",
+      "Page the on-call engineer, not a channel, for disk alerts.",
+    ]);
+    expect(
+      await tasks.evaluateAll(
+        (
+          shown: Array<Element>,
+        ): Array<{ checked: string | null; box: string; line: string }> => {
+          return shown.map(
+            (
+              task: Element,
+            ): { checked: string | null; box: string; line: string } => {
+              return {
+                checked: task.getAttribute("data-checked"),
+                box: window.getComputedStyle(
+                  task.querySelector(".postmortem-printout-box")!,
+                ).backgroundColor,
+                line: window.getComputedStyle(task.querySelector("div")!)
+                  .textDecorationLine,
+              };
+            },
+          );
+        },
+      ),
+    ).toEqual([
+      { checked: "true", box: "rgb(79, 70, 229)", line: "line-through" },
+      { checked: "false", box: "rgba(0, 0, 0, 0)", line: "none" },
+      { checked: "false", box: "rgba(0, 0, 0, 0)", line: "none" },
+    ]);
+
+    // Everything inside the sheet: the long line of code wraps, the table fits.
+    expect(
+      await printout(page).evaluate((shown: Element): Array<string> => {
+        const edge: number = shown.getBoundingClientRect().right;
+
+        return Array.from(shown.querySelectorAll("*"))
+          .filter((inside: Element): boolean => {
+            return inside.getBoundingClientRect().right > edge + 0.5;
+          })
+          .map((inside: Element): string => {
+            return inside.tagName.toLowerCase();
+          });
+      }),
+    ).toEqual([]);
+
+    await screenshot(page, "tab-print-every-block");
+    await savePdf(page, "tab-print-every-block");
+  });
+
+  test("Print or Save as PDF waits for the postmortem's pictures, so none prints blank", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const letThePictureCome: () => void = await holdThePicture(page);
+
+    await openTab(page, "&incident=1&note=rich");
+    await expect(editor(page)).toContainText("ran out of disk space");
+    await catchThePrintDialog(page);
+    await page.getByRole("button", { name: "More postmortem options" }).click();
+    await page.getByRole("menuitem", { name: "Print or Save as PDF" }).click();
+
+    // Its picture is on its way: the dialog waits for it.
+    expect(await printDialogsOpened(page)).toBe(0);
+
+    letThePictureCome();
+
+    await expect
+      .poll(async (): Promise<number> => {
+        return await printDialogsOpened(page);
+      })
+      .toBe(1);
+    // Drawn the moment the printout went in.
+    expect(await picturesAtPrint(page)).toEqual([
+      { alt: DISK_USAGE, isDrawn: true, width: 640 },
+    ]);
+  });
+
+  test("a picture that never comes holds the dialog three seconds at most", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const letThePictureCome: () => void = await holdThePicture(page);
+
+    await openTab(page, "&incident=1&note=rich");
+    await expect(editor(page)).toContainText("ran out of disk space");
+    await catchThePrintDialog(page);
+    await page.getByRole("button", { name: "More postmortem options" }).click();
+
+    const pressedAt: number = await pageClock(page);
+    await page.getByRole("menuitem", { name: "Print or Save as PDF" }).click();
+
+    await expect
+      .poll(
+        async (): Promise<number> => {
+          return await printDialogsOpened(page);
+        },
+        { timeout: 6000 },
+      )
+      .toBe(1);
+
+    // From the press to the dialog, on the page's clock.
+    const waited: number = (await printDialogOpenedAt(page)) - pressedAt;
+    expect(waited).toBeGreaterThanOrEqual(2900);
+    expect(waited).toBeLessThan(5500);
+    // The rest of the postmortem prints all the same.
+    await expect(printout(page)).toContainText("ran out of disk space");
+
+    letThePictureCome();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  });
+
+  test("printed in the reader's language: German, and Persian right to left", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openTab(page, "&incident=1&lang=de");
+    await expect(editor(page)).toContainText("ran out of disk space");
+
+    await pressTheBrowsersPrint(page);
+    await drawForPaper(page);
+    await expect(
+      printout(page).locator(".postmortem-printout-eyebrow"),
+    ).toHaveText("Postmortem · INC-101");
+    await expect(printout(page).locator("[data-fact] dt")).toHaveText([
+      "Schweregrad",
+      "Begonnen",
+      "Zeit bis zur Bestätigung",
+      "Zeit bis zur Behebung",
+    ]);
+    await expect(printout(page).locator("[data-fact] dd").nth(2)).toHaveText(
+      "4 Minuten",
+    );
+    await screenshot(page, "tab-print-german");
+    await closeThePrintDialog(page);
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openTab(page, "&incident=1&lang=fa");
+    await expect(editor(page)).toContainText("ran out of disk space");
+    await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+
+    await pressTheBrowsersPrint(page);
+    await drawForPaper(page);
+    await expect(
+      printout(page).locator(".postmortem-printout-eyebrow"),
+    ).toContainText("گزارش پس از حادثه");
+    await expect(printout(page).locator("[data-fact] dt").first()).toHaveText(
+      "شدت",
+    );
+
+    // Right to left: the title and the first fact from the sheet's right edge.
+    const layout: {
+      direction: string;
+      sheet: number;
+      title: number;
+      first: number;
+      second: number;
+    } = await printout(page).evaluate(
+      (
+        shown: Element,
+      ): {
+        direction: string;
+        sheet: number;
+        title: number;
+        first: number;
+        second: number;
+      } => {
+        const facts: Array<Element> = Array.from(
+          shown.querySelectorAll("[data-fact]"),
+        );
+        const title: Element = shown.querySelector("h1")!;
+        const range: Range = document.createRange();
+
+        range.selectNodeContents(title);
+
+        return {
+          direction: window.getComputedStyle(shown).direction,
+          sheet: shown.getBoundingClientRect().right,
+          title: range.getBoundingClientRect().right,
+          first: facts[0]!.getBoundingClientRect().right,
+          second: facts[1]!.getBoundingClientRect().right,
+        };
+      },
+    );
+    expect(layout.direction).toBe("rtl");
+    expect(Math.abs(layout.sheet - layout.title)).toBeLessThan(1);
+    expect(Math.abs(layout.sheet - layout.first)).toBeLessThan(1);
+    expect(layout.second).toBeLessThan(layout.first);
+
+    await screenshot(page, "tab-print-persian");
+    await savePdf(page, "tab-print-persian");
+  });
+
+  test("someone who may only read it prints it too, from a phone", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openTab(page, "&incident=1&role=viewer");
+    await expect(editor(page)).toContainText("ran out of disk space");
+
+    await catchThePrintDialog(page);
+    await page.getByRole("button", { name: "More postmortem options" }).click();
+
+    const item: Locator = page.getByRole("menuitem", {
+      name: "Print or Save as PDF",
+    });
+    await expect(item).toBeVisible();
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "tab-print-menu-phone", false);
+
+    await item.click();
+    expect(await printDialogsOpened(page)).toBe(1);
+    await page.emulateMedia({ media: "print" });
+    expect(await onPaper(page)).toEqual(["postmortem-printout"]);
+    await expect(printout(page).getByRole("heading", { level: 1 })).toHaveText(
+      "Checkout API errors after Postgres disk filled up",
+    );
+    await expect(printout(page)).toContainText("ran out of disk space");
   });
 
   test("nothing written yet: the sections, a template, an AI draft or the timeline to start from", async ({
@@ -1645,7 +2779,7 @@ test.describe("Incidents -> Settings -> Postmortem Statuses", () => {
  * ships it (SuiteHelpers/FixtureLocalesBuild.js).
  */
 describePageLanguages({
-  languages: ["de"],
+  languages: ["de", "fa"],
   address: (language: string): string => {
     return `${PROJECT}/incidents/postmortems?page=list${language === "en" ? "" : `&lang=${language}`}`;
   },

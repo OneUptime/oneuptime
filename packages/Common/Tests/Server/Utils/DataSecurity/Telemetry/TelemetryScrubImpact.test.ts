@@ -82,11 +82,11 @@ function serve<T>(
   service: { findBy: (findBy: AnyFindBy) => Promise<Array<T>> },
   all: Array<T>,
 ): void {
-  jest
-    .spyOn(service as never, "findBy" as never)
-    .mockImplementation((async (): Promise<Array<T>> => {
-      return all;
-    }) as never);
+  jest.spyOn(service, "findBy").mockImplementation((async (): Promise<
+    Array<T>
+  > => {
+    return all;
+  }) as never);
 }
 
 function logMonitor(

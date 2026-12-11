@@ -262,7 +262,13 @@ const EVERYDAY_SECTION_TITLES: ReadonlyArray<string> = [
   "Workloads",
   // The pages a settings menu is mostly opened for.
   "Alerts & Notifications",
-  "Datastores",
+  /*
+   * OneUptime Health's parts, each a status tile on its Overview: what an
+   * admin opens the menu for (#13562). "Datastores" left this list with
+   * it, the one menu that had it: PostgreSQL, ClickHouse and Valkey are
+   * parts like the others now.
+   */
+  "Components",
   // Where an exception is dug into (an exception's own page).
   "Investigate",
   /*

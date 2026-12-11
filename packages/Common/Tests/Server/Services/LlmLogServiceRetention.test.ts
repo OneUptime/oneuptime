@@ -72,7 +72,7 @@ interface RetentionQuery {
 
 interface RepositoryBoundary {
   rows: Array<LlmLog>;
-  find: jest.SpyInstance;
+  find: jest.Spied<LlmLogServiceClass["_findBy"]>;
   deleteRows: Mock<(query: RetentionQuery) => Promise<DeleteResult>>;
 }
 
@@ -105,28 +105,31 @@ function installRepositoryBoundary(
   initialRows: Array<LlmLog>,
 ): RepositoryBoundary {
   const rows: Array<LlmLog> = [...initialRows];
-  const find: jest.SpyInstance = getJestSpyOn(
-    service,
-    "_findBy",
-  ).mockImplementation(
-    async (
-      request: FindBy<LlmLog>,
-      includeDeleted: boolean,
-    ): Promise<Array<LlmLog>> => {
-      expect(includeDeleted).toBe(true);
-      expect(request.props.isRoot).toBe(true);
-      expect(request.limit).toBe(OLDER_ROWS_PURGE_BATCH_SIZE);
-      expect(request.skip).toBe(0);
-      const cutoff: Date = queryCutoff(
-        request.query as unknown as RetentionQuery,
-      );
-      return rows
-        .filter((row: LlmLog): boolean => {
-          return Boolean(row.createdAt && row.createdAt < cutoff);
-        })
-        .slice(0, OLDER_ROWS_PURGE_BATCH_SIZE);
-    },
-  );
+  // _findBy is private: spied through a view of it, typed as it is.
+  const find: jest.Spied<LlmLogServiceClass["_findBy"]> = jest
+    .spyOn(
+      service as unknown as { _findBy: LlmLogServiceClass["_findBy"] },
+      "_findBy",
+    )
+    .mockImplementation(
+      async (
+        request: FindBy<LlmLog>,
+        includeDeleted?: boolean,
+      ): Promise<Array<LlmLog>> => {
+        expect(includeDeleted).toBe(true);
+        expect(request.props.isRoot).toBe(true);
+        expect(request.limit).toBe(OLDER_ROWS_PURGE_BATCH_SIZE);
+        expect(request.skip).toBe(0);
+        const cutoff: Date = queryCutoff(
+          request.query as unknown as RetentionQuery,
+        );
+        return rows
+          .filter((row: LlmLog): boolean => {
+            return Boolean(row.createdAt && row.createdAt < cutoff);
+          })
+          .slice(0, OLDER_ROWS_PURGE_BATCH_SIZE);
+      },
+    );
   const deleteRows: Mock<(query: RetentionQuery) => Promise<DeleteResult>> =
     jest.fn(async (query: RetentionQuery): Promise<DeleteResult> => {
       const cutoff: Date = queryCutoff(query);
@@ -196,7 +199,7 @@ describe("LlmLogService retention (#10828)", () => {
     setBillingEnabled(false);
 
     const service: LlmLogServiceClass = new LlmLogServiceClass();
-    const hardDeleteBy: jest.SpyInstance = getJestSpyOn(
+    const hardDeleteBy: jest.Spied<typeof service.hardDeleteBy> = jest.spyOn(
       service,
       "hardDeleteBy",
     );
@@ -228,7 +231,8 @@ describe("LlmLogService retention (#10828)", () => {
     setBillingEnabled(false);
 
     const service: LlmLogServiceClass = new LlmLogServiceClass();
-    const hardDeleteBy: jest.SpyInstance = getJestSpyOn(service, "hardDeleteBy")
+    const hardDeleteBy: jest.Spied<typeof service.hardDeleteBy> = jest
+      .spyOn(service, "hardDeleteBy")
       .mockResolvedValueOnce(4 as never)
       .mockResolvedValue(0 as never);
 
@@ -258,7 +262,7 @@ describe("LlmLogService retention (#10828)", () => {
     setBillingEnabled(false);
 
     const service: LlmLogServiceClass = new LlmLogServiceClass();
-    const hardDeleteBy: jest.SpyInstance = getJestSpyOn(
+    const hardDeleteBy: jest.Spied<typeof service.hardDeleteBy> = jest.spyOn(
       service,
       "hardDeleteBy",
     );

@@ -42,7 +42,7 @@ import CompatibleIngestService from "./CompatibleIngestService";
  *     one that holds more than LOKI_PUSH_MAX_ELEMENTS streams, entries,
  *     labels and structured metadata (or, in JSON, more than
  *     COMPATIBLE_JSON_MAX_VALUES values) - counted before it is decoded;
- *   - 503 when the queue cannot take it;
+ *   - 503 with a Retry-After when the queue cannot take it (#13079);
  *   - 429 with a Retry-After while OneUptime catches up
  *     (TelemetryIngestShedding): before the body is read, by the guard, or
  *     before anything is queued, as the guard answers it (#12291).
@@ -145,12 +145,19 @@ export default class LokiIngestService {
         CompatibleIngestFailureMapper.fromError(error, [LokiPushError]);
 
       if (failure) {
-        if (!res.headersSent) {
-          res
-            .status(failure.statusCode)
-            .type("text/plain")
-            .send(failure.message);
-        }
+        CompatibleIngestFailureMapper.answerFailure(
+          res,
+          failure,
+          (
+            response: ExpressResponse,
+            mapped: CompatibleIngestFailure,
+          ): void => {
+            response
+              .status(mapped.statusCode)
+              .type("text/plain")
+              .send(mapped.message);
+          },
+        );
 
         return;
       }

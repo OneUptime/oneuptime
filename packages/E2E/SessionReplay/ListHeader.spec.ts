@@ -188,28 +188,23 @@ test.describe("the session list's header", () => {
 
     await expectOneHeight(controls(page), 38);
 
-    const title: Box = await box(
+    const [title, ...controlBoxes] = await boxesInOneFrame([
       header(page).getByTestId("card-details-heading"),
-    );
+      ...controls(page),
+    ]);
     const centres: Array<number> = [];
 
-    for (const control of controls(page)) {
-      const found: Box = await box(control);
-
+    for (const found of controlBoxes) {
       centres.push(found.y + found.height / 2);
       /* On the title's line, not under it. */
-      expect(found.y).toBeLessThan(title.y + title.height);
-      expect(found.x).toBeGreaterThan(title.x + title.width);
+      expect(found.y).toBeLessThan(title!.y + title!.height);
+      expect(found.x).toBeGreaterThan(title!.x + title!.width);
     }
 
     expect(Math.max(...centres) - Math.min(...centres)).toBeLessThanOrEqual(1);
 
     /* Left to right, 12px apart. */
-    const [search, time, more] = await Promise.all(
-      controls(page).map((control: Locator): Promise<Box> => {
-        return box(control);
-      }),
-    );
+    const [search, time, more] = controlBoxes as [FrameBox, FrameBox, FrameBox];
 
     expect(Math.round(time!.x - (search!.x + search!.width))).toBe(12);
     expect(Math.round(more!.x - (time!.x + time!.width))).toBe(12);
@@ -274,11 +269,10 @@ test.describe("the session list's header", () => {
 
     expect(chips).toHaveLength(7);
 
-    const heights: Array<number> = [];
-
-    for (const chip of chips) {
-      heights.push(Math.round((await box(chip)).height));
-    }
+    const [rowBox, ...chipBoxes] = await boxesInOneFrame([row, ...chips]);
+    const heights: Array<number> = chipBoxes.map((found: FrameBox): number => {
+      return Math.round(found.height);
+    });
 
     expect(new Set(heights).size).toBe(1);
 
@@ -297,7 +291,7 @@ test.describe("the session list's header", () => {
       "Trigger",
       "Duration",
     ]);
-    expect(Math.round((await box(row)).height)).toBe(heights[0]!);
+    expect(Math.round(rowBox!.height)).toBe(heights[0]!);
   });
 
   test("a chip with a value stands where the empty ones do, and the row grows by no pixel", async ({
@@ -325,19 +319,30 @@ test.describe("the session list's header", () => {
      * (truncate); on the line's baseline that sat it 1px below its
      * neighbours, and its place stood 27px tall.
      */
-    const tops: Array<number> = [];
-    const heights: Array<number> = [];
-
-    for (const chip of await row.getByTestId("filter-chip").all()) {
-      const found: Box = await box(chip);
-
-      tops.push(found.y);
-      heights.push(found.height);
-    }
-
-    for (const place of await row.locator(":scope > div").all()) {
-      heights.push((await box(place)).height);
-    }
+    const chipLocators: Array<Locator> = await row
+      .getByTestId("filter-chip")
+      .all();
+    const placeLocators: Array<Locator> = await row
+      .locator(":scope > div")
+      .all();
+    const [rowAfter, ...restBoxes] = await boxesInOneFrame([
+      row,
+      ...chipLocators,
+      ...placeLocators,
+    ]);
+    const chipBoxes: Array<FrameBox> = restBoxes.slice(0, chipLocators.length);
+    const placeBoxes: Array<FrameBox> = restBoxes.slice(chipLocators.length);
+    const tops: Array<number> = chipBoxes.map((found: FrameBox): number => {
+      return found.y;
+    });
+    const heights: Array<number> = [
+      ...chipBoxes.map((found: FrameBox): number => {
+        return found.height;
+      }),
+      ...placeBoxes.map((found: FrameBox): number => {
+        return found.height;
+      }),
+    ];
 
     expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(0.5);
     expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(
@@ -350,9 +355,9 @@ test.describe("the session list's header", () => {
      * the same markup and styles both times. The 27 pixels this guards
      * against still fail.
      */
-    expect(
-      Math.abs((await box(row)).height - emptyRow.height),
-    ).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(rowAfter!.height - emptyRow.height)).toBeLessThanOrEqual(
+      0.5,
+    );
   });
 
   /*

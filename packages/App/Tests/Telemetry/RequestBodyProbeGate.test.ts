@@ -71,19 +71,19 @@ import { ONE_TIME_CODE_STEP_NOT_RUN_MESSAGE } from "../../FeatureSet/Telemetry/U
 
 /*
  * AN API STEP WHOSE BODY ONLY A NEWER PROBE SENDS GOES ONLY TO SUCH A
- * PROBE (issue #10737).
+ * PROBE (issues #10737, #13123).
  *
- * A custom probe of 17.2.0 or before reads every body as a JSON object, so
- * a check whose body is an array or a single value failed with "Expected
- * JSONObject, but got JSONArray", which said nothing of the probe being too
- * old. Such a probe does not declare anyRequestBody: the server keeps the
- * step from it and writes the step's result itself, offline, with a
- * sentence saying to update the probe. A probe that declares it, and a
- * global probe - OneUptime's own, always current - are handed every step.
+ * A probe (custom or global) of 17.2.0 or before reads every body as a JSON
+ * object, so a check whose body is an array or a single value failed with
+ * "Expected JSONObject, but got JSONArray", which said nothing of the probe
+ * being too old. Such a probe does not declare anyRequestBody: the server
+ * keeps the step from it and writes the step's result itself, offline, with
+ * a sentence saying to update the probe. Any probe that declares it is
+ * handed every step.
  *
  * The gate is run as the route runs it, with every need (ProbeStepNeeds).
- * The probe lookup and the queue are mocked: what is pinned here is which
- * steps go out, and what the result written for the others says.
+ * The queue is mocked: what is pinned here is which steps go out, and what
+ * the result written for the others says.
  */
 
 type AnyMock = Mock<(...args: Array<any>) => any>;
@@ -346,13 +346,9 @@ describe("a custom probe too old to send such a body", () => {
         PROBE_BEFORE_ANY_BODY,
       );
 
-      // A monitor with no step left is not handed out.
+      // A monitor with no step left is not handed out, without any DB probe lookup (#13123).
       expect(handed).toEqual([]);
-      expect(probeService.findOneById).toHaveBeenCalledWith({
-        id: PROBE_ID,
-        select: { isGlobalProbe: true },
-        props: { isRoot: true },
-      });
+      expect(probeService.findOneById).not.toHaveBeenCalled();
 
       const jobs: Array<QueuedJob> = queuedJobs();
 
@@ -491,15 +487,33 @@ describe("a text body (#10736)", () => {
   });
 });
 
-describe("a global probe", () => {
-  test("is handed every step: OneUptime's own probes are current", async () => {
+describe("a global probe (#13123)", () => {
+  test("too old to send a non-object body: step is kept and fails offline saying to update the probe", async () => {
     probeService.findOneById.mockResolvedValue(probe(true) as never);
 
     const item: Monitor = monitor([apiStep("[1]")]);
 
-    expect(await handOut([item], PROBE_BEFORE_ANY_BODY)).toEqual([item]);
+    expect(await handOut([item], PROBE_BEFORE_ANY_BODY)).toEqual([]);
+    expect(probeService.findOneById).not.toHaveBeenCalled();
+
+    const jobs: Array<QueuedJob> = queuedJobs();
+
+    expect(jobs).toHaveLength(1);
+    expect(readBack(jobs[0]!).isOnline).toBe(false);
+    expect(readBack(jobs[0]!).failureCause).toBe(
+      REQUEST_BODY_STEP_NOT_RUN_MESSAGE,
+    );
+  });
+
+  test("that declares anyRequestBody is handed the step untouched", async () => {
+    probeService.findOneById.mockResolvedValue(probe(true) as never);
+
+    const item: Monitor = monitor([apiStep("[1]")]);
+
+    expect(await handOut([item], CURRENT_PROBE)).toEqual([item]);
     expect(stepIds(item)).toHaveLength(1);
     expect(queue.addProbeIngestJob).not.toHaveBeenCalled();
+    expect(probeService.findOneById).not.toHaveBeenCalled();
   });
 });
 

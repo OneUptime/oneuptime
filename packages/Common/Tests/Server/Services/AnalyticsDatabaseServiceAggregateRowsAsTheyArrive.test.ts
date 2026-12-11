@@ -21,6 +21,7 @@ import AggregateBy from "../../../Server/Types/AnalyticsDatabase/AggregateBy";
 import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 import { ClickHouseError } from "@clickhouse/client";
 import { Readable } from "stream";
+import zlib from "zlib";
 import {
   afterEach,
   beforeEach,
@@ -190,6 +191,7 @@ interface SentRead {
   format?: unknown;
   query_params?: unknown;
   clickhouse_settings?: unknown;
+  decompress_response_stream?: boolean;
 }
 
 let service: AnalyticsDatabaseService<MetricLikeModel>;
@@ -320,9 +322,81 @@ describe("AnalyticsDatabaseService.aggregateBy grouped by attribute keys", () =>
 
     expect(sent).toHaveLength(1);
     expect(sent[0]!.how).toBe("exec");
+    expect(sent[0]!.decompress_response_stream).toBe(false);
     expect(sent[0]!.query).toBe(
       `${groupedStatement().query}\nFORMAT JSONCompactEachRowWithNames`,
     );
+  });
+
+  test("decompresses gzipped exec responses itself and recovers a buffered 26.x trailing error (#11983)", async () => {
+    const gzBody: Buffer = zlib.gzipSync(
+      Buffer.from(eachRowBody(rows), "utf8"),
+    );
+    (
+      service as unknown as { databaseClient: { exec: unknown } }
+    ).databaseClient.exec = async (): Promise<unknown> => {
+      return {
+        query_id: "exec-gzip",
+        response_headers: { "content-encoding": "gzip" },
+        stream: Readable.from([
+          gzBody.subarray(0, Math.floor(gzBody.length / 2)),
+          gzBody.subarray(Math.floor(gzBody.length / 2)),
+        ]),
+      };
+    };
+
+    const streamed: AggregatedResult = await service.aggregateBy(aggregateBy());
+    const whole: AggregatedResult = await asOneDocument(aggregateBy());
+    expect(streamed).toEqual(whole);
+
+    // Gzipped 26.x __exception__ block buffered on a destroyed Readable -> ClickHouseError (not ECONNRESET / 503).
+    const tag: string = "tag11983abcdefgh";
+    const errText: string =
+      "Code: 395. DB::Exception: boom after rows. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO) (version 26.7.38.18 (official build))";
+    const block: string = `\r\n__exception__\r\n${tag}\r\n${errText}\n${errText.length + 1} ${tag}\r\n__exception__\r\n`;
+    const failingGz: Buffer = zlib.gzipSync(
+      Buffer.from(eachRowBody(rows.slice(0, 100)) + block, "utf8"),
+    );
+
+    (
+      service as unknown as { databaseClient: { exec: unknown } }
+    ).databaseClient.exec = async (): Promise<unknown> => {
+      const stream: Readable = new Readable({
+        read(): void {
+          // Driven by pushes below.
+        },
+      });
+      stream.push(failingGz);
+      stream.destroy(
+        Object.assign(new Error("aborted"), { code: "ECONNRESET" }),
+      );
+
+      return {
+        query_id: "exec-gzip-err",
+        response_headers: {
+          "content-encoding": "gzip",
+          "x-clickhouse-exception-tag": tag,
+        },
+        stream,
+      };
+    };
+
+    const seenRows: Array<JSONObject> = [];
+    const error: unknown = await failureOf(() => {
+      return service.readRowsAsTheyArrive({
+        statement: "SELECT 1",
+        onRow: (row: JSONObject): void => {
+          seenRows.push(row);
+        },
+      });
+    });
+
+    expect(error).toBeInstanceOf(ClickHouseError);
+    expect((error as ClickHouseError).code).toBe("395");
+    expect((error as ClickHouseError).type).toBe(
+      "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO",
+    );
+    expect(seenRows).toEqual([]);
   });
 
   test("is sent as executeQuery sends a read: the same parameters and settings", async () => {

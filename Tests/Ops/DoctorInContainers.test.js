@@ -870,7 +870,7 @@ describe("the Valkey check, run by sh in the valkey container", () => {
         "valkey",
         "fix",
         "Valkey does not answer inside its container, so OneUptime cannot queue its work.",
-        "Read its log with npm run logs --services=valkey.",
+        "Read its log with npm run logs -- valkey.",
         ["refused"],
       ),
     );

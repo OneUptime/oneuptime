@@ -15,7 +15,7 @@ import { ProbeStepNeed } from "./ProbeStepGate";
  * PROBE (OneUptime issue #10737).
  *
  * Since #9737 an API monitor's body can be any JSON value, and since
- * #10736 text sent as written. A custom probe from before
+ * #10736 text sent as written. A probe from before
  * FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY reads every body as a JSON
  * object (JSONFunctions.parseJSONObject): it fails a check whose body is an
  * array or a single value with "Expected JSONObject, but got JSONArray",

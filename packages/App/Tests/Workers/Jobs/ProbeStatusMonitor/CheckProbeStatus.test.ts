@@ -1,8 +1,12 @@
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import BadDataException from "Common/Types/Exception/BadDataException";
+import ExceptionMessages from "Common/Types/Exception/ExceptionMessages";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
+import CronRunReport from "../../../../FeatureSet/Workers/Utils/CronRunReport";
 import fs from "fs";
 import path from "path";
 
@@ -21,7 +25,10 @@ import path from "path";
  * and the real one loads the monitor pipeline.
  */
 
-type CronHandler = () => Promise<void>;
+type CronHandler = (
+  deadline?: JobDeadline,
+  report?: CronRunReport,
+) => Promise<void>;
 
 interface CronRegistration {
   options: { schedule: string; runOnStartup: boolean };
@@ -104,11 +111,13 @@ jest.mock("Common/Server/Utils/Monitor/ProbeStatusMonitorEvaluator", () => {
   };
 });
 
+import Redis from "Common/Server/Infrastructure/Redis";
 import { SemaphoreLockTimeoutError } from "Common/Server/Infrastructure/Semaphore";
 import MonitorService from "Common/Server/Services/MonitorService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import logger from "Common/Server/Utils/Logger";
 import ProbeStatusMonitorEvaluator from "Common/Server/Utils/Monitor/ProbeStatusMonitorEvaluator";
+import TelemetryQueueService from "../../../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
 import { MONITOR_SWEEP_BATCH_SIZE } from "../../../../FeatureSet/Workers/Utils/MonitorSweep";
 
 // Imported for its side effect: RunCron (mocked above) records the handler.
@@ -125,9 +134,11 @@ const projectService: { getActiveProjectStatusQuery: jest.Mock } =
   ProjectService as unknown as { getActiveProjectStatusQuery: jest.Mock };
 const evaluateMonitor: jest.Mock =
   ProbeStatusMonitorEvaluator.evaluateMonitor as unknown as jest.Mock;
-const mockedLogger: { error: jest.Mock } = logger as unknown as {
-  error: jest.Mock;
-};
+const mockedLogger: { debug: jest.Mock; error: jest.Mock } =
+  logger as unknown as {
+    debug: jest.Mock;
+    error: jest.Mock;
+  };
 
 // Sentinels for the gates the job spreads into its query.
 const ENABLED_MONITOR_QUERY: Record<string, unknown> = {
@@ -157,7 +168,7 @@ function findByCall(index: number): FindByArgs {
   return monitorService.findBy.mock.calls[index]![0] as FindByArgs;
 }
 
-async function runTick(): Promise<void> {
+async function runTick(report?: CronRunReport): Promise<void> {
   const registration: CronRegistration | undefined =
     mockRegistrations[JOB_NAME];
 
@@ -165,7 +176,11 @@ async function runTick(): Promise<void> {
     throw new Error(`${JOB_NAME} did not register a cron handler.`);
   }
 
-  await registration.handler();
+  if (report) {
+    await registration.handler(JobDeadline.none(), report);
+  } else {
+    await registration.handler();
+  }
 }
 
 function evaluatedIds(): Array<string> {
@@ -311,5 +326,105 @@ describe("ProbeStatusMonitor:CheckProbeStatus", () => {
 
     expect(monitorService.findBy).not.toHaveBeenCalled();
     expect(evaluateMonitor).not.toHaveBeenCalled();
+  });
+
+  test("inline fallback reports real evaluation failures to the run's report and ignores expected refusals (#13243)", async () => {
+    const first: Monitor = monitorNumber(1);
+    const second: Monitor = monitorNumber(2);
+    const third: Monitor = monitorNumber(3);
+
+    monitorService.findBy.mockResolvedValueOnce([first, second, third]);
+    evaluateMonitor.mockImplementation(async (monitor: Monitor) => {
+      if (monitor.id!.toString() === first.id!.toString()) {
+        throw new BadDataException(ExceptionMessages.MonitorArchived);
+      }
+
+      if (monitor.id!.toString() === second.id!.toString()) {
+        throw new Error("probe lookup failed");
+      }
+    });
+
+    const report: CronRunReport = new CronRunReport();
+    await runTick(report);
+
+    expect(evaluateMonitor).toHaveBeenCalledTimes(3);
+    expect(
+      mockedLogger.debug.mock.calls.some((call: Array<unknown>): boolean => {
+        return (
+          typeof call[0] === "string" &&
+          call[0].includes(first.id!.toString()) &&
+          call[0].includes(ExceptionMessages.MonitorArchived)
+        );
+      }),
+    ).toBe(true);
+    expect(
+      mockedLogger.error.mock.calls.some((call: Array<unknown>): boolean => {
+        return (
+          typeof call[0] === "string" && call[0].includes(first.id!.toString())
+        );
+      }),
+    ).toBe(false);
+    expect(report.getFailure()?.message).toBe(
+      "1 of 3 monitors failed, the first: probe lookup failed",
+    );
+  });
+
+  test("inline fallback stops starting new evaluations when the sweep lock is lost mid-page (#13243)", async () => {
+    const lockHandle: { isAcquired: boolean } = { isAcquired: true };
+    mockLock.mockResolvedValueOnce(lockHandle);
+
+    monitorService.findBy.mockResolvedValueOnce([
+      monitorNumber(1),
+      monitorNumber(2),
+      monitorNumber(3),
+      monitorNumber(4),
+    ]);
+    evaluateMonitor.mockImplementation(async () => {
+      lockHandle.isAcquired = false;
+      throw new Error("boom after lock loss");
+    });
+
+    const report: CronRunReport = new CronRunReport();
+    await runTick(report);
+
+    expect(evaluateMonitor).toHaveBeenCalledTimes(1);
+    expect(report.getFailure()?.message).toBe(
+      "1 of 1 monitors failed, the first: boom after lock loss",
+    );
+  });
+
+  test("falls back to inline evaluation and reports failures when bulk queue dispatch rejects (#13243)", async () => {
+    const first: Monitor = monitorNumber(1);
+    first.projectId = new ObjectID("project-1");
+    const second: Monitor = monitorNumber(2);
+    second.projectId = new ObjectID("project-1");
+
+    const redisSpy: jest.SpyInstance = jest
+      .spyOn(Redis, "isConnected")
+      .mockReturnValue(true);
+    const bulkSpy: jest.SpyInstance = jest
+      .spyOn(TelemetryQueueService, "addMonitorSweepEvaluationJobsBulk")
+      .mockRejectedValue(new Error("queue down"));
+
+    try {
+      monitorService.findBy.mockResolvedValueOnce([first, second]);
+      evaluateMonitor.mockImplementation(async (monitor: Monitor) => {
+        if (monitor.id!.toString() === second.id!.toString()) {
+          throw new Error("inline eval failed");
+        }
+      });
+
+      const report: CronRunReport = new CronRunReport();
+      await runTick(report);
+
+      expect(bulkSpy).toHaveBeenCalledTimes(1);
+      expect(evaluateMonitor).toHaveBeenCalledTimes(2);
+      expect(report.getFailure()?.message).toBe(
+        "1 of 2 monitors failed, the first: inline eval failed",
+      );
+    } finally {
+      redisSpy.mockRestore();
+      bulkSpy.mockRestore();
+    }
   });
 });

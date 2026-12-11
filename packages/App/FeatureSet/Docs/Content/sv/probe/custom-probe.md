@@ -450,6 +450,8 @@ Gränserna som en syntetisk monitor körs inom (hur många samtidigt, deras minn
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Högsta antal oskickade pollresultat för nätverksenheter i sondens minne när OneUptime är upptaget, från 1 till 20000. |
 | `PROBE_SEND_RECENT_LOGS` | `true` | Sätt till `false` för att inte skicka något av varningarna och felen som sonden loggar, tillfällena den inte kunde nå OneUptime eller dess startinställningar när den hör av sig: de stannar i dess egen logg. Se [Vad en sond skickar när den hör av sig](#vad-en-sond-skickar-när-den-hör-av-sig). |
 
+For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.
+
 ### Nätverks-discovery
 
 | Variabel | Standard | Vad den gör |
@@ -564,6 +566,8 @@ En sond som når internet kontrollerar att den fortfarande gör det när den sta
 - håller inne resultaten av sina misslyckade kontroller av offentliga adresser tills den når webbplatserna igen, som OneUptime Clouds sonder gör, så att deras monitorer behåller sin status i stället för att alla gå ned på en gång. En misslyckad kontroll frågar webbplatserna igen, så inhållandet börjar redan med den första. Kontroller av privata adresser (RFC 1918-, CGNAT- och IPv6 unique-local-adresser, namn med en enda etikett, namn som slutar på `.local` eller `.internal`, och namn som slås upp till sådana adresser) rapporteras fortfarande, och det gör även varje körning med Testa monitor.
 
 Sätt `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` för att rapportera varje misslyckad kontroll som den är. En sond som inte har nått någon av de här webbplatserna sedan den startade, till exempel en i ett air-gapped nätverk, håller aldrig inne ett resultat: den rapporterar varje kontroll som den alltid har gjort.
+
+For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
 
 När mer än en sond kontrollerar samma monitorer pekar OneUptime också ut en sond som misslyckas med det som de andra klarar: mer än 80 % av dess kontroller av minst 10 monitorer som en annan sond såg uppe de senaste 10 minuterna. OneUptime-hälsa säger det, och en anpassad sonds sida under **Andra sonder**.
 

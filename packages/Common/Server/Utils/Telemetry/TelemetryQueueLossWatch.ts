@@ -1,6 +1,7 @@
 import { QueueName } from "../../Infrastructure/Queue";
 import Redis from "../../Infrastructure/Redis";
 import logger from "../Logger";
+import { withTimeout } from "../Timeout";
 import TelemetryIngestBacklog from "./TelemetryIngestBacklog";
 import TelemetryIngestLoss, {
   TelemetryIngestLossReason,
@@ -172,28 +173,6 @@ function newEpochAt(now: Date): string {
   return `${now.toISOString()} ${ObjectID.generate().toString()}`;
 }
 
-async function withTimeout<T>(operation: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-
-  const timeout: Promise<never> = new Promise<never>(
-    (_resolve: (value: never) => void, reject: (err: Error) => void) => {
-      timer = setTimeout(() => {
-        reject(
-          new Error(`The ingest queue did not answer within ${ms}\u00a0ms.`),
-        );
-      }, ms);
-    },
-  );
-
-  try {
-    return await Promise.race([operation, timeout]);
-  } finally {
-    if (timer) {
-      clearTimeout(timer);
-    }
-  }
-}
-
 export class TelemetryQueueLossWatch {
   private lastLook: LastQueueLook | null = null;
   private readonly store: QueueEpochStore;
@@ -220,7 +199,13 @@ export class TelemetryQueueLossWatch {
     let seen: SeenQueue;
 
     try {
-      seen = await withTimeout(this.look(now), this.lookTimeoutMs);
+      seen = await withTimeout({
+        what: "The ingest queue",
+        timeoutInMs: this.lookTimeoutMs,
+        run: (): Promise<SeenQueue> => {
+          return this.look(now);
+        },
+      });
     } catch (err) {
       logger.warn(
         "TelemetryQueueLossWatch: could not look at the ingest queue. No verdict until the next heartbeat.",

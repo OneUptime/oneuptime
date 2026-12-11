@@ -273,17 +273,37 @@ describe("the probe's page", () => {
     },
   );
 
-  test("a global probe is never flagged: OneUptime updates its own probes", async () => {
-    for (const reportedVersion of [undefined, "9.0.0", "16.0.0"]) {
+  test("a global probe is judged by the release it reports, and never flagged when it reports none (#13123)", async () => {
+    // Reporting no release: Unknown, never flagged.
+    await draw(probe({ reportedVersion: undefined, isGlobalProbe: true }));
+    expect(screen.queryByTestId(PROBE_UPDATE_TEST_ID)).not.toBeInTheDocument();
+    expect(textOf(PROBE_VERSION_TEST_ID)).not.toContain("Older than");
+    cleanup();
+
+    // Reporting an older release: flagged with older-than-server and missed features.
+    for (const reportedVersion of ["9.0.0", "16.0.0"]) {
       await draw(probe({ reportedVersion, isGlobalProbe: true }));
 
-      expect([
-        reportedVersion,
-        screen.queryByTestId(PROBE_UPDATE_TEST_ID),
-      ]).toEqual([reportedVersion, null]);
+      expect(textOf(PROBE_VERSION_TEST_ID)).toContain(reportedVersion);
+      expect(textOf(PROBE_OLDER_THAN_SERVER_TEST_ID)).toBe(OLDER_SENTENCE);
+      expect(textOf(PROBE_TOO_OLD_FOR_ONE_TIME_CODES_TEST_ID)).toBe(
+        ONE_TIME_CODES_SENTENCE,
+      );
 
       cleanup();
     }
+
+    // Reporting this OneUptime's release: not flagged.
+    await draw(probe({ reportedVersion: SERVER, isGlobalProbe: true }));
+    expect(screen.queryByTestId(PROBE_UPDATE_TEST_ID)).not.toBeInTheDocument();
+    cleanup();
+
+    // Reporting a newer release: says it runs ahead.
+    await draw(probe({ reportedVersion: "18.0.0", isGlobalProbe: true }));
+    expect(textOf(PROBE_NEWER_THAN_SERVER_TEST_ID)).toBe(
+      `This probe runs 18.0.0, newer than this OneUptime (${SERVER}). Update OneUptime, or start the probe again from oneuptime/probe:${SERVER}.`,
+    );
+    cleanup();
   });
 });
 

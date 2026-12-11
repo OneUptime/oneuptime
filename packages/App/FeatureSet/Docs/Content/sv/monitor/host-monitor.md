@@ -268,6 +268,7 @@ Frågan har ingen gruppering under **Gruppera efter**. Varje kontroll läser då
 ## Nästa steg
 
 :::cards
+- [Värdar utan agent](/docs/telemetry/hosts-agentless): Övervaka Linux-, Windows-, SNMP- eller bare-metal BMC-värdar från en sond utan agent.
 - [OpenTelemetry-collector på värden](/docs/telemetry/host-otel-collector): Installera och konfigurera collectorn som den här monitorn läser.
 - [Server- / VM-övervakning](/docs/monitor/server-monitor): Monitorn för maskiner som en agent skickar till.
 - [Metrikövervakning](/docs/monitor/metrics-monitor): Varna på vilket mätvärde som helst, över värdar och tjänster.

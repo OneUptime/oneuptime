@@ -1,0 +1,62 @@
+{
+  /*
+   * A part of tsconfig.tests.json that `npm run compile-tests`
+   * (Scripts/compile-tests.js) type-checks on its own: the tests in
+   * Tests/App/Dashboard whose names start with Sec to Ses, and the frontend
+   * sources they import. The other names are in the other
+   * tsconfig.tests.app-dashboard-*.json parts, which PARTS in
+   * Scripts/compile-tests.js lists, and every other Tests/App test is in
+   * tsconfig.tests.app-rest.json, which leaves out every name that starts
+   * with a capital. Tests/App/Dashboard is one directory of some 3,400
+   * tests, so the lines are drawn by name; TypeScript's globs know * and ?,
+   * not ranges, so each prefix is listed. Why the program is checked in
+   * parts, and how much of its heap each part used when the lines were
+   * drawn: Scripts/compile-tests.js.
+   *
+   * Everything but "include" is inherited, so these tests are held to
+   * exactly the rules of the whole program.
+   */
+  "extends": "./tsconfig.tests.json",
+  "include": [
+    "Tests/App/Dashboard/Sec*.ts",
+    "Tests/App/Dashboard/Sec*.tsx",
+    "Tests/App/Dashboard/Sed*.ts",
+    "Tests/App/Dashboard/Sed*.tsx",
+    "Tests/App/Dashboard/See*.ts",
+    "Tests/App/Dashboard/See*.tsx",
+    "Tests/App/Dashboard/Sef*.ts",
+    "Tests/App/Dashboard/Sef*.tsx",
+    "Tests/App/Dashboard/Seg*.ts",
+    "Tests/App/Dashboard/Seg*.tsx",
+    "Tests/App/Dashboard/Seh*.ts",
+    "Tests/App/Dashboard/Seh*.tsx",
+    "Tests/App/Dashboard/Sei*.ts",
+    "Tests/App/Dashboard/Sei*.tsx",
+    "Tests/App/Dashboard/Sej*.ts",
+    "Tests/App/Dashboard/Sej*.tsx",
+    "Tests/App/Dashboard/Sek*.ts",
+    "Tests/App/Dashboard/Sek*.tsx",
+    "Tests/App/Dashboard/Sel*.ts",
+    "Tests/App/Dashboard/Sel*.tsx",
+    "Tests/App/Dashboard/Sem*.ts",
+    "Tests/App/Dashboard/Sem*.tsx",
+    "Tests/App/Dashboard/Sen*.ts",
+    "Tests/App/Dashboard/Sen*.tsx",
+    "Tests/App/Dashboard/Seo*.ts",
+    "Tests/App/Dashboard/Seo*.tsx",
+    "Tests/App/Dashboard/Sep*.ts",
+    "Tests/App/Dashboard/Sep*.tsx",
+    "Tests/App/Dashboard/Seq*.ts",
+    "Tests/App/Dashboard/Seq*.tsx",
+    "Tests/App/Dashboard/Ser*.ts",
+    "Tests/App/Dashboard/Ser*.tsx",
+    "Tests/App/Dashboard/Ses*.ts",
+    "Tests/App/Dashboard/Ses*.tsx",
+    // jest runs it before every test file (setupFilesAfterEnv), so the
+    // global types it brings in belong to every part, not only to the one
+    // whose include happens to match it.
+    "Tests/jest.setup.ts",
+    "Typings/**/*.d.ts",
+    "UI/index.d.ts"
+  ]
+}

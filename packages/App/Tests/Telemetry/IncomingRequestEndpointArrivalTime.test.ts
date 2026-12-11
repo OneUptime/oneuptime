@@ -352,6 +352,7 @@ describe("Incoming Request endpoint records the arrival time", () => {
     expect(refusal).toBeInstanceOf(ServiceUnavailableException);
     expect(refusal.code).toBe(503);
     expect(refusal.message).toBe(INCOMING_REQUEST_NOT_QUEUED_MESSAGE);
+    expect(refusal.retryAfterSeconds).toBe(5);
   });
 
   test("a request without a secret key records nothing and queues nothing", async () => {

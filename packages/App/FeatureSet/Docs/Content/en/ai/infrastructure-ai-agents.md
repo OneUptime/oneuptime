@@ -93,7 +93,7 @@ On a cloud account, `cloud whoami` shows the account the Cloud AI agent acts in 
 
 ## Installing an AI agent
 
-Every resource AI agent is the same image, `oneuptime/resource-ai-agent:release`. Beside a collector or on a host, it needs nothing in the dashboard: once it runs, it registers with OneUptime and shows up on the resource's AI agent page within a minute. A cloud account's runs in the account, from one command the account's page writes for it (see [In a cloud account](#in-a-cloud-account)).
+Every resource AI agent is the same image, `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`. Beside a collector or on a host, it needs nothing in the dashboard: once it runs, it registers with OneUptime and shows up on the resource's AI agent page within a minute. A cloud account's runs in the account, from one command the account's page writes for it (see [In a cloud account](#in-a-cloud-account)).
 
 ### Next to a collector
 
@@ -126,7 +126,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `DOCKER_HOST_NAME` must be the name the Docker Agent reports. The Docker and Podman installers take `--no-ai-agent` (or `ONEUPTIME_INSTALL_AI_AGENT=false`) to leave the AI agent out, and so does the Docker Swarm installer. To run a collector without it later, delete its AI agent service from `docker-compose.yml`, or `docker rm -f` its container.

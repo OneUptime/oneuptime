@@ -511,6 +511,8 @@
   "Copy failed": "복사 실패",
   "Hide": "숨기기",
   "Pages in this section": "이 섹션의 페이지",
+  "Collapse sidebar": "사이드바 접기",
+  "Expand sidebar": "사이드바 펼치기",
   "Navigate to": "이동",
   "Navigation": "탐색",
   "markdownCallouts": {

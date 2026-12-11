@@ -129,6 +129,16 @@ export class Service extends ProjectReferencesService<Model> {
     aiRunId?: ObjectID | undefined;
     // Posted to Slack and Microsoft Teams too (FeedWorkspaceNotification).
     workspaceNotification?: FeedWorkspaceNotification | undefined;
+    /*
+     * Throws when the entry could not be written, after logging it as ever,
+     * instead of going on without it: for an entry its caller writes again
+     * on a later run - the one that says a grouping rule skipped the
+     * alert's pages (#13540), or that nobody was paged for an alert created
+     * already acknowledged or resolved (OnCallNotRunOnCreate, #13554), which
+     * the alert's follow-up job writes again when its paging step fails. A
+     * post to Slack or Microsoft Teams that fails is only logged still.
+     */
+    throwIfNotWritten?: boolean | undefined;
   }): Promise<void> {
     try {
       if (!data.alertId) {
@@ -229,6 +239,12 @@ export class Service extends ProjectReferencesService<Model> {
         projectId: data.projectId?.toString(),
         alertId: data.alertId?.toString(),
       } as LogAttributes);
+
+      // Its caller writes it again on a later run.
+      if (data.throwIfNotWritten) {
+        throw error;
+      }
+
       // we dont want to throw the error here, as this is a non-critical operation
     }
   }

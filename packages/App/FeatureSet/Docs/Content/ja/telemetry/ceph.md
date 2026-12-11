@@ -263,7 +263,7 @@ AI エージェントの Ceph クライアントを作成した場合は、管�
 
 ## AI エージェント
 
-エージェントの `docker-compose.yml` は **Ceph AI エージェント** (`oneuptime-ceph-ai-agent`、イメージ `oneuptime/resource-ai-agent:release`) も実行します。OneUptime AI がこのクラスターのインシデントやアラートを調査する間、これを通じて読み取り専用の `ceph` コマンド (`ceph health detail`、`ceph osd tree`、`ceph pg dump_stuck`、`ceph crash ls`) を実行し、許可した場合に限り、OSD を in に戻したり `noout` を解除したりといった修正を適用します。Collector と同じく `CEPH_CLUSTER_NAME` という名前のクラスターとして登録され、OneUptime ではクラスターの **AI → AI エージェント** ページに表示されます。
+エージェントの `docker-compose.yml` は **Ceph AI エージェント** (`oneuptime-ceph-ai-agent`、イメージ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) も実行します。OneUptime AI がこのクラスターのインシデントやアラートを調査する間、これを通じて読み取り専用の `ceph` コマンド (`ceph health detail`、`ceph osd tree`、`ceph pg dump_stuck`、`ceph crash ls`) を実行し、許可した場合に限り、OSD を in に戻したり `noout` を解除したりといった修正を適用します。Collector と同じく `CEPH_CLUSTER_NAME` という名前のクラスターとして登録され、OneUptime ではクラスターの **AI → AI エージェント** ページに表示されます。
 
 - **AI 調査はデフォルトで有効です**。エージェントが接続すると、OneUptime AI はこれを使ってこのクラスターのインシデントやアラートを調査し、クラスターの **概要** にエージェントの状態が表示されます。止めるには、エージェントを実行している場所で `ONEUPTIME_AI_INVESTIGATION=false` を設定する (AI エージェントのページの **AI に許可する操作** の下にある **変更** で方法が表示されます) か、エージェントを省きます。
 - **専用の Ceph クライアントが越えられない上限です**。`client.oneuptime-ai` として接続し、クラスターの最小限の `ceph.conf` とそのクライアントのキーリングを `docker-compose.yml` の横の `ceph/` フォルダーに置きます (`/etc/ceph` に読み取り専用でマウント)。読み取りの caps しかなければ、実行するものがクラスターを変更することはありません。新規インストールでは `install.sh` がクライアントの作成を提案しますが、再実行時には作成しません。admin のキーリングは決してそのフォルダーに置かないでください。

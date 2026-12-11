@@ -11,7 +11,6 @@ import BadDataException from "../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, { UserPermission } from "../../../Types/Permission";
-import { getJestSpyOn } from "../../Spy";
 import {
   afterEach,
   beforeEach,
@@ -227,18 +226,17 @@ describe("ApiKeyPermission delegated-management ACL", () => {
 });
 
 describe("ApiKeyPermissionService create boundaries", () => {
-  let findApiKey: jest.SpyInstance;
-  let findPermission: jest.SpyInstance;
+  let findApiKey: jest.Spied<typeof ApiKeyService.findOneBy>;
+  let findPermission: jest.Spied<typeof ApiKeyPermissionService.findOneBy>;
 
   beforeEach(() => {
     ApiKeyPermissionService.clearCache();
-    findApiKey = getJestSpyOn(ApiKeyService, "findOneBy").mockResolvedValue({
+    findApiKey = jest.spyOn(ApiKeyService, "findOneBy").mockResolvedValue({
       _id: apiKeyId.toString(),
     } as never);
-    findPermission = getJestSpyOn(
-      ApiKeyPermissionService,
-      "findOneBy",
-    ).mockResolvedValue(null);
+    findPermission = jest
+      .spyOn(ApiKeyPermissionService, "findOneBy")
+      .mockResolvedValue(null);
     stubProjectDirectory({});
   });
 
@@ -578,9 +576,9 @@ describe("ApiKeyPermissionService create boundaries", () => {
 });
 
 describe("ApiKeyPermissionService update boundaries", () => {
-  let findApiKey: jest.SpyInstance;
-  let findPermissions: jest.SpyInstance;
-  let findPermission: jest.SpyInstance;
+  let findApiKey: jest.Spied<typeof ApiKeyService.findOneBy>;
+  let findPermissions: jest.Spied<typeof ApiKeyPermissionService.findBy>;
+  let findPermission: jest.Spied<typeof ApiKeyPermissionService.findOneBy>;
   // The permission row each update names, as the database holds it.
   let stored: ApiKeyPermission;
 
@@ -592,20 +590,19 @@ describe("ApiKeyPermissionService update boundaries", () => {
   }
 
   beforeEach(() => {
-    findApiKey = getJestSpyOn(ApiKeyService, "findOneBy").mockResolvedValue({
+    findApiKey = jest.spyOn(ApiKeyService, "findOneBy").mockResolvedValue({
       _id: apiKeyId.toString(),
     } as never);
-    findPermissions = getJestSpyOn(ApiKeyPermissionService, "findBy");
+    findPermissions = jest.spyOn(ApiKeyPermissionService, "findBy");
     store(permissionRow());
     /*
      * The rows the caller may update, read before the hook checks them
      * (findRowsAndHoldUpdateToThem), answered as the table is.
      */
     stubRowsCallerMayWriteLikeFindBy(ApiKeyPermissionService, findPermissions);
-    findPermission = getJestSpyOn(
-      ApiKeyPermissionService,
-      "findOneBy",
-    ).mockResolvedValue(null);
+    findPermission = jest
+      .spyOn(ApiKeyPermissionService, "findOneBy")
+      .mockResolvedValue(null);
     stubProjectDirectory({});
   });
 

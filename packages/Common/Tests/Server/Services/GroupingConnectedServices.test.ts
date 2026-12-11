@@ -66,7 +66,8 @@ interface AlertEngineInternals {
     wasReopened?: boolean;
     isWaitingForMore?: boolean;
   }>;
-  addAlertToEpisode: (...args: Array<unknown>) => Promise<void>;
+  // Whether the rule put the alert in the episode (#13596).
+  addAlertToEpisode: (...args: Array<unknown>) => Promise<boolean>;
   createNewEpisode: (...args: Array<unknown>) => Promise<AlertEpisode | null>;
   waitForEpisode: (...args: Array<unknown>) => Promise<void>;
 }
@@ -80,7 +81,8 @@ interface IncidentEngineInternals {
     episodeId?: ObjectID;
     isNewEpisode?: boolean;
   }>;
-  addIncidentToEpisode: (...args: Array<unknown>) => Promise<void>;
+  // Whether the rule put the incident in the episode (#13596).
+  addIncidentToEpisode: (...args: Array<unknown>) => Promise<boolean>;
   createNewEpisode: (
     ...args: Array<unknown>
   ) => Promise<IncidentEpisode | null>;
@@ -191,9 +193,10 @@ beforeEach(() => {
     .spyOn(AlertEpisodeService, "updateEpisodeSeverity")
     .mockResolvedValue(undefined);
   jest.spyOn(AlertEpisodeService, "reopenEpisode").mockResolvedValue(undefined);
+  // It joins the episode the rule found for it.
   addToEpisode = jest
     .spyOn(alertEngine, "addAlertToEpisode")
-    .mockResolvedValue(undefined);
+    .mockResolvedValue(true);
   createEpisode = jest
     .spyOn(alertEngine, "createNewEpisode")
     .mockResolvedValue(episode(NEW_EPISODE));
@@ -320,6 +323,16 @@ describe("an alert on a service", () => {
         [ConnectedServices.key(waitingUnconnected.id), new Set([SEARCH])],
       ]),
     );
+    // Every alert the episode opens with joins it (#13596).
+    jest
+      .spyOn(AlertEpisodeMemberService, "addAlertsGroupedByRule")
+      .mockImplementation(
+        async (data: {
+          alertIds: Array<ObjectID>;
+        }): Promise<Array<ObjectID>> => {
+          return data.alertIds;
+        },
+      );
 
     // Three to open: this one and the connected one are two.
     const waiting: Awaited<
@@ -450,9 +463,10 @@ describe("an incident on a service", () => {
     jest
       .spyOn(IncidentEpisodeService, "updateEpisodeSeverity")
       .mockResolvedValue(undefined);
+    // It joins the episode the rule found for it.
     addIncident = jest
       .spyOn(incidentEngine, "addIncidentToEpisode")
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(true);
     createIncidentEpisode = jest
       .spyOn(incidentEngine, "createNewEpisode")
       .mockResolvedValue(incidentEpisode(NEW_EPISODE));

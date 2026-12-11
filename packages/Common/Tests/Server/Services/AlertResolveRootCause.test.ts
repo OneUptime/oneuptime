@@ -4,6 +4,8 @@ import AlertStateService from "../../../Server/Services/AlertStateService";
 import AlertStateTimelineService from "../../../Server/Services/AlertStateTimelineService";
 import ProjectMilestoneService from "../../../Server/Services/ProjectMilestoneService";
 import ProjectReferencesService from "../../../Server/Services/ProjectReferencesService";
+import CreateBy from "../../../Server/Types/Database/CreateBy";
+import { OnCreate } from "../../../Server/Types/Database/Hooks";
 import ModelPermission from "../../../Server/Types/Database/Permissions/Index";
 import InvestigationGrader from "../../../Server/Utils/AI/SRE/InvestigationGrader";
 import OnCallAcknowledgementTimeout from "../../../Server/Utils/OnCall/OnCallAcknowledgementTimeout";
@@ -286,11 +288,21 @@ describe("before the change is saved", () => {
   }
 
   beforeEach(() => {
+    // onBeforeCreate is protected, and jest.spyOn names public methods only.
     jest
-      .spyOn(ProjectReferencesService.prototype, "onBeforeCreate" as never)
-      .mockImplementation((async (createBy: unknown) => {
-        return { createBy, carryForward: null };
-      }) as never);
+      .spyOn(
+        ProjectReferencesService.prototype as unknown as {
+          onBeforeCreate: ProjectReferencesService<AlertStateTimeline>["onBeforeCreate"];
+        },
+        "onBeforeCreate",
+      )
+      .mockImplementation(
+        async (
+          createBy: CreateBy<AlertStateTimeline>,
+        ): Promise<OnCreate<AlertStateTimeline>> => {
+          return { createBy, carryForward: null };
+        },
+      );
   });
 
   test("a root cause the person may not write refuses the whole change, before the alert is locked", async () => {

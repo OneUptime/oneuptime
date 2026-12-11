@@ -387,6 +387,18 @@ describe("what the export carries", () => {
     expect(reasonFor(result, "ENCRYPTION_SECRET_PREVIOUS")).toMatch(
       /npm run rotate-encryption-secret -- --apply/,
     );
+    expect(
+      reasonFor(
+        exportHelmValues(
+          installedConfig({
+            ENCRYPTION_SECRET_PREVIOUS_FILE:
+              "/run/secrets/encryption_secret_previous",
+          }),
+          TEMPLATE,
+        ),
+        "ENCRYPTION_SECRET_PREVIOUS_FILE",
+      ),
+    ).toMatch(/npm run rotate-encryption-secret -- --apply/);
   });
 
   /*
@@ -1036,6 +1048,41 @@ describe("what the export carries", () => {
       '"yes please" is neither true nor false',
     );
   });
+
+  test("fan-in session replay batch rows and byte caps go to app, worker and telemetryWriter values (#13037)", () => {
+    const result = exportHelmValues(
+      installedConfig({
+        TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY: "500",
+        TELEMETRY_FANIN_MAX_BATCH_BYTES: "16777216",
+        TELEMETRY_FANIN_MAX_PENDING_BYTES: "67108864",
+      }),
+      TEMPLATE,
+    );
+
+    for (const tier of ["app", "worker", "telemetryWriter"]) {
+      expect(
+        valueAt(
+          result.values,
+          `${tier}.telemetryFanInMaxBatchRowsSessionReplay`,
+        ),
+      ).toBe(500);
+      expect(
+        valueAt(result.values, `${tier}.telemetryFanInMaxBatchBytes`),
+      ).toBe(16777216);
+      expect(
+        valueAt(result.values, `${tier}.telemetryFanInMaxPendingBytes`),
+      ).toBe(67108864);
+    }
+
+    expect(result.values.extraEnv).toBeUndefined();
+    expect(carriedKeys(result)).toEqual(
+      expect.arrayContaining([
+        "TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY",
+        "TELEMETRY_FANIN_MAX_BATCH_BYTES",
+        "TELEMETRY_FANIN_MAX_PENDING_BYTES",
+      ]),
+    );
+  });
 });
 
 describe("the file the export writes", () => {
@@ -1208,6 +1255,8 @@ const OWN_VALUES = {
   GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: "134217728",
   GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES: "536870912",
   GLOBAL_PROBE_1_SHM_SIZE: "768m",
+  GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE: "false",
+  GLOBAL_PROBE_1_SEND_RECENT_LOGS: "false",
   POSTGRES_SHM_SIZE: "2g",
   VALKEY_MAX_MEMORY: "700mb",
   ACME_DIRECTORY_URL: "https://ca.example.com/acme/acme/directory",
@@ -1439,6 +1488,14 @@ const WHERE = {
     workload: "probe-one",
   },
   GLOBAL_PROBE_1_NO_PROXY: { env: "NO_PROXY", workload: "probe-one" },
+  GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE: {
+    env: "PROBE_HOLD_RESULTS_WHEN_OFFLINE",
+    workload: "probe-one",
+  },
+  GLOBAL_PROBE_1_SEND_RECENT_LOGS: {
+    env: "PROBE_SEND_RECENT_LOGS",
+    workload: "probe-one",
+  },
   GLOBAL_RUNNER_CONCURRENCY: {
     env: "ONEUPTIME_RUNNER_CONCURRENCY",
     workload: "global-runner",

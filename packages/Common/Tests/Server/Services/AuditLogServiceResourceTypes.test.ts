@@ -111,17 +111,17 @@ const RENAMED: Array<RenamedType> = DatabaseModels.map(
 function captureStatements(rows: Array<JSONObject> = []): Array<Statement> {
   const captured: Array<Statement> = [];
 
-  jest
-    .spyOn(AuditLogServiceInstance as never, "executeQuery")
-    .mockImplementation(((statement: Statement): Promise<Results> => {
-      captured.push(statement);
+  jest.spyOn(AuditLogServiceInstance, "executeQuery").mockImplementation(((
+    statement: Statement,
+  ): Promise<Results> => {
+    captured.push(statement);
 
-      return Promise.resolve({
-        json: (): Promise<unknown> => {
-          return Promise.resolve({ data: rows });
-        },
-      } as unknown as Results);
-    }) as never);
+    return Promise.resolve({
+      json: (): Promise<unknown> => {
+        return Promise.resolve({ data: rows });
+      },
+    } as unknown as Results);
+  }) as never);
 
   return captured;
 }

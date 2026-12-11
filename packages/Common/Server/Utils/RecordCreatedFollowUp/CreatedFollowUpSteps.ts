@@ -14,10 +14,18 @@ import logger, { LogAttributes } from "../Logger";
  *
  * The progress also carries what one step hands to a later one (`get`,
  * `set`), such as who could not be added to the new channels, so a later
- * run has it too. Values are kept as JSON.
+ * run has it too. Values are kept as JSON. One that a step works out part-way
+ * through, and that a later run of the step must not work out again, is kept
+ * at once (`keep`): what a record's on-call rules paged (#13626).
  *
  * Run where the record was made, when there is no job, nothing is kept:
  * every step runs once, in order, as it always did (`here`).
+ *
+ * A job handed the rest also gets the first steps that failed where the
+ * record was made, each with what it needs (`left`,
+ * RecordCreatedFollowUpHandle.leaveToJob, #13595): it runs each before the
+ * rest (runLeft), and again from it when a run fails - except on its last
+ * attempt, when one that fails again holds the rest back no more.
  */
 
 export interface CreatedFollowUpProgress extends JSONObject {
@@ -28,6 +36,7 @@ export interface CreatedFollowUpProgress extends JSONObject {
 export default class CreatedFollowUpSteps {
   private readonly done: Set<string>;
   private readonly values: JSONObject;
+  private readonly left: JSONObject;
 
   public constructor(
     private readonly options: {
@@ -36,6 +45,13 @@ export default class CreatedFollowUpSteps {
       // Saves the progress after each step. Absent where nothing is kept.
       save?: ((progress: CreatedFollowUpProgress) => Promise<void>) | undefined;
       logAttributes?: LogAttributes | undefined;
+      /*
+       * The first steps the server that made the record left to the job,
+       * by name, with what each needs (the job's firstStepsLeft).
+       */
+      left?: unknown;
+      // Whether this run is the job's last: a failed one is not run again.
+      isFinalAttempt?: boolean | undefined;
     } = {},
   ) {
     const progress: Partial<CreatedFollowUpProgress> =
@@ -43,6 +59,7 @@ export default class CreatedFollowUpSteps {
 
     this.done = new Set<string>(progress.done || []);
     this.values = { ...(progress.values || {}) };
+    this.left = CreatedFollowUpSteps.readLeft(options.left);
   }
 
   // Steps run where the record was made: each once, nothing kept.
@@ -72,6 +89,41 @@ export default class CreatedFollowUpSteps {
     await this.save();
   }
 
+  /*
+   * What the server that made the record left with a first step that failed
+   * there (#13595): what the step needs to run again. Null when the step was
+   * not left to the job.
+   */
+  public getLeft(name: string): JSONObject | null {
+    const values: JSONValue | undefined = this.left[name];
+
+    return values && typeof values === "object" && !Array.isArray(values)
+      ? (values as JSONObject)
+      : null;
+  }
+
+  /*
+   * Runs a first step the server that made the record left to the job
+   * (getLeft) unless it is done, as run does: one that throws is not done,
+   * and the job runs again from it. Except on the job's last attempt: its
+   * failure is logged, and the job goes on to the rest, which was never held
+   * back by the step before it was left to the job.
+   */
+  public async runLeft(name: string, step: () => Promise<void>): Promise<void> {
+    try {
+      await this.run(name, step);
+    } catch (err) {
+      if (!this.options.isFinalAttempt) {
+        throw err;
+      }
+
+      logger.error(
+        `A first step of a new record, left to its follow-up job where the record was made, failed for the last time; the rest of its steps go on without it (${name}): ${err}`,
+        this.options.logAttributes || {},
+      );
+    }
+  }
+
   public get(name: string): JSONValue | undefined {
     return this.values[name];
   }
@@ -79,6 +131,19 @@ export default class CreatedFollowUpSteps {
   // Kept with the next step's progress.
   public set(name: string, value: JSONValue): void {
     this.values[name] = value;
+  }
+
+  /*
+   * Kept with the progress at once, not with the next step done: for what a
+   * step works out part-way through that a run of it after this one fails or
+   * stops must find, rather than work out again - what a record's on-call
+   * rules paged (OnCallRulesPagingOfCreate, #13626). Best effort, as every
+   * save is: one that fails means a later run works it out again.
+   */
+  public async keep(name: string, value: JSONValue): Promise<void> {
+    this.values[name] = value;
+
+    await this.save();
   }
 
   public getProgress(): CreatedFollowUpProgress {
@@ -105,6 +170,15 @@ export default class CreatedFollowUpSteps {
         this.options.logAttributes || {},
       );
     }
+  }
+
+  // The steps left to the job: an object of objects, by name, or none.
+  private static readLeft(left: unknown): JSONObject {
+    if (!left || typeof left !== "object" || Array.isArray(left)) {
+      return {};
+    }
+
+    return { ...(left as JSONObject) };
   }
 
   private static readProgress(

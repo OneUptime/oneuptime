@@ -5,7 +5,7 @@
  * WHY
  *
  * The doctor, `npm run config` and the other install scripts name npm
- * commands in what they say: "npm start", "npm run logs --services=app".
+ * commands in what they say: "npm start", "npm run logs -- app".
  * npm 11 warns that a flag it does not know, such as --services, will stop
  * working, and then `npm run logs --services=app` prints every service's
  * log. A server should not need npm to read a log at all. Run by
@@ -52,11 +52,11 @@ const OPERATOR_SCRIPTS = [
   "write-logs",
 ];
 
-// The scripts that read the services to act on from --services.
+// Kept for an older server's text that still names --services=.
 const SERVICES_PATTERN =
   /\bnpm run (logs|follow-logs|save-logs|write-logs) --services=([A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*)/g;
 
-// "npm run doctor", and the "--" before its arguments, which ./oneuptime does not need.
+// "npm run doctor", "npm run logs -- app", and the "--" before arguments, which ./oneuptime does not need.
 const SCRIPT_PATTERN = /\bnpm run ([a-z][a-z0-9-]*)(?: --(?= ))?/g;
 
 // How ./oneuptime is run, when it runs this: null when npm does.
@@ -70,7 +70,8 @@ const commandOf = (env) => {
 
 /*
  * Pure: text with each npm command of an operator's said as the command
- * runs it: "npm run logs --services=app" as "./oneuptime logs app", "npm
+ * runs it: "npm run logs -- app" (and an older server's
+ * "npm run logs --services=app") as "./oneuptime logs app", "npm
  * run doctor -- --fix" as "./oneuptime doctor --fix", "npm start" as
  * "./oneuptime start". The text as it is without a command.
  */

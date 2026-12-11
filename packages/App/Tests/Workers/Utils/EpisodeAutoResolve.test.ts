@@ -59,6 +59,7 @@ import CronRunReport from "../../../FeatureSet/Workers/Utils/CronRunReport";
 import InMemoryEpisodeLocks from "./InMemoryEpisodeLocks";
 
 const NOW: Date = new Date("2026-11-14T10:00:00.000Z");
+const ACKNOWLEDGED_ORDER: number = 2;
 const RESOLVED_ORDER: number = 3;
 
 function id(prefix: string, index: number): ObjectID {
@@ -73,6 +74,7 @@ interface FakeEpisode {
   groupingRuleId: ObjectID | null;
   allMembersResolvedAt: Date | null;
   resolvedAt: Date | null;
+  currentStateId?: string | null;
 }
 
 interface FakeMember {
@@ -91,6 +93,7 @@ interface FakeState {
   id: string;
   projectId: string;
   order: number;
+  isAcknowledgedState?: boolean;
   isResolvedState: boolean;
   deleted?: boolean;
 }
@@ -109,6 +112,7 @@ class FakeDatabase {
   public aggregateQueries: Array<{ sql: string; params: Array<unknown> }> = [];
   public stamps: Array<{ episodeId: string; at: Date | null }> = [];
   public resolved: Array<string> = [];
+  public acknowledged: Array<string> = [];
 
   public writesInFlight: number = 0;
   public mostWritesInFlight: number = 0;
@@ -127,16 +131,17 @@ class FakeDatabase {
    * placed after it (order 4), which counts as resolved too.
    */
   public addProject(projectId: ObjectID): void {
-    for (const [order, isResolvedState] of [
-      [1, false],
-      [2, false],
-      [RESOLVED_ORDER, true],
-      [RESOLVED_ORDER + 1, false],
-    ] as Array<[number, boolean]>) {
+    for (const [order, isAcknowledgedState, isResolvedState] of [
+      [1, false, false],
+      [ACKNOWLEDGED_ORDER, true, false],
+      [RESOLVED_ORDER, false, true],
+      [RESOLVED_ORDER + 1, false, false],
+    ] as Array<[number, boolean, boolean]>) {
       this.states.push({
         id: `${projectId.toString()}-state-${order}`,
         projectId: projectId.toString(),
         order,
+        isAcknowledgedState,
         isResolvedState,
       });
     }
@@ -153,6 +158,7 @@ class FakeDatabase {
     memberOrders: Array<number>;
     groupingRuleId?: ObjectID | null;
     allMembersResolvedAt?: Date | null;
+    episodeOrder?: number;
   }): void {
     this.episodes.push({
       id: data.id,
@@ -160,6 +166,7 @@ class FakeDatabase {
       groupingRuleId: data.groupingRuleId || null,
       allMembersResolvedAt: data.allMembersResolvedAt || null,
       resolvedAt: null,
+      currentStateId: this.stateIdOf(data.projectId, data.episodeOrder ?? 1),
     });
 
     data.memberOrders.forEach((order: number, index: number) => {
@@ -227,6 +234,9 @@ class FakeDatabase {
               projectId: episode.projectId,
               groupingRuleId: episode.groupingRuleId,
               allMembersResolvedAt: episode.allMembersResolvedAt,
+              currentStateId: episode.currentStateId
+                ? new ObjectID(episode.currentStateId)
+                : null,
             };
           });
       },
@@ -267,6 +277,7 @@ class FakeDatabase {
               id: new ObjectID(state.id),
               projectId: new ObjectID(state.projectId),
               order: state.order,
+              isAcknowledgedState: Boolean(state.isAcknowledgedState),
               isResolvedState: state.isResolvedState,
             };
           });
@@ -280,6 +291,8 @@ class FakeDatabase {
 
         const episodeIds: Array<string> = params[0] as Array<string>;
         const resolvedOrders: Array<number> = params[1] as Array<number>;
+        const acknowledgedOrders: Array<number> =
+          (params[2] as Array<number> | undefined) || [];
         const rows: Array<unknown> = [];
 
         episodeIds.forEach((episodeId: string, index: number) => {
@@ -298,6 +311,7 @@ class FakeDatabase {
           }
 
           let unresolvedCount: number = 0;
+          let unacknowledgedCount: number = 0;
 
           for (const member of members) {
             const record: FakeRecord | undefined = this.records.get(
@@ -314,8 +328,16 @@ class FakeDatabase {
               },
             );
 
-            if ((state?.order || 0) < resolvedOrders[index]!) {
+            const order: number = state?.order || 0;
+            const resolvedOrder: number = resolvedOrders[index] || 0;
+            const acknowledgedOrder: number = acknowledgedOrders[index] || 0;
+
+            if (resolvedOrder > 0 && order < resolvedOrder) {
               unresolvedCount++;
+            }
+
+            if (acknowledgedOrder > 0 && order < acknowledgedOrder) {
+              unacknowledgedCount++;
             }
           }
 
@@ -323,6 +345,7 @@ class FakeDatabase {
             episodeId,
             memberCount: members.length,
             unresolvedCount,
+            unacknowledgedCount,
           });
         });
 
@@ -368,6 +391,24 @@ class FakeDatabase {
             },
           );
           episode!.resolvedAt = NOW;
+        });
+      },
+      acknowledgeEpisode: async (episodeId: ObjectID): Promise<void> => {
+        this.writesUnderLock.push({
+          what: `acknowledge ${episodeId.toString()}`,
+          locked: this.locks.isHeld(episodeId),
+        });
+        await this.write(() => {
+          this.acknowledged.push(episodeId.toString());
+          const episode: FakeEpisode | undefined = this.episodes.find(
+            (candidate: FakeEpisode) => {
+              return candidate.id.toString() === episodeId.toString();
+            },
+          );
+          episode!.currentStateId = this.stateIdOf(
+            episode!.projectId,
+            ACKNOWLEDGED_ORDER,
+          );
         });
       },
       withEpisodeLock: <T>(
@@ -773,8 +814,8 @@ describe("the aggregate query", () => {
     expect(sql).toContain('"member"."deletedAt" IS NULL');
     expect(sql).toContain('"record"."deletedAt" IS NULL');
     expect(sql).toContain('"state"."deletedAt" IS NULL');
-    expect(sql).toContain("unnest($1::uuid[], $2::int[])");
-    expect(sql).not.toMatch(/\$3/);
+    expect(sql).toContain("unnest($1::uuid[], $2::int[], $3::int[])");
+    expect(sql).not.toMatch(/\$4/);
   });
 
   test("an episode a member left, or whose records were deleted, counts as the job always counted it", async () => {
@@ -990,11 +1031,12 @@ describe("an episode is counted again, and written, holding its membership lock 
       `unlock ${id("eeeeeeee", 1).toString()}`,
     ]);
 
-    // The page's count, then the episode's own, with its resolved order.
+    // The page's count, then the episode's own, with its resolved and acknowledged orders.
     expect(db.aggregateQueries).toHaveLength(2);
     expect(db.aggregateQueries[1]!.params).toEqual([
       [id("eeeeeeee", 1).toString()],
       [RESOLVED_ORDER],
+      [ACKNOWLEDGED_ORDER],
     ]);
     expect(db.aggregateQueries[1]!.sql).toBe(
       getEpisodeMemberCountsSql(db.kind().tables),
@@ -1209,5 +1251,73 @@ describe("an episode is counted again, and written, holding its membership lock 
       }),
     ).toHaveLength(1);
     expect(report.hasFailed()).toBe(true);
+  });
+
+  test("acknowledges an unacknowledged episode holding its lock once every member is acknowledged (#13511)", async () => {
+    const project: ObjectID = id("aaaaaaaa", 1);
+    db.addProject(project);
+    const epAck: ObjectID = id("eeeeeeee", 1);
+    const epAlreadyAck: ObjectID = id("eeeeeeee", 2);
+    const epPartial: ObjectID = id("eeeeeeee", 3);
+
+    db.addEpisode({
+      id: epAck,
+      projectId: project,
+      memberOrders: [ACKNOWLEDGED_ORDER, RESOLVED_ORDER],
+      episodeOrder: 1,
+    });
+    db.addEpisode({
+      id: epAlreadyAck,
+      projectId: project,
+      memberOrders: [ACKNOWLEDGED_ORDER, ACKNOWLEDGED_ORDER],
+      episodeOrder: ACKNOWLEDGED_ORDER,
+    });
+    db.addEpisode({
+      id: epPartial,
+      projectId: project,
+      memberOrders: [1, ACKNOWLEDGED_ORDER],
+      episodeOrder: 1,
+    });
+
+    const result: EpisodeAutoResolveResult = await runEpisodeAutoResolve({
+      kind: db.kind(),
+      report,
+    });
+
+    expect(result.episodesResolved).toBe(0);
+    expect(result.episodesAcknowledged).toBe(1);
+    expect(db.acknowledged).toEqual([epAck.toString()]);
+    expect(db.writesUnderLock).toContainEqual({
+      what: `acknowledge ${epAck.toString()}`,
+      locked: true,
+    });
+  });
+
+  test("acknowledges an unacknowledged episode when all members are resolved but a resolve delay holds it open (#13511)", async () => {
+    const project: ObjectID = id("aaaaaaaa", 1);
+    const ruleId: ObjectID = id("rrrrrrrr", 1);
+    db.addProject(project);
+    db.rules.set(ruleId.toString(), {
+      enableResolveDelay: true,
+      resolveDelayMinutes: 15,
+    });
+    const epDelayed: ObjectID = id("eeeeeeee", 1);
+    db.addEpisode({
+      id: epDelayed,
+      projectId: project,
+      groupingRuleId: ruleId,
+      memberOrders: [RESOLVED_ORDER, RESOLVED_ORDER],
+      episodeOrder: 1,
+    });
+
+    const result: EpisodeAutoResolveResult = await runEpisodeAutoResolve({
+      kind: db.kind(),
+      report,
+    });
+
+    expect(result.episodesResolved).toBe(0);
+    expect(result.episodesAcknowledged).toBe(1);
+    expect(db.acknowledged).toEqual([epDelayed.toString()]);
+    expect(db.stamps).toHaveLength(1);
   });
 });

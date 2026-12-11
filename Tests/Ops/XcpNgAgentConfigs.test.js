@@ -561,7 +561,9 @@ describe("agents/XcpNgAgent/docker-compose.yml: the XCP-ng AI agent", () => {
   };
 
   test("runs the resource AI agent image only when its profile is on, hardened, as no root", () => {
-    expect(service().image).toBe("oneuptime/resource-ai-agent:release");
+    expect(service().image).toBe(
+      "oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
+    );
     // Named by .env, as the collector is: a second Xen Orchestra's agent
     // runs its AI agent under a name of its own.
     expect(service().container_name).toBe(

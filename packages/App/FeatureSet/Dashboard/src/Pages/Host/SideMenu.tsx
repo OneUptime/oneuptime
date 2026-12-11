@@ -51,6 +51,15 @@ const HostSideMenu: FunctionComponent = (): ReactElement => {
           },
           icon: IconProp.Code,
         },
+        {
+          link: {
+            title: "Credential Profiles",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HOST_CREDENTIAL_PROFILES] as Route,
+            ),
+          },
+          icon: IconProp.Key,
+        },
       ],
     },
     {

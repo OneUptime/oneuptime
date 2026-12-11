@@ -405,9 +405,14 @@ describe("the pages and sections a fix names", () => {
       "Probe replicas",
     );
     expect(Array.from(sectionsOfPage("PostgreSQL"))).toEqual(["Lock waits"]);
-    expect(Array.from(sectionsOfPage("Background Queues"))).toEqual([
-      "Why jobs failed",
-    ]);
+    // The jobs that failed in the last hour, and their table's columns (#13558).
+    expect(Array.from(sectionsOfPage("Background Queues"))).toEqual(
+      expect.arrayContaining([
+        "Background jobs that failed",
+        "Last 15 Minutes",
+        "Why jobs failed",
+      ]),
+    );
     // The Enterprise Edition's dashboard, or its upsell, is all the Valkey page draws.
     expect(Array.from(sectionsOfPage("Valkey"))).toEqual([]);
 

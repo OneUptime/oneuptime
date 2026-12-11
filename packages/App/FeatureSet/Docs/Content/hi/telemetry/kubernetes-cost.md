@@ -42,7 +42,7 @@ OpenCost नोड की कीमत आपके क्लाउड प्र
 ### एजेंट अपग्रेड करें
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.enabled=true
@@ -72,7 +72,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 तब क्लस्टर का अवलोकन आपके इंजन का नाम बताता है और कहता है कि बंडल किए गए OpenCost की ज़रूरत नहीं है। उसे चलाना बंद करें:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.engine.url=auto

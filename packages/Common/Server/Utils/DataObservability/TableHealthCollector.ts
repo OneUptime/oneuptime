@@ -23,6 +23,7 @@ import {
 import * as mssql from "mssql";
 import oracledb from "oracledb";
 import { Collection, Db, MongoClient } from "mongodb";
+import os from "os";
 import DataAssetKind from "../../../Types/DataObservability/DataAssetKind";
 import DataAssetLineageSource from "../../../Types/DataObservability/DataAssetLineageSource";
 import { DataColumnMapping } from "../../../Types/DataObservability/DataColumnLineage";
@@ -4775,6 +4776,95 @@ export function readMongoCell(value: unknown): unknown {
 }
 
 /*
+ * MongoDB wire protocol versions and the server releases that introduced
+ * them (MongoDB wireversion-featurelist specification), used to turn the
+ * driver's compatibility errors into plain English that names both the
+ * server's release and the minimum OneUptime requires.
+ */
+const MONGO_SERVER_VERSION_BY_WIRE: Readonly<Record<number, string>> = {
+  1: "2.6",
+  2: "2.6",
+  3: "3.0",
+  4: "3.2",
+  5: "3.4",
+  6: "3.6",
+  7: "4.0",
+  8: "4.2",
+  9: "4.4",
+  13: "5.0",
+  17: "6.0",
+  21: "7.0",
+  25: "8.0",
+  27: "8.2",
+  29: "9.0",
+};
+
+/*
+ * What the MongoDB Node.js driver writes when a server is older than its
+ * MIN_SUPPORTED_WIRE_VERSION (topology_description.js and cmap/connect.js).
+ */
+const MONGO_WIRE_TOO_OLD_PATTERN: RegExp =
+  /Server at (\S*) reports (?:maximum )?wire version (\d+), but this version of the (?:Node\.js Driver|driver) requires at least (\d+) \(MongoDB (\d+(?:\.\d+)*)\)\.?/i;
+
+/*
+ * What the MongoDB Node.js driver writes when a server is newer than its
+ * MAX_SUPPORTED_WIRE_VERSION (topology_description.js and cmap/connect.js).
+ */
+const MONGO_WIRE_TOO_NEW_PATTERN: RegExp =
+  /Server at (\S*) (?:requires|reports minimum) wire version (\d+), but this version of the (?:Node\.js Driver|driver) (?:only supports up to|requires at most) (\d+) \(MongoDB (\d+(?:\.\d+)*)\)\.?/i;
+
+export function describeMongoWireVersionError(message: string): string | null {
+  if (!message.includes("wire version")) {
+    return null;
+  }
+
+  const tooOld: RegExpMatchArray | null = message.match(
+    MONGO_WIRE_TOO_OLD_PATTERN,
+  );
+
+  if (tooOld) {
+    const host: string = tooOld[1] || "";
+    const wireVersion: number = Number(tooOld[2]);
+    const minServerVersion: string = tooOld[4]!;
+    const serverVersion: string | undefined =
+      MONGO_SERVER_VERSION_BY_WIRE[wireVersion];
+    const subject: string = host
+      ? `MongoDB server at ${host}`
+      : "This MongoDB server";
+    const runs: string = serverVersion
+      ? `runs MongoDB ${serverVersion} (wire version ${wireVersion})`
+      : `reports wire version ${wireVersion}`;
+
+    return `${subject} ${runs}, which is not supported. OneUptime requires MongoDB ${minServerVersion} or later.`;
+  }
+
+  const tooNew: RegExpMatchArray | null = message.match(
+    MONGO_WIRE_TOO_NEW_PATTERN,
+  );
+
+  if (tooNew) {
+    const host: string = tooNew[1] || "";
+    const wireVersion: number = Number(tooNew[2]);
+    const maxServerVersion: string = tooNew[4]!;
+    const subject: string = host
+      ? `MongoDB server at ${host}`
+      : "This MongoDB server";
+
+    return `${subject} requires wire version ${wireVersion}, which is newer than OneUptime supports (up to MongoDB ${maxServerVersion}).`;
+  }
+
+  return null;
+}
+
+function formatMongoError(error: unknown): unknown {
+  const formatted: string | null = describeMongoWireVersionError(
+    describeError(error),
+  );
+
+  return formatted ? new Error(formatted) : error;
+}
+
+/*
  * MongoDB, over its own driver. Each database's collections, views and
  * time series (listCollections); each collection's documents, size and
  * write counter ($collStats, from the member that takes the writes); when
@@ -4805,11 +4895,19 @@ class MongoCatalog implements CatalogSession {
       maxPoolSize: MONGO_COLLECTION_CONCURRENCY,
       readPreference: "secondaryPreferred",
       retryWrites: false,
+      /*
+       * Node's own os module, which the driver names the machine with in its
+       * handshake. Left to itself (7.6 and later) the driver loads it with a
+       * dynamic import(), which fails where modules run in a VM context
+       * without --experimental-vm-modules, as Jest's do; it then sends an
+       * empty handshake document, and the server refuses the connection.
+       */
+      runtimeAdapters: { os },
     });
 
-    await client.connect();
-
     try {
+      await client.connect();
+
       // The database the string names, else every one the login may read.
       const named: string | null =
         readMongoUri(connectionString)?.database || null;
@@ -4831,8 +4929,13 @@ class MongoCatalog implements CatalogSession {
 
       return new MongoCatalog(client, databases);
     } catch (error) {
-      await client.close();
-      throw error;
+      try {
+        await client.close();
+      } catch {
+        // Already closed, or never connected.
+      }
+
+      throw formatMongoError(error);
     }
   }
 
@@ -5056,7 +5159,7 @@ class MongoCatalog implements CatalogSession {
       } catch (error) {
         isComplete = false;
         warnings.push(
-          `The collections of ${databaseName} were left out: ${describeError(error).slice(0, 200)}`,
+          `The collections of ${databaseName} were left out: ${describeError(formatMongoError(error)).slice(0, 200)}`,
         );
         continue;
       }
@@ -5145,13 +5248,22 @@ class MongoCatalog implements CatalogSession {
     _params: Array<string>,
   ): Promise<Array<Record<string, unknown>>> {
     const statement: MongoCheckStatement = readMongoCheckStatement(sql);
-    const documents: Array<Record<string, unknown>> = await this.client
-      .db(statement.database || this.databases[0] || "test")
-      .collection(statement.collection)
-      .aggregate([...statement.pipeline, { $limit: MAX_SEGMENTS_PER_CHECK }], {
-        maxTimeMS: STATEMENT_TIMEOUT_IN_MS,
-      })
-      .toArray();
+    let documents: Array<Record<string, unknown>>;
+
+    try {
+      documents = await this.client
+        .db(statement.database || this.databases[0] || "test")
+        .collection(statement.collection)
+        .aggregate(
+          [...statement.pipeline, { $limit: MAX_SEGMENTS_PER_CHECK }],
+          {
+            maxTimeMS: STATEMENT_TIMEOUT_IN_MS,
+          },
+        )
+        .toArray();
+    } catch (error) {
+      throw formatMongoError(error);
+    }
 
     if (documents.length === 0) {
       return statement.isSegmented ? [] : [{ value: statement.emptyValue }];

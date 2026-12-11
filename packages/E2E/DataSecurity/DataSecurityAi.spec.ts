@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 
 /*
@@ -356,9 +357,11 @@ test.describe("Data Security → AI", () => {
       aiCard.getByRole("button", { name: "Approve", exact: true }),
     ).toBeVisible();
 
-    const aiTop: number = (await aiCard.boundingBox())!.y;
-    const fixTop: number = (await card(page, "How to Fix").boundingBox())!.y;
-    expect(aiTop).toBeLessThan(fixTop);
+    const [aiBox, fixBox] = (await boxesInOneFrame([
+      aiCard,
+      card(page, "How to Fix"),
+    ])) as [FrameBox, FrameBox];
+    expect(aiBox.y).toBeLessThan(fixBox.y);
 
     await settle(page);
     await screenshot(page, "ai-issue-card-1280");
@@ -383,14 +386,15 @@ test.describe("Data Security → AI", () => {
     await expect(approve).toBeVisible();
     await settle(page);
 
-    const titleBox: { y: number; height: number; width: number } =
-      (await title.boundingBox())!;
-    const approveTop: number = (await approve.boundingBox())!.y;
-    const cardWidth: number = (await aiCard.boundingBox())!.width;
+    const [titleBox, approveBox, cardBox] = (await boxesInOneFrame([
+      title,
+      approve,
+      aiCard,
+    ])) as [FrameBox, FrameBox, FrameBox];
 
-    expect(titleBox.y + titleBox.height).toBeLessThanOrEqual(approveTop + 1);
+    expect(titleBox.y + titleBox.height).toBeLessThanOrEqual(approveBox.y + 1);
     // The title is not squeezed beside its buttons: it reads in a line or two.
-    expect(titleBox.width).toBeGreaterThan(cardWidth * 0.6);
+    expect(titleBox.width).toBeGreaterThan(cardBox.width * 0.6);
     await expectNoSidewaysScroll(page);
     await screenshot(page, "ai-issue-card-390");
   });
@@ -461,10 +465,11 @@ test.describe("an issue's OneUptime AI analysis (#10369)", () => {
     ).toBeVisible();
 
     const analysisCard: Locator = card(page, "OneUptime AI Analysis");
-    const analysisBox: { y: number; height: number } =
-      (await analysisCard.boundingBox())!;
-    const fixTop: number = (await card(page, "How to Fix").boundingBox())!.y;
-    expect(analysisBox.y + analysisBox.height).toBeLessThanOrEqual(fixTop);
+    const [analysisBox, fixBox] = (await boxesInOneFrame([
+      analysisCard,
+      card(page, "How to Fix"),
+    ])) as [FrameBox, FrameBox];
+    expect(analysisBox.y + analysisBox.height).toBeLessThanOrEqual(fixBox.y);
 
     // What blocking breaks names each grant it rests on, and which one goes.
     const breaks: Locator = analysis.getByTestId(`${ANALYSIS}-breaks`);
@@ -539,16 +544,17 @@ test.describe("an issue's OneUptime AI analysis (#10369)", () => {
     await expect(respond).toBeVisible();
     await settle(page);
 
-    const riskBox: { y: number; height: number; width: number } =
-      (await risk.boundingBox())!;
-    const breaksTop: number = (await breaks.boundingBox())!.y;
-    const respondTop: number = (await respond.boundingBox())!.y;
-    const cardWidth: number = (await analysis.boundingBox())!.width;
+    const [riskBox, breaksBox, respondBox, cardBox] = (await boxesInOneFrame([
+      risk,
+      breaks,
+      respond,
+      analysis,
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
-    expect(riskBox.y + riskBox.height).toBeLessThanOrEqual(breaksTop + 1);
-    expect(breaksTop).toBeLessThan(respondTop);
+    expect(riskBox.y + riskBox.height).toBeLessThanOrEqual(breaksBox.y + 1);
+    expect(breaksBox.y).toBeLessThan(respondBox.y);
     // Each answer has the card's width, not a column beside its question.
-    expect(riskBox.width).toBeGreaterThan(cardWidth * 0.9);
+    expect(riskBox.width).toBeGreaterThan(cardBox.width * 0.9);
     await expectNoSidewaysScroll(page);
     await screenshot(page, "ai-analysis-390");
   });

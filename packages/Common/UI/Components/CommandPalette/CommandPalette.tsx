@@ -68,15 +68,18 @@ export interface ComponentProps {
   /*
    * A search that found nothing (issue #6830): called with the words once
    * the list has stayed empty, with nothing still searching, for
-   * SEARCH_FOUND_NOTHING_SETTLE_MS - or when the palette closes on it. Once
-   * per search: the words typed on the way to it are not searches.
+   * SEARCH_FOUND_NOTHING_SETTLE_MS - or when the palette closes on it, or
+   * when what getFallbackCommands offered in its place is taken. Once per
+   * search: the words typed on the way to it are not searches.
    */
   onSearchFoundNothing?: ((query: string) => void) | undefined;
   /*
-   * What to offer when a search found nothing: called with the words once
-   * nothing matches and nothing is still searching, and its commands are
-   * listed in place of "No results found." - the Dashboard's "Ask AI: ..."
-   * for a question (#6816). The search still counts as one that found
+   * What to offer when a search finds nothing: called with the words once
+   * nothing matches them, and its commands are listed in place of "No
+   * results found." - the Dashboard's "Ask AI: ..." for a question (#6816).
+   * The offer stays while the records and docs are still searched, so the
+   * one the person sees is the one Enter runs (#13528), and gives way to the
+   * rows those searches find. The search still counts as one that found
    * nothing (onSearchFoundNothing), and these are never remembered as
    * recent: they are made of the words typed.
    */
@@ -95,6 +98,8 @@ interface FlatEntry {
   shortcut?: Array<KeyboardShortcutKey> | undefined;
   /** The id recorded into recents — static commands and opt-in provider results carry one. */
   recentCommandId: string | null;
+  /** Offered in place of a match (getFallbackCommands), not found by the search. */
+  isFallback?: boolean | undefined;
   onSelect: () => void;
   onOpenInNewTab?: (() => void) | undefined;
   flatIndex: number;
@@ -509,15 +514,28 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
   );
 
   /*
-   * A search that found nothing (props.onSearchFoundNothing): reported once
-   * the list has settled empty, or when the palette closes on it. What
-   * getFallbackCommands offers in its place is not a match.
+   * Nothing matches the words so far: no command, and no row a search has
+   * answered with. What getFallbackCommands offers is listed from then on,
+   * and stays while the records and docs are still searched (#13528): it
+   * was hidden for that search, so an Enter on the offer the person had
+   * just seen ran nothing, and Search stayed open. Rows found take its
+   * place.
    */
-  const isShowingNothing: boolean =
+  const isMatchingNothing: boolean =
     trimmedQuery.length >= PROVIDER_SEARCH_MIN_QUERY_LENGTH &&
     !matchedSections.some((section: PaletteSectionView): boolean => {
       return section.entries.length > 0;
-    }) &&
+    });
+
+  /*
+   * A search that found nothing (props.onSearchFoundNothing): nothing
+   * matches, and nothing is still searching. Reported once the list has
+   * settled so, or when the palette closes on it, and when what
+   * getFallbackCommands offers in its place is taken (runEntry): that offer
+   * is not a match.
+   */
+  const isShowingNothing: boolean =
+    isMatchingNothing &&
     !isSearchingProviders &&
     !hasPendingSection(matchedSections);
 
@@ -525,9 +543,9 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
     | ((query: string) => Array<PaletteCommand>)
     | undefined = props.getFallbackCommands;
 
-  // What is offered in place of "No results found.", after nothing matched.
+  // What is offered in place of "No results found.", while nothing matches.
   const sections: Array<PaletteSectionView> = useMemo(() => {
-    if (!isShowingNothing || !getFallbackCommands) {
+    if (!isMatchingNothing || !getFallbackCommands) {
       return matchedSections;
     }
 
@@ -556,13 +574,14 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
             return {
               ...commandToEntry(command, "fallback-"),
               recentCommandId: null,
+              isFallback: true,
               flatIndex: index,
             };
           },
         ),
       },
     ];
-  }, [matchedSections, isShowingNothing, trimmedQuery, getFallbackCommands]);
+  }, [matchedSections, isMatchingNothing, trimmedQuery, getFallbackCommands]);
 
   // Flattened list in render order — the keyboard walks this.
   const flatEntries: Array<FlatEntry> = useMemo(() => {
@@ -671,6 +690,15 @@ const CommandPalettePanel: FunctionComponent<PanelProps> = (
     entry: FlatEntry,
     options?: { openInNewTab?: boolean | undefined },
   ): void => {
+    /*
+     * The offer made in place of a match, taken: its search found nothing
+     * the person could use. Closing reports a search only while nothing is
+     * still searching, and the offer is listed, and taken, while the
+     * records and docs still are (#13528).
+     */
+    if (entry.isFallback) {
+      reportFoundNothing(trimmedQuery);
+    }
     if (entry.recentCommandId && props.recentStorageKey) {
       writeRecentCommandId(props.recentStorageKey, entry.recentCommandId);
     }

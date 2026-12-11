@@ -47,8 +47,8 @@ function makeOptions(): RunOptions {
   };
 }
 
-function sandboxMock(): jest.Mock {
-  return VMUtil.runCodeInSandbox as unknown as jest.Mock;
+function sandboxMock(): jest.MockedFunction<typeof VMUtil.runCodeInSandbox> {
+  return jest.mocked(VMUtil.runCodeInSandbox);
 }
 
 function sandboxOptions(): Record<string, unknown> {

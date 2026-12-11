@@ -207,11 +207,11 @@ const prepareRun: (
   workflowRow.isEnabled = true;
 
   jest
-    .spyOn(WorkflowService as never, "findOneById")
+    .spyOn(WorkflowService, "findOneById")
     .mockResolvedValue(workflowRow as never);
 
   const updateLogSpy: RecordedSpy = jest
-    .spyOn(WorkflowLogService as never, "updateColumnsByIdWithoutHooks")
+    .spyOn(WorkflowLogService, "updateColumnsByIdWithoutHooks")
     .mockResolvedValue(undefined as never) as unknown as RecordedSpy;
 
   jest.spyOn(runner, "makeRunStack").mockResolvedValue(params.stack as never);
@@ -754,7 +754,7 @@ describe("RunWorkflow keeps a value a step marked sensitive hidden when later st
     } as unknown as JSONObject;
 
     jest
-      .spyOn(WorkflowLogService as never, "findOneById")
+      .spyOn(WorkflowLogService, "findOneById")
       .mockResolvedValue(storedLog as never);
     jest
       .spyOn(QueueWorkflow, "addResumeJobToQueue")

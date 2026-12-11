@@ -1,7 +1,9 @@
 import ProjectAPI, {
+  ADMIN_PROJECT_ID_NOT_VALID_MESSAGE,
   MAX_DELETION_REASON_LENGTH,
 } from "../../../Server/API/ProjectAPI";
 import MasterAdminAuthorization from "../../../Server/Middleware/MasterAdminAuthorization";
+import * as MasterAdminUser from "../../../Server/Middleware/MasterAdminUser";
 import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import BillingService from "../../../Server/Services/BillingService";
@@ -538,7 +540,10 @@ describe("ProjectAPI", () => {
     const projectId: ObjectID = ObjectID.generate();
 
     beforeEach(() => {
-      ProjectService.extendTrial = jest.fn().mockResolvedValue(undefined);
+      ProjectService.extendTrial = jest.fn().mockResolvedValue({
+        voidedInvoiceIds: [],
+        failedToVoidInvoices: [],
+      });
       mockRequest.params = { id: projectId.toString() };
 
       /*
@@ -546,6 +551,7 @@ describe("ProjectAPI", () => {
        * carries over from the change-plan tests above.
        */
       (Response.sendEmptySuccessResponse as jest.Mock).mockClear();
+      (Response.sendJsonObjectResponse as jest.Mock).mockClear();
     });
 
     it("should sit behind the master admin middleware", () => {
@@ -559,7 +565,7 @@ describe("ProjectAPI", () => {
       ).toBe(MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware);
     });
 
-    it("should extend the trial and respond with an empty success response", async () => {
+    it("should extend the trial with voidOpenInvoices defaulting to false and return the JSON result", async () => {
       const trialEndsAt: string = "2027-01-15T00:00:00.000Z";
       mockRequest.body = { data: { trialEndsAt } };
 
@@ -571,12 +577,102 @@ describe("ProjectAPI", () => {
       expect(ProjectService.extendTrial).toHaveBeenCalledWith({
         projectId: projectId,
         trialEndsAt: new Date(trialEndsAt),
+        extendedByUserId: undefined,
+        voidOpenInvoices: false,
       });
-      expect(Response.sendEmptySuccessResponse).toHaveBeenCalledWith(
+      expect(Response.sendJsonObjectResponse).toHaveBeenCalledWith(
         mockRequest,
         mockResponse,
+        {
+          voidedInvoiceIds: [],
+          failedToVoidInvoices: [],
+        },
       );
     });
+
+    it("should forward voidOpenInvoices: true and return voided and failed invoice details", async () => {
+      const trialEndsAt: string = "2027-01-15T00:00:00.000Z";
+      ProjectService.extendTrial = jest.fn().mockResolvedValue({
+        voidedInvoiceIds: ["in_open_1"],
+        failedToVoidInvoices: [
+          {
+            invoiceId: "in_open_2",
+            invoiceNumber: "ACME-0009",
+            error: "Already paid",
+          },
+        ],
+      });
+      mockRequest.body = {
+        data: { trialEndsAt, voidOpenInvoices: true },
+      };
+
+      await mockRouter
+        .match("put", "/project/:id/extend-trial")
+        .handlerFunction(mockRequest, mockResponse, nextFunction);
+
+      expect(nextFunction).not.toHaveBeenCalled();
+      expect(ProjectService.extendTrial).toHaveBeenCalledWith({
+        projectId: projectId,
+        trialEndsAt: new Date(trialEndsAt),
+        extendedByUserId: undefined,
+        voidOpenInvoices: true,
+      });
+      expect(Response.sendJsonObjectResponse).toHaveBeenCalledWith(
+        mockRequest,
+        mockResponse,
+        {
+          voidedInvoiceIds: ["in_open_1"],
+          failedToVoidInvoices: [
+            {
+              invoiceId: "in_open_2",
+              invoiceNumber: "ACME-0009",
+              error: "Already paid",
+            },
+          ],
+        },
+      );
+    });
+
+    it("should reject a non-boolean voidOpenInvoices value", async () => {
+      for (const value of ["true", 1, null, { yes: true }, [true]]) {
+        (nextFunction as jest.Mock).mockClear();
+        mockRequest.body = {
+          data: {
+            trialEndsAt: "2027-01-15T00:00:00.000Z",
+            voidOpenInvoices: value,
+          },
+        };
+
+        await mockRouter
+          .match("put", "/project/:id/extend-trial")
+          .handlerFunction(mockRequest, mockResponse, nextFunction);
+
+        expect(nextFunction).toHaveBeenCalledWith(
+          new BadDataException("Void open invoices must be true or false."),
+        );
+      }
+
+      expect(ProjectService.extendTrial).not.toHaveBeenCalled();
+    });
+
+    it.each(["not-a-project", "", "123"])(
+      "should reject invalid project id %p in the address",
+      async (invalidId: string) => {
+        mockRequest.params = { id: invalidId };
+        mockRequest.body = {
+          data: { trialEndsAt: "2027-01-15T00:00:00.000Z" },
+        };
+
+        await mockRouter
+          .match("put", "/project/:id/extend-trial")
+          .handlerFunction(mockRequest, mockResponse, nextFunction);
+
+        expect(nextFunction).toHaveBeenCalledWith(
+          new BadDataException(ADMIN_PROJECT_ID_NOT_VALID_MESSAGE),
+        );
+        expect(ProjectService.extendTrial).not.toHaveBeenCalled();
+      },
+    );
 
     it("should work without a tenant id, since master admins act across projects", async () => {
       mockRequest.body = { data: { trialEndsAt: "2027-01-15T00:00:00.000Z" } };
@@ -671,6 +767,25 @@ describe("ProjectAPI", () => {
       );
     });
 
+    it("should resolve the acting master admin through the shared MasterAdminUser helper", async () => {
+      const adminUserId: ObjectID = ObjectID.generate();
+      const readSpy: jest.SpyInstance = jest
+        .spyOn(MasterAdminUser, "readMasterAdminUserId")
+        .mockReturnValue(adminUserId);
+
+      mockRequest.body = { data: { trialEndsAt: "2027-01-15T00:00:00.000Z" } };
+
+      await mockRouter
+        .match("put", "/project/:id/extend-trial")
+        .handlerFunction(mockRequest, mockResponse, nextFunction);
+
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(readSpy).toHaveBeenCalledWith(mockRequest);
+      expect(ProjectService.extendTrial).toHaveBeenCalledWith(
+        expect.objectContaining({ extendedByUserId: adminUserId }),
+      );
+    });
+
     it("should still extend when the acting admin cannot be resolved", async () => {
       /*
        * The identity is only used for the audit log line - the middleware has
@@ -707,7 +822,7 @@ describe("ProjectAPI", () => {
         .handlerFunction(mockRequest, mockResponse, nextFunction);
 
       expect(nextFunction).toHaveBeenCalledWith(serviceError);
-      expect(Response.sendEmptySuccessResponse).not.toHaveBeenCalled();
+      expect(Response.sendJsonObjectResponse).not.toHaveBeenCalled();
     });
   });
 

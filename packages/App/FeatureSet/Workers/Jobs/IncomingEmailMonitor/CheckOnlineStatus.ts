@@ -53,7 +53,8 @@ RunCron(
        * the sweep's ID cursor visits each monitor once. Monitors used to be
        * stamped as they were visited, and queried by that stamp so none was
        * visited twice; the stamp is now written only every few minutes
-       * (stampStatusCheckedAt), so it no longer says who was visited.
+       * (MonitorHeartbeatState.CHECK_STAMP_WRITE_EVERY_SECONDS), so it no
+       * longer says who was visited.
        */
       queries: [
         {
@@ -71,7 +72,6 @@ RunCron(
         // What its last evaluation found (MonitorHeartbeatState).
         currentMonitorStatusId: true,
       },
-      processMonitor: checkOnlineStatus,
       onPage: checkOnlineStatusPage,
     });
   },
@@ -99,8 +99,10 @@ const checkOnlineStatusPage: (
   }
 
   /*
-   * Pipelined write-fence check across the page (1 Redis MGET instead of N
-   * GETs, #11746).
+   * "Monitor Status Check At", as the Dashboard shows it: written at most
+   * every few minutes (MonitorHeartbeatState.CHECK_STAMP_WRITE_EVERY_SECONDS),
+   * single statement without hooks, with a pipelined write-fence check across
+   * the page (1 Redis MGET instead of N GETs, #11746).
    */
   const writesDue: Set<string> = await MonitorHeartbeatState.getWritesDueBatch({
     monitorIds: monitorsWithSteps.map((monitor: Monitor): ObjectID => {
@@ -121,6 +123,9 @@ const checkOnlineStatusPage: (
     await forEachWithConcurrency<Monitor>({
       items: monitorsToStamp,
       concurrency: MONITOR_SWEEP_CONCURRENCY,
+      shouldStop: (): boolean => {
+        return !context.isAcquired();
+      },
       /*
        * A monitor whose stamp could not be written is not evaluated this
        * sweep, and fails the run (#13052).
@@ -129,9 +134,6 @@ const checkOnlineStatusPage: (
       what: "status check time writes",
       isExpected: isNonActionableIngestError,
       work: async (monitor: Monitor): Promise<void> => {
-        if (!context.isAcquired()) {
-          return;
-        }
         await MonitorService.updateColumnsByIdWithoutHooks({
           id: monitor.id!,
           data: {
@@ -209,7 +211,9 @@ const checkOnlineStatusPage: (
   });
 
   /*
-   * Pipelined skip check across the page (1 Redis MGET instead of N GETs, #11746).
+   * Evaluated only once a heartbeat window can have turned
+   * (MonitorHeartbeatState.canSkipEvaluationBatch): pipelined skip check
+   * across the page (1 Redis MGET instead of N GETs, #11746).
    */
   const skippableIds: Set<string> =
     await MonitorHeartbeatState.canSkipEvaluationBatch({
@@ -281,6 +285,9 @@ const checkOnlineStatusPage: (
   }>({
     items: dueCandidates,
     concurrency: MONITOR_SWEEP_CONCURRENCY,
+    shouldStop: (): boolean => {
+      return !context.isAcquired();
+    },
     /*
      * A monitor whose evaluation failed fails the run, once the others were
      * evaluated (#13052); one refused because it stopped being monitored
@@ -293,9 +300,6 @@ const checkOnlineStatusPage: (
       monitor: Monitor;
       request: IncomingEmailMonitorRequest;
     }): Promise<void> => {
-      if (!context.isAcquired()) {
-        return;
-      }
       logger.debug(
         `Processing incoming email monitor: ${candidate.monitor.id?.toString()}`,
       );
@@ -314,124 +318,6 @@ const checkOnlineStatusPage: (
         attributes: { projectId: candidate.monitor.projectId?.toString() },
       });
     },
-  });
-};
-
-const checkOnlineStatus: (monitor: Monitor) => Promise<void> = async (
-  monitor: Monitor,
-): Promise<void> => {
-  try {
-    logger.debug(
-      `Processing incoming email monitor: ${monitor.id?.toString()}`,
-    );
-
-    if (!monitor.monitorSteps) {
-      logger.debug("Monitor has no steps. Skipping...");
-      return;
-    }
-
-    await stampStatusCheckedAt(monitor);
-
-    const processRequest: boolean = shouldProcessRequest(monitor);
-
-    logger.debug(
-      `Monitor: ${monitor.id} should process request: ${processRequest}`,
-    );
-
-    if (!processRequest) {
-      return;
-    }
-
-    const incomingEmailRequest: IncomingEmailMonitorRequest = {
-      ...(monitor.incomingEmailMonitorRequest! || {}),
-      emailReceivedAt:
-        monitor.incomingEmailMonitorRequest?.emailReceivedAt ||
-        monitor.createdAt!,
-      onlyCheckForIncomingEmailReceivedAt: true,
-      monitorId: monitor.id!,
-      projectId: monitor.projectId!,
-      checkedAt: OneUptimeDate.getCurrentDate(),
-      emailFrom: monitor.incomingEmailMonitorRequest?.emailFrom || "",
-      emailTo: monitor.incomingEmailMonitorRequest?.emailTo || "",
-      emailSubject: monitor.incomingEmailMonitorRequest?.emailSubject || "",
-      emailBody: monitor.incomingEmailMonitorRequest?.emailBody || "",
-    };
-
-    /*
-     * Evaluated only once a heartbeat window can have turned: a monitor
-     * whose latest email was already evaluated - against these criteria, at
-     * this status - and whose shortest "received in N minutes" window has
-     * not passed since would be judged exactly as it was
-     * (MonitorHeartbeatState.canSkipEvaluation). Every sweep after the
-     * window has passed evaluates it, as before, and so does a new email.
-     */
-    if (
-      await MonitorHeartbeatState.canSkipEvaluation({
-        kind: HeartbeatKind.IncomingEmail,
-        monitorId: monitor.id!,
-        receivedAt: incomingEmailRequest.emailReceivedAt,
-        monitorSteps: monitor.monitorSteps,
-        monitorStatusId: monitor.currentMonitorStatusId,
-        now: incomingEmailRequest.checkedAt!,
-      })
-    ) {
-      logger.debug(
-        `Incoming email monitor ${monitor.id?.toString()}: its latest email was evaluated and no heartbeat window has passed since. Skipping.`,
-      );
-      return;
-    }
-
-    logger.debug(
-      `Processing incoming email monitor: ${monitor.id?.toString()}`,
-    );
-
-    await MonitorResourceUtil.monitorResource(incomingEmailRequest);
-
-    logger.debug(`Processed incoming email monitor: ${monitor.id?.toString()}`);
-  } catch (error) {
-    /*
-     * A monitor paused, archived or disabled since the sweep read it is
-     * refused, as expected: logged at debug, and the sweep goes on
-     * (logMonitorEvaluationError, issue #8069).
-     */
-    logMonitorEvaluationError({
-      error: error,
-      message: `Error while processing incoming email monitor: ${monitor.id?.toString()}`,
-      attributes: { projectId: monitor.projectId?.toString() },
-    });
-  }
-};
-
-/*
- * "Monitor Status Check At", as the Dashboard shows it: written for every
- * monitor every 30 seconds, it was a Monitor row write per monitor per
- * sweep (single statement, no hooks). Now at most every few minutes
- * (MonitorHeartbeatState.CHECK_STAMP_WRITE_EVERY_SECONDS) - an email the
- * monitor receives also writes it, with the email.
- */
-const stampStatusCheckedAt: (monitor: Monitor) => Promise<void> = async (
-  monitor: Monitor,
-): Promise<void> => {
-  if (
-    !(await MonitorHeartbeatState.isWriteDue({
-      monitorId: monitor.id!,
-      write: HeartbeatWrite.IncomingEmailCheck,
-    }))
-  ) {
-    return;
-  }
-
-  await MonitorService.updateColumnsByIdWithoutHooks({
-    id: monitor.id!,
-    data: {
-      incomingEmailMonitorHeartbeatCheckedAt: OneUptimeDate.getCurrentDate(),
-    },
-  });
-
-  await MonitorHeartbeatState.markWritten({
-    monitorId: monitor.id!,
-    write: HeartbeatWrite.IncomingEmailCheck,
-    everySeconds: MonitorHeartbeatState.CHECK_STAMP_WRITE_EVERY_SECONDS,
   });
 };
 

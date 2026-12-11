@@ -268,6 +268,7 @@ OneUptime 有兩種用於機器的監測器。它們可以在同一台主機上�
 ## 後續步驟
 
 :::cards
+- [免代理程式的主機](/docs/telemetry/hosts-agentless): 不使用代理程式，透過探測器監控 Linux、Windows、SNMP 或裸機 BMC 主機。
 - [主機 OpenTelemetry Collector](/docs/telemetry/host-otel-collector): 安裝並設定本監測器讀取的 Collector。
 - [伺服器 / 虛擬機器監控](/docs/monitor/server-monitor): 由代理程式推送資料的機器監測器。
 - [指標監控](/docs/monitor/metrics-monitor): 跨主機和服務，針對任何指標發出警示。

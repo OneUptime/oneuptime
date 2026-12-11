@@ -13,6 +13,8 @@ export interface PackageLockEntry {
   version?: string;
   dependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
+  // A peer marked optional here is never installed for its package, and npm checks it only when present.
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>;
   optionalDependencies?: Record<string, string>;
   link?: boolean;
   dev?: boolean;

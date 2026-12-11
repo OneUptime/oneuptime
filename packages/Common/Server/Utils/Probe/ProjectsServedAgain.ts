@@ -122,6 +122,14 @@ export const PROBE_WORK_TABLES: ReadonlyArray<ProbeWorkTable> = [
     where: `"collectionProbeId" IS NOT NULL`,
   },
   {
+    table: "Host",
+    dueColumns: ["nextCollectionAt"],
+    features: [ProbePendingWorkFeature.HostCollection],
+    probeColumn: "collectionProbeId",
+    where: `"collectionMethod" = 'Probe'
+            AND "collectionProbeId" IS NOT NULL`,
+  },
+  {
     table: "OpenStackCloud",
     dueColumns: ["nextCollectionAt"],
     features: [ProbePendingWorkFeature.OpenStackWork],

@@ -32,5 +32,15 @@ export default interface UpdateOneBy<TBaseModel extends BaseModel> {
    * the one row it updates.
    */
   listEntryWrites?: ListEntryWrites | undefined;
+  /*
+   * Called with the `updatedAt` the database stored for each row this write
+   * affected, read straight off the UPDATE itself (`RETURNING "updatedAt"`).
+   * When set, the UPDATE advances `"updatedAt"` by at least one millisecond
+   * past the row's previous `"updatedAt"` (truncated to milliseconds to match
+   * JavaScript's `Date`), so two writes to the same row always receive
+   * strictly increasing timestamps in the order the database committed them —
+   * even when both land inside the same millisecond (#13666).
+   */
+  onUpdatedAt?: ((updatedAt: Date) => void) | undefined;
   props: DatabaseCommonInteractionProps;
 }

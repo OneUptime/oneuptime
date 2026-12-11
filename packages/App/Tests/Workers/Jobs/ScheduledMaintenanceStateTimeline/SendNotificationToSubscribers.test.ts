@@ -1308,6 +1308,22 @@ describe("ScheduledMaintenanceStateTimeline:SendNotificationToSubscribers", () =
           "Notifications sent successfully to all subscribers",
       });
     });
+
+    test("settles as Skipped when no subscribers matched", async () => {
+      mock(
+        StatusPageSubscriberService.getSubscribersByStatusPage,
+      ).mockResolvedValue([] as never);
+
+      await runJob();
+
+      nothingSent();
+      expect(statusWrites()[statusWrites().length - 1]).toEqual({
+        subscriberNotificationStatus:
+          StatusPageSubscriberNotificationStatus.Skipped,
+        subscriberNotificationStatusMessage:
+          "Not sent to any subscriber. All associated status pages either do not send notifications to their subscribers, hide maintenance events, or had no matching subscribers.",
+      });
+    });
   });
 });
 
@@ -2304,9 +2320,9 @@ describe("ScheduledMaintenanceStateTimeline notifications of a blocked project",
     nothingSent();
     expect(statusWrites()[statusWrites().length - 1]).toEqual({
       subscriberNotificationStatus:
-        StatusPageSubscriberNotificationStatus.Success,
+        StatusPageSubscriberNotificationStatus.Skipped,
       subscriberNotificationStatusMessage:
-        "Notifications sent successfully to all subscribers",
+        "Not sent to any subscriber. All associated status pages either do not send notifications to their subscribers, hide maintenance events, or had no matching subscribers.",
     });
   });
 

@@ -1539,7 +1539,7 @@ Atrás de um proxy, o coletor usa as variáveis padrão `HTTPS_PROXY`, `HTTP_PRO
 
 ## Agente de IA
 
-O coletor envia o que um host informa; o **Agente de IA de host** permite que a OneUptime AI pergunte ao próprio host enquanto investiga um incidente ou alerta nele. Ele executa comandos somente leitura — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — e, só se você permitir, aplica correções como reiniciar uma unidade específica do systemd. É um contêiner Linux (imagem `oneuptime/resource-ai-agent:release`) com um instalador próprio, que precisa do Docker (o mecanismo do sistema, não o Docker rootless) e do plugin Docker Compose:
+O coletor envia o que um host informa; o **Agente de IA de host** permite que a OneUptime AI pergunte ao próprio host enquanto investiga um incidente ou alerta nele. Ele executa comandos somente leitura — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — e, só se você permitir, aplica correções como reiniciar uma unidade específica do systemd. É um contêiner Linux (imagem `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) com um instalador próprio, que precisa do Docker (o mecanismo do sistema, não o Docker rootless) e do plugin Docker Compose:
 
 ```bash
 curl -fsSL https://oneuptime.com/install/host-ai-agent -o install.sh
@@ -1602,6 +1602,7 @@ Veja [Reduzindo o volume de dados coletados](#reduzindo-o-volume-de-dados-coleta
 ## Próximos passos
 
 :::cards
+- [Hosts sem agente](/docs/telemetry/hosts-agentless): Consulte hosts Linux, Windows, SNMP ou BMC bare-metal a partir de uma sonda sem nenhum agente instalado.
 - [Monitor de hosts](/docs/monitor/host-monitor): Alerte sobre CPU, memória, disco e processos.
 - [Monitor de logs](/docs/monitor/logs-monitor): Alerte sobre padrões de log, como logons com falha em uma janela de 5 minutos.
 - [Exportar para um CMDB](/docs/inventory/cmdb-sync): Envie os atributos de inventário para o seu CMDB.

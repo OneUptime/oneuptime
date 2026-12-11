@@ -1213,7 +1213,7 @@ ${FeedMarkdown.asMarkdown(episodePublicNote.note)}`.toString(),
           .filter(Boolean)
           .join("\n\n"),
       });
-    } else if (deliveryRecord.hasMatchedAnySubscriber()) {
+    } else if (deliveryRecord.hasSentAny()) {
       logger.debug(
         `Notification sent to subscribers for public note added to episode: ${episode.id}`,
         logAttributes,
@@ -1262,20 +1262,21 @@ ${FeedMarkdown.asMarkdown(episodePublicNote.note)}`.toString(),
       });
     }
 
-    // Settle: Success, or Failed with what was sent and failed per page.
+    // Settle: Success, Skipped (nobody notified), or Failed with per-page counts.
+    const settledStatus: StatusPageSubscriberNotificationStatus =
+      deliveryRecord.getNotificationStatus();
+
     await setNotificationStatus({
       noteId: episodePublicNote.id!,
       trigger: trigger,
-      status: sendFellShort
-        ? StatusPageSubscriberNotificationStatus.Failed
-        : StatusPageSubscriberNotificationStatus.Success,
+      status: settledStatus,
       message: deliveryRecord.toStatusMessage({
         sentMessage: copy.successMessage,
         retryScope: SubscriberNotificationRetryScope.EveryPage,
       }),
     });
     logger.debug(
-      `Episode public note ${episodePublicNote.id} marked as ${sendFellShort ? "Failed" : "Success"} for subscriber notifications.`,
+      `Episode public note ${episodePublicNote.id} marked as ${settledStatus} for subscriber notifications.`,
       logAttributes,
     );
   } catch (err) {

@@ -116,7 +116,7 @@ OneUptime 保存遥测数据的每个 ClickHouse 表都是复制表，由 ClickH
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 ```
 @tab Kubernetes
 ```bash
@@ -170,7 +170,7 @@ ClickHouse 在后台合并中删除超出保留期的遥测数据：同一保留
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 ```
 @tab Kubernetes
 ```bash

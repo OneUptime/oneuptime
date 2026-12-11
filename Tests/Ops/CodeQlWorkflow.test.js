@@ -5,12 +5,16 @@
  * the default setup configured in the repository's settings (see its header
  * for why, and for the two settings that switch it on).
  *
- * It is a like-for-like replacement except for when it runs, and both halves
- * matter: the same languages, build modes and categories as default setup, or
- * the alerts default setup raised would not carry over to it; and never on a
- * push to main, which is the scan it exists to drop. It must also stay
- * inert until default setup is off, because GitHub refuses an advanced
- * setup's results while default setup is on - after the analysis has run.
+ * It is a like-for-like replacement except for when it runs and for splitting
+ * JavaScript/TypeScript across parallel path shards (#13000): the same
+ * languages, build modes and default query suite as default setup, with
+ * unsharded languages keeping default setup's categories and JS/TS shards
+ * using distinct /language:javascript-typescript/shard:<shard> categories;
+ * never on a push to main, which is the scan it exists to drop; and never
+ * cancelled by Scripts/Release/PrioritizeReleaseRuns.sh on its nightly run.
+ * It must also stay inert until default setup is off, because GitHub refuses
+ * an advanced setup's results while default setup is on - after the analysis
+ * has run.
  *
  * Default setup also starts scanning a language when the repository gains
  * one, as it did python on 4 October 2026; this setup scans only the
@@ -24,7 +28,10 @@
  * installs. That list must only ever name directories of third-party files,
  * documented as such, or it would hide OneUptime's own code from code
  * scanning: each directory it names needs a README that says so and lists
- * every file in it with its source.
+ * every file in it with its source. Each JavaScript/TypeScript shard config
+ * in .github/codeql/ adds only path partitioning (paths / paths-ignore) on
+ * top of that vendored exclusion, and the suite proves the shards form a
+ * disjoint, gap-free, balanced partition of the repository's JS/TS code.
  */
 
 const fs = require("fs");
@@ -32,15 +39,21 @@ const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const yaml = require("js-yaml");
+const { readBashArray } = require("./Utils/ReleaseWorkflow");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const WORKFLOW = ".github/workflows/codeql.yml";
+const CONFIG_DIR = ".github/codeql";
 const CONFIG_FILE = ".github/codeql/codeql-config.yml";
+const PRIORITIZE = "Scripts/Release/PrioritizeReleaseRuns.sh";
 // The guard that reads product code the way code scanning does.
 const PRODUCT_CODE_GUARD = "packages/Common/Tests/Helpers/CodeScanning.ts";
 // Where code scanning's open alerts in vendored code were (#1722, #1750-#1753).
 const VENDORED_TAILWIND =
   "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js";
+// Upper bound on any single JS/TS shard's share of files or lines of code.
+const MAX_SHARD_SHARE = 0.35;
+const SHARD_CONFIG_ALLOWED_KEYS = new Set(["paths", "paths-ignore"]);
 
 const workflow = yaml.load(
   fs.readFileSync(path.join(REPO_ROOT, WORKFLOW), "utf8"),
@@ -48,6 +61,10 @@ const workflow = yaml.load(
 // js-yaml reads `on` as a string key.
 const triggers = workflow.on;
 const analyze = workflow.jobs.analyze;
+const matrixEntries = analyze.strategy.matrix.include;
+const jsShardEntries = matrixEntries.filter((entry) => {
+  return entry.language === "javascript-typescript";
+});
 const config = yaml.load(
   fs.readFileSync(path.join(REPO_ROOT, CONFIG_FILE), "utf8"),
 );
@@ -252,11 +269,120 @@ function missingContents(directory) {
     });
 }
 
-// The languages the matrix scans, in its order.
+// The distinct languages the matrix scans, in its order.
 function scannedLanguages() {
-  return analyze.strategy.matrix.include.map((entry) => {
-    return entry.language;
+  return [
+    ...new Set(
+      matrixEntries.map((entry) => {
+        return entry.language;
+      }),
+    ),
+  ];
+}
+
+// The distinct (language, build-mode) pairs in matrix order.
+function matrixLanguageBuildModes() {
+  const seen = new Set();
+  const pairs = [];
+
+  for (const entry of matrixEntries) {
+    const key = `${entry.language}:${entry["build-mode"]}`;
+
+    if (!seen.has(key)) {
+      seen.add(key);
+      pairs.push({
+        language: entry.language,
+        "build-mode": entry["build-mode"],
+      });
+    }
+  }
+
+  return pairs;
+}
+
+// Load a CodeQL configuration YAML file referenced from the workflow.
+function loadCodeQlConfig(configFile) {
+  return yaml.load(fs.readFileSync(path.join(REPO_ROOT, configFile), "utf8"));
+}
+
+// Whether a plain path entry matches a repository-relative file path.
+function matchesPlainPath(file, entry) {
+  return file === entry || file.startsWith(`${entry}/`);
+}
+
+/*
+ * Whether a CodeQL shard config selects a repository-relative file path:
+ * if `paths` is set, the file must match at least one `paths` entry;
+ * then any match in `paths-ignore` excludes it.
+ */
+function matchesShardConfig(file, shardConfig) {
+  const included = shardConfig.paths;
+  const excluded = shardConfig["paths-ignore"] || [];
+
+  if (
+    included &&
+    !included.some((entry) => {
+      return matchesPlainPath(file, entry);
+    })
+  ) {
+    return false;
+  }
+
+  return !excluded.some((entry) => {
+    return matchesPlainPath(file, entry);
   });
+}
+
+/*
+ * Partition `files` across `shards` (each `{ shard, config }`), returning the
+ * files matched by each shard plus any gaps (matched by none) and overlaps
+ * (matched by more than one).
+ */
+function partitionFilesByShards(files, shards) {
+  const byShard = Object.fromEntries(
+    shards.map((shard) => {
+      return [shard.shard, []];
+    }),
+  );
+  const gaps = [];
+  const overlaps = [];
+
+  for (const file of files) {
+    const matched = shards.filter((shard) => {
+      return matchesShardConfig(file, shard.config);
+    });
+
+    if (matched.length === 0) {
+      gaps.push(file);
+    } else if (matched.length > 1) {
+      overlaps.push([
+        file,
+        matched.map((shard) => {
+          return shard.shard;
+        }),
+      ]);
+    }
+
+    for (const shard of matched) {
+      byShard[shard.shard].push(file);
+    }
+  }
+
+  return { byShard, gaps, overlaps };
+}
+
+// Count lines in a file on disk without decoding UTF-8.
+function countLines(relativePath) {
+  const bytes = fs.readFileSync(path.join(REPO_ROOT, relativePath));
+  let lines = 1;
+
+  for (let index = 0; index < bytes.length; index++) {
+    if (bytes[index] === 10) {
+      lines++;
+    }
+  }
+
+  return lines;
 }
 
 /*
@@ -353,24 +479,41 @@ describe(WORKFLOW, () => {
     expect(triggers.schedule).toHaveLength(1);
   });
 
-  test("analyses what default setup did, the way it did", () => {
+  test("analyses every language default setup did, with the same build modes", () => {
     // Every language default setup scans, python included: switching loses none.
-    expect(analyze.strategy.matrix.include).toEqual(DEFAULT_SETUP_MATRIX);
+    expect(matrixLanguageBuildModes()).toEqual(DEFAULT_SETUP_MATRIX);
   });
 
-  test("uploads under default setup's categories, so its alerts carry over", () => {
+  test("uploads under distinct categories, keeping default setup's categories for unsharded languages", () => {
     const upload = analyze.steps.find((step) => {
       return /^github\/codeql-action\/analyze@/.test(step.uses || "");
     });
 
-    /*
-     * The categories of main's analyses, /language:python included: a
-     * pull request missing one is reported as missing that configuration.
-     */
-    expect(upload.with.category).toBe("/language:${{ matrix.language }}");
+    expect(upload.with.category).toBe("${{ matrix.category }}");
+
+    const categories = matrixEntries.map((entry) => {
+      return entry.category;
+    });
+
+    // Every parallel matrix job needs its own category so SARIF uploads never overwrite each other.
+    expect(new Set(categories).size).toBe(categories.length);
+
+    for (const entry of matrixEntries) {
+      if (entry.shard) {
+        expect(entry.category).toBe(
+          `/language:${entry.language}/shard:${entry.shard}`,
+        );
+      } else {
+        /*
+         * Unsharded languages keep default setup's /language:<lang> category
+         * so their alerts carry over unchanged.
+         */
+        expect(entry.category).toBe(`/language:${entry.language}`);
+      }
+    }
   });
 
-  test("initializes each language with its build mode and the default query suite", () => {
+  test("initializes each matrix entry with its language, build mode and existing config file", () => {
     const init = analyze.steps.find((step) => {
       return /^github\/codeql-action\/init@/.test(step.uses || "");
     });
@@ -378,19 +521,27 @@ describe(WORKFLOW, () => {
     expect(init.with).toEqual({
       languages: "${{ matrix.language }}",
       "build-mode": "${{ matrix.build-mode }}",
-      "config-file": `./${CONFIG_FILE}`,
+      "config-file": "${{ matrix.config-file }}",
     });
-    expect(
-      fs.statSync(path.join(REPO_ROOT, init.with["config-file"])).isFile(),
-    ).toBe(true);
+
+    for (const entry of matrixEntries) {
+      expect(typeof entry["config-file"]).toBe("string");
+      expect(
+        fs.statSync(path.join(REPO_ROOT, entry["config-file"])).isFile(),
+      ).toBe(true);
+
+      if (!entry.shard) {
+        expect(entry["config-file"]).toBe(`./${CONFIG_FILE}`);
+      }
+    }
   });
 
   test("runs nothing until the repository variable says default setup is off", () => {
     expect(analyze.if).toBe("vars.CODEQL_ADVANCED_SETUP == 'true'");
   });
 
-  test("gives the JavaScript/TypeScript analysis enough time to finish without cancelling at 2 hours", () => {
-    // Full-repo JS/TS analysis exceeded 120 minutes on pull requests (#9279).
+  test("gives every analysis job enough time to finish within GitHub-hosted runner limits", () => {
+    // Sharded JS/TS jobs finish well under 4 hours, with headroom up to GitHub's 6-hour max.
     expect(analyze["timeout-minutes"]).toBeGreaterThanOrEqual(240);
     expect(analyze["timeout-minutes"]).toBeLessThanOrEqual(360);
   });
@@ -402,6 +553,249 @@ describe(WORKFLOW, () => {
       contents: "read",
       "security-events": "write",
     });
+  });
+
+  /*
+   * A release is in flight most days, and PrioritizeReleaseRuns.sh cancels
+   * every other run while one is: cancelling CodeQL's nightly run every night
+   * left main with no completed scan (#13000).
+   */
+  test("PrioritizeReleaseRuns.sh never cancels its nightly scheduled runs", () => {
+    expect(
+      readBashArray(
+        fs.readFileSync(path.join(REPO_ROOT, PRIORITIZE), "utf8"),
+        "KEPT_SCHEDULED_SCANS",
+      ),
+    ).toContain(workflow.name);
+  });
+});
+
+describe(`${WORKFLOW}: JavaScript/TypeScript path shards`, () => {
+  let allTracked = [];
+  let shards = [];
+
+  beforeAll(() => {
+    allTracked = trackedFiles();
+    shards = jsShardEntries.map((entry) => {
+      return {
+        ...entry,
+        config: loadCodeQlConfig(entry["config-file"]),
+      };
+    });
+  });
+
+  test("splits javascript-typescript into multiple shards with distinct names, config files and categories", () => {
+    expect(shards.length).toBeGreaterThanOrEqual(3);
+
+    const shardNames = shards.map((shard) => {
+      return shard.shard;
+    });
+    const displayNames = shards.map((shard) => {
+      return shard.name;
+    });
+    const configFiles = shards.map((shard) => {
+      return shard["config-file"];
+    });
+    const categories = shards.map((shard) => {
+      return shard.category;
+    });
+
+    for (const shard of shards) {
+      expect(typeof shard.shard).toBe("string");
+      expect(shard.shard.trim()).not.toBe("");
+      expect(shard.name).toBe(`javascript-typescript / ${shard.shard}`);
+    }
+
+    expect(new Set(shardNames).size).toBe(shards.length);
+    expect(new Set(displayNames).size).toBe(shards.length);
+    expect(new Set(configFiles).size).toBe(shards.length);
+    expect(new Set(categories).size).toBe(shards.length);
+  });
+
+  test("each shard config sets only paths and paths-ignore so the default query suite and overlay analysis stay intact", () => {
+    for (const shard of shards) {
+      const keys = Object.keys(shard.config);
+
+      expect(keys.length).toBeGreaterThan(0);
+
+      for (const key of keys) {
+        expect([shard.shard, key, SHARD_CONFIG_ALLOWED_KEYS.has(key)]).toEqual([
+          shard.shard,
+          key,
+          true,
+        ]);
+      }
+    }
+  });
+
+  test("each shard config uses plain repository paths that exist, and ignores every globally ignored vendored directory", () => {
+    for (const shard of shards) {
+      const included = shard.config.paths || [];
+      const excluded = shard.config["paths-ignore"] || [];
+
+      for (const entry of [...included, ...excluded]) {
+        expect([shard.shard, entry, isPlainPath(entry)]).toEqual([
+          shard.shard,
+          entry,
+          true,
+        ]);
+        expect([
+          shard.shard,
+          entry,
+          fs.existsSync(path.join(REPO_ROOT, entry)),
+        ]).toEqual([shard.shard, entry, true]);
+      }
+
+      for (const ignored of ignoredPaths) {
+        expect([shard.shard, excluded.includes(ignored)]).toEqual([
+          shard.shard,
+          true,
+        ]);
+      }
+    }
+  });
+
+  test("has exactly one catch-all shard without paths so new top-level directories and packages are covered automatically", () => {
+    const catchAllShards = shards.filter((shard) => {
+      return !shard.config.paths;
+    });
+
+    expect(
+      catchAllShards.map((shard) => {
+        return shard.shard;
+      }),
+    ).toHaveLength(1);
+  });
+
+  test("every config file in .github/codeql/ is referenced by the workflow", () => {
+    const referenced = new Set(
+      matrixEntries.map((entry) => {
+        return path.posix.normalize(entry["config-file"]);
+      }),
+    );
+    const onDisk = fs
+      .readdirSync(path.join(REPO_ROOT, CONFIG_DIR))
+      .filter((name) => {
+        return /\.ya?ml$/.test(name);
+      })
+      .map((name) => {
+        return path.posix.join(CONFIG_DIR, name);
+      })
+      .sort();
+
+    expect(onDisk).toEqual([...referenced].sort());
+  });
+
+  test("every non-vendored JS/TS file in the repository is covered by exactly one shard, with zero gaps and zero overlaps", () => {
+    const jsFiles = languagesIn(allTracked)["javascript-typescript"] || [];
+    const { byShard, gaps, overlaps } = partitionFilesByShards(jsFiles, shards);
+
+    expect(gaps.slice(0, FILES_NAMED)).toEqual([]);
+    expect(overlaps.slice(0, FILES_NAMED)).toEqual([]);
+
+    for (const shard of shards) {
+      expect([shard.shard, byShard[shard.shard].length > 0]).toEqual([
+        shard.shard,
+        true,
+      ]);
+    }
+  });
+
+  test("every non-vendored tracked file in the repository (including HTML, EJS, JSON and YAML) is partitioned with zero gaps and zero overlaps", () => {
+    const nonVendored = allTracked.filter((file) => {
+      return !isSkipped(file);
+    });
+    const { gaps, overlaps } = partitionFilesByShards(nonVendored, shards);
+
+    expect(gaps.slice(0, FILES_NAMED)).toEqual([]);
+    expect(overlaps.slice(0, FILES_NAMED)).toEqual([]);
+  });
+
+  test("no JS/TS shard holds more than 35% of JS/TS files or lines of code", () => {
+    const jsFiles = languagesIn(allTracked)["javascript-typescript"] || [];
+    const { byShard } = partitionFilesByShards(jsFiles, shards);
+    const totalFiles = jsFiles.length;
+    const linesByShard = {};
+    let totalLines = 0;
+
+    for (const shard of shards) {
+      let shardLines = 0;
+
+      for (const file of byShard[shard.shard]) {
+        shardLines += countLines(file);
+      }
+
+      linesByShard[shard.shard] = shardLines;
+      totalLines += shardLines;
+    }
+
+    for (const shard of shards) {
+      const fileShare = byShard[shard.shard].length / totalFiles;
+      const lineShare = linesByShard[shard.shard] / totalLines;
+
+      expect({
+        shard: shard.shard,
+        withinFileLimit: fileShare <= MAX_SHARD_SHARE,
+        fileShare: Number(fileShare.toFixed(3)),
+      }).toEqual({
+        shard: shard.shard,
+        withinFileLimit: true,
+        fileShare: Number(fileShare.toFixed(3)),
+      });
+      expect({
+        shard: shard.shard,
+        withinLineLimit: lineShare <= MAX_SHARD_SHARE,
+        lineShare: Number(lineShare.toFixed(3)),
+      }).toEqual({
+        shard: shard.shard,
+        withinLineLimit: true,
+        lineShare: Number(lineShare.toFixed(3)),
+      });
+    }
+  });
+
+  test("future packages, root scripts and prefix-similar paths land in the right shard without gaps or overlaps", () => {
+    const syntheticFiles = [
+      ["packages/Common/Server/API/UserAPI.ts", "common"],
+      [
+        "packages/Common/Tests/Server/API/UserAPI.test.ts",
+        "common-tests-server",
+      ],
+      ["packages/Common/Tests/UI/Button.test.tsx", "common-tests"],
+      ["packages/Common/Tests/ServerExtra/Edge.test.ts", "common-tests"],
+      ["packages/Common/TestsExtra/Helper.ts", "common"],
+      ["packages/App/FeatureSet/Dashboard/src/App.tsx", "app"],
+      ["packages/App/Tests/FeatureSet/Identity/Auth.test.ts", "app"],
+      ["packages/CommonExtra/Index.ts", "other"],
+      ["packages/AppExtra/Index.ts", "other"],
+      ["packages/NewFutureService/src/index.ts", "other"],
+      ["agents/NewFutureAgent/index.js", "other"],
+      ["NewTopLevelDir/script.mjs", "other"],
+      ["eslint.config.js", "other"],
+    ];
+
+    for (const [file, expectedShard] of syntheticFiles) {
+      const matched = shards
+        .filter((shard) => {
+          return matchesShardConfig(file, shard.config);
+        })
+        .map((shard) => {
+          return shard.shard;
+        });
+
+      expect([file, matched]).toEqual([file, [expectedShard]]);
+    }
+
+    // Vendored third-party files are excluded by every shard.
+    const vendoredMatched = shards
+      .filter((shard) => {
+        return matchesShardConfig(VENDORED_TAILWIND, shard.config);
+      })
+      .map((shard) => {
+        return shard.shard;
+      });
+
+    expect(vendoredMatched).toEqual([]);
   });
 });
 

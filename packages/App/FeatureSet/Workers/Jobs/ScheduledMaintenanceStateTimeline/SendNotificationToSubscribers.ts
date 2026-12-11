@@ -952,14 +952,19 @@ RunCron(
           );
         }
 
-        // Set status to Success after successful notification
+        const settledStatus: StatusPageSubscriberNotificationStatus =
+          notificationState.sentToAtLeastOneSubscriber
+            ? StatusPageSubscriberNotificationStatus.Success
+            : StatusPageSubscriberNotificationStatus.Skipped;
+
         await ScheduledMaintenanceStateTimelineService.updateOneById({
           id: scheduledEventStateTimeline.id!,
           data: {
-            subscriberNotificationStatus:
-              StatusPageSubscriberNotificationStatus.Success,
+            subscriberNotificationStatus: settledStatus,
             subscriberNotificationStatusMessage:
-              "Notifications sent successfully to all subscribers",
+              notificationState.sentToAtLeastOneSubscriber
+                ? "Notifications sent successfully to all subscribers"
+                : "Not sent to any subscriber. All associated status pages either do not send notifications to their subscribers, hide maintenance events, or had no matching subscribers.",
           },
           props: {
             isRoot: true,

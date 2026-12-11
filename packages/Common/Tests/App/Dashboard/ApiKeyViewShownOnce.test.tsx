@@ -171,6 +171,12 @@ import ObjectID from "../../../Types/ObjectID";
 import Permission, { UserPermission } from "../../../Types/Permission";
 import { ButtonStyleType } from "../../../UI/Components/Button/Button";
 import { EMPTY_VALUE_TEST_ID } from "../../../UI/Components/Detail/EmptyValue";
+import {
+  SHOWN_ONCE_SNIPPETS_TEST_ID,
+  SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID,
+  SHOWN_ONCE_SNIPPET_ENV_TEST_ID,
+  SHOWN_ONCE_SNIPPET_HEADER_TEST_ID,
+} from "../../../UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import API from "../../../UI/Utils/API/API";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
@@ -210,7 +216,7 @@ const pageProps: PageComponentProps = {
 // How the key ends, as the server keeps it: what the details show.
 let storedHint: string | null = "00aa";
 let keysToMake: Array<string> = [];
-let postSpy: jest.SpyInstance;
+let postSpy: jest.Spied<typeof API.post>;
 
 function holding(permissions: Array<Permission>): void {
   allPermissionsForTest = permissions;
@@ -277,7 +283,7 @@ beforeEach(() => {
   });
 
   // The server makes the key, keeps its hint, and answers the key once.
-  postSpy = getJestSpyOn(API, "post").mockImplementation((async (options: {
+  postSpy = jest.spyOn(API, "post").mockImplementation((async (options: {
     url: unknown;
   }): Promise<unknown> => {
     if (!String(options.url).endsWith(getResetApiKeyRoute(KEY_ID))) {
@@ -499,6 +505,20 @@ describe("Reset API Key", () => {
     ).toHaveAttribute("dir", "ltr");
     // Only the dialog that shows it is open.
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
+
+    // Reset API key dialog provides ApiKey header + ONEUPTIME_API_KEY quick-copy snippets (#12123).
+    fireEvent.click(
+      within(shown).getByTestId(SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID),
+    );
+    const snippets: HTMLElement = within(shown).getByTestId(
+      SHOWN_ONCE_SNIPPETS_TEST_ID,
+    );
+    expect(
+      within(snippets).getByTestId(SHOWN_ONCE_SNIPPET_HEADER_TEST_ID),
+    ).toHaveTextContent(`ApiKey: ${NEW_KEY}`);
+    expect(
+      within(snippets).getByTestId(SHOWN_ONCE_SNIPPET_ENV_TEST_ID),
+    ).toHaveTextContent(`export ONEUPTIME_API_KEY="${NEW_KEY}"`);
   });
 
   test("the dialog's only way out is Done: no Cancel, no close button, no Escape", async () => {

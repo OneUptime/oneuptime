@@ -471,6 +471,8 @@ export default class NetworkDeviceTopologyAPI {
                 macAddress: true,
                 isOperationallyUp: true,
                 isAdministrativelyUp: true,
+                // The negotiated speed, shown at each end of a link.
+                speedInMbps: true,
                 utilizationPercent: true,
                 inRateMbps: true,
                 outRateMbps: true,
@@ -519,6 +521,7 @@ export default class NetworkDeviceTopologyAPI {
               name: row.name,
               isOperationallyUp: row.isOperationallyUp,
               isAdministrativelyUp: row.isAdministrativelyUp,
+              speedInMbps: row.speedInMbps,
               utilizationPercent: row.utilizationPercent,
               inRateMbps: row.inRateMbps,
               outRateMbps: row.outRateMbps,

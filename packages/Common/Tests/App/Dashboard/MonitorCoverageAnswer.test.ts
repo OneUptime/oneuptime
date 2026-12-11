@@ -17,7 +17,6 @@ import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import MonitorRecommendationCoverageApi from "../../../../App/FeatureSet/Dashboard/src/Components/Recommendations/MonitorRecommendationCoverageApi";
 import { serveCoverageFrom } from "./MonitorCoverageServer";
 import { answerCoverageFromModelApi } from "./MonitorCoverageAnswer";
-import { getJestSpyOn } from "../../Spy";
 
 /*
  * THE COVERAGE ROUTE, ANSWERED IN A SUITE THAT ANSWERS NOTHING (#11170).
@@ -71,8 +70,10 @@ function monitorFor(
 }
 
 // The suite's ModelAPI, answering Monitor lists with `monitors`.
-function standInMonitors(monitors: Array<Monitor>): jest.SpyInstance<any, any> {
-  return getJestSpyOn(ModelAPI, "getList").mockImplementation((async (request: {
+function standInMonitors(
+  monitors: Array<Monitor>,
+): jest.Spied<typeof ModelAPI.getList> {
+  return jest.spyOn(ModelAPI, "getList").mockImplementation((async (request: {
     modelType: new () => { tableName?: string };
   }): Promise<unknown> => {
     const modelName: string = new request.modelType().tableName || "";
@@ -84,12 +85,12 @@ function standInMonitors(monitors: Array<Monitor>): jest.SpyInstance<any, any> {
 }
 
 // A request would leave the suite: fail on one.
-function refusePosts(): jest.SpyInstance<any, any> {
-  return getJestSpyOn(API, "post").mockImplementation(
-    (async (): Promise<unknown> => {
+function refusePosts(): jest.Spied<typeof API.post> {
+  return jest
+    .spyOn(API, "post")
+    .mockImplementation((async (): Promise<unknown> => {
       throw new Error("The coverage client sent a request.");
-    }) as never,
-  );
+    }) as never);
 }
 
 afterEach(() => {
@@ -99,7 +100,7 @@ afterEach(() => {
 describe("a suite that answers no coverage of its own", () => {
   test("is told which recommendations its ModelAPI's monitors cover, with no request", async () => {
     standInMonitors([monitorFor(FIRST, MONITOR_ID)]);
-    const post: jest.SpyInstance<any, any> = refusePosts();
+    const post: jest.Spied<typeof API.post> = refusePosts();
 
     const covered: Map<string, ObjectID> =
       await MonitorRecommendationCoverageApi.getCoveredRecommendationMonitorIds(
@@ -129,7 +130,7 @@ describe("a suite that answers no coverage of its own", () => {
   });
 
   test("reads the monitors as the pages read them before they asked the server", async () => {
-    const list: jest.SpyInstance<any, any> = standInMonitors([]);
+    const list: jest.Spied<typeof ModelAPI.getList> = standInMonitors([]);
 
     await MonitorRecommendationCoverageApi.getCoveredRecommendationMonitorIds({
       recommendations: RECOMMENDATIONS.filter(
@@ -152,7 +153,7 @@ describe("a suite that answers no coverage of its own", () => {
   });
 
   test("questions of two monitor types are read in one list for each, as the Recommendations page read them", async () => {
-    const list: jest.SpyInstance<any, any> = standInMonitors([]);
+    const list: jest.Spied<typeof ModelAPI.getList> = standInMonitors([]);
 
     await answerCoverageFromModelApi([
       { key: "a", monitorType: MonitorType.Host, fingerprints: ["x"] },
@@ -180,7 +181,7 @@ describe("a suite that answers no coverage of its own", () => {
   });
 
   test("no questions: no read, and nothing covered", async () => {
-    const list: jest.SpyInstance<any, any> = standInMonitors([
+    const list: jest.Spied<typeof ModelAPI.getList> = standInMonitors([
       monitorFor(FIRST, MONITOR_ID),
     ]);
 
@@ -207,7 +208,7 @@ describe("a suite that answers no coverage of its own", () => {
 
 describe("a suite that answers coverage itself", () => {
   test("is answered by its own answer, and the stand-in is back once it is restored", async () => {
-    const list: jest.SpyInstance<any, any> = standInMonitors([
+    const list: jest.Spied<typeof ModelAPI.getList> = standInMonitors([
       monitorFor(FIRST, MONITOR_ID),
     ]);
     const served: SpyInstance<

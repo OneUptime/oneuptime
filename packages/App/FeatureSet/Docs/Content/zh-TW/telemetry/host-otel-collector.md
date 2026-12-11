@@ -1539,7 +1539,7 @@ exporters:
 
 ## AI 代理程式
 
-Collector 傳送主機回報的內容；**主機 AI 代理程式** 則讓 OneUptime AI 在調查該主機上的事件或警示時，直接詢問主機本身。它會執行唯讀指令（`systemctl status nginx --no-pager -n 50`、`journalctl -u nginx -n 200 --no-pager`、`df -h`、`free -m`、`ps aux --sort=-%cpu`、`ss -tulpn`），而且只有在你允許時才會套用修正，例如重新啟動指定的 systemd 單元。它是一個 Linux 容器（映像檔 `oneuptime/resource-ai-agent:release`），有自己的安裝程式，需要 Docker（系統引擎，而不是 rootless Docker）和 Docker Compose 外掛程式：
+Collector 傳送主機回報的內容；**主機 AI 代理程式** 則讓 OneUptime AI 在調查該主機上的事件或警示時，直接詢問主機本身。它會執行唯讀指令（`systemctl status nginx --no-pager -n 50`、`journalctl -u nginx -n 200 --no-pager`、`df -h`、`free -m`、`ps aux --sort=-%cpu`、`ss -tulpn`），而且只有在你允許時才會套用修正，例如重新啟動指定的 systemd 單元。它是一個 Linux 容器（映像檔 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`），有自己的安裝程式，需要 Docker（系統引擎，而不是 rootless Docker）和 Docker Compose 外掛程式：
 
 ```bash
 curl -fsSL https://oneuptime.com/install/host-ai-agent -o install.sh
@@ -1602,6 +1602,7 @@ sudo bash install.sh
 ## 後續步驟
 
 :::cards
+- [免代理程式的主機](/docs/telemetry/hosts-agentless): 無需安裝代理程式，透過探測器輪詢 Linux、Windows、SNMP 或裸機 BMC 主機。
 - [主機監控](/docs/monitor/host-monitor): 針對 CPU、記憶體、磁碟和處理程序發出警示。
 - [日誌監控](/docs/monitor/logs-monitor): 針對日誌模式發出警示，例如 5 分鐘時間範圍內的登入失敗。
 - [匯出至 CMDB](/docs/inventory/cmdb-sync): 將清單屬性傳送到你的 CMDB。

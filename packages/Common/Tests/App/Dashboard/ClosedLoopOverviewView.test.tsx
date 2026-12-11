@@ -39,6 +39,7 @@ import {
   ClosedLoopAutonomyLaneSummary,
   ClosedLoopOverviewData,
   ClosedLoopPendingApprovalItem,
+  ClosedLoopSandboxMode,
   parseClosedLoopOverviewData,
 } from "../../../Types/AI/ClosedLoopOverview";
 import CodeFixTaskType from "../../../Types/AI/CodeFixTaskType";
@@ -674,6 +675,130 @@ describe("ClosedLoopOverviewView", () => {
       );
     },
   );
+
+  // Opens More settings, where the safety guards are, and hands it back.
+  function openMoreSettings(): HTMLElement {
+    const moreSettings: HTMLElement = screen.getByTestId(
+      CLOSED_LOOP_MORE_SETTINGS_TEST_ID,
+    );
+    fireEvent.click(
+      within(moreSettings).getByRole("button", { name: /More settings/i }),
+    );
+
+    return moreSettings;
+  }
+
+  /*
+   * The guardrail rules, as the overview counted them - or Unknown when the
+   * AI rules could not be counted, never "0 rules", beside the notice that
+   * some signals could not be read (#13507).
+   */
+  test.each([
+    [3, "3 rules", []],
+    [1, "1 rule", []],
+    [0, "0 rules", []],
+    [null, "Unknown", ["auto-remediation-rules"]],
+  ] as Array<[number | null, string, Array<string>]>)(
+    "the guardrail rules counted as %s: %s",
+    (count: number | null, words: string, degradedSources: Array<string>) => {
+      const data: ClosedLoopOverviewData = makeOverviewData({
+        degradedSources,
+      });
+
+      render(
+        <MemoryRouter>
+          <ClosedLoopOverviewView
+            data={{
+              ...data,
+              advancedSettings: {
+                ...data.advancedSettings,
+                activePolicyRuleCount: count,
+                autoRemediationRuleCount: count,
+              },
+            }}
+            routes={TEST_ROUTES}
+            onAdjustAutonomy={jest.fn()}
+            onDecideApproval={jest.fn()}
+          />
+        </MemoryRouter>,
+      );
+
+      const moreSettings: HTMLElement = openMoreSettings();
+
+      expect(
+        within(moreSettings).getByTestId("closed-loop-policy-rules"),
+      ).toHaveTextContent(new RegExp(`^${words}$`));
+      expect(screen.queryByTestId("closed-loop-degraded-notice") !== null).toBe(
+        count === null,
+      );
+    },
+  );
+
+  /*
+   * The Runners' sandbox, as the overview read it - or Unknown when the
+   * Runners could not be read, never Not configured, beside the notice that
+   * some signals could not be read (#13507). Only an isolated one names its
+   * runtime.
+   */
+  test.each([
+    ["isolated-container", "Docker", "Isolated container", "Docker", []],
+    ["host", "Host Process", "Host process", null, []],
+    ["unconfigured", "Not configured", "Not configured", null, []],
+    ["unknown", "Runner reported no sandbox status", "Unknown", null, []],
+    [null, null, "Unknown", null, ["runners"]],
+  ] as Array<
+    [
+      ClosedLoopSandboxMode | null,
+      string | null,
+      string,
+      string | null,
+      Array<string>,
+    ]
+  >)(
+    "the Runners' sandbox read as %s: shown as its own words",
+    (
+      sandboxMode: ClosedLoopSandboxMode | null,
+      sandboxRuntimeLabel: string | null,
+      words: string,
+      runtime: string | null,
+      degradedSources: Array<string>,
+    ) => {
+      const data: ClosedLoopOverviewData = makeOverviewData({
+        degradedSources,
+      });
+
+      render(
+        <MemoryRouter>
+          <ClosedLoopOverviewView
+            data={{
+              ...data,
+              advancedSettings: {
+                ...data.advancedSettings,
+                sandboxMode,
+                sandboxRuntimeLabel,
+              },
+            }}
+            routes={TEST_ROUTES}
+            onAdjustAutonomy={jest.fn()}
+            onDecideApproval={jest.fn()}
+          />
+        </MemoryRouter>,
+      );
+
+      const moreSettings: HTMLElement = openMoreSettings();
+      const pill: HTMLElement = within(moreSettings).getByTestId(
+        "closed-loop-sandbox-pill",
+      );
+
+      expect(pill).toHaveTextContent(words);
+      expect(pill.parentElement!).toHaveTextContent(
+        new RegExp(`^${words}${runtime || ""}$`),
+      );
+      expect(screen.queryByTestId("closed-loop-degraded-notice") !== null).toBe(
+        sandboxMode === null,
+      );
+    },
+  );
 });
 
 describe("the overview's answer, read", () => {
@@ -702,6 +827,66 @@ describe("the overview's answer, read", () => {
     expect(readSwitch(null)).toBeNull();
     expect(readSwitch(undefined)).toBeNull();
     expect(readSwitch("true")).toBeNull();
+  });
+
+  /*
+   * The rule counts and the Runners' sandbox, as the server said them, and
+   * unknown otherwise: never "0 rules" or Not configured for a value the
+   * server could not read (#13507).
+   */
+  test("the rule counts and the sandbox are what the server said, and unknown otherwise", () => {
+    const data: ClosedLoopOverviewData = makeOverviewData();
+    const readSetting: (
+      key: string,
+      value: unknown,
+    ) => ClosedLoopOverviewData["advancedSettings"] | undefined = (
+      key: string,
+      value: unknown,
+    ): ClosedLoopOverviewData["advancedSettings"] | undefined => {
+      const advancedSettings: Record<string, unknown> = {
+        ...data.advancedSettings,
+      };
+
+      if (value === undefined) {
+        delete advancedSettings[key];
+      } else {
+        advancedSettings[key] = value;
+      }
+
+      return parseClosedLoopOverviewData({ ...data, advancedSettings })
+        ?.advancedSettings;
+    };
+
+    for (const key of [
+      "activePolicyRuleCount",
+      "autoRemediationRuleCount",
+    ] as const) {
+      expect(readSetting(key, 3)?.[key]).toBe(3);
+      expect(readSetting(key, 0)?.[key]).toBe(0);
+      expect(readSetting(key, null)?.[key]).toBeNull();
+      expect(readSetting(key, undefined)?.[key]).toBeNull();
+      expect(readSetting(key, "3")?.[key]).toBeNull();
+      expect(readSetting(key, -1)?.[key]).toBeNull();
+    }
+
+    expect(readSetting("sandboxMode", "host")?.sandboxMode).toBe("host");
+    expect(readSetting("sandboxMode", "unconfigured")?.sandboxMode).toBe(
+      "unconfigured",
+    );
+    expect(readSetting("sandboxMode", "unknown")?.sandboxMode).toBe("unknown");
+    expect(readSetting("sandboxMode", null)?.sandboxMode).toBeNull();
+    expect(readSetting("sandboxMode", undefined)?.sandboxMode).toBeNull();
+    expect(readSetting("sandboxMode", "docker")?.sandboxMode).toBeNull();
+
+    expect(
+      readSetting("sandboxRuntimeLabel", "gVisor")?.sandboxRuntimeLabel,
+    ).toBe("gVisor");
+    expect(
+      readSetting("sandboxRuntimeLabel", null)?.sandboxRuntimeLabel,
+    ).toBeNull();
+    expect(
+      readSetting("sandboxRuntimeLabel", undefined)?.sandboxRuntimeLabel,
+    ).toBeNull();
   });
 });
 
@@ -879,6 +1064,65 @@ describe("ClosedLoopOverview page integration", () => {
     expect(
       within(moreSettings).getByTestId("closed-loop-project-ai-pill"),
     ).toHaveTextContent("Unknown");
+    expect(
+      screen.getByTestId("closed-loop-degraded-notice"),
+    ).toBeInTheDocument();
+  });
+
+  test("AI rules and Runners the server could not read are shown as unknown, never as no rules or Not configured", async () => {
+    const overview: ClosedLoopOverviewData = makeOverviewData({
+      degradedSources: ["auto-remediation-rules", "runners"],
+    });
+
+    jest.spyOn(API, "post").mockResolvedValue(
+      new HTTPResponse<JSONObject>(
+        200,
+        {
+          ...overview,
+          advancedSettings: {
+            ...overview.advancedSettings,
+            activePolicyRuleCount: null,
+            autoRemediationRuleCount: null,
+            sandboxMode: null,
+            sandboxRuntimeLabel: null,
+          },
+        } as unknown as JSONObject,
+        {},
+      ),
+    );
+
+    render(
+      <MemoryRouter>
+        <ClosedLoopOverview
+          pageRoute={RouteMap[PageMap.AI_INSIGHTS_CLOSED_LOOP] as Route}
+          currentProject={null}
+          hasPaymentMethod={true}
+        />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("closed-loop-overview-view"),
+      ).toBeInTheDocument();
+    });
+
+    const moreSettings: HTMLElement = screen.getByTestId(
+      CLOSED_LOOP_MORE_SETTINGS_TEST_ID,
+    );
+    fireEvent.click(
+      within(moreSettings).getByRole("button", { name: /More settings/i }),
+    );
+
+    expect(
+      within(moreSettings).getByTestId("closed-loop-policy-rules"),
+    ).toHaveTextContent(/^Unknown$/);
+    expect(
+      within(moreSettings).getByTestId("closed-loop-sandbox-pill"),
+    ).toHaveTextContent(/^Unknown$/);
+    expect(
+      within(moreSettings).queryByText("Not configured"),
+    ).not.toBeInTheDocument();
     expect(
       screen.getByTestId("closed-loop-degraded-notice"),
     ).toBeInTheDocument();

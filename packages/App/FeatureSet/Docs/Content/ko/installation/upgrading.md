@@ -87,7 +87,7 @@ kubectl get pods -n <namespace>
 @tab Docker Compose
 앱은 시작할 때 마이그레이션을 실행합니다. 로그를 읽은 다음 OneUptime을 다시 시작하십시오:
 ```bash
-npm run logs --services=app
+npm run logs -- app
 npm stop
 npm start
 ```
@@ -145,10 +145,9 @@ npm run upgrade
 | 위치 | 시점 | 읽어 오는 곳 |
 | --- | --- | --- |
 | `npm run update` | 무엇이든 백업하거나, 이미지를 가져오거나, 이 폴더의 파일을 옮기기 전입니다. 터미널에서는 계속할지 묻고, `n` 을 입력하면 아무것도 바꾸지 않고 멈춥니다. 터미널에 아무도 없으면 계속합니다. | 업데이트할 릴리스에 들어 있는 목록 |
-| `helm upgrade` | 업그레이드가 끝날 때 Helm이 출력하는 노트에 나옵니다. 같은 값으로 `helm upgrade --dry-run=server` 를 실행하면 아무것도 바뀌기 전에 출력됩니다. | 앱이 실행하던 릴리스부터, 차트에 들어 있는 목록 |
 | 관리자 대시보드의 에디션 라벨과 OneUptime 상태 | 더 새로운 릴리스가 나와 있는 동안 | 매일 실행되는 [업데이트 확인](/docs/self-hosted/update-checks)이 읽는 GitHub의 각 릴리스 노트 |
 
-`npm run update` 와 `helm upgrade` 는 GitHub로 가는 경로가 필요 없습니다. 이 목록은 새로 생겼으므로, 목록을 출력하지 않는 릴리스에서 업데이트할 때는 그 사이의 각 릴리스 노트를 [GitHub](https://github.com/OneUptime/oneuptime/releases)에서 읽으십시오.
+`npm run update` 는 GitHub로 가는 경로가 필요 없습니다. Helm으로 업그레이드하거나 이 목록을 출력하지 않는 릴리스에서 업데이트할 때는 그 사이의 각 릴리스 노트를 [GitHub](https://github.com/OneUptime/oneuptime/releases)에서 읽으십시오.
 
 ### 기본값이 바뀐 설정
 
@@ -716,7 +715,7 @@ WHERE command LIKE '%idx_attribute_values%';
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true
 ```

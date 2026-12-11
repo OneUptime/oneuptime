@@ -600,13 +600,18 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         }
     }
 
-    # Calendar feeds. The URL IS the credential: a subscribed calendar
+    # Credential-bearing URLs. The URL IS the credential: a subscribed calendar
     # client (Google, Outlook, Apple) polls
     #   /api/on-call-calendar/{user,schedule,project}/<43-char token>/...
     #   /api/scheduled-maintenance-calendar/project/<43-char token>/...
-    # and so does a firewall that reads a blocklist feed (#10345), whose
-    # secret is in the path when the firewall can send no other way:
+    # a firewall reads a blocklist feed (#10345) whose secret is in the path:
     #   /api/blocklist-feed/<feed id>/<64-hex secret>/blocklist.txt
+    # and on-call page action links carry a signed JWT in the query string:
+    #   /api/user-notification-log-timeline/acknowledge-page/<id>?pageToken=...
+    #   /api/user-notification-log-timeline/acknowledge/<id>?pageToken=...
+    #   /api/user-notification-log-timeline/pass-on-page/<id>?pageToken=...
+    #   /api/user-notification-log-timeline/call/gather-input/<id>?token=...
+    #   /api/custom-notification-channel/page/<id>/<action>?token=...
     # with no other authentication, so a log line for one of these requests is
     # a bearer token written to disk in plain text, with the client's address
     # next to it. This location exists only so those lines are not written. It
@@ -637,7 +642,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
     #     near the 5000-event cap is that big (text/calendar is deliberately
     #     kept out of gzip_types). 0 keeps what fits in memory and streams the
     #     rest straight to the client.
-    location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
+    location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
         access_log off;
         error_log /dev/null crit;
         proxy_max_temp_file_size 0;
@@ -1197,13 +1202,18 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_pass ${BACKEND_INGEST_TARGET};
     }
 
-    # Calendar feeds. The URL IS the credential: a subscribed calendar
+    # Credential-bearing URLs. The URL IS the credential: a subscribed calendar
     # client (Google, Outlook, Apple) polls
     #   /api/on-call-calendar/{user,schedule,project}/<43-char token>/...
     #   /api/scheduled-maintenance-calendar/project/<43-char token>/...
-    # and so does a firewall that reads a blocklist feed (#10345), whose
-    # secret is in the path when the firewall can send no other way:
+    # a firewall reads a blocklist feed (#10345) whose secret is in the path:
     #   /api/blocklist-feed/<feed id>/<64-hex secret>/blocklist.txt
+    # and on-call page action links carry a signed JWT in the query string:
+    #   /api/user-notification-log-timeline/acknowledge-page/<id>?pageToken=...
+    #   /api/user-notification-log-timeline/acknowledge/<id>?pageToken=...
+    #   /api/user-notification-log-timeline/pass-on-page/<id>?pageToken=...
+    #   /api/user-notification-log-timeline/call/gather-input/<id>?token=...
+    #   /api/custom-notification-channel/page/<id>/<action>?token=...
     # with no other authentication, so a log line for one of these requests is
     # a bearer token written to disk in plain text, with the client's address
     # next to it. This location exists only so those lines are not written. It
@@ -1234,7 +1244,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
     #     near the 5000-event cap is that big (text/calendar is deliberately
     #     kept out of gzip_types). 0 keeps what fits in memory and streams the
     #     rest straight to the client.
-    location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
+    location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
         access_log off;
         error_log /dev/null crit;
         proxy_max_temp_file_size 0;
@@ -2789,13 +2799,18 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         client_max_body_size 50M;
     }
 
-    # Calendar feeds. The URL IS the credential: a subscribed calendar
+    # Credential-bearing URLs. The URL IS the credential: a subscribed calendar
     # client (Google, Outlook, Apple) polls
     #   /api/on-call-calendar/{user,schedule,project}/<43-char token>/...
     #   /api/scheduled-maintenance-calendar/project/<43-char token>/...
-    # and so does a firewall that reads a blocklist feed (#10345), whose
-    # secret is in the path when the firewall can send no other way:
+    # a firewall reads a blocklist feed (#10345) whose secret is in the path:
     #   /api/blocklist-feed/<feed id>/<64-hex secret>/blocklist.txt
+    # and on-call page action links carry a signed JWT in the query string:
+    #   /api/user-notification-log-timeline/acknowledge-page/<id>?pageToken=...
+    #   /api/user-notification-log-timeline/acknowledge/<id>?pageToken=...
+    #   /api/user-notification-log-timeline/pass-on-page/<id>?pageToken=...
+    #   /api/user-notification-log-timeline/call/gather-input/<id>?token=...
+    #   /api/custom-notification-channel/page/<id>/<action>?token=...
     # with no other authentication, so a log line for one of these requests is
     # a bearer token written to disk in plain text, with the client's address
     # next to it. This location exists only so those lines are not written. It
@@ -2826,7 +2841,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     #     near the 5000-event cap is that big (text/calendar is deliberately
     #     kept out of gzip_types). 0 keeps what fits in memory and streams the
     #     rest straight to the client.
-    location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
+    location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
         access_log off;
         error_log /dev/null crit;
         proxy_max_temp_file_size 0;

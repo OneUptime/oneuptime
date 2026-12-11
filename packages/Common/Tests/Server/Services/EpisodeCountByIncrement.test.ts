@@ -6,6 +6,7 @@ import IncidentEpisodeService from "../../../Server/Services/IncidentEpisodeServ
 import IncidentService from "../../../Server/Services/IncidentService";
 import { OnDelete } from "../../../Server/Types/Database/Hooks";
 import logger from "../../../Server/Utils/Logger";
+import { MAX_EPISODE_TEXT_SYNC_ATTEMPTS } from "../../../Server/Utils/Episode/EpisodeTextsSync";
 import WaitingRunsOnRecordChange from "../../../Server/Utils/OnCall/WaitingRunsOnRecordChange";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertEpisode from "../../../Models/DatabaseModels/AlertEpisode";
@@ -14,6 +15,7 @@ import DatabaseBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentEpisode from "../../../Models/DatabaseModels/IncidentEpisode";
 import IncidentEpisodeMember from "../../../Models/DatabaseModels/IncidentEpisodeMember";
+import ColumnLength from "../../../Types/Database/ColumnLength";
 import ObjectID from "../../../Types/ObjectID";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import type { Mock } from "jest-mock";
@@ -48,6 +50,7 @@ interface Kind {
   recordModel: { new (): DatabaseBaseModel };
   memberModel: { new (): DatabaseBaseModel };
   countAdded: string;
+  syncTexts: string;
   recount: string;
   countColumn: string;
   lastAddedColumn: string;
@@ -69,6 +72,7 @@ const KINDS: Array<Kind> = [
     recordModel: Alert,
     memberModel: AlertEpisodeMember,
     countAdded: "countAlertsAdded",
+    syncTexts: "syncTextsToAlertCount",
     recount: "updateAlertCount",
     countColumn: "alertCount",
     lastAddedColumn: "lastAlertAddedAt",
@@ -88,6 +92,7 @@ const KINDS: Array<Kind> = [
     recordModel: Incident,
     memberModel: IncidentEpisodeMember,
     countAdded: "countIncidentsAdded",
+    syncTexts: "syncTextsToIncidentCount",
     recount: "updateIncidentCount",
     countColumn: "incidentCount",
     lastAddedColumn: "lastIncidentAddedAt",
@@ -215,6 +220,7 @@ describe.each(KINDS)("$plural added to an episode (#12325)", (kind: Kind) => {
     expect(
       (statement["set"][kind.lastAddedColumn] as Date).getTime(),
     ).toBeGreaterThanOrEqual(before);
+    expect(statement["keepUpdatedAtMonotonic"]).toBe(true);
 
     expect(stubs.membersCounted).not.toHaveBeenCalled();
     expect(stubs.updated).not.toHaveBeenCalled();
@@ -235,7 +241,11 @@ describe.each(KINDS)("$plural added to an episode (#12325)", (kind: Kind) => {
         title: `7 ${kind.plural} on Checkout`,
         description: `Checkout has 7 ${kind.plural}.`,
       },
-      expectedData: { [kind.countColumn]: 7 },
+      expectedData: {
+        [kind.countColumn]: 7,
+        titleTemplate: `${kind.placeholder} ${kind.plural} on Checkout`,
+        descriptionTemplate: `Checkout has ${kind.placeholder} ${kind.plural}.`,
+      },
     });
 
     // The on-call rules read the title: the episode's waiting runs are matched again.
@@ -285,7 +295,10 @@ describe.each(KINDS)("$plural added to an episode (#12325)", (kind: Kind) => {
     expect(stubs.compareAndSet).toHaveBeenCalledWith({
       id: EPISODE_ID,
       data: { description: `Checkout has 2 ${kind.plural}.` },
-      expectedData: { [kind.countColumn]: 2 },
+      expectedData: {
+        [kind.countColumn]: 2,
+        descriptionTemplate: `Checkout has ${kind.placeholder} ${kind.plural}.`,
+      },
     });
   });
 
@@ -353,6 +366,198 @@ describe.each(KINDS)("$plural added to an episode (#12325)", (kind: Kind) => {
         },
       }),
     );
+  });
+
+  test("REGRESSION (#13665): syncTexts refreshes stale templated title and description at the current count, guarded on count and templates", async () => {
+    const episode: Record<string, unknown> = {
+      ...templated(2),
+      [kind.countColumn]: 3,
+    };
+
+    jest
+      .spyOn(kind.episodeService, "findOneById")
+      .mockResolvedValue(
+        Object.assign(new kind.episodeModel(), episode) as never,
+      );
+
+    const compareAndSet: Mock<AnyFunction> = jest
+      .spyOn(kind.episodeService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true as never) as unknown as Mock<AnyFunction>;
+
+    const waitingRuns: Mock<AnyFunction> = jest
+      .spyOn(
+        WaitingRunsOnRecordChange as unknown as AnyService,
+        kind.startWaitingRuns,
+      )
+      .mockResolvedValue(0 as never) as unknown as Mock<AnyFunction>;
+
+    await kind.episodeService[kind.syncTexts]!(EPISODE_ID);
+
+    expect(compareAndSet).toHaveBeenCalledTimes(1);
+    expect(compareAndSet).toHaveBeenCalledWith({
+      id: EPISODE_ID,
+      data: {
+        title: `3 ${kind.plural} on Checkout`,
+        description: `Checkout has 3 ${kind.plural}.`,
+      },
+      expectedData: {
+        [kind.countColumn]: 3,
+        titleTemplate: `${kind.placeholder} ${kind.plural} on Checkout`,
+        descriptionTemplate: `Checkout has ${kind.placeholder} ${kind.plural}.`,
+      },
+    });
+    expect(waitingRuns).toHaveBeenCalledTimes(1);
+    expect(waitingRuns).toHaveBeenCalledWith(EPISODE_ID);
+  });
+
+  test("REGRESSION (#13665): syncTexts does not write when title and description already match the current count", async () => {
+    const episode: Record<string, unknown> = {
+      ...templated(2),
+      [kind.countColumn]: 2,
+    };
+
+    jest
+      .spyOn(kind.episodeService, "findOneById")
+      .mockResolvedValue(
+        Object.assign(new kind.episodeModel(), episode) as never,
+      );
+
+    const compareAndSet: Mock<AnyFunction> = jest
+      .spyOn(kind.episodeService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true as never) as unknown as Mock<AnyFunction>;
+
+    const waitingRuns: Mock<AnyFunction> = jest
+      .spyOn(
+        WaitingRunsOnRecordChange as unknown as AnyService,
+        kind.startWaitingRuns,
+      )
+      .mockResolvedValue(0 as never) as unknown as Mock<AnyFunction>;
+
+    await kind.episodeService[kind.syncTexts]!(EPISODE_ID);
+
+    expect(compareAndSet).not.toHaveBeenCalled();
+    expect(waitingRuns).not.toHaveBeenCalled();
+  });
+
+  test("REGRESSION (#13665): syncTexts retries CAS when another add advances the count mid-refresh and settles on the latest count", async () => {
+    const stored: Record<string, unknown> = {
+      ...templated(2),
+      [kind.countColumn]: 3,
+    };
+    let casAttempts: number = 0;
+
+    jest
+      .spyOn(kind.episodeService, "findOneById")
+      .mockImplementation((async (): Promise<DatabaseBaseModel> => {
+        return Object.assign(new kind.episodeModel(), stored);
+      }) as never);
+
+    const compareAndSet: Mock<AnyFunction> = jest
+      .spyOn(kind.episodeService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockImplementation((async (input: {
+        data: Record<string, unknown>;
+        expectedData: Record<string, unknown>;
+      }): Promise<boolean> => {
+        casAttempts++;
+        if (casAttempts === 1) {
+          // Another standalone add advances count from 3 to 4 before CAS lands.
+          stored[kind.countColumn] = 4;
+          return false;
+        }
+        if (stored[kind.countColumn] !== input.expectedData[kind.countColumn]) {
+          return false;
+        }
+        Object.assign(stored, input.data);
+        return true;
+      }) as never) as unknown as Mock<AnyFunction>;
+
+    const waitingRuns: Mock<AnyFunction> = jest
+      .spyOn(
+        WaitingRunsOnRecordChange as unknown as AnyService,
+        kind.startWaitingRuns,
+      )
+      .mockResolvedValue(0 as never) as unknown as Mock<AnyFunction>;
+
+    await kind.episodeService[kind.syncTexts]!(EPISODE_ID);
+
+    expect(compareAndSet).toHaveBeenCalledTimes(2);
+    expect(stored["title"]).toBe(`4 ${kind.plural} on Checkout`);
+    expect(stored["description"]).toBe(`Checkout has 4 ${kind.plural}.`);
+    expect(waitingRuns).toHaveBeenCalledTimes(1);
+  });
+
+  test("REGRESSION (#13665): syncTexts fits long titles to ColumnLength.LongText and logs without failing if waiting runs throw", async () => {
+    const longPrefix: string = "X".repeat(ColumnLength.LongText - 20);
+    const titleTemplate: string = `${longPrefix} (${kind.placeholder}) trailing details beyond limit`;
+    const stored: Record<string, unknown> = {
+      titleTemplate: titleTemplate,
+      title: `${longPrefix} (2) trailing…`,
+      [kind.countColumn]: 3,
+    };
+
+    jest
+      .spyOn(kind.episodeService, "findOneById")
+      .mockResolvedValue(
+        Object.assign(new kind.episodeModel(), stored) as never,
+      );
+
+    const compareAndSet: Mock<AnyFunction> = jest
+      .spyOn(kind.episodeService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true as never) as unknown as Mock<AnyFunction>;
+
+    jest
+      .spyOn(
+        WaitingRunsOnRecordChange as unknown as AnyService,
+        kind.startWaitingRuns,
+      )
+      .mockRejectedValue(new Error("database hiccup") as never);
+
+    await expect(
+      kind.episodeService[kind.syncTexts]!(EPISODE_ID),
+    ).resolves.toBeUndefined();
+
+    expect(compareAndSet).toHaveBeenCalledTimes(1);
+    const writtenTitle: string = (
+      compareAndSet.mock.calls[0]![0] as { data: { title: string } }
+    ).data.title;
+    expect(writtenTitle.length).toBeLessThanOrEqual(ColumnLength.LongText);
+    expect(writtenTitle).toContain("(3)");
+    expect(writtenTitle.endsWith("…")).toBe(true);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("Starting waiting on-call runs failed"),
+      expect.anything(),
+    );
+  });
+
+  test("REGRESSION (#13665): syncTexts gives up and logs after MAX_EPISODE_TEXT_SYNC_ATTEMPTS under perpetual contention", async () => {
+    let reads: number = 0;
+
+    jest
+      .spyOn(kind.episodeService, "findOneById")
+      .mockImplementation((async (): Promise<DatabaseBaseModel> => {
+        reads++;
+        return Object.assign(new kind.episodeModel(), {
+          ...templated(2),
+          [kind.countColumn]: 2 + reads,
+        });
+      }) as never);
+
+    const compareAndSet: Mock<AnyFunction> = jest
+      .spyOn(kind.episodeService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(false as never) as unknown as Mock<AnyFunction>;
+
+    const waitingRuns: Mock<AnyFunction> = jest
+      .spyOn(
+        WaitingRunsOnRecordChange as unknown as AnyService,
+        kind.startWaitingRuns,
+      )
+      .mockResolvedValue(0 as never) as unknown as Mock<AnyFunction>;
+
+    await kind.episodeService[kind.syncTexts]!(EPISODE_ID);
+
+    expect(compareAndSet).toHaveBeenCalledTimes(MAX_EPISODE_TEXT_SYNC_ATTEMPTS);
+    expect(waitingRuns).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledTimes(1);
   });
 });
 

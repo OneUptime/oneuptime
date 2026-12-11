@@ -680,7 +680,7 @@ En eierregel for hendelser kan også tilhøre team: **Ansvarlige team** under **
 
 **Hendelser → Regler → Grupperingsregler** (`/dashboard/{projectId}/incidents/settings/grouping-rules`) samler beslektede hendelser i én episode. Går en database ned og 20 monitorer åpner hendelser innen fem minutter, kan en regel legge alle 20 i én episode som teamet ditt bekrefter og løser samlet. **Varsler → Regler → Grupperingsregler** gjør det samme for varsler.
 
-**Start fra en mal.** Et prosjekt uten grupperingsregler ser seks ferdige regler i stedet for den tomme listen; når det finnes regler, åpner **Opprett fra mal** på kortet de samme seks. **Legg til regel** lagrer en med ett klikk — aktivert, nederst i listen og gjeldende for hver ny hendelse. Rediger den etterpå som enhver annen regel.
+**Start fra en mal.** Et prosjekt uten grupperingsregler ser sju ferdige regler i stedet for den tomme listen; når det finnes regler, åpner **Opprett fra mal** på kortet de samme sju. **Legg til regel** lagrer en med ett klikk — aktivert, nederst i listen og gjeldende for hver ny hendelse. Rediger den etterpå som enhver annen regel.
 
 | Mal                                                  | Grupperer                                                  | Tidsvindu   |
 | ---------------------------------------------------- | ---------------------------------------------------------- | ----------- |
@@ -690,6 +690,7 @@ En eierregel for hendelser kan også tilhøre team: **Ansvarlige team** under **
 | **Grupper hendelser på tilkoblede tjenester** | Én episode for tjenester som kaller hverandre på tjenestekartet | 30 minutter |
 | **Grupper hendelser etter alvorlighetsgrad**         | Én episode per alvorlighetsgrad                            | 30 minutter |
 | **Grupper gjentakelser av samme hendelse**           | Én episode per hendelsestittel, tall og store og små bokstaver ignorert | 1 time |
+| **Samle flappende hendelser** | Én episode per monitor med 10 minutters løsningsforsinkelse og 30 minutters gjenåpningsvindu | 30 minutter |
 
 **Eller svar på to spørsmål.** **Opprett egendefinert regel**, eller kortets opprettingsknapp, åpner et skjema som starter som en fungerende regel:
 

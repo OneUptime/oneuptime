@@ -2,11 +2,8 @@ import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
-import IconProp from "Common/Types/Icon/IconProp";
 import { VISITOR_ADDRESSES_GUIDE_ON_DOCKER_COMPOSE } from "Common/Types/InstallationHealth/InstallationHealthGuides";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
-import { ButtonStyleType } from "Common/UI/Components/Button/Button";
-import Card from "Common/UI/Components/Card/Card";
 import Link from "Common/UI/Components/Link/Link";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import API from "Common/UI/Utils/API/API";
@@ -21,8 +18,8 @@ import React, {
 } from "react";
 
 /*
- * Whether OneUptime tells the people who sign in apart, on the Health landing
- * page of every edition.
+ * Whether OneUptime tells the people who sign in apart, in the shared
+ * address's finding on the Health landing page of every edition.
  *
  * OneUptime counts a visitor by the address its ingress accepted the
  * connection from. GET /admin/health/visitor-addresses lists the private
@@ -30,12 +27,10 @@ import React, {
  * (Common/Server/Utils/InstanceHealth/SharedVisitorAddresses): there
  * OneUptime counts them as one visitor, so one person's failed sign-ins can
  * lock the others out. Only the operator can change what hands OneUptime
- * those addresses, so this card says what to set - and shows nothing at all
- * while there is nothing to say.
- *
- * What needs attention lists the same thing as a finding. While it does,
- * the landing page leaves this card out and the finding's row says what the
- * card would (VisitorAddressesInFinding, #12795), so it is said once.
+ * those addresses, so the finding's row says what to set
+ * (VisitorAddressesInFinding, #12795). Network & domains lists them too.
+ * The card the landing page drew when the finding was not listed said it a
+ * second time, and is gone (#13558).
  */
 
 export interface SharedVisitorAddressRow {
@@ -59,12 +54,11 @@ export const VISITOR_ADDRESSES_KUBERNETES_GUIDE: string =
   "https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#visitor-addresses";
 
 /*
- * The card's own words. The description names the 30 days the server looks
- * back (SHARED_VISITOR_ADDRESS_WINDOW_DAYS).
+ * The finding's advice, in its own words.
  *
  * TRUSTED_PROXY_HOPS=2 has OneUptime read each visitor's address from what
  * the operator's proxy writes, which is the visitor's own only while that
- * proxy is the one way in. So the card never names the setting on its own:
+ * proxy is the one way in. So the advice never names the setting on its own:
  * the proxy is made the only way in first (on the same server, OneUptime's
  * ports published on 127.0.0.1 alone), then the setting is changed.
  *
@@ -74,8 +68,6 @@ export const VISITOR_ADDRESSES_KUBERNETES_GUIDE: string =
  * controller's own Service instead (#12792).
  */
 export const VISITOR_ADDRESSES_COPY: {
-  title: string;
-  description: string;
   cause: string;
   composeIpv6: string;
   composeProxy: string;
@@ -88,9 +80,6 @@ export const VISITOR_ADDRESSES_COPY: {
   composeGuide: string;
   kubernetesGuide: string;
 } = {
-  title: "Visitors share an address",
-  description:
-    "Several people signed in from one private network address in the last 30 days. OneUptime counts them as one visitor, so one person's failed sign-ins can lock the others out.",
   cause:
     "Usually something in front of OneUptime hands it every visitor from an address of its own:",
   composeIpv6:
@@ -119,9 +108,9 @@ const toCount: (value: unknown) => number = (value: unknown): number => {
 };
 
 /*
- * The API's answer, reduced to what the card shows: the shared addresses, or
- * null when there is nothing to say - nothing checked, nothing shared, or an
- * answer that is not one.
+ * The API's answer, reduced to what the finding shows: the shared
+ * addresses, or null when there is nothing to say - nothing checked,
+ * nothing shared, or an answer that is not one.
  */
 export const summarizeVisitorAddresses: (
   data: JSONObject | null | undefined,
@@ -206,8 +195,8 @@ export const useSharedVisitorAddresses: () => VisitorAddressesSummaryData | null
   };
 
 /*
- * The addresses, with how many people each, and what to set: the card's
- * body, and the shared address's finding's on What needs attention.
+ * The addresses, with how many people each, and what to set, in the shared
+ * address's finding on What needs attention.
  */
 export const VisitorAddressesAdvice: FunctionComponent<{
   summary: VisitorAddressesSummaryData;
@@ -308,44 +297,8 @@ export const VisitorAddressesAdvice: FunctionComponent<{
   );
 };
 
-const VisitorAddressesSummary: FunctionComponent = (): ReactElement => {
-  const summary: VisitorAddressesSummaryData | null =
-    useSharedVisitorAddresses();
-
-  if (!summary) {
-    return <></>;
-  }
-
-  return (
-    <Card
-      title={VISITOR_ADDRESSES_COPY.title}
-      description={VISITOR_ADDRESSES_COPY.description}
-      buttons={[
-        {
-          title: VISITOR_ADDRESSES_COPY.composeGuide,
-          icon: IconProp.Book,
-          buttonStyle: ButtonStyleType.NORMAL,
-          onClick: () => {
-            window.open(VISITOR_ADDRESSES_COMPOSE_GUIDE, "_blank");
-          },
-        },
-        {
-          title: VISITOR_ADDRESSES_COPY.kubernetesGuide,
-          icon: IconProp.Book,
-          buttonStyle: ButtonStyleType.NORMAL,
-          onClick: () => {
-            window.open(VISITOR_ADDRESSES_KUBERNETES_GUIDE, "_blank");
-          },
-        },
-      ]}
-    >
-      <VisitorAddressesAdvice summary={summary} />
-    </Card>
-  );
-};
-
 /*
- * The shared address's finding on What needs attention (#12795): the card's
+ * The shared address's finding on What needs attention (#12795): the
  * addresses and settings, in its row, with both guides. Until they are
  * read, or with none to list, the finding's own fix (children) says what to
  * do.
@@ -383,5 +336,3 @@ export const VisitorAddressesInFinding: FunctionComponent<{
     </div>
   );
 };
-
-export default VisitorAddressesSummary;

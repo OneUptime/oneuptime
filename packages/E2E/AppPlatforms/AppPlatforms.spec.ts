@@ -5,7 +5,12 @@ import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { sideMenuAtRest } from "../SuiteHelpers/SideMenuAtRest";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
-import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
+import {
+  boxesInOneFrame,
+  FrameBox,
+  wordBoxesInOneFrame,
+  wordsOf,
+} from "../SuiteHelpers/Frames";
 
 /*
  * App Platforms, in a browser, against the offline fixture
@@ -602,16 +607,16 @@ test.describe("the Overview", () => {
       await expect(
         tile.getByTestId("cloud-fleet-summary-tile-icon"),
       ).toBeHidden();
-      const tileBox: Box = await boxOf(tile);
-      for (const part of [
+      const [tileBox, ...partBoxes] = await boxesInOneFrame([
+        tile,
         tile.locator("span").first(),
         tile.getByRole("button"),
         tile.getByTestId("cloud-fleet-summary-tile-sublabel"),
-      ]) {
-        const box: Box = await boxOf(part);
-        expect(box.x).toBeGreaterThanOrEqual(tileBox.x - 0.5);
+      ]);
+      for (const box of partBoxes) {
+        expect(box.x).toBeGreaterThanOrEqual(tileBox!.x - 0.5);
         expect(box.x + box.width).toBeLessThanOrEqual(
-          tileBox.x + tileBox.width + 0.5,
+          tileBox!.x + tileBox!.width + 0.5,
         );
       }
     }
@@ -2531,11 +2536,14 @@ test.describe("in the reader's language", () => {
     expect(values).toEqual(["\u06f6", "\u06f6", "\u06f2", "\u06f7"]);
     const ecs: Locator = platformGroups(page).first();
     await expect(ecs.locator("bdi")).toHaveText("AWS");
-    const provider: Box = await boxOf(ecs.locator("bdi"));
-    const [count, countWord] = await wordLefts(ecs, ["۲", "محیط"]);
+    const [provider, count, countWord] = (await wordBoxesInOneFrame([
+      ecs.locator("bdi"),
+      wordsOf(ecs, "۲"),
+      wordsOf(ecs, "محیط"),
+    ])) as [FrameBox, FrameBox, FrameBox];
     // Read from the right: AWS, then its 2 (in Persian digits), then the word.
-    expect(provider.x).toBeGreaterThan(count!);
-    expect(count!).toBeGreaterThan(countWord!);
+    expect(provider.x).toBeGreaterThan(count.x);
+    expect(count.x).toBeGreaterThan(countWord.x);
     await screenshot(page, "app-platforms-overview-1280-fa");
 
     /*

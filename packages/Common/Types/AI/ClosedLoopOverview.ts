@@ -145,12 +145,22 @@ export interface ClosedLoopAdvancedSettingsSummary {
   sloDeploymentsAllowed: boolean;
   frozenSloCount: number;
   evaluatedSloCount: number;
-  activePolicyRuleCount: number;
-  autoRemediationRuleCount: number;
+  /*
+   * The policy gateway's rules and the project's enabled AI rules, and the
+   * AI rules alone. Both null when the AI rules could not be counted: shown
+   * as unknown, never as no rules (#13507).
+   */
+  activePolicyRuleCount: number | null;
+  autoRemediationRuleCount: number | null;
   connectedRepositoryCount: number;
   productionReviewEnabledRepositoryCount: number;
-  sandboxMode: ClosedLoopSandboxMode;
-  sandboxRuntimeLabel: string;
+  /*
+   * What the project's Runners say of their sandboxes. Both null when the
+   * Runners could not be read: shown as unknown, never as Not configured
+   * (#13507).
+   */
+  sandboxMode: ClosedLoopSandboxMode | null;
+  sandboxRuntimeLabel: string | null;
 }
 
 export interface ClosedLoopOverviewData {
@@ -241,7 +251,8 @@ function asNullablePercent(value: unknown): number | null {
   return null;
 }
 
-function asSandboxMode(value: unknown): ClosedLoopSandboxMode {
+// Unknown unless the server said: unread Runners are never Not configured.
+function asNullableSandboxMode(value: unknown): ClosedLoopSandboxMode | null {
   if (
     value === "isolated-container" ||
     value === "host" ||
@@ -251,7 +262,7 @@ function asSandboxMode(value: unknown): ClosedLoopSandboxMode {
     return value;
   }
 
-  return "unknown";
+  return null;
 }
 
 function parsePendingApprovalItem(
@@ -543,13 +554,12 @@ export function parseClosedLoopOverviewData(
       sloDeploymentsAllowed: advObj["sloDeploymentsAllowed"] !== false,
       frozenSloCount: asNonNegativeInt(advObj["frozenSloCount"], 0),
       evaluatedSloCount: asNonNegativeInt(advObj["evaluatedSloCount"], 0),
-      activePolicyRuleCount: asNonNegativeInt(
+      // Unknown unless the server counted them: an unread count is never 0.
+      activePolicyRuleCount: asNullableNonNegativeInt(
         advObj["activePolicyRuleCount"],
-        0,
       ),
-      autoRemediationRuleCount: asNonNegativeInt(
+      autoRemediationRuleCount: asNullableNonNegativeInt(
         advObj["autoRemediationRuleCount"],
-        0,
       ),
       connectedRepositoryCount: asNonNegativeInt(
         advObj["connectedRepositoryCount"],
@@ -559,11 +569,11 @@ export function parseClosedLoopOverviewData(
         advObj["productionReviewEnabledRepositoryCount"],
         0,
       ),
-      sandboxMode: asSandboxMode(advObj["sandboxMode"]),
+      sandboxMode: asNullableSandboxMode(advObj["sandboxMode"]),
       sandboxRuntimeLabel:
         typeof advObj["sandboxRuntimeLabel"] === "string"
           ? advObj["sandboxRuntimeLabel"]
-          : "",
+          : null,
     },
     degradedSources,
   };

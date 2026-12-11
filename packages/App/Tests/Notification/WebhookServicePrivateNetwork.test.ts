@@ -55,9 +55,7 @@ describe("WebhookService — private network exception", () => {
       ) as unknown as SpyInstance<typeof API.post>;
 
     // The delivery log is a database write and is not what these tests are about.
-    jest
-      .spyOn(WebhookLogService, "create")
-      .mockResolvedValue({} as never) as unknown as jest.SpyInstance;
+    jest.spyOn(WebhookLogService, "create").mockResolvedValue({} as never);
   });
 
   afterEach(() => {

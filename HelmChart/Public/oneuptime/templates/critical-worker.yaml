@@ -196,20 +196,7 @@ spec:
             # through the telemetry consumers, with the worker's settings.
             - name: TELEMETRY_CONCURRENCY
               value: {{ $.Values.worker.telemetryConcurrency | default 100 | squote }}
-            - name: TELEMETRY_FANIN_MAX_BATCH_ROWS
-              value: {{ $.Values.worker.telemetryFanInMaxBatchRows | default 100000 | squote }}
-            - name: TELEMETRY_FANIN_MAX_WAIT_MS
-              value: {{ $.Values.worker.telemetryFanInMaxWaitMs | default 5000 | squote }}
-            - name: TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS
-              value: {{ $.Values.worker.telemetryFanInMaxConcurrentInserts | default 4 | squote }}
-            - name: TELEMETRY_FANIN_MAX_PENDING_ROWS
-              value: {{ $.Values.worker.telemetryFanInMaxPendingRows | default 200000 | squote }}
-            - name: TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS
-              value: {{ $.Values.worker.telemetryFanInRetryMaxAttempts | default 6 | squote }}
-            - name: TELEMETRY_FANIN_RETRY_BASE_DELAY_MS
-              value: {{ $.Values.worker.telemetryFanInRetryBaseDelayMs | default 250 | squote }}
-            - name: TELEMETRY_FANIN_RETRY_MAX_DELAY_MS
-              value: {{ $.Values.worker.telemetryFanInRetryMaxDelayMs | default 10000 | squote }}
+            {{- include "oneuptime.env.telemetryFanIn" $.Values.worker | nindent 12 }}
             - name: CLICKHOUSE_MAX_OPEN_CONNECTIONS
               value: {{ $.Values.worker.clickhouseMaxOpenConnections | default 100 | squote }}
             - name: CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS

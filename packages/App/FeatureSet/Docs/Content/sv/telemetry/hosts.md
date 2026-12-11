@@ -47,7 +47,7 @@ OneUptimes standard läser processor, minne, diskar, filsystem, nätverk och pro
 :::steps
 ### Öppna Lägg till värd
 
-Öppna **Produkter → Infrastruktur → Värdar** och välj **Lägg till värd**. Välj vad värden kör: Linux, Windows eller macOS. Noderna i ett Kubernetes-kluster övervakas i stället av [Kubernetes Agent](/docs/telemetry/kubernetes-agent).
+Öppna **Produkter → Infrastruktur → Värdar** och välj **Lägg till värd**. Välj vad värden kör: Linux, Windows eller macOS. Noderna i ett Kubernetes-kluster övervakas i stället av [Kubernetes Agent](/docs/telemetry/kubernetes-agent). Android-kiosker, POS-terminaler och handdatorer använder [Android-agent](/docs/telemetry/android-agent).
 
 ### Välj en intagningsnyckel
 
@@ -276,8 +276,10 @@ OneUptime visar hellre ingen siffra än en gammal: värden har inte rapporterat 
 ## Nästa steg
 
 :::cards
+- [Värdar utan agent](/docs/telemetry/hosts-agentless): Övervaka Linux-, Windows-, SNMP- eller bare-metal BMC-värdar från en sond utan att installera någon agent.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Installera insamlaren och skriv dess konfiguration själv i stället.
 - [Värdmonitor](/docs/monitor/host-monitor): Få larm om det dina värdar rapporterar.
 - [Intagningsnycklar](/docs/telemetry/ingestion-keys): Skapa, avgränsa och rotera nycklarna som värdar skickar med.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Övervaka ett klusters noder och arbetsbelastningar.
+- [Android-agent](/docs/telemetry/android-agent): Övervaka Android-kiosker, POS-terminaler och handdatorer via din enhetshanterare.
 :::

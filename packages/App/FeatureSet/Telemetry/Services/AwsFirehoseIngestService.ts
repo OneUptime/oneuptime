@@ -1,3 +1,4 @@
+import { QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS } from "Common/Server/Infrastructure/QueueUnavailable";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import CloudStreamActivity, {
@@ -363,6 +364,10 @@ export default class AwsFirehoseIngestService {
           `Cloud stream ${connectionId.toString()}: a delivery could not be queued: ${
             error instanceof Error ? error.message : String(error)
           }`,
+        );
+        res.setHeader(
+          "Retry-After",
+          String(QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS),
         );
         return answer(503, STREAM_QUEUE_UNAVAILABLE_MESSAGE);
       }

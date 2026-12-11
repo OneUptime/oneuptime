@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS`는 Xen Orchestra의 `host` 또는 `host:port`이며, `https://`는 붙이지 않습니다. 플러그인의 시크릿은 작은따옴표로 감싸고, 그 안의 모든 `$`는 `$$`로 씁니다. 수집기가 값을 한 번 더 읽기 때문에 `$`를 변수의 시작으로 오해합니다. `'`가 들어 있는 시크릿은 작은따옴표로 감쌀 수 없습니다. 설치 스크립트가 쓰게 하거나 Xen Orchestra에서 다른 시크릿을 고르세요.
@@ -207,6 +208,7 @@ key = '/etc/ssl/xo/key.pem'
 | `ONEUPTIME_AI_ALLOW_WRITES` | 아니요 | `true`이면 AI 에이전트가 변경용 토큰으로 수정을 적용할 수 있습니다. 그 밖의 값이면 읽기 전용으로 유지됩니다. |
 | `ONEUPTIME_AI_WRITE_TARGETS` | 아니요 | 수정이 건드릴 수 있는 대상(`vm/<uuid>`, `host/<uuid>`, `pbd/<uuid>` 또는 `schedule/<uuid>`), 쉼표로 구분. `*`는 임의의 문자열과 일치합니다. 비어 있으면 모두. |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | 아니요 | 같은 형식으로, 누가 승인하든 OneUptime AI가 절대 변경하면 안 되는 것: AI 에이전트가 실행되는 VM과 Xen Orchestra 자체의 VM. |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | 아니요 | AI 에이전트의 이미지 태그. 보고하는 OneUptime의 릴리스로 설치 스크립트가 쓰므로, AI 에이전트가 OneUptime보다 앞서 실행되지 않습니다. 비어 있으면 `release`(최신 릴리스)입니다. |
 | `LOG_LEVEL` | 아니요 | AI 에이전트의 로그 수준: `debug`, `info`(기본값), `warn` 또는 `error`. |
 | `COMPOSE_PROFILES` | 아니요 | `xcp-ng-ai-agent`이면 AI 에이전트가 시작됩니다. 설치 스크립트는 읽기 토큰이 설정되어 있으면 이 값을 쓰고, 그렇지 않으면 뺍니다. |
 | `XCP_NG_AGENT_CONTAINER_NAME` | 아니요 | 에이전트의 컨테이너 이름입니다. 기본값은 `oneuptime-xcp-ng-agent`입니다. 같은 머신에 있는 두 번째 Xen Orchestra의 에이전트에는 고유한 이름이 필요합니다. [여러 Xen Orchestra 읽기](#여러-xen-orchestra-읽기)를 참고하세요. 설치 스크립트는 이 값을 설정하지 않으면 새 에이전트의 이름을 폴더 이름을 따서 짓고, 스크립트를 다시 실행해도 그 이름을 유지합니다. |
@@ -313,7 +315,7 @@ processors:
 
 ## AI 에이전트
 
-에이전트의 `docker-compose.yml`에는 **XCP-ng AI 에이전트**인 `oneuptime-xcp-ng-ai-agent`(이미지 `oneuptime/resource-ai-agent:release`)도 `xcp-ng-ai-agent` 프로필 아래에 있습니다. OneUptime AI가 풀의 인시던트나 경고를 조사하는 동안 이를 통해 `xo-cli` REST 명령(예: `xo-cli rest get vms fields=name_label,power_state filter=power_state:Halted` 또는 `xo-cli rest get pbds fields=attached,host,SR filter=!attached?`)을 읽기 전용으로 실행하고, 허용한 경우에만 VM 시작이나 스토리지 리포지토리의 PBD 연결 같은 수정을 적용합니다. 안에 `xo-cli` 바이너리는 없습니다. 각 명령은 수집기가 쓰는 주소와 `xo-ca.pem`으로 Xen Orchestra REST API를 정확히 한 번 호출하는 것이 됩니다. OneUptime에서 풀의 **AI 에이전트** 페이지에 나타납니다.
+에이전트의 `docker-compose.yml`에는 **XCP-ng AI 에이전트**인 `oneuptime-xcp-ng-ai-agent`(이미지 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`)도 `xcp-ng-ai-agent` 프로필 아래에 있습니다. OneUptime AI가 풀의 인시던트나 경고를 조사하는 동안 이를 통해 `xo-cli` REST 명령(예: `xo-cli rest get vms fields=name_label,power_state filter=power_state:Halted` 또는 `xo-cli rest get pbds fields=attached,host,SR filter=!attached?`)을 읽기 전용으로 실행하고, 허용한 경우에만 VM 시작이나 스토리지 리포지토리의 PBD 연결 같은 수정을 적용합니다. 안에 `xo-cli` 바이너리는 없습니다. 각 명령은 수집기가 쓰는 주소와 `xo-ca.pem`으로 Xen Orchestra REST API를 정확히 한 번 호출하는 것이 됩니다. OneUptime에서 풀의 **AI 에이전트** 페이지에 나타납니다.
 
 - **읽기 전용 토큰이 따로 필요합니다.** OpenMetrics 시크릿은 메트릭만 읽으므로, AI 에이전트는 기본 제공 **Read only** 역할의 사본만 가진 Xen Orchestra 사용자의 토큰인 `ONEUPTIME_AI_XO_READ_TOKEN`로 Xen Orchestra REST API(Xen Orchestra 6.9 이상)를 읽습니다. 이 값을 설정한 채로 `install.sh`를 실행하거나, 첫 설치에서 물을 때 입력하세요. 스크립트는 Xen Orchestra에 그 토큰을 아는지 묻고, 모드 600의 `.env`에 보관한 뒤 AI 에이전트를 시작합니다. 에이전트는 무엇이든 실행하기 전과 5분마다 토큰이 읽기만 할 수 있는지 확인합니다. 관리자의 토큰이나, 역할이 변경을 허용하는 토큰으로는 아무것도 실행하지 않습니다.
 - **AI 에이전트 하나당 풀 하나.** `XCP_NG_POOL_ID`는 에이전트가 담당하는 풀로, 풀의 **설정**에 표시되는 XAPI UUID입니다. 비워 두면 토큰이 볼 수 있는 유일한 풀을 담당합니다. 풀이 여러 개인 Xen Orchestra의 경우, 풀마다 하나씩 더 실행하는 방법이 에이전트의 README에 있습니다. 프로브가 읽는 풀에는 XCP-ng 에이전트가 필요 없습니다. 같은 `docker-compose.yml`에서 그 풀을 위한 AI 에이전트만 단독으로 실행하는 방법도 README에 있습니다.

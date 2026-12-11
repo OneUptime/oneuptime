@@ -1206,7 +1206,7 @@ describe("the services", () => {
       "The probe-1 service stopped (exit code 137). Its last lines:",
     );
     expect(findings[0].details).toEqual(["probe-1: out of memory"]);
-    expect(findings[0].fix).toContain("npm run logs --services=probe-1");
+    expect(findings[0].fix).toContain("npm run logs -- probe-1");
     expect(findings[0].fix).toContain("npm start");
   });
 
@@ -1725,7 +1725,7 @@ describe("a crash's error line, and the services that wait for one that fails (#
       finding(
         "fix",
         "The app service keeps restarting, so it never stays up. Its last lines:",
-        "Read the lines above. For more, run npm run logs --services=app.",
+        "Read the lines above. For more, run npm run logs -- app.",
         ["Error: boom"],
       ),
       finding(
@@ -1744,7 +1744,7 @@ describe("a crash's error line, and the services that wait for one that fails (#
       finding(
         "fix",
         "The app service keeps restarting, so it never stays up. The probe-1, global-runner and ingress services wait for it, so they have not started. Its last lines:",
-        "Read the lines above. For more, run npm run logs --services=app.",
+        "Read the lines above. For more, run npm run logs -- app.",
         ["Error: boom"],
       ),
       finding(
@@ -3310,7 +3310,7 @@ describe("what the server says of itself", () => {
     const findings = serverFindings({ status: 500, body: "boom" }, null);
 
     expect(findings[0].message).toContain("(HTTP 500)");
-    expect(findings[0].fix).toContain("npm run logs --services=app");
+    expect(findings[0].fix).toContain("npm run logs -- app");
   });
 
   /*
@@ -3328,7 +3328,7 @@ describe("what the server says of itself", () => {
       "OneUptime did not answer its own health check within 10 seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.",
     );
     expect(findings[0].fix).toBe(
-      "Read the app's log with npm run logs --services=app, then run npm run doctor again.",
+      "Read the app's log with npm run logs -- app, then run npm run doctor again.",
     );
   });
 
@@ -8199,7 +8199,7 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
       "The app service keeps restarting, so it never stays up. Its last lines:",
     );
     expect(restarting[0].fix).toBe(
-      "Read the lines above. For more, run npm run logs --services=app. Its Node.js heap ran out of memory: raise APP_NODE_MAX_HEAP_MB in config.env (APP_NODE_MAX_HEAP_MB=1920 now), then run npm start. A container memory limit, such as docker-compose.low-ram.yml's, holds the heap to three quarters of it whatever APP_NODE_MAX_HEAP_MB says.",
+      "Read the lines above. For more, run npm run logs -- app. Its Node.js heap ran out of memory: raise APP_NODE_MAX_HEAP_MB in config.env (APP_NODE_MAX_HEAP_MB=1920 now), then run npm start. A container memory limit, such as docker-compose.low-ram.yml's, holds the heap to three quarters of it whatever APP_NODE_MAX_HEAP_MB says.",
     );
     expect(restarting[0].details).toEqual(HEAP_OUT_OF_MEMORY);
     expect(stopped[0].message).toBe(

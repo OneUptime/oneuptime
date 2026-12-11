@@ -1539,7 +1539,7 @@ Derrière un proxy, le collecteur utilise les variables standard `HTTPS_PROXY`, 
 
 ## Agent IA
 
-Le collecteur envoie ce qu'un hôte signale ; l'**Agent IA d'hôte** permet à OneUptime AI d'interroger l'hôte lui-même pendant qu'elle enquête sur un incident ou une alerte qui le concerne. Il exécute des commandes en lecture seule — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — et, uniquement si vous l'autorisez, applique des corrections comme le redémarrage d'une unité systemd donnée. C'est un conteneur Linux (image `oneuptime/resource-ai-agent:release`) doté de son propre programme d'installation, qui a besoin de Docker (le moteur système, pas Docker rootless) et du plugin Docker Compose :
+Le collecteur envoie ce qu'un hôte signale ; l'**Agent IA d'hôte** permet à OneUptime AI d'interroger l'hôte lui-même pendant qu'elle enquête sur un incident ou une alerte qui le concerne. Il exécute des commandes en lecture seule — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — et, uniquement si vous l'autorisez, applique des corrections comme le redémarrage d'une unité systemd donnée. C'est un conteneur Linux (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) doté de son propre programme d'installation, qui a besoin de Docker (le moteur système, pas Docker rootless) et du plugin Docker Compose :
 
 ```bash
 curl -fsSL https://oneuptime.com/install/host-ai-agent -o install.sh
@@ -1602,6 +1602,7 @@ Voir [Réduire le volume de données collectées](#réduire-le-volume-de-donnée
 ## Étapes suivantes
 
 :::cards
+- [Hôtes sans agent](/docs/telemetry/hosts-agentless): Interroger des hôtes Linux, Windows, SNMP ou BMC bare-metal depuis une sonde sans agent installé.
 - [Surveillance des hôtes](/docs/monitor/host-monitor): Alerter sur le CPU, la mémoire, le disque et les processus.
 - [Surveillance des journaux](/docs/monitor/logs-monitor): Alerter sur des motifs de journaux, comme des échecs de connexion sur une fenêtre de 5 minutes.
 - [Exporter vers une CMDB](/docs/inventory/cmdb-sync): Transmettre les attributs d'inventaire à votre CMDB.

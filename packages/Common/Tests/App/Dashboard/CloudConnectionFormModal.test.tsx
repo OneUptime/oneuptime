@@ -38,9 +38,11 @@ import {
   GCP_DATA_SECURITY_RESPONSE_ROLE_ID,
   getCloudConnectionSetupCommand,
 } from "../../../Types/CloudConnection/CloudConnectionSetupCommands";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import API from "../../../UI/Utils/API/API";
+import { APIRequestBody, APIRequestOptions } from "../../../Utils/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "../../../UI/Utils/Project";
 import { getShownDropdownValue, pickDropdownOption } from "../../DropdownPicks";
@@ -126,30 +128,40 @@ const NO_ROLE: CloudConnectionAwsRoleSetup = {
   externalId: "",
 };
 
-let createSpy: jest.SpyInstance<any, any>;
-let updateSpy: jest.SpyInstance<any, any>;
-let postSpy: jest.SpyInstance<any, any>;
+let createSpy: jest.Spied<typeof ModelAPI.create>;
+let updateSpy: jest.Spied<typeof ModelAPI.updateById>;
+let postSpy: jest.Spied<typeof API.post>;
 
 beforeEach(() => {
   goTo(`/dashboard/${PROJECT_ID}/cloud/connect`);
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  createSpy = getJestSpyOn(ModelAPI, "create").mockResolvedValue({});
-  updateSpy = getJestSpyOn(ModelAPI, "updateById").mockResolvedValue({});
+  createSpy = jest
+    .spyOn(ModelAPI, "create")
+    .mockResolvedValue(new HTTPResponse<JSONObject>(200, {}, {}));
+  updateSpy = jest
+    .spyOn(ModelAPI, "updateById")
+    .mockResolvedValue(new HTTPResponse<JSONObject>(200, {}, {}));
   getJestSpyOn(ModelAPI, "getList").mockResolvedValue({ data: [], count: 0 });
-  postSpy = getJestSpyOn(API, "post").mockResolvedValue({
-    data: {
-      provider: "azure",
-      status: "pass",
-      message: "Signed in.",
-      accounts: ["sub-1"],
-      resourceCount: 2,
-      resourceTypes: [{ type: "Microsoft.Compute/virtualMachines", count: 2 }],
-      regions: [{ region: "westeurope", count: 2 }],
-      durationMs: 10,
-    },
-  });
+  postSpy = jest.spyOn(API, "post").mockResolvedValue(
+    new HTTPResponse<JSONObject>(
+      200,
+      {
+        provider: "azure",
+        status: "pass",
+        message: "Signed in.",
+        accounts: ["sub-1"],
+        resourceCount: 2,
+        resourceTypes: [
+          { type: "Microsoft.Compute/virtualMachines", count: 2 },
+        ],
+        regions: [{ region: "westeurope", count: 2 }],
+        durationMs: 10,
+      },
+      {},
+    ),
+  );
 });
 
 afterEach(() => {
@@ -159,6 +171,17 @@ afterEach(() => {
 
 function modal(): HTMLElement {
   return screen.getByTestId("modal");
+}
+
+// The body a test of the connection was posted with: the form posts a JSON object.
+function postedBody(call: number = 0): JSONObject {
+  const body: APIRequestBody | undefined = postSpy.mock.calls[call]![0].data;
+
+  if (!body || Array.isArray(body) || Buffer.isBuffer(body)) {
+    throw new Error("The test was posted without a JSON object.");
+  }
+
+  return body;
 }
 
 async function openForm(data: {
@@ -390,7 +413,7 @@ describe("what to read: one account or the organization", () => {
       expect(postSpy).toHaveBeenCalledTimes(1);
     });
 
-    expect(postSpy.mock.calls[0]![0].data.config).toMatchObject({
+    expect(postedBody()["config"]).toMatchObject({
       readScope: "organization",
     });
   });
@@ -473,7 +496,7 @@ describe("every cloud, one paste", () => {
     await next();
     await pressTest();
 
-    const request: { data: JSONObject } = postSpy.mock.calls[0]![0];
+    const request: APIRequestOptions = postSpy.mock.calls[0]![0];
 
     expect(request.data).toEqual({
       provider: CloudProvider.AWS,
@@ -512,10 +535,10 @@ describe("every cloud, one paste", () => {
     await next();
     await pressTest();
 
-    const request: { data: JSONObject } = postSpy.mock.calls[0]![0];
-    const secrets: JSONObject = request.data["secrets"] as JSONObject;
+    const body: JSONObject = postedBody();
+    const secrets: JSONObject = body["secrets"] as JSONObject;
 
-    expect(request.data["provider"]).toBe(CloudProvider.GCP);
+    expect(body["provider"]).toBe(CloudProvider.GCP);
     expect(
       JSON.parse(secrets["serviceAccountJson"] as string) as JSONObject,
     ).toEqual(GCP_KEY);
@@ -635,7 +658,9 @@ describe("testing and connecting", () => {
     // The server answers with the connection it made.
     const created: CloudConnection = new CloudConnection();
     created._id = "30000000-0000-4000-8000-000000000003";
-    createSpy.mockResolvedValue({ data: created });
+    createSpy.mockResolvedValue(
+      new HTTPResponse<JSONObject>(200, { _id: created._id }, {}),
+    );
 
     await openForm({ provider: CloudProvider.Azure, onSaved });
     await stepTitles();
@@ -652,8 +677,7 @@ describe("testing and connecting", () => {
       within(modal()).getByTestId("cloud-connection-test-button"),
     ).toHaveTextContent("Test again");
 
-    const request: { url: { toString: () => string }; data: JSONObject } =
-      postSpy.mock.calls[0]![0];
+    const request: APIRequestOptions = postSpy.mock.calls[0]![0];
 
     expect(request.url.toString()).toMatch(/\/cloud-connection\/test$/);
     expect(request.data).toEqual({
@@ -730,16 +754,20 @@ describe("testing and connecting", () => {
 
   test("a failed test leaves no account or Regions to start a streaming dialog from; an answer without an id names none", async () => {
     const onSaved: MockFunction = getJestMockFunction();
-    postSpy.mockResolvedValue({
-      data: {
-        provider: "azure",
-        status: "fail",
-        message: "The client secret is wrong.",
-        accounts: ["sub-1"],
-        regions: [{ region: "westeurope", count: 2 }],
-        durationMs: 10,
-      },
-    });
+    postSpy.mockResolvedValue(
+      new HTTPResponse<JSONObject>(
+        200,
+        {
+          provider: "azure",
+          status: "fail",
+          message: "The client secret is wrong.",
+          accounts: ["sub-1"],
+          regions: [{ region: "westeurope", count: 2 }],
+          durationMs: 10,
+        },
+        {},
+      ),
+    );
 
     await openForm({ provider: CloudProvider.Azure, onSaved });
     await stepTitles();
@@ -1188,7 +1216,7 @@ describe("Data Security's settings, under the command", () => {
     await next();
 
     await within(modal()).findByTestId("cloud-connection-test-pass");
-    expect(postSpy.mock.calls[0]![0].data.config).toMatchObject({
+    expect(postedBody()["config"]).toMatchObject({
       dataSecurity: "content",
       dataSecurityResponse: "block",
     });
@@ -1453,7 +1481,7 @@ describe("Data Security's settings, under the command", () => {
 
     // The Test step tests by itself as it opens.
     await within(modal()).findByTestId("cloud-connection-test-pass");
-    expect(postSpy.mock.calls[0]![0].data.config).toMatchObject({
+    expect(postedBody()["config"]).toMatchObject({
       securityCaseChecks: "on",
       dataSecurity: "off",
       wafBlocklist: "off",

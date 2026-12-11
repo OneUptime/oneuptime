@@ -8,6 +8,7 @@ import {
   getEventStanding,
   getLatestTimelineDateByEventId,
   getResolvedAtByEventId,
+  getResolvedAtShown,
 } from "../../FeatureSet/Dashboard/src/Utils/EventDuration";
 
 const DASHBOARD_SRC: string = path.join(
@@ -461,6 +462,97 @@ describe("getResolvedAtByEventId", () => {
   });
 });
 
+/*
+ * What a list's Resolved column shows for a row (#13650): when it was
+ * resolved this time, once it is resolved and its timeline has been read;
+ * the quiet dash otherwise, as its Duration waits too.
+ */
+describe("getResolvedAtShown", () => {
+  const RESOLVED_AT: Date = new Date("2026-10-15T23:20:00.000Z");
+
+  it("is when a resolved row was resolved, once its timeline has been read", () => {
+    expect(
+      getResolvedAtShown({
+        isResolved: true,
+        isLoading: false,
+        resolvedAt: RESOLVED_AT,
+      }),
+    ).toEqual(RESOLVED_AT);
+  });
+
+  it("is nothing for a row still open, even one resolved before and reopened", () => {
+    /*
+     * A reopened row's timeline holds when it was resolved before; its
+     * Resolved column says nothing until it is resolved again.
+     */
+    expect(
+      getResolvedAtShown({
+        isResolved: false,
+        isLoading: false,
+        resolvedAt: RESOLVED_AT,
+      }),
+    ).toBeUndefined();
+    expect(
+      getResolvedAtShown({
+        isResolved: false,
+        isLoading: false,
+        resolvedAt: undefined,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("is nothing while the timelines are being read, not a time that may be about to change", () => {
+    expect(
+      getResolvedAtShown({
+        isResolved: true,
+        isLoading: true,
+        resolvedAt: RESOLVED_AT,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("is nothing for a resolved row whose timeline says no resolution, rather than a made-up time", () => {
+    expect(
+      getResolvedAtShown({
+        isResolved: true,
+        isLoading: false,
+        resolvedAt: undefined,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("agrees with getResolvedAtByEventId: a row moved on from Resolved to Closed keeps the moment it was resolved", () => {
+    const resolvedAtByEventId: Record<string, Date> = getResolvedAtByEventId(
+      [
+        {
+          eventId: "a",
+          stateId: "open",
+          startsAt: new Date("2026-10-15T22:40:00.000Z"),
+        },
+        {
+          eventId: "a",
+          stateId: "resolved",
+          startsAt: RESOLVED_AT,
+        },
+        {
+          eventId: "a",
+          stateId: "closed",
+          startsAt: new Date("2026-10-16T08:00:00.000Z"),
+        },
+      ],
+      RESOLVED_STATE_IDS,
+    );
+
+    expect(
+      getResolvedAtShown({
+        isResolved: true,
+        isLoading: false,
+        resolvedAt: resolvedAtByEventId["a"],
+      }),
+    ).toEqual(RESOLVED_AT);
+  });
+});
+
 describe("duration display wiring", () => {
   const incidentTable: string = readSource(
     "Components",
@@ -498,6 +590,72 @@ describe("duration display wiring", () => {
       "useEventTimelineEndDates<IncidentStateTimeline>",
     );
   });
+
+  /*
+   * The Resolved column (#13650): off until switched on under Columns, so
+   * the lists are as wide as they were; between when the row began and its
+   * Duration; under when it began, named, where the list folds; read from
+   * Duration's timelines, so it costs no request of its own; and neither
+   * sorted by nor exported, since it is no field of the row and is read for
+   * the page's rows alone.
+   */
+  it.each([
+    ["alerts", "AlertsTable.tsx", "Alert", "createdAt", "Created"],
+    ["incidents", "IncidentsTable.tsx", "Incident", "declaredAt", "Declared"],
+  ])(
+    "the %s list has a Resolved column, off until switched on, between when it began and Duration",
+    (
+      _list: string,
+      file: string,
+      folder: string,
+      startField: string,
+      startTitle: string,
+    ) => {
+      const source: string = readSource("Components", folder, file);
+      const resolvedId: number = source.indexOf('id: "resolvedAt"');
+
+      expect(resolvedId).toBeGreaterThan(-1);
+      // Once: one Resolved column.
+      expect(source.indexOf('id: "resolvedAt"', resolvedId + 1)).toBe(-1);
+
+      const start: number = source.lastIndexOf(
+        `title: "${startTitle}"`,
+        resolvedId,
+      );
+      const duration: number = source.indexOf('title: "Duration"', resolvedId);
+
+      expect(start).toBeGreaterThan(-1);
+      expect(duration).toBeGreaterThan(resolvedId);
+
+      // Right after the column of when it began: no column between them.
+      expect(source.slice(start + 1, resolvedId)).not.toContain('title: "');
+
+      // The Resolved column, up to Duration's title: its title alone.
+      const column: string = source.slice(resolvedId, duration);
+
+      expect(column.split('title: "').length - 1).toBe(1);
+      expect(column).toContain('title: "Resolved"');
+      expect(column).toContain("isHiddenByDefault: true");
+      expect(column).toContain("disableSort: true");
+      expect(column).toContain("disableCsvExport: true");
+      expect(column).toContain("hideBelowLargeScreen: true");
+      expect(column).toContain(`foldInto: "${startField}"`);
+      expect(column).toContain("showTitleWhenFolded: true");
+      expect(column).toContain("getResolvedAtShown({");
+      /*
+       * A date, kept whole as the column of when it began is: never cut
+       * short in a column of its own (a kept-whole kind), and on one line
+       * where it is folded, its words never broken between "12:20" and "AM".
+       */
+      expect(column).toContain("type: FieldType.DateTime");
+      expect(column).toContain(
+        '<span className="whitespace-nowrap"> <TableDate value={resolvedAt} /> </span>',
+      );
+      expect(column).toContain("<TableEmptyValue />");
+      // No request of its own: the same map Duration reads.
+      expect(column).not.toContain("ModelAPI");
+    },
+  );
 
   it("shows alert duration and reads the project's states to know which are resolved", () => {
     expect(alertTable).toContain('title: "Duration"');

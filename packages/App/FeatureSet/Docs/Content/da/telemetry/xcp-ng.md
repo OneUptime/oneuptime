@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` er Xen Orchestras `host` eller `host:port` uden `https://`. Sæt pluginets hemmelighed i enkelte anførselstegn, og skriv hvert `$` i den som `$$`: collectoren læser værdien én gang til og ville tage et `$` for begyndelsen af en variabel. En hemmelighed med et `'` i kan ikke stå i enkelte anførselstegn: lad installationsscriptet skrive den, eller vælg en anden hemmelighed i Xen Orchestra.
@@ -207,6 +208,7 @@ Installationsscriptet skriver dem til `/opt/oneuptime-xcp-ng-agent/.env`; en Doc
 | `ONEUPTIME_AI_ALLOW_WRITES` | Nej | `true` lader AI-agenten anvende rettelser med tokenet til ændringer. Alt andet holder den skrivebeskyttet. |
 | `ONEUPTIME_AI_WRITE_TARGETS` | Nej | De `vm/<uuid>`, `host/<uuid>`, `pbd/<uuid>` eller `schedule/<uuid>`, en rettelse må røre, kommasepareret, `*` for en vilkårlig række tegn. Tom: alle. |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | Nej | Det samme for det, OneUptime AI aldrig må ændre, uanset hvem der godkender det: den VM, AI-agenten kører i, og Xen Orchestras egen. |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | Nej | AI-agentens image-tag: den version af OneUptime, den rapporterer til, som installationsscriptet skriver, så den aldrig kører foran sin OneUptime. Tom: `release`, den nyeste version. |
 | `LOG_LEVEL` | Nej | AI-agentens logniveau: `debug`, `info` (standarden), `warn` eller `error`. |
 | `COMPOSE_PROFILES` | Nej | `xcp-ng-ai-agent` starter AI-agenten. Installationsscriptet skriver det, når læsetokenet er sat, og fjerner det, når det ikke er. |
 | `XCP_NG_AGENT_CONTAINER_NAME` | Nej | Agentens containernavn. Som standard `oneuptime-xcp-ng-agent`. En anden Xen Orchestras agent på samme maskine skal have sit eget: se [Læsning af flere Xen Orchestras](#læsning-af-flere-xen-orchestras). Installationsscriptet navngiver en ny agent efter dens mappe, medmindre du angiver det, og beholder det, når du kører scriptet igen. |
@@ -313,7 +315,7 @@ Lad aldrig to agenter læse den samme pool via to Xen Orchestras, der begge admi
 
 ## AI-agent
 
-Agentens `docker-compose.yml` har også **XCP-ng-AI-agenten**, `oneuptime-xcp-ng-ai-agent` (image `oneuptime/resource-ai-agent:release`), under profilen `xcp-ng-ai-agent`. Mens OneUptime AI undersøger en hændelse eller advarsel på en pool, kører den skrivebeskyttede `xo-cli`-REST-kommandoer gennem den, såsom `xo-cli rest get vms fields=name_label,power_state filter=power_state:Halted` eller `xo-cli rest get pbds fields=attached,host,SR filter=!attached?`, og anvender, kun hvis du tillader det, rettelser såsom at starte en VM eller tilslutte et lagerdepots PBD. Der er ingen `xo-cli`-binær i den: hver kommando bliver til præcis ét kald til Xen Orchestras REST API, på den adresse og med den `xo-ca.pem`, som collectoren bruger. Den vises på poolens side **AI-agent** i OneUptime.
+Agentens `docker-compose.yml` har også **XCP-ng-AI-agenten**, `oneuptime-xcp-ng-ai-agent` (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`), under profilen `xcp-ng-ai-agent`. Mens OneUptime AI undersøger en hændelse eller advarsel på en pool, kører den skrivebeskyttede `xo-cli`-REST-kommandoer gennem den, såsom `xo-cli rest get vms fields=name_label,power_state filter=power_state:Halted` eller `xo-cli rest get pbds fields=attached,host,SR filter=!attached?`, og anvender, kun hvis du tillader det, rettelser såsom at starte en VM eller tilslutte et lagerdepots PBD. Der er ingen `xo-cli`-binær i den: hver kommando bliver til præcis ét kald til Xen Orchestras REST API, på den adresse og med den `xo-ca.pem`, som collectoren bruger. Den vises på poolens side **AI-agent** i OneUptime.
 
 - **Den skal have sit eget token, skrivebeskyttet.** OpenMetrics-hemmeligheden læser kun metrikker, så AI-agenten læser Xen Orchestras REST API (Xen Orchestra 6.9 eller nyere) med `ONEUPTIME_AI_XO_READ_TOKEN`, et token fra en Xen Orchestra-bruger med en kopi af den indbyggede rolle **Read only** og intet andet. Kør `install.sh` med det sat, eller skriv det, når en første installation spørger: scriptet spørger Xen Orchestra, om det kender tokenet, gemmer det i den `.env` med tilstand 600 og starter AI-agenten. Før agenten kører noget, og hvert 5. minut, kontrollerer den, at tokenet kun kan læse: en administrators token, eller et token, hvis roller tillader en ændring, kører intet.
 - **Én pool pr. AI-agent.** `XCP_NG_POOL_ID` er den pool, den betjener, dens XAPI-UUID, som poolens **Indstillinger** viser det. Er den tom, betjener den den ene pool, som dens token kan se. For en Xen Orchestra med flere pools viser agentens README, hvordan du kører én mere pr. pool. En pool, som en sonde læser, behøver ingen XCP-ng-agent: README'en viser også, hvordan du kører AI-agenten alene for den, fra den samme `docker-compose.yml`.

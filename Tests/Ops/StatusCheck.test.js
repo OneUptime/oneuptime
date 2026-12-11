@@ -961,7 +961,7 @@ describe("HOST over HTTPS, when the ingress serves it itself (#10169)", () => {
 
       expect(result.status).toBe(1);
       expect(result.output).toContain(
-        "   Something answers at 127.0.0.1:8443, where STATUS_PAGE_HTTPS_PORT in config.env publishes OneUptime's ingress, but it completed no TLS handshake for oneuptime.example.com. The ingress's log says why: npm run logs --services=ingress",
+        "   Something answers at 127.0.0.1:8443, where STATUS_PAGE_HTTPS_PORT in config.env publishes OneUptime's ingress, but it completed no TLS handshake for oneuptime.example.com. The ingress's log says why: npm run logs -- ingress",
       );
       expect(result.output).not.toContain("Nothing answered at");
       expect(result.output).not.toContain("OneUptime is up!");

@@ -29,7 +29,7 @@ npm run doctor
 
 # The containers, and the last lines of one's log
 npm run ps
-npm run logs --services=app
+npm run logs -- app
 ```
 @tab Автономный быстрый старт
 ```bash
@@ -69,7 +69,7 @@ PostgreSQL хранит проекты, мониторы, инциденты, с
 
 ```bash
 npm run ps
-npm run logs --services=postgres
+npm run logs -- postgres
 df -h
 ```
 
@@ -95,7 +95,7 @@ ClickHouse хранит журналы, метрики, трассировки �
 @tab Docker Compose
 ```bash
 npm run ps
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 df -h
 ```
 
@@ -118,7 +118,7 @@ Valkey хранит очереди фоновых заданий и обновл
 @tab Docker Compose
 ```bash
 npm run ps
-npm run logs --services=valkey
+npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
@@ -389,7 +389,7 @@ OneUptime отправляет запросы только на чтение в 
 
 ```bash
 grep -E '^DATABASE_READ_REPLICA_(HOST|PORT)=' config.env
-npm run logs --services=app | grep -i replica
+npm run logs -- app | grep -i replica
 ```
 
 Запустите реплику или исправьте её адрес, затем выполните `npm start`. Чтобы перестать её использовать, очистите `DATABASE_READ_REPLICA_HOST` и выполните `npm start`.
@@ -442,7 +442,7 @@ grep -E '^DATABASE_SSL_(ENABLED|REJECT_UNAUTHORIZED|CA)=' config.env
 Задайте `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, укажите в `DATABASE_SSL_CA` центр сертификации, который подписал сертификат PostgreSQL, если это не публичный центр, и выполните `npm start`. Если сертификат не проходит проверку, OneUptime не подключается, а журнал приложения объясняет почему:
 
 ```bash
-npm run logs --services=app | grep "TLS verification of PostgreSQL"
+npm run logs -- app | grep "TLS verification of PostgreSQL"
 ```
 @tab Kubernetes
 Посмотрите, что приложение получает из ваших значений:
@@ -548,7 +548,7 @@ Valkey не удалось записать данные на диск. Пока
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep -E 'status|last_bgsave|aof_last'
-npm run logs --services=valkey
+npm run logs -- valkey
 df -h
 ```
 
@@ -577,7 +577,7 @@ Valkey, в котором хранятся очереди OneUptime, перез�
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO server' | grep uptime_in_seconds
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep aof_enabled
-npm run logs --services=valkey
+npm run logs -- valkey
 ```
 
 Чтобы задания в очереди сохранялись при перезапуске, задайте `VALKEY_APPEND_ONLY=yes` в `config.env`, затем выполните `npm start`. Чтобы включить это, Valkey перезапускается один раз, и этот перезапуск не сохраняет то, что в нём было.
@@ -607,7 +607,7 @@ ClickHouse отклоняет вставки, поэтому OneUptime прид�
 @tab Docker Compose
 ```bash
 echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10; SELECT count() AS merges FROM system.merges;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 ```
 
 Освободите место на диске, затем уменьшите `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` в `config.env`, чтобы одновременно выполнялось меньше вставок, и выполните `npm start`.
@@ -706,7 +706,7 @@ kubectl get pvc
 OneUptime синхронизирует схему при запуске. Прочитайте, что синхронизация записала в журнал, и тип столбца в ClickHouse:
 
 ```bash
-npm run logs --services=app | grep "ClickHouse schema sync"
+npm run logs -- app | grep "ClickHouse schema sync"
 echo "SELECT database, table, name, type FROM system.columns WHERE table = '<table>' AND name = '<column>';" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 @tab Kubernetes
@@ -749,7 +749,7 @@ OneUptime отклоняет телеметрию, с которой не усп
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
-npm run logs --services=app
+npm run logs -- app
 ```
 
 Для всех проектов: дайте Valkey больше памяти через `VALKEY_MAX_MEMORY` в `config.env`, затем выясните, почему в очереди так много: воркеры отстают или ClickHouse отклоняет то, что они сохраняют. Для одного проекта: задайте его бюджеты на его странице **Бюджеты приема** или увеличьте `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` в `config.env`. Затем выполните `npm start`.
@@ -809,7 +809,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 
 Зонды OneUptime `probe-1` и `probe-2` получают `NET_RAW`. Для зонда, который вы запускаете сами, добавьте `--cap-add NET_RAW` к его `docker run` или `cap_add: [NET_RAW]` к его сервису Compose.
@@ -828,7 +828,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
 ```
 
@@ -853,7 +853,7 @@ kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 docker stats --no-stream
 ```
 
@@ -905,12 +905,14 @@ kubectl exec deploy/my-oneuptime-app -- date -u
 
 Глобальный зонд имел доступ в интернет, а затем потерял его. При запуске и каждые десять минут он обращается к известным сайтам по HTTPS через свои собственные настройки прокси, и со времени, которое называет находка, не достучался ни до одного из них. Пока он снова не достучится до них, он придерживает результаты своих неудачных проверок публичных адресов, чтобы их мониторы сохраняли свой статус, а не открывали каждый по инциденту, и по-прежнему отправляет результаты проверок частных адресов. Запуск **Протестировать монитор** никогда не придерживается. Восстановите выход зонда в интернет: его правила брандмауэра, прокси (`HTTP_PROXY`, `HTTPS_PROXY`), DNS-резолвер и NAT-шлюз. Зонд, который не достучался до этих сайтов с момента запуска, считается работающим в изолированной сети и отправляет результаты неудачных проверок, как раньше. Зонд, который вы запускаете сами, отправляет их все с `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
 
+To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+
 Журнал зонда показывает, когда он потерял доступ, почему и когда снова получил доступ в интернет:
 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1 | grep -i internet
+npm run logs -- probe-1 | grep -i internet
 ```
 @tab Kubernetes
 ```bash
@@ -925,7 +927,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=500 | grep -i internet
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 @tab Kubernetes
 ```bash
@@ -943,7 +945,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ```bash
 npm run ps
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 
 Затем выполните `npm start`, чтобы снова запустить его. Для второго зонда используйте `probe-2`.
@@ -1118,7 +1120,7 @@ kubectl get deploy my-oneuptime-app -o yaml | grep -A 1 '<SETTING>'
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -A 5 "Startup Migration Failed"
+npm run logs -- app | grep -A 5 "Startup Migration Failed"
 ```
 
 Исправьте настройку в `config.env`, затем выполните `npm start`: OneUptime выполняет миграции при запуске.
@@ -1157,7 +1159,7 @@ helm test my-oneuptime --logs
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i license
+npm run logs -- app | grep -i license
 ```
 @tab Kubernetes
 ```bash
@@ -1172,7 +1174,7 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i license
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i -E 'whatsapp|telegram'
+npm run logs -- app | grep -i -E 'whatsapp|telegram'
 ```
 @tab Kubernetes
 ```bash
@@ -1275,10 +1277,10 @@ helm test my-oneuptime --logs
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep "could not be started"
+npm run logs -- app | grep "could not be started"
 ```
 
-Если работают контейнеры `worker`, прочитайте также `npm run logs --services=worker`.
+Если работают контейнеры `worker`, прочитайте также `npm run logs -- worker`.
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
@@ -1299,7 +1301,7 @@ kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i "email event"
+npm run logs -- app | grep -i "email event"
 ```
 @tab Kubernetes
 ```bash
@@ -1367,7 +1369,7 @@ OneUptime сообщает, когда не смог прочитать то, ч
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep AdminHealth
+npm run logs -- app | grep AdminHealth
 ```
 @tab Kubernetes
 ```bash

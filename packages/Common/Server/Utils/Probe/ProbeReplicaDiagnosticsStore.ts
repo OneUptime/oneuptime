@@ -1,5 +1,6 @@
 import Redis, { ClientType } from "../../Infrastructure/Redis";
 import logger from "../Logger";
+import { withTimeout } from "../Timeout";
 import ObjectID from "../../../Types/ObjectID";
 import ProbeClockSkewUtil from "../../../Types/Probe/ProbeClockSkew";
 import { ProbeDisagreement } from "../../../Types/Probe/ProbeDisagreement";
@@ -37,7 +38,7 @@ import {
 
 export const PROBE_REPLICA_DIAGNOSTICS_KEY_PREFIX: string =
   "probe-replica-diagnostics:";
-const REDIS_OP_TIMEOUT_MS: number = 250;
+const VALKEY_OP_TIMEOUT_MS: number = 250;
 const FLEET_READ_BATCH_SIZE: number = 20;
 
 export interface FleetProbeDescriptor {
@@ -51,26 +52,13 @@ export default class ProbeReplicaDiagnosticsStore {
   }
 
   private static async withTimeout<T>(operation: Promise<T>): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-
-    const timeout: Promise<never> = new Promise<never>(
-      (_resolve: (value: never) => void, reject: (err: Error) => void) => {
-        timer = setTimeout(() => {
-          reject(
-            new Error("ProbeReplicaDiagnosticsStore Redis operation timed out"),
-          );
-        }, REDIS_OP_TIMEOUT_MS);
-        timer.unref?.();
+    return await withTimeout({
+      what: "Valkey",
+      timeoutInMs: VALKEY_OP_TIMEOUT_MS,
+      run: (): Promise<T> => {
+        return operation;
       },
-    );
-
-    try {
-      return await Promise.race([operation, timeout]);
-    } finally {
-      if (timer) {
-        clearTimeout(timer);
-      }
-    }
+    });
   }
 
   private static isFresh(

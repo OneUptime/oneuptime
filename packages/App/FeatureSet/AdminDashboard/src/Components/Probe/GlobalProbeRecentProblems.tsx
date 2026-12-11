@@ -30,10 +30,10 @@ import React, {
  * errors they logged, each time they could not reach OneUptime and where
  * their requests stalled, and the settings they started with; OneUptime
  * keeps them for 24 hours (Types/Probe/ProbeRecentProblems). Under the
- * global probes' table, Recent Problems names each global probe that had
+ * fleet's table (#13563), Recent Problems names each global probe that had
  * one, and Startup Settings shows each one's, read for a master admin
  * (GET /probe/:id/global-recent-problems). Nothing is drawn while there is
- * no global probe: the table above says so.
+ * no global probe: the fleet's table above says so.
  */
 
 export const getGlobalProbeRecentProblemsRoute: (probeId: string) => string = (

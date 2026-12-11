@@ -314,7 +314,7 @@ describe("a running container that restarted in the last day", () => {
     expect(findings.map((entry) => [entry.message, entry.fix])).toEqual([
       [
         "The app service restarted 4 times: it last started 3 hours ago, after its last run ended with exit code 2.",
-        "Read the lines above. For more, run npm run logs --services=app.",
+        "Read the lines above. For more, run npm run logs -- app.",
       ],
     ]);
   });
@@ -334,7 +334,7 @@ describe("a running container that restarted in the last day", () => {
       "The app service restarted 1 time: it last started 5 minutes ago, after its Node.js heap ran out of memory (exit code 134). Its last lines before that:",
     );
     expect(findings[0].fix).toBe(
-      "Read the lines above. For more, run npm run logs --services=app. Its Node.js heap ran out of memory: raise the heap of app.",
+      "Read the lines above. For more, run npm run logs -- app. Its Node.js heap ran out of memory: raise the heap of app.",
     );
   });
 

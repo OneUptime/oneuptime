@@ -43,6 +43,7 @@ import {
   getSection,
   read,
   relative,
+  withChartVersionFlagPlaceholder,
 } from "./KubernetesAiAgentDocsSupport";
 import {
   KUBERNETES_AI_AGENT_COMPONENT,
@@ -278,18 +279,19 @@ describe("Kubernetes AI agent setup commands", () => {
         AI_AGENT_SCOPED_WRITE_COMMAND,
         AI_AGENT_CLUSTER_WIDE_WRITE_COMMAND,
       ]) {
+        const expected: string = withChartVersionFlagPlaceholder(command);
         expect({
           file: relative(page),
-          command,
-          printed: blocks.includes(command),
-        }).toEqual({ file: relative(page), command, printed: true });
+          command: expected,
+          printed: blocks.includes(expected),
+        }).toEqual({ file: relative(page), command: expected, printed: true });
       }
     });
   }
 
   it("prints the install command verbatim in the upgrade notes", () => {
     expect(getBashBlocks(read(UPGRADING_PAGE))).toContain(
-      AI_AGENT_INSTALL_COMMAND,
+      withChartVersionFlagPlaceholder(AI_AGENT_INSTALL_COMMAND),
     );
   });
 

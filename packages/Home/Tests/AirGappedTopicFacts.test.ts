@@ -2081,14 +2081,24 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "pin the ones that track release",
       AGENT_VALUES,
-      'Pin a OneUptime version (e.g. "14.1.0") to hold it.',
+      "      repository: oneuptime/kubernetes-cost-agent\n      # Leave empty to track `release`",
+    ),
+    /*
+     * The cost agent's empty tag is `release`. The AI agent's is no longer
+     * (#13618): a published chart runs its own version, which is the chart a
+     * buyer brings across the gap.
+     */
+    fact(
+      "such as cost.agent.image.tag",
+      `${AGENT_CHART_TEMPLATES}/deployment-cost-agent.yaml`,
+      '{{ .Values.cost.agent.image.tag | default "release" }}',
     ),
   ],
   "kubernetes/step/values": [
     fact(
       "Set each image's repository",
       AGENT_VALUES,
-      "To use a\n    # mirror, set repository (e.g. registry.example.com/oneuptime/kubernetes-ai-agent).",
+      "To use\n    # a mirror, set repository (e.g. registry.example.com/oneuptime/kubernetes-ai-agent).",
     ),
   ],
   "kubernetes/step/install": [

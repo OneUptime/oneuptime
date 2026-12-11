@@ -164,14 +164,18 @@ function waitMs(ms: number): Promise<void> {
 }
 
 describe("ProcessTelemetry worker decode byte budget integration (#11739)", () => {
-  const processLogsMock: jest.Mock =
-    OtelLogsIngestService.processLogsFromQueue as unknown as jest.Mock;
-  const processTracesMock: jest.Mock =
-    OtelTracesIngestService.processTracesFromQueue as unknown as jest.Mock;
-  const processMetricsMock: jest.Mock =
-    OtelMetricsIngestService.processMetricsFromQueue as unknown as jest.Mock;
-  const processProfilesMock: jest.Mock =
-    OtelProfilesIngestService.processProfilesFromQueue as unknown as jest.Mock;
+  const processLogsMock: jest.MockedFunction<
+    typeof OtelLogsIngestService.processLogsFromQueue
+  > = jest.mocked(OtelLogsIngestService.processLogsFromQueue);
+  const processTracesMock: jest.MockedFunction<
+    typeof OtelTracesIngestService.processTracesFromQueue
+  > = jest.mocked(OtelTracesIngestService.processTracesFromQueue);
+  const processMetricsMock: jest.MockedFunction<
+    typeof OtelMetricsIngestService.processMetricsFromQueue
+  > = jest.mocked(OtelMetricsIngestService.processMetricsFromQueue);
+  const processProfilesMock: jest.MockedFunction<
+    typeof OtelProfilesIngestService.processProfilesFromQueue
+  > = jest.mocked(OtelProfilesIngestService.processProfilesFromQueue);
 
   beforeEach(() => {
     processLogsMock.mockReset().mockResolvedValue(undefined);

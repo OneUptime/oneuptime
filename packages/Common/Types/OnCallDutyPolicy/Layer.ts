@@ -13,6 +13,10 @@ import RestrictionTimes, {
   RestrictionType,
   WeeklyResctriction,
 } from "./RestrictionTimes";
+import RotationMemory, {
+  CHECKPOINT_EVERY_TURNS,
+  RotationCheckpoint,
+} from "./RotationMemory";
 import WeeklyWindowDays, { WindowOnClock } from "./WeeklyWindowDays";
 
 export interface LayerProps {
@@ -161,6 +165,29 @@ export interface ExpandedLayers {
   truncated: boolean;
 }
 
+/*
+ * What one expansion of a layer (getEventsWithMeta) keeps while it runs, so
+ * as not to work anything out twice (#13532).
+ */
+interface ExpansionMemory {
+  // The restriction times of the layer being expanded.
+  restrictionTimes: RestrictionTimes;
+  /*
+   * Their number in RotationMemory, under which its walk's checkpoints and
+   * its turns' cuts are remembered; null when nothing is remembered for
+   * them (no restriction, or one that cannot be told apart by its key).
+   */
+  restrictionId: number | null;
+  /*
+   * Where each weekly window is on the schedule's clock, read once for the
+   * expansion rather than for every turn: by the window as written, which
+   * nothing changes while the expansion runs.
+   */
+  windowsOnClock: Map<unknown, WindowOnClock | null>;
+  // The weekly window to try first for the next turn (hasRestrictionTime).
+  nextWindowToTry: number;
+}
+
 export default class LayerUtil {
   /*
    * The timezone of the layer currently being expanded. Set at the start of
@@ -170,6 +197,15 @@ export default class LayerUtil {
    * field is not subject to interleaving.
    */
   private timezone: string | undefined = undefined;
+
+  /*
+   * What the expansion running now keeps (ExpansionMemory): set by
+   * getEventsWithMeta for the length of the call - which is synchronous -
+   * and null outside it, so a restriction trimmed by itself
+   * (trimStartAndEndTimesBasedOnRestrictionTimes, getActiveWindows) is
+   * worked out exactly as it always was.
+   */
+  private expansion: ExpansionMemory | null = null;
 
   public getEvents(
     data: EventProps,
@@ -187,8 +223,6 @@ export default class LayerUtil {
     data: EventProps,
     options?: LayerExpansionOptions | undefined,
   ): LayerEventsResult {
-    let events: Array<CalendarEvent> = [];
-
     if (!this.isDataValid(data)) {
       return { events: [], truncated: false };
     }
@@ -196,6 +230,67 @@ export default class LayerUtil {
     data = this.sanitizeData(data);
 
     this.timezone = data.timezone;
+
+    this.expansion = this.startExpansionMemory(data);
+
+    try {
+      return this.expandLayer(data, options);
+    } finally {
+      this.expansion = null;
+    }
+  }
+
+  /*
+   * What one expansion keeps while it runs (ExpansionMemory), or null when
+   * the engine is to remember nothing (RotationMemory turned off).
+   */
+  private startExpansionMemory(data: EventProps): ExpansionMemory | null {
+    if (!RotationMemory.isEnabled()) {
+      return null;
+    }
+
+    const restrictionTimes: RestrictionTimes = data.restrictionTimes;
+
+    let restrictionId: number | null = null;
+
+    // An unrestricted layer has no walk to remember, and nothing to cut.
+    if (restrictionTimes.restrictionType !== RestrictionType.None) {
+      const clockKey: string | null = RotationMemory.getClockKey();
+
+      /*
+       * Everything a cut reads: the restriction times as written, the zone
+       * their wall clock is in, and the clock the process reckons by.
+       */
+      const restrictionKey: string | null =
+        clockKey === null
+          ? null
+          : RotationMemory.keyOf([
+              clockKey,
+              this.timezone,
+              restrictionTimes.restrictionType,
+              restrictionTimes.dayRestrictionTimes,
+              restrictionTimes.weeklyRestrictionTimes,
+            ]);
+
+      if (restrictionKey !== null) {
+        restrictionId = RotationMemory.getRestrictionId(restrictionKey);
+      }
+    }
+
+    return {
+      restrictionTimes: restrictionTimes,
+      restrictionId: restrictionId,
+      windowsOnClock: new Map<unknown, WindowOnClock | null>(),
+      nextWindowToTry: 0,
+    };
+  }
+
+  // getEventsWithMeta, for data that is valid and sanitized.
+  private expandLayer(
+    data: EventProps,
+    options?: LayerExpansionOptions | undefined,
+  ): LayerEventsResult {
+    let events: Array<CalendarEvent> = [];
 
     let start: Date = data.calendarStartDate;
     const end: Date = data.calendarEndDate;
@@ -299,12 +394,13 @@ export default class LayerUtil {
     // check if calendar end is before the handoff time. if it is, then we need to return the event with the current user index as no handoff is needed.
 
     if (OneUptimeDate.isBefore(end, handOffTime)) {
-      const trimmedStartAndEndTimes: Array<StartAndEndTime> =
-        this.trimStartAndEndTimesBasedOnRestrictionTimes({
-          eventStartTime: currentEventStartTime,
-          eventEndTime: end,
-          restrictionTimes: data.restrictionTimes,
-        });
+      const trimmedStartAndEndTimes: Array<StartAndEndTime> = this.trimTurn({
+        eventStartTime: currentEventStartTime,
+        eventEndTime: end,
+        restrictionTimes: data.restrictionTimes,
+        // Cut short by the window's end.
+        isWholeTurn: false,
+      });
 
       events = [
         ...events,
@@ -405,12 +501,22 @@ export default class LayerUtil {
 
       // check restriction times. if the end time of the event is after the end time of the restriction times, we need to update the end time of the event.
 
-      const trimmedStartAndEndTimes: Array<StartAndEndTime> =
-        this.trimStartAndEndTimesBasedOnRestrictionTimes({
-          eventStartTime: currentEventStartTime,
-          eventEndTime: currentEventEndTime,
-          restrictionTimes: data.restrictionTimes,
-        });
+      const trimmedStartAndEndTimes: Array<StartAndEndTime> = this.trimTurn({
+        eventStartTime: currentEventStartTime,
+        eventEndTime: currentEventEndTime,
+        restrictionTimes: data.restrictionTimes,
+        /*
+         * Not cut short by the window: neither the turn the window starts
+         * in, unless the window starts as the turn does, nor the one it
+         * ends in.
+         */
+        isWholeTurn:
+          !hasReachedTheEndOfTheCalendar &&
+          (!isFirstPeriod ||
+            (firstPeriodTrueStart instanceof Date &&
+              currentEventStartTime.getTime() ===
+                firstPeriodTrueStart.getTime())),
+      });
 
       /*
        * push() instead of rebuilding the array with [...events, ...new] every
@@ -484,12 +590,12 @@ export default class LayerUtil {
         data.restrictionTimes &&
         data.restrictionTimes.restrictionType !== RestrictionType.None
       ) {
-        const fullSpanTrim: Array<StartAndEndTime> =
-          this.trimStartAndEndTimesBasedOnRestrictionTimes({
-            eventStartTime: firstPeriodTrueStart,
-            eventEndTime: periodBoundaryEnd,
-            restrictionTimes: data.restrictionTimes,
-          });
+        const fullSpanTrim: Array<StartAndEndTime> = this.trimTurn({
+          eventStartTime: firstPeriodTrueStart,
+          eventEndTime: periodBoundaryEnd,
+          restrictionTimes: data.restrictionTimes,
+          isWholeTurn: true,
+        });
         periodProducedCoverage = fullSpanTrim.length > 0;
       }
 
@@ -887,14 +993,6 @@ export default class LayerUtil {
      * (see issue #2413) and keeps the rotation continuous across calendar
      * windows that begin in the future (e.g. previewing next week).
      */
-    let simulatedTime: Date = data.startDateTimeOfLayer;
-    let simulatedHandOff: Date =
-      this.moveHandsOffTimeAfterCurrentEventStartTime({
-        handOffTime: data.handOffTime,
-        currentEventStartTime: simulatedTime,
-        rotation: data.rotation,
-      });
-
     /*
      * Bound the simulation by the actual number of rotation periods between the
      * layer start and the target, so the cap is always large enough to REACH the
@@ -924,6 +1022,64 @@ export default class LayerUtil {
     let iterations: number = 0;
     let truncated: boolean = false;
 
+    /*
+     * The walk's state at the top of the loop below - the start and hand-off
+     * of the next turn, whose turn it is, and the turns walked - depends on
+     * the layer alone, never on the moment walked to: a walk to a later
+     * moment passes through every state a walk to an earlier one does. So a
+     * walk goes on from the latest state of this layer's walk remembered
+     * that it passes through itself (RotationMemory), and does exactly what
+     * a walk from the layer's start does from there on: the same turns, the
+     * same person, the same iteration cap (#13532).
+     */
+    const rotationKey: string | null = this.getRotationKey(data);
+
+    // The latest start and hand-off of the turns walked, for checkpoints.
+    let latestPassedStart: number = Number.NEGATIVE_INFINITY;
+    let latestPassedHandOff: number = Number.NEGATIVE_INFINITY;
+
+    const checkpoint: RotationCheckpoint | null =
+      rotationKey === null
+        ? null
+        : RotationMemory.findCheckpoint(
+            rotationKey,
+            (candidate: RotationCheckpoint): boolean => {
+              return this.isCheckpointPassed({
+                checkpoint: candidate,
+                target: data.currentEventStartTime,
+                maxIterations: maxIterations,
+              });
+            },
+          );
+
+    let simulatedTime: Date;
+    let simulatedHandOff: Date;
+
+    if (checkpoint) {
+      simulatedTime = new Date(checkpoint.simulatedTime);
+      simulatedHandOff = new Date(checkpoint.simulatedHandOff);
+      currentUserIndex = checkpoint.currentUserIndex;
+      iterations = checkpoint.iterations;
+      latestPassedStart = checkpoint.latestPassedStart;
+      latestPassedHandOff = checkpoint.latestPassedHandOff;
+    } else {
+      simulatedTime = data.startDateTimeOfLayer;
+      simulatedHandOff = this.moveHandsOffTimeAfterCurrentEventStartTime({
+        handOffTime: data.handOffTime,
+        currentEventStartTime: simulatedTime,
+        rotation: data.rotation,
+      });
+    }
+
+    /*
+     * With one person in the layer, whose turn it is cannot change: the walk
+     * is then only after the turn's start, which no restriction moves.
+     */
+    const turnCannotMove: boolean =
+      RotationMemory.isEnabled() &&
+      data.users.length === 1 &&
+      currentUserIndex === 0;
+
     while (OneUptimeDate.isBefore(simulatedTime, data.currentEventStartTime)) {
       /*
        * Cap hit before the target was reached: the rotation position for the
@@ -934,7 +1090,6 @@ export default class LayerUtil {
         truncated = true;
         break;
       }
-      iterations++;
 
       const eventEnd: Date = simulatedHandOff;
 
@@ -943,25 +1098,56 @@ export default class LayerUtil {
         break;
       }
 
-      const trimmed: Array<StartAndEndTime> =
-        this.trimStartAndEndTimesBasedOnRestrictionTimes({
+      if (
+        !turnCannotMove &&
+        this.isTurnHad({
           eventStartTime: simulatedTime,
           eventEndTime: eventEnd,
           restrictionTimes: data.restrictionTimes,
-        });
-
-      if (trimmed.length > 0) {
+        })
+      ) {
         currentUserIndex = this.incrementUserIndex(
           currentUserIndex,
           data.users.length,
         );
       }
 
+      latestPassedStart = Math.max(latestPassedStart, simulatedTime.getTime());
+      latestPassedHandOff = Math.max(
+        latestPassedHandOff,
+        simulatedHandOff.getTime(),
+      );
+      iterations++;
+
       simulatedTime = OneUptimeDate.addRemoveSeconds(eventEnd, 1);
       simulatedHandOff = this.moveHandsOffTimeAfterCurrentEventStartTime({
         handOffTime: simulatedHandOff,
         currentEventStartTime: simulatedTime,
         rotation: data.rotation,
+      });
+
+      // A long walk leaves states behind on its way, for walks to earlier moments.
+      if (rotationKey !== null && iterations % CHECKPOINT_EVERY_TURNS === 0) {
+        RotationMemory.rememberCheckpoint(rotationKey, {
+          iterations: iterations,
+          simulatedTime: simulatedTime.getTime(),
+          simulatedHandOff: simulatedHandOff.getTime(),
+          currentUserIndex: currentUserIndex,
+          latestPassedStart: latestPassedStart,
+          latestPassedHandOff: latestPassedHandOff,
+        });
+      }
+    }
+
+    // Where this walk stopped, for the next walk of the layer to go on from.
+    if (rotationKey !== null && iterations > 0) {
+      RotationMemory.rememberCheckpoint(rotationKey, {
+        iterations: iterations,
+        simulatedTime: simulatedTime.getTime(),
+        simulatedHandOff: simulatedHandOff.getTime(),
+        currentUserIndex: currentUserIndex,
+        latestPassedStart: latestPassedStart,
+        latestPassedHandOff: latestPassedHandOff,
       });
     }
 
@@ -972,6 +1158,246 @@ export default class LayerUtil {
      * extend past the target, so it holds the current period's real start.
      */
     return { currentUserIndex, currentPeriodStart: simulatedTime, truncated };
+  }
+
+  /*
+   * The key of a layer's walk in RotationMemory: everything the walk reads -
+   * its restriction times, their zone and the process's clock (the
+   * expansion's restriction number), the layer's start, its hand-off, its
+   * rotation, its number of people and the turn it starts at. Null when the
+   * walk is not to be remembered.
+   */
+  private getRotationKey(data: {
+    rotation: Recurring;
+    handOffTime: Date;
+    currentUserIndex: number;
+    startDateTimeOfLayer: Date;
+    users: Array<UserModel>;
+    restrictionTimes: RestrictionTimes;
+  }): string | null {
+    const expansion: ExpansionMemory | null = this.expansion;
+
+    if (
+      !expansion ||
+      expansion.restrictionId === null ||
+      expansion.restrictionTimes !== data.restrictionTimes ||
+      !(data.startDateTimeOfLayer instanceof Date) ||
+      !(data.handOffTime instanceof Date)
+    ) {
+      return null;
+    }
+
+    return RotationMemory.keyOf([
+      expansion.restrictionId,
+      data.startDateTimeOfLayer,
+      data.handOffTime,
+      data.rotation.intervalType,
+      data.rotation.intervalCount.toNumber(),
+      data.users.length,
+      data.currentUserIndex,
+    ]);
+  }
+
+  /*
+   * Whether a walk to `target`, capped at `maxIterations` turns, passes
+   * through `checkpoint`: the walk takes a turn while it is short of the
+   * cap, the turn starts before the target and it hands off at or before
+   * it - tested exactly as the walk tests them. The starts and hand-offs
+   * only ever grow along a walk, so the latest of the turns before the
+   * checkpoint decide for all of them.
+   */
+  private isCheckpointPassed(data: {
+    checkpoint: RotationCheckpoint;
+    target: Date;
+    maxIterations: number;
+  }): boolean {
+    return (
+      data.checkpoint.iterations >= 1 &&
+      data.checkpoint.iterations <= data.maxIterations &&
+      OneUptimeDate.isBefore(
+        new Date(data.checkpoint.latestPassedStart),
+        data.target,
+      ) &&
+      !OneUptimeDate.isAfter(
+        new Date(data.checkpoint.latestPassedHandOff),
+        data.target,
+      )
+    );
+  }
+
+  /*
+   * Whether a turn of the walk passes to the next person: whether the
+   * restriction times leave any of it (#2413), as
+   * trimStartAndEndTimesBasedOnRestrictionTimes(...).length > 0 says - and
+   * with the engine remembering, worked out only as far as it takes to say
+   * so (hasRestrictionTime), or read from the turn's remembered cut.
+   */
+  private isTurnHad(data: {
+    eventStartTime: Date;
+    eventEndTime: Date;
+    restrictionTimes: RestrictionTimes;
+  }): boolean {
+    if (!this.expansion) {
+      return this.trimStartAndEndTimesBasedOnRestrictionTimes(data).length > 0;
+    }
+
+    const remembered: Array<StartAndEndTime> | null =
+      this.readRememberedCut(data);
+
+    if (remembered) {
+      return remembered.length > 0;
+    }
+
+    return this.hasRestrictionTime(data);
+  }
+
+  /*
+   * trimStartAndEndTimesBasedOnRestrictionTimes(...).length > 0, without
+   * working out every window: the windows of a weekly restriction are cut
+   * one by one, each exactly as the trim cuts it, and the first that leaves
+   * any time answers. The trim merges what its windows leave, and a merge
+   * of something is something, of nothing nothing.
+   */
+  private hasRestrictionTime(data: {
+    eventStartTime: Date;
+    eventEndTime: Date;
+    restrictionTimes: RestrictionTimes;
+  }): boolean {
+    const restrictionTimes: RestrictionTimes = data.restrictionTimes;
+
+    if (restrictionTimes.restrictionType !== RestrictionType.Weekly) {
+      return this.trimStartAndEndTimesBasedOnRestrictionTimes(data).length > 0;
+    }
+
+    const weeklyRestrictionTimes: Array<WeeklyResctriction> =
+      restrictionTimes.weeklyRestrictionTimes;
+
+    if (!weeklyRestrictionTimes || weeklyRestrictionTimes.length === 0) {
+      return true;
+    }
+
+    /*
+     * Any window will do, so the windows are tried from the one after the
+     * window the last turn had time in: the next turn of a rotation of days
+     * is most often in the next window of the week. Which is tried first
+     * changes nothing but how soon the answer is found.
+     */
+    const count: number = weeklyRestrictionTimes.length;
+    const first: number = (this.expansion?.nextWindowToTry ?? 0) % count;
+
+    for (let offset: number = 0; offset < count; offset++) {
+      const index: number = (first + offset) % count;
+
+      for (const restrictionStartAndEndTime of this.getWeeklyRestrictionSegments(
+        weeklyRestrictionTimes[index]!,
+        data.eventStartTime,
+      )) {
+        if (
+          this.getEventsByDailyRestriction({
+            eventStartTime: data.eventStartTime,
+            eventEndTime: data.eventEndTime,
+            restrictionStartAndEndTime: restrictionStartAndEndTime,
+            props: {
+              intervalType: EventInterval.Week,
+            },
+          }).length > 0
+        ) {
+          if (this.expansion) {
+            this.expansion.nextWindowToTry = index + 1;
+          }
+
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  /*
+   * trimStartAndEndTimesBasedOnRestrictionTimes for a turn of the expansion
+   * running now: read from RotationMemory when the turn was cut before -
+   * the cut depends on nothing but the turn's start and end and what the
+   * expansion's restriction number stands for. Remembered when it is a
+   * whole turn: the slice of a turn a window cuts short moves with the
+   * window, and is not asked for again.
+   */
+  private trimTurn(data: {
+    eventStartTime: Date;
+    eventEndTime: Date;
+    restrictionTimes: RestrictionTimes;
+    isWholeTurn: boolean;
+  }): Array<StartAndEndTime> {
+    const remembered: Array<StartAndEndTime> | null =
+      this.readRememberedCut(data);
+
+    if (remembered) {
+      return remembered;
+    }
+
+    const trimmed: Array<StartAndEndTime> =
+      this.trimStartAndEndTimesBasedOnRestrictionTimes({
+        eventStartTime: data.eventStartTime,
+        eventEndTime: data.eventEndTime,
+        restrictionTimes: data.restrictionTimes,
+      });
+
+    const restrictionId: number | null = data.isWholeTurn
+      ? this.getCutRestrictionId(data)
+      : null;
+
+    if (restrictionId !== null) {
+      RotationMemory.rememberCut(
+        restrictionId,
+        data.eventStartTime.getTime(),
+        data.eventEndTime.getTime(),
+        trimmed,
+      );
+    }
+
+    return trimmed;
+  }
+
+  private readRememberedCut(data: {
+    eventStartTime: Date;
+    eventEndTime: Date;
+    restrictionTimes: RestrictionTimes;
+  }): Array<StartAndEndTime> | null {
+    const restrictionId: number | null = this.getCutRestrictionId(data);
+
+    if (restrictionId === null) {
+      return null;
+    }
+
+    return RotationMemory.getCut(
+      restrictionId,
+      data.eventStartTime.getTime(),
+      data.eventEndTime.getTime(),
+    );
+  }
+
+  /*
+   * The restriction number a turn's cut is remembered under: the running
+   * expansion's, for its own restriction times and a turn given as dates.
+   */
+  private getCutRestrictionId(data: {
+    eventStartTime: Date;
+    eventEndTime: Date;
+    restrictionTimes: RestrictionTimes;
+  }): number | null {
+    const expansion: ExpansionMemory | null = this.expansion;
+
+    if (
+      !expansion ||
+      expansion.restrictionId === null ||
+      expansion.restrictionTimes !== data.restrictionTimes ||
+      !(data.eventStartTime instanceof Date) ||
+      !(data.eventEndTime instanceof Date)
+    ) {
+      return null;
+    }
+
+    return expansion.restrictionId;
   }
 
   /*
@@ -1270,85 +1696,101 @@ export default class LayerUtil {
     const weeklyRestrictionTimes: Array<WeeklyResctriction> =
       data.restrictionTimes.weeklyRestrictionTimes;
 
-    const eventStartTime: Date = data.eventStartTime;
-
     const startAndEndTimesOfWeeklyRestrictions: Array<StartAndEndTime> = [];
 
     for (const weeklyRestriction of weeklyRestrictionTimes) {
-      /*
-       * Where the window is on the schedule's clock, read by the one reader
-       * of a weekly window (WeeklyWindowDays.readWindowOnClock, #11522) that
-       * working hours read an on-call rule's and a monitor criteria's
-       * windows by too: each end on the day its time falls on, which every
-       * write holds to the day it names. A window whose times are no dates
-       * and times is on call at no time.
-       */
-      const onClock: WindowOnClock | null = WeeklyWindowDays.readWindowOnClock(
-        weeklyRestriction,
-        this.timezone,
-      );
-
-      if (!onClock) {
-        continue;
-      }
-
-      // move start and end times to the week of the event start time
-
-      const startTime: Date = OneUptimeDate.moveDateToTheDayOfWeek(
-        onClock.start.moment,
-        eventStartTime,
-        onClock.start.day,
-        this.timezone,
-      );
-
-      const endTime: Date = OneUptimeDate.moveDateToTheDayOfWeek(
-        onClock.end.moment,
-        eventStartTime,
-        onClock.end.day,
-        this.timezone,
-      );
-
-      // now we have true start and end times of the weekly restriction
-
-      // if start time is after end time, we need to add one week to the end time
-
-      if (OneUptimeDate.isAfter(startTime, endTime)) {
-        /*
-         * in this case the restriction is towards the ends of the week and not in the middle so we need to add two objects to the array.
-         * One for start of the week
-         * and the other for end of the week .
-         */
-
-        /*
-         * Anchor the split to the START OF THE ISO WEEK that contains the event,
-         * NOT to data.eventStartTime. When resolution begins mid-week (the live
-         * "who is on call now" path always starts its window at the current
-         * instant), using eventStartTime made the head segment
-         * [eventStartTime, endTime] inverted (start > end) whenever "now" was
-         * already past the window's end-day. getEventsByDailyRestriction then
-         * mis-read that inverted segment as an overnight window and sprayed
-         * phantom all-day on-call coverage across every day of the week, paging
-         * the wrong user during hours the restriction excludes. Using the real
-         * week start keeps the head segment correctly ordered; the later
-         * intersection with the event window discards any portion that has
-         * already elapsed.
-         */
-        const startOfWeek: Date = OneUptimeDate.getStartOfTheWeek(
+      startAndEndTimesOfWeeklyRestrictions.push(
+        ...this.getWeeklyRestrictionSegments(
+          weeklyRestriction,
           data.eventStartTime,
-          this.timezone, // anchor to the schedule zone's week boundary (audit F6)
-        );
+        ),
+      );
+    }
 
+    return startAndEndTimesOfWeeklyRestrictions;
+  }
+
+  /*
+   * One weekly window moved to the week of eventStartTime: one segment, or
+   * two for a window that wraps round the end of the week. What
+   * getWeeklyRestrictionTimesForWeek gives for each window in turn.
+   */
+  private getWeeklyRestrictionSegments(
+    weeklyRestriction: WeeklyResctriction,
+    eventStartTime: Date,
+  ): Array<StartAndEndTime> {
+    /*
+     * Where the window is on the schedule's clock, read by the one reader
+     * of a weekly window (WeeklyWindowDays.readWindowOnClock, #11522) that
+     * working hours read an on-call rule's and a monitor criteria's
+     * windows by too: each end on the day its time falls on, which every
+     * write holds to the day it names. A window whose times are no dates
+     * and times is on call at no time.
+     */
+    const onClock: WindowOnClock | null =
+      this.readWeeklyWindowOnClock(weeklyRestriction);
+
+    if (!onClock) {
+      return [];
+    }
+
+    // move start and end times to the week of the event start time
+
+    const startTime: Date = OneUptimeDate.moveDateToTheDayOfWeek(
+      onClock.start.moment,
+      eventStartTime,
+      onClock.start.day,
+      this.timezone,
+    );
+
+    const endTime: Date = OneUptimeDate.moveDateToTheDayOfWeek(
+      onClock.end.moment,
+      eventStartTime,
+      onClock.end.day,
+      this.timezone,
+    );
+
+    // now we have true start and end times of the weekly restriction
+
+    // if start time is after end time, we need to add one week to the end time
+
+    if (OneUptimeDate.isAfter(startTime, endTime)) {
+      /*
+       * in this case the restriction is towards the ends of the week and not in the middle so we need to add two objects to the array.
+       * One for start of the week
+       * and the other for end of the week .
+       */
+
+      /*
+       * Anchor the split to the START OF THE ISO WEEK that contains the event,
+       * NOT to data.eventStartTime. When resolution begins mid-week (the live
+       * "who is on call now" path always starts its window at the current
+       * instant), using eventStartTime made the head segment
+       * [eventStartTime, endTime] inverted (start > end) whenever "now" was
+       * already past the window's end-day. getEventsByDailyRestriction then
+       * mis-read that inverted segment as an overnight window and sprayed
+       * phantom all-day on-call coverage across every day of the week, paging
+       * the wrong user during hours the restriction excludes. Using the real
+       * week start keeps the head segment correctly ordered; the later
+       * intersection with the event window discards any portion that has
+       * already elapsed.
+       */
+      const startOfWeek: Date = OneUptimeDate.getStartOfTheWeek(
+        eventStartTime,
+        this.timezone, // anchor to the schedule zone's week boundary (audit F6)
+      );
+
+      return [
         /*
          * Head segment: the early-week tail (week start -> endTime) of a weekend
          * window that opened the PREVIOUS period. This is what covers an
          * in-progress wrap-around window when resolution starts mid-weekend
          * (e.g. resolving on the Sunday of a Fri 20:00 -> Mon 08:00 window).
          */
-        startAndEndTimesOfWeeklyRestrictions.push({
+        {
           startTime: startOfWeek,
           endTime: endTime,
-        });
-
+        },
         /*
          * Main segment: the contiguous window from startTime (this week) through
          * endTime moved to the NEXT week. Because this is a wrap-around,
@@ -1359,7 +1801,7 @@ export default class LayerUtil {
          * across a multi-week rotation event without leaving the Sunday/Monday
          * portion of the weekend uncovered.
          */
-        startAndEndTimesOfWeeklyRestrictions.push({
+        {
           startTime: startTime,
           /*
            * Forward the schedule timezone so this +7-day step is a wall-clock
@@ -1370,24 +1812,50 @@ export default class LayerUtil {
            * drift then propagated to every subsequent weekend of the expansion.
            */
           endTime: OneUptimeDate.addRemoveDays(endTime, 7, this.timezone),
-        });
-      } else {
-        /*
-         * Non-wrapping restriction: emit the single window. This is gated in an
-         * `else` because the wrap-around case above is already fully described
-         * by the two split segments; previously this raw push ran
-         * unconditionally, adding a third INVERTED (start > end) segment that
-         * getEventsByDailyRestriction then re-expanded into phantom nightly
-         * on-call windows on every day of the week.
-         */
-        startAndEndTimesOfWeeklyRestrictions.push({
-          startTime,
-          endTime,
-        });
-      }
+        },
+      ];
     }
 
-    return startAndEndTimesOfWeeklyRestrictions;
+    /*
+     * Non-wrapping restriction: emit the single window. This is gated in an
+     * `else` because the wrap-around case above is already fully described
+     * by the two split segments; previously this raw push ran
+     * unconditionally, adding a third INVERTED (start > end) segment that
+     * getEventsByDailyRestriction then re-expanded into phantom nightly
+     * on-call windows on every day of the week.
+     */
+    return [
+      {
+        startTime,
+        endTime,
+      },
+    ];
+  }
+
+  /*
+   * WeeklyWindowDays.readWindowOnClock in the layer's zone - for the
+   * expansion running now, read once for each window (ExpansionMemory): the
+   * reading depends on nothing but the window, the zone and the process's
+   * clock, none of which changes while the expansion runs.
+   */
+  private readWeeklyWindowOnClock(
+    weeklyRestriction: WeeklyResctriction,
+  ): WindowOnClock | null {
+    const windowsOnClock: Map<unknown, WindowOnClock | null> | undefined =
+      this.expansion?.windowsOnClock;
+
+    if (windowsOnClock && windowsOnClock.has(weeklyRestriction)) {
+      return windowsOnClock.get(weeklyRestriction) ?? null;
+    }
+
+    const onClock: WindowOnClock | null = WeeklyWindowDays.readWindowOnClock(
+      weeklyRestriction,
+      this.timezone,
+    );
+
+    windowsOnClock?.set(weeklyRestriction, onClock);
+
+    return onClock;
   }
 
   public getEventsByDailyRestriction(data: {

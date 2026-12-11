@@ -117,6 +117,7 @@ import WorkspaceNotificationSummaryAPI from "Common/Server/API/WorkspaceNotifica
 import DashboardAPI from "Common/Server/API/DashboardAPI";
 import DashboardDomainAPI from "Common/Server/API/DashboardDomainAPI";
 import DashboardHeaderCountsAPI from "Common/Server/API/DashboardHeaderCountsAPI";
+import PermissionSnapshotAPI from "Common/Server/API/PermissionSnapshotAPI";
 import DashboardHomeOverviewAPI from "Common/Server/API/DashboardHomeOverviewAPI";
 import StatusPageDomainAPI from "Common/Server/API/StatusPageDomainAPI";
 import DomainAPI from "Common/Server/API/DomainAPI";
@@ -1161,6 +1162,12 @@ import XcpNgConnectionService, {
 import XcpNgConnectionTestService, {
   Service as XcpNgConnectionTestServiceType,
 } from "Common/Server/Services/XcpNgConnectionTestService";
+import HostCredentialProfileService, {
+  Service as HostCredentialProfileServiceType,
+} from "Common/Server/Services/HostCredentialProfileService";
+import HostConnectionTestService, {
+  Service as HostConnectionTestServiceType,
+} from "Common/Server/Services/HostConnectionTestService";
 import ProxmoxClusterOwnerTeamService, {
   Service as ProxmoxClusterOwnerTeamServiceType,
 } from "Common/Server/Services/ProxmoxClusterOwnerTeamService";
@@ -1910,6 +1917,8 @@ import StorageArrayOwnerUser from "Common/Models/DatabaseModels/StorageArrayOwne
 import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
 import XcpNgConnection from "Common/Models/DatabaseModels/XcpNgConnection";
 import XcpNgConnectionTest from "Common/Models/DatabaseModels/XcpNgConnectionTest";
+import HostCredentialProfile from "Common/Models/DatabaseModels/HostCredentialProfile";
+import HostConnectionTest from "Common/Models/DatabaseModels/HostConnectionTest";
 import XcpNgPoolOwnerTeam from "Common/Models/DatabaseModels/XcpNgPoolOwnerTeam";
 import XcpNgPoolOwnerUser from "Common/Models/DatabaseModels/XcpNgPoolOwnerUser";
 import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
@@ -7016,6 +7025,22 @@ const BaseAPIFeatureSet: FeatureSet = {
 
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<HostCredentialProfile, HostCredentialProfileServiceType>(
+        HostCredentialProfile,
+        HostCredentialProfileService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<HostConnectionTest, HostConnectionTestServiceType>(
+        HostConnectionTest,
+        HostConnectionTestService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
       new BaseAPI<XcpNgPoolOwnerTeam, XcpNgPoolOwnerTeamServiceType>(
         XcpNgPoolOwnerTeam,
         XcpNgPoolOwnerTeamService,
@@ -8868,6 +8893,13 @@ const BaseAPIFeatureSet: FeatureSet = {
      * as its list reads it, with the reader's own permissions.
      */
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, DashboardHomeOverviewAPI);
+    /*
+     * The signed-in person's permission snapshots (#13705): GET
+     * /api/permission-snapshot, which the Dashboard and the mobile app ask
+     * when an answer's header says one of theirs is out of date - the
+     * headers carry only the hashes, which never grow.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, PermissionSnapshotAPI);
   },
 };
 

@@ -1453,7 +1453,7 @@ tests:
           path: spec.template.spec.containers[0].imagePullPolicy
           value: Always
 
-  - it: does not use the chart's appVersion as the agent's tag
+  - it: uses the chart's release appVersion as the agent's tag and pulls IfNotPresent
     chart:
       appVersion: 14.1.0
     set:
@@ -1465,11 +1465,54 @@ tests:
       path: kind
       value: Deployment
     asserts:
-      # A source render carries appVersion 1.0.0; like the chart's other
-      # OneUptime images, the agent tracks `release` unless pinned.
+      # A published chart carries its release's version in appVersion (#13276),
+      # so installing chart 14.1.0 runs oneuptime/kubernetes-ai-agent:14.1.0
+      # instead of drifting ahead to the moving `release` tag.
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: oneuptime/kubernetes-ai-agent:14.1.0
+      - equal:
+          path: spec.template.spec.containers[0].imagePullPolicy
+          value: IfNotPresent
+
+  - it: falls back to release for a pre-release chart appVersion
+    chart:
+      appVersion: 18.4.0-rc.1
+    set:
+      aiAgent.enabled: true
+      clusterName: prod-us
+      oneuptime.url: https://oneuptime.example.com
+      oneuptime.apiKey: key-123
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
       - equal:
           path: spec.template.spec.containers[0].image
           value: oneuptime/kubernetes-ai-agent:release
+      - equal:
+          path: spec.template.spec.containers[0].imagePullPolicy
+          value: Always
+
+  - it: honours an explicit aiAgent.image.tag even when chart appVersion is a release
+    chart:
+      appVersion: 18.3.0
+    set:
+      aiAgent.enabled: true
+      clusterName: prod-us
+      oneuptime.url: https://oneuptime.example.com
+      oneuptime.apiKey: key-123
+      aiAgent.image.tag: 18.2.0
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: oneuptime/kubernetes-ai-agent:18.2.0
+      - equal:
+          path: spec.template.spec.containers[0].imagePullPolicy
+          value: IfNotPresent
 
   - it: always pulls the enterprise moving tag too
     set:

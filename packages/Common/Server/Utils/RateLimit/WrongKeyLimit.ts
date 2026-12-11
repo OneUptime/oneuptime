@@ -6,6 +6,7 @@ import ClientRateLimitCounter, {
   ClientRateLimitRefusal,
 } from "./ClientRateLimitCounter";
 import { isPrivateNetworkAddress } from "../PrivateNetworkAddress";
+import { withTimeout } from "../Timeout";
 
 /*
  * DIFFERENT WRONG KEYS, COUNTED FOR THE CLIENT THAT SENDS THEM.
@@ -196,21 +197,25 @@ export default class WrongKeyLimit {
     let refusal: ClientRateLimitRefusal<string> | null = null;
 
     try {
-      refusal = await WrongKeyLimit.withinTimeout(
-        ClientRateLimitCounter.countDifferent<string>({
-          redis: redis,
-          clientIp: clientIp,
-          ttlSeconds: this.spec.windowSeconds * TTL_MULTIPLIER,
-          counter: {
-            scope: this.spec.scope,
-            keyFor: (client: string): string => {
-              return `${this.spec.keyPrefix}${subjectPart}${client}:${windowIndex}`;
+      refusal = await withTimeout({
+        what: "Valkey",
+        timeoutInMs: WRONG_KEY_COUNT_TIMEOUT_MS,
+        run: (): Promise<ClientRateLimitRefusal<string> | null> => {
+          return ClientRateLimitCounter.countDifferent<string>({
+            redis: redis,
+            clientIp: clientIp,
+            ttlSeconds: this.spec.windowSeconds * TTL_MULTIPLIER,
+            counter: {
+              scope: this.spec.scope,
+              keyFor: (client: string): string => {
+                return `${this.spec.keyPrefix}${subjectPart}${client}:${windowIndex}`;
+              },
+              limit: this.spec.perAddress,
             },
-            limit: this.spec.perAddress,
-          },
-          value: data.wrongKey,
-        }),
-      );
+            value: data.wrongKey,
+          });
+        },
+      });
     } catch (err) {
       this.logCounterFailed(err);
 
@@ -274,36 +279,6 @@ export default class WrongKeyLimit {
     const windowMs: number = this.spec.windowSeconds * 1000;
 
     return Math.max(1, Math.ceil((windowMs - (Date.now() % windowMs)) / 1000));
-  }
-
-  /*
-   * The count's answer, or a failure once it has taken longer than
-   * WRONG_KEY_COUNT_TIMEOUT_MS. A count that answers late is not waited for:
-   * its request is answered as its key deserves, and a wrong key it carried
-   * is still added to the client's set when Valkey gets to it.
-   */
-  private static async withinTimeout<T>(count: Promise<T>): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-
-    const timeout: Promise<never> = new Promise<never>(
-      (_resolve: (value: never) => void, reject: (err: Error) => void) => {
-        timer = setTimeout(() => {
-          reject(
-            new Error(
-              `The wrong key count took longer than ${WRONG_KEY_COUNT_TIMEOUT_MS} ms`,
-            ),
-          );
-        }, WRONG_KEY_COUNT_TIMEOUT_MS);
-      },
-    );
-
-    try {
-      return await Promise.race([count, timeout]);
-    } finally {
-      if (timer) {
-        clearTimeout(timer);
-      }
-    }
   }
 
   /*

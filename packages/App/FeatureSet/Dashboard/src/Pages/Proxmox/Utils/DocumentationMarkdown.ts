@@ -30,6 +30,7 @@ import {
   buildProxmoxNotificationRemoveCommands,
   buildProxmoxNotificationSetupCommands,
 } from "Common/Utils/Proxmox/ProxmoxNotifications";
+import { getResourceAiAgentImageTagEnvAssignment } from "Common/Types/AI/ResourceAiAgentImage";
 
 /*
  * The in-app guide for connecting a Proxmox VE cluster. Two ways in:
@@ -331,7 +332,7 @@ processors:
       # a newer one is out. The collector image docker-compose.yml pins, its
       # last number raised each time these files change on that collector.
       - key: oneuptime.agent.version
-        value: "0.166.0"
+        value: "0.166.1"
         action: upsert
       # The prometheus receiver synthesizes service.name (= the scrape job
       # name, "oneuptime-proxmox" or "oneuptime-proxmox-nodes") and
@@ -397,6 +398,8 @@ export interface ProxmoxSetupGuideOptions {
    * Omitted on the product pages, where the guide suggests a name instead.
    */
   clusterName?: string | undefined;
+  // The release this OneUptime runs (APP_VERSION).
+  serverVersion?: unknown;
 }
 
 interface GuideContext {
@@ -405,6 +408,7 @@ interface GuideContext {
   hasApiKey: boolean;
   clusterName: string;
   isClusterNameKnown: boolean;
+  serverVersion?: unknown;
 }
 
 interface AgentGuideContext extends GuideContext {
@@ -651,6 +655,23 @@ function getDockerComposeStep(context: AgentGuideContext): SetupGuideStep {
     "Fill in the token from the previous step. `COMPOSE_PROFILES=pve-exporter` also starts the bundled prometheus-pve-exporter, which reads the API with it.",
   ];
 
+  const aiAgentImageTag: string | null =
+    getResourceAiAgentImageTagEnvAssignment(context.serverVersion);
+  const envLines: Array<string> = [
+    `ONEUPTIME_URL=${context.oneuptimeUrl}`,
+    `ONEUPTIME_INGESTION_KEY=${context.apiKey}`,
+    `PROXMOX_CLUSTER_NAME=${shellQuote(context.clusterName)}`,
+    "PVE_HOST=192.168.1.10",
+    `PVE_NODES=${PROXMOX_EXAMPLE_NODES}`,
+    `PVE_API_TOKEN_ID=${PROXMOX_TOKEN_ID}`,
+    "PVE_API_TOKEN_SECRET=your-token-secret",
+    "COMPOSE_PROFILES=pve-exporter",
+  ];
+
+  if (aiAgentImageTag) {
+    envLines.push(aiAgentImageTag);
+  }
+
   return {
     title: "Install the agent",
     description:
@@ -665,17 +686,7 @@ ${getProxmoxAgentDownloadCommand(context.oneuptimeUrl)}`,
 
 Create a \`.env\` file next to them — it holds the token secret, so keep it private with \`chmod 600 .env\`:
 
-${codeBlock(
-  "bash",
-  `ONEUPTIME_URL=${context.oneuptimeUrl}
-ONEUPTIME_INGESTION_KEY=${context.apiKey}
-PROXMOX_CLUSTER_NAME=${shellQuote(context.clusterName)}
-PVE_HOST=192.168.1.10
-PVE_NODES=${PROXMOX_EXAMPLE_NODES}
-PVE_API_TOKEN_ID=${PROXMOX_TOKEN_ID}
-PVE_API_TOKEN_SECRET=your-token-secret
-COMPOSE_PROFILES=pve-exporter`,
-)}
+${codeBlock("bash", envLines.join("\n"))}
 
 ${notes
   .map((note: string): string => {
@@ -1307,6 +1318,7 @@ export function getProxmoxSetupGuide(
     hasApiKey: options.hasApiKey,
     clusterName: knownClusterName || PROXMOX_EXAMPLE_CLUSTER_NAME,
     isClusterNameKnown: Boolean(knownClusterName),
+    serverVersion: options.serverVersion,
   };
 
   if (options.method === "native-push") {

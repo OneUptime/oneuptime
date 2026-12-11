@@ -23,12 +23,31 @@ import { RESOURCE_AI_AGENT_IMAGE_REPOSITORY } from "../ResourceAiAgent/ResourceA
  * Pure: the Dashboard's setup and upgrade commands and their tests read it.
  */
 
+// The environment variable every agent's docker-compose.yml and install.sh read the AI agent's image tag from.
+export const RESOURCE_AI_AGENT_IMAGE_TAG_ENV: string =
+  "ONEUPTIME_AI_AGENT_IMAGE_TAG";
+
 /*
  * The tag of the agent's image of the release a OneUptime runs: "18.3.0"
  * for APP_VERSION 18.3.0 or v18.3.0, and "release" when it runs no release.
  */
 export function getResourceAiAgentImageTag(serverVersion: unknown): string {
   return ProbeImage.getTag(serverVersion);
+}
+
+/*
+ * "ONEUPTIME_AI_AGENT_IMAGE_TAG=18.3.0" for a release OneUptime, or null
+ * when it runs no release (a development or pre-release build, where
+ * ${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release} already defaults to "release").
+ */
+export function getResourceAiAgentImageTagEnvAssignment(
+  serverVersion: unknown,
+): string | null {
+  if (!ProbeImage.isRelease(serverVersion)) {
+    return null;
+  }
+
+  return `${RESOURCE_AI_AGENT_IMAGE_TAG_ENV}=${getResourceAiAgentImageTag(serverVersion)}`;
 }
 
 // "oneuptime/resource-ai-agent:18.3.0": the image an agent of that OneUptime runs.
@@ -56,7 +75,7 @@ export function getResourceAiAgentImageMoveCommand(
     return null;
   }
 
-  return `sed -i.bak 's#${RESOURCE_AI_AGENT_IMAGE_REPOSITORY}:[A-Za-z0-9._-]*#${getResourceAiAgentImage(serverVersion)}#' ${file}`;
+  return `sed -i.bak 's#${RESOURCE_AI_AGENT_IMAGE_REPOSITORY}:[A-Za-z0-9._:\${}-]*#${getResourceAiAgentImage(serverVersion)}#' ${file}`;
 }
 
 // Command lines, one under another, without the ones that are not there (null).

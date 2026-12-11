@@ -80,6 +80,17 @@ const message: (title: string) => string = (title: string): string => {
   return `${title} is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.`;
 };
 
+// The private steps these tests watch: spied through views of them, typed as they are.
+type QueueSteps = { claim: (typeof AIInvestigationQueue)["claim"] };
+type RuleEngineSteps = {
+  applyRules: (typeof AutoRemediationRuleEngineService)["applyRules"];
+  postFeedItem: (typeof AutoRemediationRuleEngineService)["postFeedItem"];
+};
+
+const queueSteps: QueueSteps = AIInvestigationQueue as unknown as QueueSteps;
+const ruleEngineSteps: RuleEngineSteps =
+  AutoRemediationRuleEngineService as unknown as RuleEngineSteps;
+
 beforeEach(() => {
   for (const silenced of ["debug", "info", "warn", "error"]) {
     getJestSpyOn(logger, silenced).mockImplementation((): void => {
@@ -299,7 +310,10 @@ describe("the investigation queue", () => {
 
   test("a run queued before its product was switched off is left queued, not claimed", async () => {
     switchOff([ProductKey.Alerts]);
-    const claim: jest.SpyInstance = getJestSpyOn(AIInvestigationQueue, "claim");
+    const claim: jest.Spied<QueueSteps["claim"]> = jest.spyOn(
+      queueSteps,
+      "claim",
+    );
     // The claim's other gates - the project's caps, the budget - are not asked.
     const project: SpyInstance<typeof ProjectService.findOneById> = jest.spyOn(
       ProjectService,
@@ -332,8 +346,8 @@ describe("auto-remediation", () => {
 
   test("decides nothing, and writes nothing, for an incident while Incidents is off", async () => {
     switchOff([ProductKey.Incidents]);
-    const applyRules: jest.SpyInstance = getJestSpyOn(
-      AutoRemediationRuleEngineService,
+    const applyRules: jest.Spied<RuleEngineSteps["applyRules"]> = jest.spyOn(
+      ruleEngineSteps,
       "applyRules",
     );
 
@@ -344,10 +358,9 @@ describe("auto-remediation", () => {
 
   test("nor for an alert while Alerts is off - and an incident goes on", async () => {
     switchOff([ProductKey.Alerts]);
-    const applyRules: jest.SpyInstance = getJestSpyOn(
-      AutoRemediationRuleEngineService,
-      "applyRules",
-    ).mockResolvedValue(undefined);
+    const applyRules: jest.Spied<RuleEngineSteps["applyRules"]> = jest
+      .spyOn(ruleEngineSteps, "applyRules")
+      .mockResolvedValue(undefined);
 
     const alert: Alert = new Alert();
     alert.id = ALERT_ID;
@@ -389,10 +402,9 @@ describe("auto-remediation", () => {
     const started: SpyInstance<
       typeof RunbookRuleEngineService.startRunbookFor
     > = jest.spyOn(RunbookRuleEngineService, "startRunbookFor");
-    const posted: jest.SpyInstance = getJestSpyOn(
-      AutoRemediationRuleEngineService,
-      "postFeedItem",
-    ).mockResolvedValue(undefined);
+    const posted: jest.Spied<RuleEngineSteps["postFeedItem"]> = jest
+      .spyOn(ruleEngineSteps, "postFeedItem")
+      .mockResolvedValue(undefined);
 
     const rule: AutoRemediationRule = new AutoRemediationRule();
     rule.id = new ObjectID("c9489bb0-0000-4000-8000-0000000000dd");
@@ -515,12 +527,11 @@ describe("OneUptime AI's own jobs", () => {
 describe("without a database", () => {
   test("nothing is off for the server's own work, and nothing is asked", async () => {
     getJestSpyOn(PostgresAppInstance, "isConnected").mockReturnValue(false);
-    const getOff: jest.SpyInstance = getJestSpyOn(
-      ServerProducts,
-      "getOff",
-    ).mockResolvedValue({
-      [ProductKey.Code]: ServerProductOffReason.SwitchedOff,
-    });
+    const getOff: jest.Spied<typeof ServerProducts.getOff> = jest
+      .spyOn(ServerProducts, "getOff")
+      .mockResolvedValue({
+        [ProductKey.Code]: ServerProductOffReason.SwitchedOff,
+      });
 
     await expect(
       ServerProducts.getOffReasonOfServerWork(ProductKey.Code),

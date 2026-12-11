@@ -1,18 +1,27 @@
 import * as grpc from "@grpc/grpc-js";
+import protobuf from "protobufjs";
 import {
+  buildQueueUnavailableServiceError,
   GRPC_INGEST_UNAVAILABLE_MESSAGE,
   INVALID_INGESTION_TOKEN_MESSAGE,
+  QUEUE_UNAVAILABLE_GRPC_MESSAGE,
   startGrpcServer,
 } from "../../FeatureSet/Telemetry/GrpcServer";
 import LogsQueueService from "../../FeatureSet/Telemetry/Services/Queue/LogsQueueService";
 import MetricsQueueService from "../../FeatureSet/Telemetry/Services/Queue/MetricsQueueService";
 import ProfilesQueueService from "../../FeatureSet/Telemetry/Services/Queue/ProfilesQueueService";
 import TracesQueueService from "../../FeatureSet/Telemetry/Services/Queue/TracesQueueService";
+import {
+  QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS,
+  QueueUnavailableException,
+} from "Common/Server/Infrastructure/QueueUnavailable";
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import logger from "Common/Server/Utils/Logger";
+import { RETRY_INFO_TYPE_URL } from "Common/Server/Utils/Telemetry/GoogleRpcStatus";
 import TelemetryIngestionKeyGuard from "Common/Server/Utils/Telemetry/TelemetryIngestionKeyGuard";
+import ServiceUnavailableException from "Common/Types/Exception/ServiceUnavailableException";
 import ObjectID from "Common/Types/ObjectID";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import TelemetryIngestionKeyPolicy from "Common/Types/Telemetry/TelemetryIngestionKeyPolicy";
@@ -160,6 +169,66 @@ const refusedKeyCases: Array<RefusedKeyCase> = [
   },
 ];
 
+const STATUS_ROOT: protobuf.Root = protobuf.Root.fromJSON({
+  nested: {
+    Status: {
+      fields: {
+        code: { type: "int32", id: 1 },
+        message: { type: "string", id: 2 },
+        details: { rule: "repeated", type: "Any", id: 3 },
+      },
+    },
+    Any: {
+      fields: {
+        type_url: { type: "string", id: 1 },
+        value: { type: "bytes", id: 2 },
+      },
+    },
+    RetryInfo: { fields: { retry_delay: { type: "Duration", id: 1 } } },
+    Duration: {
+      fields: {
+        seconds: { type: "int64", id: 1 },
+        nanos: { type: "int32", id: 2 },
+      },
+    },
+  },
+});
+
+function decodeRetryInfoDelaySeconds(error: grpc.ServiceError): {
+  statusCode: number;
+  statusMessage: string;
+  retryDelaySeconds: number;
+} {
+  const detailsBin: Array<grpc.MetadataValue> = error.metadata.get(
+    "grpc-status-details-bin",
+  );
+  expect(detailsBin).toHaveLength(1);
+
+  const StatusType: protobuf.Type = STATUS_ROOT.lookupType("Status");
+  const status: Record<string, unknown> = StatusType.toObject(
+    StatusType.decode(detailsBin[0] as Buffer),
+    { longs: Number },
+  );
+
+  const details: Array<{ type_url: string; value: Uint8Array }> = status[
+    "details"
+  ] as Array<{ type_url: string; value: Uint8Array }>;
+  expect(details).toHaveLength(1);
+  expect(details[0]!.type_url).toBe(RETRY_INFO_TYPE_URL);
+
+  const RetryInfoType: protobuf.Type = STATUS_ROOT.lookupType("RetryInfo");
+  const retryInfo: { retry_delay: { seconds: number } } =
+    RetryInfoType.toObject(RetryInfoType.decode(details[0]!.value), {
+      longs: Number,
+    }) as { retry_delay: { seconds: number } };
+
+  return {
+    statusCode: status["code"] as number,
+    statusMessage: status["message"] as string,
+    retryDelaySeconds: retryInfo.retry_delay.seconds,
+  };
+}
+
 function call(): { request: Record<string, unknown>; metadata: grpc.Metadata } {
   const metadata: grpc.Metadata = new grpc.Metadata();
   metadata.set("x-oneuptime-token", "synthetic-token");
@@ -283,7 +352,7 @@ describe.each(signals)(
     });
 
     test.each(["reject", "throw"])(
-      "returns sanitized UNAVAILABLE exactly once on queue %s",
+      "returns sanitized UNAVAILABLE with RetryInfo exactly once on queue %s",
       async (mode: string) => {
         (queue as jest.Mock).mockImplementation(() => {
           const failure: Error = new Error("private-payload-and-backend-error");
@@ -309,27 +378,88 @@ describe.each(signals)(
         expect(callback).toHaveBeenCalledWith(
           expect.objectContaining({
             code: grpc.status.UNAVAILABLE,
-            details: "Telemetry queue unavailable. Please retry.",
+            details: QUEUE_UNAVAILABLE_GRPC_MESSAGE,
           }),
           undefined,
         );
         expect(queue).toHaveBeenCalledTimes(1);
         const error: grpc.ServiceError = callback.mock.calls[0]![0];
-        expect(error.message).toBe(
-          "Telemetry queue unavailable. Please retry.",
-        );
+        expect(error.message).toBe(QUEUE_UNAVAILABLE_GRPC_MESSAGE);
         expect(error.metadata).toBeInstanceOf(grpc.Metadata);
-        expect(error.metadata.getMap()).toEqual({});
+        // Only sanitized google.rpc.RetryInfo leaves the process (#13079).
+        expect(Object.keys(error.metadata.getMap())).toEqual([
+          "grpc-status-details-bin",
+        ]);
+        expect(decodeRetryInfoDelaySeconds(error)).toEqual({
+          statusCode: grpc.status.UNAVAILABLE,
+          statusMessage: QUEUE_UNAVAILABLE_GRPC_MESSAGE,
+          retryDelaySeconds: QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS,
+        });
         /*
-         * The exporter is told nothing, so the server log is the only
-         * diagnostic an operator has: the backend error MUST be there.
-         * The request payload must not - it is customer telemetry, and
+         * The exporter is told nothing of the backend error, so the server log
+         * is the only diagnostic an operator has: the backend error MUST be
+         * there. The request payload must not - it is customer telemetry, and
          * this log line routinely lands in a third-party sink.
          */
         expect(loggedText()).toContain("private-payload-and-backend-error");
         expect(loggedText()).not.toContain("must-not-be-logged");
       },
     );
+
+    test("attaches RetryInfo with QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS on QueueUnavailableException", async () => {
+      (queue as jest.Mock).mockRejectedValue(new QueueUnavailableException());
+      const callback: jest.Mock = jest.fn();
+      await new Promise<void>((resolve: () => void) => {
+        handlers.get(service)!(
+          call(),
+          (
+            error: grpc.ServiceError | null,
+            result?: Record<string, unknown>,
+          ) => {
+            callback(error, result);
+            resolve();
+          },
+        );
+      });
+
+      expect(callback).toHaveBeenCalledTimes(1);
+      const error: grpc.ServiceError = callback.mock.calls[0]![0];
+      expect(error.code).toBe(grpc.status.UNAVAILABLE);
+      expect(error.details).toBe(QUEUE_UNAVAILABLE_GRPC_MESSAGE);
+      expect(decodeRetryInfoDelaySeconds(error)).toEqual({
+        statusCode: grpc.status.UNAVAILABLE,
+        statusMessage: QUEUE_UNAVAILABLE_GRPC_MESSAGE,
+        retryDelaySeconds: QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS,
+      });
+    });
+
+    test("honors custom retryAfterSeconds from ServiceUnavailableException in RetryInfo", async () => {
+      (queue as jest.Mock).mockRejectedValue(
+        new ServiceUnavailableException("queue recovering", 13),
+      );
+      const callback: jest.Mock = jest.fn();
+      await new Promise<void>((resolve: () => void) => {
+        handlers.get(service)!(
+          call(),
+          (
+            error: grpc.ServiceError | null,
+            result?: Record<string, unknown>,
+          ) => {
+            callback(error, result);
+            resolve();
+          },
+        );
+      });
+
+      expect(callback).toHaveBeenCalledTimes(1);
+      const error: grpc.ServiceError = callback.mock.calls[0]![0];
+      expect(error.code).toBe(grpc.status.UNAVAILABLE);
+      expect(decodeRetryInfoDelaySeconds(error)).toEqual({
+        statusCode: grpc.status.UNAVAILABLE,
+        statusMessage: QUEUE_UNAVAILABLE_GRPC_MESSAGE,
+        retryDelaySeconds: 13,
+      });
+    });
 
     test("returns sanitized UNAVAILABLE on transient auth-backend failure instead of silently dropping data", async () => {
       /*
@@ -432,3 +562,29 @@ describe.each(signals)(
     );
   },
 );
+
+describe("buildQueueUnavailableServiceError", () => {
+  test("encodes UNAVAILABLE with QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS by default", () => {
+    const error: grpc.ServiceError = buildQueueUnavailableServiceError();
+
+    expect(error.code).toBe(grpc.status.UNAVAILABLE);
+    expect(error.details).toBe(QUEUE_UNAVAILABLE_GRPC_MESSAGE);
+    expect(decodeRetryInfoDelaySeconds(error)).toEqual({
+      statusCode: grpc.status.UNAVAILABLE,
+      statusMessage: QUEUE_UNAVAILABLE_GRPC_MESSAGE,
+      retryDelaySeconds: QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS,
+    });
+  });
+
+  test("rounds fractional positive delays up and omits RetryInfo for non-positive delays", () => {
+    const ceiled: grpc.ServiceError = buildQueueUnavailableServiceError(4.2);
+    expect(decodeRetryInfoDelaySeconds(ceiled).retryDelaySeconds).toBe(5);
+
+    for (const invalid of [0, -1, Number.NaN]) {
+      const error: grpc.ServiceError =
+        buildQueueUnavailableServiceError(invalid);
+      expect(error.code).toBe(grpc.status.UNAVAILABLE);
+      expect(error.metadata.getMap()).toEqual({});
+    }
+  });
+});

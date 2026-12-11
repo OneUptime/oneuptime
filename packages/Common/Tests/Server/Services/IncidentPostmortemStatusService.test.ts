@@ -59,10 +59,10 @@ describe("the project's statuses, as OneUptime reads them", () => {
     const status: IncidentPostmortemStatus = new IncidentPostmortemStatus();
     status._id = "22222222-2222-4222-8222-222222222222";
 
-    const findBy: jest.SpyInstance = getJestSpyOn(
-      IncidentPostmortemStatusService,
-      "findBy",
-    ).mockResolvedValue([status] as never);
+    const findBy: jest.Spied<typeof IncidentPostmortemStatusService.findBy> =
+      jest
+        .spyOn(IncidentPostmortemStatusService, "findBy")
+        .mockResolvedValue([status] as never);
 
     const statuses: Array<IncidentPostmortemStatus> =
       await IncidentPostmortemStatusService.getProjectStatuses(PROJECT_ID);

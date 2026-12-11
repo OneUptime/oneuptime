@@ -1,10 +1,13 @@
 import { forEachKeysetPage, forEachWithConcurrency } from "./BatchedWork";
 import CronRunReport from "./CronRunReport";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
+import { isAlreadyHandledAckRefusal } from "Common/Server/Utils/Episode/EpisodeAutoAcknowledge";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
 import ObjectID from "Common/Types/ObjectID";
+import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
 import ResolvedStateUtil from "Common/Utils/ResolvedState";
+import { getEffectiveResolveDelayMinutes } from "Common/Utils/Episode/EpisodeFlapping";
 import { StateListType } from "Common/Utils/StateOrder";
 
 /*
@@ -42,21 +45,28 @@ export interface AutoResolveEpisode {
   groupingRuleId: ObjectID | null;
   // When every member was last found resolved; null while one is not.
   allMembersResolvedAt: Date | null;
+  // The episode's own current state, to see whether it is already acknowledged.
+  currentStateId?: ObjectID | null | undefined;
+  // True while the episode is marked flapping (extends resolve delay by rule cooldown).
+  isFlapping?: boolean | undefined;
 }
 
 export interface AutoResolveRule {
   enableResolveDelay: boolean;
   resolveDelayMinutes: number;
+  enableFlappingDetection?: boolean | undefined;
+  flappingCooldownMinutes?: number | undefined;
 }
 
 /*
- * A state of a project's list, as ResolvedStateUtil reads it: an
- * AlertState or an IncidentState, or anything shaped like one.
+ * A state of a project's list, as ResolvedStateUtil and AcknowledgedStateUtil
+ * read it: an AlertState or an IncidentState, or anything shaped like one.
  */
 export interface AutoResolveState {
   id?: ObjectID | null | undefined;
   projectId?: ObjectID | undefined;
   order?: number | undefined;
+  isAcknowledgedState?: boolean | undefined;
   isResolvedState?: boolean | undefined;
 }
 
@@ -66,6 +76,8 @@ export interface EpisodeMemberCounts {
   memberCount: number;
   // Members whose record exists and is in a state above the resolved one.
   unresolvedCount: number;
+  // Members whose record exists and is in a state above the acknowledged one.
+  unacknowledgedCount?: number | undefined;
 }
 
 /*
@@ -91,12 +103,12 @@ export interface EpisodeMemberTables {
  * check always skipped it.
  */
 export function getEpisodeMemberCountsSql(tables: EpisodeMemberTables): string {
-  return `SELECT "page"."episodeId"::text AS "episodeId", COUNT("member"."_id")::int AS "memberCount", (COUNT("record"."_id") FILTER (WHERE COALESCE("state"."order", 0) < "page"."resolvedOrder"))::int AS "unresolvedCount" FROM unnest($1::uuid[], $2::int[]) AS "page"("episodeId", "resolvedOrder") JOIN "${tables.memberTable}" AS "member" ON "member"."${tables.memberEpisodeColumn}" = "page"."episodeId" AND "member"."deletedAt" IS NULL AND "member"."${tables.memberRecordColumn}" IS NOT NULL LEFT JOIN "${tables.recordTable}" AS "record" ON "record"."_id" = "member"."${tables.memberRecordColumn}" AND "record"."deletedAt" IS NULL LEFT JOIN "${tables.stateTable}" AS "state" ON "state"."_id" = "record"."${tables.recordStateColumn}" AND "state"."deletedAt" IS NULL GROUP BY "page"."episodeId"`;
+  return `SELECT "page"."episodeId"::text AS "episodeId", COUNT("member"."_id")::int AS "memberCount", (COUNT("record"."_id") FILTER (WHERE "page"."resolvedOrder" > 0 AND COALESCE("state"."order", 0) < "page"."resolvedOrder"))::int AS "unresolvedCount", (COUNT("record"."_id") FILTER (WHERE "page"."acknowledgedOrder" > 0 AND COALESCE("state"."order", 0) < "page"."acknowledgedOrder"))::int AS "unacknowledgedCount" FROM unnest($1::uuid[], $2::int[], $3::int[]) AS "page"("episodeId", "resolvedOrder", "acknowledgedOrder") JOIN "${tables.memberTable}" AS "member" ON "member"."${tables.memberEpisodeColumn}" = "page"."episodeId" AND "member"."deletedAt" IS NULL AND "member"."${tables.memberRecordColumn}" IS NOT NULL LEFT JOIN "${tables.recordTable}" AS "record" ON "record"."_id" = "member"."${tables.memberRecordColumn}" AND "record"."deletedAt" IS NULL LEFT JOIN "${tables.stateTable}" AS "state" ON "state"."_id" = "record"."${tables.recordStateColumn}" AND "state"."deletedAt" IS NULL GROUP BY "page"."episodeId"`;
 }
 
 export interface EpisodeAutoResolveKind {
   jobName: string;
-  // The kind's list of states, for its project's resolved state.
+  // The kind's list of states, for its project's resolved and acknowledged states.
   stateList: StateListType.AlertState | StateListType.IncidentState;
   tables: EpisodeMemberTables;
   // A keyset page of open episodes: sorted by _id, after `afterId`.
@@ -115,6 +127,8 @@ export interface EpisodeAutoResolveKind {
     at: Date | null;
   }) => Promise<void>;
   resolveEpisode: (episodeId: ObjectID) => Promise<void>;
+  // Auto-acknowledges an unacknowledged open episode once all its members are acknowledged (#13511).
+  acknowledgeEpisode?: ((episodeId: ObjectID) => Promise<void>) | undefined;
   /*
    * Runs `work` holding the episode's membership lock
    * (Common/Server/Utils/Episode/EpisodeMembershipLock), the one the
@@ -131,11 +145,14 @@ export interface EpisodeAutoResolveDecision {
   // A new "every member resolved" moment to write: a Date, or null to clear it.
   setAllMembersResolvedAt?: Date | null | undefined;
   resolve: boolean;
+  // True when the episode is not resolving yet, is still unacknowledged, and every member is acknowledged.
+  acknowledge?: boolean | undefined;
 }
 
 /*
- * What to do with one episode, as the check has always decided it - kept
- * apart so it can be read, and pinned, without a database.
+ * What to do with one episode, as the check has always decided it - plus
+ * bottom-up auto-acknowledgement when every member is acknowledged (#13511).
+ * Kept apart so it can be read, and pinned, without a database.
  */
 export function decideEpisodeAutoResolve(data: {
   counts: EpisodeMemberCounts;
@@ -143,34 +160,54 @@ export function decideEpisodeAutoResolve(data: {
   allMembersResolvedAt: Date | null;
   rule: AutoResolveRule | null;
   now: Date;
+  hasAcknowledgedState?: boolean | undefined;
+  isEpisodeAcknowledged?: boolean | undefined;
+  isFlapping?: boolean | undefined;
 }): EpisodeAutoResolveDecision {
   // An episode with no members is left as it is.
   if (data.counts.memberCount === 0) {
     return { resolve: false };
   }
 
-  // A project with no resolved state has nothing to resolve to.
+  const shouldAcknowledgeIfNotResolving: boolean = Boolean(
+    data.hasAcknowledgedState &&
+      !data.isEpisodeAcknowledged &&
+      data.counts.unacknowledgedCount === 0,
+  );
+
+  // A project with no resolved state has nothing to resolve to, though it may still acknowledge.
   if (!data.hasResolvedState) {
-    return { resolve: false };
+    return shouldAcknowledgeIfNotResolving
+      ? { resolve: false, acknowledge: true }
+      : { resolve: false };
   }
 
-  const delayMinutes: number =
-    data.rule?.enableResolveDelay && data.rule.resolveDelayMinutes > 0
-      ? data.rule.resolveDelayMinutes
-      : 0;
+  const delayMinutes: number = getEffectiveResolveDelayMinutes({
+    enableResolveDelay: data.rule?.enableResolveDelay,
+    resolveDelayMinutes: data.rule?.resolveDelayMinutes,
+    enableFlappingDetection: data.rule?.enableFlappingDetection,
+    flappingCooldownMinutes: data.rule?.flappingCooldownMinutes,
+    isFlapping: data.isFlapping,
+  });
 
   if (data.counts.unresolvedCount > 0) {
     // A member is open again: the episode is not all resolved any more.
-    return data.allMembersResolvedAt
-      ? { setAllMembersResolvedAt: null, resolve: false }
-      : { resolve: false };
+    return {
+      ...(data.allMembersResolvedAt ? { setAllMembersResolvedAt: null } : {}),
+      resolve: false,
+      ...(shouldAcknowledgeIfNotResolving ? { acknowledge: true } : {}),
+    };
   }
 
   if (!data.allMembersResolvedAt) {
     // Every member resolved just now: the resolve delay starts here.
+    const resolveNow: boolean = delayMinutes === 0;
     return {
       setAllMembersResolvedAt: data.now,
-      resolve: delayMinutes === 0,
+      resolve: resolveNow,
+      ...(!resolveNow && shouldAcknowledgeIfNotResolving
+        ? { acknowledge: true }
+        : {}),
     };
   }
 
@@ -179,7 +216,9 @@ export function decideEpisodeAutoResolve(data: {
     OneUptimeDate.getDifferenceInMinutes(data.allMembersResolvedAt, data.now) <
       delayMinutes
   ) {
-    return { resolve: false };
+    return shouldAcknowledgeIfNotResolving
+      ? { resolve: false, acknowledge: true }
+      : { resolve: false };
   }
 
   return { resolve: true };
@@ -188,6 +227,7 @@ export function decideEpisodeAutoResolve(data: {
 export interface EpisodeAutoResolveResult {
   episodesChecked: number;
   episodesResolved: number;
+  episodesAcknowledged?: number | undefined;
   pages: number;
   stoppedAtDeadline: boolean;
 }
@@ -200,12 +240,15 @@ export default async function runEpisodeAutoResolve(data: {
 }): Promise<EpisodeAutoResolveResult> {
   const { kind } = data;
 
-  // Each project's resolved state's order, read once a run; null for none.
+  // Each project's states and resolved/acknowledged orders, read once a run.
   const resolvedOrderByProject: Map<string, number | null> = new Map();
+  const acknowledgedOrderByProject: Map<string, number | null> = new Map();
+  const statesByProjectCache: Map<string, Array<AutoResolveState>> = new Map();
 
   const result: EpisodeAutoResolveResult = {
     episodesChecked: 0,
     episodesResolved: 0,
+    episodesAcknowledged: 0,
     pages: 0,
     stoppedAtDeadline: false,
   };
@@ -240,10 +283,12 @@ export default async function runEpisodeAutoResolve(data: {
         return;
       }
 
-      await readResolvedOrders({
+      await readProjectStateOrders({
         kind,
         episodes,
         resolvedOrderByProject,
+        acknowledgedOrderByProject,
+        statesByProjectCache,
       });
 
       const rulesById: Map<string, AutoResolveRule> = await readRulesOfPage(
@@ -251,15 +296,20 @@ export default async function runEpisodeAutoResolve(data: {
         episodes,
       );
 
+      const canAutoAcknowledge: boolean = Boolean(kind.acknowledgeEpisode);
+
       /*
-       * Only an episode of a project with a resolved state can resolve; the
-       * others are not counted at all.
+       * Only an episode of a project with a resolved state (or an acknowledged
+       * state when auto-acknowledge is wired) can change; the others are not
+       * counted at all.
        */
       const countable: Array<AutoResolveEpisode> = episodes.filter(
         (episode: AutoResolveEpisode): boolean => {
+          const projectKey: string = episode.projectId!.toString();
           return (
-            typeof resolvedOrderByProject.get(episode.projectId!.toString()) ===
-            "number"
+            typeof resolvedOrderByProject.get(projectKey) === "number" ||
+            (canAutoAcknowledge &&
+              typeof acknowledgedOrderByProject.get(projectKey) === "number")
           );
         },
       );
@@ -270,6 +320,7 @@ export default async function runEpisodeAutoResolve(data: {
               kind,
               episodes: countable,
               resolvedOrderByProject,
+              acknowledgedOrderByProject,
             })
           : new Map();
 
@@ -278,8 +329,19 @@ export default async function runEpisodeAutoResolve(data: {
       const toWrite: Array<EpisodeToWrite> = [];
 
       for (const episode of episodes) {
+        const projectKey: string = episode.projectId!.toString();
         const resolvedOrder: number | null | undefined =
-          resolvedOrderByProject.get(episode.projectId!.toString());
+          resolvedOrderByProject.get(projectKey);
+        const acknowledgedOrder: number | null | undefined =
+          acknowledgedOrderByProject.get(projectKey);
+        const projectStates: Array<AutoResolveState> =
+          statesByProjectCache.get(projectKey) || [];
+        const isEpisodeAcknowledged: boolean =
+          AcknowledgedStateUtil.isAcknowledged({
+            list: kind.stateList,
+            states: projectStates,
+            stateId: episode.currentStateId,
+          });
 
         const rule: AutoResolveRule | null = episode.groupingRuleId
           ? rulesById.get(episode.groupingRuleId.toString()) || null
@@ -291,16 +353,29 @@ export default async function runEpisodeAutoResolve(data: {
             unresolvedCount: 0,
           },
           hasResolvedState: typeof resolvedOrder === "number",
+          hasAcknowledgedState:
+            canAutoAcknowledge && typeof acknowledgedOrder === "number",
+          isEpisodeAcknowledged: isEpisodeAcknowledged,
           allMembersResolvedAt: episode.allMembersResolvedAt,
           rule: rule,
           now: now,
+          isFlapping: episode.isFlapping,
         });
 
         if (
           decision.resolve ||
+          decision.acknowledge ||
           decision.setAllMembersResolvedAt !== undefined
         ) {
-          toWrite.push({ episode, rule, now });
+          toWrite.push({
+            episode,
+            rule,
+            now,
+            hasResolvedState: typeof resolvedOrder === "number",
+            hasAcknowledgedState:
+              canAutoAcknowledge && typeof acknowledgedOrder === "number",
+            isEpisodeAcknowledged,
+          });
         }
       }
 
@@ -318,14 +393,21 @@ export default async function runEpisodeAutoResolve(data: {
         report: data.report,
         what: "episodes",
         work: async (item: EpisodeToWrite): Promise<void> => {
-          const resolved: boolean = await writeEpisode({
-            kind,
-            item,
-            resolvedOrderByProject,
-          });
+          const outcome: { resolved: boolean; acknowledged: boolean } =
+            await writeEpisode({
+              kind,
+              item,
+              resolvedOrderByProject,
+              acknowledgedOrderByProject,
+            });
 
-          if (resolved) {
+          if (outcome.resolved) {
             result.episodesResolved++;
+          }
+
+          if (outcome.acknowledged) {
+            result.episodesAcknowledged =
+              (result.episodesAcknowledged || 0) + 1;
           }
         },
         onError: (item: EpisodeToWrite, error: unknown): void => {
@@ -349,6 +431,9 @@ interface EpisodeToWrite {
   rule: AutoResolveRule | null;
   // The moment the page was checked at: "every member resolved" from then.
   now: Date;
+  hasResolvedState: boolean;
+  hasAcknowledgedState: boolean;
+  isEpisodeAcknowledged: boolean;
 }
 
 /*
@@ -358,67 +443,90 @@ interface EpisodeToWrite {
  * The page's count was read before the lock, a moment or a page of writes
  * ago. Meanwhile the grouping engine may have reopened the episode and
  * added a new incident (alert) to it, or added one to it while it was
- * open: resolving it on the page's count would resolve the new member with
- * it - an episode's resolve moves every member in it - seconds after it was
- * created, or leave a resolved episode with an open member in it. The
- * engine adds members holding the same lock, so the count read here stays
- * true until the episode is resolved and the lock is given back.
- *
- * True when the episode was resolved.
+ * open: resolving or acknowledging it on the page's count would move the
+ * new member with it seconds after it was created, or leave a resolved
+ * episode with an open member in it. The engine adds members holding the
+ * same lock, so the count read here stays true until the lock is given back.
  */
 async function writeEpisode(data: {
   kind: EpisodeAutoResolveKind;
   item: EpisodeToWrite;
   resolvedOrderByProject: Map<string, number | null>;
-}): Promise<boolean> {
+  acknowledgedOrderByProject: Map<string, number | null>;
+}): Promise<{ resolved: boolean; acknowledged: boolean }> {
   const { kind, item } = data;
   const episodeId: ObjectID = item.episode.id!;
 
-  return await kind.withEpisodeLock(episodeId, async (): Promise<boolean> => {
-    const countsByEpisode: Map<string, EpisodeMemberCounts> =
-      await countMembers({
-        kind,
-        episodes: [item.episode],
-        resolvedOrderByProject: data.resolvedOrderByProject,
+  return await kind.withEpisodeLock(
+    episodeId,
+    async (): Promise<{ resolved: boolean; acknowledged: boolean }> => {
+      const countsByEpisode: Map<string, EpisodeMemberCounts> =
+        await countMembers({
+          kind,
+          episodes: [item.episode],
+          resolvedOrderByProject: data.resolvedOrderByProject,
+          acknowledgedOrderByProject: data.acknowledgedOrderByProject,
+        });
+
+      const decision: EpisodeAutoResolveDecision = decideEpisodeAutoResolve({
+        counts: countsByEpisode.get(episodeId.toString()) || {
+          memberCount: 0,
+          unresolvedCount: 0,
+        },
+        hasResolvedState: item.hasResolvedState,
+        hasAcknowledgedState: item.hasAcknowledgedState,
+        isEpisodeAcknowledged: item.isEpisodeAcknowledged,
+        allMembersResolvedAt: item.episode.allMembersResolvedAt,
+        rule: item.rule,
+        now: item.now,
+        isFlapping: item.episode.isFlapping,
       });
 
-    const decision: EpisodeAutoResolveDecision = decideEpisodeAutoResolve({
-      counts: countsByEpisode.get(episodeId.toString()) || {
-        memberCount: 0,
-        unresolvedCount: 0,
-      },
-      hasResolvedState: true,
-      allMembersResolvedAt: item.episode.allMembersResolvedAt,
-      rule: item.rule,
-      now: item.now,
-    });
+      if (decision.setAllMembersResolvedAt !== undefined) {
+        await kind.setAllMembersResolvedAt({
+          episodeId: episodeId,
+          at: decision.setAllMembersResolvedAt,
+        });
+      }
 
-    if (decision.setAllMembersResolvedAt !== undefined) {
-      await kind.setAllMembersResolvedAt({
-        episodeId: episodeId,
-        at: decision.setAllMembersResolvedAt,
-      });
-    }
+      if (decision.resolve) {
+        logger.info(
+          `${kind.jobName} - Resolving episode ${episodeId.toString()} as all its members are resolved`,
+        );
 
-    if (!decision.resolve) {
-      return false;
-    }
+        await kind.resolveEpisode(episodeId);
 
-    logger.info(
-      `${kind.jobName} - Resolving episode ${episodeId.toString()} as all its members are resolved`,
-    );
+        return { resolved: true, acknowledged: false };
+      }
 
-    await kind.resolveEpisode(episodeId);
+      if (decision.acknowledge && kind.acknowledgeEpisode) {
+        logger.info(
+          `${kind.jobName} - Acknowledging episode ${episodeId.toString()} as all its members are acknowledged`,
+        );
 
-    return true;
-  });
+        try {
+          await kind.acknowledgeEpisode(episodeId);
+          return { resolved: false, acknowledged: true };
+        } catch (error: unknown) {
+          if (isAlreadyHandledAckRefusal(error)) {
+            return { resolved: false, acknowledged: false };
+          }
+          throw error;
+        }
+      }
+
+      return { resolved: false, acknowledged: false };
+    },
+  );
 }
 
-// Reads the resolved state of every project of the page not seen yet this run.
-async function readResolvedOrders(data: {
+// Reads the resolved and acknowledged states of every project of the page not seen yet this run.
+async function readProjectStateOrders(data: {
   kind: EpisodeAutoResolveKind;
   episodes: Array<AutoResolveEpisode>;
   resolvedOrderByProject: Map<string, number | null>;
+  acknowledgedOrderByProject: Map<string, number | null>;
+  statesByProjectCache: Map<string, Array<AutoResolveState>>;
 }): Promise<void> {
   const unseen: Map<string, ObjectID> = new Map();
 
@@ -454,6 +562,10 @@ async function readResolvedOrders(data: {
   }
 
   for (const key of unseen.keys()) {
+    const projectStates: Array<AutoResolveState> =
+      statesByProject.get(key) || [];
+    data.statesByProjectCache.set(key, projectStates);
+
     /*
      * The first from the top flagged resolved (Common/Utils/ResolvedState).
      * A member at or below it is resolved. No order, as no resolved state:
@@ -462,12 +574,25 @@ async function readResolvedOrders(data: {
     const resolvedState: AutoResolveState | null =
       ResolvedStateUtil.getResolvedState({
         list: data.kind.stateList,
-        states: statesByProject.get(key) || [],
+        states: projectStates,
       }) as AutoResolveState | null;
 
     data.resolvedOrderByProject.set(
       key,
       resolvedState && resolvedState.order ? resolvedState.order : null,
+    );
+
+    const acknowledgedState: AutoResolveState | null =
+      AcknowledgedStateUtil.getAcknowledgedState({
+        list: data.kind.stateList,
+        states: projectStates,
+      }) as AutoResolveState | null;
+
+    data.acknowledgedOrderByProject.set(
+      key,
+      acknowledgedState && acknowledgedState.order
+        ? acknowledgedState.order
+        : null,
     );
   }
 }
@@ -495,6 +620,7 @@ async function countMembers(data: {
   kind: EpisodeAutoResolveKind;
   episodes: Array<AutoResolveEpisode>;
   resolvedOrderByProject: Map<string, number | null>;
+  acknowledgedOrderByProject: Map<string, number | null>;
 }): Promise<Map<string, EpisodeMemberCounts>> {
   const rows: Array<unknown> = await data.kind.query(
     getEpisodeMemberCountsSql(data.kind.tables),
@@ -503,7 +629,15 @@ async function countMembers(data: {
         return episode.id!.toString();
       }),
       data.episodes.map((episode: AutoResolveEpisode): number => {
-        return data.resolvedOrderByProject.get(episode.projectId!.toString())!;
+        return (
+          data.resolvedOrderByProject.get(episode.projectId!.toString()) || 0
+        );
+      }),
+      data.episodes.map((episode: AutoResolveEpisode): number => {
+        return (
+          data.acknowledgedOrderByProject.get(episode.projectId!.toString()) ||
+          0
+        );
       }),
     ],
   );
@@ -514,10 +648,14 @@ async function countMembers(data: {
     episodeId: string;
     memberCount: number | string;
     unresolvedCount: number | string;
+    unacknowledgedCount?: number | string | undefined;
   }>) {
     countsByEpisode.set(String(row.episodeId), {
       memberCount: Number(row.memberCount) || 0,
       unresolvedCount: Number(row.unresolvedCount) || 0,
+      ...(row.unacknowledgedCount !== undefined
+        ? { unacknowledgedCount: Number(row.unacknowledgedCount) || 0 }
+        : {}),
     });
   }
 

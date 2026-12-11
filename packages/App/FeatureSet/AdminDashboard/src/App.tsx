@@ -83,10 +83,6 @@ const HealthVersions: LazyPage = lazy(() => {
   return import("./Pages/Health/Versions");
 });
 
-const HealthFleet: LazyPage = lazy(() => {
-  return import("./Pages/Health/Fleet");
-});
-
 const HealthNetwork: LazyPage = lazy(() => {
   return import("./Pages/Health/Network");
 });
@@ -391,11 +387,6 @@ const App: () => JSX.Element = () => {
           />
 
           <PageRoute
-            path={RouteMap[PageMap.HEALTH_FLEET]?.toString() || ""}
-            element={<HealthFleet />}
-          />
-
-          <PageRoute
             path={RouteMap[PageMap.HEALTH_NETWORK]?.toString() || ""}
             element={<HealthNetwork />}
           />
@@ -448,6 +439,22 @@ const App: () => JSX.Element = () => {
           <PageRoute
             path={RouteMap[PageMap.HEALTH_PROBES]?.toString() || ""}
             element={<HealthProbes />}
+          />
+
+          {/*
+           * The fleet of global probes and Runners had a page of its own
+           * (/admin/health/fleet, #12966). It is on Global Probes now
+           * (#13563): its address opens Global Probes, replaced, so Back
+           * skips the redirect and a bookmark still arrives.
+           */}
+          <PageRoute
+            path="/admin/health/fleet"
+            element={
+              <Navigate
+                replace={true}
+                to={RouteMap[PageMap.HEALTH_PROBES]?.toString() || ""}
+              />
+            }
           />
 
           <PageRoute

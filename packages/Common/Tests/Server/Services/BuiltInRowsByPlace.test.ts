@@ -40,6 +40,10 @@ import {
 
 jest.mock("../../../Server/Utils/Logger");
 
+// A service as a table case drives it: async methods, by name.
+type AsyncMethod = (...args: Array<unknown>) => Promise<unknown>;
+type AsyncMethods = Record<string, AsyncMethod>;
+
 /*
  * A PROJECT'S BUILT-IN ROWS ARE THE TOPMOST OF THEIR KIND (issue #9654).
  *
@@ -215,23 +219,23 @@ describe("the project's created state", () => {
   test.each([
     {
       name: "an incident episode",
-      service: IncidentEpisodeService as unknown as Record<string, unknown>,
-      states: IncidentStateService as unknown as Record<string, unknown>,
+      service: IncidentEpisodeService as unknown as AsyncMethods,
+      states: IncidentStateService as unknown as AsyncMethods,
       lookup: "getCreatedIncidentStateId",
       stateColumn: "incidentStateId",
     },
     {
       name: "an alert episode",
-      service: AlertEpisodeService as unknown as Record<string, unknown>,
-      states: AlertStateService as unknown as Record<string, unknown>,
+      service: AlertEpisodeService as unknown as AsyncMethods,
+      states: AlertStateService as unknown as AsyncMethods,
       lookup: "getCreatedAlertStateId",
       stateColumn: "alertStateId",
     },
   ])(
     "$name reopens in the created state the state service gives",
     async (data: {
-      service: Record<string, unknown>;
-      states: Record<string, unknown>;
+      service: AsyncMethods;
+      states: AsyncMethods;
       lookup: string;
       stateColumn: string;
     }) => {
@@ -241,21 +245,17 @@ describe("the project's created state", () => {
       getJestSpyOn(data.service, "findOneById").mockResolvedValue({
         projectId: PROJECT_ID,
       } as never);
-      const lookup: jest.SpyInstance = getJestSpyOn(
-        data.states,
-        data.lookup,
-      ).mockResolvedValue(createdStateId as never);
-      const change: jest.SpyInstance = getJestSpyOn(
-        data.service,
-        "changeEpisodeState",
-      ).mockResolvedValue(undefined as never);
+      const lookup: jest.Spied<AsyncMethod> = jest
+        .spyOn(data.states, data.lookup)
+        .mockResolvedValue(createdStateId);
+      const change: jest.Spied<AsyncMethod> = jest
+        .spyOn(data.service, "changeEpisodeState")
+        .mockResolvedValue(undefined);
       getJestSpyOn(data.service, "updateOneById").mockResolvedValue(
         undefined as never,
       );
 
-      await (
-        data.service["reopenEpisode"] as (id: ObjectID) => Promise<void>
-      ).call(data.service, episodeId);
+      await data.service["reopenEpisode"]!.call(data.service, episodeId);
 
       expect(lookup).toHaveBeenCalledWith(PROJECT_ID);
       expect(

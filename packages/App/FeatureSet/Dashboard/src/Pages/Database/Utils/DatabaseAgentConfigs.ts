@@ -172,7 +172,7 @@ export const DATABASE_AGENT_DOCKER_COMPOSE: string = `services:
   # runs nothing and says so there. See README.md ("OneUptime AI agent").
   # Remove this service if you do not use OneUptime AI.
   oneuptime-database-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:\${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}
     # No container_name, like the collector: one install per database.
     # It only talks to the database and to OneUptime: no root, no
     # capabilities, a read-only root filesystem and a tmpfs for /tmp.
@@ -474,7 +474,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.166.0"
+        value: "0.166.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -761,7 +761,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.166.0"
+        value: "0.166.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -964,7 +964,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.166.0"
+        value: "0.166.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1176,7 +1176,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.166.0"
+        value: "0.166.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1384,7 +1384,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.166.0"
+        value: "0.166.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1576,7 +1576,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.166.0"
+        value: "0.166.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1751,7 +1751,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.166.0"
+        value: "0.166.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1883,7 +1883,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.166.0"
+        value: "0.166.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime

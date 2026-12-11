@@ -3,6 +3,7 @@ import { mockRouter } from "Common/Tests/Server/API/Helpers";
 import NetworkDeviceDiagnosticService from "Common/Server/Services/NetworkDeviceDiagnosticService";
 import NetworkDeviceService from "Common/Server/Services/NetworkDeviceService";
 import NetworkDeviceHydrationUtil from "Common/Server/Utils/Monitor/NetworkDeviceHydrationUtil";
+import FindBy from "Common/Server/Types/Database/FindBy";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import NetworkDeviceDiagnostic from "Common/Models/DatabaseModels/NetworkDeviceDiagnostic";
 import Probe from "Common/Models/DatabaseModels/Probe";
@@ -128,8 +129,8 @@ const diagnosticService: {
   recordReport: jest.Mock;
 };
 
-const deviceService: { findBy: jest.Mock } =
-  NetworkDeviceService as unknown as { findBy: jest.Mock };
+const deviceService: jest.Mocked<typeof NetworkDeviceService> =
+  jest.mocked(NetworkDeviceService);
 
 const responseUtil: {
   sendErrorResponse: jest.Mock;
@@ -322,10 +323,9 @@ describe("handing out a walk", () => {
     await call(LIST_URI, makeRequest({ probeCapabilities: WALKING_PROBE }));
 
     expect(deviceService.findBy).toHaveBeenCalledTimes(1);
-    const args: JSONObject = deviceService.findBy.mock
-      .calls[0]![0] as JSONObject;
-    expect(args["select"]).toEqual(NetworkDeviceHydrationUtil.snmpConfigSelect);
-    expect((args["props"] as JSONObject)["isRoot"]).toBe(true);
+    const args: FindBy<NetworkDevice> = deviceService.findBy.mock.calls[0]![0];
+    expect(args.select).toEqual(NetworkDeviceHydrationUtil.snmpConfigSelect);
+    expect(args.props.isRoot).toBe(true);
     expect(respondedJobs()).toHaveLength(2);
   });
 

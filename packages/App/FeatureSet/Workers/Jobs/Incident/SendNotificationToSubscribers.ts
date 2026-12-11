@@ -1027,7 +1027,7 @@ ${teamsCustomFields}${SubscriberMessageText.chatLinks(translator, { statusPageUr
                 sendWorkspaceNotification: false,
               },
             });
-          } else if (deliveryRecord.hasMatchedAnySubscriber()) {
+          } else if (deliveryRecord.hasSentAny()) {
             logger.debug("Creating incident feed for subscriber notification");
 
             await IncidentFeedService.createIncidentFeedItem({
@@ -1076,12 +1076,16 @@ ${teamsCustomFields}${SubscriberMessageText.chatLinks(translator, { statusPageUr
             });
           }
 
+          const settledStatus: StatusPageSubscriberNotificationStatus =
+            deliveryRecord.getNotificationStatus({
+              hasPreviouslyNotifiedStatusPages:
+                alreadyNotifiedStatusPageIds.length > 0,
+            });
+
           await IncidentService.updateOneById({
             id: incident.id!,
             data: {
-              subscriberNotificationStatusOnIncidentCreated: sendFellShort
-                ? StatusPageSubscriberNotificationStatus.Failed
-                : StatusPageSubscriberNotificationStatus.Success,
+              subscriberNotificationStatusOnIncidentCreated: settledStatus,
               // What was sent and failed on each status page.
               subscriberNotificationStatusMessage:
                 deliveryRecord.toStatusMessage({
@@ -1101,7 +1105,7 @@ ${teamsCustomFields}${SubscriberMessageText.chatLinks(translator, { statusPageUr
             },
           });
           logger.debug(
-            `Incident ${incident.id} marked as ${sendFellShort ? "Failed" : "Success"} for subscriber notifications.`,
+            `Incident ${incident.id} marked as ${settledStatus} for subscriber notifications.`,
           );
 
           /*

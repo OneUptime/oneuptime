@@ -352,6 +352,7 @@
     "Fluentd": "Fluentd",
     "Syslog": "Syslog",
     "Hosts": "主機",
+    "Hosts Without an Agent": "免代理程式的主機",
     "Host OpenTelemetry Collector": "主機 OpenTelemetry Collector",
     "Kubernetes Agent": "Kubernetes 代理程式",
     "Docker Agent": "Docker 代理程式",

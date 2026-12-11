@@ -248,7 +248,7 @@ describe("Project Settings -> Domains: Verify Domain", () => {
 
   test("asks check-txt about the domain, and verifies nothing itself", async () => {
     answerCheckTxt(null);
-    const update: jest.SpyInstance<any, any> = getJestSpyOn(
+    const update: jest.Spied<typeof ModelAPI.updateById> = jest.spyOn(
       ModelAPI,
       "updateById",
     );
@@ -263,7 +263,7 @@ describe("Project Settings -> Domains: Verify Domain", () => {
 
     await verify();
 
-    const get: jest.SpyInstance<any, any> = API.get as never;
+    const get: jest.MockedFunction<typeof API.get> = jest.mocked(API.get);
 
     expect(String(get.mock.calls[0]![0].url)).toContain(
       "/domain/check-txt/40000000-0000-4000-8000-000000000001",

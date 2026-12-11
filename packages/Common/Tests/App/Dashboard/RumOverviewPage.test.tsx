@@ -1864,7 +1864,7 @@ describe("RUM overview: why Exceptions and Logs are empty", () => {
     // Logs have been kept for ten days: "none since" names the day.
     expect(textOf("logs", "title")).toBe("Logs aren't set up");
     expect(textOf("logs", "detail")).toMatch(
-      /^No logs have arrived from this app since \w{3} \d{2}, \d{4}\. The OpenTelemetry browser SDK sends page loads and requests on its own; logs need a log pipeline and code that writes log records\.$/,
+      /^No logs have arrived from this app since \w{3} \d{1,2}, \d{4}\. The OpenTelemetry browser SDK sends page loads and requests on its own; logs need a log pipeline and code that writes log records\.$/,
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Set up exceptions" }));
@@ -2032,7 +2032,7 @@ describe("RUM overview: why Exceptions and Logs are empty", () => {
     expect(emptyChart("logs")).toHaveAttribute("data-state", "quiet");
     expect(textOf("logs", "title")).toBe("No logs in this time range");
     expect(textOf("logs", "detail")).toMatch(
-      /^Nothing has arrived from this app since \w{3} \d{2}, \d{4}\.$/,
+      /^Nothing has arrived from this app since \w{3} \d{1,2}, \d{4}\.$/,
     );
     expect(
       within(emptyChart("logs")).getByRole("link", {

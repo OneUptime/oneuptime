@@ -998,18 +998,87 @@ test.describe("a honeycomb tile's tooltip", () => {
     return tiles(page).nth(colors.indexOf(GRAY));
   };
 
-  const boxOf: (locator: Locator) => Promise<Box> = async (
-    locator: Locator,
-  ): Promise<Box> => {
-    return locator.evaluate((element: Element): Box => {
-      const rect: DOMRect = element.getBoundingClientRect();
+  /*
+   * Boxes compared with each other, read in one frame: two read apart come
+   * from two moments, and the board may move in between.
+   */
+  const boxesOf: (locators: Array<Locator>) => Promise<Array<Box>> = async (
+    locators: Array<Locator>,
+  ): Promise<Array<Box>> => {
+    return (await boxesInOneFrame(locators)).map((drawn: FrameBox): Box => {
       return {
-        left: rect.left,
-        top: rect.top,
-        right: rect.right,
-        bottom: rect.bottom,
+        left: drawn.x,
+        top: drawn.y,
+        right: drawn.x + drawn.width,
+        bottom: drawn.y + drawn.height,
       };
     });
+  };
+
+  /*
+   * The tooltip and the tile it sits beside, read in one frame: the tooltip
+   * lets the pointer through (pointer-events: none), so the check of what is
+   * drawn on top of it lets it take the pointer for the moment of the check.
+   */
+  const placeWithTileOf: (
+    tile: Locator,
+  ) => Promise<{ place: TooltipPlace; tile: Box }> = async (
+    tile: Locator,
+  ): Promise<{ place: TooltipPlace; tile: Box }> => {
+    return tile.evaluate(
+      (tileElement: Element): { place: TooltipPlace; tile: Box } => {
+        const element: HTMLElement = document.querySelector<HTMLElement>(
+          "[data-testid='dashboard-honeycomb-tooltip']",
+        )!;
+        const rect: DOMRect = element.getBoundingClientRect();
+        const tileRect: DOMRect = tileElement.getBoundingClientRect();
+        const inset: number = 4;
+        const points: Array<[number, number]> = [
+          [(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2],
+          [rect.left + inset, rect.top + inset],
+          [rect.right - inset, rect.top + inset],
+          [rect.left + inset, rect.bottom - inset],
+          [rect.right - inset, rect.bottom - inset],
+        ];
+
+        element.style.pointerEvents = "auto";
+        const pointsOnTop: number = points.filter(
+          ([x, y]: [number, number]): boolean => {
+            const hit: Element | null = document.elementFromPoint(x, y);
+            return Boolean(hit && element.contains(hit));
+          },
+        ).length;
+        element.style.pointerEvents = "";
+
+        const parent: HTMLElement | null = element.parentElement;
+
+        return {
+          place: {
+            parent:
+              parent === document.body
+                ? "body"
+                : parent && parent === document.fullscreenElement
+                  ? "full-screen element"
+                  : "elsewhere",
+            box: {
+              left: rect.left,
+              top: rect.top,
+              right: rect.right,
+              bottom: rect.bottom,
+            },
+            window: { width: window.innerWidth, height: window.innerHeight },
+            pointsOnTop,
+            background: window.getComputedStyle(element).backgroundColor,
+          },
+          tile: {
+            left: tileRect.left,
+            top: tileRect.top,
+            right: tileRect.right,
+            bottom: tileRect.bottom,
+          },
+        };
+      },
+    );
   };
 
   /*
@@ -1122,9 +1191,9 @@ test.describe("a honeycomb tile's tooltip", () => {
     // The keyboard's words are for a tile reached with Tab (#7347).
     await expect(tooltip(page)).not.toContainText("Press Enter to open");
 
-    const place: TooltipPlace = await placeOf(page);
+    const { place, tile: tileBox } = await placeWithTileOf(tile);
     expect(place.parent).toBe("body");
-    expectBesideItsTile(place, await boxOf(tile));
+    expectBesideItsTile(place, tileBox);
 
     await shoot(page, testInfo, "honeycomb-tooltip", undefined);
 
@@ -1159,7 +1228,9 @@ test.describe("a honeycomb tile's tooltip", () => {
     await expect(tooltip(page)).toHaveCount(1);
     await expect(tooltip(page)).toContainText("Offline");
     await expect(tooltip(page)).not.toContainText("Disabled");
-    expectBesideItsTile(await placeOf(page), await boxOf(red));
+    const redPlace: { place: TooltipPlace; tile: Box } =
+      await placeWithTileOf(red);
+    expectBesideItsTile(redPlace.place, redPlace.tile);
   });
 
   // At 1280 and in a phone's window, as the light theme's test above.
@@ -1174,10 +1245,10 @@ test.describe("a honeycomb tile's tooltip", () => {
 
     await expect(tooltip(page)).toHaveCount(1);
     await expect(tooltip(page)).toContainText("Disabled");
-    const dark: TooltipPlace = await placeOf(page);
+    const { place: dark, tile: tileBox } = await placeWithTileOf(tile);
     expect(dark.parent).toBe("body");
     expect(dark.background).not.toBe("rgb(255, 255, 255)");
-    expectBesideItsTile(dark, await boxOf(tile));
+    expectBesideItsTile(dark, tileBox);
     await shoot(page, testInfo, "honeycomb-tooltip-dark", undefined);
   });
 
@@ -1195,7 +1266,9 @@ test.describe("a honeycomb tile's tooltip", () => {
     await expect(tooltip(page)).toContainText("Deaktiviert");
     await expect(tooltip(page)).toContainText("Zum Öffnen klicken");
     await expect(tooltip(page)).not.toContainText("Disabled");
-    expectBesideItsTile(await placeOf(page), await boxOf(tile));
+    const germanPlace: { place: TooltipPlace; tile: Box } =
+      await placeWithTileOf(tile);
+    expectBesideItsTile(germanPlace.place, germanPlace.tile);
     await shoot(page, testInfo, "honeycomb-tooltip-german", undefined);
   });
 
@@ -1239,7 +1312,9 @@ test.describe("a honeycomb tile's tooltip", () => {
     // Reached with the keyboard, it says how the keyboard opens it (#7347).
     await expect(tooltip(page)).toContainText("Press Enter to open");
     await expect(tooltip(page)).not.toContainText("Click to open");
-    expectBesideItsTile(await placeOf(page), await boxOf(gray));
+    const grayPlace: { place: TooltipPlace; tile: Box } =
+      await placeWithTileOf(gray);
+    expectBesideItsTile(grayPlace.place, grayPlace.tile);
 
     // A button named for its monitor, which its open tooltip describes.
     await expect(gray).toHaveAttribute("role", "button");
@@ -1252,16 +1327,27 @@ test.describe("a honeycomb tile's tooltip", () => {
     const ring: Locator = page.getByTestId("dashboard-honeycomb-focus-ring");
     await expect(ring).toHaveCount(1);
     await expect(ring).toBeVisible();
-    const tileBox: Box = await boxOf(gray);
-    const ringPlace: { box: Box; stroke: string; strokeWidth: string } =
-      await ring.evaluate(
-        (
-          element: Element,
-        ): { box: Box; stroke: string; strokeWidth: string } => {
-          const polygon: Element = element.querySelector("polygon")!;
-          const rect: DOMRect = polygon.getBoundingClientRect();
-          const style: CSSStyleDeclaration = window.getComputedStyle(polygon);
-          return {
+    const { tileBox, ringPlace } = await gray.evaluate(
+      (
+        tileElement: Element,
+      ): {
+        tileBox: Box;
+        ringPlace: { box: Box; stroke: string; strokeWidth: string };
+      } => {
+        const tileRect: DOMRect = tileElement.getBoundingClientRect();
+        const polygon: Element = document.querySelector(
+          "[data-testid='dashboard-honeycomb-focus-ring'] polygon",
+        )!;
+        const rect: DOMRect = polygon.getBoundingClientRect();
+        const style: CSSStyleDeclaration = window.getComputedStyle(polygon);
+        return {
+          tileBox: {
+            left: tileRect.left,
+            top: tileRect.top,
+            right: tileRect.right,
+            bottom: tileRect.bottom,
+          },
+          ringPlace: {
             box: {
               left: rect.left,
               top: rect.top,
@@ -1270,9 +1356,10 @@ test.describe("a honeycomb tile's tooltip", () => {
             },
             stroke: style.stroke,
             strokeWidth: style.strokeWidth,
-          };
-        },
-      );
+          },
+        };
+      },
+    );
     expect(ringPlace.box.left).toBeLessThan(tileBox.left - 1);
     expect(ringPlace.box.right).toBeGreaterThan(tileBox.right + 1);
     expect(ringPlace.box.top).toBeLessThan(tileBox.top - 1);
@@ -1338,8 +1425,7 @@ test.describe("a honeycomb tile's tooltip", () => {
     const card: Locator = legend.locator(
       "xpath=ancestor::*[starts-with(@id, 'dashboard-component-')][1]",
     );
-    const cardBox: Box = await boxOf(card);
-    const legendBox: Box = await boxOf(legend);
+    const [cardBox, legendBox] = (await boxesOf([card, legend])) as [Box, Box];
 
     expect(legendBox.left).toBeGreaterThanOrEqual(cardBox.left);
     expect(legendBox.right).toBeLessThanOrEqual(cardBox.right);
@@ -1376,9 +1462,9 @@ test.describe("a honeycomb tile's tooltip", () => {
 
     await expect(tooltip(page)).toBeVisible();
     await expect(tooltip(page)).toContainText("Disabled");
-    const place: TooltipPlace = await placeOf(page);
+    const { place, tile: tileBox } = await placeWithTileOf(tile);
     expect(place.parent).toBe("full-screen element");
-    expectBesideItsTile(place, await boxOf(tile));
+    expectBesideItsTile(place, tileBox);
     await shoot(page, testInfo, "honeycomb-tooltip-full-screen", undefined);
 
     /*
@@ -1788,23 +1874,21 @@ const leaveDialog: (page: Page) => Locator = (page: Page): Locator => {
   return page.getByRole("dialog", { name: LEAVE_TITLE });
 };
 
-// Where a control is drawn: its left and right edges.
-const edgesOf: (
-  control: Locator,
-) => Promise<{ left: number; right: number }> = async (
-  control: Locator,
-): Promise<{ left: number; right: number }> => {
-  return control.evaluate(
-    (
-      element: Element,
-    ): {
-      left: number;
-      right: number;
-    } => {
-      const rect: DOMRect = element.getBoundingClientRect();
-      return { left: rect.left, right: rect.right };
-    },
-  );
+interface Edges {
+  left: number;
+  right: number;
+}
+
+/*
+ * Where controls are drawn, their left and right edges, read in one frame:
+ * two read apart come from two moments, and a dialog moves as it opens.
+ */
+const edgesOf: (controls: Array<Locator>) => Promise<Array<Edges>> = async (
+  controls: Array<Locator>,
+): Promise<Array<Edges>> => {
+  return (await boxesInOneFrame(controls)).map((drawn: FrameBox): Edges => {
+    return { left: drawn.x, right: drawn.x + drawn.width };
+  });
 };
 
 // The board's own text widget, as Add Widget adds it.
@@ -1997,12 +2081,11 @@ test.describe("leaving a dashboard being edited (#7173)", () => {
     await expect(keepEditing).toBeFocused();
 
     // Discard Changes apart at the footer's start; Keep Editing, then Save Changes.
-    const discardEdges: { left: number; right: number } =
-      await edgesOf(discard);
-    const keepEdges: { left: number; right: number } =
-      await edgesOf(keepEditing);
-    const saveEdges: { left: number; right: number } =
-      await edgesOf(saveChanges);
+    const [discardEdges, keepEdges, saveEdges] = (await edgesOf([
+      discard,
+      keepEditing,
+      saveChanges,
+    ])) as [Edges, Edges, Edges];
 
     expect(discardEdges.right).toBeLessThan(keepEdges.left - 16);
     expect(keepEdges.right).toBeLessThanOrEqual(saveEdges.left);

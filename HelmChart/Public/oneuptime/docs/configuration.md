@@ -126,7 +126,8 @@ describes:
 |-----------|-------------|---------|
 | `encryptionSecretRotation.previousSecret.existingSecret.name` | Name of a Secret you made holding the key `encryptionSecret` replaces. Every pod gets it as `ENCRYPTION_SECRET_PREVIOUS`: it reads what either key encrypted, and writes with the new one. | `nil` |
 | `encryptionSecretRotation.previousSecret.existingSecret.passwordKey` | Key inside that Secret. | `encryption-secret` |
-| `encryptionSecretRotation.runJob` | Run the `<release>-rotate-encryption-secret-<revision>` Job, which encrypts every stored value again with `encryptionSecret`. Set it on an upgrade after the one that rolled the pods with both keys; it needs `previousSecret`. | `false` |
+| `encryptionSecretRotation.previousSecret.file` | Path inside the pods to a file holding the key `encryptionSecret` replaces (for example, mounted from a Secrets Store CSI volume via `extraVolumes` and `extraVolumeMounts`). Every pod gets it as `ENCRYPTION_SECRET_PREVIOUS_FILE`. Set this or `existingSecret.name`, not both. | `nil` |
+| `encryptionSecretRotation.runJob` | Run the `<release>-rotate-encryption-secret-<revision>` Job, which encrypts every stored value again with `encryptionSecret`. Set it on an upgrade after the one that rolled the pods with both keys; it needs `previousSecret` (`existingSecret.name` or `file`). | `false` |
 
 ### Keys read from a file
 
@@ -156,7 +157,7 @@ A pod can also read a secret from a file, such as one the Secrets Store CSI
 Driver mounts from HashiCorp Vault, AWS Secrets Manager, Azure Key Vault or
 Google Secret Manager. Set `NAME_FILE` to the file's path, and OneUptime reads
 `NAME` from it, without the spaces and line breaks around it. That works for
-`ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`,
+`ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`,
 `CLICKHOUSE_PASSWORD`, Valkey's passwords, the server's `GLOBAL_EMAIL_` and
 `GLOBAL_TWILIO_AUTH_TOKEN` secrets, `VAPID_PRIVATE_KEY` and
 `LETS_ENCRYPT_ACCOUNT_KEY`, as it did for `DATABASE_PASSWORD`.
@@ -295,7 +296,8 @@ gitops: argocd
   applies anything:
   - it fails the sync with the message `helm upgrade` gives when
     `postgresOperator.cnpg` or `clickhouseOperator.altinity` would be turned
-    on or off while the data is on the other side
+    on or off while the data is on the other side, or when a database move
+    would finish on an incomplete or abandoned copy or step back after cutover
     (`allowDatabaseLayoutChange` lets one sync through);
   - it grows each claim to the size you set, as
     [Growing a data volume](databases.md#growing-a-data-volume) describes.
@@ -1062,6 +1064,8 @@ Configured per probe under `probes.<key>`.
 | `probes.<key>.monitorFetchLimit`                  | Monitors each worker asks for at a time: the probe checks up to `monitoringWorkers` × this many at once. For tens of thousands of monitors, 50: see [Running many monitors](production-checklist.md#running-many-monitors). | `10`    |
 | `probes.<key>.automountServiceAccountToken`       | Mount a Kubernetes service-account token into Probe pods. Disabled by default because Probes do not require Kubernetes API credentials. | `false` |
 | `probes.<key>.allowPrivateNetworkMonitors`        | Let API, Website, External Status Page, Custom JavaScript Code and Synthetic monitors on this probe reach private network addresses (RFC-1918, CGNAT, IPv6 unique-local). Chart probes register as global probes, so this opens those targets to monitors from **every project** on the instance. Loopback, link-local and cloud metadata addresses stay blocked either way. Ignored, with a startup warning, when `billing.enabled` is `true`; deploy a private probe there instead. | `false` |
+| `probes.<key>.holdResultsWhenOffline`             | Whether this probe holds the results of failed checks of public addresses while it has lost the internet access it had (`PROBE_HOLD_RESULTS_WHEN_OFFLINE`). Unset leaves the probe's own default (`true`); set to `false` to report every failed check as it is. Checks of private addresses and Test Monitor runs are reported either way, and an air-gapped probe that never reached the internet reports every check. | `nil` (probe default `true`) |
+| `probes.<key>.sendRecentLogs`                     | Whether this probe sends its recent warnings, errors, connection failures and startup settings with its check-ins (`PROBE_SEND_RECENT_LOGS`), for OneUptime Health > Global Probes to show. Unset leaves the probe's own default (`true`); set to `false` to keep them in the probe's own log. | `nil` (probe default `true`) |
 | `probes.<key>.syntheticMonitorScriptTimeoutInMs`  | Timeout for synthetic monitor scripts in milliseconds (`1`–`2147363647`). The upper bound reserves 120 seconds for browser and worker startup within Node.js's safe timer range. | `60000` |
 | `probes.<key>.syntheticMonitorMaxConcurrency`     | Maximum isolated synthetic browser processes per Probe; extra executions queue FIFO. Unset, the Probe runs as many at once as fit its memory limit after 384 MiB for itself, at up to `syntheticMonitorMaxProcessTreeRssBytes` each, up to 4: one at a time in 2Gi (the `small` profile's), two in 4Gi (`medium`'s, and a probe's with no profile and nothing set in its `resources`), four from 7Gi. With no memory limit, 4. The Probe logs what it chose when it starts, and warns when values you set need more memory than its limit leaves. | `nil` (fitted) |
 | `probes.<key>.syntheticMonitorMaxProcessTreeRssBytes` | Memory ceiling for each isolated worker and all browser descendants together, measured as their proportional set size (pages the browser's processes share count once). Unset, 1610612736 (1.5 GiB), or less where the Probe's memory limit leaves less for the checks that run at once; the Probe warns when that is under 1 GiB, as a browser usually takes 600 to 900 MiB. | `nil` (fitted) |
@@ -1844,9 +1848,15 @@ Also:
 
 - **Batches:** `worker.telemetryFanInMaxBatchRows` and
   `worker.telemetryFanInMaxWaitMs` set how many rows a batch holds and how long
-  a row waits for one. With very large rows, such as log bodies of several KB,
-  lower `telemetryFanInMaxBatchRows`, so a batch sent to the writer tier stays
-  well under its 50 MB request limit.
+  a row waits for one, paired with `worker.telemetryFanInMaxBatchBytes` (32 MiB)
+  and `worker.telemetryFanInMaxPendingBytes` (128 MiB) to bound batch and buffer
+  memory under wide rows. Session replay chunks use their own row cap,
+  `worker.telemetryFanInMaxBatchRowsSessionReplay` (`2000`), because each row
+  carries a decompressed rrweb payload. With very large rows, such as log bodies
+  of several KB, lower `telemetryFanInMaxBatchRows` or
+  `telemetryFanInMaxBatchBytes`, so a batch sent to the writer tier stays well
+  under its 50 MB request limit. The same keys exist under `app:` and
+  `telemetryWriter:`.
 - **Writer memory:** `telemetryWriter.maxInflightRequests` bounds a writer
   pod's memory. Raise the pod's resources together with it.
 - **ClickHouse pools:** `worker.clickhouseMaxOpenConnections` and
@@ -1894,6 +1904,13 @@ for what each setting does.
 | `sessionReplay.trustedGeoHeader`             | The one request header, lowercased, whose country is recorded with a session, such as `cf-ipcountry` behind Cloudflare. Name it only when your edge always writes it itself. | `""` (no country) |
 | `sessionReplay.inlineStagingMaxBytes`        | Chunks up to this many bytes ride in the queue job; a larger one waits in Valkey until a worker stores it. | `65536` |
 | `sessionReplay.workerConcurrency`            | Chunks one pod decodes and stores at once.                                                           | `20` |
+
+To tune how many session replay chunks the fan-in writer puts in one ClickHouse
+insert (`TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY`, default `2000`), set
+`app.telemetryFanInMaxBatchRowsSessionReplay`,
+`worker.telemetryFanInMaxBatchRowsSessionReplay`, and
+`telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay` — see
+[Sizing ClickHouse inserts](#sizing-clickhouse-inserts).
 
 ## Private network access
 

@@ -240,6 +240,16 @@ export class Service extends ProjectReferencesService<IncidentFeed> {
      * opening with the person - or the API key - the item names.
      */
     workspaceNotification?: FeedWorkspaceNotification | undefined;
+    /*
+     * Throws when the item could not be written, after logging it as ever,
+     * instead of going on without it: for an item its caller writes again
+     * on a later run - the one that says nobody was paged for an incident
+     * declared already acknowledged or resolved, which the incident's
+     * follow-up job writes again when its paging step fails
+     * (OnCallNotRunOnCreate, #13554). A post to Slack or Microsoft Teams
+     * that fails is only logged still.
+     */
+    throwIfNotWritten?: boolean | undefined;
   }): Promise<void> {
     await this.createAndPostIncidentFeedItem({ data, keepPosts: false });
   }
@@ -249,12 +259,16 @@ export class Service extends ProjectReferencesService<IncidentFeed> {
    * each message it went out as in the incident's channels - for an item
    * OneUptime may take back later, such as what OneUptime AI read in a
    * call's transcript, deleted with the transcript (CallSummaryPosts).
-   * Never throws, as createIncidentFeedItem does not: null when the item
-   * could not be created.
+   * Never throws, as createIncidentFeedItem does not unless asked to
+   * (throwIfNotWritten), which this is not: null when the item could not be
+   * created.
    */
   @CaptureSpan()
   public async postIncidentFeedItem(
-    data: Parameters<Service["createIncidentFeedItem"]>[0],
+    data: Omit<
+      Parameters<Service["createIncidentFeedItem"]>[0],
+      "throwIfNotWritten"
+    >,
   ): Promise<IncidentFeedItemPosted | null> {
     return await this.createAndPostIncidentFeedItem({ data, keepPosts: true });
   }
@@ -406,6 +420,11 @@ export class Service extends ProjectReferencesService<IncidentFeed> {
         projectId: data.projectId?.toString(),
         incidentId: data.incidentId?.toString(),
       } as LogAttributes);
+
+      // Its caller writes it again on a later run.
+      if (data.throwIfNotWritten) {
+        throw e;
+      }
 
       // we dont throw this error as it is not a critical error
     }

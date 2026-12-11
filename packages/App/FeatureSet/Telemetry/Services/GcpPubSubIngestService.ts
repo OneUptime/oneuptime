@@ -1,3 +1,4 @@
+import { QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS } from "Common/Server/Infrastructure/QueueUnavailable";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import CloudStreamActivity from "Common/Server/Utils/CloudConnection/CloudStreamActivity";
 import CloudStreamAuthenticator, {
@@ -296,6 +297,10 @@ export default class GcpPubSubIngestService {
           );
         }
 
+        res.setHeader(
+          "Retry-After",
+          String(QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS),
+        );
         return answer(503, PUBSUB_QUEUE_UNAVAILABLE_MESSAGE);
       }
 

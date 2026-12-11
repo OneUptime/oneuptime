@@ -2,7 +2,7 @@ import GlobalEvents from "../GlobalEvents";
 import LocalStorage from "../LocalStorage";
 import { Logger } from "../Logger";
 import Navigation from "../Navigation";
-import PermissionUtil from "../Permission";
+import PermissionUtil, { toPermissionsProjectId } from "../Permission";
 import SessionEndReturn from "../SessionEndReturn";
 import User from "../User";
 import UserActivity from "../UserActivity";
@@ -41,6 +41,13 @@ import {
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
 import {
+  GLOBAL_PERMISSIONS_HASH_HEADER,
+  GLOBAL_PERMISSIONS_HEADER,
+  PERMISSION_SNAPSHOT_ROUTE,
+  PROJECT_PERMISSIONS_HASH_HEADER,
+  PROJECT_PERMISSIONS_HEADER,
+} from "../../../Types/PermissionSnapshot";
+import {
   INACTIVE_FOR_IN_SECONDS_FIELD,
   LONGEST_INACTIVITY_FIELD,
   ReportedInactivity,
@@ -50,10 +57,11 @@ import {
 import API, { APIFetchOptions, AuthRetryContext } from "../../../Utils/API";
 import type AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import type BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import { IDENTITY_URL } from "../../Config";
+import { APP_API_URL, IDENTITY_URL } from "../../Config";
 import { getErrorReader, registerPageErrorReader } from "../ErrorReader";
 import BlockedProject from "../BlockedProject";
 import Reauthentication from "../Reauthentication";
+import PermissionSnapshotRefresh from "./PermissionSnapshotRefresh";
 import RequestsInFlight from "./RequestsInFlight";
 
 /*
@@ -145,52 +153,161 @@ class BaseAPI extends API {
   }
 
   /*
-   * The permission snapshots an answer carries (Common/UI/Utils/Permission
-   * says where they are kept). A project's snapshot is kept for the project
-   * it names, with the hash sent beside it - whichever tab's request it
-   * answered, and whichever project that tab shows - and the person's
-   * global snapshot with its own hash. A hash is kept only with its
-   * snapshot. A header that cannot be read is left out: it never fails the
-   * request it came on.
+   * What an answer says about the person's permission snapshots
+   * (Common/UI/Utils/Permission says where they are kept). It names, by
+   * its hash alone, each snapshot of theirs that changed: their global
+   * one, and theirs in the project its request's tenantid named
+   * (Types/PermissionSnapshot, #13705). Those this browser does not keep
+   * at that hash are fetched (PermissionSnapshotRefresh), and the answer
+   * waits for them - a short while at most - so the page that asked reads
+   * its gates by them as it draws. A server before #13705 sends the
+   * snapshots themselves, and they are kept as they come: a project's for
+   * the project it names, with the hash sent beside it, whichever tab's
+   * request it answered. A hash is kept only with its snapshot. Nothing
+   * here ever fails the request the answer came on.
    */
   protected static override async onResponseSuccessHeaders(
     headers: Dictionary<string>,
+    requestHeaders?: Dictionary<string> | undefined,
   ): Promise<Dictionary<string>> {
+    let refresh: Promise<void> | null = null;
+
     try {
-      BaseAPI.keepPermissionsHeaders(headers);
+      refresh = BaseAPI.keepPermissionsHeaders(headers, requestHeaders);
     } catch {
-      // Not kept: the server sends them again with the next answer.
+      // Not kept: the server says so again with the next answer.
     }
 
-    return Promise.resolve(headers);
+    if (refresh) {
+      await PermissionSnapshotRefresh.waitAtMost(
+        refresh,
+        PermissionSnapshotRefresh.LONGEST_WAIT_IN_MS,
+      );
+    }
+
+    return headers;
   }
 
-  private static keepPermissionsHeaders(headers: Dictionary<string>): void {
-    if (headers && headers["global-permissions"]) {
+  // Keeps what an answer's headers say, and returns the fetch it started or joined, if any.
+  private static keepPermissionsHeaders(
+    headers: Dictionary<string>,
+    requestHeaders: Dictionary<string> | undefined,
+  ): Promise<void> | null {
+    if (!headers) {
+      return null;
+    }
+
+    const globalPermissionsHeader: string | undefined =
+      headers[GLOBAL_PERMISSIONS_HEADER];
+
+    if (globalPermissionsHeader) {
       const globalPermissions: UserGlobalAccessPermission | null =
         BaseAPI.readPermissionsHeader<UserGlobalAccessPermission>(
-          headers["global-permissions"],
+          globalPermissionsHeader,
         );
 
       if (globalPermissions) {
         PermissionUtil.setGlobalPermissions(globalPermissions, {
-          hash: headers["global-permissions-hash"],
+          hash: headers[GLOBAL_PERMISSIONS_HASH_HEADER],
         });
       }
     }
 
-    if (headers && headers["project-permissions"]) {
+    const projectPermissionsHeader: string | undefined =
+      headers[PROJECT_PERMISSIONS_HEADER];
+
+    if (projectPermissionsHeader) {
       const projectPermissions: UserTenantAccessPermission | null =
         BaseAPI.readPermissionsHeader<UserTenantAccessPermission>(
-          headers["project-permissions"],
+          projectPermissionsHeader,
         );
 
       if (projectPermissions) {
         PermissionUtil.setProjectPermissions(projectPermissions, {
-          hash: headers["project-permissions-hash"],
+          hash: headers[PROJECT_PERMISSIONS_HASH_HEADER],
         });
       }
     }
+
+    const projectId: string | null = toPermissionsProjectId(
+      BaseAPI.getTenantIdHeader(requestHeaders),
+    );
+
+    const isProjectSnapshotChanged: boolean = Boolean(
+      !projectPermissionsHeader &&
+        projectId &&
+        BaseAPI.isChangedHash(
+          headers[PROJECT_PERMISSIONS_HASH_HEADER],
+          PermissionUtil.getProjectPermissionsHash(projectId),
+        ),
+    );
+
+    const isGlobalSnapshotChanged: boolean = Boolean(
+      !globalPermissionsHeader &&
+        BaseAPI.isChangedHash(
+          headers[GLOBAL_PERMISSIONS_HASH_HEADER],
+          PermissionUtil.getGlobalPermissionsHash(),
+        ),
+    );
+
+    if (!isProjectSnapshotChanged && !isGlobalSnapshotChanged) {
+      return null;
+    }
+
+    // A project's snapshot is fetched with the global one: one request for both.
+    return PermissionSnapshotRefresh.refresh({
+      projectId: isProjectSnapshotChanged ? projectId : null,
+      fetchSnapshots: BaseAPI.fetchPermissionSnapshots,
+    });
+  }
+
+  // Whether an answer's hash names a snapshot other than the one this browser keeps.
+  private static isChangedHash(
+    answeredHash: string | undefined,
+    keptHash: string | null,
+  ): boolean {
+    return (
+      typeof answeredHash === "string" &&
+      answeredHash.trim().length > 0 &&
+      answeredHash.trim() !== keptHash
+    );
+  }
+
+  /*
+   * GET /api/permission-snapshot: the person's global snapshot and, for a
+   * project, theirs there too - the answer's body, or null when there was
+   * none to read. Sent through API's own fetch, around this class: its
+   * answer carries the snapshots in its body, so it must not wait for a
+   * fetch of them as an answer does here - for itself.
+   */
+  private static async fetchPermissionSnapshots(
+    projectId: string | null,
+  ): Promise<JSONObject | null> {
+    const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+      await API.get<JSONObject>({
+        url: URL.fromString(APP_API_URL.toString()).addRoute(
+          PERMISSION_SNAPSHOT_ROUTE,
+        ),
+        headers: projectId ? { tenantid: projectId } : {},
+        options: {
+          timeout: PermissionSnapshotRefresh.FETCH_TIMEOUT_IN_MS,
+        },
+      });
+
+    // A page a proxy answered with is no answer of the route.
+    if (
+      response instanceof HTTPErrorResponse ||
+      !response.isSuccess() ||
+      response.isText
+    ) {
+      return null;
+    }
+
+    const answer: unknown = response.data;
+
+    return answer && typeof answer === "object" && !Array.isArray(answer)
+      ? (answer as JSONObject)
+      : null;
   }
 
   // A permission header's snapshot, or null when it is not one.

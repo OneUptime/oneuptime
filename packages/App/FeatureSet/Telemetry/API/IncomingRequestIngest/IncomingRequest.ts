@@ -12,6 +12,7 @@ import Express, {
   OneUptimeRequest,
   RequestHandler,
 } from "Common/Server/Utils/Express";
+import { QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS } from "Common/Server/Infrastructure/QueueUnavailable";
 import Response from "Common/Server/Utils/Response";
 import TelemetryQueueService from "../../Services/Queue/TelemetryQueueService";
 import { ingestMetricsMiddleware } from "../../Middleware/IngestRequestMetrics";
@@ -220,6 +221,7 @@ const processIncomingRequest: RequestHandler = async (
         // What failed is logged where it failed (TelemetryQueueService).
         throw new ServiceUnavailableException(
           INCOMING_REQUEST_NOT_QUEUED_MESSAGE,
+          QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS,
         );
       }
     }

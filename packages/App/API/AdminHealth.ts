@@ -1667,10 +1667,10 @@ router.get(
  * The background jobs that failed in the last hour, by queue and name, with
  * when each first and last failed and why it last did (#12932,
  * AdminHealthJobFailures) - the jobs that remove themselves when done too.
- * Every edition: the Community Edition has no Background Queues page, and
- * "which job keeps failing, and why?" is every operator's question. Never
- * a job's data. A master admin's session only, as /scheduled-jobs: the
- * Health overview is its reader.
+ * Every edition: the Community Edition has no queue dashboard, and "which
+ * job keeps failing, and why?" is every operator's question. Never a job's
+ * data. A master admin's session only, as /scheduled-jobs: Health >
+ * Background Queues is its reader (#13558).
  */
 router.get(
   "/job-failures",
@@ -2248,11 +2248,11 @@ export async function readProbeFleetDiagnostics(): Promise<ProbeFleetDiagnostics
 }
 
 /*
- * The release a global probe last reported, as Health > Global Probes
- * shows it: Probe.reportedVersion's release, falling back to
- * Probe.probeVersion for a probe from before 17.1.0.
+ * The release a global probe itself reported: Probe.reportedVersion's
+ * release, or the text a build that is no release sent; null when it never
+ * reported one.
  */
-function getProbeRelease(probe: Probe): string | null {
+export function getReportedProbeRelease(probe: Probe): string | null {
   const reported: string =
     typeof probe.reportedVersion === "string"
       ? probe.reportedVersion.trim()
@@ -2262,7 +2262,19 @@ function getProbeRelease(probe: Probe): string | null {
     return ProbeReportedVersionUtil.getRelease(reported) || reported;
   }
 
-  return probe.probeVersion?.toString()?.trim() || null;
+  return null;
+}
+
+/*
+ * The release a global probe last reported, falling back to
+ * Probe.probeVersion for a probe from before 17.1.0.
+ */
+function getProbeRelease(probe: Probe): string | null {
+  return (
+    getReportedProbeRelease(probe) ||
+    probe.probeVersion?.toString()?.trim() ||
+    null
+  );
 }
 
 /*
@@ -2682,7 +2694,12 @@ async function readGlobalProbeFleet(): Promise<Array<FleetGlobalProbe> | null> {
         devicePollsLateSince: toIsoOrNull(probe.devicePollsLateSince),
         devicePollsLastLateAt: toIsoOrNull(probe.devicePollsLastLateAt),
         devicePollsLastLateDueAt: toIsoOrNull(probe.devicePollsLastLateDueAt),
-        version: getProbeRelease(probe),
+        /*
+         * Only what it reported: the release Health > Global Probes marks
+         * against this server's (#13123), never Probe.probeVersion, a label
+         * no probe sets, 1.0.0 unless someone typed one.
+         */
+        version: getReportedProbeRelease(probe),
         ...InstallationFleetUtil.getProbeReplicas(
           replicasOf.get(id) || [],
           now,

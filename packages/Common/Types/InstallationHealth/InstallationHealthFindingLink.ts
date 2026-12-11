@@ -16,11 +16,11 @@ import { TelemetryIngestLossReason } from "../Telemetry/TelemetryIngestLossReaso
  * offered a license where the admin looked for what was wrong.
  *
  * Two of them now draw, on every edition, what some findings need: the
- * PostgreSQL page its lock waits, the Background Queues page why jobs
- * failed. Where the Enterprise Edition's dashboard is not drawn, a title
- * links one of these pages only for the findings it draws, whose fixes
- * name what to read there; every other finding's title is no link, and
- * its words, fix and guide say the rest. Where the dashboard is drawn,
+ * PostgreSQL page its lock waits, the Background Queues page the jobs that
+ * failed and why (#13558). Where the Enterprise Edition's dashboard is not
+ * drawn, a title links one of these pages only for the findings it draws,
+ * whose fixes name what to read there; every other finding's title is no
+ * link, and its words, fix and guide say the rest. Where the dashboard is drawn,
  * every title links its page, as it did.
  *
  * The Admin Dashboard's FindingLink reads it with the plugins its build
@@ -63,8 +63,9 @@ export const ENTERPRISE_HEALTH_PAGES: ReadonlyArray<EnterpriseHealthPage> = [
   {
     path: INSTALLATION_HEALTH_ADMIN_PATHS.queues,
     plugin: "HealthQueues",
-    // Under Why jobs failed.
+    // Under Background jobs that failed (#13558), and under Why jobs failed.
     drawnOnEveryEdition: [
+      InstallationHealthFindingId.BackgroundJobsFailing,
       InstallationHealthFindingId.QueueBacklog,
       `${InstallationHealthFindingId.TelemetryLost}-${TelemetryIngestLossReason.BodyExpired}`,
     ],

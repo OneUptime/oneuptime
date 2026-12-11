@@ -6,8 +6,11 @@ import {
 } from "../../../FeatureSet/APIReference/Utils/Navigation";
 import {
   buildRenderContext,
+  CachedSearchIndexPayload,
   clearNavigationCaches,
   getNavigationForLanguage,
+  getSearchIndexForLanguage,
+  getSearchIndexPayloadForLanguage,
   ReferenceRenderContext,
 } from "../../../FeatureSet/APIReference/Utils/RenderContext";
 import { ExpressRequest } from "Common/Server/Utils/Express";
@@ -180,17 +183,18 @@ describe("buildRenderContext", () => {
     expect(context.pager.next?.slug).toBe("authentication");
   });
 
-  it("indexes every navigable page for the palette", () => {
+  it("indexes every navigable page for the palette without attaching it to every page context", () => {
     const context: ReferenceRenderContext = buildRenderContext(
       requestFor("en", "introduction"),
     );
 
-    expect(context.searchIndex.length).toBe(
+    expect("searchIndex" in context).toBe(false);
+    expect(getSearchIndexForLanguage("en").length).toBe(
       flattenNavigation(context.navSections).length,
     );
   });
 
-  it("builds the navigation once per language, not once per request", () => {
+  it("builds the navigation and search index once per language, not once per request", () => {
     /*
      * Building it instantiates every documented model. Doing that on every
      * request would put that cost in front of every page load.
@@ -203,7 +207,18 @@ describe("buildRenderContext", () => {
     );
 
     expect(second.navSections).toBe(first.navSections);
-    expect(second.searchIndex).toBe(first.searchIndex);
+    expect(getSearchIndexForLanguage("en")).toBe(
+      getSearchIndexForLanguage("en"),
+    );
+
+    const firstPayload: CachedSearchIndexPayload =
+      getSearchIndexPayloadForLanguage("en");
+    const secondPayload: CachedSearchIndexPayload =
+      getSearchIndexPayloadForLanguage("en");
+
+    expect(secondPayload).toBe(firstPayload);
+    expect(firstPayload.gzip.length).toBeLessThan(firstPayload.body.length);
+    expect(firstPayload.hash).toMatch(/^[A-Za-z0-9_-]{32}$/);
   });
 
   it("holds a separate navigation per language", () => {

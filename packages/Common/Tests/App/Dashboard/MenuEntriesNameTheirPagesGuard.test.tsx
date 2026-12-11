@@ -835,6 +835,62 @@ describe("the Admin Dashboard's menu", () => {
     expect(health).toContain('title: "OneUptime Health",');
   });
 
+  /*
+   * Its side menu names each page as the page is titled (#13562): the
+   * landing page's entry said Instance Overview over a page titled
+   * Overview. Read from the sources: each page's <HealthPage title> (a
+   * text, or the title of the page's own copy) for its route, and each
+   * entry's title for the route it opens.
+   */
+  test("OneUptime Health's side menu names each page as the page is titled", () => {
+    const healthPages: string = path.join(ADMIN_DASHBOARD, "Pages/Health");
+    const titles: Map<string, Array<string>> = new Map();
+
+    for (const file of fs.readdirSync(healthPages)) {
+      const source: string = fs.readFileSync(
+        path.join(healthPages, file),
+        "utf8",
+      );
+
+      for (const page of source.matchAll(
+        /<HealthPage\s+title=(?:"([^"]+)"|\{(\w+)\.title\})\s+currentRoute=\{RouteMap\[PageMap\.([A-Z_]+)\]/g,
+      )) {
+        const title: string | undefined =
+          page[1] ??
+          new RegExp(
+            `const ${page[2]}\\b[\\s\\S]*?\\btitle: translationKey\\("([^"]+)"\\)`,
+          ).exec(source)?.[1];
+
+        titles.set(page[3] as string, [
+          ...(titles.get(page[3] as string) || []),
+          title || `(no title in ${file})`,
+        ]);
+      }
+    }
+
+    const entries: Array<{ page: string; entry: string }> = Array.from(
+      fs
+        .readFileSync(path.join(healthPages, "SideMenu.tsx"), "utf8")
+        .matchAll(
+          /\btitle: "([^"]+)",\s+to: RouteUtil\.populateRouteParams\(\s*RouteMap\[PageMap\.([A-Z_]+)\]/g,
+        ),
+    ).map((match: RegExpMatchArray): { page: string; entry: string } => {
+      return { page: match[2] as string, entry: match[1] as string };
+    });
+
+    // Every page of it, each an entry: the menu is its only way in.
+    expect(entries).toHaveLength(19);
+    expect(
+      entries.map((entry: { page: string; entry: string }) => {
+        return { ...entry, titled: titles.get(entry.page) };
+      }),
+    ).toEqual(
+      entries.map((entry: { page: string; entry: string }) => {
+        return { ...entry, titled: [entry.entry] };
+      }),
+    );
+  });
+
   test("no page of it is titled Admin Settings, in any language", () => {
     for (const language of LANGUAGES) {
       const words: Record<string, unknown> = readJson(

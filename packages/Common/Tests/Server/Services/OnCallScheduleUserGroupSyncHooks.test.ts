@@ -42,6 +42,16 @@ const BOB: ObjectID = new ObjectID("f0000000-0000-4000-8000-0000000000b1");
 const GROUP_ID: ObjectID = new ObjectID("f0000000-0000-4000-8000-0000000000c1");
 
 // The steps of a refresh, in order.
+/*
+ * The schedule service's steps the suite stands in are private, and
+ * jest.spyOn names only public methods: their spies go through this view of
+ * them, each typed as it is declared.
+ */
+interface ScheduleServiceSteps {
+  getSingleAttachedPolicyId: (typeof OnCallDutyPolicyScheduleService)["getSingleAttachedPolicyId"];
+  sendNotificationToUserOnScheduleHandoff: (typeof OnCallDutyPolicyScheduleService)["sendNotificationToUserOnScheduleHandoff"];
+}
+
 let steps: Array<string>;
 let requested: Array<Array<string>>;
 
@@ -108,16 +118,16 @@ beforeEach(() => {
   }) as never);
   jest
     .spyOn(
-      OnCallDutyPolicyScheduleService as never,
+      OnCallDutyPolicyScheduleService as unknown as ScheduleServiceSteps,
       "getSingleAttachedPolicyId",
     )
-    .mockResolvedValue(undefined as never);
+    .mockResolvedValue(undefined);
   jest
     .spyOn(
-      OnCallDutyPolicyScheduleService as never,
+      OnCallDutyPolicyScheduleService as unknown as ScheduleServiceSteps,
       "sendNotificationToUserOnScheduleHandoff",
     )
-    .mockResolvedValue(undefined as never);
+    .mockResolvedValue(undefined);
   jest
     .spyOn(OnCallDutyPolicyScheduleService, "updateOneById")
     .mockImplementation((async () => {
@@ -192,10 +202,7 @@ describe("a deleted schedule's user groups drop its people", () => {
     schedule.projectId = PROJECT_ID;
 
     jest
-      .spyOn(
-        OnCallDutyPolicyScheduleService as never,
-        "findRowsAndHoldDeleteToThem",
-      )
+      .spyOn(OnCallDutyPolicyScheduleService, "findRowsAndHoldDeleteToThem")
       .mockResolvedValue([schedule] as never);
     jest
       .spyOn(OnCallDutyPolicyTimeLogService, "endTimeForSchedule")
@@ -257,10 +264,7 @@ describe("a deleted schedule's user groups drop its people", () => {
 
   test("finding them failing never stops the delete", async () => {
     jest
-      .spyOn(
-        OnCallDutyPolicyScheduleService as never,
-        "findRowsAndHoldDeleteToThem",
-      )
+      .spyOn(OnCallDutyPolicyScheduleService, "findRowsAndHoldDeleteToThem")
       .mockResolvedValue([] as never);
     jest
       .spyOn(WorkspaceUserGroupService, "findIdsFollowingSchedules")

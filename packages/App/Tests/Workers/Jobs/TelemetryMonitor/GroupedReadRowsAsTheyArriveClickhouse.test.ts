@@ -8,6 +8,7 @@ import AggregateBy from "Common/Server/Types/AnalyticsDatabase/AggregateBy";
 import { ClickhouseRowsRead } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseReadResult";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
 import StatementGenerator from "Common/Server/Utils/AnalyticsDatabase/StatementGenerator";
+import { EventLoopBudget } from "Common/Server/Utils/EventLoop";
 import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import AggregationInterval from "Common/Types/BaseDatabase/AggregationInterval";
@@ -338,7 +339,10 @@ async function streamedReadsDuring(
   }
 }
 
-async function rowsOf(statement: string): Promise<{
+async function rowsOf(
+  statement: string,
+  budget?: EventLoopBudget,
+): Promise<{
   rows: Array<JSONObject>;
   read: ClickhouseRowsRead;
 }> {
@@ -348,6 +352,7 @@ async function rowsOf(statement: string): Promise<{
     onRow: (row: JSONObject): void => {
       rows.push(row);
     },
+    ...(budget ? { budget } : {}),
   });
 
   return { rows, read };
@@ -533,6 +538,81 @@ integration("A grouped metric query's rows, read as they stream in", () => {
       expect((error as ClickHouseError).type).toBe(
         "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO",
       );
+    });
+
+    test("the same when event-loop hand-backs pause reading while ClickHouse drops the socket (#11983)", async () => {
+      /*
+       * A 1 ms budget forces EventLoopBudget.handBack() mid-stream so Node's
+       * HTTP parser finishes pushing the trailing __exception__ block and
+       * destroys IncomingMessage with ECONNRESET ("aborted") before the
+       * next iterator pull. Every iteration must still recover the exact
+       * ClickHouseError, never a raw ECONNRESET or ServiceUnavailableException.
+       */
+      for (let attempt: number = 0; attempt < 20; attempt++) {
+        const error: unknown = await failureOf(() => {
+          return rowsOf(
+            "SELECT number AS value, throwIf(number = 50000, 'boom after rows') AS t FROM numbers(100000) SETTINGS max_block_size = 1000",
+            new EventLoopBudget(1),
+          );
+        });
+
+        expectClickHouseError(error, "395");
+        expect((error as ClickHouseError).type).toBe(
+          "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO",
+        );
+      }
+    });
+
+    test("the same over gzip-compressed responses, as production runs (#11983)", async () => {
+      const url: URL = new URL(endpoint!);
+      const gzipOptions: ClickHouseClientConfigOptions = {
+        url: `${url.protocol}//${url.host}`,
+        username: decodeURIComponent(url.username) || "default",
+        password: decodeURIComponent(url.password),
+        database: database,
+        request_timeout: 120000,
+        compression: { request: false, response: true },
+      };
+      const gzipDb: ClickhouseDatabase = new ClickhouseDatabase(gzipOptions);
+      const gzipClient: ClickhouseClient = await gzipDb.connect(gzipOptions);
+      const savedDb: ClickhouseDatabase = MetricService.database;
+      const savedClient: ClickhouseClient | null = MetricService.databaseClient;
+
+      MetricService.database = gzipDb;
+      MetricService.databaseClient = gzipClient;
+
+      try {
+        // Normal gzipped query matches FORMAT JSON row for row.
+        const healthyStatement: string =
+          "SELECT number AS value, hex(MD5(toString(number))) AS pad FROM numbers(5000)";
+        const streamed: { rows: Array<JSONObject>; read: ClickhouseRowsRead } =
+          await rowsOf(healthyStatement);
+        expect(streamed.read.rowCount).toBe(5000);
+        expect(streamed.rows).toEqual(await documentRowsOf(healthyStatement));
+
+        /*
+         * Large enough (~9 MB uncompressed) that ClickHouse flushes gzip
+         * blocks before hitting throwIf, then writes the gzipped
+         * __exception__ block and closes TCP without the chunked terminator.
+         */
+        const failingStatement: string =
+          "SELECT number AS value, hex(MD5(toString(number))) AS pad, throwIf(number = 200000, 'boom after rows') AS t FROM numbers(300000) SETTINGS max_block_size = 1000";
+
+        for (let attempt: number = 0; attempt < 5; attempt++) {
+          const error: unknown = await failureOf(() => {
+            return rowsOf(failingStatement, new EventLoopBudget(1));
+          });
+
+          expectClickHouseError(error, "395");
+          expect((error as ClickHouseError).type).toBe(
+            "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO",
+          );
+        }
+      } finally {
+        MetricService.database = savedDb;
+        MetricService.databaseClient = savedClient;
+        await gzipDb.disconnect();
+      }
     });
 
     test("the same under a time limit, which waits for the end of the query", async () => {

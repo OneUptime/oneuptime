@@ -178,7 +178,7 @@ OneUptime が読み取るのは、Pod のメタデータ、ラベル、イメー
 
 OneUptime は 5 分ごとに、接続された各 Docker / Podman ホストのコンテナーを同じ方法でイメージにより分類し、その名前と Compose、Swarm、Testcontainers のラベルでまとめて絞り込みます。実行するコマンドで判断することはありません (後述)。1 つの Compose サービス (Compose のプロジェクトとサービスのラベルによる) や 1 つの Swarm サービスのコンテナーは、複数のメンバーを持つ 1 つのデータベースになり、そのワークロードはそのサービスです (`Compose service/<project>-<service>`、`Swarm service/<service>`)。それ以外のコンテナーは、正確な名前 (`Container/<name>`) でそれぞれ別のデータベースになるため、`redis-6379` と `redis-6380` は 2 つのままです。Testcontainers、`docker compose run` による使い捨ての実行、kubelet が Docker ノード上で実行するコンテナー (Kubernetes の検出で Pod として見つかります)、10 分未満しか動いていないコンテナーは、データベースになりません。コンテナーの経過時間は稼働時間なので、すでにそれだけ動いているコンテナーは、エージェントのインストール後の最初の実行でデータベースになります。**インスタンス** は実行中のコンテナーを数え、各コンテナーのページからはそのデータベースへリンクします (**Open database**)。同じ名前で 2 回登録されたホストは、最も最近確認された登録を通じて 1 回だけ読み取られます。
 
-エージェントは、`otel-collector-config.yaml` がそれらのラベルをコピーするようになると (`container_labels_to_metric_labels`)、各コンテナーのメトリクスと一緒にラベルを送信します。古い Docker / Podman エージェントはこれを行いません。更新してください。そうしないと、Testcontainers の実行や使い捨ての実行も含め、すべてのコンテナーがそれぞれ別のデータベースになります。
+エージェントは、`otel-collector-config.yaml` がそれらのラベルをコピーするようになると (`container_labels_to_resource_attributes`)、各コンテナーのメトリクスと一緒にラベルを送信します。古い Docker / Podman エージェントはこれを行いません。更新してください。そうしないと、Testcontainers の実行や使い捨ての実行も含め、すべてのコンテナーがそれぞれ別のデータベースになります。
 
 Kubernetes と違い、コンテナーのコマンドラインは読み取られません (シークレットを含む可能性があるため、エージェントは送信しません)。そのため、データベースイメージの長時間動くクライアントやデバッグ用のコンテナー (`sleep infinity`、`psql` や `redis-cli` のループ) は、10 分間動くとデータベースになります。不要ならアーカイブしてください。人がアーカイブしたデータベースはアーカイブされたままです。そのままにしておくと、コンテナーが停止してから 7 日後に [自動的にアーカイブ](#ライフサイクルアーカイブ保持期間) されます。
 
@@ -431,7 +431,7 @@ sudo systemctl enable --now oneuptime-database-agent
 
 ## AI エージェント
 
-Database Agent の `docker-compose.yml` は **データベース AI エージェント** (`oneuptime-database-ai-agent` サービス、イメージ `oneuptime/resource-ai-agent:release`) も実行します。OneUptime AI がこのデータベースのインシデントやアラートを調査する間、エージェントに診断 (`db sessions --limit 20`、`db long-queries --min-seconds 30`、`db locks`、`db replication`、`db settings work_mem`) を依頼し、許可した場合に限り修正を適用します。修正とは、実行中のクエリを 1 つキャンセルするか、セッションを 1 つ終了することです。`db` は SQL ではありません。各コマンドは固定カタログの 1 つの操作で、エージェントがエンジン自身のドライバーを通じて、すべてのステートメントに時間制限のある読み取り専用のセッションで実行します。OneUptime AI が SQL、Redis のコマンド、MongoDB のシェルコードを書くことはなく、クエリのテキストはすべてのリテラルが `?` に置き換えられた状態で返されます。
+Database Agent の `docker-compose.yml` は **データベース AI エージェント** (`oneuptime-database-ai-agent` サービス、イメージ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) も実行します。OneUptime AI がこのデータベースのインシデントやアラートを調査する間、エージェントに診断 (`db sessions --limit 20`、`db long-queries --min-seconds 30`、`db locks`、`db replication`、`db settings work_mem`) を依頼し、許可した場合に限り修正を適用します。修正とは、実行中のクエリを 1 つキャンセルするか、セッションを 1 つ終了することです。`db` は SQL ではありません。各コマンドは固定カタログの 1 つの操作で、エージェントがエンジン自身のドライバーを通じて、すべてのステートメントに時間制限のある読み取り専用のセッションで実行します。OneUptime AI が SQL、Redis のコマンド、MongoDB のシェルコードを書くことはなく、クエリのテキストはすべてのリテラルが `?` に置き換えられた状態で返されます。
 
 - **AI 調査はデフォルトで有効です**。エージェントが接続すると、OneUptime AI はこれを使ってこのデータベースのインシデントやアラートを調査し、データベースの **概要** にエージェントの状態が表示されます。止めるには、エージェントを実行している場所で `ONEUPTIME_AI_INVESTIGATION=false` を設定する (AI エージェントのページの **AI に許可する操作** の下にある **変更** で方法が表示されます) か、エージェントを省きます。
 - PostgreSQL、MySQL (と MariaDB、Percona Server)、Redis (と Valkey、KeyDB、Dragonfly)、MongoDB に対応しています。SQL Server、Oracle、Elasticsearch / OpenSearch、Memcached では何も実行せず、そのことをデータベースの **AI → AI エージェント** ページに表示します。

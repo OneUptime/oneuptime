@@ -29,6 +29,15 @@ import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 
 /*
+ * TableHealthIngest's steps these cases stand in for, as it declares them:
+ * private, and jest.spyOn names public methods only.
+ */
+interface TableHealthIngestSteps {
+  writeMetricRows: (typeof TableHealthIngest)["writeMetricRows"];
+  writeNewPersonalDataColumns: (typeof TableHealthIngest)["writeNewPersonalDataColumns"];
+}
+
+/*
  * THE TABLES A DATABASE KEEPS REFUSING, CARRIED FROM ONE COLLECTION TO THE
  * NEXT (#9541).
  *
@@ -87,10 +96,16 @@ describe("a collection's snapshot, written down", () => {
     jest.spyOn(DataAssetService, "findAllBy").mockResolvedValue([] as never);
     jest.spyOn(MonitorMetricUtil, "getRetentionDays").mockResolvedValue(30);
     jest
-      .spyOn(TableHealthIngest as never, "writeMetricRows")
+      .spyOn(
+        TableHealthIngest as unknown as TableHealthIngestSteps,
+        "writeMetricRows",
+      )
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(TableHealthIngest as never, "writeNewPersonalDataColumns")
+      .spyOn(
+        TableHealthIngest as unknown as TableHealthIngestSteps,
+        "writeNewPersonalDataColumns",
+      )
       .mockResolvedValue(undefined as never);
     jest
       .spyOn(DataStoreService, "updateColumnsByIdWithoutHooks")

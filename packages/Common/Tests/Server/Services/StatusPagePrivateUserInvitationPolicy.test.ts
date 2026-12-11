@@ -6,9 +6,12 @@ import { EncryptionSecret } from "../../../Server/EnvironmentConfig";
 import MailService from "../../../Server/Services/MailService";
 import { Service } from "../../../Server/Services/StatusPagePrivateUserService";
 import StatusPageService from "../../../Server/Services/StatusPageService";
+import EmptyResponseData from "../../../Types/API/EmptyResponse";
 import Hostname from "../../../Types/API/Hostname";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Protocol from "../../../Types/API/Protocol";
 import Email from "../../../Types/Email";
+import EmailMessage from "../../../Types/Email/EmailMessage";
 import EmailTemplateType from "../../../Types/Email/EmailTemplateType";
 import HashedString from "../../../Types/HashedString";
 import ObjectID from "../../../Types/ObjectID";
@@ -83,9 +86,9 @@ describe("StatusPagePrivateUserService invitation login policy", () => {
   let service: TestService;
   let user: StatusPagePrivateUser;
   let statusPage: StatusPage;
-  let update: jest.SpyInstance;
-  let sendMail: jest.SpyInstance;
-  let findStatusPage: jest.SpyInstance;
+  let update: jest.Spied<typeof service.updateOneById>;
+  let sendMail: jest.Spied<typeof MailService.sendMail>;
+  let findStatusPage: jest.Spied<typeof StatusPageService.findOneById>;
 
   beforeEach(() => {
     jest.useFakeTimers();
@@ -113,14 +116,14 @@ describe("StatusPagePrivateUserService invitation login policy", () => {
     user.email = new Email("private-user@example.com");
     user.isSsoUser = false;
 
-    update = getJestSpyOn(service, "updateOneById").mockResolvedValue(1);
-    sendMail = getJestSpyOn(MailService, "sendMail").mockResolvedValue(
-      undefined,
-    );
-    findStatusPage = getJestSpyOn(
-      StatusPageService,
-      "findOneById",
-    ).mockResolvedValue(statusPage);
+    update = jest.spyOn(service, "updateOneById").mockResolvedValue(1);
+    // The invitation is sent without waiting on its answer.
+    sendMail = jest
+      .spyOn(MailService, "sendMail")
+      .mockResolvedValue(new HTTPResponse<EmptyResponseData>(200, {}, {}));
+    findStatusPage = jest
+      .spyOn(StatusPageService, "findOneById")
+      .mockResolvedValue(statusPage);
     getJestSpyOn(StatusPageService, "getStatusPageURL").mockResolvedValue(
       STATUS_PAGE_URL,
     );
@@ -218,10 +221,9 @@ describe("StatusPagePrivateUserService invitation login policy", () => {
 
   test("the policy never asks the enterprise facade", async () => {
     installFakeEnterpriseModule();
-    const isFeatureActive: jest.SpyInstance = getJestSpyOn(
-      EnterpriseEdition,
-      "isFeatureActive",
-    );
+    const isFeatureActive: jest.Spied<
+      typeof EnterpriseEdition.isFeatureActive
+    > = jest.spyOn(EnterpriseEdition, "isFeatureActive");
     statusPage.requireSsoForLogin = true;
 
     await service.completeCreation(user);
@@ -239,10 +241,8 @@ describe("StatusPagePrivateUserService invitation login policy", () => {
 
     expect(sendMail).toHaveBeenCalledTimes(1);
     expect(update).toHaveBeenCalledTimes(1);
-    const invitation: {
-      vars: { tokenVerifyUrl: string };
-    } = sendMail.mock.calls[0]![0];
-    const resetUrl: string = invitation.vars.tokenVerifyUrl;
+    const invitation: EmailMessage = sendMail.mock.calls[0]![0];
+    const resetUrl: string = invitation.vars["tokenVerifyUrl"] as string;
     expect(resetUrl).toMatch(
       /^https:\/\/status\.example\.com\/reset-password\//,
     );

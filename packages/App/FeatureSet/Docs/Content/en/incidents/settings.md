@@ -680,7 +680,7 @@ An incident owner rule can belong to teams too: **Owning Teams**, under **More f
 
 **Incidents → Rules → Grouping Rules** (`/dashboard/{projectId}/incidents/settings/grouping-rules`) puts related incidents into one episode. When a database goes down and 20 monitors open incidents within five minutes, a rule can put all 20 into one episode that your team acknowledges and resolves together. **Alerts → Rules → Grouping Rules** does the same for alerts.
 
-**Start from a template.** A project with no grouping rules sees six ready-made rules in place of the empty list; once there are rules, **Create from Template** on the card opens the same six. **Add Rule** saves one in a single click — enabled, at the end of the list, and applying to every new incident. Edit it afterwards like any other rule.
+**Start from a template.** A project with no grouping rules sees seven ready-made rules in place of the empty list; once there are rules, **Create from Template** on the card opens the same seven. **Add Rule** saves one in a single click — enabled, at the end of the list, and applying to every new incident. Edit it afterwards like any other rule.
 
 | Template                                   | Groups                                                     | Time window |
 | ------------------------------------------ | ---------------------------------------------------------- | ----------- |
@@ -690,6 +690,7 @@ An incident owner rule can belong to teams too: **Owning Teams**, under **More f
 | **Group incidents on connected services**  | One episode for services that call each other on the Service Map | 30 minutes  |
 | **Group incidents by severity**            | One episode per severity                                   | 30 minutes  |
 | **Group repeats of the same incident**     | One episode per incident title, numbers and case ignored   | 1 hour      |
+| **Consolidate flapping incidents** | One episode per monitor with a 10-minute resolve delay and 30-minute reopen window | 30 minutes |
 
 **Or answer two questions.** **Create Custom Rule**, or the card's create button, opens a form that starts as a working rule:
 

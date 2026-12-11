@@ -456,7 +456,7 @@ describe("the answers a sender retries, and the ones it drops", () => {
     expect(response.headers.get("retry-after")).toBe("2");
   });
 
-  test("the queue failing is a 503, which a sender retries", async () => {
+  test("the queue failing is a 503 with Retry-After, which a sender retries", async () => {
     queue.addMetricIngestJob.mockRejectedValue(new Error("down") as never);
 
     const response: RouteResponse = await write(
@@ -465,6 +465,7 @@ describe("the answers a sender retries, and the ones it drops", () => {
     );
 
     expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("5");
   });
 
   test("basic_auth's password and the x-oneuptime-token header carry the key too", async () => {

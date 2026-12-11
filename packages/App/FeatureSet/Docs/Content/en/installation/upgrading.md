@@ -87,7 +87,7 @@ A new version brings your database up to date with migrations. When one fails, o
 @tab Docker Compose
 The app runs the migrations as it starts. Read its log, then restart OneUptime:
 ```bash
-npm run logs --services=app
+npm run logs -- app
 npm stop
 npm start
 ```
@@ -145,10 +145,9 @@ A minor release can carry breaking changes too, not only a major version. Each r
 | Where | When | Read from |
 | --- | --- | --- |
 | `npm run update` | Before it backs anything up, pulls an image or moves this folder's files. At a terminal it asks whether to go on, and `n` stops it with nothing changed. With nobody at the terminal, it goes on. | The list the release it updates to ships |
-| `helm upgrade` | In the notes Helm prints at the end of the upgrade. `helm upgrade --dry-run=server` with the same values prints them before anything changes. | The list the chart ships, from the release the app ran |
 | The edition label and OneUptime Health, in the Admin Dashboard | While a newer release is out | Each release's notes on GitHub, as the daily [update check](/docs/self-hosted/update-checks) reads them |
 
-`npm run update` and `helm upgrade` need no route to GitHub. These lists are new: when you update from a release that does not print them, read the notes of each release in between on [GitHub](https://github.com/OneUptime/oneuptime/releases).
+`npm run update` needs no route to GitHub. When you upgrade with Helm, or update from a release that does not print this list, read the notes of each release in between on [GitHub](https://github.com/OneUptime/oneuptime/releases).
 
 ### Settings whose default changed
 
@@ -2685,7 +2684,7 @@ Agent retired in OneUptime 12
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true
 ```

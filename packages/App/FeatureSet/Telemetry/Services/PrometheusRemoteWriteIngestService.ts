@@ -48,10 +48,11 @@ import CompatibleIngestService from "./CompatibleIngestService";
  *     PROMETHEUS_REMOTE_WRITE_MAX_ELEMENTS series, labels and samples;
  *   - 415 for a proto or a content coding this endpoint does not read, with
  *     Accept and Accept-Encoding saying what it does (2.0);
- *   - 503 when the queue cannot take it (a sender retries), and with a
- *     Retry-After when it was refused while OneUptime catches up
- *     (TelemetryIngestShedding, answerShed) - not a 429, which Prometheus
- *     drops unless queue_config's retry_on_http_429 is set.
+ *   - 503 with a Retry-After when the queue cannot take it (a sender
+ *     retries after the delay, #13079), and when it was refused while
+ *     OneUptime catches up (TelemetryIngestShedding, answerShed) - not a
+ *     429, which Prometheus drops unless queue_config's retry_on_http_429
+ *     is set.
  *
  * The key's own refusals come from the TelemetryIngest guard before the
  * body is read: 401 for a missing or unknown key, 403 for a used-up daily
@@ -208,15 +209,27 @@ export default class PrometheusRemoteWriteIngestService {
         ]);
 
       if (failure) {
-        if (failure.statusCode === 415) {
-          PrometheusRemoteWriteIngestService.unsupported(res, failure.message);
-          return;
-        }
-
-        PrometheusRemoteWriteIngestService.answer(
+        CompatibleIngestFailureMapper.answerFailure(
           res,
-          failure.statusCode,
-          failure.message,
+          failure,
+          (
+            response: ExpressResponse,
+            mapped: CompatibleIngestFailure,
+          ): void => {
+            if (mapped.statusCode === 415) {
+              PrometheusRemoteWriteIngestService.unsupported(
+                response,
+                mapped.message,
+              );
+              return;
+            }
+
+            PrometheusRemoteWriteIngestService.answer(
+              response,
+              mapped.statusCode,
+              mapped.message,
+            );
+          },
         );
         return;
       }

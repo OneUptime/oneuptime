@@ -657,13 +657,22 @@ describe("DatabaseService.checkCallerMayCreate", () => {
       "onCreatePermitted",
       "onCreateSuccess",
       "onCreateError",
-    ]) {
+    ] as const) {
+      // The hooks are protected, and jest.spyOn names public methods only.
       jest
-        .spyOn(service as never, hook as never)
-        .mockImplementation((async (): Promise<never> => {
+        .spyOn(
+          service as unknown as {
+            onBeforeCreate: PlainTimelineService["onBeforeCreate"];
+            onCreatePermitted: PlainTimelineService["onCreatePermitted"];
+            onCreateSuccess: PlainTimelineService["onCreateSuccess"];
+            onCreateError: PlainTimelineService["onCreateError"];
+          },
+          hook,
+        )
+        .mockImplementation(async (): Promise<never> => {
           hooks.push(hook);
           throw new Error(`${hook} must not run`);
-        }) as never);
+        });
     }
 
     await expect(

@@ -178,8 +178,9 @@ const {
  *     ONEUPTIME_KEEP_OLD_DEFAULTS keeps them: not after `npm start`, as they
  *     are choices to make, not faults. Its line is said in place of the
  *     server's finding on the same setting.
- *   - LOG_LEVEL in config.env at ERROR or OFF, which keeps warnings, or
- *     every line, out of the logs: a note (LogLevel.js, #12762).
+ *   - LOG_LEVEL or a service's own *_LOG_LEVEL in config.env at ERROR or
+ *     OFF, which keeps warnings, or every line, out of the logs: a note
+ *     (LogLevel.js, #12762, #13108).
  *   - Docker, and every service of this install: running and healthy, or
  *     which one is not, with the last lines of its log.
  *   - A service starting, or failing its health check, while it applies a
@@ -751,7 +752,8 @@ const sslConfigFindings = (settings) => {
  * generated secret that still holds config.example.env's placeholder, Let's
  * Encrypt account/contact configuration, and HTTP/2 turned off for HOST.
  */
-const configFindings = (settings, interfaces) => {
+const configFindings = (settings, interfaces, options) => {
+  const given = options || {};
   const findings = fromPreflight(
     pickedPortFindings(settings).concat(
       hostFindings(settings, interfaces),
@@ -918,11 +920,17 @@ const configFindings = (settings, interfaces) => {
     );
   }
 
-  return findings
+  const withConfig = findings
     .concat(http2Findings(settings))
-    .concat(day2ConfigFindings(settings))
-    .concat(logLevelFindings(settings, finding))
-    .concat(valueFindings(settings));
+    .concat(day2ConfigFindings(settings));
+
+  return (
+    given.includeLogLevel === false
+      ? withConfig
+      : withConfig.concat(
+          logLevelFindings(settings, finding, { services: given.services }),
+        )
+  ).concat(valueFindings(settings));
 };
 
 const LOOPBACK_HOSTNAMES = ["localhost", "127.0.0.1", "::1"];
@@ -1286,7 +1294,7 @@ const serviceFindings = (services, containers, logsOf, settings) => {
     const container = containers.find((entry) => {
       return entry.Service === service;
     });
-    const logFix = `Read the lines above. For more, run npm run logs --services=${service}.`;
+    const logFix = `Read the lines above. For more, run npm run logs -- ${service}.`;
 
     if (!container) {
       findings.push(
@@ -2664,7 +2672,7 @@ const run = async (options) => {
       : [];
   };
 
-  add(configFindings(settings, interfaces));
+  add(configFindings(settings, interfaces, { includeLogLevel: false }));
 
   // The file of your own certificate authorities, as npm start checks it (#12974).
   add(
@@ -2745,6 +2753,7 @@ const run = async (options) => {
       return entry.level === "stop";
     });
   // The install's services, those whose container runs, and of those the ones that pass their health check.
+  let composeServices = null;
   let serviceNames = [];
   let runningServices = [];
   let healthyServices = [];
@@ -2762,6 +2771,19 @@ const run = async (options) => {
       "--format",
       "json",
     ]);
+
+    if (succeeded(services)) {
+      const parsedServices = String(services.stdout || "")
+        .split("\n")
+        .map((line) => {
+          return line.trim();
+        })
+        .filter(Boolean);
+
+      if (parsedServices.length > 0) {
+        composeServices = parsedServices;
+      }
+    }
 
     if (succeeded(services) && succeeded(containers)) {
       const parsedContainers = containersOf(containers.stdout).map((entry) => {
@@ -2960,6 +2982,19 @@ const run = async (options) => {
       return entry.level === "fix";
     });
   }
+
+  /*
+   * LOG_LEVEL and each active service's own *_LOG_LEVEL in config.env
+   * (LogLevel.js, #12762, #13108), read for the services in this Compose
+   * project (or, when Docker did not list them, docker-compose.yml's plus
+   * any scale overlay tiers enabled by COMPOSE_FILE and COMPOSE_PROFILES).
+   */
+  add(
+    logLevelFindings(settings, finding, {
+      services: composeServices,
+      env: filesEnv,
+    }),
+  );
 
   /*
    * OneUptime at the ingress, then what the server says of itself: asked

@@ -11,6 +11,7 @@ import {
 } from "../AnalyticsDatabase/ClickhouseGrowth";
 import { readClickhousePartitionFootprint } from "../AnalyticsDatabase/ClickhousePartitionFootprint";
 import logger from "../Logger";
+import { withTimeout } from "../Timeout";
 import {
   getInstanceCapacitySeriesKey,
   readInstanceCapacityTrendsOrNone,
@@ -105,32 +106,6 @@ function getClickhouseClient(): ClickhouseClient | null {
   );
 }
 
-async function readWithin<T>(read: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-
-  try {
-    return await Promise.race([
-      read,
-      new Promise<T>(
-        (_resolve: (value: T) => void, reject: (error: Error) => void) => {
-          timer = setTimeout(() => {
-            reject(
-              new Error(
-                `ClickHouse's partitions did not answer within ${timeoutMs}\u00A0ms.`,
-              ),
-            );
-          }, timeoutMs);
-          timer.unref?.();
-        },
-      ),
-    ]);
-  } finally {
-    if (timer) {
-      clearTimeout(timer);
-    }
-  }
-}
-
 // The partitions, read now and kept: null when they cannot be read.
 async function readPartitionsFromClickhouse(
   nowMs: number,
@@ -143,10 +118,15 @@ async function readPartitionsFromClickhouse(
     }
 
     const partitions: Array<ClickhousePartitionFootprint> = (
-      await readWithin(
-        readClickhousePartitionFootprint(client),
-        PARTITIONS_READ_TIMEOUT_MS,
-      )
+      await withTimeout({
+        what: "ClickHouse's partitions",
+        timeoutInMs: PARTITIONS_READ_TIMEOUT_MS,
+        run: (signal: AbortSignal) => {
+          return readClickhousePartitionFootprint(client, {
+            abortSignal: signal,
+          });
+        },
+      })
     ).partitions;
 
     lastPartitions = { readAtMs: nowMs, partitions: partitions };

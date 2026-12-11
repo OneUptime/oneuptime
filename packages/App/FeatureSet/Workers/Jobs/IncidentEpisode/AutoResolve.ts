@@ -25,7 +25,10 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import { StateListType } from "Common/Utils/StateOrder";
-import { EPISODE_RESOLVED_ALL_INCIDENTS_RESOLVED } from "Common/Utils/Monitor/StatusChangeNotes";
+import {
+  EPISODE_ACKNOWLEDGED_ALL_INCIDENTS_ACKNOWLEDGED,
+  EPISODE_RESOLVED_ALL_INCIDENTS_RESOLVED,
+} from "Common/Utils/Monitor/StatusChangeNotes";
 
 /*
  * Open incident episodes resolve themselves once every incident in them is
@@ -61,6 +64,7 @@ export const INCIDENT_EPISODE_AUTO_RESOLVE: EpisodeAutoResolveKind = {
           projectId: true,
           incidentGroupingRuleId: true,
           allIncidentsResolvedAt: true,
+          currentIncidentStateId: true,
         },
         sort: {
           _id: SortOrder.Ascending,
@@ -78,6 +82,7 @@ export const INCIDENT_EPISODE_AUTO_RESOLVE: EpisodeAutoResolveKind = {
         projectId: episode.projectId || null,
         groupingRuleId: episode.incidentGroupingRuleId || null,
         allMembersResolvedAt: episode.allIncidentsResolvedAt || null,
+        currentStateId: episode.currentIncidentStateId || null,
       };
     });
   },
@@ -125,6 +130,7 @@ export const INCIDENT_EPISODE_AUTO_RESOLVE: EpisodeAutoResolveKind = {
         _id: true,
         order: true,
         projectId: true,
+        isAcknowledgedState: true,
         isResolvedState: true,
       },
       props: {
@@ -163,6 +169,14 @@ export const INCIDENT_EPISODE_AUTO_RESOLVE: EpisodeAutoResolveKind = {
       undefined, // No user - auto-resolved by system
       false, // Don't cascade to incidents - they're already resolved
       EPISODE_RESOLVED_ALL_INCIDENTS_RESOLVED,
+    );
+  },
+  acknowledgeEpisode: async (episodeId: ObjectID): Promise<void> => {
+    await IncidentEpisodeService.acknowledgeEpisode(
+      episodeId,
+      undefined, // No user - auto-acknowledged by system
+      false, // Don't cascade to incidents - they're already acknowledged
+      EPISODE_ACKNOWLEDGED_ALL_INCIDENTS_ACKNOWLEDGED,
     );
   },
   withEpisodeLock: async <T>(

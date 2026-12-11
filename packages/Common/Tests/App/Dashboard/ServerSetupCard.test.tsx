@@ -35,7 +35,9 @@ import { I18nextProvider } from "react-i18next";
  *     it - which the server keeps, for every browser;
  *   - Hide asks the server to hide it, and hides it at once even when the
  *     request fails;
- *   - its words in every Dashboard language, the count in each one's plural.
+ *   - its words in every Dashboard language, the count in each one's plural;
+ *   - Home loads its file, with the checklist it reads, only for a reader it
+ *     may draw for (#13475), so nobody else's first load carries them.
  */
 
 let mockBillingEnabled: boolean = false;
@@ -55,6 +57,7 @@ jest.mock("../../../UI/Config", () => {
   return mocked;
 });
 
+import LazyServerSetupCard from "../../../../App/FeatureSet/Dashboard/src/Components/ServerSetup/LazyServerSetupCard";
 import ServerSetupCard, {
   isServerSetupCardShown,
   SERVER_SETUP_CARD_COPY,
@@ -341,5 +344,84 @@ describe("where it is drawn", () => {
     expect(home.indexOf("<ServerSetupCard />")).toBeLessThan(
       home.indexOf("<GettingStarted"),
     );
+  });
+});
+
+/*
+ * Home draws the card through LazyServerSetupCard (#13475). The card and
+ * the checklist it reads - every check's rules, some 13 KiB of brotli - came
+ * with Home in the Dashboard's entry, which every page of the Dashboard
+ * loads before it draws, for everybody. Their file loads now only for a
+ * reader the card may draw for: a master admin, not on OneUptime Cloud.
+ * packages/Common/Scripts/first-load-budgets.js holds a project's home to
+ * leaving the checklist out.
+ */
+describe("as Home loads it", () => {
+  async function drawAsHome(): Promise<void> {
+    const instance: i18n = await instanceFor("en");
+
+    render(
+      <I18nextProvider i18n={instance}>
+        <LazyServerSetupCard />
+      </I18nextProvider>,
+    );
+    await flush();
+  }
+
+  test("a master admin of a self-hosted server sees it, once its file has loaded", async () => {
+    await drawAsHome();
+
+    expect(await screen.findByTestId("server-setup-card")).toBeVisible();
+    expect(screen.getByTestId("server-setup-card-title")).toHaveTextContent(
+      "This server is not finished: 3 things to set up",
+    );
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  test("anybody else loads none of it, and their page never asks", async () => {
+    jest.spyOn(UserUtil, "isMasterAdmin").mockReturnValue(false);
+
+    await drawAsHome();
+
+    expect(screen.queryByTestId("server-setup-card")).toBeNull();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  test("nor on OneUptime Cloud", async () => {
+    mockBillingEnabled = true;
+
+    await drawAsHome();
+
+    expect(screen.queryByTestId("server-setup-card")).toBeNull();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  test("Home imports it in the card's place, and it imports the card only when it loads it", () => {
+    const home: string = fs.readFileSync(
+      path.join(DASHBOARD_SRC, "Pages/Home/Home.tsx"),
+      "utf8",
+    );
+    const lazyCard: string = fs.readFileSync(
+      path.join(
+        DASHBOARD_SRC,
+        "Components/ServerSetup/LazyServerSetupCard.tsx",
+      ),
+      "utf8",
+    );
+
+    expect(home).toContain(
+      'import ServerSetupCard from "../../Components/ServerSetup/LazyServerSetupCard";',
+    );
+    expect(home).not.toContain(
+      'from "../../Components/ServerSetup/ServerSetupCard"',
+    );
+    // A type alone, which loads nothing, and the import() that loads the card.
+    expect(lazyCard.match(/"\.\/ServerSetupCard"/g)).toHaveLength(2);
+    expect(lazyCard).toContain(
+      'import type { ComponentProps } from "./ServerSetupCard";',
+    );
+    expect(lazyCard).toContain('return import("./ServerSetupCard");');
+    // No import that brings the checklist with it.
+    expect(lazyCard).not.toMatch(/from "[^"]*ServerSetupChecklist[^"]*"/);
   });
 });

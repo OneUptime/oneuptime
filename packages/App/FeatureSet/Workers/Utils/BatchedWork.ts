@@ -95,30 +95,33 @@ export interface ConcurrencyResult {
   started: number;
   // Items whose work threw, the expected errors among them.
   failed: number;
-  // Items never started because the deadline passed.
+  // Items never started because the deadline passed or shouldStop returned true.
   skippedAtDeadline: number;
 }
 
 /*
  * Runs `work` for each item with never more than `concurrency` running at
  * once. One item's failure is logged (or handed to onError) and never stops
- * the others. Once the deadline passes no more items start; those running
- * finish.
+ * the others. Once the deadline passes or `shouldStop` returns true no more
+ * items start; those running finish.
  *
  * Once every item is done, the ones that failed are told to the run's
  * report, "3 of 40 episodes failed, the first: ...", and the run ends as
  * failed (CronRunReport). Each caller used to count them and drop the count,
  * so a run whose every item failed, run after run, ended as one that went
  * fine, with each failure only in the log (#13052). The report is not
- * optional, so that no caller can drop it again. The items the deadline
- * left are not failures: the next run gets to them. Nor is an error
- * isExpected says is an outcome nobody can act on - a monitor paused since
- * its page was read - which onError still hears.
+ * optional, so that no caller can drop it again. The items left unstarted
+ * when the deadline passes or `shouldStop` returns true are not failures:
+ * the next run gets to them. Nor is an error isExpected says is an outcome
+ * nobody can act on - a monitor paused since its page was read - which
+ * onError still hears.
  */
 export async function forEachWithConcurrency<TItem>(data: {
   items: Array<TItem>;
   concurrency: number;
   deadline?: JobDeadline | undefined;
+  // Additional stop condition checked alongside `deadline` (e.g. losing a sweep lock).
+  shouldStop?: (() => boolean) | undefined;
   work: (item: TItem) => Promise<void>;
   onError?: ((item: TItem, error: unknown) => void) | undefined;
   // The run's report, as RunCron hands it to the run function.
@@ -141,7 +144,7 @@ export async function forEachWithConcurrency<TItem>(data: {
 
   const worker: () => Promise<void> = async (): Promise<void> => {
     while (next < data.items.length) {
-      if (data.deadline?.hasPassed()) {
+      if (data.deadline?.hasPassed() || data.shouldStop?.()) {
         return;
       }
 
@@ -172,8 +175,11 @@ export async function forEachWithConcurrency<TItem>(data: {
   };
 
   const workers: Array<Promise<void>> = [];
+  const normalizedConcurrency: number = Number.isNaN(data.concurrency)
+    ? 1
+    : Math.max(1, Math.floor(data.concurrency));
   const workerCount: number = Math.min(
-    Math.max(1, Math.floor(data.concurrency)),
+    normalizedConcurrency,
     data.items.length,
   );
 

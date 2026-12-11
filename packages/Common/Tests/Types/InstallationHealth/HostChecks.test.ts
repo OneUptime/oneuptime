@@ -158,7 +158,7 @@ const RESTARTING: Record<string, unknown> = reportFinding({
   id: "container-restarting",
   component: "app",
   title: "app restarted 6 times in the last hour.",
-  fix: "Run npm run logs --services=app to see why it stops.",
+  fix: "Run npm run logs -- app to see why it stops.",
   details: ["2026-12-06T07:58:00Z Error: connect ECONNREFUSED 10.0.0.4:5432"],
 });
 
@@ -219,7 +219,7 @@ describe("a report a doctor posts", () => {
           level: "fix",
           component: "app",
           title: "app restarted 6 times in the last hour.",
-          fix: "Run npm run logs --services=app to see why it stops.",
+          fix: "Run npm run logs -- app to see why it stops.",
         },
         {
           id: "disk-low",
@@ -503,7 +503,7 @@ describe("what a report found, on OneUptime Health", () => {
               level: "warn",
               component: "worker",
               title: "worker restarted twice in the last hour.",
-              fix: "Run npm run logs --services=worker.",
+              fix: "Run npm run logs -- worker.",
             }),
             RESTARTING,
             reportFinding({
@@ -528,7 +528,7 @@ describe("what a report found, on OneUptime Health", () => {
       title: "Seen from the host",
       words:
         INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.HostCheck].words,
-      fix: "Run npm run logs --services=app to see why it stops.",
+      fix: "Run npm run logs -- app to see why it stops.",
       values: {
         findings:
           "app restarted 6 times in the last hour. worker restarted twice in the last hour.",

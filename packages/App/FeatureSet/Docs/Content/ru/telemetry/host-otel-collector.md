@@ -1539,7 +1539,7 @@ exporters:
 
 ## ИИ-агент
 
-Коллектор отправляет то, что сообщает хост; **ИИ-агент хоста** позволяет OneUptime AI спрашивать сам хост, пока он расследует там инцидент или оповещение. Он выполняет команды только для чтения — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — и, только если вы это разрешите, применяет исправления, например перезапуск указанного юнита systemd. Это Linux-контейнер (образ `oneuptime/resource-ai-agent:release`) со своим установщиком, которому нужны Docker (системный движок, а не rootless Docker) и плагин Docker Compose:
+Коллектор отправляет то, что сообщает хост; **ИИ-агент хоста** позволяет OneUptime AI спрашивать сам хост, пока он расследует там инцидент или оповещение. Он выполняет команды только для чтения — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — и, только если вы это разрешите, применяет исправления, например перезапуск указанного юнита systemd. Это Linux-контейнер (образ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) со своим установщиком, которому нужны Docker (системный движок, а не rootless Docker) и плагин Docker Compose:
 
 ```bash
 curl -fsSL https://oneuptime.com/install/host-ai-agent -o install.sh
@@ -1602,6 +1602,7 @@ sudo bash install.sh
 ## Дальнейшие шаги
 
 :::cards
+- [Хосты без агента](/docs/telemetry/hosts-agentless): Опрашивайте хосты Linux, Windows, SNMP и BMC физических серверов с помощью зонда без установки агента.
 - [Мониторинг хостов](/docs/monitor/host-monitor): Оповещения по CPU, памяти, диску и процессам.
 - [Мониторинг журналов](/docs/monitor/logs-monitor): Оповещения по шаблонам в логах, например по неудачным входам в 5-минутном окне.
 - [Экспорт в CMDB](/docs/inventory/cmdb-sync): Передавайте атрибуты инвентаря в вашу CMDB.

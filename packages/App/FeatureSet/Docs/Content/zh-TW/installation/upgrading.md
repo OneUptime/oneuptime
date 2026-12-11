@@ -87,7 +87,7 @@ kubectl get pods -n <namespace>
 @tab Docker Compose
 應用程式會在啟動時執行遷移。請閱讀它的記錄，然後重新啟動 OneUptime：
 ```bash
-npm run logs --services=app
+npm run logs -- app
 npm stop
 npm start
 ```
@@ -145,10 +145,9 @@ npm run upgrade
 | 位置 | 時機 | 讀取來源 |
 | --- | --- | --- |
 | `npm run update` | 在它備份任何內容、拉取映像檔或移動此資料夾的檔案之前。在終端機上，它會詢問是否繼續，輸入 `n` 即可停止，且不會變更任何內容。終端機前沒有人時，它會繼續。 | 它要更新到的版本所附的清單 |
-| `helm upgrade` | 在 Helm 於升級結束時印出的說明中。以相同的 values 執行 `helm upgrade --dry-run=server`，會在任何內容變更之前印出它們。 | chart 所附的清單，從應用程式原本執行的版本起 |
 | 管理員儀表板中的版本標籤和 OneUptime 健康狀態 | 有較新的版本發布期間 | GitHub 上每個版本的版本資訊，由每日的 [更新檢查](/docs/self-hosted/update-checks) 讀取 |
 
-`npm run update` 和 `helm upgrade` 不需要能連到 GitHub。這些清單是新加入的：從不會印出它們的版本更新時，請在 [GitHub](https://github.com/OneUptime/oneuptime/releases) 上閱讀其間每個版本的版本資訊。
+`npm run update` 不需要能連到 GitHub。使用 Helm 升級，或從不會印出此清單的版本更新時，請在 [GitHub](https://github.com/OneUptime/oneuptime/releases) 上閱讀其間每個版本的版本資訊。
 
 ### 預設值已變更的設定
 
@@ -716,7 +715,7 @@ WHERE command LIKE '%idx_attribute_values%';
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true
 ```

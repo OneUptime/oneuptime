@@ -1181,9 +1181,9 @@ describe("MCP RouteHandler (stateless mode)", () => {
     });
 
     it("exposes nothing when OAuth is switched off: the endpoint then never sends that header", async () => {
-      const oauthOff: jest.SpyInstance = jest
+      const oauthOff: jest.Spied<typeof McpOAuthConfig.isEnabled> = jest
         .spyOn(McpOAuthConfig, "isEnabled")
-        .mockReturnValue(false) as unknown as jest.SpyInstance;
+        .mockReturnValue(false);
 
       try {
         for (const method of ["GET", "OPTIONS", "DELETE"]) {
@@ -1244,9 +1244,9 @@ describe("MCP RouteHandler (stateless mode)", () => {
           "X-Request-Id, WWW-Authenticate",
         );
 
-        const oauthOff: jest.SpyInstance = jest
+        const oauthOff: jest.Spied<typeof McpOAuthConfig.isEnabled> = jest
           .spyOn(McpOAuthConfig, "isEnabled")
-          .mockReturnValue(false) as unknown as jest.SpyInstance;
+          .mockReturnValue(false);
 
         try {
           const off: Response = await fetch(
@@ -1309,9 +1309,9 @@ describe("MCP RouteHandler (stateless mode)", () => {
     });
 
     it("tools/call without an API key is still an in-band isError tool result when OAuth is switched off", async () => {
-      const oauthOff: jest.SpyInstance = jest
+      const oauthOff: jest.Spied<typeof McpOAuthConfig.isEnabled> = jest
         .spyOn(McpOAuthConfig, "isEnabled")
-        .mockReturnValue(false) as unknown as jest.SpyInstance;
+        .mockReturnValue(false);
 
       try {
         const res: McpResult = await postMcp(portA, {

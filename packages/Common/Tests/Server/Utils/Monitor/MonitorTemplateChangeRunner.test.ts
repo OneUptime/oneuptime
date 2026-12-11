@@ -651,8 +651,9 @@ describe("asking for a change", () => {
   });
 
   test("a template's delete asks first whether a rule or a policy would refuse it, and who may delete templates", async () => {
-    const assertSpy: jest.Mock =
-      MonitorTemplateService.assertNothingProvisionsFrom as unknown as jest.Mock;
+    const assertSpy: jest.MockedFunction<
+      typeof MonitorTemplateService.assertNothingProvisionsFrom
+    > = jest.mocked(MonitorTemplateService.assertNothingProvisionsFrom);
     assertSpy.mockRejectedValueOnce(
       new BadDataException(
         "WB Ping Monitor Template v2 is used by 1 network device auto-import rule (Warehouse).",
@@ -1093,9 +1094,7 @@ describe("stopping, retrying and the sweep", () => {
   });
 
   test("the project's changes run one at a time: a job that cannot take the project's lock leaves it to the one that holds it", async () => {
-    (Semaphore.lock as unknown as jest.Mock).mockRejectedValueOnce(
-      new Error("held"),
-    );
+    jest.mocked(Semaphore.lock).mockRejectedValueOnce(new Error("held"));
     const row: MonitorTemplateChange = await startLink(monitorIds(2));
 
     await MonitorTemplateChangeRunner.runProjectChanges(PROJECT_ID);

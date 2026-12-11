@@ -1,4 +1,5 @@
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import FindBy from "../../../../Server/Types/Database/FindBy";
 import { getModelTypeByName } from "../../../../Models/DatabaseModels/Index";
 import Workflow from "../../../../Models/DatabaseModels/Workflow";
 import { CUSTOM_FIELD_RECORD_KINDS } from "../../../../Types/CustomField/CustomFieldRecordKinds";
@@ -96,6 +97,11 @@ interface RecordedSpy {
   mockResolvedValue: (value: unknown) => unknown;
 }
 
+// A custom field service as the readers' cases drive it: its findBy.
+interface CustomFieldReads {
+  findBy(findBy: FindBy<BaseModel>): Promise<Array<BaseModel>>;
+}
+
 type StoredWorkflowFunction = (values?: Partial<Workflow>) => Workflow;
 
 const storedWorkflow: StoredWorkflowFunction = (
@@ -176,7 +182,7 @@ describe("the toolbox", () => {
     "%s runs for no one who is not a signed-in person",
     async (name: string) => {
       const create: RecordedSpy = jest
-        .spyOn(WorkflowService as never, "create")
+        .spyOn(WorkflowService, "create")
         .mockResolvedValue(storedWorkflow() as never) as unknown as RecordedSpy;
 
       const outcome: { success: boolean } = await AIToolbox.executeTool({
@@ -192,7 +198,7 @@ describe("the toolbox", () => {
 
   test("create_workflow is refused to someone without the permission", async () => {
     const create: RecordedSpy = jest
-      .spyOn(WorkflowService as never, "create")
+      .spyOn(WorkflowService, "create")
       .mockResolvedValue(storedWorkflow() as never) as unknown as RecordedSpy;
 
     const outcome: { success: boolean; textForLlm: string } =
@@ -300,7 +306,7 @@ describe("find_workflow_components", () => {
 
   test("a record's step gives its columns, with what takes an ID", async () => {
     jest
-      .spyOn(IncidentCustomFieldService as never, "findBy")
+      .spyOn(IncidentCustomFieldService, "findBy")
       .mockResolvedValue([] as never);
 
     const text: string = await find({ componentIds: ["incident-create-one"] });
@@ -314,7 +320,7 @@ describe("find_workflow_components", () => {
 
   test("nothing of it is cut short: settings cut short are settings written wrong", async () => {
     jest
-      .spyOn(IncidentCustomFieldService as never, "findBy")
+      .spyOn(IncidentCustomFieldService, "findBy")
       .mockResolvedValue([] as never);
 
     const result: ToolExecutionResult =
@@ -332,7 +338,7 @@ describe("find_workflow_components", () => {
 
   test("an example is not redacted: it is the product's own words", async () => {
     jest
-      .spyOn(IncidentCustomFieldService as never, "findBy")
+      .spyOn(IncidentCustomFieldService, "findBy")
       .mockResolvedValue([] as never);
 
     expect(await find({ componentIds: ["incident-create-one"] })).not.toContain(
@@ -342,7 +348,7 @@ describe("find_workflow_components", () => {
 
   test("a system column is not offered, whatever the record", async () => {
     jest
-      .spyOn(IncidentCustomFieldService as never, "findBy")
+      .spyOn(IncidentCustomFieldService, "findBy")
       .mockResolvedValue([] as never);
 
     const text: string = await find({ componentIds: ["incident-create-one"] });
@@ -353,7 +359,7 @@ describe("find_workflow_components", () => {
 
   test("and the project's custom fields, read as the person", async () => {
     const findBy: RecordedSpy = jest
-      .spyOn(IncidentCustomFieldService as never, "findBy")
+      .spyOn(IncidentCustomFieldService, "findBy")
       .mockResolvedValue([
         {
           name: "Priority Level",
@@ -396,7 +402,7 @@ describe("find_workflow_components", () => {
 });
 
 describe("the custom fields of every kind of record", () => {
-  const SERVICES: Array<[string, unknown]> = [
+  const SERVICES: Array<[string, CustomFieldReads]> = [
     ["IncidentCustomField", IncidentCustomFieldService],
     ["AlertCustomField", AlertCustomFieldService],
     ["MonitorCustomField", MonitorCustomFieldService],
@@ -420,9 +426,9 @@ describe("the custom fields of every kind of record", () => {
 
   test.each(SERVICES)(
     "%s is read as the person, in the project, by columns its table has",
-    async (table: string, service: unknown) => {
+    async (table: string, service: CustomFieldReads) => {
       const findBy: RecordedSpy = jest
-        .spyOn(service as never, "findBy")
+        .spyOn(service, "findBy")
         .mockResolvedValue([] as never) as unknown as RecordedSpy;
 
       await CUSTOM_FIELD_READERS[table]!(CTX);
@@ -503,7 +509,7 @@ describe("check_workflow_draft", () => {
 
   test("writes nothing", async () => {
     const create: RecordedSpy = jest
-      .spyOn(WorkflowService as never, "create")
+      .spyOn(WorkflowService, "create")
       .mockResolvedValue(storedWorkflow() as never) as unknown as RecordedSpy;
 
     await check(DRAFT);
@@ -517,7 +523,7 @@ describe("create_workflow", () => {
 
   beforeEach(() => {
     create = jest
-      .spyOn(WorkflowService as never, "create")
+      .spyOn(WorkflowService, "create")
       .mockResolvedValue(storedWorkflow() as never) as unknown as RecordedSpy;
   });
 
@@ -704,10 +710,10 @@ describe("update_workflow", () => {
 
   beforeEach(() => {
     read = jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(storedWorkflow() as never) as unknown as RecordedSpy;
     update = jest
-      .spyOn(WorkflowService as never, "updateOneById")
+      .spyOn(WorkflowService, "updateOneById")
       .mockResolvedValue(undefined as never) as unknown as RecordedSpy;
   });
 
@@ -990,14 +996,12 @@ describe("update_workflow", () => {
 
 describe("query_workflows, with includeSteps", () => {
   beforeEach(() => {
-    jest
-      .spyOn(WorkflowLogService as never, "findBy")
-      .mockResolvedValue([] as never);
+    jest.spyOn(WorkflowLogService, "findBy").mockResolvedValue([] as never);
   });
 
   test("gives the steps as update_workflow takes them", async () => {
     const read: RecordedSpy = jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(storedWorkflow() as never) as unknown as RecordedSpy;
 
     const text: string = (
@@ -1027,7 +1031,7 @@ describe("query_workflows, with includeSteps", () => {
       },
     ) as unknown as Array<JSONObject>;
 
-    jest.spyOn(WorkflowService as never, "findOneById").mockResolvedValue(
+    jest.spyOn(WorkflowService, "findOneById").mockResolvedValue(
       storedWorkflow({
         graph: { nodes: nodes, edges: [] } as unknown as JSONObject,
       }) as never,
@@ -1045,7 +1049,7 @@ describe("query_workflows, with includeSteps", () => {
   });
 
   test("one too long to read whole is not read at all, saying where to change it", async () => {
-    jest.spyOn(WorkflowService as never, "findOneById").mockResolvedValue(
+    jest.spyOn(WorkflowService, "findOneById").mockResolvedValue(
       storedWorkflow({
         graph: {
           nodes: [
@@ -1076,7 +1080,7 @@ describe("query_workflows, with includeSteps", () => {
   });
 
   test("what looks like a secret in a setting is redacted before it reaches the model", async () => {
-    jest.spyOn(WorkflowService as never, "findOneById").mockResolvedValue(
+    jest.spyOn(WorkflowService, "findOneById").mockResolvedValue(
       storedWorkflow({
         graph: {
           nodes: [
@@ -1105,7 +1109,7 @@ describe("query_workflows, with includeSteps", () => {
 
   test("does not read the graph unless asked", async () => {
     const read: RecordedSpy = jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(storedWorkflow() as never) as unknown as RecordedSpy;
 
     await (QueryWorkflowsTool as ObservabilityTool).execute(
@@ -1130,7 +1134,7 @@ describe("query_workflows, with includeSteps", () => {
       },
     ) as Argument;
 
-    jest.spyOn(WorkflowService as never, "findOneById").mockResolvedValue(
+    jest.spyOn(WorkflowService, "findOneById").mockResolvedValue(
       storedWorkflow({
         graph: {
           nodes: [

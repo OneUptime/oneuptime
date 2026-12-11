@@ -29,8 +29,9 @@ import React, {
 } from "react";
 
 /*
- * THE BACKGROUND JOBS THAT FAILED IN THE LAST HOUR, on the Health landing
- * page of every edition (#12932).
+ * THE BACKGROUND JOBS THAT FAILED IN THE LAST HOUR, on the Background Queues
+ * page of every edition (#12932), above why the queues' kept jobs failed. It
+ * was on the landing page, under the finding that says the same (#13558).
  *
  * Each job that failed for good, by queue and name - a job that removes
  * itself when done too, which leaves no failed job to read - with how many
@@ -39,7 +40,7 @@ import React, {
  * failure leaves in Valkey (GET /admin/health/job-failures), so the
  * Community Edition can say why jobs fail without the support bundle.
  * Never a job's data. The doctor's finding about failing jobs links here
- * on the Community Edition.
+ * on every edition.
  *
  * A job whose queue keeps failed jobs of it - one that does not remove
  * itself when done - can be retried or discarded from its row (#12933,

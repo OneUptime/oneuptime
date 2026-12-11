@@ -64,7 +64,7 @@ Remplacez `YOUR_ONEUPTIME_URL`, `YOUR_ONEUPTIME_API_KEY` (la clé d'ingestion) e
 Clusters autogérés, EKS on EC2, GKE Standard, AKS, minikube, kind et k3s :
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -74,7 +74,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab GKE Autopilot
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -85,7 +85,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab EKS Fargate
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -96,7 +96,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab OpenShift
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -344,7 +344,7 @@ Les contrôles des nœuds et du plan de contrôle du benchmark, les options de l
 - Son compte de service ne monte aucun jeton et n'est lié à aucun rôle, et une NetworkPolicy tient ses pods à l'écart du réseau. Il écrit le numéro et le résultat de chaque vérification dans le message de terminaison de son conteneur, que l'agent envoie déjà dans ses instantanés des ressources.
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set compliance.nodeBenchmark.enabled=true
 ```
@@ -406,7 +406,7 @@ Chaque option ci-dessous est une valeur Helm. Définissez-la à l'installation, 
 kubectl create secret generic oneuptime-ingestion-key \
   --namespace oneuptime-agent \
   --from-literal=api-key="YOUR_ONEUPTIME_API_KEY"
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set oneuptime.ingestionKey="" \
@@ -431,7 +431,7 @@ Un motif correspond au nom complet du namespace et peut utiliser `*` (`team-*`).
 Pour limiter les journaux de pods et la découverte eBPF à certains namespaces :
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -590,7 +590,7 @@ Faire correspondre par motif plutôt que par nom exact :
 Les filtres ci-dessus retirent une catégorie de télémétrie : un namespace, une gravité, un nom de métrique. L'échantillonnage conserve toutes les catégories et réduit plutôt la population. Définissez `sampling.traces.percentage` sur la part de traces à conserver :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set sampling.traces.percentage=10
 ```
@@ -624,7 +624,7 @@ Cela conserve une trace sur dix et supprime les neuf autres au niveau de l'agent
 Si vous n'avez pas besoin des journaux de pods :
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -652,7 +652,7 @@ Sur les clusters dotés de pools de nœuds Windows, le mode `daemonset` ne couvr
 La page **Plan de contrôle** du cluster affiche des graphiques pour etcd, l'API server, le scheduler et le controller manager. Activez `controlPlane.enabled` et l'agent lit l'API server là où il répond dans n'importe quel cluster, `https://kubernetes.default.svc:443/metrics`, avec le jeton de son compte de service :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -664,7 +664,7 @@ Cette adresse est la valeur par défaut du chart pour `controlPlane.apiServer.en
 etcd, le scheduler et le controller manager s'exécutent sur les nœuds du plan de contrôle, et la collecte s'exécute dans le pod de l'agent, qui n'a pas de réseau hôte : `localhost` y désigne le pod lui-même. `controlPlane.etcd.endpoints`, `controlPlane.scheduler.endpoints` et `controlPlane.controllerManager.endpoints` restent donc vides tant que vous n'y listez pas l'adresse de chaque nœud, et un composant sans endpoints n'est pas collecté :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -696,7 +696,7 @@ oc create secret generic etcd-client-cert \
   --from-file=tls.crt=etcd-cert/tls.crt \
   --from-file=tls.key=etcd-cert/tls.key
 rm -r etcd-cert
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -712,7 +712,7 @@ Les services Kubernetes managés (EKS, GKE, AKS) n'exposent ni etcd, ni le sched
 L'onglet **CoreDNS** de la page **Plan de contrôle** affiche des graphiques pour les requêtes DNS, la latence, le cache et le transfert. Leur collecte est désactivée par défaut :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set coreDns.enabled=true
@@ -725,7 +725,7 @@ L'agent collecte le port `9153` des pods portant l'étiquette `k8s-app=kube-dns`
 La page **Maillage de services** du cluster affiche des graphiques pour Istio et Linkerd. L'agent collecte un seul maillage, celui que nomme `serviceMesh.provider` (`istio` ou `linkerd`) :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set serviceMesh.enabled=true \
@@ -743,7 +743,7 @@ Certains graphiques affichent des métriques que l'agent ne collecte pas : **kub
 L'observabilité des coûts est désactivée par défaut. Une fois activée, la vue d'ensemble du cluster et sa page **Coûts** affichent ce que coûte chaque namespace, chaque charge de travail et chaque pod, avec la capacité inutilisée et la part de chaque requête effectivement utilisée, et les métriques de coûts peuvent être représentées dans des graphiques et déclencher des alertes. `cost.enabled=auto` et `profile=full` l'activent aussi, sauf avec les presets `gke-autopilot` et `eks-fargate`, dont les plateformes facturent chaque pod selon ce qu'il demande. Activez-la avec une seule mise à jour :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.enabled=true
@@ -756,7 +756,7 @@ Cela suffit pour une installation complète : le chart embarque le moteur open s
 Chaque attribut de ressource qui commence par `oneuptime.label.` devient une étiquette de projet, rattachée au cluster ainsi qu'aux services et aux hôtes que cet agent signale : `oneuptime.label.<dimension>=<value>` correspond à l'étiquette `<dimension>:<value>`. Passez des étiquettes à l'installation avec `--set oneuptime.labels.<key>=<value>` :
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -822,7 +822,7 @@ eBPF est désactivé par défaut. Activez-le avec la mise à jour ci-dessous, sa
 - Vous envoyez déjà des traces depuis des SDK OpenTelemetry dans chaque application et ne voulez pas non plus des métriques eBPF. (Pour les traces seules, ce n'est pas nécessaire : OBI cesse d'envoyer des traces eBPF pour une application qu'il voit exporter les siennes, comme indiqué plus haut.)
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set ebpf.enabled=true
@@ -855,7 +855,7 @@ Sur un agent installé avant l'existence de l'agent IA, actualisez d'abord votre
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true
 ```
@@ -877,7 +877,7 @@ Les corrections sont désactivées tant que vous ne les activez pas avec `aiAgen
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true \
   --set aiAgent.investigation=true \
@@ -890,7 +890,7 @@ Ou pour tout le cluster :
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true \
   --set aiAgent.investigation=true \
@@ -923,7 +923,7 @@ Quel que soit le mode, une écriture dans kube-system, kube-public ou kube-node-
 | `aiAgent.remediation.namespaces` | `[]` | Lie le rôle d'écriture uniquement dans ces namespaces, avec un RoleBinding chacun ; une écriture ailleurs est refusée lorsqu'elle est proposée ou approuvée, et par l'agent IA. Chacun doit déjà exister, sinon la mise à jour échoue. Vide, le rôle est lié à tout le cluster ; `--set-json 'aiAgent.remediation.namespaces=[]'` réinitialise une liste enregistrée (`--set aiAgent.remediation.namespaces=null` ne réinitialise pas une liste enregistrée avec `--reuse-values`). Le namespace de l'agent lui-même ne peut pas être listé. |
 | `aiAgent.remediation.nodeOperations` | `true` | Avec `remediation.enabled`, accorde en plus cordon/uncordon/taint (patch sur les nœuds) et drain (évictions de pods), sur tout le cluster. Définissez `false` pour tenir les corrections à l'écart des nœuds : aucun RBAC sur les nœuds, les opérations sur les nœuds sont refusées lorsqu'elles sont proposées ou approuvées, et l'agent IA les refuse (`ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS=false`). |
 | `aiAgent.image.repository` | `oneuptime/kubernetes-ai-agent` | L'image de l'agent. Pointez-la vers votre miroir si les nœuds ne peuvent pas tirer depuis Docker Hub. |
-| `aiAgent.image.tag` | `release` | `release` suit chaque version de OneUptime ; épinglez une version pour la figer. |
+| `aiAgent.image.tag` | `appVersion` du chart (`release` sur les builds de développement) | Utilise par défaut la version OneUptime du chart sur les charts publiés, ou `release` sur les builds de développement ; indiquez une version pour la remplacer. |
 | `aiAgent.image.pullPolicy` | `Always` pour `release`, `IfNotPresent` pour un tag épinglé | Laissez vide pour cette valeur par défaut, afin que l'agent en cache sur un nœud ne survive jamais à une mise à jour. |
 | `aiAgent.imagePullSecrets` | `[]` | Secrets de récupération pour un registre privé ou un miroir, sous la forme `[{name: <secret>}]`. |
 | `aiAgent.resources` | Requests `50m` / `64Mi`, limits `500m` / `256Mi` | L'agent est inactif entre les commandes. |
@@ -949,7 +949,7 @@ Lorsque l'agent est plus ancien que votre OneUptime, un signe d'avertissement ap
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values
 ```
@@ -959,7 +959,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```bash
 helm repo update
 helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.yaml && \
-  helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+  helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent -f values.yaml
 ```
 
@@ -1029,7 +1029,7 @@ Les journaux de conteneurs représentent presque toujours la plus grande part de
 - Vous ne voulez que les journaux de certains namespaces ? Utilisez une règle include sur `podLogs`. La correspondance se fait à la source : les namespaces filtrés ne sont jamais lus, et la télémétrie eBPF n'est pas affectée :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["default","production"],"scopes":["podLogs"]}]'
 ```
@@ -1038,7 +1038,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Seuls les avertissements et les erreurs vous intéressent ? `filters.logs.minSeverity` supprime le reste au niveau de l'agent. Sur un cluster bavard, c'est souvent la plus grosse réduction à elle seule, car INFO et DEBUG représentent l'essentiel de ce qu'écrivent les applications (voir [Filtrage par gravité des journaux](#filtrage-par-gravité-des-journaux) pour la façon dont la gravité est lue) :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set filters.logs.minSeverity=WARN
 ```
@@ -1046,7 +1046,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Vous n'avez pas du tout besoin des journaux de pods dans OneUptime ? Désactivez-les :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set logs.enabled=false
 ```
@@ -1060,7 +1060,7 @@ eBPF vous donne des traces, des métriques RED, la carte des services et des mé
 - Vous envoyez déjà des traces depuis des SDK OpenTelemetry, ou vous ne voulez pas de traces automatiques ? Désactivez eBPF :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.enabled=false
 ```
@@ -1068,7 +1068,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Conservez les traces et supprimez les familles de métriques lourdes. Le [tableau des familles de signaux](#activer-ou-désactiver-des-familles-de-signaux) liste chaque option `ebpf.features.*` ; les métriques réseau et de spans sont les plus volumineuses, et les désactiver conserve les traces, les métriques RED HTTP et la carte des services :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.features.networkMetrics=false \
   --set ebpf.features.tcpStats=false \
@@ -1079,7 +1079,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - N'instrumentez que les runtimes qui vous intéressent. Par défaut, OBI s'attache à chaque processus qu'il reconnaît (`ebpf.autoTargetExe: "*"`) ; restreignez cela, ou ajoutez des binaires à la liste d'exclusion (`ebpf.excludeExePaths` dans les valeurs du chart), pour réduire les services et les traces que produit l'agent. `--set` découpe sur les virgules : échappez donc celle qui sépare les deux motifs :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set 'ebpf.autoTargetExe=*/python\,*/java'
 ```
@@ -1089,7 +1089,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 Le volume de métriques est proportionnel à la fréquence de collecte de l'agent. Doubler un intervalle divise à peu près par deux les points de données de la métrique concernée, avec la même couverture et une résolution plus grossière. Si une résolution de 30 secondes dépasse vos besoins, 60 ou 120 secondes constituent une réduction importante et sans risque :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set collectionInterval=60s \
   --set hostMetrics.collectionInterval=60s \
@@ -1112,7 +1112,7 @@ La cardinalité, c'est-à-dire le nombre de séries distinctes, compte autant qu
 - Supprimez des métriques par nom avec `filters.metrics.exclude`, qui couvre tous les receivers, pour tout ce que les listes d'autorisation des receivers ne savent pas exprimer (voir [Inclure ou exclure des métriques par nom](#inclure-ou-exclure-des-métriques-par-nom)) :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set filters.metrics.matchType=regexp \
   --set-json 'filters.metrics.exclude=["^container_network_"]'
@@ -1121,7 +1121,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Supprimez les métriques de tout un namespace avec une règle exclude limitée à `metrics`. Les séries par pod et par conteneur sont filtrées, et les séries de nœud et de cluster sans namespace sont toujours conservées :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set-json 'namespaceFilters.rules=[{"action":"exclude","namespaces":["noisy-*"],"scopes":["metrics"]}]'
 ```
@@ -1146,7 +1146,7 @@ L'observabilité des coûts (`cost.enabled`) est également désactivée par dé
 Chaque réglage ci-dessus réduit le volume en renonçant à quelque chose : un namespace que vous cessez de surveiller, une gravité que vous cessez de conserver, une famille de métriques que vous cessez de collecter. L'échantillonnage est l'exception, et sur un cluster chargé c'est souvent la plus grosse réduction pour la plus petite perte :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set sampling.traces.percentage=10
 ```
@@ -1199,7 +1199,7 @@ ebpf:
 ```
 
 ```bash
-helm upgrade --install kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade --install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   -f lean-values.yaml
 ```
@@ -1231,7 +1231,7 @@ Votre cluster refuse `hostPath`, comme GKE Autopilot et EKS Fargate. Passez au p
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set preset=gke-autopilot   # or eks-fargate
@@ -1254,7 +1254,7 @@ curl -i -H "x-oneuptime-token: <YOUR_INGESTION_KEY>" https://oneuptime.com/otlp/
 4. S'il répond `401`, la clé de votre release est erronée ou a été révoquée. Copiez une clé active depuis **Paramètres du projet → Télémétrie & APM → Clés d'ingestion** et déployez-la :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set oneuptime.ingestionKey=<LIVE_KEY>
 ```

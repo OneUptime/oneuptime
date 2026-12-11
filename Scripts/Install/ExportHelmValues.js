@@ -124,6 +124,7 @@ const SECRETS_ON_KUBERNETES =
  */
 const SECRETS_READ_FROM_FILES = [
   "ENCRYPTION_SECRET",
+  "ENCRYPTION_SECRET_PREVIOUS",
   "ONEUPTIME_SECRET",
   "REGISTER_PROBE_KEY",
   "CLICKHOUSE_PASSWORD",
@@ -800,6 +801,14 @@ const SETTINGS = {
     path: ["probes.one.proxy.httpProxyUrl", "probes.one.proxy.httpsProxyUrl"],
     orUnset: true,
   },
+  GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE: {
+    path: "probes.one.holdResultsWhenOffline",
+    as: asBoolean,
+  },
+  GLOBAL_PROBE_1_SEND_RECENT_LOGS: {
+    path: "probes.one.sendRecentLogs",
+    as: asBoolean,
+  },
   GLOBAL_PROBE_2_NAME: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_DESCRIPTION: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_MONITORING_WORKERS: { reason: PROBE_TWO },
@@ -830,6 +839,8 @@ const SETTINGS = {
   GLOBAL_PROBE_2_HTTPS_PROXY_URL: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_NO_PROXY: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_PROXY_URL: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_SEND_RECENT_LOGS: { reason: PROBE_TWO },
   GLOBAL_RUNNER_KEY: { path: "globalRunner.key", always: true },
   GLOBAL_RUNNER_REPLICAS: { path: "globalRunner.replicaCount", as: asInteger },
   GLOBAL_RUNNER_CONCURRENCY: {
@@ -1082,7 +1093,14 @@ const SETTINGS = {
     ],
     as: asInteger,
   },
-  TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY: { extraEnv: true },
+  TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY: {
+    path: [
+      "app.telemetryFanInMaxBatchRowsSessionReplay",
+      "worker.telemetryFanInMaxBatchRowsSessionReplay",
+      "telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay",
+    ],
+    as: asInteger,
+  },
   TELEMETRY_FANIN_MAX_WAIT_MS: {
     path: [
       "app.telemetryFanInMaxWaitMs",
@@ -1447,6 +1465,10 @@ const OTHER_SETTINGS = {
     reason:
       "a change of ENCRYPTION_SECRET is not finished: finish it first (npm run rotate-encryption-secret -- --apply), then export again",
   },
+  ENCRYPTION_SECRET_PREVIOUS_FILE: {
+    reason:
+      "a change of ENCRYPTION_SECRET is not finished: finish it first (npm run rotate-encryption-secret -- --apply), then export again",
+  },
   /*
    * HTTPS and TLS to a ClickHouse of your own, and the client certificate a
    * Valkey of your own may ask for: the chart has a value for each. OneUptime
@@ -1505,6 +1527,23 @@ const OTHER_SETTINGS = {
       path: "externalValkey.tls.key",
       also: { "externalValkey.tls.enabled": true },
     },
+  },
+  // Fan-in byte caps (not in config.example.env, but carried when set in config.env).
+  TELEMETRY_FANIN_MAX_BATCH_BYTES: {
+    path: [
+      "app.telemetryFanInMaxBatchBytes",
+      "worker.telemetryFanInMaxBatchBytes",
+      "telemetryWriter.telemetryFanInMaxBatchBytes",
+    ],
+    as: asInteger,
+  },
+  TELEMETRY_FANIN_MAX_PENDING_BYTES: {
+    path: [
+      "app.telemetryFanInMaxPendingBytes",
+      "worker.telemetryFanInMaxPendingBytes",
+      "telemetryWriter.telemetryFanInMaxPendingBytes",
+    ],
+    as: asInteger,
   },
   COMPOSE_PROFILES: {
     reason:

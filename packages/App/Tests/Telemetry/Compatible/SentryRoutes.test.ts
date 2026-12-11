@@ -384,7 +384,7 @@ describe("Sentry - POST /sentry/api/<n>/envelope/", () => {
     expect(jobs).toHaveLength(0);
   });
 
-  test("a queue that cannot take it is a 503", async () => {
+  test("a queue that cannot take it is a 503 with Retry-After", async () => {
     queue["addTraceIngestJob"]!.mockRejectedValue(new Error("down") as never);
 
     const response: RouteResponse = await send(envelopeUrl(), {
@@ -393,6 +393,7 @@ describe("Sentry - POST /sentry/api/<n>/envelope/", () => {
     });
 
     expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("5");
   });
 });
 

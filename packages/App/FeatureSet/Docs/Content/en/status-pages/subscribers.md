@@ -360,7 +360,7 @@ Every subscriber notification has a status of its own, next to what it is about.
 | **Notifications Being Sent** | **Notifying subscribers**      | The job is working through the subscribers.                                                                       |
 | **Notifications Sent**       | **Subscribers notified**       | It went out. See below for what that means.                                                                       |
 | **Failed**                   | **Notification failed**        | Not every subscriber was sent it, or the send stopped. The message says what was sent and what **Retry** does.    |
-| **Notifications skipped.**   | **Subscribers not notified**   | Nothing was meant to be sent, for example because the incident is hidden from status pages. The message says why. |
+| **Notifications skipped.**   | **Subscribers not notified**   | Nothing was sent — for example because the incident is hidden from status pages, no status page lists it, or no subscriber matched. The message says why. |
 
 ### How a send is counted
 

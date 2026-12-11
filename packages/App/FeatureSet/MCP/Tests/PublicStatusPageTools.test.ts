@@ -73,14 +73,14 @@ function parse(raw: string): JSONObject {
 }
 
 describe("PublicStatusPageTools", () => {
-  let postSpy: jest.SpyInstance;
+  let postSpy: jest.Spied<typeof API.post>;
 
   beforeEach(() => {
     postSpy = jest
       .spyOn(API, "post")
       .mockResolvedValue(
         new HTTPResponse<JSONObject>(200, { ok: true }, {}) as never,
-      ) as unknown as jest.SpyInstance;
+      );
 
     enabledMock().mockReset();
     // Default to enabled — the shipped default for every status page.

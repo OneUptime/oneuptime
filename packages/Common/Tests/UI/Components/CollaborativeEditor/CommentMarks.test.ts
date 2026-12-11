@@ -11,6 +11,8 @@ import {
   removeStalePendingComments,
   replaceCommentThread,
   revealCommentThread,
+  REVEALED_WORDS_KEYFRAMES,
+  REVEALED_WORDS_TIMING,
   STALE_PENDING_COMMENT_MS,
 } from "../../../../UI/Components/CollaborativeEditor/CommentMarks";
 import { getCommentHighlightCss } from "../../../../UI/Components/CollaborativeEditor/CollaborativeEditor";
@@ -25,7 +27,7 @@ import {
 } from "../../../../Utils/CollaborativeDocument/DocumentJson";
 import { Editor } from "@tiptap/core";
 import { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { afterEach, describe, expect, test } from "@jest/globals";
+import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import * as Y from "yjs";
 
 /*
@@ -322,6 +324,232 @@ describe("where the threads are", () => {
     expect(revealCommentThread(editor, THREAD_ID)).toBe(true);
     expect(editor.state.selection.from).toBe(findWords(editor, "Second").from);
     expect(revealCommentThread(editor, OTHER_THREAD_ID)).toBe(false);
+  });
+});
+
+/*
+ * A thread's words found from Comments (#13590): brought into the middle of
+ * the view - the words themselves, not the paragraph they are in, which can
+ * be taller than the view - and lit up for a moment, so the eye lands on
+ * them. jsdom draws nothing, scrolls nothing and animates nothing: what the
+ * page asks of the browser is recorded instead.
+ */
+describe("a thread's words shown from Comments", () => {
+  interface Scroll {
+    element: Element;
+    options: unknown;
+  }
+
+  interface Flash {
+    element: Element;
+    keyframes: unknown;
+    timing: unknown;
+  }
+
+  let scrolls: Array<Scroll> = [];
+  let flashes: Array<Flash> = [];
+  let isMotionReduced: boolean = false;
+
+  const prototype: Record<string, unknown> =
+    Element.prototype as unknown as Record<string, unknown>;
+  const originals: Map<string, PropertyDescriptor | undefined> = new Map<
+    string,
+    PropertyDescriptor | undefined
+  >();
+  const originalMatchMedia: PropertyDescriptor | undefined =
+    Object.getOwnPropertyDescriptor(window, "matchMedia");
+
+  beforeEach(() => {
+    scrolls = [];
+    flashes = [];
+    isMotionReduced = false;
+
+    for (const name of ["scrollIntoView", "animate"]) {
+      originals.set(name, Object.getOwnPropertyDescriptor(prototype, name));
+    }
+
+    prototype["scrollIntoView"] = function (
+      this: Element,
+      options?: unknown,
+    ): void {
+      scrolls.push({ element: this, options: options });
+    };
+    prototype["animate"] = function (
+      this: Element,
+      keyframes: unknown,
+      timing: unknown,
+    ): unknown {
+      flashes.push({ element: this, keyframes: keyframes, timing: timing });
+      return {};
+    };
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: (query: string): MediaQueryList => {
+        return {
+          matches:
+            isMotionReduced && query === "(prefers-reduced-motion: reduce)",
+          media: query,
+        } as MediaQueryList;
+      },
+    });
+  });
+
+  afterEach(() => {
+    for (const [name, descriptor] of originals) {
+      if (descriptor) {
+        Object.defineProperty(prototype, name, descriptor);
+      } else {
+        delete prototype[name];
+      }
+    }
+
+    if (originalMatchMedia) {
+      Object.defineProperty(window, "matchMedia", originalMatchMedia);
+    } else {
+      delete (window as unknown as Record<string, unknown>)["matchMedia"];
+    }
+  });
+
+  // A postmortem with a thread on words over bold and plain text, and another thread after it.
+  const openThreads: () => Editor = (): Editor => {
+    const editor: Editor = openEditor(
+      createYDocFromMarkdown(
+        "The disk filled up.\n\nThe **primary** disk filled up at 09:12.\n\nThe alert fired late.",
+      ),
+    );
+    replaceCommentThread(
+      editor,
+      addPendingComment(editor, findWords(editor, "primary disk"))!,
+      THREAD_ID,
+    );
+    replaceCommentThread(
+      editor,
+      addPendingComment(editor, findWords(editor, "alert fired"))!,
+      OTHER_THREAD_ID,
+    );
+
+    return editor;
+  };
+
+  const piecesOf: (editor: Editor, threadId: string) => Array<Element> = (
+    editor: Editor,
+    threadId: string,
+  ): Array<Element> => {
+    return Array.from(
+      editor.view.dom.querySelectorAll("[data-comment-thread]"),
+    ).filter((element: Element): boolean => {
+      return element.getAttribute("data-comment-thread") === threadId;
+    });
+  };
+
+  test("the words themselves come into the middle of the view, smoothly", () => {
+    const editor: Editor = openThreads();
+
+    expect(revealCommentThread(editor, THREAD_ID)).toBe(true);
+
+    expect(scrolls).toHaveLength(1);
+    expect(scrolls[0]!.element).toBe(piecesOf(editor, THREAD_ID)[0]);
+    expect(scrolls[0]!.element.textContent).toContain("primary");
+    expect(scrolls[0]!.options).toEqual({
+      block: "center",
+      behavior: "smooth",
+    });
+  });
+
+  test("and light up for a moment, every piece of them, held while the view scrolls and fading back to how they are drawn", () => {
+    const editor: Editor = openThreads();
+    const pieces: Array<Element> = piecesOf(editor, THREAD_ID);
+
+    revealCommentThread(editor, THREAD_ID);
+
+    // Over bold and plain text the words are drawn in two pieces: each lights up.
+    expect(pieces).toHaveLength(2);
+    expect(
+      flashes.map((flash: Flash): Element => {
+        return flash.element;
+      }),
+    ).toEqual(pieces);
+    expect(
+      pieces
+        .map((piece: Element): string => {
+          return piece.textContent || "";
+        })
+        .join(""),
+    ).toBe("primary disk");
+
+    for (const flash of flashes) {
+      expect(flash.keyframes).toBe(REVEALED_WORDS_KEYFRAMES);
+      expect(flash.timing).toBe(REVEALED_WORDS_TIMING);
+    }
+
+    // Lit, held, then left to fade back: no last frame, so it ends on the page's own look.
+    expect(REVEALED_WORDS_KEYFRAMES).toHaveLength(2);
+    expect(REVEALED_WORDS_KEYFRAMES[0]).toMatchObject({
+      offset: 0,
+      backgroundColor: "rgba(250, 204, 21, 0.9)",
+    });
+    expect(REVEALED_WORDS_KEYFRAMES[1]).toMatchObject({
+      offset: 0.4,
+      backgroundColor: "rgba(250, 204, 21, 0.9)",
+      easing: "ease-out",
+    });
+    expect(REVEALED_WORDS_TIMING).toEqual({ duration: 1600 });
+  });
+
+  test("another thread's words are left as they are", () => {
+    const editor: Editor = openThreads();
+
+    revealCommentThread(editor, OTHER_THREAD_ID);
+
+    expect(flashes.length).toBeGreaterThan(0);
+
+    for (const flash of flashes) {
+      expect(flash.element.getAttribute("data-comment-thread")).toBe(
+        OTHER_THREAD_ID,
+      );
+      expect(flash.element.textContent).not.toContain("primary");
+    }
+
+    expect(scrolls[0]!.element.textContent).toBe("alert fired");
+  });
+
+  test("a reader who asks for less motion: the view jumps to the words, and nothing flashes", () => {
+    const editor: Editor = openThreads();
+    isMotionReduced = true;
+
+    expect(revealCommentThread(editor, THREAD_ID)).toBe(true);
+
+    expect(scrolls).toHaveLength(1);
+    expect(scrolls[0]!.element).toBe(piecesOf(editor, THREAD_ID)[0]);
+    expect(scrolls[0]!.options).toEqual({ block: "center", behavior: "auto" });
+    expect(flashes).toEqual([]);
+    // The caret is at the words all the same.
+    expect(editor.state.selection.from).toBe(
+      findWords(editor, "primary disk").from,
+    );
+  });
+
+  test("a thread with no words in the postmortem: nothing moves and nothing flashes", () => {
+    const editor: Editor = openThreads();
+    const selection: number = editor.state.selection.from;
+
+    expect(
+      revealCommentThread(editor, "cccccccc-cccc-4ccc-8ccc-cccccccccccc"),
+    ).toBe(false);
+
+    expect(scrolls).toEqual([]);
+    expect(flashes).toEqual([]);
+    expect(editor.state.selection.from).toBe(selection);
+  });
+
+  test("where the browser cannot animate, the words are still brought into view", () => {
+    const editor: Editor = openThreads();
+    delete prototype["animate"];
+
+    expect(revealCommentThread(editor, THREAD_ID)).toBe(true);
+    expect(scrolls).toHaveLength(1);
+    expect(flashes).toEqual([]);
   });
 });
 

@@ -1,7 +1,9 @@
 import {
+  DIAGNOSE_SCRIPT_FILE,
   INSTALL_SCRIPTS,
   INSTALL_SCRIPTS_ROUTE,
   InstallScriptEntry,
+  InstallScriptName,
   getInstallScriptEntry,
   getInstallScriptFile,
 } from "Common/Types/InstallScripts/InstallScripts";
@@ -23,11 +25,12 @@ import path from "path";
  *
  * These are piped into a root shell on customers' machines, so:
  *
- *   - the body is the file as the image holds it, byte for byte, read-only
- *     and owned by root (packages/App/Dockerfile.tpl): nothing a request
- *     says reaches it, and nothing is filled in. Every listed file is read
- *     once, when the router is made (a few hundred kilobytes in all), so a
- *     request never touches the disk;
+ *   - the body is the file as the image holds it, read-only and owned by
+ *     root (packages/App/Dockerfile.tpl): nothing a request says reaches it.
+ *     Every listed file is read once, when the router is made (a few hundred
+ *     kilobytes in all), so a request never touches the disk; for diagnose.sh
+ *     alone, this OneUptime's own release (APP_VERSION) is stamped once then
+ *     (#13126), so the copy people download says which release it came from;
  *   - a request picks an entry and a file by their exact names in the
  *     list, never a path on disk, so "../" and absolute paths are no file
  *     of any entry and answer 404;
@@ -60,6 +63,39 @@ export function getServedVersion(version: string | null | undefined): string {
   const trimmed: string = (version || "").trim();
 
   return trimmed && trimmed !== "unknown" ? trimmed : "";
+}
+
+const DIAGNOSE_RELEASE_LINE: RegExp = /^SCRIPT_RELEASE=""$/m;
+const SAFE_RELEASE_VERSION: RegExp = /^[0-9A-Za-z][0-9A-Za-z._+-]*$/;
+
+/*
+ * Stamps this OneUptime's release into HelmChart/Public/diagnose.sh when
+ * /install/diagnose serves it (#13126), so the downloaded copy knows which
+ * release it came from. Left untouched when the server has no release
+ * version (unknown or blank) or when the value is not a plain version token
+ * safe inside bash double quotes.
+ */
+export function stampDiagnoseScript(
+  content: Buffer,
+  version: string | null | undefined,
+): Buffer {
+  const served: string = getServedVersion(version);
+
+  if (!served || !SAFE_RELEASE_VERSION.test(served)) {
+    return content;
+  }
+
+  const text: string = content.toString("utf8");
+
+  if (!DIAGNOSE_RELEASE_LINE.test(text)) {
+    return content;
+  }
+
+  const stamped: string = text.replace(DIAGNOSE_RELEASE_LINE, (): string => {
+    return `SCRIPT_RELEASE="${served}"`;
+  });
+
+  return Buffer.from(stamped, "utf8");
 }
 
 function setCommonHeaders(
@@ -133,16 +169,27 @@ function fileKey(entry: InstallScriptEntry, file: string): string {
  * logged here and kept as null: its address then answers 500, never 404,
  * which the scripts would take for an older OneUptime.
  */
-export function readInstallFiles(root: string): Map<string, Buffer | null> {
+export function readInstallFiles(
+  root: string,
+  version?: string,
+): Map<string, Buffer | null> {
   const files: Map<string, Buffer | null> = new Map();
 
   for (const entry of INSTALL_SCRIPTS) {
     for (const file of entry.files) {
       try {
-        files.set(
-          fileKey(entry, file),
-          fs.readFileSync(path.join(root, entry.sourceDirectory, file)),
+        let content: Buffer = fs.readFileSync(
+          path.join(root, entry.sourceDirectory, file),
         );
+
+        if (
+          entry.name === InstallScriptName.Diagnose &&
+          file === DIAGNOSE_SCRIPT_FILE
+        ) {
+          content = stampDiagnoseScript(content, version);
+        }
+
+        files.set(fileKey(entry, file), content);
       } catch (err) {
         logger.error(
           `Install scripts: cannot read ${entry.sourceDirectory}/${file} under ${root}, which ${INSTALL_SCRIPTS_ROUTE}/${entry.name} serves. The image should carry it (packages/App/Dockerfile.tpl).`,
@@ -188,7 +235,10 @@ export function createInstallFilesRouter(
   options: InstallFilesRouterOptions,
 ): ExpressRouter {
   const router: ExpressRouter = Express.getRouter();
-  const files: Map<string, Buffer | null> = readInstallFiles(options.root);
+  const files: Map<string, Buffer | null> = readInstallFiles(
+    options.root,
+    options.version,
+  );
 
   // An entry's install script: /install/proxmox-agent.
   router.get("/:name", (req: ExpressRequest, res: ExpressResponse): void => {
