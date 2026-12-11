@@ -1,4 +1,9 @@
 import { isInSight } from "./InSight";
+import {
+  getLinkAtCaret,
+  getOpenableLinkAddress,
+  LinkAtCaret,
+} from "./OpenLinks";
 import Icon from "../Icon/Icon";
 import Button, { ButtonStyleType } from "../Button/Button";
 import Input from "../Input/Input";
@@ -9,6 +14,7 @@ import IconProp from "../../../Types/Icon/IconProp";
 import useTranslator from "../../Utils/UseTranslator";
 import { translationKey, Translator } from "../../Utils/TranslateTemplate";
 import KeyboardKey, { KeyboardKeyUtil } from "../KeyboardShortcut/KeyboardKey";
+import { normalizeLinkUrl } from "../Markdown.tsx/MarkdownEditorEnhancements";
 import { Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
 import React, {
@@ -55,6 +61,33 @@ import React, {
  * take it with them, and bring it back. Its Escape is the page's then. The
  * link's address, once opened, stays: its field holds the focus, and what
  * is being typed in it.
+ *
+ * THE CARD UNDER A LINK (#13701).
+ *
+ * With the caret in a link and nothing selected, a card under the link
+ * shows where it goes, as the Markdown editor's link bar does: its address,
+ * which opens it in a new tab, then Edit Link - the link's address, as
+ * Mod-K opens it - and Remove Link, which leaves its words. A press on a
+ * link puts the caret in it, so a press shows the card, and one more opens
+ * the link; Ctrl+click (Cmd+click on a Mac) opens it at once (OpenLinks).
+ * Only an address that may be opened is a link on the card: one that is
+ * never to be opened (javascript:, data:) is shown as words. It hangs under
+ * the link, where the words over it stay in sight, on a touch screen too.
+ *
+ * It is the menu's, with what the menu has: for someone who may write the
+ * postmortem, with the focus in it; hidden under a dialog or a menu, and
+ * while the link is out of sight; and Escape puts it away, and is spent
+ * there, the caret left in the link. It stays away - and the next Escape is
+ * the page's - until the person presses or types in the postmortem again;
+ * so does a card the caret lands in as Escape puts the menu over selected
+ * words away.
+ *
+ * The address typed for a link is read as the Markdown editor reads it
+ * (normalizeLinkUrl): a bare domain ("runbooks.example.com") is made a web
+ * address - kept as written, it was a path of OneUptime's, and opened a
+ * page of the Dashboard that does not exist - and javascript:, vbscript:
+ * and data: are refused, with why under the field, where Apply closed the
+ * field and did nothing.
  */
 
 export const COMMENT_ON_SELECTION: string = translationKey("Comment");
@@ -62,6 +95,11 @@ export const LINK_ADDRESS: string = translationKey("Link address");
 export const APPLY_LINK: string = translationKey("Apply");
 export const REMOVE_LINK: string = translationKey("Remove Link");
 export const FORMATTING: string = translationKey("Formatting");
+export const LINK_CARD: string = translationKey("Link");
+export const OPEN_LINK: string = translationKey("Open Link");
+export const EDIT_LINK: string = translationKey("Edit Link");
+export const INVALID_LINK_ADDRESS: string =
+  translationKey("Enter a valid URL.");
 
 export interface SelectionMenuAction {
   id: string;
@@ -140,18 +178,22 @@ const MENU_BUTTON_HOVER_CLASS: string = "hover:bg-gray-100 hover:text-gray-900";
 const MENU_BUTTON_ACTIVE_CLASS: string =
   "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-indigo-50 text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11";
 
+/*
+ * A button of the menu: a mark the words have or have not (isActive, read
+ * out as pressed or not), or an action (no isActive).
+ */
 const MenuButton: FunctionComponent<{
   label: string;
   icon: IconProp;
   shortcut?: string | undefined;
-  isActive: boolean;
+  isActive?: boolean | undefined;
   onClick: () => void;
   dataTestId: string;
 }> = (props: {
   label: string;
   icon: IconProp;
   shortcut?: string | undefined;
-  isActive: boolean;
+  isActive?: boolean | undefined;
   onClick: () => void;
   dataTestId: string;
 }): ReactElement => {
@@ -212,16 +254,24 @@ const isSelectingWords: (editor: Editor) => boolean = (
   );
 };
 
-// Where the selected words are on the window: the menu hangs from where they start.
-const getSelectionBox: (editor: Editor) => SelectionBox | null = (
+/*
+ * Where words of the document are on the window, from where they start: as
+ * wide as they are on one line, where they start on more.
+ */
+const getRangeBox: (
   editor: Editor,
+  from: number,
+  to: number,
+) => SelectionBox | null = (
+  editor: Editor,
+  from: number,
+  to: number,
 ): SelectionBox | null => {
   try {
-    const { from, to } = editor.state.selection;
     const start: { left: number; top: number; bottom: number } =
-      editor.view.coordsAtPos(from);
+      editor.view.coordsAtPos(from, 1);
     const end: { left: number; right: number; top: number; bottom: number } =
-      editor.view.coordsAtPos(to);
+      editor.view.coordsAtPos(to, -1);
     const isOneLine: boolean = Math.abs(end.top - start.top) < 4;
 
     return {
@@ -235,6 +285,15 @@ const getSelectionBox: (editor: Editor) => SelectionBox | null = (
   }
 };
 
+// Where the selected words are on the window: the menu hangs from where they start.
+const getSelectionBox: (editor: Editor) => SelectionBox | null = (
+  editor: Editor,
+): SelectionBox | null => {
+  const { from, to } = editor.state.selection;
+
+  return getRangeBox(editor, from, to);
+};
+
 // Whether where the selected words start can be seen: the menu is drawn from there.
 const isSelectionInSight: (editor: Editor) => boolean = (
   editor: Editor,
@@ -243,6 +302,52 @@ const isSelectionInSight: (editor: Editor) => boolean = (
 
   return Boolean(box && isInSight(box, editor.view.dom));
 };
+
+/*
+ * The link whose card is up: the one the caret is in, for someone who may
+ * change the postmortem, with the focus in it, unless Escape put the card
+ * away - and with words selected, the menu over them is up instead.
+ */
+const getLinkOnCard: (
+  editor: Editor,
+  canFormat: boolean,
+  isDismissed: boolean,
+) => LinkAtCaret | null = (
+  editor: Editor,
+  canFormat: boolean,
+  isDismissed: boolean,
+): LinkAtCaret | null => {
+  if (
+    !canFormat ||
+    isDismissed ||
+    editor.isDestroyed ||
+    !editor.view.hasFocus() ||
+    isSelectingWords(editor)
+  ) {
+    return null;
+  }
+
+  return getLinkAtCaret(editor.state);
+};
+
+// Where the link on the card is on the window: the card hangs under it.
+const getLinkBox: (editor: Editor, link: LinkAtCaret) => SelectionBox | null = (
+  editor: Editor,
+  link: LinkAtCaret,
+): SelectionBox | null => {
+  return getRangeBox(editor, link.from, link.to);
+};
+
+// Keys that type or move nothing, held for a press or a chord.
+const MODIFIER_KEYS: ReadonlySet<string> = new Set<string>([
+  "Alt",
+  "AltGraph",
+  "CapsLock",
+  "Control",
+  "Fn",
+  "Meta",
+  "Shift",
+]);
 
 const isTouchScreen: () => boolean = (): boolean => {
   return Boolean(
@@ -270,7 +375,28 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
   const editor: Editor = props.editor;
   const [, setRevision] = useState<number>(0);
   const [linkAddress, setLinkAddress] = useState<string>("");
+  // Why the address typed is refused, under its field.
+  const [linkError, setLinkError] = useState<string>("");
   const anchorRef: RefObject<HTMLSpanElement> = useRef<HTMLSpanElement>(null);
+  /*
+   * Escape put the card under a link away: it stays away until the person
+   * presses or types in the postmortem again.
+   */
+  const isCardDismissedRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
+  const setCardDismissed: (isDismissed: boolean) => void = (
+    isDismissed: boolean,
+  ): void => {
+    if (isCardDismissedRef.current === isDismissed) {
+      return;
+    }
+
+    isCardDismissedRef.current = isDismissed;
+    setRevision((revision: number): number => {
+      return revision + 1;
+    });
+  };
 
   /*
    * What is on, and where the words are, follow the selection and the page;
@@ -309,8 +435,40 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
   useEffect(() => {
     if (props.isLinkOpen) {
       setLinkAddress(String(editor.getAttributes("link")["href"] || ""));
+      setLinkError("");
     }
   }, [props.isLinkOpen]);
+
+  // A press or a key in the postmortem brings back the card Escape put away.
+  useEffect(() => {
+    const element: HTMLElement = editor.view.dom;
+
+    const onPress: () => void = (): void => {
+      setCardDismissed(false);
+    };
+
+    const onKeyDown: (event: KeyboardEvent) => void = (
+      event: KeyboardEvent,
+    ): void => {
+      if (
+        event.key !== "Escape" &&
+        event.key !== "Esc" &&
+        !MODIFIER_KEYS.has(event.key)
+      ) {
+        setCardDismissed(false);
+      }
+    };
+
+    element.addEventListener("mousedown", onPress);
+    element.addEventListener("touchstart", onPress);
+    element.addEventListener("keydown", onKeyDown);
+
+    return (): void => {
+      element.removeEventListener("mousedown", onPress);
+      element.removeEventListener("touchstart", onPress);
+      element.removeEventListener("keydown", onKeyDown);
+    };
+  }, [editor]);
 
   // The latest props, read by the Escape listener below, which is added once.
   const propsRef: React.MutableRefObject<ComponentProps> =
@@ -345,9 +503,19 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
 
       const latest: ComponentProps = propsRef.current;
       const isLinkShown: boolean = latest.isLinkOpen && latest.isEditable;
+      const cardLink: LinkAtCaret | null = isLinkShown
+        ? null
+        : getLinkOnCard(editor, latest.isEditable, isCardDismissedRef.current);
+      const cardBox: SelectionBox | null = cardLink
+        ? getLinkBox(editor, cardLink)
+        : null;
+      const isCardShown: boolean = Boolean(
+        cardBox && isInSight(cardBox, editor.view.dom),
+      );
       const isMenuShown: boolean =
         (latest.isEditable || Boolean(latest.onComment)) &&
         (isLinkShown ||
+          isCardShown ||
           (isSelectingWords(editor) && isSelectionInSight(editor)));
 
       if (!isMenuShown || !isInFrontmostEscapeLayer(editor.view.dom)) {
@@ -364,7 +532,16 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
         return;
       }
 
-      editor.commands.setTextSelection(editor.state.selection.head);
+      /*
+       * The card goes, the caret left in the link; and the card of a link
+       * the caret lands in as the selection goes stays away too: the next
+       * Escape is the page's.
+       */
+      setCardDismissed(true);
+
+      if (!isCardShown) {
+        editor.commands.setTextSelection(editor.state.selection.head);
+      }
     };
 
     window.addEventListener("keydown", onKeyDown, true);
@@ -374,8 +551,124 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
     };
   }, [editor]);
 
+  /*
+   * The card under the link the caret is in: drawn with nothing in front
+   * of the postmortem, while the link can be seen.
+   */
+  const renderLinkCard: (link: LinkAtCaret) => ReactElement = (
+    link: LinkAtCaret,
+  ): ReactElement => {
+    const linkBox: SelectionBox | null = isInFrontmostEscapeLayer(
+      editor.view.dom,
+    )
+      ? getLinkBox(editor, link)
+      : null;
+
+    if (!linkBox || !isInSight(linkBox, editor.view.dom)) {
+      return <></>;
+    }
+
+    const address: string | null = getOpenableLinkAddress(link.href);
+    const openLabel: string =
+      translator.translateText(OPEN_LINK) || OPEN_LINK;
+
+    return (
+      <>
+        <span
+          ref={anchorRef}
+          aria-hidden="true"
+          style={{
+            position: "fixed",
+            left: linkBox.left,
+            top: linkBox.top,
+            width: linkBox.width,
+            height: linkBox.height,
+            pointerEvents: "none",
+          }}
+        />
+        <LayeredPopover
+          anchorRef={anchorRef}
+          isFieldPopup={true}
+          side="bottom"
+          align="start"
+          gap={6}
+        >
+          <div
+            role="toolbar"
+            aria-label={translator.translateText(LINK_CARD)}
+            className="flex max-w-[calc(100vw-1rem)] items-center gap-0.5 rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
+            data-testid="collaborative-editor-link-card"
+          >
+            {address ? (
+              <a
+                href={address}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`${openLabel} (${KeyboardKeyUtil.getDisplayLabel([
+                  KeyboardKey.Alt,
+                  KeyboardKey.Enter,
+                ])})`}
+                dir="ltr"
+                onMouseDown={keepEditorFocus}
+                data-testid="collaborative-editor-link-card-open"
+                className="inline-flex h-8 min-w-0 max-w-xs items-center gap-1.5 rounded-md px-2 text-sm font-medium text-indigo-700 transition-colors duration-150 hover:bg-indigo-50 hover:text-indigo-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:h-11"
+              >
+                <Icon
+                  icon={IconProp.ExternalLink}
+                  className="h-4 w-4 shrink-0"
+                />
+                <span className="truncate">{address}</span>
+              </a>
+            ) : (
+              <span
+                dir="ltr"
+                className="max-w-xs truncate px-2 text-sm text-gray-600"
+                data-testid="collaborative-editor-link-card-address"
+              >
+                {link.href}
+              </span>
+            )}
+            <div
+              aria-hidden="true"
+              className="mx-1 h-5 w-px shrink-0 bg-gray-200"
+            />
+            <MenuButton
+              label={EDIT_LINK}
+              icon={IconProp.Pencil}
+              shortcut={KeyboardKeyUtil.getDisplayLabel([
+                KeyboardKey.Mod,
+                "K",
+              ])}
+              onClick={(): void => {
+                props.onLinkOpenChange(true);
+              }}
+              dataTestId="collaborative-editor-link-card-edit"
+            />
+            <MenuButton
+              label={REMOVE_LINK}
+              icon={IconProp.LinkSlash}
+              onClick={(): void => {
+                editor.chain().focus().extendMarkRange("link").unsetLink().run();
+              }}
+              dataTestId="collaborative-editor-link-card-remove"
+            />
+          </div>
+        </LayeredPopover>
+      </>
+    );
+  };
+
   const canFormat: boolean = props.isEditable;
   const canComment: boolean = Boolean(props.onComment);
+  const cardLink: LinkAtCaret | null =
+    props.isLinkOpen && canFormat
+      ? null
+      : getLinkOnCard(editor, canFormat, isCardDismissedRef.current);
+
+  if (cardLink) {
+    return renderLinkCard(cardLink);
+  }
+
   const isShown: boolean =
     (canFormat || canComment) &&
     ((props.isLinkOpen && canFormat) || isSelectingWords(editor));
@@ -395,19 +688,32 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
   const isLinkActive: boolean = editor.isActive("link");
 
   const applyLink: () => void = (): void => {
-    const address: string = linkAddress.trim();
+    const typed: string = linkAddress.trim();
 
-    if (!address) {
+    if (!typed) {
       editor.chain().focus().extendMarkRange("link").unsetLink().run();
-    } else {
-      editor
-        .chain()
-        .focus()
-        .extendMarkRange("link")
-        .setLink({ href: address })
-        .run();
+      props.onLinkOpenChange(false);
+      return;
     }
 
+    /*
+     * Read as the Markdown editor reads it: "example.com" is
+     * https://example.com, and javascript:, vbscript: and data: are refused,
+     * with why under the field, which stays open.
+     */
+    const address: string | null = normalizeLinkUrl(typed);
+
+    if (!address) {
+      setLinkError(INVALID_LINK_ADDRESS);
+      return;
+    }
+
+    editor
+      .chain()
+      .focus()
+      .extendMarkRange("link")
+      .setLink({ href: address })
+      .run();
     props.onLinkOpenChange(false);
   };
 
@@ -441,8 +747,11 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
               autoFocus={true}
               onChange={(value: string): void => {
                 setLinkAddress(value);
+                setLinkError("");
               }}
               onEnterPress={applyLink}
+              error={linkError || undefined}
+              readsLeftToRight={true}
               dataTestId="collaborative-editor-link-address"
             />
             <div className="flex justify-end gap-2">
