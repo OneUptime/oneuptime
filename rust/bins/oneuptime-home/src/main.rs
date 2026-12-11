@@ -4,6 +4,7 @@ use clap::Parser;
 use ou_config::{AppConfig, AppRole, EnvSource};
 use ou_home::{
     build_home_router, spawn_home_background_jobs, HomeJobsConfig, HomeServerConfig, HomeState,
+    DEFAULT_HSTS_MAX_AGE_SECONDS, DEFAULT_TRUSTED_PROXY_HOPS,
 };
 use ou_runtime::{init_tracing, RuntimeState, ShutdownController, ShutdownSignal};
 use std::path::{Path, PathBuf};
@@ -89,6 +90,22 @@ pub fn build_home_config(
         .or_else(|| env.get_non_empty("BLOG_ROOT_PATH").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("/usr/src/blog"));
 
+    let trusted_proxy_hops = env
+        .get_non_empty("TRUSTED_PROXY_HOPS")
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_TRUSTED_PROXY_HOPS);
+    let hsts_max_age_seconds = env
+        .get_non_empty("HSTS_MAX_AGE_SECONDS")
+        .and_then(|raw| {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                trimmed.parse::<u64>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(DEFAULT_HSTS_MAX_AGE_SECONDS);
+
     HomeServerConfig {
         host,
         home_url,
@@ -152,6 +169,8 @@ pub fn build_home_config(
         reseller_inquiry_email: env.get_non_empty("RESELLER_INQUIRY_EMAIL"),
         notification_email_url: format!("http://{api_host}/api/notification/email/send"),
         cluster_key: env.get_non_empty("ONEUPTIME_SECRET"),
+        trusted_proxy_hops,
+        hsts_max_age_seconds,
     }
 }
 
@@ -190,9 +209,12 @@ pub async fn serve_home_with_shutdown(
     tracing::info!(%local_addr, "oneuptime-home listening");
 
     let shutdown_signal: ShutdownSignal = shutdown.subscribe();
-    let _ = axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal.wait())
-        .await;
+    let _ = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal.wait())
+    .await;
 
     shutdown.trigger(runtime_state.gate());
     for handle in bg_handles {

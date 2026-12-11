@@ -24,16 +24,32 @@ use crate::reseller::{ResellerInquiryService, RESELLER_INQUIRY_PATH};
 use crate::seo_feeds::FeedCache;
 use crate::templates::{TemplateEngine, TemplateError};
 use axum::body::Bytes;
-use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use axum::extract::{
+    ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, Request as AxumRequest, State,
+};
+use axum::http::{header, Extensions, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use ou_runtime::{build_runtime_router, RuntimeState};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Default number of trusted reverse proxies appending to `X-Forwarded-For` (`TRUSTED_PROXY_HOPS`).
+pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;
+
+/// Default HSTS max-age in seconds (365 days, matching `DEFAULT_HSTS_MAX_AGE_SECONDS`).
+pub const DEFAULT_HSTS_MAX_AGE_SECONDS: u64 = 365 * 24 * 60 * 60;
+
+/// Maximum request body size accepted on `POST /resellers/contact` (64 KiB).
+pub const RESELLER_INQUIRY_MAX_BODY_BYTES: usize = 64 * 1024;
+
+/// Maximum length of a single IP address candidate from `X-Forwarded-For`.
+const MAX_IP_CANDIDATE_LENGTH: usize = 64;
 
 /// Configuration for booting the `ou-home` marketing & blog server.
 #[derive(Debug, Clone)]
@@ -72,6 +88,10 @@ pub struct HomeServerConfig {
     pub notification_email_url: String,
     /// Optional internal cluster key header for mail dispatch.
     pub cluster_key: Option<String>,
+    /// Number of trusted reverse proxies in front of `oneuptime-home` appending to `X-Forwarded-For`.
+    pub trusted_proxy_hops: usize,
+    /// `Strict-Transport-Security` `max-age` in seconds when served over HTTPS (`HSTS_MAX_AGE_SECONDS`).
+    pub hsts_max_age_seconds: u64,
 }
 
 impl Default for HomeServerConfig {
@@ -94,6 +114,8 @@ impl Default for HomeServerConfig {
             reseller_inquiry_email: None,
             notification_email_url: "http://app:3002/api/notification/email/send".to_string(),
             cluster_key: None,
+            trusted_proxy_hops: DEFAULT_TRUSTED_PROXY_HOPS,
+            hsts_max_age_seconds: DEFAULT_HSTS_MAX_AGE_SECONDS,
         }
     }
 }
@@ -450,7 +472,11 @@ pub fn build_home_router(state: Arc<HomeState>, runtime_state: RuntimeState) -> 
         .route("/pricing", get(handle_pricing))
         .route("/enterprise/demo", get(handle_demo))
         .route("/resellers", get(handle_resellers))
-        .route(RESELLER_INQUIRY_PATH, post(handle_reseller_inquiry_post))
+        .route(
+            RESELLER_INQUIRY_PATH,
+            post(handle_reseller_inquiry_post)
+                .layer(DefaultBodyLimit::max(RESELLER_INQUIRY_MAX_BODY_BYTES)),
+        )
         .route("/about", get(handle_about))
         .route("/trust", get(handle_trust))
         // --- Installer files ---
@@ -545,8 +571,123 @@ pub fn build_home_router(state: Arc<HomeState>, runtime_state: RuntimeState) -> 
 
     // Fallback handles dynamic `/*.md`, `/css/tailwind.<hash>.css`, `/img/product-icons.<hash>.svg`,
     // `/sitemap-blog-<n>.xml`, `/sitemap-tags-<n>.xml` (410), static files, legacy 301s, and 404.
-    let home_router = r.fallback(handle_fallback).with_state(state);
+    let home_router = r
+        .fallback(handle_fallback)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security_headers_middleware,
+        ))
+        .with_state(state);
     build_runtime_router(runtime_state, home_router)
+}
+
+/// Normalizes a `Host` header or configured `HOST` into a lower-case hostname without port or trailing dot.
+fn normalize_hostname(authority: &str) -> Option<String> {
+    let value = authority.trim();
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '@' | ',' | '\\'))
+    {
+        return None;
+    }
+    let host_part = if let Some(rest) = value.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let after = &rest[end + 1..];
+        if !after.is_empty() && !after.starts_with(':') {
+            return None;
+        }
+        if let Some(port) = after.strip_prefix(':') {
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+        }
+        &rest[..end]
+    } else if let Some((h, port)) = value.rsplit_once(':') {
+        if !h.contains(':') && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+            h
+        } else if value.contains(':') {
+            return None;
+        } else {
+            value
+        }
+    } else {
+        value
+    };
+    let trimmed = host_part.trim_end_matches('.').to_ascii_lowercase();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+/// Returns `true` when HSTS must never be pinned for `hostname` (`localhost`, `*.localhost`, or IP literal).
+fn is_never_pinned_hsts_host(hostname: &str) -> bool {
+    hostname == "localhost"
+        || hostname.ends_with(".localhost")
+        || hostname.parse::<IpAddr>().is_ok()
+}
+
+/// Computes the `Strict-Transport-Security` header value matching `RequestTransport.getStrictTransportSecurity`.
+pub fn strict_transport_security_for_request(
+    config: &HomeServerConfig,
+    headers: &HeaderMap,
+) -> Option<String> {
+    if !config.home_url.to_ascii_lowercase().starts_with("https://") {
+        return None;
+    }
+    let configured_host = normalize_hostname(&config.host)?;
+    if is_never_pinned_hsts_host(&configured_host) {
+        return None;
+    }
+    let req_host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(normalize_hostname)?;
+    if req_host != configured_host {
+        return None;
+    }
+    Some(format!("max-age={}", config.hsts_max_age_seconds))
+}
+
+/// Sets baseline defensive HTTP headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
+/// and `Strict-Transport-Security` on HTTPS installation requests), matching `StartServer.ts`.
+async fn security_headers_middleware(
+    State(st): State<Arc<HomeState>>,
+    req: AxumRequest,
+    next: Next,
+) -> Response {
+    let hsts = strict_transport_security_for_request(&st.config, req.headers());
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    if !headers.contains_key(header::X_CONTENT_TYPE_OPTIONS) {
+        headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+    }
+    if !headers.contains_key(header::X_FRAME_OPTIONS) {
+        headers.insert(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("SAMEORIGIN"),
+        );
+    }
+    if !headers.contains_key(header::REFERRER_POLICY) {
+        headers.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("strict-origin-when-cross-origin"),
+        );
+    }
+    if let Some(hsts_val) = hsts {
+        let hsts_name = HeaderName::from_static("strict-transport-security");
+        if !headers.contains_key(&hsts_name) {
+            if let Ok(val) = HeaderValue::from_str(&hsts_val) {
+                headers.insert(hsts_name, val);
+            }
+        }
+    }
+    resp
 }
 
 // ============================================================================
@@ -654,41 +795,105 @@ async fn handle_resellers(State(st): State<Arc<HomeState>>) -> Response {
 
 async fn handle_reseller_inquiry_post(
     State(st): State<Arc<HomeState>>,
+    extensions: Extensions,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let client_ip = extract_client_ip(&headers);
+    let peer_ip = extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| addr.ip());
+    let client_ip = extract_client_ip(&headers, peer_ip, st.config.trusted_proxy_hops);
     st.reseller
         .handle_post(&headers, client_ip.as_deref(), &body)
         .await
 }
 
-fn extract_client_ip(headers: &HeaderMap) -> Option<String> {
-    if let Some(cf) = headers
-        .get("cf-connecting-ip")
-        .and_then(|v| v.to_str().ok())
-    {
-        let trimmed = cf.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
+/// Normalizes a single IP candidate from `X-Forwarded-For` or a socket address, matching
+/// `normalizeIpCandidate` in `packages/Common/Server/Utils/ClientIp.ts`.
+pub fn normalize_ip_candidate(candidate: &str) -> Option<String> {
+    if candidate.is_empty() || candidate.len() > MAX_IP_CANDIDATE_LENGTH {
+        return None;
+    }
+    let mut value = candidate
+        .trim()
+        .trim_start_matches('"')
+        .trim_end_matches('"')
+        .trim();
+    if value.is_empty() {
+        return None;
+    }
+    // `[2001:db8::1]` or `[2001:db8::1]:443`
+    if let Some(rest) = value.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let after = &rest[end + 1..];
+        if !after.is_empty() {
+            let port = after.strip_prefix(':')?;
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+        }
+        value = &rest[..end];
+    } else if value.contains('.') && value.matches(':').count() == 1 {
+        // `203.0.113.7:51234`
+        let (ip_part, port) = value.split_once(':')?;
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        value = ip_part;
+    }
+
+    // Strip IPv4-mapped IPv6 prefix (`::ffff:203.0.113.7`).
+    if value.len() > 7 && value[..7].eq_ignore_ascii_case("::ffff:") && value[7..].contains('.') {
+        value = &value[7..];
+    }
+
+    let parsed: IpAddr = value.parse().ok()?;
+    match parsed {
+        IpAddr::V4(v4) => Some(v4.to_string()),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                Some(v4.to_string())
+            } else {
+                Some(v6.to_string())
+            }
         }
     }
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = xff
-            .split(',')
-            .next()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(first.to_string());
-        }
+}
+
+/// Resolves the trustworthy client IP from the RIGHT-hand end of `X-Forwarded-For` using
+/// `trusted_proxy_hops`, matching `resolveClientIp` in `packages/Common/Server/Utils/ClientIp.ts`.
+///
+/// Never trusts caller-spoofable headers (`CF-Connecting-IP`, leftmost `X-Forwarded-For`, or
+/// `X-Real-IP`). Fails closed to `None` when the entry at the trusted hop position is unparseable.
+pub fn extract_client_ip(
+    headers: &HeaderMap,
+    peer_ip: Option<IpAddr>,
+    trusted_proxy_hops: usize,
+) -> Option<String> {
+    let peer = peer_ip.and_then(|ip| normalize_ip_candidate(&ip.to_string()));
+    if trusted_proxy_hops == 0 {
+        return peer;
     }
-    headers
-        .get("x-real-ip")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
+
+    let mut entries: Vec<&str> = Vec::new();
+    for val in headers.get_all("x-forwarded-for") {
+        let Ok(raw) = val.to_str() else {
+            // Preserve positional alignment on non-ASCII/unparseable header values.
+            entries.push("");
+            continue;
+        };
+        if raw.trim().is_empty() {
+            continue;
+        }
+        entries.extend(raw.split(','));
+    }
+
+    if entries.len() >= trusted_proxy_hops {
+        let trusted_entry = entries[entries.len() - trusted_proxy_hops];
+        return normalize_ip_candidate(trusted_entry);
+    }
+
+    peer
 }
 
 async fn handle_about(State(st): State<Arc<HomeState>>) -> Response {
@@ -1827,11 +2032,11 @@ mod tests {
             );
         }
 
-        // 11. POST /resellers/contact end-to-end (with cf-connecting-ip, x-real-ip, and x-forwarded-for)
-        for (ip_hdr, ip_val) in [
-            ("x-forwarded-for", "198.51.100.10"),
-            ("cf-connecting-ip", "198.51.100.11"),
-            ("x-real-ip", "198.51.100.12"),
+        // 11. POST /resellers/contact end-to-end (trusted rightmost X-Forwarded-For)
+        for ip_val in [
+            "198.51.100.10",
+            "203.0.113.1, 198.51.100.11",
+            "198.51.100.12",
         ] {
             let post_resp = app
                 .clone()
@@ -1841,7 +2046,7 @@ mod tests {
                         .uri(RESELLER_INQUIRY_PATH)
                         .header(header::CONTENT_TYPE, "application/json")
                         .header(header::ORIGIN, "https://oneuptime.com")
-                        .header(ip_hdr, ip_val)
+                        .header("x-forwarded-for", ip_val)
                         .body(Body::from(serde_json::to_vec(&json!({
                             "name": "Jane",
                             "email": "jane@acme.com",
@@ -2013,7 +2218,7 @@ mod tests {
         let mut blank_hdrs = HeaderMap::new();
         blank_hdrs.insert("cf-connecting-ip", HeaderValue::from_static("   "));
         blank_hdrs.insert("x-forwarded-for", HeaderValue::from_static(" , "));
-        assert_eq!(extract_client_ip(&blank_hdrs), None);
+        assert_eq!(extract_client_ip(&blank_hdrs, None, 1), None);
 
         for miss in [
             "/css/tailwind.1234567890ab.css",
@@ -2034,6 +2239,190 @@ mod tests {
             )
             .await?;
         assert_eq!(post_404.status(), StatusCode::NOT_FOUND);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn client_ip_spoofing_protection_security_headers_and_body_limits(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. CF-Connecting-IP and leftmost X-Forwarded-For cannot spoof the client IP
+        let mut spoofed = HeaderMap::new();
+        spoofed.insert("cf-connecting-ip", HeaderValue::from_static("1.2.3.4"));
+        spoofed.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("5.6.7.8, 198.51.100.42"),
+        );
+        assert_eq!(
+            extract_client_ip(&spoofed, None, 1),
+            Some("198.51.100.42".to_string())
+        );
+
+        // Multi-hop (TRUSTED_PROXY_HOPS=2) picks second from right
+        let mut two_hop = HeaderMap::new();
+        two_hop.append(
+            "x-forwarded-for",
+            HeaderValue::from_static("1.2.3.4, 203.0.113.7"),
+        );
+        two_hop.append("x-forwarded-for", HeaderValue::from_static("10.0.0.5"));
+        assert_eq!(
+            extract_client_ip(&two_hop, None, 2),
+            Some("203.0.113.7".to_string())
+        );
+
+        // Unparseable entry at trusted hop fails closed (never shifts left to attacker value)
+        let mut poison = HeaderMap::new();
+        poison.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.9, unknown"),
+        );
+        assert_eq!(extract_client_ip(&poison, None, 1), None);
+
+        // TRUSTED_PROXY_HOPS=0 ignores headers and uses transport peer IP
+        let peer: IpAddr = "192.0.2.55".parse()?;
+        assert_eq!(
+            extract_client_ip(&spoofed, Some(peer), 0),
+            Some("192.0.2.55".to_string())
+        );
+
+        // IPv4-mapped IPv6 and bracketed IPv6+port normalize cleanly
+        assert_eq!(
+            normalize_ip_candidate("::ffff:203.0.113.7"),
+            Some("203.0.113.7".to_string())
+        );
+        assert_eq!(
+            normalize_ip_candidate("[2001:db8::1]:443"),
+            Some("2001:db8::1".to_string())
+        );
+
+        // 2. Security headers & HSTS behavior
+        let ok_mail: ResellerMailSender = Arc::new(|_| Box::pin(async { Ok(()) }));
+        let reseller = ResellerInquiryService::with_sender(
+            "sales@oneuptime.com".into(),
+            Some("https://oneuptime.com".into()),
+            2,
+            20,
+            60_000,
+            None,
+            ok_mail,
+        )?;
+        let state = HomeState::with_overrides(
+            HomeServerConfig {
+                host: "oneuptime.com".into(),
+                home_url: "https://oneuptime.com".into(),
+                ..HomeServerConfig::default()
+            },
+            BookStore::new_http(),
+            reseller,
+        )?;
+        let runtime = RuntimeState::new("home", "OneUptime", "18.7.0", "sec");
+        runtime.gate().open();
+        let app = build_home_router(state, runtime);
+
+        // Matching HTTPS host gets HSTS + nosniff + X-Frame-Options + Referrer-Policy
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header(header::HOST, "oneuptime.com")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::X_FRAME_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("SAMEORIGIN")
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::REFERRER_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("strict-origin-when-cross-origin")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("strict-transport-security")
+                .and_then(|v| v.to_str().ok()),
+            Some("max-age=31536000")
+        );
+
+        // Foreign host or localhost must NOT emit HSTS
+        let foreign_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header(header::HOST, "status.customer.example")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert!(foreign_resp
+            .headers()
+            .get("strict-transport-security")
+            .is_none());
+
+        let local_cfg = HomeServerConfig {
+            host: "localhost".into(),
+            home_url: "https://localhost".into(),
+            ..HomeServerConfig::default()
+        };
+        let mut local_hdrs = HeaderMap::new();
+        local_hdrs.insert(header::HOST, HeaderValue::from_static("localhost"));
+        assert_eq!(
+            strict_transport_security_for_request(&local_cfg, &local_hdrs),
+            None
+        );
+
+        // 3. Rotating CF-Connecting-IP / leftmost XFF cannot bypass per-sender rate limit (limit=2)
+        for attempt in 0..3 {
+            let post = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(RESELLER_INQUIRY_PATH)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::ORIGIN, "https://oneuptime.com")
+                        .header("cf-connecting-ip", format!("1.2.3.{attempt}"))
+                        .header("x-forwarded-for", format!("9.9.9.{attempt}, 198.51.100.77"))
+                        .body(Body::from(serde_json::to_vec(&json!({
+                            "name": "Jane",
+                            "email": "jane@acme.com",
+                            "company": "Acme",
+                            "regions": "EU"
+                        }))?))?,
+                )
+                .await?;
+            if attempt < 2 {
+                assert_eq!(post.status(), StatusCode::OK);
+            } else {
+                assert_eq!(post.status(), StatusCode::TOO_MANY_REQUESTS);
+            }
+        }
+
+        // 4. Oversized body (> 64 KiB) on POST /resellers/contact is rejected with 413
+        let huge = vec![b'a'; RESELLER_INQUIRY_MAX_BODY_BYTES + 1024];
+        let oversized = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(RESELLER_INQUIRY_PATH)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ORIGIN, "https://oneuptime.com")
+                    .header("x-forwarded-for", "198.51.100.88")
+                    .body(Body::from(huge))?,
+            )
+            .await?;
+        assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
         Ok(())
     }

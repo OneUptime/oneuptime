@@ -13,4 +13,7 @@ pub mod server;
 pub mod templates;
 
 pub use jobs::{spawn_home_background_jobs, HomeJobsConfig};
-pub use server::{build_home_router, HomeServerConfig, HomeState};
+pub use server::{
+    build_home_router, HomeServerConfig, HomeState, DEFAULT_HSTS_MAX_AGE_SECONDS,
+    DEFAULT_TRUSTED_PROXY_HOPS,
+};
