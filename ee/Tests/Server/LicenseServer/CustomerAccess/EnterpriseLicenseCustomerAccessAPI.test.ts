@@ -109,11 +109,13 @@ import EnterpriseLicenseActivityType from "Common/Types/EnterpriseLicense/Enterp
 import EnterpriseLicenseEmailDelivery from "Common/Types/EnterpriseLicense/EnterpriseLicenseEmailDelivery";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import Exception from "Common/Types/Exception/Exception";
+import { isErrorSentence } from "Common/Types/Exception/ErrorMessageRule";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import EnterpriseLicenseCustomerAccessAPI, {
   REVOKE_PAGE_LINKS_ROUTE,
   SEND_LICENSE_EMAIL_ROUTE,
+  LICENSE_NOT_FOUND_MESSAGE,
 } from "../../../../Server/LicenseServer/CustomerAccess/EnterpriseLicenseCustomerAccessAPI";
 import LicensePageLinks, {
   LicensePageLink,
@@ -250,11 +252,13 @@ describe("who may use them", () => {
 
       expect({ licenseId, message: error.message }).toEqual({
         licenseId,
-        message: "Enterprise license not found",
+        message: LICENSE_NOT_FOUND_MESSAGE,
       });
     }
 
     expect(mockMailService.sendMail).not.toHaveBeenCalled();
+    // Said as a sentence: what happened, and where to look (Docs/ux/README.md#errors).
+    expect(isErrorSentence(LICENSE_NOT_FOUND_MESSAGE)).toBe(true);
   });
 
   test("a self-hosted installation, which issues no licenses, does nothing", async () => {

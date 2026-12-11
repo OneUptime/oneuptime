@@ -632,7 +632,7 @@ const EnterpriseLicenses: FunctionComponent = (): ReactElement => {
                 },
                 title: "Expiry Reminder (Days)",
                 description:
-                  "How many days before a license expires that its customer gets the first reminder. More follow two weeks, one week and one day before, on the day it expires, and as its grace period ends.",
+                  "How many days before a license expires that its customer gets the first reminder. More follow, up to the end of its grace period.",
                 fieldType: FormFieldSchemaType.PositiveNumber,
                 required: false,
                 placeholder: `${EnterpriseLicenseUsageUtil.defaultExpiryReminderDays}`,

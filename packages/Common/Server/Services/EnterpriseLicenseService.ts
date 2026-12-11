@@ -117,7 +117,7 @@ export const normalizeOtherContactEmails: (value: unknown) => string | null = (
 
   if (parsed.invalid.length > 0) {
     throw new BadDataException(
-      `Other contacts must be email addresses, separated by commas. Not an email address: ${parsed.invalid.join(", ")}`,
+      `Other contacts must be email addresses, separated by commas. These are not email addresses: ${parsed.invalid.join(", ")}.`,
     );
   }
 

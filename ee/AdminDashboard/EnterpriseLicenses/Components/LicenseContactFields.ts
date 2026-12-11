@@ -7,13 +7,13 @@ import { translationKey } from "Common/Types/Translator";
  */
 
 export const CUSTOMER_EMAIL_DESCRIPTION: string = translationKey(
-  "The customer's email address. OneUptime emails the license to it, with a link to the license page, and joins this license to the conversion that produced it.",
+  "The customer's email address. OneUptime emails the license to it, and joins this license to the conversion that produced it.",
 );
 
 export const OTHER_CONTACTS_TITLE: string = translationKey("Other Contacts");
 
 export const OTHER_CONTACTS_DESCRIPTION: string = translationKey(
-  "More email addresses at the customer, separated by commas: whoever installs or renews OneUptime. They get the license emails too, and can open the license page.",
+  "More email addresses at the customer, separated by commas. They get the license emails too, and can open the license page.",
 );
 
 // An example the admin types over: addresses, as written in every language.

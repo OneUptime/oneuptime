@@ -43,6 +43,10 @@ export const SEND_LICENSE_EMAIL_ROUTE: string =
 export const REVOKE_PAGE_LINKS_ROUTE: string =
   "/enterprise-license/:enterpriseLicenseId/revoke-page-links";
 
+// What a master admin reads for a license id that names no license.
+export const LICENSE_NOT_FOUND_MESSAGE: string =
+  "This Enterprise license was not found. It may have been deleted: open Enterprise Licenses to find the license again.";
+
 export default class EnterpriseLicenseCustomerAccessAPI {
   public router: ExpressRouter;
 
@@ -109,7 +113,7 @@ export default class EnterpriseLicenseCustomerAccessAPI {
     const id: string = typeof rawId === "string" ? rawId.trim() : "";
 
     if (!ObjectID.isValidUUID(id)) {
-      throw new BadDataException("Enterprise license not found");
+      throw new BadDataException(LICENSE_NOT_FOUND_MESSAGE);
     }
 
     const license: EnterpriseLicense | null =
@@ -122,7 +126,7 @@ export default class EnterpriseLicenseCustomerAccessAPI {
       });
 
     if (!license) {
-      throw new BadDataException("Enterprise license not found");
+      throw new BadDataException(LICENSE_NOT_FOUND_MESSAGE);
     }
 
     return license;

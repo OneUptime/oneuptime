@@ -134,7 +134,8 @@ export default class LicensePageLinks {
   }): Promise<LicensePageLink> {
     const now: Date = data.now || OneUptimeDate.getCurrentDate();
     const token: string = LicensePageLinks.generateToken();
-    const expiresAt: Date = OneUptimeDate.addRemoveDays(
+    // Fourteen days as a length of time, the same in every zone.
+    const expiresAt: Date = OneUptimeDate.addRemoveDurationInDays(
       now,
       ENTERPRISE_LICENSE_PAGE_LINK_VALID_FOR_DAYS,
     );

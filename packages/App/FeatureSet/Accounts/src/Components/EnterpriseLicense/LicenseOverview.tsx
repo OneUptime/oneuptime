@@ -21,6 +21,7 @@ import Button, {
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import IconProp from "Common/Types/Icon/IconProp";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import API from "Common/UI/Utils/API/API";
@@ -391,7 +392,7 @@ const LicenseOverview: FunctionComponent<ComponentProps> = (
             role="alert"
             data-testid={LICENSE_KEY_ERROR_TEST_ID}
           >
-            {keyError}
+            <ErrorInSentence message={keyError} showWhereToLook={true} />
           </p>
         ) : (
           <></>

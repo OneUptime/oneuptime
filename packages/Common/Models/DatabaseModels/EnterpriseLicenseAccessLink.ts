@@ -25,9 +25,10 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * stored, only its SHA-256 hash, and the link stops working when it
  * expires, when OneUptime revokes it, or when its address is no longer
  * one of the license's contacts (Utils/EnterpriseLicense/
- * EnterpriseLicenseContacts). Only OneUptime's master admins see these
- * rows (the access control is empty), on the license's page in the Admin
- * Dashboard, where they can revoke them.
+ * EnterpriseLicenseContacts). No client reads these rows (the access
+ * control is empty, and no CRUD route serves them): the license server
+ * makes, opens and revokes them, and OneUptime's master admins revoke a
+ * license's links from its page in the Admin Dashboard (Revoke Page Links).
  */
 @TableAccessControl({
   create: [],
