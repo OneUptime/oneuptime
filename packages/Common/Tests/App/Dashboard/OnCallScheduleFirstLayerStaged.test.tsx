@@ -20,6 +20,26 @@ import {
   test,
 } from "@jest/globals";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import { canAddScheduleLayers } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/CanAddScheduleLayers";
+import Layers from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/Layers";
+import OnCallDutyPolicySchedule from "../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
+import OnCallDutyPolicyScheduleLayer from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
+import OnCallDutyPolicyScheduleLayerUser from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
+import TeamMember from "../../../Models/DatabaseModels/TeamMember";
+import User from "../../../Models/DatabaseModels/User";
+import Includes from "../../../Types/BaseDatabase/Includes";
+import OneUptimeDate from "../../../Types/Date";
+import Email from "../../../Types/Email";
+import EventInterval from "../../../Types/Events/EventInterval";
+import Recurring from "../../../Types/Events/Recurring";
+import { JSONObject } from "../../../Types/JSON";
+import Name from "../../../Types/Name";
+import ObjectID from "../../../Types/ObjectID";
+import RestrictionTimes, {
+  RestrictionType,
+} from "../../../Types/OnCallDutyPolicy/RestrictionTimes";
+import Timezone from "../../../Types/Timezone";
+import LeaveGuard from "../../../UI/Utils/LeaveGuard";
 
 /*
  * A NEW SCHEDULE'S LAYERS PAGE STARTS IN ITS FIRST LAYER (#13777).
@@ -184,26 +204,6 @@ jest.mock("../../../UI/Components/Calendar/Calendar", () => {
     },
   };
 });
-
-import Layers from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/Layers";
-import OnCallDutyPolicySchedule from "../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
-import OnCallDutyPolicyScheduleLayer from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
-import OnCallDutyPolicyScheduleLayerUser from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
-import TeamMember from "../../../Models/DatabaseModels/TeamMember";
-import User from "../../../Models/DatabaseModels/User";
-import Includes from "../../../Types/BaseDatabase/Includes";
-import OneUptimeDate from "../../../Types/Date";
-import Email from "../../../Types/Email";
-import EventInterval from "../../../Types/Events/EventInterval";
-import Recurring from "../../../Types/Events/Recurring";
-import { JSONObject } from "../../../Types/JSON";
-import Name from "../../../Types/Name";
-import ObjectID from "../../../Types/ObjectID";
-import RestrictionTimes, {
-  RestrictionType,
-} from "../../../Types/OnCallDutyPolicy/RestrictionTimes";
-import Timezone from "../../../Types/Timezone";
-import LeaveGuard from "../../../UI/Utils/LeaveGuard";
 
 jest.setTimeout(60000);
 
@@ -647,6 +647,30 @@ describe("a schedule with no layers, for someone who may add them", () => {
       );
     });
     expect(LeaveGuard.isHeld()).toBe(true);
+  });
+});
+
+describe("who may add layers, asked by the Layers page and the schedules page alike", () => {
+  test("is whoever may create both a layer and the people in it", () => {
+    for (const permission of [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "OnCallAdmin",
+      "OnCallMember",
+      "CreateOnCallDutyPolicyScheduleLayer",
+    ]) {
+      mockPermissions = [permission];
+      expect(canAddScheduleLayers()).toBe(true);
+    }
+  });
+
+  test("is nobody who may only read layers, nor anybody before their permissions have loaded", () => {
+    mockPermissions = ["ReadOnCallDutyPolicyScheduleLayer"];
+    expect(canAddScheduleLayers()).toBe(false);
+
+    mockPermissions = [];
+    expect(canAddScheduleLayers()).toBe(false);
   });
 });
 

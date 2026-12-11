@@ -61,7 +61,7 @@ import {
 import useUserOverrideTeamPeople, {
   UserOverrideTeamPeople,
 } from "../UserOverrides/UseUserOverrideTeamPeople";
-import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import { canAddScheduleLayers } from "./CanAddScheduleLayers";
 import {
   SCHEDULE_FINAL_SCHEDULE_DESCRIPTION,
   ScheduleNoLayersCopy,
@@ -178,24 +178,6 @@ interface StarterLayer {
 
 // How long "Changes saved" stays up once a save is done.
 export const LAYERS_SAVED_NOTICE_MS: number = 4000;
-
-/*
- * Whether the reader may add a layer and its people, as the schedules page
- * asks before it offers "Who takes turns?": only then does the page stage a
- * schedule's first layer for them, since nobody else could save it.
- */
-const canAddLayers: () => boolean = (): boolean => {
-  return (
-    PermissionGate.check(
-      new OnCallDutyPolicyScheduleLayer(),
-      ModelAction.Create,
-    ).isAllowed &&
-    PermissionGate.check(
-      new OnCallDutyPolicyScheduleLayerUser(),
-      ModelAction.Create,
-    ).isAllowed
-  );
-};
 
 // A copy of the people of each layer, whose lists the page may change.
 const copyLayerUsers: (
@@ -640,7 +622,7 @@ const Layers: FunctionComponent<ComponentProps> = (
     setValidationErrorsByLayerId({});
     hasStagedStarterRef.current = false;
 
-    if (saved.layers.length > 0 || !canAddLayers()) {
+    if (saved.layers.length > 0 || !canAddScheduleLayers()) {
       setStarterLayer(null);
       setLayerOrder(saved.layers.map(getLayerId));
       setDraftAddedLayerIds(new Set<string>());
@@ -709,7 +691,7 @@ const Layers: FunctionComponent<ComponentProps> = (
    * first layer is staged then, while the page is still as it was read -
    * no layer saved, none added, none staged before.
    */
-  const mayAddLayers: boolean = canAddLayers();
+  const mayAddLayers: boolean = canAddScheduleLayers();
 
   useEffect(() => {
     if (

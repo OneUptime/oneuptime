@@ -632,6 +632,31 @@ describe("a new layer is built in one place", () => {
     expect(SERVICE).toContain("readScheduleFirstLayer(createBy.miscDataProps)");
   });
 
+  /*
+   * Who may start a schedule's first layer is asked in one place too: the
+   * schedules page before it asks "Who takes turns?", and the Layers page
+   * before it stages Layer 1 for a schedule with none (#13777).
+   */
+  test("who may add one is asked by the shared check, on both pages that start one", () => {
+    const SCHEDULES: string = readSource(
+      "packages/App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedules.tsx",
+    );
+    const OWN_CHECK: RegExp =
+      /PermissionGate\.check\(\s*new OnCallDutyPolicyScheduleLayer(User)?\(\)/;
+
+    expect(SCHEDULES).toContain(
+      'import { canAddScheduleLayers } from "../../Components/OnCallPolicy/OnCallScheduleLayer/CanAddScheduleLayers";',
+    );
+    expect(SCHEDULES).toContain("canAddLayers: canAddScheduleLayers,");
+    expect(SCHEDULES).not.toMatch(OWN_CHECK);
+
+    expect(LAYERS).toContain(
+      'import { canAddScheduleLayers } from "./CanAddScheduleLayers";',
+    );
+    expect(LAYERS).toContain("!canAddScheduleLayers()");
+    expect(LAYERS).not.toMatch(OWN_CHECK);
+  });
+
   test("a new layer starts with a week's rotation, not the column's day", () => {
     expect(describeRotation(getDefaultLayerRotation())).toBe(
       `1 ${EventInterval.Week}`,

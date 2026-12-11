@@ -70228,5 +70228,5 @@
   "{{signal}}: {{limit}} per day": "{{signal}}: {{limit}} per day",
   "Add people to a layer above to see who is on call, and when.": "افرادی را به یکی از لایه‌های بالا اضافه کنید تا ببینید چه کسی و چه زمانی آنکال است.",
   "From and To cannot be the same time. Choose a longer window, or 24/7 to be on call around the clock.": "«از» و «تا» نمی‌توانند یک زمان باشند. بازه طولانی‌تری انتخاب کنید، یا برای آنکال بودن در تمام شبانه‌روز «24/7» را انتخاب کنید.",
-  "Select at least one day or active window, or choose 24/7 to be on call around the clock.": "حداقل یک روز یا بازه فعال انتخاب کنید، یا برای آنکال شبانه‌روزی گزینه 24/7 را برگزینید."
+  "Select at least one day or active window, or choose 24/7 to be on call around the clock.": "حداقل یک روز یا بازه فعال انتخاب کنید، یا برای آنکال شبانه‌روزی گزینه «24/7» را برگزینید."
 }

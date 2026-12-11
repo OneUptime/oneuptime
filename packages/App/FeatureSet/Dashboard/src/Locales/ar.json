@@ -70228,5 +70228,5 @@
   "{{signal}}: {{limit}} per day": "{{signal}}: {{limit}} per day",
   "Add people to a layer above to see who is on call, and when.": "أضف أشخاصًا إلى طبقة أعلاه لترى من هو مناوب، ومتى.",
   "From and To cannot be the same time. Choose a longer window, or 24/7 to be on call around the clock.": "لا يمكن أن يكون «من» و«إلى» في الوقت نفسه. اختر نافذة أطول، أو «24/7» لتكون المناوبة على مدار الساعة.",
-  "Select at least one day or active window, or choose 24/7 to be on call around the clock.": "اختر يومًا واحدًا أو فترة نشطة واحدة على الأقل، أو اختر 24/7 للمناوبة على مدار الساعة."
+  "Select at least one day or active window, or choose 24/7 to be on call around the clock.": "اختر يومًا واحدًا أو فترة نشطة واحدة على الأقل، أو اختر «24/7» للمناوبة على مدار الساعة."
 }
