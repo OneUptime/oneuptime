@@ -6729,9 +6729,15 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
 
   /*
    * "Postmortem Note updated" (or "cleared") in the incident's feed and its
-   * Slack and Microsoft Teams channels, with the note as it now reads: once
-   * per update of the note, and once per editing session of the postmortem
-   * editor, when it closes (IncidentPostmortemDocumentService, #12071).
+   * Slack and Microsoft Teams channels: once per update of the note, and
+   * once per editing session of the postmortem editor, when it closes
+   * (IncidentPostmortemDocumentService, #12071).
+   *
+   * One line and a link to the incident's Postmortem tab, never the note
+   * itself (#13704, #13778): a postmortem runs to pages, and placed in the
+   * feed it buried the incident's timeline, and in a channel it filled
+   * screens with what chat shows badly - tables, long sections. The
+   * Postmortem tab shows it as written, with its versions.
    */
   @CaptureSpan()
   public async writePostmortemNoteFeedItem(data: {
@@ -6757,9 +6763,11 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
       (await this.getIncidentLinkInDashboard(data.projectId, data.incidentId));
 
     const postmortemFeedMarkdown: string =
-      IncidentPostmortemPublication.hasNote(data.note)
-        ? mdText`**📘 Postmortem Note updated for [${incidentLabel}](${incidentLink.toString()})**\n\n${FeedMarkdown.asMarkdown(data.note)}`.toString()
-        : mdText`**📘 Postmortem Note cleared for [${incidentLabel}](${incidentLink.toString()})**\n\n_No postmortem note provided._`.toString();
+      Service.getPostmortemNoteFeedMarkdown({
+        hasNote: IncidentPostmortemPublication.hasNote(data.note),
+        incidentLabel: incidentLabel,
+        incidentLink: incidentLink,
+      });
 
     await IncidentFeedService.createIncidentFeedItem({
       incidentId: data.incidentId,
@@ -6778,6 +6786,25 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
         sendWorkspaceNotification: true,
       },
     });
+  }
+
+  /*
+   * The words of a postmortem note's feed item: what happened to the note,
+   * for which incident, and a link to the incident's Postmortem tab.
+   */
+  public static getPostmortemNoteFeedMarkdown(data: {
+    hasNote: boolean;
+    incidentLabel: string;
+    incidentLink: URL;
+  }): string {
+    const incident: string = data.incidentLink.toString();
+    const postmortemLink: string = URL.fromString(incident)
+      .addRoute("/postmortem")
+      .toString();
+
+    return data.hasNote
+      ? mdText`**📘 Postmortem Note updated for [${data.incidentLabel}](${incident})**\n\n[View postmortem](${postmortemLink})`.toString()
+      : mdText`**📘 Postmortem Note cleared for [${data.incidentLabel}](${incident})**\n\nThe postmortem has no note now. [View postmortem](${postmortemLink})`.toString();
   }
 
   @CaptureSpan()
