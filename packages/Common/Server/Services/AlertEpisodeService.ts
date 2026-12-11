@@ -55,6 +55,9 @@ import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import NotificationRuleWorkspaceChannel from "../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
 import AlertEpisodeWorkspaceMessages from "../Utils/Workspace/WorkspaceMessages/AlertEpisode";
+import WorkspaceCreatedCardLines, {
+  WorkspaceCreatedCard,
+} from "../Utils/Workspace/WorkspaceCreatedCardLines";
 import OwnerRuleAssignment, {
   OwnersAdded,
 } from "../Utils/Rules/OwnerRuleAssignment";
@@ -2040,10 +2043,22 @@ export class Service extends ProjectReferencesService<Model> {
       feedInfoInMarkdown += mdText`⚠️ **Severity**: ${episodeWithState.alertSeverity.name} \n\n`;
     }
 
+    /*
+     * Who owns it, in its channels only (#13787): read once, for the card's
+     * line and for what it says (createdCardFacts), so the owners it starts
+     * with are not posted again right under it.
+     */
+    const card: WorkspaceCreatedCard = await WorkspaceCreatedCardLines.read({
+      projectId: episode.projectId,
+      recordType: WorkspaceLiveMessageAnnouncementRecordType.AlertEpisode,
+      recordId: episode.id,
+    });
+
     const episodeCreateMessageBlocks: Array<MessageBlocksByWorkspaceType> =
       await AlertEpisodeWorkspaceMessages.getAlertEpisodeCreateMessageBlocks({
         alertEpisodeId: episode.id,
         projectId: episode.projectId,
+        card: card,
       });
 
     await AlertEpisodeFeedService.createAlertEpisodeFeedItem({
@@ -2062,6 +2077,7 @@ export class Service extends ProjectReferencesService<Model> {
           WorkspaceLiveMessageAnnouncementRecordType.AlertEpisode,
           episode.id,
         ),
+        createdCardFacts: card.facts,
       },
     });
   }

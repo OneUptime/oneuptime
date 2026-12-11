@@ -91,7 +91,7 @@ Les changements de qui se relaie attendent que vous les enregistriez : vous pouv
 
 Si quelqu'un d'autre a modifié les couches après que vous avez ouvert la page, vos changements ne sont pas enregistrés par-dessus les siens. La barre le signale, et **Recharger les couches** montre les couches telles qu'elles sont maintenant, pour que vous refassiez vos changements. Une couche ajoutée avec **Ajouter une couche**, et une modification des réglages d'une couche, attendent elles aussi que vous cliquiez sur **Enregistrer les modifications**.
 
-Chaque personne garde une seule couleur partout, pour que vous puissiez la suivre d'un coup d'œil : sur chaque couche, dans le planning final et ses remplacements, et sur la **Chronologie des astreintes**.
+Chaque personne a sa propre couleur, pour que vous puissiez la suivre d'un coup d'œil : sur chaque couche, dans le planning final et ses remplacements, et sur la **Chronologie des astreintes**. Dans un planning de huit personnes au plus, deux personnes n'ont jamais la même couleur, et ajouter quelqu'un ne change jamais la couleur des autres.
 
 ## Quand quelqu'un est absent
 

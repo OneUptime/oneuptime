@@ -77,6 +77,8 @@ const LINE_HELPERS: Array<string> = [
   "packages/Common/Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeamsOnCallMention.ts",
   "packages/Common/Server/Utils/AutoRemediation/RemediationChatMessage.ts",
   "packages/Common/Server/Utils/Notes/SavedChatMessageNote.ts",
+  // Who holds which role and who owns a record, on its Created card (#13787).
+  "packages/Common/Server/Utils/Workspace/WorkspaceCreatedCardLines.ts",
   /*
    * The Security product's (#10681): who asked for, decided and undid a
    * playbook step's approval, in its channel posts and direct messages;

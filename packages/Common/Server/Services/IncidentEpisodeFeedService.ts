@@ -30,6 +30,9 @@ import FeedUpdateKinds, {
 import { NotificationRuleUpdateKind } from "../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import { applyIncidentEpisodeRelatedRecordPrivacyFilter } from "../Utils/IncidentEpisode/IncidentEpisodePrivacyFilter";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
+import { INCIDENT_EPISODE_FEED_EVENTS_ON_CREATED_CARD } from "../Utils/Workspace/WorkspaceCreatedCardEvents";
+import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
 
 export class Service extends ProjectReferencesService<Model> {
   // countBy rewrites the query as onBeforeFind does: list and count run at once.
@@ -253,6 +256,24 @@ export class Service extends ProjectReferencesService<Model> {
       }
 
       // we dont want to throw the error here, as this is a non-critical operation
+    }
+
+    /*
+     * Who is on the episode changed - an owner: its Created card says who
+     * is on it now (#13787), whether or not the entry was written.
+     */
+    if (
+      data.incidentEpisodeId &&
+      data.projectId &&
+      INCIDENT_EPISODE_FEED_EVENTS_ON_CREATED_CARD.has(
+        data.incidentEpisodeFeedEventType,
+      )
+    ) {
+      WorkspaceRecordAnnouncementCard.redrawInBackground({
+        projectId: data.projectId,
+        recordType: WorkspaceLiveMessageAnnouncementRecordType.IncidentEpisode,
+        recordId: data.incidentEpisodeId,
+      });
     }
   }
 

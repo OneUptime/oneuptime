@@ -121,6 +121,8 @@ SLO의 규칙은 오류 예산 정책의 변화를 게시합니다. SLO가 단�
 
 채널은 읽기 쉽게 유지됩니다. 각 업데이트는 한 번만 게시되고, 레코드의 첫 상태는 레코드를 알리는 메시지 안에 들어가며 따로 게시되지 않습니다. 온콜 정책의 실행은 하나의 메시지이며, 에스컬레이션이 진행되는 대로 편집됩니다. 누가 호출되었는지, 몇 번 어떤 방법으로 호출되었는지, 누가 호출되지 않았고 왜 그런지, 누가 확인했는지가 담깁니다. 새 메시지는 누군가 조치해야 할 때만 게시됩니다. 에스컬레이션 규칙이 아무에게도 닿지 않았거나, 아무도 확인하지 않은 채 실행이 끝났을 때입니다. Slack 계정을 OneUptime 에 연결하지 않은 사람은 그 사람의 이메일 주소를 가진 Slack 계정으로 추가됩니다. 어느 방법으로도 OneUptime 이 찾지 못한 사람이나 Slack 의 게스트는 채널에 추가할 수 없습니다. OneUptime 은 채널마다 한 번, 해당하는 사람을 모두 나열하는 하나의 메시지로 이를 알리고, 목록이 늘어나면 그 메시지를 편집합니다. 그 메시지의 **Connect Slack account** 링크를 보내 주면 한 단계로 계정을 연결할 수 있습니다. 레코드의 소유자나 상태 페이지 구독자에게 알렸다는 사실은 OneUptime 의 레코드 피드에 남습니다.
 
+The message that announces an incident, an alert, an episode or a scheduled maintenance event also says who is on it, above its buttons: who owns it and, for an incident, who holds which incident role, the alerts linked to it and the alert incident rule that declared it. It is edited when one of them changes. What the record starts with is said there, not again in messages of their own: an incident declared from an alert, with an owner rule and an Incident Commander, is one message in its channel, not one each for the alert, the owners and the role. A role, an owner or an alert that comes later is posted as an update. The record's feed in OneUptime keeps an entry for each.
+
 기존 채널에 게시되는 인시던트, 알림, 에피소드, 예정된 유지보수에서는 규칙의 **업데이트** 단계에서 **후속 업데이트를 스레드에 게시**를 켜서 각 레코드의 업데이트를 첫 메시지의 답글 스레드로 모을 수 있습니다. **주요 업데이트는 채널에도 표시**를 켜면 주요 업데이트와 온콜 알람을 스레드에 유지하면서 채널 피드에도 함께 표시합니다. 해당 스레드 안의 답글을 고정하거나 반응하면 그 스레드에 연결된 레코드에 메모로 저장됩니다.
 
 **프로젝트 설정** > **워크스페이스** > **Slack** 에는 OneUptime 이 볼 수 있는 채널이 표시되고, 각 채널 옆에 **테스트 보내기** 가 있습니다. OneUptime 은 공개 채널에 처음 게시할 때 스스로 참여합니다. 비공개 채널은 Slack 에서 OneUptime 앱을 초대한 뒤에만 목록에 표시되고 게시할 수 있습니다.

@@ -91,7 +91,7 @@ Wijzigingen in wie elkaar afwisselt, wachten tot u ze opslaat, zodat u er meerde
 
 Als iemand anders de lagen heeft gewijzigd nadat u de pagina opende, worden uw wijzigingen niet over die van hen heen opgeslagen. De balk meldt dat, en **Lagen opnieuw laden** toont de lagen zoals ze nu zijn, zodat u uw wijzigingen opnieuw kunt aanbrengen. Een laag die u met **Laag toevoegen** toevoegt, en een wijziging in de instellingen van een laag, wachten ook op **Wijzigingen opslaan**.
 
-Elke persoon houdt overal één kleur, zodat u hem of haar in één oogopslag kunt volgen: in elke laag, in het uiteindelijke schema en de overrides ervan, en op de **Tijdlijn van bereikbaarheidsschema's**.
+Elke persoon heeft een eigen kleur, zodat u hem of haar in één oogopslag kunt volgen: in elke laag, in het uiteindelijke schema en de overrides ervan, en op de **Tijdlijn van bereikbaarheidsschema's**. In een schema met maximaal acht personen hebben geen twee dezelfde kleur, en als u iemand toevoegt, verandert de kleur van de anderen nooit.
 
 ## Als iemand afwezig is
 

@@ -121,6 +121,8 @@ SLO のルールは、エラーバジェットポリシーの変化を投稿し�
 
 チャネルは読みやすいままです。それぞれの更新は一度だけ投稿され、レコードの最初の状態は、そのレコードを知らせるメッセージの中にあり、別のメッセージにはなりません。オンコールポリシーの実行はひとつのメッセージで、エスカレーションが進むにつれて編集されます。誰が呼び出されたか、何回どの方法で呼び出されたか、誰が呼び出されなかったかとその理由、そして誰が確認したかが示されます。新しいメッセージが投稿されるのは、誰かが対応しなければならないときだけです。つまり、あるエスカレーションルールが誰にも届かなかったときか、誰も確認しないまま実行が終わったときです。Slack アカウントを OneUptime に接続していない人は、その人のメールアドレスを持つ Slack アカウントで追加されます。どちらの方法でも OneUptime が見つけられない人や、Slack のゲストは、チャネルに追加できません。OneUptime はそのことをチャネルごとに一度だけ、該当する全員の名前を挙げるひとつのメッセージで伝え、一覧が増えるとそのメッセージを編集します。そのメッセージの **Connect Slack account** リンクを本人に送ると、1 ステップでアカウントを接続できます。レコードの所有者やステータスページの購読者に通知したことは、OneUptime のレコードのフィードに残ります。
 
+The message that announces an incident, an alert, an episode or a scheduled maintenance event also says who is on it, above its buttons: who owns it and, for an incident, who holds which incident role, the alerts linked to it and the alert incident rule that declared it. It is edited when one of them changes. What the record starts with is said there, not again in messages of their own: an incident declared from an alert, with an owner rule and an Incident Commander, is one message in its channel, not one each for the alert, the owners and the role. A role, an owner or an alert that comes later is posted as an update. The record's feed in OneUptime keeps an entry for each.
+
 既存のチャンネルに投稿するインシデント、アラート、エピソード、予定メンテナンスでは、ルールの**更新**ステップで**フォローアップの更新をスレッドに投稿する**を有効にすると、各レコードの更新を最初のメッセージへの返信としてまとめられます。**重要な更新はチャンネルにも表示する**を有効にすると、重要な更新やオンコールアラームをスレッドに残したままチャンネルのフィードにも表示できます。そのスレッド内の返信をピン留めまたはリアクションすると、そのスレッドに紐づくレコードにメモとして保存されます。
 
 **プロジェクト設定** > **ワークスペース** > **Slack** には OneUptime が見られるチャネルが表示され、それぞれの横に **テストを送信** があります。OneUptime は公開チャネルに初めて投稿するときに自分で参加します。非公開チャネルは、Slack で OneUptime のアプリを招待した後にだけ一覧に表示され、投稿できるようになります。

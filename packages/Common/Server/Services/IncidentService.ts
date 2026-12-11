@@ -189,6 +189,9 @@ import LabelService from "./LabelService";
 import IncidentSeverity from "../../Models/DatabaseModels/IncidentSeverity";
 import IncidentSeverityService from "./IncidentSeverityService";
 import IncidentWorkspaceMessages from "../Utils/Workspace/WorkspaceMessages/Incident";
+import WorkspaceCreatedCardLines, {
+  WorkspaceCreatedCard,
+} from "../Utils/Workspace/WorkspaceCreatedCardLines";
 import ChannelMembersNotAddedNotice, {
   ChannelMembersNotAdded,
 } from "../Utils/Workspace/LiveMessages/ChannelMembersNotAddedNotice";
@@ -3979,6 +3982,7 @@ export class Service extends ProjectReferencesService<Model> {
               ),
               declaredByRuleName:
                 this.getAlertIncidentRuleNameDeclaredWith(onCreate),
+              declaredByRuleId: createdItem.alertIncidentRuleId || undefined,
               ...(feedStartsAt
                 ? { postedAt: this.getDeclaredFromAlertsAt(feedStartsAt) }
                 : {}),
@@ -6071,10 +6075,24 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
 `;
       }
 
+      /*
+       * Who is on it, in its channels only (#13787): who holds which role,
+       * who owns it, the alerts linked to it and the alert incident rule
+       * that declared it - read once, for the card's lines and for what
+       * they say (createdCardFacts), so the messages that would say them
+       * again right under it are not posted where it says them.
+       */
+      const card: WorkspaceCreatedCard = await WorkspaceCreatedCardLines.read({
+        projectId: incident.projectId!,
+        recordType: WorkspaceLiveMessageAnnouncementRecordType.Incident,
+        recordId: incident.id!,
+      });
+
       const incidentCreateMessageBlocks: Array<MessageBlocksByWorkspaceType> =
         await IncidentWorkspaceMessages.getIncidentCreateMessageBlocks({
           incidentId: incident.id!,
           projectId: incident.projectId!,
+          card: card,
         });
 
       await IncidentFeedService.createIncidentFeedItem({
@@ -6094,6 +6112,7 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
             WorkspaceLiveMessageAnnouncementRecordType.Incident,
             incident.id!,
           ),
+          createdCardFacts: card.facts,
         },
       });
     } catch (error) {
