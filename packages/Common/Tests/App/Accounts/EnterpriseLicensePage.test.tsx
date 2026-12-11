@@ -45,6 +45,52 @@ jest.mock("../../../UI/Utils/DownloadFile", () => {
   };
 });
 
+// Whether the server asks for a captcha, as Common/UI/Config reads it.
+let captchaEnabledForTest: boolean = false;
+
+jest.mock("../../../UI/Config", () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    "../../../UI/Config",
+  ) as Record<string, unknown>;
+  const mocked: Record<string, unknown> = { ...actual };
+
+  Object.defineProperty(mocked, "CAPTCHA_ENABLED", {
+    get: (): boolean => {
+      return captchaEnabledForTest;
+    },
+  });
+
+  Object.defineProperty(mocked, "CAPTCHA_SITE_KEY", {
+    get: (): string => {
+      return captchaEnabledForTest ? "site-key" : "";
+    },
+  });
+
+  return mocked;
+});
+
+// The captcha widget, as a button that hands the page an answer.
+jest.mock("../../../UI/Components/Captcha/Captcha", () => {
+  return {
+    __esModule: true,
+    default: (props: { onTokenChange?: (token: string) => void }) => {
+      const react: typeof React = jest.requireActual("react") as typeof React;
+
+      return react.createElement(
+        "button",
+        {
+          type: "button",
+          "data-testid": "captcha",
+          onClick: () => {
+            props.onTokenChange?.("captcha-token");
+          },
+        },
+        "I am not a robot",
+      );
+    },
+  };
+});
+
 /*
  * THE ENTERPRISE LICENSE PAGE (#13779): where a license's contact, from the
  * link in their email, sees the license, copies or downloads its key,
@@ -176,6 +222,7 @@ const say: (key: string, values?: Record<string, unknown>) => string = (
 };
 
 beforeEach(() => {
+  captchaEnabledForTest = false;
   posted = [];
   copied = [];
   copyWorks = true;
@@ -590,6 +637,28 @@ describe("without a link that works", () => {
     await click(screen.getByTestId("enterprise-license-send-another"));
 
     expect(screen.getByTestId(REQUEST_LINK_FORM_TEST_ID)).toBeInTheDocument();
+  });
+
+  test("where the server asks for a captcha, the request carries its answer, and waits for it", async () => {
+    captchaEnabledForTest = true;
+    stashedToken = "";
+
+    await openPage();
+    await type("email", "it@acme.com");
+    await click(screen.getByRole("button", { name: say("requestLinkButton") }));
+
+    expect(sentTo(ENTERPRISE_LICENSE_PAGE_REQUEST_LINK_API_URL)).toEqual([]);
+    expect(screen.queryByTestId(LINK_SENT_TEST_ID)).not.toBeInTheDocument();
+
+    await click(screen.getByTestId("captcha"));
+    await click(screen.getByRole("button", { name: say("requestLinkButton") }));
+
+    expect(sentTo(ENTERPRISE_LICENSE_PAGE_REQUEST_LINK_API_URL)).toEqual([
+      { email: "it@acme.com", captchaToken: "captcha-token" },
+    ]);
+    expect(screen.getByTestId(LINK_SENT_TEST_ID)).toHaveTextContent(
+      "it@acme.com",
+    );
   });
 
   test("too many links asked for: says so, and when to try again", async () => {

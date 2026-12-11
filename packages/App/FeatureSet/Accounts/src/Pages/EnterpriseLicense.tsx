@@ -45,7 +45,6 @@ import API from "Common/UI/Utils/API/API";
 import SensitiveUrlToken from "Common/UI/Utils/SensitiveUrlToken";
 import React, {
   MutableRefObject,
-  ReactElement,
   useEffect,
   useMemo,
   useRef,
@@ -249,10 +248,9 @@ const EnterpriseLicensePage: () => JSX.Element = () => {
 
     if (isCaptchaEnabled) {
       fields.push({
-        overrideField: {
+        field: {
           captchaToken: true,
         },
-        overrideFieldKey: "captchaToken",
         fieldType: FormFieldSchemaType.CustomComponent,
         title: t("captcha.title"),
         description: t("captcha.description"),
