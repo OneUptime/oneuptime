@@ -4,27 +4,28 @@ import fs from "fs";
 import path from "path";
 
 /*
- * A person's colour on the on-call screens has one source.
+ * A person's colour on the on-call screens has one source, and one page one
+ * colouring.
  *
- * Avatars, calendar blocks, timeline bars and legend dots colour a person from
- * their user id, and a reader follows a person from card to card by that
- * colour. It used to be worked out twice: LayerUserColors hashed people into
- * BrandColors.BrightColors (black first, a grey in the middle), and the
- * Schedule Timeline lifted the black ones to slate on its own - so a person
- * drawn black on the layer card was slate on the timeline. Now
- * LayerUserColors is the only place a person's colour is worked out, from
- * Utils/DistinctColor's palette, and every card asks it.
+ * Avatars, calendar blocks, timeline bars and legend dots draw a person in
+ * their colour, and a reader follows a person from card to card by it. It
+ * used to be worked out twice (the Schedule Timeline lifted LayerUserColors'
+ * black to slate on its own), and then for each person alone, so people on
+ * one rotation came out in one colour (#13789). Now LayerUserColors is the
+ * only place colours are picked, a page colours its people together, and
+ * every card reads the page's colouring (PersonColorScope).
  *
  * Read from source, so a new card is held to it the day it is written:
  *
  *   - no on-call file but LayerUserColors picks colours itself: no palette
  *     (BrightColors, ChartColors, DistinctColor, the colour field's swatches)
  *     and no hashing;
- *   - LayerUserColors picks from DistinctColor, and gives initials their
- *     colour with the colour field's mark rule;
- *   - text on a person's colour comes with its mark colour: an element with
- *     children never takes the bare colour as its background, and a card that
- *     draws initials draws them with the avatar pair.
+ *   - no card colours people on its own: it reads its page's colours, and a
+ *     page that colours people hands its colouring to everything it draws;
+ *   - text on a person's colour comes in that colour's ink: an element with
+ *     children never takes the bare colour as its background, a card that
+ *     draws initials draws them with the avatar pair, and a calendar block
+ *     in a person's colour writes its words in their ink.
  */
 
 const DASHBOARD_SOURCE: string = path.resolve(
@@ -44,6 +45,14 @@ const PERSON_COLORS_FILE: string = path.join(
   "OnCallPolicy",
   "OnCallScheduleLayer",
   "LayerUserColors.ts",
+);
+
+const PERSON_COLOR_SCOPE_FILE: string = path.join(
+  DASHBOARD_SOURCE,
+  "Components",
+  "OnCallPolicy",
+  "OnCallScheduleLayer",
+  "PersonColorScope.tsx",
 );
 
 const TYPESCRIPT_FILE: RegExp = /\.tsx?$/;
@@ -186,9 +195,8 @@ function openingTags(code: string): Array<string> {
   return tags;
 }
 
-const BARE_PERSON_BACKGROUND: RegExp =
-  /backgroundColor:\s*[^,}]*getColorForUserId\(/;
-const AVATAR_PAIR: RegExp = /getUserAvatarStyle\(|\bavatarStyle\b/;
+const BARE_PERSON_BACKGROUND: RegExp = /backgroundColor:\s*[^,}]*\.getColor\(/;
+const AVATAR_PAIR: RegExp = /\.getAvatarStyle\(|\bavatarStyle\b/;
 const TEXT_WHITE: RegExp = /\btext-white\b/;
 
 // Elements that would put text on a person's colour without its mark colour.
@@ -204,7 +212,26 @@ function findBareColorsBehindText(code: string): Array<string> {
 }
 
 const DRAWS_INITIALS: RegExp = /\bgetUserInitials\(/;
-const USES_AVATAR_PAIR: RegExp = /\bgetUserAvatarStyle\(/;
+const USES_AVATAR_PAIR: RegExp = /\.getAvatarStyle\(/;
+
+// A colouring made on the spot, rather than read from the page.
+const COLOURS_ON_ITS_OWN: RegExp = /\bPersonColors\.(?:of\(|NOBODY\.)/;
+
+function findOwnColourings(code: string): Array<string> {
+  return Array.from(
+    code.matchAll(new RegExp(COLOURS_ON_ITS_OWN.source, "g")),
+    (match: RegExpMatchArray): string => {
+      return match[0];
+    },
+  );
+}
+
+const COLOURS_PEOPLE: RegExp = /\buseExtendedPersonColors\(/;
+const HANDS_COLOURS_DOWN: RegExp = /<PersonColorScope\b/;
+
+// A calendar event painted in a person's colour, and its words in their ink.
+const EVENT_IN_PERSON_COLOR: RegExp = /\.color\s*=\s*[\w.]*\.getColor\(/;
+const EVENT_TEXT_IN_INK: RegExp = /\.textColor\s*=\s*[\w.]*\.getInk\(/;
 
 function sourceOf(relative: string): Source {
   const source: Source | undefined = SOURCES.find(
@@ -228,6 +255,9 @@ describe("a person's colour on the on-call screens has one source", () => {
       expect.arrayContaining(
         [
           "OnCallScheduleLayer/LayerUserColors.ts",
+          "OnCallScheduleLayer/PersonColorScope.tsx",
+          "OnCallScheduleLayer/Layers.tsx",
+          "OnCallScheduleLayer/FinalPreview.tsx",
           "OnCallScheduleLayer/LayerCard.tsx",
           "OnCallScheduleLayer/LayerUser.tsx",
           "OnCallScheduleLayer/AddLayerUserModal.tsx",
@@ -239,6 +269,9 @@ describe("a person's colour on the on-call screens has one source", () => {
           "ScheduleTimeline/TimelineRow.tsx",
           "ScheduleTimeline/TimelineModel.ts",
           "ScheduleTimeline/TimelineLegend.tsx",
+          "ScheduleTimeline/ScheduleTimeline.tsx",
+          "UserGroups/UserGroupRow.tsx",
+          "OnCallPolicySummary.tsx",
         ].map((file: string): string => {
           return path.join("Components", "OnCallPolicy", file);
         }),
@@ -307,40 +340,113 @@ describe("a person's colour on the on-call screens has one source", () => {
   });
 });
 
+describe("one page, one colouring", () => {
+  test("no card colours people on its own: it reads its page's colours", () => {
+    const offenders: Array<string> = SOURCES.filter(
+      (source: Source): boolean => {
+        return (
+          source.file !== PERSON_COLORS_FILE &&
+          source.file !== PERSON_COLOR_SCOPE_FILE &&
+          findOwnColourings(source.code).length > 0
+        );
+      },
+    ).map((source: Source): string => {
+      return `${source.relative}: ${findOwnColourings(source.code).join(", ")}`;
+    });
+
+    expect(offenders).toEqual([]);
+  });
+
+  test("a page that colours people hands its colouring to everything it draws", () => {
+    const colouring: Array<Source> = SOURCES.filter(
+      (source: Source): boolean => {
+        return (
+          source.file !== PERSON_COLOR_SCOPE_FILE &&
+          COLOURS_PEOPLE.test(source.code)
+        );
+      },
+    );
+
+    // The Layers page, its final schedule, and the Schedule Timeline.
+    expect(
+      colouring
+        .map((source: Source): string => {
+          return path.basename(source.file);
+        })
+        .sort(),
+    ).toEqual(["Layers.tsx", "LayersPreview.tsx", "ScheduleTimeline.tsx"]);
+
+    const offenders: Array<string> = colouring
+      .filter((source: Source): boolean => {
+        return !HANDS_COLOURS_DOWN.test(source.code);
+      })
+      .map((source: Source): string => {
+        return source.relative;
+      });
+
+    expect(offenders).toEqual([]);
+  });
+
+  test("the Overview shows the user groups in the Final Schedule's colours", () => {
+    const overview: string = sourceOf(
+      path.join("Pages", "OnCallDuty", "OnCallDutySchedule", "Index.tsx"),
+    ).code;
+
+    expect(overview).toMatch(/onPersonColorsChange=\{setPersonColors\}/);
+    expect(overview).toMatch(
+      /<PersonColorScope colors=\{personColors\}>\s*<ScheduleUserGroupsCard\b/,
+    );
+  });
+
+  test("nothing colours a person from their id alone any more", () => {
+    const code: string = stripComments(
+      fs.readFileSync(PERSON_COLORS_FILE, "utf8"),
+    );
+
+    expect(code).not.toMatch(/\bexport function getColorForUserId\b/);
+    expect(code).not.toMatch(/\bexport function getUserAvatarStyle\b/);
+
+    const offenders: Array<string> = SOURCES.filter(
+      (source: Source): boolean => {
+        return /\b(?:getColorForUserId|getUserAvatarStyle)\b/.test(
+          source.code,
+        );
+      },
+    ).map((source: Source): string => {
+      return source.relative;
+    });
+
+    expect(offenders).toEqual([]);
+  });
+});
+
 describe("LayerUserColors", () => {
   const code: string = stripComments(
     fs.readFileSync(PERSON_COLORS_FILE, "utf8"),
   );
-  const PICKS_BY_NAME: RegExp = /\bpickColorForName\b/;
-  const MARK_RULE: RegExp = /\bgetMarkColor\b/;
+  const MARK_COLORS: RegExp = /\bDARK_MARK_COLOR\b[\s\S]*\bLIGHT_MARK_COLOR\b/;
 
-  test("picks from the shared distinct palette, never BrightColors", () => {
-    expect(
-      importsOf(code).some((statement: ImportStatement): boolean => {
-        return (
-          statement.from === "Common/Utils/DistinctColor" &&
-          PICKS_BY_NAME.test(statement.names)
-        );
-      }),
-    ).toBe(true);
+  test("picks from its own eight colours, never a shared palette or a hash", () => {
+    expect(code).toMatch(/\bON_CALL_PERSON_COLORS\b/);
+    expect(findColorSources(code)).toEqual([]);
     expect(code).not.toMatch(/\bBrightColors\b/);
     expect(code).not.toMatch(/\bHashCode\b/);
   });
 
-  test("gives initials their colour with the colour field's mark rule", () => {
+  test("writes on each colour in one of the colour field's two mark colours", () => {
     expect(
       importsOf(code).some((statement: ImportStatement): boolean => {
         return (
           statement.from === "Common/UI/Components/ColorPicker/ColorValue" &&
-          MARK_RULE.test(statement.names)
+          MARK_COLORS.test(statement.names)
         );
       }),
     ).toBe(true);
-    expect(code).toMatch(/color:\s*getMarkColor\(/);
+    expect(code).toMatch(/\bcolor:\s*[^,}]*\.ink\b/);
   });
 });
 
-describe("text on a person's colour comes with its mark colour", () => {
+describe("text on a person's colour comes in its ink", () => {
   test("no element with children takes a person's bare colour as its background", () => {
     const offenders: Array<string> = SOURCES.filter(
       (source: Source): boolean => {
@@ -379,6 +485,26 @@ describe("text on a person's colour comes with its mark colour", () => {
       });
 
     expect(offenders).toEqual([]);
+  });
+
+  test("a calendar block in a person's colour writes its words in their ink", () => {
+    const paints: Array<Source> = SOURCES.filter((source: Source): boolean => {
+      return EVENT_IN_PERSON_COLOR.test(source.code);
+    });
+
+    // The final schedule's calendar, on the Layers page and the Overview.
+    expect(
+      paints.map((source: Source): string => {
+        return path.basename(source.file);
+      }),
+    ).toEqual(["LayersPreview.tsx"]);
+
+    for (const source of paints) {
+      expect({
+        file: source.relative,
+        writesInInk: EVENT_TEXT_IN_INK.test(source.code),
+      }).toEqual({ file: source.relative, writesInInk: true });
+    }
   });
 });
 
@@ -445,25 +571,57 @@ describe("the guard's finders", () => {
   test("find text put on a person's bare colour, or a redundant text-white", () => {
     expect(
       findBareColorsBehindText(
-        '<span className="h-6 w-6 text-white" style={{ backgroundColor: getColorForUserId(id) }}>{initials}</span>',
+        '<span className="h-6 w-6 text-white" style={{ backgroundColor: colors.getColor(id) }}>{initials}</span>',
       ),
     ).toHaveLength(1);
     expect(
       findBareColorsBehindText(
-        '<span className="h-6 w-6 text-white" style={getUserAvatarStyle(id)}>{initials}</span>',
+        '<span className="h-6 w-6 text-white" style={colors.getAvatarStyle(id)}>{initials}</span>',
       ),
     ).toHaveLength(1);
     // A dot holds no text: the bare colour is right for it.
     expect(
       findBareColorsBehindText(
-        '<span className="h-2 w-2" style={{ backgroundColor: getColorForUserId(id) }} />',
+        '<span className="h-2 w-2" style={{ backgroundColor: colors.getColor(id) }} />',
       ),
     ).toEqual([]);
     expect(
       findBareColorsBehindText(
-        '<span className="h-6 w-6" style={getUserAvatarStyle(id)}>{initials}</span>',
+        '<span className="h-6 w-6" style={colors.getAvatarStyle(id)}>{initials}</span>',
       ),
     ).toEqual([]);
+  });
+
+  test("find a colouring made on the spot", () => {
+    expect(
+      findOwnColourings(
+        "const colors: PersonColors = PersonColors.of({ people });",
+      ),
+    ).toEqual(["PersonColors.of("]);
+    expect(
+      findOwnColourings("style={PersonColors.NOBODY.getAvatarStyle(id)}"),
+    ).toEqual(["PersonColors.NOBODY."]);
+    // A page's starting value is not a colouring of anyone.
+    expect(
+      findOwnColourings("useState<PersonColors>(PersonColors.NOBODY)"),
+    ).toEqual([]);
+    expect(
+      findOwnColourings("const colors: PersonColors = usePersonColors();"),
+    ).toEqual([]);
+  });
+
+  test("find a calendar block painted in a person's colour, and its ink", () => {
+    expect(
+      EVENT_IN_PERSON_COLOR.test(
+        "previewEvent.color = colors.getColor(displayedUserId);",
+      ),
+    ).toBe(true);
+    expect(
+      EVENT_TEXT_IN_INK.test(
+        "previewEvent.textColor = colors.getInk(displayedUserId);",
+      ),
+    ).toBe(true);
+    expect(EVENT_IN_PERSON_COLOR.test("event.color = Blue500;")).toBe(false);
   });
 
   test("read past what comments say", () => {

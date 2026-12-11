@@ -112,6 +112,7 @@ jest.mock("../../../UI/Components/Calendar/Calendar", () => {
                 data-testid="calendar-event"
                 data-event-class={event.className || ""}
                 data-event-color={event.color || ""}
+                data-event-text={event.textColor || ""}
                 data-event-accent={event.accentColor || ""}
                 data-event-desc={event.desc || ""}
               >
@@ -132,7 +133,12 @@ jest.mock("../../../UI/Components/Calendar/Calendar", () => {
 });
 
 import LayersPreview from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayersPreview";
-import { getColorForUserId } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerUserColors";
+import PersonColors, {
+  ON_CALL_PERSON_COLORS,
+  PersonColor,
+  getOverridePeople,
+  getSchedulePeople,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerUserColors";
 import { OVERRIDE_EVENT_CLASS_NAME } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/OverridePresentation";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicyEscalationRuleSchedule from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
@@ -150,10 +156,9 @@ import ObjectID from "../../../Types/ObjectID";
 import RestrictionTimes, {
   RestrictionType,
 } from "../../../Types/OnCallDutyPolicy/RestrictionTimes";
-import Color, { RGB } from "../../../Types/Color";
+import { RGB } from "../../../Types/Color";
 import { rgbToHex } from "../../../UI/Components/ColorPicker/ColorValue";
-import { parseColor } from "../../../Utils/ColorContrast";
-import { DISTINCT_COLORS } from "../../../Utils/DistinctColor";
+import { getContrastRatio, parseColor } from "../../../Utils/ColorContrast";
 
 const PROJECT_ID: string = "11111111-1111-4111-8111-111111111111";
 const SCHEDULE_ID: string = "22222222-2222-4222-8222-222222222222";
@@ -341,6 +346,26 @@ function setupApi(options: {
   });
 }
 
+/*
+ * Everyone's colour on the preview, worked out as the page works it out: the
+ * layer's people, then the substitute the override brings, kept apart from
+ * the person they cover (LayerUserColors).
+ */
+function previewColors(): PersonColors {
+  const now: Date = OneUptimeDate.getCurrentDate();
+
+  return PersonColors.of(getSchedulePeople([makeLayerUsers()[LAYER_ID]!])).extend(
+    getOverridePeople([
+      {
+        overrideUserId: USER_A_ID,
+        routeAlertsToUserId: USER_B_ID,
+        startsAt: now,
+        endsAt: now,
+      },
+    ]),
+  );
+}
+
 function renderPreview(): void {
   render(
     <LayersPreview
@@ -432,10 +457,10 @@ describe("The calendar block says a shift is covered, not just who is on it", ()
     const event: HTMLElement = await findOverrideEvent();
 
     expect(event.getAttribute("data-event-accent")).toBe(
-      getColorForUserId(USER_A_ID),
+      previewColors().getColor(USER_A_ID),
     );
     expect(event.getAttribute("data-event-color")).toBe(
-      getColorForUserId(USER_B_ID),
+      previewColors().getColor(USER_B_ID),
     );
     expect(event.getAttribute("data-event-accent")).not.toBe(
       event.getAttribute("data-event-color"),
@@ -733,14 +758,16 @@ describe("The legend and the on-call card carry the same story", () => {
 /*
  * The final schedule draws each person in one colour everywhere on it - their
  * calendar blocks, the stripe on a block they are away from, their legend dot
- * and their avatar on the "on call right now" card - and that colour is one
- * of the shared palette (no black, no grey), the one every other on-call card
- * gives them (LayerUserColors).
+ * and their avatar on the "on call right now" card - from the on-call
+ * screens' eight colours, with the words on a block in that colour's ink
+ * (LayerUserColors).
  */
 describe("The final schedule draws each person in their palette colour", () => {
-  const PALETTE: Array<string> = DISTINCT_COLORS.map((color: Color): string => {
-    return color.toString();
-  });
+  const PALETTE: Array<string> = ON_CALL_PERSON_COLORS.map(
+    (entry: PersonColor): string => {
+      return entry.color;
+    },
+  );
 
   // A colour as the DOM reports it ("rgb(13, 148, 136)") as lowercase hex.
   const toHex: (cssColor: string) => string = (cssColor: string): string => {
@@ -762,9 +789,9 @@ describe("The final schedule draws each person in their palette colour", () => {
   });
 
   test("the two people of the override are two different palette colours", () => {
-    expect(PALETTE).toContain(getColorForUserId(USER_A_ID));
-    expect(PALETTE).toContain(getColorForUserId(USER_B_ID));
-    expect(getColorForUserId(USER_A_ID)).not.toBe(getColorForUserId(USER_B_ID));
+    expect(PALETTE).toContain(previewColors().getColor(USER_A_ID));
+    expect(PALETTE).toContain(previewColors().getColor(USER_B_ID));
+    expect(previewColors().getColor(USER_A_ID)).not.toBe(previewColors().getColor(USER_B_ID));
   });
 
   test("every block is its person's palette colour, and a covered block's stripe the colour of the person away", async () => {
@@ -787,13 +814,39 @@ describe("The final schedule draws each person in their palette colour", () => {
 
       expect(PALETTE).toContain(color);
       // Alice's own shifts in her colour; the covered one in Bob's.
-      expect(color).toBe(getColorForUserId(isOverride ? USER_B_ID : USER_A_ID));
+      expect(color).toBe(previewColors().getColor(isOverride ? USER_B_ID : USER_A_ID));
 
       if (isOverride) {
         expect(event.getAttribute("data-event-accent")).toBe(
-          getColorForUserId(USER_A_ID),
+          previewColors().getColor(USER_A_ID),
         );
       }
+    }
+  });
+
+  test("every block writes its words in its person's ink, 4.5:1 or more on their colour", async () => {
+    setupApi({
+      overrides: [activeOverride({ onCallDutyPolicyId: null })],
+      attachedPolicyIds: [POLICY_ID],
+    });
+    renderPreview();
+
+    await findOverrideEvent();
+
+    const events: Array<HTMLElement> = screen.getAllByTestId("calendar-event");
+
+    for (const event of events) {
+      const isOverride: boolean =
+        event.getAttribute("data-event-class") === OVERRIDE_EVENT_CLASS_NAME;
+      const color: string = event.getAttribute("data-event-color") || "";
+      const ink: string = event.getAttribute("data-event-text") || "";
+
+      expect(ink).toBe(
+        previewColors().getInk(isOverride ? USER_B_ID : USER_A_ID),
+      );
+      expect(
+        getContrastRatio(parseColor(color)!, parseColor(ink)!),
+      ).toBeGreaterThanOrEqual(4.5);
     }
   });
 
@@ -820,11 +873,11 @@ describe("The final schedule draws each person in their palette colour", () => {
         "span[style]",
       ) as HTMLElement;
 
-      expect(toHex(dot.style.backgroundColor)).toBe(getColorForUserId(userId));
+      expect(toHex(dot.style.backgroundColor)).toBe(previewColors().getColor(userId));
     }
   });
 
-  test("the 'on call right now' avatar is the substitute's colour, with white initials", async () => {
+  test("the 'on call right now' avatar is the substitute's colour, with initials in its ink", async () => {
     setupApi({
       overrides: [activeOverride({ onCallDutyPolicyId: null })],
       attachedPolicyIds: [POLICY_ID],
@@ -844,9 +897,11 @@ describe("The final schedule draws each person in their palette colour", () => {
 
     for (const avatar of avatars) {
       expect(toHex(avatar.style.backgroundColor)).toBe(
-        getColorForUserId(USER_B_ID),
+        previewColors().getColor(USER_B_ID),
       );
-      expect(toHex(avatar.style.color)).toBe("#ffffff");
+      expect(toHex(avatar.style.color)).toBe(
+        previewColors().getInk(USER_B_ID),
+      );
     }
   });
 });
