@@ -36741,7 +36741,6 @@
   "People and teams who will own this incident and be notified about it": "People and teams who will own this incident and be notified about it",
   "People and teams who will own this incident when it is created.": "People and teams who will own this incident when it is created.",
   "People anywhere": "People anywhere",
-  "People are added as they join, not only when the channel is created. Someone without a connected Slack account is named in the channel instead.": "People are added as they join, not only when the channel is created. Someone without a connected Slack account is named in the channel instead.",
   "People are alerted at {{time}} unless OneUptime AI contains this case first.": "People are alerted at {{time}} unless OneUptime AI contains this case first.",
   "People can sign in with this provider only while it is on. Turn it on once your identity provider has the URLs OneUptime shows after you save.": "People can sign in with this provider only while it is on. Turn it on once your identity provider has the URLs OneUptime shows after you save.",
   "People cannot find these providers by their email on Sign in with SSO until your project verifies a domain: {{names}}. Verify one, then pick it under each provider's Domains.": "People cannot find these providers by their email on Sign in with SSO until your project verifies a domain: {{names}}. Verify one, then pick it under each provider's Domains.",
@@ -70250,5 +70249,8 @@
   "Shows the episode's severity, state and title, and changes when they do.": "Shows the episode's severity, state and title, and changes when they do.",
   "Shows the episode's severity, state, Incident Commander and title, and changes when they do.": "Shows the episode's severity, state, Incident Commander and title, and changes when they do.",
   "Shows the event's state and title, and changes when they do.": "Shows the event's state and title, and changes when they do.",
-  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Shows the incident's severity, state, Incident Commander and title, and changes when they do."
+  "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Shows the incident's severity, state, Incident Commander and title, and changes when they do.",
+  "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.",
+  "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.",
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited."
 }
