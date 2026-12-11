@@ -269,7 +269,12 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
     return () => {
       isActive = false;
     };
-  }, [projectId]);
+    /*
+     * The project by its id: getCurrentProjectId() makes a new ObjectID on
+     * every render, and with it here the lists this sets drew the form
+     * again and asked for them again, without end.
+     */
+  }, [projectId?.toString()]);
 
   const matchingProfiles: Array<HostCredentialProfile> = useMemo(() => {
     return profiles.filter((p: HostCredentialProfile): boolean => {

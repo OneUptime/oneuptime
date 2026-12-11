@@ -62,6 +62,25 @@ export default interface BaseNotificationRule {
    * mentioned.
    */
   shouldMentionWhoIsOnCall?: boolean | undefined;
+
+  /*
+   * Existing channels only, for lifecycle records that post an initial
+   * announcement card (Incident, Alert, IncidentEpisode, AlertEpisode,
+   * ScheduledMaintenance): whether follow-up updates are posted as replies
+   * in the thread of that first message instead of as separate top-level
+   * messages (issue #12997). Never applies to dedicated per-record channels.
+   * Off unless it is true.
+   */
+  shouldPostUpdatesInThread?: boolean | undefined;
+
+  /*
+   * Slack only, when shouldPostUpdatesInThread is true: whether key updates
+   * (Key updates only for that record type, video calls, and critical
+   * on-call alarms) are also mirrored to the channel feed via Slack's
+   * reply_broadcast while staying part of the thread timeline. Off unless
+   * both shouldPostUpdatesInThread and this flag are true.
+   */
+  shouldBroadcastKeyUpdatesInChannel?: boolean | undefined;
 }
 
 export interface ExistingTeamChannelGroup {

@@ -874,6 +874,7 @@ export default class MatrixUtil extends WorkspaceBase {
   public static toMatrixEventBody(data: {
     blocks: Array<JSONObject>;
     text?: string | undefined;
+    replyToMessageId?: string | undefined;
   }): JSONObject {
     const pieces: Array<MatrixRenderedPiece> = data.blocks.map(
       (block: JSONObject): MatrixRenderedPiece => {
@@ -899,6 +900,20 @@ export default class MatrixUtil extends WorkspaceBase {
       };
     }
 
+    if (
+      data.replyToMessageId &&
+      MatrixConnection.isMatrixEventId(data.replyToMessageId)
+    ) {
+      payload["m.relates_to"] = {
+        rel_type: "m.thread",
+        event_id: data.replyToMessageId,
+        is_falling_back: true,
+        "m.in_reply_to": {
+          event_id: data.replyToMessageId,
+        },
+      };
+    }
+
     return payload;
   }
 
@@ -908,6 +923,7 @@ export default class MatrixUtil extends WorkspaceBase {
     workspaceChannel: WorkspaceChannel;
     blocks: Array<JSONObject>;
     text?: string | undefined;
+    replyToMessageId?: string | undefined;
   }): Promise<WorkspaceThread> {
     const connection: MatrixConnectionData = MatrixConnection.fromAuthToken(
       data.authToken,
@@ -919,6 +935,7 @@ export default class MatrixUtil extends WorkspaceBase {
     const content: JSONObject = MatrixUtil.toMatrixEventBody({
       blocks: data.blocks,
       text: data.text,
+      replyToMessageId: data.replyToMessageId,
     });
 
     const response: JSONObject = await MatrixUtil.callServer<JSONObject>({
@@ -1191,12 +1208,43 @@ export default class MatrixUtil extends WorkspaceBase {
       const post: WorkspaceChannelPost = delivery.startPost();
 
       try {
-        const thread: WorkspaceThread =
-          await MatrixUtil.sendPayloadBlocksToChannel({
+        const replyToMessageId: string | undefined =
+          payload.replyToMessageIdByChannelId?.[channel.id] ||
+          payload.replyToMessageId;
+
+        let thread: WorkspaceThread;
+
+        try {
+          thread = await MatrixUtil.sendPayloadBlocksToChannel({
             authToken: data.authToken,
             workspaceChannel: channel,
             blocks: blocks,
+            text: payload.text,
+            replyToMessageId: replyToMessageId,
           });
+        } catch (replyErr) {
+          if (!replyToMessageId || !MatrixUtil.isMessageGoneError(replyErr)) {
+            throw replyErr;
+          }
+
+          logger.warn(
+            `Matrix thread root ${replyToMessageId} in room ${channel.id} was not found; posting top-level instead.`,
+            {
+              projectId: data.projectId.toString(),
+              channelId: channel.id,
+            },
+          );
+
+          thread = {
+            ...(await MatrixUtil.sendPayloadBlocksToChannel({
+              authToken: data.authToken,
+              workspaceChannel: channel,
+              blocks: blocks,
+              text: payload.text,
+            })),
+            fellBackFromDeletedThread: true,
+          };
+        }
 
         post.succeeded();
         threads.push(thread);

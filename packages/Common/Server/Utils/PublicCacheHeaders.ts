@@ -1,27 +1,39 @@
 import { ExpressResponse } from "./Express";
+import {
+  GLOBAL_PERMISSIONS_HASH_HEADER,
+  GLOBAL_PERMISSIONS_HEADER,
+  PROJECT_PERMISSIONS_HASH_HEADER,
+  PROJECT_PERMISSIONS_HEADER,
+} from "../../Types/PermissionSnapshot";
 
 /*
  * WHAT A RESPONSE THAT ANY CACHE MAY KEEP CARRIES: NOTHING ABOUT WHO ASKED.
  *
- * UserMiddleware sends a signed-in member their permission snapshots on a
- * response whenever their browser's copy is out of date, and the browser
- * keeps what it is sent (Common/UI/Utils/API). The public routes run it too
- * - a status page's settings, overview and lists, a public dashboard's
- * images - and read on OneUptime's own host they carry the member's session
- * cookie. A response that a cache in front of OneUptime keeps (a CDN, the
- * ingress's status page micro-cache) is handed, headers and all, to everyone
- * who asks after them: one member's projects and permissions to every
- * visitor of the page, and into the dashboard of every member who reads the
- * page on that host. So a response any cache may keep is sent without them;
- * the member's browser gets them with their next request of the dashboard.
+ * UserMiddleware tells a signed-in member's browser, on a response, which
+ * of their permission snapshots are out of date - by their hashes, and the
+ * browser then asks for the snapshots (Types/PermissionSnapshot, #13705).
+ * The public routes run it too - a status page's settings, overview and
+ * lists, a public dashboard's images - and read on OneUptime's own host
+ * they carry the member's session cookie. A response that a cache in front
+ * of OneUptime keeps (a CDN, the ingress's status page micro-cache) is
+ * handed, headers and all, to everyone who asks after them: one member's
+ * hashes to every visitor of the page, and into the dashboard of every
+ * member who reads the page on that host, whose browser would then ask for
+ * its own snapshots for nothing. So a response any cache may keep is sent
+ * without them; the member's browser gets them with their next request of
+ * the dashboard.
  */
 export default class PublicCacheHeaders {
-  // What UserMiddleware sends a signed-in member about themselves.
+  /*
+   * What UserMiddleware sends a signed-in member about themselves: the
+   * hashes of their snapshots - and the snapshots themselves, under the
+   * names a server before #13705 sent them in.
+   */
   public static readonly HEADERS_ABOUT_WHO_ASKED: ReadonlyArray<string> = [
-    "global-permissions",
-    "global-permissions-hash",
-    "project-permissions",
-    "project-permissions-hash",
+    GLOBAL_PERMISSIONS_HEADER,
+    GLOBAL_PERMISSIONS_HASH_HEADER,
+    PROJECT_PERMISSIONS_HEADER,
+    PROJECT_PERMISSIONS_HASH_HEADER,
   ];
 
   /*

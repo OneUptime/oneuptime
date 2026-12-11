@@ -378,7 +378,9 @@ describe("UserMiddleware - a user removed from a project is refused on their nex
     expect(projectPermissionNames(outcome)).toEqual(
       expect.arrayContaining(MEMBER_ROLE),
     );
-    expect(outcome.headers.has("project-permissions")).toBe(true);
+    expect(outcome.headers.has("project-permissions-hash")).toBe(true);
+    // Named by its hash alone (#13705): the browser fetches the snapshot.
+    expect(outcome.headers.has("project-permissions")).toBe(false);
   });
 
   test("after Remove from Project the same signed-in user is refused", async () => {
@@ -412,6 +414,7 @@ describe("UserMiddleware - a user removed from a project is refused on their nex
 
     const outcome: RequestOutcome = await send(aliceId);
 
+    expect(outcome.headers.has("project-permissions-hash")).toBe(false);
     expect(outcome.headers.has("project-permissions")).toBe(false);
   });
 

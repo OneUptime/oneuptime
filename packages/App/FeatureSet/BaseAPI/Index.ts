@@ -117,6 +117,7 @@ import WorkspaceNotificationSummaryAPI from "Common/Server/API/WorkspaceNotifica
 import DashboardAPI from "Common/Server/API/DashboardAPI";
 import DashboardDomainAPI from "Common/Server/API/DashboardDomainAPI";
 import DashboardHeaderCountsAPI from "Common/Server/API/DashboardHeaderCountsAPI";
+import PermissionSnapshotAPI from "Common/Server/API/PermissionSnapshotAPI";
 import DashboardHomeOverviewAPI from "Common/Server/API/DashboardHomeOverviewAPI";
 import StatusPageDomainAPI from "Common/Server/API/StatusPageDomainAPI";
 import DomainAPI from "Common/Server/API/DomainAPI";
@@ -8892,6 +8893,13 @@ const BaseAPIFeatureSet: FeatureSet = {
      * as its list reads it, with the reader's own permissions.
      */
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, DashboardHomeOverviewAPI);
+    /*
+     * The signed-in person's permission snapshots (#13705): GET
+     * /api/permission-snapshot, which the Dashboard and the mobile app ask
+     * when an answer's header says one of theirs is out of date - the
+     * headers carry only the hashes, which never grow.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, PermissionSnapshotAPI);
   },
 };
 

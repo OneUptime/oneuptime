@@ -73,6 +73,18 @@ const MADE_WITH_NO_KEY: ReadonlyArray<{
     table: "StatusPageMonitorGroupRule",
     migration: "1809345000000-AddStatusPageMonitorGroupRule.ts",
   },
+  /*
+   * The credential profiles a probe signs in to an agentless host with,
+   * and the connection tests that try them (#13569, #13586).
+   */
+  ...["HostCredentialProfile", "HostConnectionTest"].map(
+    (table: string): { table: string; migration: string } => {
+      return {
+        table,
+        migration: "1809350000000-AddAgentlessHostCollection.ts",
+      };
+    },
+  ),
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

@@ -10,6 +10,7 @@ import Response, {
 } from "../../../Server/Utils/Response";
 import Email from "../../../Types/Email";
 import { JSONObject } from "../../../Types/JSON";
+import JSONFunctions from "../../../Types/JSONFunctions";
 import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
 import { UserGlobalAccessPermission } from "../../../Types/Permission";
@@ -25,6 +26,7 @@ import {
   test,
 } from "@jest/globals";
 import cookieParser from "cookie-parser";
+import { createHash } from "crypto";
 import express from "express";
 import http from "http";
 import { AddressInfo } from "net";
@@ -370,17 +372,27 @@ describe("a member signed in to OneUptime reads a page for everyone on OneUptime
     ["kept by nobody", "/kept-by-nobody", NO_STORE],
     ["a private page's logo", "/private-logo", "private, max-age=300"],
   ])(
-    "%s: the member's own browser is still sent their snapshot - the middleware did send it",
+    "%s: the member's own browser is still told the hash of their snapshot - the middleware did set it",
     async (_name: string, path: string, cacheControl: string) => {
       const answer: { status: number; headers: http.IncomingHttpHeaders } =
         await get(path);
 
       expect(answer.status).toBe(200);
       expect(answer.headers["cache-control"]).toBe(cacheControl);
-      expect(answer.headers["global-permissions-hash"]).toBeDefined();
-      expect(String(answer.headers["global-permissions"])).toContain(
-        MEMBERS_PROJECT_ID.toString(),
+      // The hash of the member's own global snapshot, which names their project.
+      expect(
+        JSON.stringify(JSONFunctions.serialize(MEMBERS_PERMISSION)),
+      ).toContain(MEMBERS_PROJECT_ID.toString());
+      expect(answer.headers["global-permissions-hash"]).toBe(
+        createHash("sha256")
+          .update(
+            JSON.stringify(JSONFunctions.serialize(MEMBERS_PERMISSION)),
+            "utf8",
+          )
+          .digest("hex"),
       );
+      // By its hash alone (#13705): the browser fetches the snapshot itself.
+      expect(answer.headers["global-permissions"]).toBeUndefined();
     },
   );
 });

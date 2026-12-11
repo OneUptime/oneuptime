@@ -16,6 +16,12 @@ import IncidentPublicNote from "../../../../Models/DatabaseModels/IncidentPublic
 import ScheduledMaintenanceInternalNote from "../../../../Models/DatabaseModels/ScheduledMaintenanceInternalNote";
 import ScheduledMaintenancePublicNote from "../../../../Models/DatabaseModels/ScheduledMaintenancePublicNote";
 import WorkspaceNotificationLog from "../../../../Models/DatabaseModels/WorkspaceNotificationLog";
+import WorkspaceLiveMessage from "../../../../Models/DatabaseModels/WorkspaceLiveMessage";
+import WorkspaceLiveMessageService from "../../../../Server/Services/WorkspaceLiveMessageService";
+import WorkspaceLiveMessageKey, {
+  WorkspaceLiveMessageAnnouncementRecordType,
+  WorkspaceLiveMessageDestinationType,
+} from "../../../../Types/Workspace/WorkspaceLiveMessageKey";
 import AlertEpisodeInternalNoteService from "../../../../Server/Services/AlertEpisodeInternalNoteService";
 import AlertEpisodeService from "../../../../Server/Services/AlertEpisodeService";
 import AlertInternalNoteService from "../../../../Server/Services/AlertInternalNoteService";
@@ -508,6 +514,132 @@ describe("WorkspaceReactionNote.resolveResourceForChannel", () => {
 
     expect(spies[WorkspaceNoteResourceType.Incident]).not.toHaveBeenCalled();
     expect(logFindSpy).not.toHaveBeenCalled();
+  });
+
+  test("resolves a reply in a shared-channel announcement thread to that thread's record, not the newest record in the channel (#12997)", async () => {
+    mockOwners({});
+
+    const olderIncidentId: ObjectID = ObjectID.generate();
+    const newerIncidentId: ObjectID = ObjectID.generate();
+
+    const olderAnnouncement: WorkspaceLiveMessage = new WorkspaceLiveMessage();
+    olderAnnouncement.projectId = projectId;
+    olderAnnouncement.workspaceType = WorkspaceType.Slack;
+    olderAnnouncement.destinationType =
+      WorkspaceLiveMessageDestinationType.Channel;
+    olderAnnouncement.channelId = CHANNEL_ID;
+    olderAnnouncement.messageKey =
+      WorkspaceLiveMessageKey.forRecordAnnouncement(
+        WorkspaceLiveMessageAnnouncementRecordType.Incident,
+        olderIncidentId,
+      );
+    olderAnnouncement.messageId = "1700000001.000100";
+
+    const newerAnnouncement: WorkspaceLiveMessage = new WorkspaceLiveMessage();
+    newerAnnouncement.projectId = projectId;
+    newerAnnouncement.workspaceType = WorkspaceType.Slack;
+    newerAnnouncement.destinationType =
+      WorkspaceLiveMessageDestinationType.Channel;
+    newerAnnouncement.channelId = CHANNEL_ID;
+    newerAnnouncement.messageKey =
+      WorkspaceLiveMessageKey.forRecordAnnouncement(
+        WorkspaceLiveMessageAnnouncementRecordType.Incident,
+        newerIncidentId,
+      );
+    newerAnnouncement.messageId = "1700000099.000100";
+
+    const liveFindSpy: jest.SpiedFunction<
+      typeof WorkspaceLiveMessageService.findBy
+    > = jest
+      .spyOn(WorkspaceLiveMessageService, "findBy")
+      .mockResolvedValue([newerAnnouncement, olderAnnouncement]);
+
+    // Channel fallback log points at the newer incident — must NOT win over the thread root.
+    const newerLog: WorkspaceNotificationLog = new WorkspaceNotificationLog();
+    newerLog.projectId = projectId;
+    newerLog.incidentId = newerIncidentId;
+    newerLog.createdAt = new Date("2026-12-01T12:05:00Z");
+    logFindSpy.mockImplementation(async (args: any) => {
+      return args?.query?.threadId ? null : newerLog;
+    });
+
+    const resolveThreadRoot: jest.Mock<() => Promise<string | null>> = jest
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValue("1700000001.000100");
+
+    const resource: WorkspaceNoteResource | null =
+      await WorkspaceReactionNote.resolveResourceForChannel({
+        projectIds: [projectId],
+        workspaceType: WorkspaceType.Slack,
+        channelId: CHANNEL_ID,
+        messageId: "1700000050.000999", // human reply inside olderIncidentId's thread
+        resolveThreadRootMessageId: resolveThreadRoot,
+      });
+
+    expect(liveFindSpy).toHaveBeenCalledTimes(1);
+    expect(resolveThreadRoot).toHaveBeenCalledTimes(1);
+    expect(resource).toEqual({
+      resourceType: WorkspaceNoteResourceType.Incident,
+      resourceId: olderIncidentId,
+      projectId: projectId,
+    });
+  });
+
+  test("resolves a reply hanging off a deleted-card fallback threadRootMessageId (#12997)", async () => {
+    mockOwners({});
+
+    const alertId: ObjectID = ObjectID.generate();
+    const announcement: WorkspaceLiveMessage = new WorkspaceLiveMessage();
+    announcement.projectId = projectId;
+    announcement.workspaceType = WorkspaceType.Slack;
+    announcement.destinationType = WorkspaceLiveMessageDestinationType.Channel;
+    announcement.channelId = CHANNEL_ID;
+    announcement.messageKey = WorkspaceLiveMessageKey.forRecordAnnouncement(
+      WorkspaceLiveMessageAnnouncementRecordType.Alert,
+      alertId,
+    );
+    announcement.messageId = "1700000001.000100";
+    announcement.messageData = {
+      threadRootMessageId: "1700000020.000200",
+    };
+
+    jest
+      .spyOn(WorkspaceLiveMessageService, "findBy")
+      .mockResolvedValue([announcement]);
+
+    const resource: WorkspaceNoteResource | null =
+      await WorkspaceReactionNote.resolveResourceForChannel({
+        projectIds: [projectId],
+        workspaceType: WorkspaceType.Slack,
+        channelId: CHANNEL_ID,
+        messageId: "1700000025.000300",
+        threadRootMessageId: "1700000020.000200",
+      });
+
+    expect(resource).toEqual({
+      resourceType: WorkspaceNoteResourceType.Alert,
+      resourceId: alertId,
+      projectId: projectId,
+    });
+  });
+
+  test("does not invoke resolveThreadRootMessageId when channel has no stored record announcements", async () => {
+    mockOwners({});
+    jest.spyOn(WorkspaceLiveMessageService, "findBy").mockResolvedValue([]);
+
+    const resolveThreadRoot: jest.Mock<() => Promise<string | null>> = jest
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValue("1700000001.000100");
+
+    await WorkspaceReactionNote.resolveResourceForChannel({
+      projectIds: [projectId],
+      workspaceType: WorkspaceType.Slack,
+      channelId: CHANNEL_ID,
+      messageId: "1700000050.000999",
+      resolveThreadRootMessageId: resolveThreadRoot,
+    });
+
+    expect(resolveThreadRoot).not.toHaveBeenCalled();
   });
 });
 
