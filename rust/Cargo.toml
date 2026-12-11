@@ -14,6 +14,7 @@ members = [
     "crates/ou-db-pg",
     "crates/ou-db-ch",
     "crates/ou-jobs",
+    "crates/ou-harness",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
@@ -77,7 +78,10 @@ url = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 
 ou-config = { version = "18.7.0", path = "crates/ou-config" }
+ou-db-ch = { version = "18.7.0", path = "crates/ou-db-ch" }
+ou-db-pg = { version = "18.7.0", path = "crates/ou-db-pg" }
 ou-runtime = { version = "18.7.0", path = "crates/ou-runtime" }
+ou-wire = { version = "18.7.0", path = "crates/ou-wire" }
 
 [profile.release]
 lto = "thin"

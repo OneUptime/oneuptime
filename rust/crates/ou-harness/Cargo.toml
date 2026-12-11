@@ -1,0 +1,23 @@
+[package]
+name = "ou-harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+ou-db-ch.workspace = true
+ou-db-pg.workspace = true
+ou-runtime.workspace = true
+ou-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true

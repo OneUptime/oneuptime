@@ -1824,6 +1824,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-harness"
+version = "18.7.0"
+dependencies = [
+ "axum",
+ "ou-db-ch",
+ "ou-db-pg",
+ "ou-runtime",
+ "ou-wire",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "ou-http-kit"
 version = "18.7.0"
 dependencies = [
