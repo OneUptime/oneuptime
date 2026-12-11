@@ -1611,9 +1611,9 @@ describe("a crash's error line, and the services that wait for one that fails (#
       valkey: [],
       clickhouse: [],
       app: ["postgres", "valkey", "clickhouse"],
-      "probe-1": ["postgres", "valkey", "clickhouse", "app", "ingress"],
-      "global-runner": ["postgres", "valkey", "clickhouse", "app"],
-      ingress: ["postgres", "valkey", "clickhouse", "app"],
+      "probe-1": ["app", "ingress"],
+      "global-runner": ["app"],
+      ingress: ["postgres", "app"],
     });
     expect(
       dependsOnOf(JSON.stringify({ services: { a: { depends_on: ["b"] } } })),

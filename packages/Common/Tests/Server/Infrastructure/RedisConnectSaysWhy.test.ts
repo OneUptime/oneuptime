@@ -107,6 +107,7 @@ interface Loaded {
     }) => void;
     reset: () => void;
   };
+  GracefulShutdown: typeof GracefulShutdown;
   lines: { error: Array<string>; warn: Array<string>; info: Array<string> };
   sleep: jest.Spied<typeof Sleep.sleep>;
 }
@@ -174,6 +175,7 @@ async function load(): Promise<Loaded> {
   return {
     Redis: redisModule.default,
     DatastoreWait: waitModule.default,
+    GracefulShutdown: gracefulShutdownModule.default,
     lines,
     sleep,
   };
@@ -272,6 +274,27 @@ describe("Redis.connect says why Valkey turned it away", () => {
     expect(lines.warn).toEqual([
       "Valkey Session Store connection closed.",
       "Reconnecting to Valkey Session Store (delay: 50ms)...",
+    ]);
+
+    await Redis.disconnect();
+  });
+
+  test("during graceful shutdown, a dropped Valkey connection logs at warn instead of error", async () => {
+    const { Redis, GracefulShutdown, lines } = await load();
+
+    await Redis.connect();
+
+    jest.spyOn(GracefulShutdown, "isInProgress").mockReturnValue(true);
+
+    const client: FakeClient = mockCreatedClients[0]!;
+    client.emit(
+      "error",
+      Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+    );
+
+    expect(lines.error).toEqual([]);
+    expect(lines.warn).toEqual([
+      "Valkey Session Store connection closed during shutdown.",
     ]);
 
     await Redis.disconnect();

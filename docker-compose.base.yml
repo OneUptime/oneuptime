@@ -1106,11 +1106,13 @@ services:
         source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
         target: /etc/oneuptime/trusted-ca-certificates.pem
         read_only: true
-    # The server's own /ping over HTTP, as Helm's probes ask it: no
-    # clickhouse-client start, login or query every 10 s, and no rows in
-    # system.query_log (#12143).
+    # The server's own /ping over HTTP plus the embedded Keeper's /ready
+    # endpoint (Clickhouse/config.d/cluster.xml): no clickhouse-client start,
+    # login or query every 10 s, no rows in system.query_log (#12143), and
+    # the App does not start ON CLUSTER DDL before embedded Keeper has elected
+    # its leader.
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8123/ping"]
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8123/ping", "http://127.0.0.1:9182/ready"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -1860,11 +1862,16 @@ services:
       # nginx keeps its connections to the app open and sends the next request
       # on one of them, rather than open a connection for every request: up
       # to 16 idle ones in each worker for the app's API, and as many for
-      # telemetry. It looks the app's address up again every 30 seconds, so
-      # it follows the app to a new address when its container is recreated.
-      # false in config.env opens a connection for every request instead.
+      # telemetry. It looks the app's address up again every 5 seconds
+      # (NGINX_RESOLVER_VALID below), so it follows the app to a new bridge IP
+      # quickly when its container is recreated instead of timing out against
+      # the old address for 30 seconds. false in config.env opens a connection
+      # for every request instead.
       NGINX_UPSTREAM_KEEPALIVE: ${NGINX_UPSTREAM_KEEPALIVE:-true}
       NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS: ${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS:-16}
+      # Docker's embedded DNS (127.0.0.11) is local in-memory, so a 5s TTL
+      # avoids 30s stale-IP upstream timeouts when `app` is recreated in place.
+      NGINX_RESOLVER_VALID: "5s"
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_INGRESS}
       # The App applies the schema migrations at boot. The ingress's Node
       # sidecar connects to Postgres too, and applied them as well: on a first

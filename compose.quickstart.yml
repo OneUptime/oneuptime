@@ -776,6 +776,7 @@ x-ingress-env: &ingress-env
   NGINX_OTLP_GRPC: "${ONEUPTIME_OTLP_GRPC_PORT:+true}"
   NGINX_PROXY_PROTOCOL: "${INGRESS_PROXY_PROTOCOL:-false}"
   NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES: "${INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES:-}"
+  NGINX_RESOLVER_VALID: "5s"
   NGINX_SSL_ECDH_CURVE: "${NGINX_SSL_ECDH_CURVE:-X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1}"
   NGINX_SSL_PROTOCOLS: "${NGINX_SSL_PROTOCOLS:-TLSv1.2 TLSv1.3}"
   NGINX_STATUS_PAGE_PROXY_CACHE: "${NGINX_STATUS_PAGE_PROXY_CACHE:-true}"
@@ -1085,10 +1086,11 @@ services:
         target: /etc/clickhouse-server/config.d/memory-and-concurrency.xml
       - source: clickhouse_distributed_insert_tuning
         target: /etc/clickhouse-server/users.d/distributed-insert-tuning.xml
-    # The server's own /ping over HTTP, which needs no password: no
-    # clickhouse-client start, login or query every 10 s (#12143).
+    # The server's own /ping over HTTP plus the embedded Keeper's /ready
+    # endpoint: no clickhouse-client start, login or query every 10 s (#12143),
+    # and the App does not start before embedded Keeper has elected its leader.
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8123/ping"]
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8123/ping", "http://127.0.0.1:9182/ready"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -1249,10 +1251,6 @@ services:
       init-secrets:
         condition: service_completed_successfully
       postgres:
-        condition: service_healthy
-      valkey:
-        condition: service_healthy
-      clickhouse:
         condition: service_healthy
       app:
         condition: service_healthy
@@ -1451,6 +1449,19 @@ configs:
                       <port>9234</port>
                   </server>
               </raft_configuration>
+              <http_control>
+                  <port>9182</port>
+                  <readiness>
+                      <endpoint>/ready</endpoint>
+                  </readiness>
+                  <handlers>
+                      <rule>
+                          <handler>
+                              <type>ready</type>
+                          </handler>
+                      </rule>
+                  </handlers>
+              </http_control>
           </keeper_server>
           <zookeeper>
               <node>
