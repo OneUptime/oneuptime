@@ -263,7 +263,12 @@ const HostProbeCollectionCard: FunctionComponent<
         },
       )
       .catch(() => {});
-  }, [projectId, host, switchProbeId]);
+    /*
+     * The project by its id: getCurrentProjectId() makes a new ObjectID on
+     * every render, and with it here the lists this sets drew the card
+     * again and asked for them again, without end.
+     */
+  }, [projectId?.toString(), host, switchProbeId]);
 
   const handleRetry: () => Promise<void> = async (): Promise<void> => {
     setError("");
