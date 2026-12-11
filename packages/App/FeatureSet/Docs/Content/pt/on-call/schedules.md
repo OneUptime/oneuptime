@@ -35,7 +35,7 @@ flowchart TB
     carol -->|"volta para a primeira"| alice
 ```
 
-**Quem se reveza?** é opcional. Se você deixar em branco, o agendamento começa sem camadas: não coloca ninguém de plantão até você adicionar uma camada na página **Camadas** dele. A pergunta só é feita a quem pode adicionar camadas.
+**Quem se reveza?** é opcional. Se você deixar em branco, o agendamento começa sem camadas: não coloca ninguém de plantão até você adicionar uma camada na página **Camadas** dele. Essa página abre com a **Layer 1** pronta para preencher, e nada é salvo até você clicar em **Salvar alterações**. A pergunta só é feita a quem pode adicionar camadas.
 
 Todo o resto fica em **Mais campos**, recolhido até você abrir:
 
@@ -68,11 +68,11 @@ flowchart TB
 | Campo | O que define |
 | --- | --- |
 | **Nome da camada** | O que a camada cobre, por exemplo "Principal em dias úteis". |
-| **A rotação começa em** | A data e a hora em que a rotação da camada começa. |
-| **Alternar a cada** | Com que frequência o plantão passa para a próxima pessoa da camada. |
-| **Horário da primeira passagem** | A primeira passagem para a próxima pessoa, no início ou depois. As passagens seguintes acompanham cada intervalo de rotação. |
-| **Restrições** | Os horários em que a camada fica de plantão (**Horário ativo**): **Sem Restrições**, **Horários específicos do dia** ou **Horários específicos da semana**, no fuso horário do agendamento. Fora deles, as camadas inferiores assumem. |
+| **Cadência** | Quanto dura cada turno: **Diária**, **Semanal** ou **Personalizado**, definido em **Alternar a cada**. |
+| **Dia e horário da troca de turno** | Quando cada turno passa para a próxima pessoa: um dia e um horário para turnos contados em semanas; caso contrário, só o **Horário da troca de turno**. |
+| **Horário ativo** | Os horários em que a camada fica de plantão, no fuso horário do agendamento: **24/7**, **Horário comercial (seg–sex, 9:00–17:00)**, **Noites úteis e fins de semana**, **Apenas dias úteis** ou **Personalizado**, para **Horários específicos do dia** ou **Horários específicos da semana**. Fora deles, as camadas inferiores assumem. |
 | **Feriados** | Um calendário de feriados, nos quais a camada fica sem plantão, ou **Nenhum: de plantão também nos feriados**. Veja [Feriados](#feriados). |
+| **Vigente a partir de** | Em **Mais campos**: quando a primeira pessoa da camada entra de plantão. |
 
 Uma janela de **Horários específicos da semana** vai do dia e horário em **De:** até o dia e horário em **Até:**, e os dias que ela mostra são os dias em que fica de plantão. Uma janela cujos horários caem em dias diferentes daqueles com que foi salva, como uma escrita pela API com os horários datados em outros dias, ou uma salva antes de o fuso horário do seu agendamento mudar, é marcada com **Horário ativo a verificar** na sua camada e diz abaixo com quais dias foi salva. Ela continua de plantão nos dias mostrados, e **Salvar alterações** a mantém ali: escolha os dias que você quer antes de salvar.
 

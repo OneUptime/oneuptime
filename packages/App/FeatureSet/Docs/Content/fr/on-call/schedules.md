@@ -35,7 +35,7 @@ flowchart TB
     carol -->|"retour à la première"| alice
 ```
 
-**Qui assure l'astreinte à tour de rôle ?** est facultatif. Si vous le laissez vide, le planning démarre sans couches : il ne met personne d'astreinte tant que vous n'ajoutez pas de couche sur sa page **Couches**. La question n'est posée qu'aux personnes autorisées à ajouter des couches.
+**Qui assure l'astreinte à tour de rôle ?** est facultatif. Si vous le laissez vide, le planning démarre sans couches : il ne met personne d'astreinte tant que vous n'ajoutez pas de couche sur sa page **Couches**. Cette page s'ouvre avec **Layer 1** prête à remplir, et rien n'est enregistré avant que vous cliquiez sur **Enregistrer les modifications**. La question n'est posée qu'aux personnes autorisées à ajouter des couches.
 
 Tout le reste se trouve sous **Plus de champs**, replié jusqu'à ce que vous l'ouvriez :
 
@@ -68,11 +68,11 @@ flowchart TB
 | Champ | Ce qu'il définit |
 | --- | --- |
 | **Nom de la couche** | Ce que la couche couvre, par exemple « Principal en semaine ». |
-| **La rotation commence le** | La date et l'heure de début de la rotation de la couche. |
-| **Rotation tous les** | La fréquence à laquelle l'astreinte passe à la personne suivante de la couche. |
-| **Heure de la première passation** | La première passation à la personne suivante, au début ou après. Les passations suivantes suivent chaque intervalle de rotation. |
-| **Restrictions** | Les heures d'astreinte de la couche (**Heures actives**) : **Aucune restriction**, **Heures spécifiques de la journée** ou **Heures spécifiques de la semaine**, dans le fuseau horaire du planning. En dehors, les couches inférieures prennent le relais. |
+| **Cadence** | La durée de chaque tour : **Quotidien**, **Hebdomadaire** ou **Personnalisé**, réglé sous **Rotation tous les**. |
+| **Jour et heure de relais** | Quand chaque tour passe à la personne suivante : un jour et une heure pour les tours comptés en semaines, sinon seulement l'**Heure de relais**. |
+| **Heures actives** | Les heures d'astreinte de la couche, dans le fuseau horaire du planning : **24/7**, **Heures ouvrées (lun–ven, 9:00–17:00)**, **Soirs de semaine et week-ends**, **Jours ouvrés uniquement** ou **Personnalisé**, pour **Heures spécifiques de la journée** ou **Heures spécifiques de la semaine**. En dehors, les couches inférieures prennent le relais. |
 | **Jours fériés** | Un calendrier de jours fériés pendant lesquels la couche est hors astreinte, ou **Aucun : d'astreinte aussi les jours fériés**. Voir [Jours fériés](#jours-fériés). |
+| **En vigueur à partir du** | Sous **Plus de champs** : quand la première personne de la couche prend l'astreinte. |
 
 Une plage de type **Heures spécifiques de la semaine** va du jour et de l'heure sous **De :** au jour et à l'heure sous **À :**, et les jours qu'elle affiche sont les jours où elle est d'astreinte. Une plage dont les heures tombent sur d'autres jours que ceux avec lesquels elle a été enregistrée, comme une plage écrite via l'API avec des heures datées d'autres jours, ou une plage enregistrée avant que le fuseau horaire de son planning change, est marquée **Heures actives à vérifier** sur sa couche, et indique en dessous sous quels jours elle a été enregistrée. Elle reste d'astreinte les jours affichés, et **Enregistrer les modifications** l'y maintient : choisissez les jours voulus avant d'enregistrer.
 

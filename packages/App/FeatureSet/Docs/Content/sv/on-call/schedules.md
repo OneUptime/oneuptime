@@ -35,7 +35,7 @@ flowchart TB
     carol -->|"tillbaka till den första"| alice
 ```
 
-**Vilka turas om?** är valfritt. Lämnar du det tomt börjar schemat utan lager: det sätter ingen på jour förrän du lägger till ett lager på dess sida **Lager**. Frågan ställs bara till dem som får lägga till lager.
+**Vilka turas om?** är valfritt. Lämnar du det tomt börjar schemat utan lager: det sätter ingen på jour förrän du lägger till ett lager på dess sida **Lager**. Den sidan öppnas med **Layer 1** redo att fyllas i, och inget sparas förrän du klickar på **Spara ändringar**. Frågan ställs bara till dem som får lägga till lager.
 
 Allt annat finns under **Fler fält**, hopfällt tills du öppnar det:
 
@@ -68,11 +68,11 @@ flowchart TB
 | Fält | Vad det anger |
 | --- | --- |
 | **Lagernamn** | Vad lagret täcker, till exempel "Primär vardagar". |
-| **Rotationen börjar** | Det datum och den tid då lagrets rotation börjar. |
-| **Rotera varje** | Hur ofta jouren går över till nästa person i lagret. |
-| **Tid för första överlämning** | Den första överlämningen till nästa person, vid eller efter starten. Senare överlämningar följer varje rotationsintervall. |
-| **Begränsningar** | De tider lagret har jour (**Aktiva tider**): **Inga begränsningar**, **Specifika tider på dygnet** eller **Specifika tider i veckan**, i schemats tidszon. Utanför dem tar lägre lager över. |
+| **Kadens** | Hur länge varje tur varar: **Dagligen**, **Veckovis** eller **Anpassad**, som anges under **Rotera varje**. |
+| **Överlämningsdag och -tid** | När varje tur går över till nästa person: en dag och en tid för turer som räknas i veckor, annars bara **Överlämningstid**. |
+| **Aktiva tider** | De tider lagret har jour, i schemats tidszon: **24/7**, **Kontorstid (mån–fre, 9:00–17:00)**, **Vardagskvällar och helger**, **Endast vardagar** eller **Anpassad**, för **Specifika tider på dygnet** eller **Specifika tider i veckan**. Utanför dem tar lägre lager över. |
 | **Helgdagar** | En helgdagskalender vars helgdagar lagret är ledigt på, eller **Ingen: har jour även på helgdagar**. Se [Helgdagar](#helgdagar). |
+| **Gäller från** | Under **Fler fält**: när den första personen i lagret går på jour. |
 
 Ett fönster under **Specifika tider i veckan** löper från dagen och tiden under **Från:** till dagen och tiden under **Till:**, och dagarna det visar är dagarna det har jour. Ett fönster vars tider infaller på andra dagar än dem det sparades med, till exempel ett som skrivits via API:et med tiderna daterade på andra dagar, eller ett som sparades innan schemats tidszon ändrades, är markerat med **Aktiva tider att kontrollera** på sitt lager och visar under sig vilka dagar det sparades som. Det har fortfarande jour de visade dagarna, och **Spara ändringar** håller det kvar där: välj de dagar du menar innan du sparar.
 

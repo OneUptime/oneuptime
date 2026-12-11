@@ -1033,13 +1033,25 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
     restrictionTimes: RestrictionTimes,
   ) => void;
 
-  const updateRestrictionTimes: UpdateRestrictionTimesFunction = (
+  const emitRestrictionTimes: UpdateRestrictionTimesFunction = (
     restrictionTimes: RestrictionTimes,
   ): void => {
     setRestrictionTimes(RestrictionTimes.fromJSON(restrictionTimes.toJSON()));
     if (props.onChange) {
       props.onChange(restrictionTimes);
     }
+  };
+
+  /*
+   * A change made in the times of the day or of the week: they stay open,
+   * Custom, even when the change lands on a preset's hours - the editor
+   * does not close under the reader's hand.
+   */
+  const updateRestrictionTimes: UpdateRestrictionTimesFunction = (
+    restrictionTimes: RestrictionTimes,
+  ): void => {
+    setIsCustomChosen(true);
+    emitRestrictionTimes(restrictionTimes);
   };
 
   const presetButtons: Array<{
@@ -1077,7 +1089,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
       from: "09:00",
       to: "17:00",
     });
-    updateRestrictionTimes(
+    emitRestrictionTimes(
       buildRestrictionPreset(
         RestrictionPresetKind.BusinessHours,
         shownTimezone,
@@ -1142,7 +1154,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
                       setUseCustomWeeklySpans(false);
                       setSimpleWeeklyDraft(null);
                     }
-                    updateRestrictionTimes(
+                    emitRestrictionTimes(
                       buildRestrictionPreset(preset.kind, shownTimezone),
                     );
                   }}
@@ -1207,6 +1219,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
                 updateRestrictionTimes(tempRestrictionTimes);
               } else if (value === RestrictionType.Weekly) {
                 if (!props.hidesNoRestrictions) {
+                  setIsCustomChosen(true);
                   pickBusinessHours();
                 } else {
                   // remove all restrictions
