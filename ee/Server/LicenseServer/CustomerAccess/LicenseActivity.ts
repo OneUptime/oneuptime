@@ -7,6 +7,8 @@ import EnterpriseLicenseActivityType from "Common/Types/EnterpriseLicense/Enterp
 import EnterpriseLicenseEmailDelivery from "Common/Types/EnterpriseLicense/EnterpriseLicenseEmailDelivery";
 import EnterpriseLicenseReminderStage from "Common/Types/EnterpriseLicense/EnterpriseLicenseReminderStage";
 import ObjectID from "Common/Types/ObjectID";
+import OneUptimeDate from "Common/Types/Date";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 
 /*
  * WHAT A LICENSE'S CUSTOMER WAS SENT, AND WHAT THEY DID (#13779).
@@ -120,6 +122,53 @@ export default class LicenseActivity {
         ignoreHooks: true,
       },
     });
+  }
+
+  // When a license last had an activity of a type, if it ever had one.
+  public static async getLastAt(data: {
+    licenseId: ObjectID;
+    activityType: EnterpriseLicenseActivityType;
+  }): Promise<Date | null> {
+    const last: EnterpriseLicenseActivity | null =
+      await EnterpriseLicenseActivityService.findOneBy({
+        query: {
+          enterpriseLicenseId: data.licenseId,
+          activityType: data.activityType,
+        },
+        select: {
+          _id: true,
+          createdAt: true,
+        },
+        sort: {
+          createdAt: SortOrder.Descending,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+    return last?.createdAt ? OneUptimeDate.fromString(last.createdAt) : null;
+  }
+
+  // How many times an email for one expiry of a license reached nobody.
+  public static async countFailed(data: {
+    licenseId: ObjectID;
+    activityType: EnterpriseLicenseActivityType;
+    licenseExpiresAt: Date;
+  }): Promise<number> {
+    return (
+      await EnterpriseLicenseActivityService.countBy({
+        query: {
+          enterpriseLicenseId: data.licenseId,
+          activityType: data.activityType,
+          licenseExpiresAt: data.licenseExpiresAt,
+          deliveryStatus: EnterpriseLicenseEmailDelivery.Failed,
+        },
+        props: {
+          isRoot: true,
+        },
+      })
+    ).toNumber();
   }
 
   // How sending to several people went, from how many the mail service took.

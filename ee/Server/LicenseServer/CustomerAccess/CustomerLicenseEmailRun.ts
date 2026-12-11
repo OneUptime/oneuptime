@@ -5,7 +5,9 @@ import logger from "Common/Server/Utils/Logger";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import OneUptimeDate from "Common/Types/Date";
+import EnterpriseLicenseActivityType from "Common/Types/EnterpriseLicense/EnterpriseLicenseActivityType";
 import EnterpriseLicenseEmailDelivery from "Common/Types/EnterpriseLicense/EnterpriseLicenseEmailDelivery";
+import LicenseActivity from "./LicenseActivity";
 import LicenseCustomerEmails, {
   LICENSE_EMAIL_SELECT,
   LicenseEmailKind,
@@ -31,8 +33,10 @@ import LicenseCustomerEmails, {
  * Each email is claimed for the quarter hour it is sent in (RETRY_BUCKET),
  * so two workers never send it twice, and one the mail service refused to
  * every recipient is tried again a quarter of an hour later - the license
- * still waits, or its customer still knows the old expiry. Once it goes,
- * the license no longer waits and its customer knows the new expiry.
+ * still waits, or its customer still knows the old expiry - up to
+ * MAX_LICENSE_EMAIL_ATTEMPTS times. Once it goes, or has failed that many
+ * times, the license no longer waits and its customer is taken to know
+ * the new expiry.
  */
 
 // A renewal moves the expiry by more than this; less is a correction.
@@ -40,6 +44,13 @@ export const RENEWAL_THRESHOLD_IN_MS: number = 24 * 60 * 60 * 1000;
 
 // How long before an email nobody got is tried again.
 export const RETRY_BUCKET_IN_MS: number = 15 * 60 * 1000;
+
+/*
+ * How many times an email nobody got is tried, a quarter hour apart,
+ * before the job stops waiting for it. The Admin Dashboard shows each
+ * try's failure, and sends the email again when asked.
+ */
+export const MAX_LICENSE_EMAIL_ATTEMPTS: number = 4;
 
 export enum CustomerLicenseEmailAction {
   SendLicenseEmail = "send-license-email",
@@ -133,6 +144,7 @@ export default class CustomerLicenseEmailRun {
       {
         isLicenseEmailPending: false,
         customerNotifiedExpiresAt: QueryHelper.isNull(),
+        expiresAt: QueryHelper.notNull(),
       },
       {
         isLicenseEmailPending: false,
@@ -220,12 +232,29 @@ export default class CustomerLicenseEmailRun {
             now,
           });
 
-        // Another worker has it this quarter hour, or the mail service refused it: later.
-        if (
-          !result.claimed ||
-          result.delivery === EnterpriseLicenseEmailDelivery.Failed
-        ) {
+        // Another worker has it this quarter hour.
+        if (!result.claimed) {
           return action;
+        }
+
+        // The mail service took it for nobody: tried again next quarter hour, a few times.
+        if (result.delivery === EnterpriseLicenseEmailDelivery.Failed) {
+          const failedAttempts: number = await LicenseActivity.countFailed({
+            licenseId: license.id!,
+            activityType:
+              kind === LicenseEmailKind.Ready
+                ? EnterpriseLicenseActivityType.LicenseEmail
+                : EnterpriseLicenseActivityType.RenewalEmail,
+            licenseExpiresAt: OneUptimeDate.fromString(license.expiresAt!),
+          });
+
+          if (failedAttempts < MAX_LICENSE_EMAIL_ATTEMPTS) {
+            return action;
+          }
+
+          logger.warn(
+            `Enterprise license server: the ${kind} email of license ${license.id?.toString()} failed ${failedAttempts} times; it is not tried again until a master admin sends it.`,
+          );
         }
 
         await CustomerLicenseEmailRun.markTold(license);

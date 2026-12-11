@@ -123,6 +123,14 @@ Community 이미지에서 `IS_ENTERPRISE_EDITION=true`를 설정해도 엔터프
 
 AWS Marketplace, Microsoft Marketplace 또는 Google Cloud Marketplace에서 구매한 OneUptime Enterprise에는 라이선스 키가 필요하지 않습니다. 마켓플레이스 구독이 라이선스가 되며, 사용자마다 시간 단위로 요금이 청구됩니다. [클라우드 마켓플레이스](/docs/installation/cloud-marketplaces)를 참조하세요.
 
+### 라이선스 페이지
+
+OneUptime이 라이선스를 발급하면 라이선스의 각 연락처에 라이선스 페이지 링크를 이메일로 보냅니다. 이 페이지에서 라이선스와 그 사용자, 라이선스를 사용하는 설치를 확인하고, 라이선스 키를 복사하거나 다운로드하고, 오프라인 라이선스 토큰을 만들고, 라이선스를 적용하는 단계를 확인할 수 있습니다.
+
+각 링크는 받은 사람 본인을 위한 것이며 14일 동안 유효합니다. 새 링크를 받으려면 [oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) 를 열고 이메일 주소를 입력하세요. 링크는 라이선스의 연락처에만 보내집니다. 연락처를 추가하거나 제거하려면 [sales@oneuptime.com](mailto:sales@oneuptime.com) 으로 문의하세요.
+
+라이선스가 만료되기 전에 OneUptime은 라이선스의 연락처와, 라이선스와 동기화하는 설치의 마스터 관리자에게 이메일을 보냅니다. 몇 주 전, 그다음 14일 전, 7일 전, 1일 전입니다. 만료되면 당일, 유예 기간이 끝나기 일주일 전, 그리고 끝날 때 알립니다. 각 알림은 한 번만 보내집니다. 설치의 사용자 수가 라이선스 한도를 넘을 때(많아야 일주일에 한 번)와 라이선스가 갱신될 때도 알립니다. 온라인으로 활성화한 설치는 갱신을 스스로 받아 오고, 네트워크와 분리된 설치에는 새 오프라인 라이선스 토큰이 필요합니다.
+
 ### 온라인 활성화(라이선스 키)
 
 :::steps
@@ -140,7 +148,7 @@ AWS Marketplace, Microsoft Marketplace 또는 Google Cloud Marketplace에서 구
 
 :::steps
 1. 마스터 관리자로 로그인하고 **Admin Dashboard > 설정 > 라이선스** 를(를) 연 다음 오프라인 활성화로 전환하고 **인스턴스 ID** 를 적어 둡니다.
-2. OneUptime([sales@oneuptime.com](mailto:sales@oneuptime.com))에 그 인스턴스 ID용 오프라인 라이선스 토큰을 요청합니다.
+2. [라이선스 페이지](#라이선스-페이지)에서 그 인스턴스 ID용 오프라인 라이선스 토큰을 만들거나, OneUptime([sales@oneuptime.com](mailto:sales@oneuptime.com))에 요청합니다.
 3. 토큰을 토큰 필드에 붙여 넣고 활성화합니다.
 :::
 

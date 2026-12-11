@@ -123,6 +123,14 @@ Community のイメージで `IS_ENTERPRISE_EDITION=true` を設定しても、�
 
 AWS Marketplace、Microsoft Marketplace、Google Cloud Marketplace で購入した OneUptime Enterprise には、ライセンスキーは不要です。マーケットプレイスのサブスクリプションがライセンスとなり、ユーザーごとに時間単位で課金されます。[クラウドマーケットプレイス](/docs/installation/cloud-marketplaces) を参照してください。
 
+### ライセンスのページ
+
+OneUptime がライセンスを発行すると、ライセンスの各連絡先に、ライセンスのページへのリンクをメールで送ります。このページでは、ライセンス、そのユーザー、ライセンスを使うインストールを確認し、ライセンスキーをコピーまたはダウンロードし、オフラインライセンストークンを作成し、ライセンスを適用する手順を確認できます。
+
+各リンクは送信先の本人用で、14 日間有効です。新しいリンクを受け取るには、[oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) を開いてメールアドレスを入力します。リンクはライセンスの連絡先にだけ送られます。連絡先を追加または削除するには、[sales@oneuptime.com](mailto:sales@oneuptime.com) までご連絡ください。
+
+ライセンスの期限が切れる前に、OneUptime はその連絡先と、ライセンスと同期するインストールのマスター管理者にメールを送ります。数週間前、続いて 14 日前、7 日前、1 日前です。期限が切れた場合は、当日、猶予期間が終わる一週間前、そして終わったときに通知します。各リマインダーは一度だけ送られます。インストールのユーザー数がライセンスの上限を超えたとき (多くても週に一度) と、ライセンスが更新されたときにも通知します。オンラインで有効化したインストールは更新を自動で取り込み、ネットワークから隔離されたインストールには新しいオフラインライセンストークンが必要です。
+
 ### オンラインでの有効化 (ライセンスキー)
 
 :::steps
@@ -140,7 +148,7 @@ AWS Marketplace、Microsoft Marketplace、Google Cloud Marketplace で購入し�
 
 :::steps
 1. マスター管理者としてサインインし、**Admin Dashboard > 設定 > ライセンス** を開いてオフライン有効化に切り替え、**インスタンス ID** を控えます。
-2. そのインスタンス ID 用のオフラインライセンストークンを OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) に依頼します。
+2. [ライセンスのページ](#ライセンスのページ) でそのインスタンス ID 用のオフラインライセンストークンを作成するか、OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) に依頼します。
 3. トークンをトークン欄に貼り付けて有効化します。
 :::
 

@@ -118,6 +118,14 @@ const RECIPIENT_REASONS: Record<LicenseRecipientRole, string> = {
 
 const LOG_PREFIX: string = "Enterprise license server:";
 
+/*
+ * How long after a user limit email the next one may go: a week, less
+ * half a day, so the daily job's next email falls on the same weekday
+ * however long each run takes.
+ */
+export const USER_LIMIT_EMAIL_INTERVAL_IN_MS: number =
+  6.5 * 24 * 60 * 60 * 1000;
+
 export default class LicenseCustomerEmails {
   // The license's contacts: they get the license page.
   public static getContacts(license: EnterpriseLicense): Array<string> {
@@ -389,7 +397,10 @@ export default class LicenseCustomerEmails {
     });
   }
 
-  // The license is over its user limit: at most once a week (the key).
+  /*
+   * The license is over its user limit: at most once a week. The last one
+   * sent decides; the key, a day's, keeps two workers from sending it twice.
+   */
   public static async sendUserLimitEmail(data: {
     license: EnterpriseLicense;
     userCount: number;
@@ -401,6 +412,23 @@ export default class LicenseCustomerEmails {
     const license: EnterpriseLicense = data.license;
     const userLimit: number = license.userLimit || 0;
     const companyName: string = license.companyName || "your company";
+
+    const lastSentAt: Date | null = await LicenseActivity.getLastAt({
+      licenseId: license.id!,
+      activityType: EnterpriseLicenseActivityType.UserLimitEmail,
+    });
+
+    if (
+      lastSentAt &&
+      data.now.getTime() - lastSentAt.getTime() <
+        USER_LIMIT_EMAIL_INTERVAL_IN_MS
+    ) {
+      return {
+        claimed: false,
+        delivery: EnterpriseLicenseEmailDelivery.Sent,
+        recipients: [],
+      };
+    }
 
     return await LicenseCustomerEmails.sendClaimed({
       license,
@@ -436,13 +464,11 @@ export default class LicenseCustomerEmails {
     });
   }
 
-  // One key per week since the epoch: the user limit email, at most weekly.
+  // One key per day since the epoch: the user limit email, once a day at most.
   public static getUserLimitDedupKey(now: Date): string {
-    const week: number = Math.floor(
-      now.getTime() / (7 * 24 * 60 * 60 * 1000),
-    );
+    const day: number = Math.floor(now.getTime() / (24 * 60 * 60 * 1000));
 
-    return `UserLimit:${week}`;
+    return `UserLimit:${day}`;
   }
 
   /*

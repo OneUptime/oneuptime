@@ -113,6 +113,11 @@ export const ENTERPRISE_OWNED_JOB_NAMES: ReadonlyArray<string> = [
    * the Community Edition keeps the repeatable definition in Redis.
    */
   "AuditLog:EndSessionsThatRanOut",
+  /*
+   * Emails a new or renewed enterprise license to its customer (#13779).
+   * ee registers it only with billing on (OneUptime Cloud).
+   */
+  "EnterpriseLicense:SendCustomerLicenseEmails",
 ];
 
 export const DEFAULT_ENTERPRISE_INIT_TIMEOUT_IN_MS: number = 30 * 1000;

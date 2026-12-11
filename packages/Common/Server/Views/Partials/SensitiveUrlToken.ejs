@@ -182,6 +182,18 @@
 
         var pending = true;
 
+        /*
+         * First of all, so that nothing after it can stop it: a page that
+         * shows a secret starts no product analytics.
+         */
+        try {
+            if (showsSecret(win.location.pathname)) {
+                win.oneUptimeProductAnalyticsDisabled = true;
+            }
+        } catch (_secretPageError) {
+            win.oneUptimeProductAnalyticsDisabled = true;
+        }
+
         try {
             var url = new URL(win.location.href);
 
@@ -223,10 +235,6 @@
                 carriesToken(win.location.pathname) ||
                 carriesSensitiveQuery(win.location.search) ||
                 showsSecret(win.location.pathname);
-
-            if (showsSecret(win.location.pathname)) {
-                win.oneUptimeProductAnalyticsDisabled = true;
-            }
         } catch (_bootstrapError) {
             /* Fail closed: something went wrong, so assume the token is exposed. */
             pending = true;

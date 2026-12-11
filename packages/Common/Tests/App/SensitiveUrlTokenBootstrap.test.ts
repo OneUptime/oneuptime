@@ -472,6 +472,100 @@ describe("accounts: an email address or a token in the query string", () => {
   });
 });
 
+describe("accounts: the Enterprise license page shows a secret (#13779)", () => {
+  const accounts: Origin = ORIGINS[0]!;
+
+  /*
+   * The link emailed to a license's contact is
+   * /accounts/enterprise-license/<token>, and the page it opens shows the
+   * license key. The token leaves the address bar as every other link's
+   * does; then no tag of any kind runs on the page - not the Google tag,
+   * even with consent, and not product analytics - with or without the
+   * token, so nothing ever records what it shows.
+   */
+  const PAGE_TOKEN: string = "9f".repeat(32);
+  const LINK_URL: string = `https://oneuptime.com/accounts/enterprise-license/${PAGE_TOKEN}`;
+
+  const isPending: (page: JSDOM) => boolean = (page: JSDOM): boolean => {
+    return (page.window as any).__ONEUPTIME_SENSITIVE_URL_TOKEN_PENDING__;
+  };
+
+  const productAnalyticsDisabled: (page: JSDOM) => unknown = (
+    page: JSDOM,
+  ): unknown => {
+    return (page.window as any).oneUptimeProductAnalyticsDisabled;
+  };
+
+  it("moves the link's token out of the address bar before the page's code runs", () => {
+    const page: JSDOM = loadPage(accounts, LINK_URL);
+
+    expect(page.window.location.pathname).toBe("/accounts/enterprise-license");
+    expect(page.window.location.href).not.toContain(PAGE_TOKEN);
+    expect(page.window.sessionStorage.getItem(STORAGE_KEY)).toBe(PAGE_TOKEN);
+
+    page.window.close();
+  });
+
+  it.each([
+    ["opened from its link", LINK_URL],
+    [
+      "where a contact asks for a link",
+      "https://oneuptime.com/accounts/enterprise-license",
+    ],
+    [
+      "with a query and a fragment",
+      `${LINK_URL}?utm_source=email#apply`,
+    ],
+  ])(
+    "%s: loads no Google tag, even with consent, and starts no product analytics",
+    (_label: string, url: string) => {
+      const page: JSDOM = loadPage(accounts, url);
+
+      expect(isPending(page)).toBe(true);
+      expect(googleTagScripts(page)).toEqual([]);
+      expect(productAnalyticsDisabled(page)).toBe(true);
+
+      page.window.close();
+    },
+  );
+
+  it("keeps product analytics off even when the token cannot be moved", () => {
+    const page: JSDOM = new JSDOM(render(accounts, true), {
+      url: LINK_URL,
+      runScripts: "dangerously",
+      beforeParse: (pageWindow: JSDOM["window"]): void => {
+        (pageWindow as any).tailwind = { config: {} };
+        allowMeasurement(pageWindow);
+        pageWindow.history.replaceState = (): void => {
+          throw new Error("replaceState unavailable");
+        };
+      },
+    });
+
+    expect(isPending(page)).toBe(true);
+    expect(googleTagScripts(page)).toEqual([]);
+    expect(productAnalyticsDisabled(page)).toBe(true);
+
+    page.window.close();
+  });
+
+  it.each([
+    ["sign-in", "https://oneuptime.com/accounts/login"],
+    [
+      "a page whose name only starts the same way",
+      "https://oneuptime.com/accounts/enterprise-licenses",
+    ],
+  ])("%s is measured as before", (_label: string, url: string) => {
+    const page: JSDOM = loadPage(accounts, url);
+
+    expect(isPending(page)).toBe(false);
+    expectGoogleTag(accounts, page);
+    expect(productAnalyticsDisabled(page)).toBeUndefined();
+
+    page.window.close();
+  });
+});
+
 describe("status page: unsubscribe links", () => {
   const statusPage: Origin = ORIGINS[1]!;
 

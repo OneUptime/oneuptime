@@ -123,6 +123,14 @@ La licence se gère dans **Admin Dashboard > Paramètres > Licence** : c'est là
 
 OneUptime Enterprise acheté sur AWS Marketplace, Microsoft Marketplace ou Google Cloud Marketplace n'a pas besoin de clé de licence : l'abonnement à la place de marché en tient lieu et facture chaque utilisateur à l'heure. Voir [Places de marché cloud](/docs/installation/cloud-marketplaces).
 
+### La page de votre licence
+
+Quand OneUptime émet votre licence, il envoie par e-mail à chacun des contacts de la licence un lien vers la page de la licence. Vous y voyez la licence, ses utilisateurs et les installations qui l'utilisent, vous copiez ou téléchargez la clé de licence, vous créez des jetons de licence hors ligne et vous trouvez les étapes pour appliquer la licence.
+
+Chaque lien est destiné à la personne à qui il a été envoyé et fonctionne pendant 14 jours. Pour en obtenir un nouveau, ouvrez [oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) et saisissez votre adresse e-mail : un lien n'est envoyé qu'à un contact d'une licence. Pour ajouter ou retirer un contact, écrivez à [sales@oneuptime.com](mailto:sales@oneuptime.com).
+
+Avant l'expiration de la licence, OneUptime écrit à ses contacts et aux administrateurs principaux des installations qui se synchronisent avec elle : des semaines à l'avance, puis 14 jours, 7 jours et 1 jour avant. Si elle expire, ils sont prévenus le jour même, une semaine avant la fin du délai de grâce et à sa fin. Chaque rappel n'est envoyé qu'une fois. Ils sont aussi prévenus, au plus une fois par semaine, quand vos installations comptent plus d'utilisateurs que la licence n'en permet, et quand la licence est renouvelée : une installation activée en ligne reprend le renouvellement d'elle-même, et une installation isolée du réseau a besoin d'un nouveau jeton de licence hors ligne.
+
 ### Activation en ligne (clé de licence)
 
 :::steps
@@ -140,7 +148,7 @@ Une installation sans route vers Internet peut utiliser un **jeton de licence si
 
 :::steps
 1. Connectez-vous en tant qu'administrateur principal, ouvrez **Admin Dashboard > Paramètres > Licence**, passez à l'activation hors ligne et notez l'**ID d'instance**.
-2. Demandez à OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) un jeton de licence hors ligne pour cet ID d'instance.
+2. Créez un jeton de licence hors ligne pour cet ID d'instance sur [la page de votre licence](#la-page-de-votre-licence), ou demandez-en un à OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)).
 3. Collez le jeton dans le champ de jeton et activez-le.
 :::
 

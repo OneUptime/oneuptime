@@ -123,6 +123,14 @@ The license is managed on **Admin Dashboard > Settings > License**, where master
 
 OneUptime Enterprise bought on AWS Marketplace, Microsoft Marketplace or Google Cloud Marketplace needs no license key: the marketplace subscription licenses it, and bills each user by the hour. See [Cloud Marketplaces](/docs/installation/cloud-marketplaces).
 
+### Your license page
+
+When OneUptime issues your license, it emails each of the license's contacts a link to the license's page. There you see the license, its users and the installs that use it, copy or download the license key, create offline license tokens, and follow the steps to apply the license.
+
+Each link is for the person it was sent to and works for 14 days. To get a new one, open [oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) and enter your email address: a link is sent only to a contact on a license. To add or remove a contact, write to [sales@oneuptime.com](mailto:sales@oneuptime.com).
+
+Before the license expires, OneUptime emails its contacts and the master admins of the installs that sync with it: weeks ahead, then 14 days, 7 days and 1 day before. If it expires, they hear on the day, a week before the grace period ends and when it ends. Each reminder is sent once. They also hear, at most once a week, when your installs have more users than the license allows, and when the license is renewed: an install activated online picks up the renewal by itself, and an air-gapped install needs a new offline license token.
+
 ### Online activation (license key)
 
 :::steps
@@ -140,7 +148,7 @@ An install with no route to the internet can use a **signed license token** inst
 
 :::steps
 1. Sign in as a master admin, open **Admin Dashboard > Settings > License**, switch to offline activation and note the **instance ID**.
-2. Ask OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) for an offline license token for that instance ID.
+2. Create an offline license token for that instance ID on [your license page](#your-license-page), or ask OneUptime ([sales@oneuptime.com](mailto:sales@oneuptime.com)) for one.
 3. Paste the token into the token field and activate it.
 :::
 

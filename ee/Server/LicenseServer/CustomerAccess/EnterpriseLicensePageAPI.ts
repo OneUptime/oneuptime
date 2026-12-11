@@ -487,15 +487,20 @@ export default class EnterpriseLicensePageAPI {
 
   /*
    * After the answer: each license the address is a contact of is sent a
-   * link of its own. Nothing is sent to an address that is not.
+   * link of its own. Nothing is sent to an address that is not. Nothing is
+   * looked up until the answer has gone (the next turn of the event loop).
    */
   public static sendRequestedLinksInBackground(data: {
     email: string;
     origin: RequestOrigin;
   }): void {
-    EnterpriseLicensePageAPI.sendRequestedLinks(data).catch((err: unknown) => {
-      logger.error(
-        `Enterprise license server: could not send the license page links asked for: ${err instanceof Error ? err.message : String(err)}`,
+    setImmediate(() => {
+      EnterpriseLicensePageAPI.sendRequestedLinks(data).catch(
+        (err: unknown) => {
+          logger.error(
+            `Enterprise license server: could not send the license page links asked for: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        },
       );
     });
   }
