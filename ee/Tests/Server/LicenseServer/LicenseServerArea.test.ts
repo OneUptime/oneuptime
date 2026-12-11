@@ -312,9 +312,7 @@ describe("LicenseServer area", () => {
           return `${route.method} ${route.path}`;
         }),
       ).toEqual(
-        expect.arrayContaining([
-          "POST /enterprise-license-activity/get-list",
-        ]),
+        expect.arrayContaining(["POST /enterprise-license-activity/get-list"]),
       );
     });
 

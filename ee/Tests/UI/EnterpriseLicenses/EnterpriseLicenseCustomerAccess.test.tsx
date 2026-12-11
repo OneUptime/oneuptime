@@ -61,10 +61,11 @@ const LICENSE_ID: ObjectID = new ObjectID(
   "4a1f0c2d-5e6b-4c7d-8e9f-a0b1c2d3e4f5",
 );
 
-const licenseWith: (fields: Partial<EnterpriseLicense>) => EnterpriseLicense =
-  (fields: Partial<EnterpriseLicense>): EnterpriseLicense => {
-    return Object.assign(new EnterpriseLicense(), fields);
-  };
+const licenseWith: (fields: Partial<EnterpriseLicense>) => EnterpriseLicense = (
+  fields: Partial<EnterpriseLicense>,
+): EnterpriseLicense => {
+  return Object.assign(new EnterpriseLicense(), fields);
+};
 
 const ACME: EnterpriseLicense = licenseWith({
   email: new Email("buyer@acme.com"),
@@ -123,7 +124,9 @@ describe("the customer access card", () => {
 
     expect(
       Array.from(
-        screen.getByTestId("enterprise-license-contacts").querySelectorAll("li"),
+        screen
+          .getByTestId("enterprise-license-contacts")
+          .querySelectorAll("li"),
       ).map((item: Element): string => {
         return item.textContent || "";
       }),
@@ -160,13 +163,16 @@ describe("the customer access card", () => {
       licenseWith({ isLicenseEmailPending: true }),
       "pages.enterpriseLicenseView.licenseEmailWaiting",
     ],
-  ])("says when %s", (_label: string, license: EnterpriseLicense, said: string) => {
-    drawCard(license);
+  ])(
+    "says when %s",
+    (_label: string, license: EnterpriseLicense, said: string) => {
+      drawCard(license);
 
-    expect(
-      screen.getByTestId("enterprise-license-email-status"),
-    ).toHaveTextContent(said);
-  });
+      expect(
+        screen.getByTestId("enterprise-license-email-status"),
+      ).toHaveTextContent(said);
+    },
+  );
 
   test("says nothing of the license email once it has gone", () => {
     drawCard(licenseWith({ ...ACME, isLicenseEmailPending: false }));
@@ -182,9 +188,9 @@ describe("the customer access card", () => {
     await press("pages.enterpriseLicenseView.sendLicenseEmailButton");
 
     expect(postSpy).not.toHaveBeenCalled();
-    expect(
-      screen.getByTestId("confirm-modal-description"),
-    ).toHaveTextContent("pages.enterpriseLicenseView.sendLicenseEmailDescription");
+    expect(screen.getByTestId("confirm-modal-description")).toHaveTextContent(
+      "pages.enterpriseLicenseView.sendLicenseEmailDescription",
+    );
 
     await confirm();
 
@@ -195,7 +201,9 @@ describe("the customer access card", () => {
     });
     expect(postSpy).toHaveBeenCalledTimes(1);
     expect(
-      (postSpy.mock.calls[0]?.[0] as { url: { toString: () => string } }).url.toString(),
+      (
+        postSpy.mock.calls[0]?.[0] as { url: { toString: () => string } }
+      ).url.toString(),
     ).toBe(
       getCustomerAccessRoute(
         LICENSE_ID,
@@ -250,7 +258,9 @@ describe("the customer access card", () => {
       ).toHaveTextContent("pages.enterpriseLicenseView.pageLinksRevoked:2");
     });
     expect(
-      (postSpy.mock.calls[0]?.[0] as { url: { toString: () => string } }).url.toString(),
+      (
+        postSpy.mock.calls[0]?.[0] as { url: { toString: () => string } }
+      ).url.toString(),
     ).toBe(
       getCustomerAccessRoute(
         LICENSE_ID,

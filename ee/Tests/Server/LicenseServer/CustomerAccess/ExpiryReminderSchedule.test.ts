@@ -60,12 +60,24 @@ describe("the expiry reminder stages", () => {
         return [reminder.stage, reminder.dueAt.toISOString()];
       }),
     ).toEqual([
-      [EnterpriseLicenseReminderStage.FirstNotice, at(EXPIRES_AT, -45).toISOString()],
-      [EnterpriseLicenseReminderStage.TwoWeeks, at(EXPIRES_AT, -14).toISOString()],
-      [EnterpriseLicenseReminderStage.OneWeek, at(EXPIRES_AT, -7).toISOString()],
+      [
+        EnterpriseLicenseReminderStage.FirstNotice,
+        at(EXPIRES_AT, -45).toISOString(),
+      ],
+      [
+        EnterpriseLicenseReminderStage.TwoWeeks,
+        at(EXPIRES_AT, -14).toISOString(),
+      ],
+      [
+        EnterpriseLicenseReminderStage.OneWeek,
+        at(EXPIRES_AT, -7).toISOString(),
+      ],
       [EnterpriseLicenseReminderStage.OneDay, at(EXPIRES_AT, -1).toISOString()],
       [EnterpriseLicenseReminderStage.Expired, EXPIRES_AT.toISOString()],
-      [EnterpriseLicenseReminderStage.GraceEnding, at(GRACE_ENDS_AT, -7).toISOString()],
+      [
+        EnterpriseLicenseReminderStage.GraceEnding,
+        at(GRACE_ENDS_AT, -7).toISOString(),
+      ],
       [EnterpriseLicenseReminderStage.GraceEnded, GRACE_ENDS_AT.toISOString()],
     ]);
   });

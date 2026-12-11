@@ -100,9 +100,9 @@ export const ENTERPRISE_LICENSE_USAGE_AGGREGATION_LOCK_OPTIONS: Readonly<{
  * not an email address is refused with what it was, and so is a list
  * longer than a license keeps.
  */
-export const normalizeOtherContactEmails: (
+export const normalizeOtherContactEmails: (value: unknown) => string | null = (
   value: unknown,
-) => string | null = (value: unknown): string | null => {
+): string | null => {
   if (value === undefined || value === null) {
     return null;
   }

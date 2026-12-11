@@ -217,7 +217,9 @@ const SIGNING_KEY: TestKeyPair = generateEd25519KeyPair();
 
 let license: EnterpriseLicense | null;
 
-const makeLicense: (overrides?: Record<string, unknown>) => EnterpriseLicense = (
+const makeLicense: (
+  overrides?: Record<string, unknown>,
+) => EnterpriseLicense = (
   overrides?: Record<string, unknown>,
 ): EnterpriseLicense => {
   return Object.assign(new EnterpriseLicense(), {
@@ -249,7 +251,9 @@ const call: (path: string, body: unknown) => Promise<CallResult> = async (
   await mockRouter.match("post", path).handlerFunction(
     {
       body,
-      headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64) Firefox/131.0" },
+      headers: {
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) Firefox/131.0",
+      },
       socket: { remoteAddress: "203.0.113.7" },
     } as unknown as OneUptimeRequest,
     {
@@ -443,14 +447,15 @@ describe("a link that opens nothing", () => {
 
       for (const path of TOKEN_ROUTES) {
         const result: CallResult = await call(path, {
-          ...(body as object),
+          ...(body as Record<string, unknown>),
           instanceId: INSTANCE_ID,
         });
         const error: Exception = errorOf(result);
 
-        expect({ path, isNotFound: error instanceof NotFoundException }).toEqual(
-          { path, isNotFound: true },
-        );
+        expect({
+          path,
+          isNotFound: error instanceof NotFoundException,
+        }).toEqual({ path, isNotFound: true });
         expect(error.message).toBe(LINK_DOES_NOT_WORK_MESSAGE);
         expect(result.headers["Cache-Control"]).toBe("no-store");
       }
@@ -480,7 +485,10 @@ describe("a link that opens nothing", () => {
 
     expect(
       mockRouter.routes.some((route: { method: string; uri: string }) => {
-        return route.method === "GET" && route.uri.includes("enterprise-license-page");
+        return (
+          route.method === "GET" &&
+          route.uri.includes("enterprise-license-page")
+        );
       }),
     ).toBe(false);
   });
@@ -517,7 +525,9 @@ describe("the license's details", () => {
           host: "oneuptime.acme.com",
           version: "14.2.0",
           userCount: 12,
-          lastReportedAt: new Date(NOW.getTime() - 60 * 60 * 1000).toISOString(),
+          lastReportedAt: new Date(
+            NOW.getTime() - 60 * 60 * 1000,
+          ).toISOString(),
         },
       ],
       canIssueOfflineTokens: true,
@@ -586,15 +596,15 @@ describe("the license key", () => {
       action: "<script>",
     });
 
-    expect(
-      collectLoggedText([logger.info as never]),
-    ).toContain("(show)");
+    expect(collectLoggedText([logger.info as never])).toContain("(show)");
   });
 
   test("each time it is shown is recorded", async () => {
     const link: LicensePageLink = await newLink();
 
-    await call(EnterpriseLicensePageApiRoutes.licenseKey, { token: link.token });
+    await call(EnterpriseLicensePageApiRoutes.licenseKey, {
+      token: link.token,
+    });
     await call(EnterpriseLicensePageApiRoutes.licenseKey, {
       token: link.token,
       action: "download",
@@ -763,7 +773,9 @@ describe("asking for a new link", () => {
   test("answers the same for a contact and for anybody else, before it looks the address up", async () => {
     const lookupsWhenAnswered: Array<number> = [];
     sendEmptySuccessResponseMock.mockImplementation((): void => {
-      lookupsWhenAnswered.push(mockEnterpriseLicenseService.findBy.mock.calls.length);
+      lookupsWhenAnswered.push(
+        mockEnterpriseLicenseService.findBy.mock.calls.length,
+      );
     });
 
     const contact: CallResult = await ask({ email: "IT@acme.com" });
@@ -872,10 +884,19 @@ describe("asking for a new link", () => {
   });
 
   test("refuses what is not one email address", async () => {
-    for (const email of [undefined, "", "not an address", ["it@acme.com"], 42]) {
+    for (const email of [
+      undefined,
+      "",
+      "not an address",
+      ["it@acme.com"],
+      42,
+    ]) {
       const result: CallResult = await ask({ email });
 
-      expect({ email, refused: errorOf(result) instanceof BadDataException }).toEqual({
+      expect({
+        email,
+        refused: errorOf(result) instanceof BadDataException,
+      }).toEqual({
         email,
         refused: true,
       });

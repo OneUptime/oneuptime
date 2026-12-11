@@ -37,7 +37,7 @@ const copyFields: (model: unknown) => Record<string, unknown> = (
 ): Record<string, unknown> => {
   const fields: Record<string, unknown> = {};
 
-  for (const [key, value] of Object.entries(model as object)) {
+  for (const [key, value] of Object.entries(model as Record<string, unknown>)) {
     if (value !== undefined && typeof value !== "function") {
       fields[key] = value;
     }
@@ -92,8 +92,7 @@ const sameValue: (stored: unknown, wanted: unknown) => boolean = (
     const compared: RegExpMatchArray | null = sql.match(/x (>|<) :(\w+)/);
 
     if (compared) {
-      const value: unknown =
-        condition._objectLiteralParameters?.[compared[2]!];
+      const value: unknown = condition._objectLiteralParameters?.[compared[2]!];
 
       if (stored === undefined || stored === null) {
         return false;

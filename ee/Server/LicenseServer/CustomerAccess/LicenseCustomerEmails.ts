@@ -219,9 +219,7 @@ export default class LicenseCustomerEmails {
   }
 
   // What every license email says about the license.
-  public static getLicenseVars(
-    license: EnterpriseLicense,
-  ): Dictionary<string> {
+  public static getLicenseVars(license: EnterpriseLicense): Dictionary<string> {
     return {
       companyName: license.companyName || "your company",
       licenseKey: EnterpriseLicenseUsageUtil.maskLicenseKey(
@@ -263,9 +261,8 @@ export default class LicenseCustomerEmails {
       LicenseCustomerEmails.getRecipients({ contacts, masterAdmins });
 
     const companyName: string = license.companyName || "your company";
-    const vars: Dictionary<string> = LicenseCustomerEmails.getLicenseVars(
-      license,
-    );
+    const vars: Dictionary<string> =
+      LicenseCustomerEmails.getLicenseVars(license);
 
     const isReady: boolean = data.kind === LicenseEmailKind.Ready;
 

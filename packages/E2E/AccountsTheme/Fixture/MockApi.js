@@ -370,7 +370,10 @@ const answer = (method, apiPath, data) => {
    * An Enterprise license's page (#13779): the link's token comes in the
    * body of each request, never in its address.
    */
-  if (apiPath.startsWith("/api/enterprise-license-page/") && method === "POST") {
+  if (
+    apiPath.startsWith("/api/enterprise-license-page/") &&
+    method === "POST"
+  ) {
     const body = (data && data.data) || data || {};
     const route = apiPath.slice("/api/enterprise-license-page/".length);
 
@@ -405,8 +408,7 @@ const answer = (method, apiPath, data) => {
         token:
           "eyJhbGciOiJFZERTQSIsImtpZCI6Im91LTIwMjYtMDEiLCJ0eXAiOiJKV1QifQ.eyJzdWIiOiJhY21lIiwiaW5zdGFuY2VJZCI6IjNmMmI2YzFlIn0.M2ZmY2E5ZDEtc2lnbmF0dXJlLWZvci10aGUtZml4dHVyZQ",
         instanceId: String(body.instanceId || ""),
-        expiresAt: licensePageDetails(scenario["license"] || "ready")
-          .expiresAt,
+        expiresAt: licensePageDetails(scenario["license"] || "ready").expiresAt,
       });
     }
   }

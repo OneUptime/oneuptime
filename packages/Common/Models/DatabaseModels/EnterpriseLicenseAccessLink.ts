@@ -128,7 +128,8 @@ export default class EnterpriseLicenseAccessLink extends BaseModel {
     unique: true,
     type: TableColumnType.ShortText,
     title: "Token Hash",
-    description: "The SHA-256 hash of the link's token. The token is never stored.",
+    description:
+      "The SHA-256 hash of the link's token. The token is never stored.",
     hideColumnInDocumentation: true,
   })
   @Column({
@@ -165,7 +166,8 @@ export default class EnterpriseLicenseAccessLink extends BaseModel {
     required: false,
     type: TableColumnType.Date,
     title: "Revoked At",
-    description: "When OneUptime revoked the link. A revoked link no longer works.",
+    description:
+      "When OneUptime revoked the link. A revoked link no longer works.",
   })
   @Column({
     nullable: true,

@@ -47,9 +47,8 @@ const recordOf: (page: Page) => Promise<LicensePageRecord> = async (
   page: Page,
 ): Promise<LicensePageRecord> => {
   return page.evaluate((): LicensePageRecord => {
-    return (
-      window as unknown as { __accountsThemeFixture: LicensePageRecord }
-    ).__accountsThemeFixture;
+    return (window as unknown as { __accountsThemeFixture: LicensePageRecord })
+      .__accountsThemeFixture;
   });
 };
 
@@ -92,17 +91,12 @@ const keep: (
   );
 };
 
-const openLicense: (
-  page: Page,
-  scenario?: string,
-) => Promise<void> = async (
+const openLicense: (page: Page, scenario?: string) => Promise<void> = async (
   page: Page,
   scenario: string = "ready",
 ): Promise<void> => {
   await onCloud(page);
-  await page.goto(
-    `/accounts/enterprise-license/${TOKEN}?license=${scenario}`,
-  );
+  await page.goto(`/accounts/enterprise-license/${TOKEN}?license=${scenario}`);
   await expect(page.getByTestId("enterprise-license-page")).toBeVisible();
   await page.evaluate(async (): Promise<void> => {
     await document.fonts.ready;
@@ -174,6 +168,9 @@ test.describe("an Enterprise license's page, from the link in the email", () => 
   test("the link's token leaves the address bar first, travels only in request bodies, and nothing measures the page", async ({
     page,
     context,
+  }: {
+    page: Page;
+    context: BrowserContext;
   }) => {
     await keep(context, { theme: "light" });
     await openLicense(page);
@@ -212,6 +209,9 @@ test.describe("an Enterprise license's page, from the link in the email", () => 
       test(`the license, how to apply it and its installations: ${theme}, on a ${device}`, async ({
         page,
         context,
+      }: {
+        page: Page;
+        context: BrowserContext;
       }) => {
         await keep(context, { theme });
         await page.setViewportSize(size);
@@ -230,9 +230,9 @@ test.describe("an Enterprise license's page, from the link in the email", () => 
         await expect(
           page.getByTestId("enterprise-license-installation"),
         ).toHaveCount(2);
-        await expect(page.getByTestId("enterprise-license-link-note")).toContainText(
-          "it-ops@acme.com",
-        );
+        await expect(
+          page.getByTestId("enterprise-license-link-note"),
+        ).toContainText("it-ops@acme.com");
         await expectNoSidewaysScroll(page);
 
         if (theme === "dark") {
@@ -250,6 +250,9 @@ test.describe("an Enterprise license's page, from the link in the email", () => 
   test("the key: shown, copied and downloaded, each asked for with what it is for", async ({
     page,
     context,
+  }: {
+    page: Page;
+    context: BrowserContext;
   }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await keep(context, { theme: "light" });
@@ -294,6 +297,9 @@ test.describe("an Enterprise license's page, from the link in the email", () => 
   test("an offline license token for an installation with no internet", async ({
     page,
     context,
+  }: {
+    page: Page;
+    context: BrowserContext;
   }) => {
     await keep(context, { theme: "light" });
     await page.setViewportSize(LAPTOP);
@@ -335,6 +341,9 @@ test.describe("an Enterprise license's page, from the link in the email", () => 
     test(`a license that is ${scenario} says so first`, async ({
       page,
       context,
+    }: {
+      page: Page;
+      context: BrowserContext;
     }) => {
       await keep(context, { theme: "light" });
       await page.setViewportSize(LAPTOP);
@@ -348,6 +357,9 @@ test.describe("an Enterprise license's page, from the link in the email", () => 
   test("Persian: right to left, the key and the code left to right", async ({
     page,
     context,
+  }: {
+    page: Page;
+    context: BrowserContext;
   }) => {
     await keep(context, { theme: "light", language: "fa" });
     await page.setViewportSize(LAPTOP);
@@ -366,6 +378,9 @@ test.describe("an Enterprise license's page, without a link that works", () => {
   test("a link that opens nothing says so, asks for an address, and says to check the inbox", async ({
     page,
     context,
+  }: {
+    page: Page;
+    context: BrowserContext;
   }) => {
     await keep(context, { theme: "light" });
     await page.setViewportSize(LAPTOP);
@@ -381,9 +396,9 @@ test.describe("an Enterprise license's page, without a link that works", () => {
     await page.getByTestId("email").fill("it-ops@acme.com");
     await page.getByRole("button", { name: "Email Me a Link" }).click();
 
-    await expect(page.getByTestId("enterprise-license-link-sent")).toContainText(
-      "it-ops@acme.com",
-    );
+    await expect(
+      page.getByTestId("enterprise-license-link-sent"),
+    ).toContainText("it-ops@acme.com");
     expect(
       (await recordOf(page)).licensePageBodies.find(
         (request: { route: string }): boolean => {
@@ -397,6 +412,9 @@ test.describe("an Enterprise license's page, without a link that works", () => {
   test("too many links asked for says what to do, on a dark phone", async ({
     page,
     context,
+  }: {
+    page: Page;
+    context: BrowserContext;
   }) => {
     await keep(context, { theme: "dark" });
     await page.setViewportSize(PHONE);

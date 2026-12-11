@@ -69,9 +69,7 @@ interface StepProps {
 }
 
 // One numbered step, its number in a circle at the start of its line.
-const Step: FunctionComponent<StepProps> = (
-  props: StepProps,
-): ReactElement => {
+const Step: FunctionComponent<StepProps> = (props: StepProps): ReactElement => {
   return (
     <li className="flex gap-3 sm:gap-4" data-testid={props.testId}>
       <span
@@ -185,8 +183,9 @@ const LicenseActivation: FunctionComponent<ComponentProps> = (
         return;
       }
 
-      const token: EnterpriseLicensePageOfflineToken | null =
-        parseOfflineToken(response.data);
+      const token: EnterpriseLicensePageOfflineToken | null = parseOfflineToken(
+        response.data,
+      );
 
       if (!token) {
         setTokenError(t("enterpriseLicense.tokenCouldNotBeRead"));

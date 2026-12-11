@@ -512,10 +512,7 @@ describe("accounts: the Enterprise license page shows a secret (#13779)", () => 
       "where a contact asks for a link",
       "https://oneuptime.com/accounts/enterprise-license",
     ],
-    [
-      "with a query and a fragment",
-      `${LINK_URL}?utm_source=email#apply`,
-    ],
+    ["with a query and a fragment", `${LINK_URL}?utm_source=email#apply`],
   ])(
     "%s: loads no Google tag, even with consent, and starts no product analytics",
     (_label: string, url: string) => {

@@ -369,7 +369,8 @@ describe("a new license's email", () => {
             .update(tokens[index]!, "utf8")
             .digest("hex"),
           expiresAt: new Date(
-            NOW.getTime() + ENTERPRISE_LICENSE_PAGE_LINK_VALID_FOR_DAYS * DAY_IN_MS,
+            NOW.getTime() +
+              ENTERPRISE_LICENSE_PAGE_LINK_VALID_FOR_DAYS * DAY_IN_MS,
           ).toISOString(),
         };
       }),
@@ -443,7 +444,11 @@ describe("a new license's email", () => {
   test("one the mail service refused to everyone is tried again each quarter hour, then no longer waited for", async () => {
     mockMailService.sendMail.mockResolvedValue(refused);
 
-    for (let attempt: number = 1; attempt <= MAX_LICENSE_EMAIL_ATTEMPTS; attempt++) {
+    for (
+      let attempt: number = 1;
+      attempt <= MAX_LICENSE_EMAIL_ATTEMPTS;
+      attempt++
+    ) {
       const at: Date = new Date(
         NOW.getTime() + (attempt - 1) * RETRY_BUCKET_IN_MS,
       );

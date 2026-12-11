@@ -116,20 +116,23 @@ describePostgres("Enterprise license customer access against Postgres", () => {
     );
   };
 
-  const errorCodeOf: (work: Promise<unknown>) => Promise<string | null> =
-    async (work: Promise<unknown>): Promise<string | null> => {
-      try {
-        await work;
-        return null;
-      } catch (error) {
-        return String(
-          (error as { driverError?: { code?: string }; code?: string })
-            .driverError?.code ||
-            (error as { code?: string }).code ||
-            "unknown",
-        );
-      }
-    };
+  const errorCodeOf: (
+    work: Promise<unknown>,
+  ) => Promise<string | null> = async (
+    work: Promise<unknown>,
+  ): Promise<string | null> => {
+    try {
+      await work;
+      return null;
+    } catch (error) {
+      return String(
+        (error as { driverError?: { code?: string }; code?: string })
+          .driverError?.code ||
+          (error as { code?: string }).code ||
+          "unknown",
+      );
+    }
+  };
 
   const count: (table: string, license: string) => Promise<number> = async (
     table: string,
@@ -266,9 +269,9 @@ describePostgres("Enterprise license customer access against Postgres", () => {
 
   test("deleting the license deletes its links and its activity", async () => {
     expect(await count("EnterpriseLicenseAccessLink", licenseId)).toBe(2);
-    expect(
-      await count("EnterpriseLicenseActivity", licenseId),
-    ).toBeGreaterThan(0);
+    expect(await count("EnterpriseLicenseActivity", licenseId)).toBeGreaterThan(
+      0,
+    );
 
     await database.query(
       `DELETE FROM "${schema}"."EnterpriseLicense" WHERE "_id" = $1`,

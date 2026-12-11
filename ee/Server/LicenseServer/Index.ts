@@ -103,7 +103,10 @@ export const getLicenseServerApiRouters: () => Array<ExpressRouter> =
       new BaseAPI<
         EnterpriseLicenseActivity,
         EnterpriseLicenseActivityServiceType
-      >(EnterpriseLicenseActivity, EnterpriseLicenseActivityService).getRouter(),
+      >(
+        EnterpriseLicenseActivity,
+        EnterpriseLicenseActivityService,
+      ).getRouter(),
     ];
   };
 

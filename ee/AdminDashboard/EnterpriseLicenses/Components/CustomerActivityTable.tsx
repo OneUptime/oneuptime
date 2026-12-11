@@ -45,7 +45,8 @@ export const REMINDER_STAGE_NAMES: Record<
   EnterpriseLicenseReminderStage,
   string
 > = {
-  [EnterpriseLicenseReminderStage.FirstNotice]: translationKey("First reminder"),
+  [EnterpriseLicenseReminderStage.FirstNotice]:
+    translationKey("First reminder"),
   [EnterpriseLicenseReminderStage.TwoWeeks]: translationKey(
     "Two weeks before expiry",
   ),
@@ -59,9 +60,8 @@ export const REMINDER_STAGE_NAMES: Record<
   [EnterpriseLicenseReminderStage.GraceEnding]: translationKey(
     "Grace period ending",
   ),
-  [EnterpriseLicenseReminderStage.GraceEnded]: translationKey(
-    "Grace period ended",
-  ),
+  [EnterpriseLicenseReminderStage.GraceEnded]:
+    translationKey("Grace period ended"),
 };
 
 interface DeliveryChip {
@@ -69,29 +69,31 @@ interface DeliveryChip {
   tone: PillTone;
 }
 
-export const DELIVERY_CHIPS: Record<EnterpriseLicenseEmailDelivery, DeliveryChip> =
-  {
-    [EnterpriseLicenseEmailDelivery.Sending]: {
-      text: translationKey("Sending"),
-      tone: PillTone.Info,
-    },
-    [EnterpriseLicenseEmailDelivery.Sent]: {
-      text: translationKey("Sent"),
-      tone: PillTone.Success,
-    },
-    [EnterpriseLicenseEmailDelivery.PartlySent]: {
-      text: translationKey("Partly sent"),
-      tone: PillTone.Warning,
-    },
-    [EnterpriseLicenseEmailDelivery.Failed]: {
-      text: translationKey("Failed"),
-      tone: PillTone.Danger,
-    },
-    [EnterpriseLicenseEmailDelivery.NoRecipients]: {
-      text: translationKey("No recipients"),
-      tone: PillTone.Neutral,
-    },
-  };
+export const DELIVERY_CHIPS: Record<
+  EnterpriseLicenseEmailDelivery,
+  DeliveryChip
+> = {
+  [EnterpriseLicenseEmailDelivery.Sending]: {
+    text: translationKey("Sending"),
+    tone: PillTone.Info,
+  },
+  [EnterpriseLicenseEmailDelivery.Sent]: {
+    text: translationKey("Sent"),
+    tone: PillTone.Success,
+  },
+  [EnterpriseLicenseEmailDelivery.PartlySent]: {
+    text: translationKey("Partly sent"),
+    tone: PillTone.Warning,
+  },
+  [EnterpriseLicenseEmailDelivery.Failed]: {
+    text: translationKey("Failed"),
+    tone: PillTone.Danger,
+  },
+  [EnterpriseLicenseEmailDelivery.NoRecipients]: {
+    text: translationKey("No recipients"),
+    tone: PillTone.Neutral,
+  },
+};
 
 // The people an activity names: whom an email went to, or who acted.
 export const getActivityPeople: (

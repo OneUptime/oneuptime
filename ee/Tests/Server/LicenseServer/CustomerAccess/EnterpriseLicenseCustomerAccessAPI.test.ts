@@ -141,7 +141,9 @@ const EXPIRES_AT: Date = new Date("2027-09-01T00:00:00.000Z");
 
 let license: EnterpriseLicense | null;
 
-const makeLicense: (overrides?: Record<string, unknown>) => EnterpriseLicense = (
+const makeLicense: (
+  overrides?: Record<string, unknown>,
+) => EnterpriseLicense = (
   overrides?: Record<string, unknown>,
 ): EnterpriseLicense => {
   return Object.assign(new EnterpriseLicense(), {
@@ -233,7 +235,11 @@ describe("who may use them", () => {
   });
 
   test("a license that is not one is not found", async () => {
-    for (const licenseId of ["not-a-uuid", "", "00000000-0000-4000-8000-00000000ffff"]) {
+    for (const licenseId of [
+      "not-a-uuid",
+      "",
+      "00000000-0000-4000-8000-00000000ffff",
+    ]) {
       if (licenseId.startsWith("00000000")) {
         license = null;
       }

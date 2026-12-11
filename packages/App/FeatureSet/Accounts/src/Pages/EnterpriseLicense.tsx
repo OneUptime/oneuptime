@@ -52,7 +52,8 @@ import React, {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-export const ENTERPRISE_LICENSE_PAGE_TEST_ID: string = "enterprise-license-page";
+export const ENTERPRISE_LICENSE_PAGE_TEST_ID: string =
+  "enterprise-license-page";
 export const REQUEST_LINK_FORM_TEST_ID: string =
   "enterprise-license-request-link";
 export const LINK_DID_NOT_WORK_TEST_ID: string =
@@ -122,7 +123,9 @@ const EnterpriseLicensePage: () => JSX.Element = () => {
   };
 
   // The license, read again with the page's token: quietly, once shown.
-  const load: (options?: { isQuiet?: boolean }) => Promise<void> = async (options?: {
+  const load: (options?: {
+    isQuiet?: boolean;
+  }) => Promise<void> = async (options?: {
     isQuiet?: boolean;
   }): Promise<void> => {
     if (!options?.isQuiet) {
@@ -371,9 +374,7 @@ const EnterpriseLicensePage: () => JSX.Element = () => {
           ) : undefined
         }
         footerTestId="enterprise-license-ask-footer"
-        footer={
-          <MailtoSentence sentence="enterpriseLicense.askFooter" />
-        }
+        footer={<MailtoSentence sentence="enterpriseLicense.askFooter" />}
       >
         <div data-testid={REQUEST_LINK_FORM_TEST_ID}>
           <BasicForm
@@ -398,10 +399,7 @@ const EnterpriseLicensePage: () => JSX.Element = () => {
 
   if (state.kind === "failed") {
     return (
-      <AuthPage
-        logo={<ProductLogo />}
-        title={t("enterpriseLicense.title")}
-      >
+      <AuthPage logo={<ProductLogo />} title={t("enterpriseLicense.title")}>
         <div data-testid={LOAD_FAILED_TEST_ID}>
           <p className="text-sm font-medium text-gray-900">
             {t("enterpriseLicense.couldNotLoad")}
@@ -443,7 +441,9 @@ const EnterpriseLicensePage: () => JSX.Element = () => {
     >
       <div className="mx-auto w-full max-w-3xl">
         <ProductLogo />
-        <h1 className={AUTH_PAGE_TITLE_CLASS}>{t("enterpriseLicense.title")}</h1>
+        <h1 className={AUTH_PAGE_TITLE_CLASS}>
+          {t("enterpriseLicense.title")}
+        </h1>
         <p className={AUTH_PAGE_SUBTITLE_CLASS}>
           <bdi>{details.companyName}</bdi>
         </p>

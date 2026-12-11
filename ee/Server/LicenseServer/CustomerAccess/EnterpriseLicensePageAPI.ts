@@ -392,8 +392,7 @@ export default class EnterpriseLicensePageAPI {
         },
       ),
       canIssueOfflineTokens:
-        LicenseSigner.isEdDsaEnabled() &&
-        Boolean(LicenseSigner.getState().kid),
+        LicenseSigner.isEdDsaEnabled() && Boolean(LicenseSigner.getState().kid),
       offlineInstallations,
       offlineInstallationsLeft: Math.max(
         0,

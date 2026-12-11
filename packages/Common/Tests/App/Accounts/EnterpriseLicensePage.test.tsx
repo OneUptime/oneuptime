@@ -7,7 +7,13 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { Mock } from "jest-mock";
 import React from "react";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
@@ -307,7 +313,9 @@ describe("opened from the link in the email", () => {
   test("shows the license: company, standing, expiry, users and installations", async () => {
     await openPage();
 
-    expect(screen.getByTestId(ENTERPRISE_LICENSE_PAGE_TEST_ID)).toBeInTheDocument();
+    expect(
+      screen.getByTestId(ENTERPRISE_LICENSE_PAGE_TEST_ID),
+    ).toBeInTheDocument();
     expect(screen.getByText(say("title"))).toBeInTheDocument();
     expect(screen.getByTestId("enterprise-license-company")).toHaveTextContent(
       "Acme Inc",
@@ -438,9 +446,7 @@ describe("the license key", () => {
     await click(screen.getByTestId("enterprise-license-key-copy"));
 
     expect(copied).toEqual([LICENSE_KEY, LICENSE_KEY]);
-    expect(sentTo(ENTERPRISE_LICENSE_PAGE_LICENSE_KEY_API_URL)).toHaveLength(
-      1,
-    );
+    expect(sentTo(ENTERPRISE_LICENSE_PAGE_LICENSE_KEY_API_URL)).toHaveLength(1);
   });
 
   test("a copy the browser refuses shows the key, to be copied by hand", async () => {
@@ -476,9 +482,9 @@ describe("the license key", () => {
     await openPage();
     await click(screen.getByTestId("enterprise-license-key-show"));
 
-    expect(screen.getByTestId("enterprise-license-key-error")).toHaveTextContent(
-      "Too many license requests",
-    );
+    expect(
+      screen.getByTestId("enterprise-license-key-error"),
+    ).toHaveTextContent("Too many license requests");
     expect(document.body.textContent).not.toContain(LICENSE_KEY);
   });
 });
@@ -529,9 +535,7 @@ describe("applying the license", () => {
     await click(screen.getByRole("button", { name: say("createToken") }));
 
     expect(sentTo(ENTERPRISE_LICENSE_PAGE_OFFLINE_TOKEN_API_URL)).toEqual([]);
-    expect(
-      screen.getByText(say("instanceIdNotValid")),
-    ).toBeInTheDocument();
+    expect(screen.getByText(say("instanceIdNotValid"))).toBeInTheDocument();
   });
 
   test("past the installations it may make tokens for, says whom to write to - and still makes one for an installation that has one", async () => {

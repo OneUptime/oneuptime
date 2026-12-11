@@ -598,10 +598,10 @@ describe("the expiry reminders", () => {
     ]);
   });
 
-  const licenseExpiring: (
+  const licenseExpiring: (expiresAt: Date, extra?: MakeLicenseData) => void = (
     expiresAt: Date,
-    extra?: MakeLicenseData,
-  ) => void = (expiresAt: Date, extra: MakeLicenseData = {}): void => {
+    extra: MakeLicenseData = {},
+  ): void => {
     mockEnterpriseLicenseService.findBy.mockResolvedValue([
       makeLicense({
         expiresAt,
@@ -667,7 +667,9 @@ describe("the expiry reminders", () => {
 
     const recorded: Array<StoredRow> = fakeActivities.rows.filter(
       (row: StoredRow): boolean => {
-        return row["activityType"] === EnterpriseLicenseActivityType.ExpiryReminder;
+        return (
+          row["activityType"] === EnterpriseLicenseActivityType.ExpiryReminder
+        );
       },
     );
 
@@ -824,7 +826,10 @@ describe("the expiry reminders", () => {
   });
 
   test("a license with nobody to tell is recorded as such, and its stage is not sent later", async () => {
-    licenseExpiring(at(14), { email: undefined, otherContactEmails: undefined });
+    licenseExpiring(at(14), {
+      email: undefined,
+      otherContactEmails: undefined,
+    });
     mockGlobalConfigService.findOneById.mockResolvedValue({});
     mockEnterpriseLicenseInstanceService.findBy.mockResolvedValue([]);
 

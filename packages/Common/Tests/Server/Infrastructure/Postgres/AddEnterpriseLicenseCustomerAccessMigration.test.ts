@@ -67,16 +67,14 @@ const downStatements: () => Promise<Array<string>> = async (): Promise<
   Array<string>
 > => {
   const { queryRunner, statements } = recordingQueryRunner();
-  await new AddEnterpriseLicenseCustomerAccess1809353779000().down(
-    queryRunner,
-  );
+  await new AddEnterpriseLicenseCustomerAccess1809353779000().down(queryRunner);
   return statements;
 };
 
-const createTable: (
+const createTable: (statements: Array<string>, table: string) => string = (
   statements: Array<string>,
   table: string,
-) => string = (statements: Array<string>, table: string): string => {
+): string => {
   const statement: string | undefined = statements.find(
     (candidate: string): boolean => {
       return candidate.startsWith(`CREATE TABLE "${table}"`);
@@ -162,7 +160,7 @@ describe("AddEnterpriseLicenseCustomerAccess", () => {
     );
     expect(
       [...columns.keys()].filter((name: string): boolean => {
-        return /token/i.test(name) && name !== "tokenHash";
+        return name.toLowerCase().includes("token") && name !== "tokenHash";
       }),
     ).toEqual([]);
 
@@ -186,9 +184,7 @@ describe("AddEnterpriseLicenseCustomerAccess", () => {
     );
     // A manual send has no key, and may happen any number of times.
     expect(columns.get("dedupKey")).toBe("character varying(100)");
-    expect(columns.get("activityType")).toBe(
-      "character varying(100) NOT NULL",
-    );
+    expect(columns.get("activityType")).toBe("character varying(100) NOT NULL");
     expect(columns.get("recipients")).toBe("jsonb");
   });
 
@@ -295,7 +291,9 @@ describe("AddEnterpriseLicenseCustomerAccess", () => {
     expect(own).toBeGreaterThan(
       names.indexOf(AddPostmortemMentionedByUserIds1809352000000.name),
     );
-    expect(names.indexOf(AddPostmortemMentionedByUserIds1809352000000.name)).toBeGreaterThan(-1);
+    expect(
+      names.indexOf(AddPostmortemMentionedByUserIds1809352000000.name),
+    ).toBeGreaterThan(-1);
     expect(new AddEnterpriseLicenseCustomerAccess1809353779000().name).toBe(
       "AddEnterpriseLicenseCustomerAccess1809353779000",
     );
@@ -321,9 +319,9 @@ describe("AddEnterpriseLicenseCustomerAccess", () => {
       }
     }
 
-    expect(modelColumn(EnterpriseLicenseAccessLink, "tokenHash").options.unique).toBe(
-      true,
-    );
+    expect(
+      modelColumn(EnterpriseLicenseAccessLink, "tokenHash").options.unique,
+    ).toBe(true);
     expect(
       modelColumn(EnterpriseLicense, "isLicenseEmailPending").options.default,
     ).toBe(false);

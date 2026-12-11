@@ -54,7 +54,9 @@ import {
 
 const NOW: Date = new Date("2026-09-02T12:00:00.000Z");
 const DAY_IN_MS: number = 24 * 60 * 60 * 1000;
-const LICENSE_ID: ObjectID = new ObjectID("00000000-0000-4000-8000-0000000000aa");
+const LICENSE_ID: ObjectID = new ObjectID(
+  "00000000-0000-4000-8000-0000000000aa",
+);
 const OTHER_LICENSE_ID: ObjectID = new ObjectID(
   "00000000-0000-4000-8000-0000000000bb",
 );
@@ -159,7 +161,9 @@ describe("making a link", () => {
 
     expect(link.token).toBe(token);
     expect(link.expiresAt).toEqual(
-      new Date(NOW.getTime() + ENTERPRISE_LICENSE_PAGE_LINK_VALID_FOR_DAYS * DAY_IN_MS),
+      new Date(
+        NOW.getTime() + ENTERPRISE_LICENSE_PAGE_LINK_VALID_FOR_DAYS * DAY_IN_MS,
+      ),
     );
     expect(fakeAccessLinks.rows).toHaveLength(1);
 

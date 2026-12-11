@@ -105,7 +105,12 @@ describe("the license email", () => {
       "Your OneUptime Enterprise license for Acme Inc is ready. Open your license page to see your license key and how to apply it to your OneUptime installation.",
     );
 
-    for (const value of ["Acme Inc", "Production", "100 users", "Sep 1, 2027"]) {
+    for (const value of [
+      "Acme Inc",
+      "Production",
+      "100 users",
+      "Sep 1, 2027",
+    ]) {
       expect({ value, shown: text.includes(value) }).toEqual({
         value,
         shown: true,
@@ -179,7 +184,10 @@ describe("the renewal email", () => {
     vars["recipientReason"] =
       "You are receiving this email because you are a master admin of a OneUptime installation that uses this license.";
 
-    const text: string = render(EmailTemplateType.EnterpriseLicenseRenewed, vars);
+    const text: string = render(
+      EmailTemplateType.EnterpriseLicenseRenewed,
+      vars,
+    );
 
     expect(text).toContain(
       "Your license page is open to the license's contacts at your company, who were sent a link to it.",
@@ -250,7 +258,8 @@ describe("the expiry reminder and the user limit email", () => {
           ...CONTACT_VARS,
           emailTitle: "Your OneUptime Enterprise license expires in 14 days",
           expiryStatus: "Expires in 14 days",
-          expiryStatusMessage: "Your OneUptime Enterprise license expires in 14 days.",
+          expiryStatusMessage:
+            "Your OneUptime Enterprise license expires in 14 days.",
           currentUserCount: "120",
           usersOverLimit: "20",
           instanceCount: "2",
@@ -264,7 +273,8 @@ describe("the expiry reminder and the user limit email", () => {
       ...CONTACT_VARS,
       emailTitle: "Your OneUptime Enterprise license expires in 14 days",
       expiryStatus: "Expires in 14 days",
-      expiryStatusMessage: "Your OneUptime Enterprise license expires in 14 days.",
+      expiryStatusMessage:
+        "Your OneUptime Enterprise license expires in 14 days.",
       currentUserCount: "120",
       usersOverLimit: "20",
       instanceCount: "2",

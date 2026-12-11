@@ -260,8 +260,7 @@ export const ActivationSnippets: {
   composeImage: "APP_TAG=enterprise-release",
   composeUpdate: "npm run update",
   helmImage: ["image:", "  type: enterprise-edition"].join("\n"),
-  helmUpgrade:
-    "helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml",
+  helmUpgrade: "helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml",
   kubernetesSecret: [
     "kubectl create secret generic oneuptime-offline-license \\",
     "  --namespace oneuptime \\",

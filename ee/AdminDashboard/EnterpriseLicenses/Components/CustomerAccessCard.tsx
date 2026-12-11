@@ -106,9 +106,7 @@ const CustomerAccessCard: FunctionComponent<ComponentProps> = (
       } else {
         const delivery: unknown = response.data?.["deliveryStatus"];
         const recipients: unknown = response.data?.["recipients"];
-        const count: number = Array.isArray(recipients)
-          ? recipients.length
-          : 0;
+        const count: number = Array.isArray(recipients) ? recipients.length : 0;
 
         if (delivery === EnterpriseLicenseEmailDelivery.Failed) {
           setError(t("pages.enterpriseLicenseView.licenseEmailFailed"));
@@ -177,7 +175,10 @@ const CustomerAccessCard: FunctionComponent<ComponentProps> = (
         },
       ]}
     >
-      <div className="space-y-4" data-testid="enterprise-license-customer-access">
+      <div
+        className="space-y-4"
+        data-testid="enterprise-license-customer-access"
+      >
         <div>
           <div className="text-sm text-gray-500">
             {t("pages.enterpriseLicenseView.contactsTitle")}

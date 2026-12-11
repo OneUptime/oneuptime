@@ -458,7 +458,9 @@ describe("Enterprise license instance Last Activity", () => {
       throw new Error("The instances table is not in a card");
     }
 
-    fireEvent.click(within(instancesCard).getByRole("button", { name: /more/i }));
+    fireEvent.click(
+      within(instancesCard).getByRole("button", { name: /more/i }),
+    );
     fireEvent.click(screen.getByText("Refresh"));
 
     await waitFor(() => {
