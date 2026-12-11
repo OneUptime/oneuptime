@@ -16,6 +16,7 @@ import ModelPermission from "../../../../../Server/Types/Database/Permissions/In
 import TenantPermission from "../../../../../Server/Types/Database/Permissions/TenantPermission";
 import Query from "../../../../../Server/Types/Database/Query";
 import UpdateBy from "../../../../../Server/Types/Database/UpdateBy";
+import Includes from "../../../../../Types/BaseDatabase/Includes";
 import NotEqual from "../../../../../Types/BaseDatabase/NotEqual";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import ColumnAccessControl from "../../../../../Types/Database/AccessControl/ColumnAccessControl";
@@ -210,6 +211,71 @@ describe("TenantPermission current-user ownership scope", () => {
         DatabaseRequestType.Update,
       ),
     ).rejects.toThrow(NotAuthorizedException);
+  });
+
+  /*
+   * #13790: a monitor's Criteria page read the people its criteria name
+   * from the User model by their ids, and an owner of the project who was no
+   * master admin was refused. The page reads them through the project's
+   * memberships now; a User stays readable only by its own person, whatever
+   * the reader's role in a project, and a list of ids is no exception.
+   */
+  it("refuses a read of the User model that names people by a list of ids, for an owner of the project too", async () => {
+    const projectId: ObjectID = ObjectID.generate();
+
+    for (const ids of [[victimUserId, userId], [victimUserId], [userId]]) {
+      await expect(
+        TenantPermission.addTenantScopeToQuery(
+          User,
+          { _id: new Includes(ids) },
+          null,
+          {
+            userId,
+            tenantId: projectId,
+            userGlobalAccessPermission: {
+              projectIds: [projectId],
+              globalPermissions: [Permission.Public, Permission.CurrentUser],
+              _type: "UserGlobalAccessPermission",
+            },
+            userTenantAccessPermission: {
+              [projectId.toString()]: {
+                projectId: projectId,
+                permissions: [
+                  {
+                    permission: Permission.ProjectOwner,
+                    labelIds: [],
+                    isBlockPermission: false,
+                    _type: "UserPermission",
+                  },
+                  {
+                    permission: Permission.ProjectUser,
+                    labelIds: [],
+                    isBlockPermission: false,
+                    _type: "UserPermission",
+                  },
+                ],
+                _type: "UserTenantAccessPermission",
+              },
+            },
+          },
+          DatabaseRequestType.Read,
+        ),
+      ).rejects.toThrow(
+        "You do not have permission to access another user's User.",
+      );
+    }
+  });
+
+  it("reads a person their own User by its id", async () => {
+    const query: Query<User> = await TenantPermission.addTenantScopeToQuery(
+      User,
+      { _id: userId },
+      null,
+      makeUserProps(),
+      DatabaseRequestType.Read,
+    );
+
+    expect((query as any)._id?.toString()).toBe(userId.toString());
   });
 
   it("rejects deleting another User instead of redirecting the delete", async () => {

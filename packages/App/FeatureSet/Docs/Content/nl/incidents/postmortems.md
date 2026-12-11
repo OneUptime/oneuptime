@@ -41,6 +41,8 @@ Open het incident en klik in het zijmenu onder **Onderzoek** op **Postmortem**. 
 
 Klik in het postmortem, onder de feiten, en typ. Selecteer woorden om ze op te maken: een menu erboven, of eronder op een aanraakscherm, biedt **Vet**, **Cursief**, **Doorhalen**, **Code** en **Koppeling**. Koppen, lijsten, takenlijsten, tabellen en citaten zijn blokken. Typ `/` om een blok toe te voegen: **Incidenttijdlijn** voegt de statuswijzigingen en notities van het incident in als tabel, de oudste eerst, en **Postmortem-secties** de secties die een postmortem beantwoordt, van de samenvatting tot de geleerde lessen, elk met een regel die zegt wat erin hoort. Zolang het postmortem leeg is, biedt **Beginnen met**, eronder, hetzelfde aan, plus een sjabloon of een concept van OneUptime AI: zie [Beginnen met een sjabloon of een AI-concept](#beginnen-met-een-sjabloon-of-een-ai-concept).
 
+Klik op een koppeling om die te volgen: een kaart eronder toont waar die heen gaat, en een klik op het adres opent die in een nieuw tabblad. Naast het adres verandert **Link bewerken** waar die heen gaat, en laat **Link verwijderen** de woorden als gewone tekst staan. Ctrl+klik (⌘+klik op een Mac) of een klik met de middelste muisknop opent een koppeling meteen, net als Alt+Enter (⌥↵ op een Mac) met de cursor in de koppeling. Wie het postmortem alleen kan lezen, opent een koppeling met een klik.
+
 ### Samen schrijven
 
 Iedereen die het postmortem open heeft, kan er tegelijk aan schrijven: elke bewerking verschijnt bij de anderen terwijl die wordt getypt, met de cursor en de naam van wie schrijft. De kop van de kaart toont wie het verder nog open heeft, en of uw bewerkingen zijn bewaard: **Opslaan…**, daarna **Opgeslagen**.

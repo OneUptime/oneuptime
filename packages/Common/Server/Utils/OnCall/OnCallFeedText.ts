@@ -81,7 +81,7 @@ function getMachineAnsweredClause(
  * (FeedBurstKind.OnCall):
  *
  *   On-call policy PolicyX started paging.
- *   On-call policy PolicyX paged Nitin Kumar via push notification and
+ *   On-call policy PolicyX is paging Nitin Kumar via push notification and
  *     email at First line (Level 1 of 3, schedule Primary).
  *   On-call policy PolicyX paged nobody at Night shift (Level 3 of 3): this
  *     escalation rule has no responders.
@@ -89,23 +89,32 @@ function getMachineAnsweredClause(
  *     acknowledged or resolved.
  *
  * HOW EACH PAGE REACHED ITS PERSON, AND HOW THEY ANSWERED (OnCallPageChannel).
- * A page sent names the channels its notifications went out by; a
+ * A page sent names the channels its notifications are going out by; a
  * notification the person's own On-Call Rules send later - a call after
  * ten minutes, a push repeated until they answer - is an entry of its own,
  * and so is one that could not be sent, and a call that rang and was not
  * picked up; an answer names the channel it came from. A review after the
  * incident reads who was reached, how, when, and what they did:
  *
- *   On-call policy PolicyX paged Nitin Kumar via push notification and
+ *   On-call policy PolicyX is paging Nitin Kumar via push notification and
  *     email at Level 1 of 3.
- *   On-call policy PolicyX could not page Nitin Kumar via SMS at Level 1
+ *   On-call policy PolicyX could not page Nitin Kumar via email at Level 1
  *     of 3.
- *   On-call policy PolicyX paged Nitin Kumar again via phone call at Level
- *     1 of 3.
+ *   On-call policy PolicyX is paging Nitin Kumar again via phone call at
+ *     Level 1 of 3.
  *   Nitin Kumar did not answer the phone call from on-call policy PolicyX
  *     at Level 1 of 3.
  *   Nitin Kumar acknowledged the page from on-call policy PolicyX at Level
  *     1 of 3 via phone call.
+ *
+ * A page's entry, and one sent later, are written as their notifications
+ * are handed to their senders, before any provider has said whether it
+ * took them: so they say the page is under way - "is paging" - and never
+ * that it reached the person (#13776). "Paged Nitin Kumar via push
+ * notification and email", then "could not page Nitin Kumar via email" in
+ * the same minute, read as the feed taking back what it had just said.
+ * What became of each notification is the entry after it: one that could
+ * not be sent, a call not answered, the answer.
  *
  * A notification that could not be sent never says why in the feed: the
  * reasons a provider gives can hold the person's phone number or email
@@ -119,7 +128,7 @@ function getMachineAnsweredClause(
  *
  *   On-call policy PolicyX paged nobody at Level 1 of 2: this escalation
  *     rule has no responders, so the next level was paged at once.
- *   On-call policy PolicyX paged Nitin Kumar at Level 2 of 2.
+ *   On-call policy PolicyX is paging Nitin Kumar at Level 2 of 2.
  *
  *   On-call policy PolicyX paged nobody at Level 1 of 3: nobody was on call
  *     in schedule Primary.
@@ -146,7 +155,7 @@ function getMachineAnsweredClause(
  * A rule that pages the next person in a schedule's rotation - the backup
  * after whoever is on call - says that is why:
  *
- *   On-call policy PolicyX paged Sam Lee at Level 2 of 3 (next in the
+ *   On-call policy PolicyX is paging Sam Lee at Level 2 of 3 (next in the
  *     Primary rotation).
  *   On-call policy PolicyX paged nobody at Level 2 of 3: nobody was next in
  *     the Primary rotation.
@@ -162,8 +171,8 @@ function getMachineAnsweredClause(
  * the page (Types/OnCallDutyPolicy/OnCallDirectPage) - reads the same way,
  * with whoever started it where the policy is, and no escalation rule:
  *
- *   Workflow Page the on-call engineer paged Nitin Kumar via SMS, on call
- *     in schedule Primary.
+ *   Workflow Page the on-call engineer is paging Nitin Kumar via SMS, on
+ *     call in schedule Primary.
  *   Workflow Page the on-call engineer paged nobody: nobody was on call in
  *     schedule Secondary.
  *   Workflow Page the on-call engineer stopped paging because the incident
@@ -181,7 +190,7 @@ function getMachineAnsweredClause(
  *
  *   Ana Lopez escalated the page from on-call policy PolicyX at Level 1
  *     of 3.
- *   On-call policy PolicyX paged Sam Lee at Level 2 of 3.
+ *   On-call policy PolicyX is paging Sam Lee at Level 2 of 3.
  *   On-call policy PolicyX stopped paging: everybody it paged escalated it,
  *     and nobody was left to page.
  *
@@ -196,7 +205,7 @@ function getMachineAnsweredClause(
  *     of 3.
  *   On-call policy PolicyX skipped Platform leads (Level 2 of 3): the page
  *     was escalated past it.
- *   On-call policy PolicyX paged Sam Lee at DBA leads (Level 3 of 3).
+ *   On-call policy PolicyX is paging Sam Lee at DBA leads (Level 3 of 3).
  */
 export interface OnCallStepFeedTextInput {
   status: OnCallDutyExecutionLogTimelineStatus;
@@ -657,9 +666,9 @@ const getStepHeadline: (input: OnCallStepFeedTextInput) => MarkdownText = (
   const rule: MarkdownText = getRuleClause(input);
 
   /*
-   * How the page reached them, right after their name: "paged **Nitin**
-   * via SMS and email at ...". How they answered, at the end, after the
-   * rule: "... at **Level 1 of 3** via phone call".
+   * How the page is reaching them, right after their name: "is paging
+   * **Nitin** via SMS and email at ...". How they answered, at the end,
+   * after the rule: "... at **Level 1 of 3** via phone call".
    */
   const via: MarkdownText = getVia(input.channels);
   const answeredVia: MarkdownText =
@@ -689,8 +698,13 @@ const getStepHeadline: (input: OnCallStepFeedTextInput) => MarkdownText = (
       return mdText`${policy} could not page ${recipient} at ${rule}.`;
     case OnCallDutyExecutionLogTimelineStatus.Skipped:
       return mdText`${policy} did not page ${recipient} at ${rule}.`;
+    /*
+     * Their page's notifications were just handed to their senders: under
+     * way, not yet known to have reached them (#13776). One that fails
+     * says so in an entry of its own.
+     */
     case OnCallDutyExecutionLogTimelineStatus.NotificationSent:
-      return mdText`${policy} paged ${recipient}${via} at ${rule}.`;
+      return mdText`${policy} is paging ${recipient}${via} at ${rule}.`;
     /*
      * Their page was merged into their open page from another run
      * (OnCallPageMerge): that page reaches them for this one too.
@@ -875,7 +889,7 @@ const getDirectPageStepHeadline: (
 
   const recipient: MarkdownText = mdText`**${input.recipient!}**`;
   const via: MarkdownText = getDirectPageVia(input);
-  // How the page reached them, or how they answered it (getStepHeadline).
+  // How the page is reaching them, or how they answered it (getStepHeadline).
   const channels: MarkdownText = getVia(input.channels);
 
   switch (input.status) {
@@ -902,8 +916,9 @@ const getDirectPageStepHeadline: (
       return mdText`${pager} could not page ${recipient}${via}.`;
     case OnCallDutyExecutionLogTimelineStatus.Skipped:
       return mdText`${pager} did not page ${recipient}${via}.`;
+    // Under way, as a policy's page is (getStepHeadline).
     case OnCallDutyExecutionLogTimelineStatus.NotificationSent:
-      return mdText`${pager} paged ${recipient}${channels}${via}.`;
+      return mdText`${pager} is paging ${recipient}${channels}${via}.`;
     /*
      * A workflow's page of them was merged into their open page from
      * another run (OnCallPageMerge, #8859): that page reaches them for it.
@@ -1024,9 +1039,10 @@ export default class OnCallFeedText {
    * A notification of a person's page told of after the page's own entry:
    * one their On-Call Rules sent later, one that could not be sent, or a
    * call they did not pick up (getOnCallPageNotificationNews says which,
-   * and by which channels).
+   * and by which channels). One sent later is told of as it is handed to
+   * its sender, so as a page under way, as the page's own entry is.
    *
-   *   On-call policy PolicyX paged Nitin Kumar again via phone call at
+   *   On-call policy PolicyX is paging Nitin Kumar again via phone call at
    *     Level 1 of 3.
    *   On-call policy PolicyX could not page Nitin Kumar via SMS at Level 1
    *     of 3.
@@ -1074,13 +1090,13 @@ export default class OnCallFeedText {
       ? mdText` again`
       : FeedMarkdown.empty();
 
-    return mdText`${policy} paged ${recipient}${again}${via} at ${rule}.`.toString();
+    return mdText`${policy} is paging ${recipient}${again}${via} at ${rule}.`.toString();
   }
 
   /*
-   * The same for a direct page: "Workflow Page SRE paged Nitin Kumar again
-   * via phone call, on call in schedule Primary.", "Nitin Kumar did not
-   * answer the phone call from workflow Page SRE."
+   * The same for a direct page: "Workflow Page SRE is paging Nitin Kumar
+   * again via phone call, on call in schedule Primary.", "Nitin Kumar did
+   * not answer the phone call from workflow Page SRE."
    */
   public static getDirectPageStepNotificationMarkdown(
     input: OnCallDirectPageStepFeedTextInput,
@@ -1115,7 +1131,7 @@ export default class OnCallFeedText {
       ? mdText` again`
       : FeedMarkdown.empty();
 
-    return mdText`${pager} paged ${recipient}${again}${channels}${via}.`.toString();
+    return mdText`${pager} is paging ${recipient}${again}${channels}${via}.`.toString();
   }
 
   /*
