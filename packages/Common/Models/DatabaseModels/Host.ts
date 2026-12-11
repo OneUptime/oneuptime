@@ -2974,7 +2974,6 @@ export default class Host extends BaseModel {
     required: false,
     type: TableColumnType.ShortText,
     allowedValues: Object.values(HostCollectionProtocol),
-    canReadOnRelationQuery: true,
     title: "Collection Protocol",
     description:
       "Protocol used when collecting this host without an agent: SSH, WinRM, SNMP, or Redfish.",
@@ -3018,7 +3017,6 @@ export default class Host extends BaseModel {
   @TableColumn({
     required: false,
     type: TableColumnType.LongText,
-    canReadOnRelationQuery: true,
     title: "Collection Address",
     description:
       "Hostname or IP address the probe connects to for agentless host collection.",
@@ -3062,7 +3060,6 @@ export default class Host extends BaseModel {
   @TableColumn({
     required: false,
     type: TableColumnType.Number,
-    canReadOnRelationQuery: true,
     title: "Collection Port",
     description:
       "TCP/UDP port used for agentless host collection (defaults to 22 for SSH, 5986 for WinRM HTTPS, 161 for SNMP, 443 for Redfish).",
@@ -3105,7 +3102,6 @@ export default class Host extends BaseModel {
   @TableColumn({
     required: false,
     type: TableColumnType.Boolean,
-    canReadOnRelationQuery: true,
     title: "Collection Use TLS",
     description:
       "Whether agentless collection uses TLS/HTTPS (default true for WinRM and Redfish).",
@@ -3197,7 +3193,6 @@ export default class Host extends BaseModel {
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
-    canReadOnRelationQuery: true,
     title: "Collection Probe ID",
     description:
       "ID of the OneUptime probe that polls this host when Collection Method is Probe.",
@@ -3290,7 +3285,6 @@ export default class Host extends BaseModel {
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
-    canReadOnRelationQuery: true,
     title: "Host Credential Profile ID",
     description:
       "ID of the Host Credential Profile used by the probe to poll this host.",
@@ -3475,7 +3469,6 @@ export default class Host extends BaseModel {
     required: false,
     type: TableColumnType.ShortText,
     allowedValues: Object.values(HostCollectionStatus),
-    canReadOnRelationQuery: true,
     title: "Collection Status",
     description:
       "Where agentless probe collection stands for this host. Written by the server and the probe.",

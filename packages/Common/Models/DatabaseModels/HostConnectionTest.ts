@@ -48,6 +48,21 @@ const TESTERS: Array<Permission> = [
   Permission.EditHost,
 ];
 
+/*
+ * The testers who may read the project's credential profiles: they read a
+ * test's saved profile through the test, as a host's profile is read
+ * through the host (Host.hostCredentialProfile). Create Host and Edit Host
+ * read no profile, and name none (RelationListPermission's credential
+ * settings): they test with credentials typed into the form.
+ */
+const PROFILE_READING_TESTERS: Array<Permission> = [
+  Permission.ProjectOwner,
+  Permission.ProjectAdmin,
+  Permission.ProjectMember,
+  Permission.SettingsAdmin,
+  Permission.SettingsMember,
+];
+
 @TenantColumn("projectId")
 @TableAccessControl({
   create: TESTERS,
@@ -207,7 +222,7 @@ export default class HostConnectionTest extends BaseModel {
 
   @ColumnAccessControl({
     create: TESTERS,
-    read: TESTERS,
+    read: PROFILE_READING_TESTERS,
     update: [],
   })
   @TableColumn({
