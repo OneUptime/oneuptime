@@ -70,6 +70,14 @@ One monitor per supported type, each on its own id (`70000000-0000-4000-8000-000
 - **Owners**: Maya Chen, Sam Rivera and the Checkout SRE team (not on the network device).
   The hero's Add owners list offers the project's people and its two teams (Checkout SRE,
   Platform); an owner it adds is a row the hero's next read names.
+- **People's accounts** are answered as the server answers them (#13790): Maya, who is not the
+  server's master admin unless `?admin=1`, reads her own `User` and nobody else's. A read of
+  `User` that names anyone else, or names people by a list of ids, is refused whole with the
+  server's "You do not have permission to access another user's User."; one that names nobody
+  is kept to her own row. Pages name the project's people through its memberships
+  (`TeamMember`). `?criteria=owners` gives the Logs monitor's Criteria page an incident owned by
+  Sam Rivera, Jordan Patel and Checkout SRE, with Sam as its Incident Commander, and an alert
+  owned by Maya (`CriteriaPeople.spec.ts`).
 - **Feed**: created, owner added and the last four status changes.
 
 Navigation targets that are not modelled (every monitor sub-page but Monitoring Logs,

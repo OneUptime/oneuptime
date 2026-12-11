@@ -56,7 +56,7 @@ describe("a page sent at a level", () => {
     expect(
       paged({ ruleName: "Platform leads", ruleOrder: 2, ruleCount: 3 }),
     ).toBe(
-      `On-call policy ${POLICY_MD} paged ${NITIN_MD} at **Platform leads** (Level 2 of 3).`,
+      `On-call policy ${POLICY_MD} is paging ${NITIN_MD} at **Platform leads** (Level 2 of 3).`,
     );
   });
 
@@ -68,7 +68,7 @@ describe("a page sent at a level", () => {
     "a level with %s is its place alone",
     (_name: string, ruleName: string | undefined) => {
       expect(paged({ ruleName: ruleName, ruleOrder: 2, ruleCount: 3 })).toBe(
-        `On-call policy ${POLICY_MD} paged ${NITIN_MD} at **Level 2 of 3**.`,
+        `On-call policy ${POLICY_MD} is paging ${NITIN_MD} at **Level 2 of 3**.`,
       );
     },
   );
@@ -97,22 +97,22 @@ describe("a page sent at a level", () => {
     expect(
       paged({ ruleName: "night *shift* [x](y)", ruleOrder: 3, ruleCount: 3 }),
     ).toBe(
-      `On-call policy ${POLICY_MD} paged ${NITIN_MD} at **night \\*shift\\* \\[x\\](y)** (Level 3 of 3).`,
+      `On-call policy ${POLICY_MD} is paging ${NITIN_MD} at **night \\*shift\\* \\[x\\](y)** (Level 3 of 3).`,
     );
   });
 
   test("never says fewer levels than the level's own place", () => {
     expect(paged({ ruleName: "Late", ruleOrder: 4, ruleCount: 3 })).toBe(
-      `On-call policy ${POLICY_MD} paged ${NITIN_MD} at **Late** (Level 4 of 4).`,
+      `On-call policy ${POLICY_MD} is paging ${NITIN_MD} at **Late** (Level 4 of 4).`,
     );
   });
 
   test("when the policy's levels could not be counted, says the place alone", () => {
     expect(paged({ ruleName: "Platform leads", ruleOrder: 2 })).toBe(
-      `On-call policy ${POLICY_MD} paged ${NITIN_MD} at **Platform leads** (Level 2).`,
+      `On-call policy ${POLICY_MD} is paging ${NITIN_MD} at **Platform leads** (Level 2).`,
     );
     expect(paged({ ruleOrder: 2, ruleCount: 0 })).toBe(
-      `On-call policy ${POLICY_MD} paged ${NITIN_MD} at **Level 2**.`,
+      `On-call policy ${POLICY_MD} is paging ${NITIN_MD} at **Level 2**.`,
     );
   });
 
@@ -123,7 +123,7 @@ describe("a page sent at a level", () => {
         { scheduleName: "EU primary", teamName: "Payments" },
       ),
     ).toBe(
-      `On-call policy ${POLICY_MD} paged ${NITIN_MD} at **Primary** (Level 1 of 2, schedule **EU primary**), as a member of **Payments**.`,
+      `On-call policy ${POLICY_MD} is paging ${NITIN_MD} at **Primary** (Level 1 of 2, schedule **EU primary**), as a member of **Payments**.`,
     );
     expect(
       paged(
@@ -131,7 +131,7 @@ describe("a page sent at a level", () => {
         { scheduleName: "EU primary", isNextInRotation: true },
       ),
     ).toBe(
-      `On-call policy ${POLICY_MD} paged ${NITIN_MD} at **Backup** (Level 2 of 2, next in the **EU primary** rotation).`,
+      `On-call policy ${POLICY_MD} is paging ${NITIN_MD} at **Backup** (Level 2 of 2, next in the **EU primary** rotation).`,
     );
     // A level with no name of its own is its place: the schedule has the brackets.
     expect(
@@ -140,12 +140,12 @@ describe("a page sent at a level", () => {
         { scheduleName: "EU primary", isNextInRotation: true },
       ),
     ).toBe(
-      `On-call policy ${POLICY_MD} paged ${NITIN_MD} at **Level 2 of 2** (next in the **EU primary** rotation).`,
+      `On-call policy ${POLICY_MD} is paging ${NITIN_MD} at **Level 2 of 2** (next in the **EU primary** rotation).`,
     );
     expect(
       paged({ ruleOrder: 1, ruleCount: 2 }, { scheduleName: "EU primary" }),
     ).toBe(
-      `On-call policy ${POLICY_MD} paged ${NITIN_MD} at **Level 1 of 2** (schedule **EU primary**).`,
+      `On-call policy ${POLICY_MD} is paging ${NITIN_MD} at **Level 1 of 2** (schedule **EU primary**).`,
     );
   });
 
@@ -168,10 +168,10 @@ describe("a page sent at a level", () => {
 
   test("a level whose place is not known is named as before", () => {
     expect(paged({ ruleName: "first" })).toBe(
-      `On-call policy ${POLICY_MD} paged ${NITIN_MD} at escalation rule **first**.`,
+      `On-call policy ${POLICY_MD} is paging ${NITIN_MD} at escalation rule **first**.`,
     );
     expect(paged({ ruleName: "first", ruleOrder: 0, ruleCount: 3 })).toBe(
-      `On-call policy ${POLICY_MD} paged ${NITIN_MD} at escalation rule **first**.`,
+      `On-call policy ${POLICY_MD} is paging ${NITIN_MD} at escalation rule **first**.`,
     );
   });
 });

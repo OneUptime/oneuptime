@@ -202,7 +202,7 @@ const LEVEL: string = "**fhirst** (Level 1 of 3, schedule **Primary cover**)";
 describe("an incident's on-call run pages Nitin", () => {
   test("the feed names the channels the page went out by - and no longer 'Alert Sent'", () => {
     expect(nitinsEntries()).toEqual([
-      `On-call policy PolicyX paged **Nitin** via SMS and email at ${LEVEL}.`,
+      `On-call policy PolicyX is paging **Nitin** via SMS and email at ${LEVEL}.`,
     ]);
     expect(
       onCallEntries()
@@ -224,8 +224,8 @@ describe("an incident's on-call run pages Nitin", () => {
 
     test("the call is an entry of its own: Nitin was paged again, via phone call", () => {
       expect(nitinsEntries()).toEqual([
-        `On-call policy PolicyX paged **Nitin** via SMS and email at ${LEVEL}.`,
-        `On-call policy PolicyX paged **Nitin** again via phone call at ${LEVEL}.`,
+        `On-call policy PolicyX is paging **Nitin** via SMS and email at ${LEVEL}.`,
+        `On-call policy PolicyX is paging **Nitin** again via phone call at ${LEVEL}.`,
       ]);
     });
 
@@ -250,8 +250,8 @@ describe("an incident's on-call run pages Nitin", () => {
 
       test("the feed says Nitin did not answer the phone call - and not how it ended", () => {
         expect(nitinsEntries()).toEqual([
-          `On-call policy PolicyX paged **Nitin** via SMS and email at ${LEVEL}.`,
-          `On-call policy PolicyX paged **Nitin** again via phone call at ${LEVEL}.`,
+          `On-call policy PolicyX is paging **Nitin** via SMS and email at ${LEVEL}.`,
+          `On-call policy PolicyX is paging **Nitin** again via phone call at ${LEVEL}.`,
           `**Nitin** did not answer the phone call from on-call policy PolicyX at ${LEVEL}.`,
         ]);
         expect(nitinsEntries().join("\n")).not.toContain("rang out");
@@ -291,8 +291,8 @@ describe("an incident's on-call run pages Nitin", () => {
 
         test("the whole story, in order: paged, called, did not answer, acknowledged via SMS", () => {
           expect(nitinsEntries()).toEqual([
-            `On-call policy PolicyX paged **Nitin** via SMS and email at ${LEVEL}.`,
-            `On-call policy PolicyX paged **Nitin** again via phone call at ${LEVEL}.`,
+            `On-call policy PolicyX is paging **Nitin** via SMS and email at ${LEVEL}.`,
+            `On-call policy PolicyX is paging **Nitin** again via phone call at ${LEVEL}.`,
             `**Nitin** did not answer the phone call from on-call policy PolicyX at ${LEVEL}.`,
             `**Nitin** acknowledged the page from on-call policy PolicyX at ${LEVEL} via SMS.`,
           ]);
@@ -347,8 +347,8 @@ describe("an incident's on-call run pages Nitin", () => {
 
         test("the feed says Nitin acknowledged the page via phone call - the whole story, in order", () => {
           expect(nitinsEntries()).toEqual([
-            `On-call policy PolicyX paged **Nitin** via SMS and email at ${LEVEL}.`,
-            `On-call policy PolicyX paged **Nitin** again via phone call at ${LEVEL}.`,
+            `On-call policy PolicyX is paging **Nitin** via SMS and email at ${LEVEL}.`,
+            `On-call policy PolicyX is paging **Nitin** again via phone call at ${LEVEL}.`,
             `On-call policy PolicyX could not page **Nitin** via SMS at ${LEVEL}.`,
             `**Nitin** acknowledged the page from on-call policy PolicyX at ${LEVEL} via phone call.`,
           ]);

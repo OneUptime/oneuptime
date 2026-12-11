@@ -107,6 +107,10 @@
  *            Failed, so the details cards offer a retry that is refused.
  *            "who-was-told" refuses the Who Was Told card's read (GET
  *            /who-was-told/<incident|alert>/<id>, see "Who was told").
+ *            "execute-policy" fails the first run of Database on-call that
+ *            Execute On-Call Policy starts, as a server failure nothing
+ *            explained, with its reference; the next one starts (see
+ *            "Execute On-Call Policy from a feed").
  *   ?resources= default | many | none
  *            What Incident #1042 is attached to, for its Affected Resources
  *            card. "many" adds more monitors and services, two hosts, a
@@ -560,6 +564,7 @@ import Color from "Common/Types/Color";
 import Email from "Common/Types/Email";
 import EventInterval from "Common/Types/Events/EventInterval";
 import Recurring from "Common/Types/Events/Recurring";
+import { getUnexplainedServerErrorMessage } from "Common/Types/Exception/UnexplainedError";
 import MeasurementAnchorKind from "Common/Types/Measurement/MeasurementAnchorKind";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import Name from "Common/Types/Name";
@@ -580,6 +585,7 @@ import {
 import CallStatus from "Common/Types/Call/CallStatus";
 import PushStatus from "Common/Types/PushNotification/PushStatus";
 import SmsStatus from "Common/Types/SmsStatus";
+import MailStatus from "Common/Types/Mail/MailStatus";
 import WorkspaceNotificationStatus from "Common/Types/Workspace/WorkspaceNotificationStatus";
 import {
   AiHoldHandOffReason,
@@ -992,8 +998,10 @@ const unknownToSlack = new Set(
 const isAiHoldMode = params.get("hold") === "1";
 /*
  * ?feed=oncall-run: incident #1042's on-call run in full, as the run writes
- * its feed entries now (OnCallFeedText) - four on-call entries within a
- * minute, which the feed folds into the newest of them.
+ * its feed entries now (OnCallFeedText) - five on-call entries within a
+ * minute, which the feed folds into the newest of them: among them a page
+ * going out by SMS, push notification and email, and the email that could
+ * not be sent a second later (#13776).
  * ?feed=links-and-quotes: a private note on incident #1042 saved from a
  * Slack message, with the quote and the file the message carried, a
  * callout, links to another incident and to the docs, and the note's
@@ -1535,14 +1543,31 @@ function incidentResources() {
   };
 }
 
+/*
+ * The project's on-call policies. Execute On-Call Policy in a feed's Actions
+ * (#13651) offers the three that are not archived; the 2025 one is, so it is
+ * not offered.
+ */
 const policies = {
   checkout: insert(OnCallDutyPolicy, {
     _id: ID.onCallPolicy(1),
     name: "Checkout primary on-call",
+    isArchived: false,
   }),
   payments: insert(OnCallDutyPolicy, {
     _id: ID.onCallPolicy(2),
     name: "Payments on-call",
+    isArchived: false,
+  }),
+  database: insert(OnCallDutyPolicy, {
+    _id: ID.onCallPolicy(3),
+    name: "Database on-call",
+    isArchived: false,
+  }),
+  archived: insert(OnCallDutyPolicy, {
+    _id: ID.onCallPolicy(4),
+    name: "Checkout on-call (2025)",
+    isArchived: true,
   }),
 };
 
@@ -2377,11 +2402,21 @@ if (feedMode === "oncall-run") {
   /*
    * A level as the Escalate dialog names it - "First responders (Level 1
    * of 3)" - with the schedule in the same brackets.
+   *
+   * The page's entry is written as its notifications are handed to their
+   * senders, before any provider answers: it says the page is under way.
+   * The email that could not be sent is the entry after it, a second later
+   * - not the feed taking back a page it said had reached Sam (#13776).
    */
   runStep(
     25,
-    `On-call policy **${checkoutPolicy}** paged **${sam}** at **First responders** (Level 1 of 3, schedule **EU days**).\n\nNotification sent by SMS and push.`,
-    "#3b82f6",
+    `On-call policy **${checkoutPolicy}** is paging **${sam}** via SMS, push notification and email at **First responders** (Level 1 of 3, schedule **EU days**).`,
+    "#22c55e",
+  );
+  runStep(
+    26,
+    `On-call policy **${checkoutPolicy}** could not page **${sam}** via email at **First responders** (Level 1 of 3, schedule **EU days**).`,
+    "#ef4444",
   );
   runStep(
     35,
@@ -2390,7 +2425,7 @@ if (feedMode === "oncall-run") {
   );
   runStep(
     50,
-    `**${sam}** acknowledged the page from on-call policy **${checkoutPolicy}** at **First responders** (Level 1 of 3, schedule **EU days**).`,
+    `**${sam}** acknowledged the page from on-call policy **${checkoutPolicy}** at **First responders** (Level 1 of 3, schedule **EU days**) via SMS.`,
     "#22c55e",
   );
 }
@@ -3018,7 +3053,9 @@ function pageHeldRunsNow(body) {
  *
  * Incident #1042, as its run tells it (?feed=oncall-run): Checkout primary
  * on-call paged Sam Rivera at First responders (Level 1, schedule EU days)
- * at 18:01:25, by SMS (delivered) and push, and he acknowledged the page
+ * at 18:01:25, by SMS (delivered) and push - and with ?feed=oncall-run by
+ * email too, which could not be sent, so his page's step keeps SMS and
+ * push alone (notificationChannels, #13776) - and he acknowledged the page
  * when he acknowledged the incident, at 18:04 (?state=created: not yet);
  * Platform leads (Level 2) paged nobody at 18:01:35: nobody was on call in
  * schedule EU nights. The new incident was posted to #checkout-incidents in
@@ -3140,6 +3177,20 @@ const WHO_WAS_TOLD_LOGS = new Map([
         userName: people.sam.name.toString(),
         isOnCallPage: true,
       },
+      // The email the run's feed says could not be sent (?feed=oncall-run).
+      ...(feedMode === "oncall-run"
+        ? [
+            {
+              id: uuid("7b000000", 6),
+              kind: WhoWasToldLogKind.Email,
+              status: MailStatus.Error,
+              createdAt: whoWasToldTime("18:01", 26),
+              userId: people.sam.id.toString(),
+              userName: people.sam.name.toString(),
+              isOnCallPage: true,
+            },
+          ]
+        : []),
     ],
   ],
   [
@@ -7994,6 +8045,96 @@ function recomputeAfterStateChange(modelName, record) {
   );
 }
 
+/*
+ * ---------------------------------------------------------------------------
+ * Execute On-Call Policy from a feed (#13651)
+ * ---------------------------------------------------------------------------
+ * The dialog creates one run (OnCallDutyPolicyExecutionLog) per policy
+ * picked, one after the other. Each is stored as the server stores it -
+ * scheduled, started by the signed-in person - and its record's feed says
+ * who started which policy, in the server's words
+ * (OnCallFeedText.getRunStartedMarkdown), so the feed's next read shows
+ * every run that started. ?fail=execute-policy: the first run of Database
+ * on-call is answered as the server answers a failure nothing explained,
+ * with the reference of its log lines (UnexplainedServerError); the next
+ * one starts.
+ */
+const EXECUTE_POLICY_FAILURE_REFERENCE = "4f1c9a2e";
+let executePolicyFailed = false;
+
+function executePolicyFailure(run) {
+  if (
+    !failures.has("execute-policy") ||
+    executePolicyFailed ||
+    String(run.onCallDutyPolicyId) !== String(policies.database._id)
+  ) {
+    return null;
+  }
+  executePolicyFailed = true;
+  return new HTTPErrorResponse(
+    500,
+    {
+      message: getUnexplainedServerErrorMessage(
+        EXECUTE_POLICY_FAILURE_REFERENCE,
+      ),
+      reference: EXECUTE_POLICY_FAILURE_REFERENCE,
+    },
+    {},
+  );
+}
+
+let runsStartedFromFeeds = 0;
+
+function startRunFromFeed(run) {
+  const policy = table(OnCallDutyPolicy).find((candidate) => {
+    return String(candidate._id) === String(run.onCallDutyPolicyId);
+  });
+  if (!policy) {
+    return;
+  }
+  run.onCallDutyPolicy = make(OnCallDutyPolicy, policy);
+  run.status = OnCallDutyPolicyStatus.Scheduled;
+  run.triggeredByUser = people.maya;
+  run.triggeredByUserId = people.maya.id;
+  // A moment apart, as one request after another, so they read in order.
+  runsStartedFromFeeds += 1;
+  const startedAt = new Date(NOW.getTime() + runsStartedFromFeeds);
+  const policyLink = `[${policy.name}](${dashboard}/on-call-duty/policies/${policy._id})`;
+  const entry = {
+    feedInfoInMarkdown: `started on-call policy **${policyLink}**${run.isObserverPage ? " as observers" : ""}.`,
+    displayColor: new Color("#eab308"),
+    postedAt: startedAt,
+    createdAt: startedAt,
+    user: people.maya,
+    userId: people.maya.id,
+  };
+  if (run.triggeredByIncidentId) {
+    insert(IncidentFeed, {
+      ...entry,
+      incidentId: run.triggeredByIncidentId,
+      incidentFeedEventType: IncidentFeedEventType.OnCallPolicy,
+    });
+  } else if (run.triggeredByAlertId) {
+    insert(AlertFeed, {
+      ...entry,
+      alertId: run.triggeredByAlertId,
+      alertFeedEventType: AlertFeedEventType.OnCallPolicy,
+    });
+  } else if (run.triggeredByIncidentEpisodeId) {
+    insert(IncidentEpisodeFeed, {
+      ...entry,
+      incidentEpisodeId: run.triggeredByIncidentEpisodeId,
+      incidentEpisodeFeedEventType: IncidentEpisodeFeedEventType.OnCallPolicy,
+    });
+  } else if (run.triggeredByAlertEpisodeId) {
+    insert(AlertEpisodeFeed, {
+      ...entry,
+      alertEpisodeId: run.triggeredByAlertEpisodeId,
+      alertEpisodeFeedEventType: AlertEpisodeFeedEventType.OnCallPolicy,
+    });
+  }
+}
+
 ModelAPI.createOrUpdate = async (options) => {
   const modelName = tableName(options.modelType);
   const data = BaseModel.toJSON(options.model, options.modelType);
@@ -8003,6 +8144,12 @@ ModelAPI.createOrUpdate = async (options) => {
     data: serialize(data),
     miscDataProps: serialize(options.miscDataProps),
   });
+  const isPolicyRun = modelName === tableName(OnCallDutyPolicyExecutionLog);
+  // ?fail=execute-policy: Database on-call's first run fails on the server.
+  const runFailure = isPolicyRun ? executePolicyFailure(options.model) : null;
+  if (runFailure) {
+    throw runFailure;
+  }
   // ?fail=owner-add / role-assign: refused as the server refuses them.
   if (failures.has("owner-add") && OWNER_ADD_REFUSALS[modelName]) {
     throw fail(400, OWNER_ADD_REFUSALS[modelName]);
@@ -8061,6 +8208,9 @@ ModelAPI.createOrUpdate = async (options) => {
   }
   record.createdAt = record.createdAt || NOW;
   applyStateChange(modelName, record);
+  if (isPolicyRun) {
+    startRunFromFeed(record);
+  }
   if (tables.has(modelName)) {
     tables.get(modelName).records.push(record);
   }

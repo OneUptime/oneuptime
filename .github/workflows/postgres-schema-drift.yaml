@@ -1861,6 +1861,7 @@ jobs:
           Tests/Server/API/WorkspaceRuleMonitorSearchPostgres.test.ts
           Tests/Server/API/WorkspaceRuleRecordSearchPostgres.test.ts
           Tests/Server/API/ProjectPeopleAndLabelSearchPostgres.test.ts
+          Tests/Server/API/ProjectPeopleByIdPostgres.test.ts
           Tests/Server/API/TelemetryStepScopeSearchPostgres.test.ts
           Tests/Server/API/MonitorAndCloudPickerSearchPostgres.test.ts
           Tests/Server/API/CodeRepositorySearchPostgres.test.ts
