@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` is de `host` of `host:port` van Xen Orchestra, zonder `https://`. Zet het geheim van de plug-in tussen enkele aanhalingstekens en schrijf elke `$` erin als `$$`: de collector leest de waarde nog een keer en zou een `$` voor het begin van een variabele aanzien. Een geheim met een `'` erin kan niet tussen enkele aanhalingstekens: laat het installatiescript het schrijven, of kies een ander geheim in Xen Orchestra.
@@ -207,6 +208,7 @@ Het installatiescript schrijft deze naar `/opt/oneuptime-xcp-ng-agent/.env`; een
 | `ONEUPTIME_AI_ALLOW_WRITES` | Nee | `true` laat de AI-agent correcties toepassen, met het token voor wijzigingen. Elke andere waarde houdt hem alleen-lezen. |
 | `ONEUPTIME_AI_WRITE_TARGETS` | Nee | De `vm/<uuid>`, `host/<uuid>`, `pbd/<uuid>` of `schedule/<uuid>` die een correctie mag aanraken, gescheiden door komma's, `*` voor een willekeurige reeks tekens. Leeg: alle. |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | Nee | Hetzelfde, voor wat OneUptime AI nooit mag wijzigen, wie het ook goedkeurt: de VM waarin de AI-agent draait, en die van Xen Orchestra zelf. |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | Nee | De image-tag van de AI-agent: de versie van de OneUptime waaraan hij rapporteert, die het installatiescript schrijft, zodat hij nooit voorloopt op zijn OneUptime. Leeg: `release`, de nieuwste versie. |
 | `LOG_LEVEL` | Nee | Het logniveau van de AI-agent: `debug`, `info` (de standaard), `warn` of `error`. |
 | `COMPOSE_PROFILES` | Nee | `xcp-ng-ai-agent` start de AI-agent. Het installatiescript schrijft het wanneer het leestoken is ingesteld, en haalt het weg wanneer dat niet zo is. |
 | `XCP_NG_AGENT_CONTAINER_NAME` | Nee | De containernaam van de agent. Standaard `oneuptime-xcp-ng-agent`. De agent van een tweede Xen Orchestra op dezelfde machine heeft een eigen naam nodig: zie [Meerdere Xen Orchestra's uitlezen](#meerdere-xen-orchestras-uitlezen). Het installatiescript noemt een nieuwe agent naar zijn map, tenzij je hem instelt, en behoudt hem wanneer je het script opnieuw uitvoert. |

@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` er Xen Orchestras `host` eller `host:port` uden `https://`. Sæt pluginets hemmelighed i enkelte anførselstegn, og skriv hvert `$` i den som `$$`: collectoren læser værdien én gang til og ville tage et `$` for begyndelsen af en variabel. En hemmelighed med et `'` i kan ikke stå i enkelte anførselstegn: lad installationsscriptet skrive den, eller vælg en anden hemmelighed i Xen Orchestra.
@@ -207,6 +208,7 @@ Installationsscriptet skriver dem til `/opt/oneuptime-xcp-ng-agent/.env`; en Doc
 | `ONEUPTIME_AI_ALLOW_WRITES` | Nej | `true` lader AI-agenten anvende rettelser med tokenet til ændringer. Alt andet holder den skrivebeskyttet. |
 | `ONEUPTIME_AI_WRITE_TARGETS` | Nej | De `vm/<uuid>`, `host/<uuid>`, `pbd/<uuid>` eller `schedule/<uuid>`, en rettelse må røre, kommasepareret, `*` for en vilkårlig række tegn. Tom: alle. |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | Nej | Det samme for det, OneUptime AI aldrig må ændre, uanset hvem der godkender det: den VM, AI-agenten kører i, og Xen Orchestras egen. |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | Nej | AI-agentens image-tag: den version af OneUptime, den rapporterer til, som installationsscriptet skriver, så den aldrig kører foran sin OneUptime. Tom: `release`, den nyeste version. |
 | `LOG_LEVEL` | Nej | AI-agentens logniveau: `debug`, `info` (standarden), `warn` eller `error`. |
 | `COMPOSE_PROFILES` | Nej | `xcp-ng-ai-agent` starter AI-agenten. Installationsscriptet skriver det, når læsetokenet er sat, og fjerner det, når det ikke er. |
 | `XCP_NG_AGENT_CONTAINER_NAME` | Nej | Agentens containernavn. Som standard `oneuptime-xcp-ng-agent`. En anden Xen Orchestras agent på samme maskine skal have sit eget: se [Læsning af flere Xen Orchestras](#læsning-af-flere-xen-orchestras). Installationsscriptet navngiver en ny agent efter dens mappe, medmindre du angiver det, og beholder det, når du kører scriptet igen. |

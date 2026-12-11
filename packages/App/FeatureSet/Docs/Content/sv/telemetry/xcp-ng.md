@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` är Xen Orchestras `host` eller `host:port`, utan `https://`. Sätt pluginets hemlighet inom enkla citattecken och skriv varje `$` i den som `$$`: collectorn läser värdet en gång till och skulle ta ett `$` för början på en variabel. En hemlighet med ett `'` i kan inte stå inom enkla citattecken: låt installationsskriptet skriva den, eller välj en annan hemlighet i Xen Orchestra.
@@ -207,6 +208,7 @@ Installationsskriptet skriver dem till `/opt/oneuptime-xcp-ng-agent/.env`; en Do
 | `ONEUPTIME_AI_ALLOW_WRITES` | Nej | `true` låter AI-agenten tillämpa åtgärder, med token för ändringar. Allt annat håller den skrivskyddad. |
 | `ONEUPTIME_AI_WRITE_TARGETS` | Nej | De `vm/<uuid>`, `host/<uuid>`, `pbd/<uuid>` eller `schedule/<uuid>` som en åtgärd får röra, kommaseparerade, `*` för en godtycklig följd av tecken. Tomt: alla. |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | Nej | Samma sak, för det som OneUptime AI aldrig får ändra, vem som än godkänner det: den VM som AI-agenten körs i, och Xen Orchestras egen. |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | Nej | AI-agentens image-tagg: versionen av den OneUptime den rapporterar till, som installationsskriptet skriver, så att den aldrig ligger före sin OneUptime. Tomt: `release`, den senaste versionen. |
 | `LOG_LEVEL` | Nej | AI-agentens loggnivå: `debug`, `info` (standard), `warn` eller `error`. |
 | `COMPOSE_PROFILES` | Nej | `xcp-ng-ai-agent` startar AI-agenten. Installationsskriptet skriver det när lästoken är satt, och tar bort det när den inte är det. |
 | `XCP_NG_AGENT_CONTAINER_NAME` | Nej | Agentens containernamn. Standard är `oneuptime-xcp-ng-agent`. En andra Xen Orchestras agent på samma maskin behöver ett eget: se [Läsa flera Xen Orchestra](#läsa-flera-xen-orchestra). Installationsskriptet namnger en ny agent efter dess mapp om du inte anger det, och behåller det när du kör skriptet igen. |

@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` ist `host` oder `host:port` von Xen Orchestra, ohne `https://`. Setzen Sie das Secret des Plugins in einfache Anführungszeichen und schreiben Sie jedes `$` darin als `$$`: Der Collector liest den Wert noch einmal und hielte ein `$` für den Anfang einer Variable. Ein Secret mit einem `'` darin kann nicht zwischen einfachen Anführungszeichen stehen: Lassen Sie es vom Installationsskript schreiben, oder wählen Sie in Xen Orchestra ein anderes Secret.
@@ -207,6 +208,7 @@ Das Installationsskript schreibt diese nach `/opt/oneuptime-xcp-ng-agent/.env`; 
 | `ONEUPTIME_AI_ALLOW_WRITES` | Nein | `true` lässt den KI-Agenten Korrekturen anwenden, mit dem Token für Änderungen. Alles andere hält ihn schreibgeschützt. |
 | `ONEUPTIME_AI_WRITE_TARGETS` | Nein | Die `vm/<uuid>`, `host/<uuid>`, `pbd/<uuid>` oder `schedule/<uuid>`, die eine Korrektur antasten darf, durch Kommas getrennt, `*` für eine beliebige Zeichenfolge. Leer: alle. |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | Nein | Dasselbe für das, was OneUptime AI nie ändern darf, wer auch immer es genehmigt: die VM, in der der KI-Agent läuft, und die von Xen Orchestra. |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | Nein | Der Image-Tag des KI-Agenten: die Version des OneUptime, an das er berichtet, die das Installationsskript schreibt, damit er seinem OneUptime nie vorausläuft. Leer: `release`, die neueste Version. |
 | `LOG_LEVEL` | Nein | Die Log-Stufe des KI-Agenten: `debug`, `info` (der Standard), `warn` oder `error`. |
 | `COMPOSE_PROFILES` | Nein | `xcp-ng-ai-agent` startet den KI-Agenten. Das Installationsskript schreibt es, wenn das Lese-Token gesetzt ist, und nimmt es wieder heraus, wenn nicht. |
 | `XCP_NG_AGENT_CONTAINER_NAME` | Nein | Der Containername des Agents. Standard ist `oneuptime-xcp-ng-agent`. Der Agent eines zweiten Xen Orchestra auf demselben Rechner braucht einen eigenen, siehe [Mehrere Xen Orchestras lesen](#mehrere-xen-orchestras-lesen). Das Installationsskript benennt einen neuen Agent nach seinem Ordner, sofern Sie ihn nicht setzen, und behält ihn bei, wenn Sie das Skript erneut ausführen. |

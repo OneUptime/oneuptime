@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` 是 Xen Orchestra 的 `host` 或 `host:port`，不加 `https://`。請用單引號括住外掛程式的密鑰，並把其中的每個 `$` 寫成 `$$`：收集器會再讀取一次該值，會把 `$` 當成變數的開頭。含有 `'` 的密鑰無法放在單引號中：請讓安裝指令碼寫入它，或在 Xen Orchestra 中選擇另一個密鑰。
@@ -207,6 +208,7 @@ key = '/etc/ssl/xo/key.pem'
 | `ONEUPTIME_AI_ALLOW_WRITES` | 否 | `true` 讓 AI 代理程式使用變更權杖套用修正。其他任何值都會讓它維持唯讀。 |
 | `ONEUPTIME_AI_WRITE_TARGETS` | 否 | 修正可以觸及的 `vm/<uuid>`、`host/<uuid>`、`pbd/<uuid>` 或 `schedule/<uuid>`，以逗號分隔，`*` 符合任意字元序列。留空：全部。 |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | 否 | 同上，用於 OneUptime AI 絕不能變更的內容，無論由誰核准：AI 代理程式所在的虛擬機器，以及 Xen Orchestra 自己的虛擬機器。 |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | 否 | AI 代理程式的映像檔標籤：它所回報的 OneUptime 的版本，由安裝指令碼寫入，使它永遠不會領先於它的 OneUptime。留空：`release`，即最新版本。 |
 | `LOG_LEVEL` | 否 | AI 代理程式的日誌層級：`debug`、`info`（預設）、`warn` 或 `error`。 |
 | `COMPOSE_PROFILES` | 否 | `xcp-ng-ai-agent` 會啟動 AI 代理程式。安裝指令碼會在設定了讀取權杖時寫入它，未設定時將其移除。 |
 | `XCP_NG_AGENT_CONTAINER_NAME` | 否 | 代理程式的容器名稱。預設是 `oneuptime-xcp-ng-agent`。同一台機器上第二個 Xen Orchestra 的代理程式需要自己的容器名稱：請參閱 [讀取多個 Xen Orchestra](#讀取多個-xen-orchestra)。除非你自行設定，否則安裝指令碼會依新代理程式的資料夾為它命名，並在你再次執行指令碼時保留該名稱。 |

@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` همان `host` یا `host:port` در Xen Orchestra است، بدون `https://`. راز افزونه را میان تک‌نقل‌قول بگذارید و هر `$` درون آن را `$$` بنویسید: کالکتور مقدار را یک بار دیگر می‌خواند و `$` را آغاز یک متغیر می‌پندارد. رازی که `'` در خود دارد نمی‌تواند میان تک‌نقل‌قول بیاید: بگذارید اسکریپت نصب آن را بنویسد، یا در Xen Orchestra راز دیگری برگزینید.
@@ -207,6 +208,7 @@ key = '/etc/ssl/xo/key.pem'
 | `ONEUPTIME_AI_ALLOW_WRITES` | خیر | `true` به عامل هوش مصنوعی اجازه می‌دهد با توکن تغییرها اصلاح‌ها را اعمال کند. هر چیز دیگری آن را فقط‌خواندنی نگه می‌دارد. |
 | `ONEUPTIME_AI_WRITE_TARGETS` | خیر | `vm/<uuid>`، `host/<uuid>`، `pbd/<uuid>` یا `schedule/<uuid>` که یک اصلاح می‌تواند به آن‌ها دست بزند، جداشده با ویرگول، `*` برای هر رشته‌ای از نویسه‌ها. خالی: همه. |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | خیر | همین، برای آنچه OneUptime AI هرگز نباید تغییر دهد، هر کسی که آن را تأیید کند: ماشین مجازی‌ای که عامل هوش مصنوعی در آن اجرا می‌شود، و ماشین مجازی خودِ Xen Orchestra. |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | خیر | تگ ایمیج عامل هوش مصنوعی: نسخه‌ای از OneUptime که عامل به آن گزارش می‌دهد، که اسکریپت نصب آن را می‌نویسد، تا عامل هرگز از OneUptime خود جلوتر نرود. خالی: `release`، جدیدترین نسخه. |
 | `LOG_LEVEL` | خیر | سطح لاگ عامل هوش مصنوعی: `debug`، `info` (پیش‌فرض)، `warn` یا `error`. |
 | `COMPOSE_PROFILES` | خیر | `xcp-ng-ai-agent` عامل هوش مصنوعی را راه می‌اندازد. اسکریپت نصب آن را وقتی توکن خواندن تنظیم شده باشد می‌نویسد، و وقتی نباشد برش می‌دارد. |
 | `XCP_NG_AGENT_CONTAINER_NAME` | خیر | نام کانتینر عامل. پیش‌فرض، `oneuptime-xcp-ng-agent` است. عامل یک Xen Orchestra دوم روی همان ماشین به نام خودش نیاز دارد: [خواندن چند Xen Orchestra](#خواندن-چند-xen-orchestra) را ببینید. اسکریپت نصب، اگر آن را تنظیم نکنید، عامل تازه را به نام پوشه‌اش می‌نامد و وقتی اسکریپت را دوباره اجرا می‌کنید آن را نگه می‌دارد. |
