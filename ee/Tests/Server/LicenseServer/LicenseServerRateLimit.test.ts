@@ -290,6 +290,90 @@ describe("LicenseServerRateLimit", () => {
     });
   });
 
+  describe("the Enterprise license page (#13779)", () => {
+    const PAGE_TOKEN: string = "ab".repeat(32);
+
+    const pageRequest: (token: unknown) => ExpressRequest = (
+      token: unknown,
+    ): ExpressRequest => {
+      return {
+        body: { token },
+        headers: {},
+        socket: { remoteAddress: CLIENT_IP },
+      } as unknown as ExpressRequest;
+    };
+
+    test("ships its own budget: a person opening their page, not a server reporting", () => {
+      expect(
+        LicenseServerRateLimit.getBucketConfig(
+          LicenseServerRateLimitBucket.LicensePage,
+        ),
+      ).toEqual({
+        windowSeconds: 900,
+        perLicenseKeyLimit: 60,
+        perIpLimit: 120,
+      });
+    });
+
+    test("counts by the link's token, which never appears in a Redis key", async () => {
+      await LicenseServerRateLimit.consume({
+        bucket: LicenseServerRateLimitBucket.LicensePage,
+        licenseKeyHash: LicenseServerRateLimit.resolveLicenseKeyHash(
+          pageRequest(PAGE_TOKEN),
+          "token",
+        ),
+        clientIp: CLIENT_IP,
+      });
+
+      const keys: Array<string> = Array.from(client.counters.keys());
+
+      expect(keys).toHaveLength(2);
+
+      for (const key of keys) {
+        expect(key).not.toContain(PAGE_TOKEN);
+        expect(key.startsWith("license-server:rl:license-page:")).toBe(true);
+      }
+    });
+
+    test("a token is counted apart from any other, and a request without one in the shared bucket", () => {
+      expect(
+        LicenseServerRateLimit.resolveLicenseKeyHash(
+          pageRequest(PAGE_TOKEN),
+          "token",
+        ),
+      ).not.toBe(
+        LicenseServerRateLimit.resolveLicenseKeyHash(
+          pageRequest("cd".repeat(32)),
+          "token",
+        ),
+      );
+      expect(
+        LicenseServerRateLimit.resolveLicenseKeyHash(
+          pageRequest(undefined),
+          "token",
+        ),
+      ).toBe("none");
+    });
+
+    test("guessing tokens from one address runs into the per-address ceiling", async () => {
+      let decision: LicenseServerRateLimitDecision | null = null;
+
+      for (let i: number = 0; i <= 120; i++) {
+        decision = await LicenseServerRateLimit.consume({
+          bucket: LicenseServerRateLimitBucket.LicensePage,
+          licenseKeyHash: LicenseServerRateLimit.resolveLicenseKeyHash(
+            pageRequest(i.toString(16).padStart(64, "0")),
+            "token",
+          ),
+          clientIp: CLIENT_IP,
+        });
+      }
+
+      expect(decision?.outcome).toBe(LicenseServerRateLimitOutcome.RateLimited);
+      expect(decision?.scope).toBe(LicenseServerRateLimitScope.Ip);
+    });
+  });
+
   describe("keys", () => {
     test("hashes the license key - it never appears in a Redis key", async () => {
       await consume();

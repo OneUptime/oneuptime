@@ -436,6 +436,8 @@ import GlobalOIDCProject from "./GlobalOidcProject";
 import PromoCode from "./PromoCode";
 import EnterpriseLicense from "./EnterpriseLicense";
 import EnterpriseLicenseInstance from "./EnterpriseLicenseInstance";
+import EnterpriseLicenseAccessLink from "./EnterpriseLicenseAccessLink";
+import EnterpriseLicenseActivity from "./EnterpriseLicenseActivity";
 import OpenSourceDeployment from "./OpenSourceDeployment";
 import Reseller from "./Reseller";
 import ResellerPlan from "./ResellerPlan";
@@ -1198,6 +1200,8 @@ const AllModelTypes: Array<{
   PromoCode,
   EnterpriseLicense,
   EnterpriseLicenseInstance,
+  EnterpriseLicenseAccessLink,
+  EnterpriseLicenseActivity,
   OpenSourceDeployment,
 
   GlobalConfig,

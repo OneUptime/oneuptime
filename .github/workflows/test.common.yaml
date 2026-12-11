@@ -184,6 +184,13 @@ jobs:
       # (StorageArrayCountsByKindPostgres, #11000). A schema of its own,
       # dropped after.
       RUN_POSTGRES_STORAGE_ARRAY_COUNTS_TESTS: "true"
+      # AddEnterpriseLicenseCustomerAccess1809353779000 on a license from
+      # before: it is emailed nothing, an expiry reminder is claimed once
+      # however many workers race for it, a token hash opens one link, and a
+      # deleted license takes its links and activity with it
+      # (AddEnterpriseLicenseCustomerAccessPostgres, #13779). A schema of its
+      # own, dropped after.
+      RUN_POSTGRES_ENTERPRISE_LICENSE_CUSTOMER_ACCESS_TESTS: "true"
       # Every cloud, AI, network controller and device management connection
       # due for a read is claimed and queued - 2,000 by one tick, in a few
       # statements - never one twice, those never read first, and every

@@ -53,6 +53,12 @@ export enum LicenseServerRateLimitBucket {
   Validate = "validate",
   // POST /enterprise-license/report-user-count
   ReportUserCount = "report-user-count",
+  /*
+   * The Enterprise license page's routes that take a link's token
+   * (CustomerAccess/EnterpriseLicensePageAPI, #13779): counted by the
+   * token, as the others are by the license key.
+   */
+  LicensePage = "license-page",
 }
 
 export enum LicenseServerRateLimitScope {
@@ -91,6 +97,8 @@ export interface LicenseServerRateLimitBucketConfig {
 
 interface BucketDefaults {
   envPrefix: string;
+  // The body field holding the credential counted: a license key by default.
+  credentialField?: string | undefined;
   windowSeconds: number;
   perLicenseKeyLimit: number;
   perIpLimit: number;
@@ -118,6 +126,19 @@ const BUCKET_DEFAULTS: Record<LicenseServerRateLimitBucket, BucketDefaults> = {
     windowSeconds: 15 * 60,
     perLicenseKeyLimit: 150,
     perIpLimit: 300,
+  },
+  /*
+   * A person on their license page: the page's details, the key shown,
+   * copied or downloaded, and offline tokens - a few requests each time
+   * the page is used. Tokens are 256 bits, so the per-address ceiling is
+   * about load, not guessing.
+   */
+  [LicenseServerRateLimitBucket.LicensePage]: {
+    envPrefix: "ENTERPRISE_LICENSE_PAGE_RATE_LIMIT",
+    credentialField: "token",
+    windowSeconds: 15 * 60,
+    perLicenseKeyLimit: 60,
+    perIpLimit: 120,
   },
 };
 
@@ -213,11 +234,14 @@ export default class LicenseServerRateLimit {
    * credential: it is never written to Redis or a log in the clear. A body
    * with no usable key shares the "none" bucket (the handler rejects it).
    */
-  public static resolveLicenseKeyHash(req: ExpressRequest): string {
+  public static resolveLicenseKeyHash(
+    req: ExpressRequest,
+    credentialField: string = "licenseKey",
+  ): string {
     const body: Record<string, unknown> | undefined = req.body as
       | Record<string, unknown>
       | undefined;
-    const licenseKey: unknown = body?.["licenseKey"];
+    const licenseKey: unknown = body?.[credentialField];
 
     if (typeof licenseKey !== "string" || licenseKey.trim().length === 0) {
       return "none";
@@ -327,7 +351,10 @@ export default class LicenseServerRateLimit {
       const decision: LicenseServerRateLimitDecision =
         await LicenseServerRateLimit.consume({
           bucket,
-          licenseKeyHash: LicenseServerRateLimit.resolveLicenseKeyHash(req),
+          licenseKeyHash: LicenseServerRateLimit.resolveLicenseKeyHash(
+            req,
+            BUCKET_DEFAULTS[bucket].credentialField,
+          ),
           clientIp,
         });
 

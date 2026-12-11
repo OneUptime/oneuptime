@@ -466,6 +466,8 @@
     {"name":"PUBLIC_DASHBOARD_RATE_LIMIT_PER_DASHBOARD_PER_WINDOW","group":"sign-in","type":"integer","default":"600","min":1,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"PUBLIC_DASHBOARD_RATE_LIMIT_PER_IP_PER_WINDOW","group":"sign-in","type":"integer","default":"1800","min":1,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"PUBLIC_DASHBOARD_RATE_LIMIT_WINDOW_SECONDS","group":"sign-in","type":"duration","default":"60","min":1,"restart":"process","readBy":["app"],"owner":"oneuptime"},
+    {"name":"PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT","group":"sign-in","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},
+    {"name":"PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP","group":"sign-in","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT","group":"sign-in","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP","group":"sign-in","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT","group":"sign-in","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},

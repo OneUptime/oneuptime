@@ -43,6 +43,9 @@ const VARS: Record<string, string> = {
   expiryStatus: "Expired 3 days ago",
   expiryStatusMessage:
     "Your OneUptime Enterprise license expired 3 days ago. Here are the details:",
+  // Why this reader is told: a master admin here (#13779 also emails contacts).
+  recipientReason:
+    "You are receiving this email because you are a master admin of a OneUptime installation that uses this license.",
   homeUrl: "https://oneuptime.test",
 };
 
@@ -210,7 +213,16 @@ describe("EnterpriseLicenseExpiryReminder.hbs", () => {
       "To renew your license, reply to this email or write to sales@oneuptime.com",
     );
     expect(text).toContain(
-      "You are receiving this email because you are a master admin of a OneUptime instance using this license.",
+      "You are receiving this email because you are a master admin of a OneUptime installation that uses this license.",
     );
+  });
+
+  /*
+   * Contacts at the customer get the reminder too (#13779), so why each
+   * reader gets it comes with them: the template says nothing of its own.
+   */
+  test("says why the reader gets it in the words the sender passes, not its own", () => {
+    expect(templateSource()).not.toContain("You are receiving this email");
+    expect(templateSource()).toContain("recipientReason");
   });
 });

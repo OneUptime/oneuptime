@@ -567,6 +567,8 @@ const ENTERPRISE_READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   // Settings > Help and Support's link field (#10864-#10866).
   "https://help.yourcompany.com": "an example link, typed over",
   "buyer@acme.com": "an example address, typed over",
+  // A license's other contacts (#13779): example addresses, typed over.
+  "it@acme.com, ops@acme.com": "an example list of addresses, typed over",
   "enterprise@oneuptime.com": "an example address, typed over",
   OneUptime: "the product's name, the product name field's example",
   'SELECT * FROM "User" ORDER BY "createdAt" DESC LIMIT 50;':

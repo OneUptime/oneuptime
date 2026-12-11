@@ -170,6 +170,13 @@ export enum PublicMessageKind {
    * to it, who is emailed a link of their own (Utils/Form/FormFollowUp).
    */
   FormFollowUpInvite = "form-follow-up-invite",
+
+  /*
+   * POST /enterprise-license-page/request-link, on OneUptime Cloud: a link
+   * to an Enterprise license's page, for an address that is one of the
+   * license's contacts (ee/Server/LicenseServer/CustomerAccess, #13779).
+   */
+  EnterpriseLicensePageLink = "enterprise-license-page-link",
 }
 
 /*
@@ -524,6 +531,16 @@ const CONFIG: PublicMessageRateLimitConfig = {
         10,
       ),
     },
+    [PublicMessageKind.EnterpriseLicensePageLink]: {
+      perClientLimit: parsePositiveIntFromEnv(
+        "ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP",
+        20,
+      ),
+      perContactLimit: parsePositiveIntFromEnv(
+        "ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT",
+        5,
+      ),
+    },
   },
   teamKinds: {
     // One counter with the sign-ups: their counter, their limit.
@@ -571,6 +588,8 @@ const CLIENT_REFUSALS: Record<PublicMessageKind, string> = {
     "Too many sign-ups from your network. Please wait a few minutes and try again.",
   [PublicMessageKind.FormFollowUpInvite]:
     "Too many people added from your network. Please wait a few minutes and try again.",
+  [PublicMessageKind.EnterpriseLicensePageLink]:
+    "Too many license page links asked for from your network. Please wait a few minutes and try again.",
 };
 
 // What a caller refused for its text messages is told, by kind.
@@ -594,6 +613,8 @@ const CLIENT_TEXT_MESSAGE_REFUSALS: Record<PublicMessageKind, string> = {
     CLIENT_REFUSALS[PublicMessageKind.SignUpEmail],
   [PublicMessageKind.FormFollowUpInvite]:
     CLIENT_REFUSALS[PublicMessageKind.FormFollowUpInvite],
+  [PublicMessageKind.EnterpriseLicensePageLink]:
+    CLIENT_REFUSALS[PublicMessageKind.EnterpriseLicensePageLink],
 };
 
 // How a refusal names a contact.
@@ -647,6 +668,11 @@ const CONTACT_REFUSALS: Record<
   [PublicMessageKind.FormFollowUpInvite]: (contactName: string): string => {
     return `Too many requests added ${contactName} in the last hour. Please try again later.`;
   },
+  [PublicMessageKind.EnterpriseLicensePageLink]: (
+    contactName: string,
+  ): string => {
+    return `Too many license page links asked for ${contactName} in the last hour. Please use the link in the latest email, or try again later.`;
+  },
 };
 
 /*
@@ -686,6 +712,8 @@ const TEXT_MESSAGE_UNAVAILABLE_REFUSALS: Record<PublicMessageKind, string> = {
   [PublicMessageKind.SignUpEmail]:
     "Text messages cannot be sent right now. Please try again in a few minutes.",
   [PublicMessageKind.FormFollowUpInvite]:
+    "Text messages cannot be sent right now. Please try again in a few minutes.",
+  [PublicMessageKind.EnterpriseLicensePageLink]:
     "Text messages cannot be sent right now. Please try again in a few minutes.",
 };
 
@@ -768,6 +796,9 @@ export default class PublicMessageRateLimit {
         },
         [PublicMessageKind.FormFollowUpInvite]: {
           ...CONFIG.kinds[PublicMessageKind.FormFollowUpInvite],
+        },
+        [PublicMessageKind.EnterpriseLicensePageLink]: {
+          ...CONFIG.kinds[PublicMessageKind.EnterpriseLicensePageLink],
         },
       },
       teamKinds: {
