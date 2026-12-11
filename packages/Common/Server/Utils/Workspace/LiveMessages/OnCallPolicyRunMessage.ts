@@ -27,13 +27,13 @@ import OnCallDutyPolicyStatus from "../../../../Types/OnCallDutyPolicy/OnCallDut
 import {
   ON_CALL_PAGE_CHANNELS,
   OnCallPageChannelInfo,
+  isOnCallPageNotificationOut,
 } from "../../../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
   isOnCallPolicyRunEndedWhileWaiting,
   isOnCallPolicyRunWaitingForOnCallHours,
   isOnCallPolicyRunWaitingForWorkingHours,
 } from "../../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunWait";
-import UserNotificationStatus from "../../../../Types/UserNotification/UserNotificationStatus";
 import WorkspaceLiveMessageKey, {
   WorkspaceLiveMessageData,
   WorkspaceLiveMessageDestinationType,
@@ -1760,17 +1760,13 @@ export default class OnCallPolicyRunMessage {
     }
 
     /*
-     * How each person's pages reached them. A call that rang and was not
-     * picked up reached them too: "paged once · by call".
+     * How each person's pages reached them: the notifications that went out
+     * (isOnCallPageNotificationOut), as the step's Notified Via counts them.
+     * A call that rang and was not picked up reached them too: "paged once
+     * · by call". One still on its way is named once its provider takes it.
      */
     for (const delivery of data.deliveries) {
-      if (
-        !delivery.userId ||
-        (delivery.status !== UserNotificationStatus.Sent &&
-          delivery.status !== UserNotificationStatus.Acknowledged &&
-          delivery.status !== UserNotificationStatus.PassedOn &&
-          delivery.status !== UserNotificationStatus.NotAnswered)
-      ) {
+      if (!delivery.userId || !isOnCallPageNotificationOut(delivery.status)) {
         continue;
       }
 
