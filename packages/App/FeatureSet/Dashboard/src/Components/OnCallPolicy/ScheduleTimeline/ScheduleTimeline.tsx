@@ -688,242 +688,233 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
         data.servedWindow.end.getTime() < shownRange.end.getTime()),
   );
 
-  return (
-    <PersonColorScope colors={colors}>
-      <div
-        className="oneuptime-schedule-timeline-root"
-        data-testid="schedule-timeline"
-      >
-        <Card title={title} description={description}>
-          <div className="space-y-4">
-            <NavigationBar
-              rangeLabel={ScheduleTimelineLayout.getRangeLabel(range)}
-              mode={mode}
-              onModeChange={changeMode}
-              onToday={() => {
-                setAnchor(OneUptimeDate.getCurrentDate());
-              }}
-              onPrevious={() => {
-                setAnchor(
-                  ScheduleTimelineLayout.shiftAnchor({
-                    mode,
-                    anchor,
-                    timezone,
-                    direction: -1,
-                  }),
-                );
-              }}
-              onNext={() => {
-                setAnchor(
-                  ScheduleTimelineLayout.shiftAnchor({
-                    mode,
-                    anchor,
-                    timezone,
-                    direction: 1,
-                  }),
-                );
-              }}
-              canGoBack={navigability.canGoBack}
-              canGoForward={navigability.canGoForward}
-              timezone={timezone}
-              onTimezoneChange={(nextTimezone: string) => {
-                /*
-                 * Keep the wall clock, not the instant: the same instant falls
-                 * on the previous day west of here and would page the view
-                 * back a whole week or month.
-                 */
-                setAnchor(
-                  ScheduleTimelineLayout.moveAnchorToTimezone({
-                    anchor,
-                    fromTimezone: timezone,
-                    toTimezone: nextTimezone,
-                  }),
-                );
-                setTimezone(nextTimezone);
-              }}
-              isRefreshing={isRefreshing}
-            />
+  const timeline: ReactElement = (
+    <div
+      className="oneuptime-schedule-timeline-root"
+      data-testid="schedule-timeline"
+    >
+      <Card title={title} description={description}>
+        <div className="space-y-4">
+          <NavigationBar
+            rangeLabel={ScheduleTimelineLayout.getRangeLabel(range)}
+            mode={mode}
+            onModeChange={changeMode}
+            onToday={() => {
+              setAnchor(OneUptimeDate.getCurrentDate());
+            }}
+            onPrevious={() => {
+              setAnchor(
+                ScheduleTimelineLayout.shiftAnchor({
+                  mode,
+                  anchor,
+                  timezone,
+                  direction: -1,
+                }),
+              );
+            }}
+            onNext={() => {
+              setAnchor(
+                ScheduleTimelineLayout.shiftAnchor({
+                  mode,
+                  anchor,
+                  timezone,
+                  direction: 1,
+                }),
+              );
+            }}
+            canGoBack={navigability.canGoBack}
+            canGoForward={navigability.canGoForward}
+            timezone={timezone}
+            onTimezoneChange={(nextTimezone: string) => {
+              /*
+               * Keep the wall clock, not the instant: the same instant falls
+               * on the previous day west of here and would page the view
+               * back a whole week or month.
+               */
+              setAnchor(
+                ScheduleTimelineLayout.moveAnchorToTimezone({
+                  anchor,
+                  fromTimezone: timezone,
+                  toTimezone: nextTimezone,
+                }),
+              );
+              setTimezone(nextTimezone);
+            }}
+            isRefreshing={isRefreshing}
+          />
 
-            {data && !hasNoSchedules && !error && (
-              <React.Fragment>
-                <SummaryBar
-                  summary={summary}
-                  mode={shownRange.mode}
-                  attention={attention}
-                  onAttentionChange={(attention: AttentionFilter) => {
-                    setFilters({ ...filters, attention });
-                  }}
-                />
-                <FilterBar
-                  filters={filters}
-                  onFiltersChange={setFilters}
-                  teams={data.teams}
-                  isTeamLocked={isTeamLocked}
-                  groupByTeam={groupByTeam}
-                  onGroupByTeamChange={(value: boolean) => {
-                    setGroupByTeam(value);
-                    writeStored(GROUP_BY_TEAM_STORAGE_KEY, value);
-                  }}
-                  hasActiveFilters={hasActiveFilters}
-                  onClearFilters={() => {
-                    setFilters(DEFAULT_FILTERS);
-                  }}
-                />
-              </React.Fragment>
-            )}
+          {data && !hasNoSchedules && !error && (
+            <React.Fragment>
+              <SummaryBar
+                summary={summary}
+                mode={shownRange.mode}
+                attention={attention}
+                onAttentionChange={(attention: AttentionFilter) => {
+                  setFilters({ ...filters, attention });
+                }}
+              />
+              <FilterBar
+                filters={filters}
+                onFiltersChange={setFilters}
+                teams={data.teams}
+                isTeamLocked={isTeamLocked}
+                groupByTeam={groupByTeam}
+                onGroupByTeamChange={(value: boolean) => {
+                  setGroupByTeam(value);
+                  writeStored(GROUP_BY_TEAM_STORAGE_KEY, value);
+                }}
+                hasActiveFilters={hasActiveFilters}
+                onClearFilters={() => {
+                  setFilters(DEFAULT_FILTERS);
+                }}
+              />
+            </React.Fragment>
+          )}
 
-            {data && !error && data.schedulesTruncated && (
+          {data && !error && data.schedulesTruncated && (
+            <div
+              data-testid="timeline-schedules-truncated"
+              className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 ring-1 ring-inset ring-amber-200"
+            >
+              <Icon icon={IconProp.Alert} className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                {isTeamLocked
+                  ? translator.translateTemplate(
+                      "Showing the first {{shown}} of {{total}} schedules this team owns, by name.",
+                      {
+                        shown: data.schedules.length,
+                        total: data.totalScheduleCount,
+                      },
+                    )
+                  : translator.translateTemplate(
+                      "Showing the first {{shown}} of {{total}} schedules, by name. Open a team's On-Call Schedules page to see just the schedules that team owns.",
+                      {
+                        shown: data.schedules.length,
+                        total: data.totalScheduleCount,
+                      },
+                    )}
+              </span>
+            </div>
+          )}
+
+          {data && !error && data.truncated && (
+            <div
+              data-testid="timeline-engine-truncated"
+              className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 ring-1 ring-inset ring-amber-200"
+            >
+              <Icon icon={IconProp.Alert} className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                {translator.translateText(
+                  "Some rotations are too long to compute in full for this range, so a few shifts may be missing. Each schedule's own page shows its complete rotation.",
+                )}
+              </span>
+            </div>
+          )}
+
+          {outsideRange && !error && (
+            <div
+              data-testid="timeline-outside-range"
+              className="flex items-start gap-2 rounded-lg bg-gray-50 px-3 py-2 text-sm text-gray-600 ring-1 ring-inset ring-gray-200"
+            >
+              <Icon icon={IconProp.Info} className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                {translator.translateTemplate(
+                  "The timeline covers {{past}} days back and {{future}} days ahead. The shaded part of this range is outside that window.",
+                  {
+                    past: TIMELINE_MAX_PAST_DAYS,
+                    future: TIMELINE_MAX_FUTURE_DAYS,
+                  },
+                )}
+              </span>
+            </div>
+          )}
+
+          {renderBody()}
+        </div>
+      </Card>
+
+      {overrideDialog && (
+        <UserOverrideFormModal
+          key={
+            overrideDialog.kind === "edit"
+              ? `edit-${overrideDialog.target.id}`
+              : overrideDialog.kind === "shift"
+                ? `shift-${overrideDialog.request.scheduleId}-${overrideDialog.request.userId}-${overrideDialog.request.startsAt.getTime()}`
+                : `gap-${overrideDialog.request.scheduleId}-${overrideDialog.request.startsAt.getTime()}`
+          }
+          overrideToEdit={
+            overrideDialog.kind === "edit" ? overrideDialog.target : undefined
+          }
+          initialAwayUserId={
+            overrideDialog.kind === "shift"
+              ? overrideDialog.request.userId
+              : undefined
+          }
+          initialTimes={
+            overrideDialog.kind === "edit"
+              ? undefined
+              : {
+                  startsAt: overrideDialog.request.startsAt,
+                  endsAt: overrideDialog.request.endsAt,
+                }
+          }
+          timezone={
+            overrideDialog.kind === "edit"
+              ? timezone
+              : overrideDialog.request.scheduleTimezone || timezone
+          }
+          beforeFormElement={
+            overrideDialog.kind !== "edit" &&
+            overrideDialog.request.scheduleName ? (
               <div
-                data-testid="timeline-schedules-truncated"
-                className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 ring-1 ring-inset ring-amber-200"
+                data-testid="timeline-override-modal-context"
+                className="mb-4 flex items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-700"
               >
                 <Icon
-                  icon={IconProp.Alert}
-                  className="mt-0.5 h-4 w-4 shrink-0"
+                  icon={
+                    overrideDialog.kind === "gap"
+                      ? IconProp.Alert
+                      : IconProp.Calendar
+                  }
+                  className={`h-4 w-4 shrink-0 ${
+                    overrideDialog.kind === "gap"
+                      ? "text-amber-600"
+                      : "text-indigo-500"
+                  }`}
                 />
-                <span>
-                  {isTeamLocked
+                <span className="min-w-0 truncate">
+                  {overrideDialog.kind === "gap"
                     ? translator.translateTemplate(
-                        "Showing the first {{shown}} of {{total}} schedules this team owns, by name.",
-                        {
-                          shown: data.schedules.length,
-                          total: data.totalScheduleCount,
-                        },
+                        "Filling coverage gap on {{schedule}}",
+                        { schedule: overrideDialog.request.scheduleName },
                       )
                     : translator.translateTemplate(
-                        "Showing the first {{shown}} of {{total}} schedules, by name. Open a team's On-Call Schedules page to see just the schedules that team owns.",
-                        {
-                          shown: data.schedules.length,
-                          total: data.totalScheduleCount,
-                        },
+                        "Overriding shift on {{schedule}}",
+                        { schedule: overrideDialog.request.scheduleName },
                       )}
                 </span>
               </div>
-            )}
-
-            {data && !error && data.truncated && (
-              <div
-                data-testid="timeline-engine-truncated"
-                className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 ring-1 ring-inset ring-amber-200"
-              >
-                <Icon
-                  icon={IconProp.Alert}
-                  className="mt-0.5 h-4 w-4 shrink-0"
-                />
-                <span>
-                  {translator.translateText(
-                    "Some rotations are too long to compute in full for this range, so a few shifts may be missing. Each schedule's own page shows its complete rotation.",
-                  )}
-                </span>
-              </div>
-            )}
-
-            {outsideRange && !error && (
-              <div
-                data-testid="timeline-outside-range"
-                className="flex items-start gap-2 rounded-lg bg-gray-50 px-3 py-2 text-sm text-gray-600 ring-1 ring-inset ring-gray-200"
-              >
-                <Icon
-                  icon={IconProp.Info}
-                  className="mt-0.5 h-4 w-4 shrink-0"
-                />
-                <span>
-                  {translator.translateTemplate(
-                    "The timeline covers {{past}} days back and {{future}} days ahead. The shaded part of this range is outside that window.",
-                    {
-                      past: TIMELINE_MAX_PAST_DAYS,
-                      future: TIMELINE_MAX_FUTURE_DAYS,
-                    },
-                  )}
-                </span>
-              </div>
-            )}
-
-            {renderBody()}
-          </div>
-        </Card>
-
-        {overrideDialog && (
-          <UserOverrideFormModal
-            key={
-              overrideDialog.kind === "edit"
-                ? `edit-${overrideDialog.target.id}`
-                : overrideDialog.kind === "shift"
-                  ? `shift-${overrideDialog.request.scheduleId}-${overrideDialog.request.userId}-${overrideDialog.request.startsAt.getTime()}`
-                  : `gap-${overrideDialog.request.scheduleId}-${overrideDialog.request.startsAt.getTime()}`
-            }
-            overrideToEdit={
-              overrideDialog.kind === "edit" ? overrideDialog.target : undefined
-            }
-            initialAwayUserId={
-              overrideDialog.kind === "shift"
-                ? overrideDialog.request.userId
-                : undefined
-            }
-            initialTimes={
-              overrideDialog.kind === "edit"
-                ? undefined
-                : {
-                    startsAt: overrideDialog.request.startsAt,
-                    endsAt: overrideDialog.request.endsAt,
-                  }
-            }
-            timezone={
-              overrideDialog.kind === "edit"
-                ? timezone
-                : overrideDialog.request.scheduleTimezone || timezone
-            }
-            beforeFormElement={
-              overrideDialog.kind !== "edit" &&
-              overrideDialog.request.scheduleName ? (
-                <div
-                  data-testid="timeline-override-modal-context"
-                  className="mb-4 flex items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-700"
-                >
-                  <Icon
-                    icon={
-                      overrideDialog.kind === "gap"
-                        ? IconProp.Alert
-                        : IconProp.Calendar
-                    }
-                    className={`h-4 w-4 shrink-0 ${
-                      overrideDialog.kind === "gap"
-                        ? "text-amber-600"
-                        : "text-indigo-500"
-                    }`}
-                  />
-                  <span className="min-w-0 truncate">
-                    {overrideDialog.kind === "gap"
-                      ? translator.translateTemplate(
-                          "Filling coverage gap on {{schedule}}",
-                          { schedule: overrideDialog.request.scheduleName },
-                        )
-                      : translator.translateTemplate(
-                          "Overriding shift on {{schedule}}",
-                          { schedule: overrideDialog.request.scheduleName },
-                        )}
-                  </span>
-                </div>
-              ) : undefined
-            }
-            onClose={() => {
-              setOverrideDialog(null);
-            }}
-            onSaved={() => {
-              setOverrideDialog(null);
-              notifyScheduleUserOverridesChanged();
-              setReloadCounter((count: number): number => {
-                return count + 1;
-              });
-            }}
-            onEditOverride={(target: UserOverrideEditTarget) => {
-              setOverrideDialog({ kind: "edit", target });
-            }}
-          />
-        )}
-      </div>
-    </PersonColorScope>
+            ) : undefined
+          }
+          onClose={() => {
+            setOverrideDialog(null);
+          }}
+          onSaved={() => {
+            setOverrideDialog(null);
+            notifyScheduleUserOverridesChanged();
+            setReloadCounter((count: number): number => {
+              return count + 1;
+            });
+          }}
+          onEditOverride={(target: UserOverrideEditTarget) => {
+            setOverrideDialog({ kind: "edit", target });
+          }}
+        />
+      )}
+    </div>
   );
+
+  return <PersonColorScope colors={colors}>{timeline}</PersonColorScope>;
 };
 
 export default ScheduleTimeline;

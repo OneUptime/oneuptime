@@ -1264,429 +1264,425 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     windowWidth: typeof window === "undefined" ? undefined : window.innerWidth,
   });
 
-  return (
-    <PersonColorScope colors={colors}>
-      <div
-        ref={previewRef}
-        id={props.id}
-        data-testid="layers-preview"
-        /*
-         * Whether the overrides in force are known yet: "resolving" while the
-         * policy context or a new window's overrides are being read. Nothing
-         * on screen says so when there is no override to explain.
-         */
-        data-overrides={
-          overrideResolution.policyContextState === PolicyContextState.Resolving
-            ? "resolving"
-            : "resolved"
-        }
-      >
-        {props.showFieldLabel && (
-          <FieldLabelElement
-            required={true}
-            title="Layer Preview"
-            description={SCHEDULE_FINAL_SCHEDULE_DESCRIPTION}
-          />
-        )}
+  const preview: ReactElement = (
+    <div
+      ref={previewRef}
+      id={props.id}
+      data-testid="layers-preview"
+      /*
+       * Whether the overrides in force are known yet: "resolving" while the
+       * policy context or a new window's overrides are being read. Nothing
+       * on screen says so when there is no override to explain.
+       */
+      data-overrides={
+        overrideResolution.policyContextState === PolicyContextState.Resolving
+          ? "resolving"
+          : "resolved"
+      }
+    >
+      {props.showFieldLabel && (
+        <FieldLabelElement
+          required={true}
+          title="Layer Preview"
+          description={SCHEDULE_FINAL_SCHEDULE_DESCRIPTION}
+        />
+      )}
 
-        {/*
-         * Textual "who is on call now / next / upcoming" summary of the combined
-         * schedule, above the calendar grid it is derived from.
-         */}
-        {/*
-         * Rendered whenever the schedule has layers — NOT only when it has users.
-         * Gating this on "has users" was exactly inverted: a schedule with no
-         * assigned users is permanently uncovered, and it was the one case where
-         * the component that says so never mounted, leaving an empty calendar and
-         * no explanation. FinalScheduleSummary handles zero shifts on its own.
-         */}
-        {props.layers.length > 0 && (
-          <FinalScheduleSummary
-            shifts={summaryData.shifts}
-            now={summaryData.now}
-            windowEnd={summaryData.windowEnd}
-            coverage={summaryData.coverage}
-            timezone={viewAsTimezone}
+      {/*
+       * Textual "who is on call now / next / upcoming" summary of the combined
+       * schedule, above the calendar grid it is derived from.
+       */}
+      {/*
+       * Rendered whenever the schedule has layers — NOT only when it has users.
+       * Gating this on "has users" was exactly inverted: a schedule with no
+       * assigned users is permanently uncovered, and it was the one case where
+       * the component that says so never mounted, leaving an empty calendar and
+       * no explanation. FinalScheduleSummary handles zero shifts on its own.
+       */}
+      {props.layers.length > 0 && (
+        <FinalScheduleSummary
+          shifts={summaryData.shifts}
+          now={summaryData.now}
+          windowEnd={summaryData.windowEnd}
+          coverage={summaryData.coverage}
+          timezone={viewAsTimezone}
+          userById={allUsersById}
+          policyNameById={policyNameById}
+          onCallHoursSuggestion={
+            props.onCallHoursSuggestion &&
+            summaryData.hasGapsOutsideActiveHours ? (
+              <OnCallHoursSuggestion {...props.onCallHoursSuggestion} />
+            ) : undefined
+          }
+        />
+      )}
+
+      {/*
+       * The substitutions in force, spelled out above the grid. The grid can
+       * only ever show the RESULT of an override — it has no way to say what it
+       * would have shown without one — so this card is the only place the
+       * overridden person is named at all.
+       */}
+      {overrideSummaryRows.length > 0 && (
+        <div className="mb-4">
+          <ActiveOverridesCard
+            rows={overrideSummaryRows}
             userById={allUsersById}
-            policyNameById={policyNameById}
-            onCallHoursSuggestion={
-              props.onCallHoursSuggestion &&
-              summaryData.hasGapsOutsideActiveHours ? (
-                <OnCallHoursSuggestion {...props.onCallHoursSuggestion} />
-              ) : undefined
-            }
-          />
-        )}
-
-        {/*
-         * The substitutions in force, spelled out above the grid. The grid can
-         * only ever show the RESULT of an override — it has no way to say what it
-         * would have shown without one — so this card is the only place the
-         * overridden person is named at all.
-         */}
-        {overrideSummaryRows.length > 0 && (
-          <div className="mb-4">
-            <ActiveOverridesCard
-              rows={overrideSummaryRows}
-              userById={allUsersById}
-              timezone={viewAsTimezone}
-            />
-          </div>
-        )}
-
-        {hasActiveOverrides && (
-          <div className="mt-2 text-xs text-gray-500">
-            <TranslatedSentence
-              template="A block marked {{marker}} is an override: the name on it is the substitute the alerts go to, and the name in brackets is the person whose shift it was. Hover a block for the override's window and scope."
-              slots={{
-                marker: (
-                  <span className="font-medium text-indigo-600">
-                    {OVERRIDE_TITLE_MARKER}{" "}
-                    {translator.translateText("covering")}
-                  </span>
-                ),
-              }}
-            />
-          </div>
-        )}
-
-        {getOverrideScopeNote()}
-
-        {/* View-as timezone bubble + note above the calendar grid. */}
-        <div className={VIEW_AS_ROW_CLASS_NAME} data-testid="view-as-row">
-          <div className={VIEW_AS_CONTROL_CLASS_NAME}>
-            <span className={VIEW_AS_LABEL_CLASS_NAME}>
-              {translator.translateText("View as")}
-            </span>
-            <TimezoneSelectButton
-              value={viewAsTimezone}
-              icon={IconProp.Clock}
-              modalTitle={translationKey("View schedule in timezone")}
-              modalDescription={translationKey(
-                "Change the timezone this preview is shown in — for example, to see how an India schedule lands in your US working hours. This only changes what you see; it does not affect who is on call or when.",
-              )}
-              submitButtonText="Apply"
-              dataTestId="view-as-timezone-button"
-              onChange={(timezone: string | undefined) => {
-                if (timezone) {
-                  setViewAsTimezone(timezone);
-                }
-              }}
-            />
-          </div>
-          <p className={VIEW_AS_NOTE_CLASS_NAME} data-testid="view-as-note">
-            {viewNote}
-          </p>
-        </div>
-
-        {/*
-         * The legend for the grid, right above it: whose colour is whose, and
-         * what a striped or hatched block means. Plain words in a row - it used
-         * to be a framed grey box with an upper-case label and a framed chip
-         * per person, the loudest thing between the hand-offs and the grid it
-         * explains, and above the "View as" row rather than beside the grid.
-         * Renders when there is either a colour to explain or a hatched band
-         * to name — a schedule with no users still needs the "Uncovered" key,
-         * since in that case the whole grid is hatched.
-         */}
-        {(uniqueUsers.length > 0 || calendarGaps.length > 0) && (
-          <div
-            className="mb-3 mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5"
-            data-testid="final-schedule-legend"
-          >
-            <span className="text-xs font-medium text-gray-500">
-              {translator.translateText(
-                uniqueUsers.length > 0 ? "On-Call Users" : "Legend",
-              )}
-            </span>
-            {uniqueUsers.map((u: UserColorAssignment) => {
-              return (
-                <div
-                  key={u.userId}
-                  className="inline-flex items-center gap-1.5 text-xs text-gray-700"
-                  title={u.email}
-                >
-                  <span
-                    className="inline-block h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: u.color }}
-                  />
-                  <span className="font-medium text-gray-900">{u.name}</span>
-                  {u.coveringLabel && (
-                    <span
-                      data-testid="legend-covering-label"
-                      className="text-xs font-medium text-indigo-600"
-                    >
-                      {u.coveringLabel}
-                    </span>
-                  )}
-                </div>
-              );
-            })}
-            {/*
-             * Names the striped edge drawn on substituted blocks. Without this
-             * the stripe is decoration: the reader can see that two blocks differ
-             * without being told that the difference means somebody else's alerts
-             * are being answered.
-             */}
-            {hasActiveOverrides && (
-              <div
-                data-testid="legend-override-key"
-                className="inline-flex items-center gap-1.5 text-xs text-gray-700"
-                title={translator.translateText(
-                  "A block with a striped edge is covered by a substitute. The stripe is the colour of the person who was overridden.",
-                )}
-              >
-                <span className="oneuptime-calendar-override-swatch inline-block h-2.5 w-2.5 rounded-sm" />
-                <span className="font-medium text-indigo-700">
-                  {translator.translateText("Covered by an override")}
-                </span>
-              </div>
-            )}
-
-            {/*
-             * Names the hatched bands drawn on the grid below. Only shown when
-             * the visible range actually contains one, so a fully-covered week
-             * does not carry a legend entry for something that is not there.
-             */}
-            {calendarGaps.length > 0 && (
-              <div
-                className="inline-flex items-center gap-1.5 text-xs text-gray-700"
-                title={translator.translateText(
-                  "Nobody is on call during these hours",
-                )}
-              >
-                <span className="oneuptime-calendar-gap-swatch inline-block h-2.5 w-2.5 rounded-sm" />
-                <span className="font-medium text-amber-800">
-                  {translator.translateText("Uncovered")}
-                </span>
-              </div>
-            )}
-
-            {highlightedUserId && (
-              <button
-                type="button"
-                data-testid="layers-preview-clear-highlight"
-                onClick={() => {
-                  setHighlightedUserId(null);
-                }}
-                className="text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-              >
-                {translator.translateText("Clear highlight")}
-              </button>
-            )}
-          </div>
-        )}
-
-        <div
-          onClickCapture={(clickEvent: React.MouseEvent<HTMLDivElement>) => {
-            const target: EventTarget | null = clickEvent.target;
-            const block: HTMLElement | null =
-              target instanceof Element
-                ? target.closest<HTMLElement>(".rbc-event")
-                : null;
-
-            if (block) {
-              clickedCalendarEventRef.current = block;
-            }
-          }}
-        >
-          <Calendar
-            /*
-             * Opened again on the view for the room the preview turned out to
-             * have, if that is not the one the window suggested (the width is
-             * read before anything is drawn, so nobody sees the first).
-             */
-            key={calendarView}
-            events={displayEvents}
-            backgroundEvents={displayGapEvents}
-            defaultCalendarView={calendarView}
-            defaultDate={displayDefaultDate}
-            getNow={getDisplayNow}
-            onEventClick={handleCalendarEventClick}
-            renderEventContent={renderCalendarEventContent}
-            onRangeChange={(startEndTime: StartAndEndTime) => {
-              /*
-               * react-big-calendar reports the visible range in the grid's
-               * (view-zone) wall-clock rendered as browser-local Dates. It is kept
-               * that way and converted to instants above, so the conversion always
-               * uses the current "View as" zone.
-               */
-              setActivePopover(null);
-              setDisplayRange(startEndTime);
-            }}
-          />
-        </div>
-
-        {activePopover &&
-          activePopover.event.shiftUserId &&
-          activePopover.event.originalStartMs !== undefined &&
-          activePopover.event.originalEndMs !== undefined &&
-          (() => {
-            const shiftStart: Date = new Date(
-              activePopover.event.originalStartMs,
-            );
-            const shiftEnd: Date = new Date(activePopover.event.originalEndMs);
-            const shiftUserId: string = activePopover.event.shiftUserId;
-            const shiftUserName: string =
-              activePopover.event.shiftUserName || activePopover.event.title;
-            const isShiftActive: boolean =
-              shiftStart.getTime() <= now.getTime() &&
-              shiftEnd.getTime() > now.getTime();
-            const isShiftHighlighted: boolean =
-              highlightedUserId === shiftUserId;
-            const shiftInterval: string = ScheduleTimelineLayout.formatInterval(
-              {
-                start: shiftStart,
-                end: shiftEnd,
-                timezone: viewAsTimezone,
-                use12HourFormat: OneUptimeDate.getUserPrefers12HourFormat(),
-              },
-            );
-            const shiftDuration: string = ScheduleTimelineLayout.formatDuration(
-              shiftEnd.getTime() - shiftStart.getTime(),
-              translator,
-            );
-
-            return (
-              <LayeredPopover
-                anchorRef={popoverAnchorRef}
-                onClose={() => {
-                  setActivePopover(null);
-                }}
-                dataTestId="layers-preview-shift-popover"
-              >
-                <div
-                  role="dialog"
-                  aria-label={shiftUserName}
-                  className="w-72 max-w-[calc(100vw-1rem)] rounded-lg border border-gray-200 bg-white p-3.5 text-start shadow-lg"
-                >
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{
-                        backgroundColor: colors.getColor(shiftUserId),
-                      }}
-                    />
-                    <span className="min-w-0 truncate text-sm font-semibold text-gray-900">
-                      {shiftUserName}
-                    </span>
-                    {isShiftActive && (
-                      <Pill
-                        text="On call now"
-                        tone={PillTone.Success}
-                        size={PillSize.Small}
-                        className="ms-auto shrink-0"
-                      />
-                    )}
-                  </div>
-                  <div className="mt-2 text-xs font-medium text-gray-700">
-                    {shiftInterval}
-                  </div>
-                  <div className="text-xs text-gray-500">{shiftDuration}</div>
-                  {activePopover.event.overrideOriginalUserName && (
-                    <div className="mt-2 rounded-md bg-indigo-50 px-2 py-1.5 text-xs text-indigo-800">
-                      <TranslatedSentence
-                        template={
-                          activePopover.event.overrideIsSkip
-                            ? "Next in the rotation while {{name}} is away."
-                            : activePopover.event.overrideIsPolicyScoped
-                              ? "Covering for {{name}} through a policy-scoped override."
-                              : "Covering for {{name}} through an override."
-                        }
-                        slots={{
-                          name: (
-                            <span className="font-semibold">
-                              {activePopover.event.overrideOriginalUserName}
-                            </span>
-                          ),
-                        }}
-                      />
-                    </div>
-                  )}
-                  <div className="mt-3 flex flex-col gap-2 border-t border-gray-100 pt-3">
-                    {canCreateOverride && (
-                      <Button
-                        title="Override this shift"
-                        icon={IconProp.User}
-                        buttonStyle={ButtonStyleType.PRIMARY}
-                        buttonSize={ButtonSize.Small}
-                        dataTestId="layers-preview-override-shift-button"
-                        onClick={() => {
-                          setActivePopover(null);
-                          setOverrideToCreate({
-                            userId: shiftUserId,
-                            startsAt: shiftStart,
-                            endsAt: shiftEnd,
-                          });
-                        }}
-                      />
-                    )}
-                    <Button
-                      title={
-                        isShiftHighlighted
-                          ? "Clear highlight"
-                          : "Highlight all shifts"
-                      }
-                      icon={IconProp.Eye}
-                      buttonStyle={ButtonStyleType.OUTLINE}
-                      buttonSize={ButtonSize.Small}
-                      dataTestId="layers-preview-highlight-shift-button"
-                      onClick={() => {
-                        setHighlightedUserId((current: string | null) => {
-                          return current === shiftUserId ? null : shiftUserId;
-                        });
-                        setActivePopover(null);
-                      }}
-                    />
-                  </div>
-                </div>
-              </LayeredPopover>
-            );
-          })()}
-
-        {(overrideToCreate || overrideToEdit) && (
-          <UserOverrideFormModal
-            key={
-              overrideToEdit
-                ? `edit-${overrideToEdit.id}`
-                : `shift-${overrideToCreate!.userId}-${overrideToCreate!.startsAt.getTime()}`
-            }
-            overrideToEdit={overrideToEdit || undefined}
-            onCallDutyPolicyId={
-              !overrideToEdit && policyContextIdString
-                ? new ObjectID(policyContextIdString)
-                : undefined
-            }
-            initialAwayUserId={
-              !overrideToEdit ? overrideToCreate?.userId : undefined
-            }
-            initialTimes={
-              !overrideToEdit && overrideToCreate
-                ? {
-                    startsAt: overrideToCreate.startsAt,
-                    endsAt: overrideToCreate.endsAt,
-                  }
-                : undefined
-            }
             timezone={viewAsTimezone}
-            onClose={() => {
-              setOverrideToCreate(null);
-              setOverrideToEdit(null);
-            }}
-            onSaved={() => {
-              setOverrideToCreate(null);
-              setOverrideToEdit(null);
-              notifyScheduleUserOverridesChanged();
-            }}
-            onEditOverride={(target: UserOverrideEditTarget) => {
-              setOverrideToCreate(null);
-              setOverrideToEdit(target);
+          />
+        </div>
+      )}
+
+      {hasActiveOverrides && (
+        <div className="mt-2 text-xs text-gray-500">
+          <TranslatedSentence
+            template="A block marked {{marker}} is an override: the name on it is the substitute the alerts go to, and the name in brackets is the person whose shift it was. Hover a block for the override's window and scope."
+            slots={{
+              marker: (
+                <span className="font-medium text-indigo-600">
+                  {OVERRIDE_TITLE_MARKER} {translator.translateText("covering")}
+                </span>
+              ),
             }}
           />
-        )}
+        </div>
+      )}
+
+      {getOverrideScopeNote()}
+
+      {/* View-as timezone bubble + note above the calendar grid. */}
+      <div className={VIEW_AS_ROW_CLASS_NAME} data-testid="view-as-row">
+        <div className={VIEW_AS_CONTROL_CLASS_NAME}>
+          <span className={VIEW_AS_LABEL_CLASS_NAME}>
+            {translator.translateText("View as")}
+          </span>
+          <TimezoneSelectButton
+            value={viewAsTimezone}
+            icon={IconProp.Clock}
+            modalTitle={translationKey("View schedule in timezone")}
+            modalDescription={translationKey(
+              "Change the timezone this preview is shown in — for example, to see how an India schedule lands in your US working hours. This only changes what you see; it does not affect who is on call or when.",
+            )}
+            submitButtonText="Apply"
+            dataTestId="view-as-timezone-button"
+            onChange={(timezone: string | undefined) => {
+              if (timezone) {
+                setViewAsTimezone(timezone);
+              }
+            }}
+          />
+        </div>
+        <p className={VIEW_AS_NOTE_CLASS_NAME} data-testid="view-as-note">
+          {viewNote}
+        </p>
       </div>
-    </PersonColorScope>
+
+      {/*
+       * The legend for the grid, right above it: whose colour is whose, and
+       * what a striped or hatched block means. Plain words in a row - it used
+       * to be a framed grey box with an upper-case label and a framed chip
+       * per person, the loudest thing between the hand-offs and the grid it
+       * explains, and above the "View as" row rather than beside the grid.
+       * Renders when there is either a colour to explain or a hatched band
+       * to name — a schedule with no users still needs the "Uncovered" key,
+       * since in that case the whole grid is hatched.
+       */}
+      {(uniqueUsers.length > 0 || calendarGaps.length > 0) && (
+        <div
+          className="mb-3 mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5"
+          data-testid="final-schedule-legend"
+        >
+          <span className="text-xs font-medium text-gray-500">
+            {translator.translateText(
+              uniqueUsers.length > 0 ? "On-Call Users" : "Legend",
+            )}
+          </span>
+          {uniqueUsers.map((u: UserColorAssignment) => {
+            return (
+              <div
+                key={u.userId}
+                className="inline-flex items-center gap-1.5 text-xs text-gray-700"
+                title={u.email}
+              >
+                <span
+                  className="inline-block h-2.5 w-2.5 rounded-full"
+                  style={{ backgroundColor: u.color }}
+                />
+                <span className="font-medium text-gray-900">{u.name}</span>
+                {u.coveringLabel && (
+                  <span
+                    data-testid="legend-covering-label"
+                    className="text-xs font-medium text-indigo-600"
+                  >
+                    {u.coveringLabel}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+          {/*
+           * Names the striped edge drawn on substituted blocks. Without this
+           * the stripe is decoration: the reader can see that two blocks differ
+           * without being told that the difference means somebody else's alerts
+           * are being answered.
+           */}
+          {hasActiveOverrides && (
+            <div
+              data-testid="legend-override-key"
+              className="inline-flex items-center gap-1.5 text-xs text-gray-700"
+              title={translator.translateText(
+                "A block with a striped edge is covered by a substitute. The stripe is the colour of the person who was overridden.",
+              )}
+            >
+              <span className="oneuptime-calendar-override-swatch inline-block h-2.5 w-2.5 rounded-sm" />
+              <span className="font-medium text-indigo-700">
+                {translator.translateText("Covered by an override")}
+              </span>
+            </div>
+          )}
+
+          {/*
+           * Names the hatched bands drawn on the grid below. Only shown when
+           * the visible range actually contains one, so a fully-covered week
+           * does not carry a legend entry for something that is not there.
+           */}
+          {calendarGaps.length > 0 && (
+            <div
+              className="inline-flex items-center gap-1.5 text-xs text-gray-700"
+              title={translator.translateText(
+                "Nobody is on call during these hours",
+              )}
+            >
+              <span className="oneuptime-calendar-gap-swatch inline-block h-2.5 w-2.5 rounded-sm" />
+              <span className="font-medium text-amber-800">
+                {translator.translateText("Uncovered")}
+              </span>
+            </div>
+          )}
+
+          {highlightedUserId && (
+            <button
+              type="button"
+              data-testid="layers-preview-clear-highlight"
+              onClick={() => {
+                setHighlightedUserId(null);
+              }}
+              className="text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              {translator.translateText("Clear highlight")}
+            </button>
+          )}
+        </div>
+      )}
+
+      <div
+        onClickCapture={(clickEvent: React.MouseEvent<HTMLDivElement>) => {
+          const target: EventTarget | null = clickEvent.target;
+          const block: HTMLElement | null =
+            target instanceof Element
+              ? target.closest<HTMLElement>(".rbc-event")
+              : null;
+
+          if (block) {
+            clickedCalendarEventRef.current = block;
+          }
+        }}
+      >
+        <Calendar
+          /*
+           * Opened again on the view for the room the preview turned out to
+           * have, if that is not the one the window suggested (the width is
+           * read before anything is drawn, so nobody sees the first).
+           */
+          key={calendarView}
+          events={displayEvents}
+          backgroundEvents={displayGapEvents}
+          defaultCalendarView={calendarView}
+          defaultDate={displayDefaultDate}
+          getNow={getDisplayNow}
+          onEventClick={handleCalendarEventClick}
+          renderEventContent={renderCalendarEventContent}
+          onRangeChange={(startEndTime: StartAndEndTime) => {
+            /*
+             * react-big-calendar reports the visible range in the grid's
+             * (view-zone) wall-clock rendered as browser-local Dates. It is kept
+             * that way and converted to instants above, so the conversion always
+             * uses the current "View as" zone.
+             */
+            setActivePopover(null);
+            setDisplayRange(startEndTime);
+          }}
+        />
+      </div>
+
+      {activePopover &&
+        activePopover.event.shiftUserId &&
+        activePopover.event.originalStartMs !== undefined &&
+        activePopover.event.originalEndMs !== undefined &&
+        (() => {
+          const shiftStart: Date = new Date(
+            activePopover.event.originalStartMs,
+          );
+          const shiftEnd: Date = new Date(activePopover.event.originalEndMs);
+          const shiftUserId: string = activePopover.event.shiftUserId;
+          const shiftUserName: string =
+            activePopover.event.shiftUserName || activePopover.event.title;
+          const isShiftActive: boolean =
+            shiftStart.getTime() <= now.getTime() &&
+            shiftEnd.getTime() > now.getTime();
+          const isShiftHighlighted: boolean = highlightedUserId === shiftUserId;
+          const shiftInterval: string = ScheduleTimelineLayout.formatInterval({
+            start: shiftStart,
+            end: shiftEnd,
+            timezone: viewAsTimezone,
+            use12HourFormat: OneUptimeDate.getUserPrefers12HourFormat(),
+          });
+          const shiftDuration: string = ScheduleTimelineLayout.formatDuration(
+            shiftEnd.getTime() - shiftStart.getTime(),
+            translator,
+          );
+
+          return (
+            <LayeredPopover
+              anchorRef={popoverAnchorRef}
+              onClose={() => {
+                setActivePopover(null);
+              }}
+              dataTestId="layers-preview-shift-popover"
+            >
+              <div
+                role="dialog"
+                aria-label={shiftUserName}
+                className="w-72 max-w-[calc(100vw-1rem)] rounded-lg border border-gray-200 bg-white p-3.5 text-start shadow-lg"
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{
+                      backgroundColor: colors.getColor(shiftUserId),
+                    }}
+                  />
+                  <span className="min-w-0 truncate text-sm font-semibold text-gray-900">
+                    {shiftUserName}
+                  </span>
+                  {isShiftActive && (
+                    <Pill
+                      text="On call now"
+                      tone={PillTone.Success}
+                      size={PillSize.Small}
+                      className="ms-auto shrink-0"
+                    />
+                  )}
+                </div>
+                <div className="mt-2 text-xs font-medium text-gray-700">
+                  {shiftInterval}
+                </div>
+                <div className="text-xs text-gray-500">{shiftDuration}</div>
+                {activePopover.event.overrideOriginalUserName && (
+                  <div className="mt-2 rounded-md bg-indigo-50 px-2 py-1.5 text-xs text-indigo-800">
+                    <TranslatedSentence
+                      template={
+                        activePopover.event.overrideIsSkip
+                          ? "Next in the rotation while {{name}} is away."
+                          : activePopover.event.overrideIsPolicyScoped
+                            ? "Covering for {{name}} through a policy-scoped override."
+                            : "Covering for {{name}} through an override."
+                      }
+                      slots={{
+                        name: (
+                          <span className="font-semibold">
+                            {activePopover.event.overrideOriginalUserName}
+                          </span>
+                        ),
+                      }}
+                    />
+                  </div>
+                )}
+                <div className="mt-3 flex flex-col gap-2 border-t border-gray-100 pt-3">
+                  {canCreateOverride && (
+                    <Button
+                      title="Override this shift"
+                      icon={IconProp.User}
+                      buttonStyle={ButtonStyleType.PRIMARY}
+                      buttonSize={ButtonSize.Small}
+                      dataTestId="layers-preview-override-shift-button"
+                      onClick={() => {
+                        setActivePopover(null);
+                        setOverrideToCreate({
+                          userId: shiftUserId,
+                          startsAt: shiftStart,
+                          endsAt: shiftEnd,
+                        });
+                      }}
+                    />
+                  )}
+                  <Button
+                    title={
+                      isShiftHighlighted
+                        ? "Clear highlight"
+                        : "Highlight all shifts"
+                    }
+                    icon={IconProp.Eye}
+                    buttonStyle={ButtonStyleType.OUTLINE}
+                    buttonSize={ButtonSize.Small}
+                    dataTestId="layers-preview-highlight-shift-button"
+                    onClick={() => {
+                      setHighlightedUserId((current: string | null) => {
+                        return current === shiftUserId ? null : shiftUserId;
+                      });
+                      setActivePopover(null);
+                    }}
+                  />
+                </div>
+              </div>
+            </LayeredPopover>
+          );
+        })()}
+
+      {(overrideToCreate || overrideToEdit) && (
+        <UserOverrideFormModal
+          key={
+            overrideToEdit
+              ? `edit-${overrideToEdit.id}`
+              : `shift-${overrideToCreate!.userId}-${overrideToCreate!.startsAt.getTime()}`
+          }
+          overrideToEdit={overrideToEdit || undefined}
+          onCallDutyPolicyId={
+            !overrideToEdit && policyContextIdString
+              ? new ObjectID(policyContextIdString)
+              : undefined
+          }
+          initialAwayUserId={
+            !overrideToEdit ? overrideToCreate?.userId : undefined
+          }
+          initialTimes={
+            !overrideToEdit && overrideToCreate
+              ? {
+                  startsAt: overrideToCreate.startsAt,
+                  endsAt: overrideToCreate.endsAt,
+                }
+              : undefined
+          }
+          timezone={viewAsTimezone}
+          onClose={() => {
+            setOverrideToCreate(null);
+            setOverrideToEdit(null);
+          }}
+          onSaved={() => {
+            setOverrideToCreate(null);
+            setOverrideToEdit(null);
+            notifyScheduleUserOverridesChanged();
+          }}
+          onEditOverride={(target: UserOverrideEditTarget) => {
+            setOverrideToCreate(null);
+            setOverrideToEdit(target);
+          }}
+        />
+      )}
+    </div>
   );
+
+  return <PersonColorScope colors={colors}>{preview}</PersonColorScope>;
 };
 
 export default LayersPreview;
