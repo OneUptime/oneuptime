@@ -111,8 +111,7 @@ import {
   SlackRuleWorkspaces,
   TEAM_PLACEHOLDER,
   TEAM_TITLE,
-  TEAMS_WHO_JOINS_NOTE,
-  WHO_JOINS_SECTION_DESCRIPTION,
+  WHO_JOINS_SECTION_DESCRIPTIONS,
   WHO_JOINS_SECTION_TITLE,
 } from "./NotificationRuleCopy";
 import NotificationRuleSummary from "./NotificationRuleSummary";
@@ -727,10 +726,11 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
   };
 
   /*
-   * Microsoft Teams: the same section as Slack's, with what Teams does in
-   * place of the boxes - its heading and the note under it, as Slack's
-   * heading and its sentence - and the schedules whose on-call person is
-   * @mentioned in the channel: Teams adds nobody to one.
+   * Microsoft Teams: the same section as the other workspaces', with what
+   * Teams does in place of the boxes - its heading and its sentence
+   * (WHO_JOINS_SECTION_DESCRIPTIONS), as each workspace has its own - and
+   * the schedules whose on-call person is @mentioned in the channel: Teams
+   * adds nobody to one.
    */
   const whoJoinsFields: Array<Field<NotificationRulesType>> = isTeams
     ? [
@@ -742,7 +742,9 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
           sectionTitle: WHO_JOINS_SECTION_TITLE,
           sectionDescription: (
             <span data-testid="who-joins-teams-note">
-              {translator.translateText(TEAMS_WHO_JOINS_NOTE)}
+              {translator.translateText(
+                WHO_JOINS_SECTION_DESCRIPTIONS[props.workspaceType],
+              )}
             </span>
           ),
           fieldType: FormFieldSchemaType.CustomComponent,
@@ -790,7 +792,8 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
               ...(index === 0
                 ? {
                     sectionTitle: WHO_JOINS_SECTION_TITLE,
-                    sectionDescription: WHO_JOINS_SECTION_DESCRIPTION,
+                    sectionDescription:
+                      WHO_JOINS_SECTION_DESCRIPTIONS[props.workspaceType],
                   }
                 : {}),
             };

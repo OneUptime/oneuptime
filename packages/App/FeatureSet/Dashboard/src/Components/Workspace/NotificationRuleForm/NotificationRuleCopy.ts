@@ -541,9 +541,35 @@ export const WHO_JOINS_SECTION_TITLE: string = translationKey(
   "Who joins the channel",
 );
 
-export const WHO_JOINS_SECTION_DESCRIPTION: string = translationKey(
-  "People are added as they join, not only when the channel is created. Someone without a connected Slack account is named in the channel instead.",
-);
+/*
+ * Under it, what the rule's workspace does, in its own words. One sentence
+ * used to say "a connected Slack account" on Mattermost and Matrix rules
+ * too, and was wrong even for Slack (#13801):
+ * - Slack and Mattermost find somebody by the account they connected, or
+ *   else by their email address (findWorkspaceUserIdsToInvite), and name
+ *   whoever they find neither way in a note in the channel
+ *   (ChannelMembersNotAddedNotice).
+ * - Matrix invites, and only the accounts people connected: it finds
+ *   nobody by email address, and its rooms get no such note.
+ * - Microsoft Teams adds nobody: a team's channels are open to all of its
+ *   members.
+ */
+export const WHO_JOINS_SECTION_DESCRIPTIONS: Readonly<
+  Record<WorkspaceType, string>
+> = {
+  [WorkspaceType.Slack]: translationKey(
+    "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.",
+  ),
+  [WorkspaceType.MicrosoftTeams]: translationKey(
+    "Everyone in the team can open the channel: Microsoft Teams shows a team's channels to all of its members.",
+  ),
+  [WorkspaceType.Mattermost]: translationKey(
+    "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.",
+  ),
+  [WorkspaceType.Matrix]: translationKey(
+    "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.",
+  ),
+};
 
 export const ON_CALL_RESPONDERS_TITLE: string = translationKey(
   "On-call responders, as they are paged",
@@ -608,14 +634,6 @@ export const MENTION_ON_CALL_SEARCH_PLACEHOLDER: string = translationKey(
 
 export const MENTION_ON_CALL_EMPTY_TEXT: string = translationKey(
   "No on-call schedules available.",
-);
-
-/*
- * Microsoft Teams shows a team's channels to everybody in the team, so
- * OneUptime adds nobody to a channel one by one there.
- */
-export const TEAMS_WHO_JOINS_NOTE: string = translationKey(
-  "Everyone in the team can open the channel: Microsoft Teams shows a team's channels to all of its members.",
 );
 
 // What happens to the channel when the record is over.

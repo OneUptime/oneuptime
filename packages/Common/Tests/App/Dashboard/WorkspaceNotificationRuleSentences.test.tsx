@@ -1190,6 +1190,77 @@ describe("in every language the Dashboard speaks", () => {
     }
   });
 
+  /*
+   * The sentence under Who joins the channel said "a connected Slack
+   * account" on every rule (#13801). Each workspace has its own now, which
+   * names that workspace in every language. Nor does any text the copy
+   * keeps per workspace name another workspace.
+   */
+  test("each workspace's words name that workspace and no other", () => {
+    const names: Record<WorkspaceType, string> = {
+      [WorkspaceType.Slack]: "Slack",
+      [WorkspaceType.MicrosoftTeams]: "Microsoft Teams",
+      [WorkspaceType.Mattermost]: "Mattermost",
+      [WorkspaceType.Matrix]: "Matrix",
+    };
+    const workspaces: Array<WorkspaceType> = Object.values(
+      WorkspaceType,
+    ) as Array<WorkspaceType>;
+    const workspaceKeys: string = [...workspaces].sort().join();
+
+    // The copy's texts keyed by workspace: every workspace, and only those.
+    const byWorkspace: Array<Record<WorkspaceType, string>> = Object.values(
+      Copy,
+    ).filter((value: unknown): boolean => {
+      return (
+        Boolean(value) &&
+        typeof value === "object" &&
+        Object.keys(value as Record<string, unknown>)
+          .sort()
+          .join() === workspaceKeys
+      );
+    }) as Array<Record<WorkspaceType, string>>;
+
+    expect(byWorkspace).toContain(Copy.WHO_JOINS_SECTION_DESCRIPTIONS);
+
+    function named(text: string): Array<WorkspaceType> {
+      return workspaces.filter((workspaceType: WorkspaceType): boolean => {
+        return text.includes(names[workspaceType]);
+      });
+    }
+
+    for (const language of ["en", ...LANGUAGES]) {
+      const translator: Translator = translatorFor(language);
+
+      for (const workspaceType of workspaces) {
+        const whoJoins: string =
+          translator.translateText(
+            Copy.WHO_JOINS_SECTION_DESCRIPTIONS[workspaceType],
+          ) || "";
+
+        expect({ language, workspaceType, named: named(whoJoins) }).toEqual({
+          language,
+          workspaceType,
+          named: [workspaceType],
+        });
+
+        for (const texts of byWorkspace) {
+          const said: string =
+            translator.translateText(texts[workspaceType]) || "";
+
+          expect({
+            language,
+            workspaceType,
+            said,
+            others: named(said).filter((other: WorkspaceType): boolean => {
+              return other !== workspaceType;
+            }),
+          }).toEqual({ language, workspaceType, said, others: [] });
+        }
+      }
+    }
+  });
+
   test("the invites sentence reads as one sentence in German", () => {
     expect(
       sentences({
