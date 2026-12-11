@@ -218,6 +218,12 @@ enum EmailTemplateType {
 
   ProjectSubscriptionOverdue = "ProjectSubscriptionOverdue.hbs",
   Invoice = "Invoice.hbs",
+  /*
+   * Automatic billing guardrail alert sent when a project's metered telemetry
+   * spend crosses a monthly milestone or spikes sharply day-over-day
+   * (ee/Server/Billing/TelemetrySpendAlertService.ts).
+   */
+  TelemetrySpendAlert = "TelemetrySpendAlert.hbs",
 
   ClickhouseCapacityWarning = "ClickhouseCapacityWarning.hbs",
   RedisHealthWarning = "RedisHealthWarning.hbs",

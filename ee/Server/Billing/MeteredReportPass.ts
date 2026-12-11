@@ -17,6 +17,7 @@ import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import logger from "Common/Server/Utils/Logger";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import TelemetrySpendAlertService from "./TelemetrySpendAlertService";
 
 /*
  * THE DAILY METERED USAGE REPORT, AS A PASS THAT OUTLIVES ITS RUNS.
@@ -464,6 +465,7 @@ export const reportMeteredPlansOfProject: (data: {
 }): Promise<boolean> => {
   let authorization: MeteredReportAuthorization | undefined = undefined;
   let isUnauthorizedUsageWaived: boolean = false;
+  let reportedAnyTelemetryPlan: boolean = false;
 
   for (const plan of data.plans) {
     if (data.shouldStop()) {
@@ -505,11 +507,24 @@ export const reportMeteredPlansOfProject: (data: {
         authorization: authorization,
         beforeUsageWrite: data.beforeUsageWrite,
       });
+      if (plan instanceof TelemetryMeteredPlan) {
+        reportedAnyTelemetryPlan = true;
+      }
       recordPlanReport(productType, "success");
     } catch (error) {
       recordPlanReport(productType, "error");
       logger.error(
         `${METERED_REPORT_JOB_NAME} Error while reporting ${productType} for project ${data.projectId.toString()}: ${error}`,
+      );
+    }
+  }
+
+  if (authorization?.liveAuthorization && reportedAnyTelemetryPlan) {
+    try {
+      await TelemetrySpendAlertService.evaluateAndNotify(data.projectId);
+    } catch (error) {
+      logger.warn(
+        `${METERED_REPORT_JOB_NAME} Failed to evaluate telemetry spend alerts for project ${data.projectId.toString()}: ${error}`,
       );
     }
   }

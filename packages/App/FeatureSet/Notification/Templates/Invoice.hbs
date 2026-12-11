@@ -29,6 +29,12 @@
 {{> ButtonBlock buttonUrl=dashboardLink buttonText="View Billing Dashboard" secondary=true}}
 {{/if}}
 
+{{#if usageLink}}
+{{> InfoBlock info="Metered telemetry line items (Logs, Metrics, Traces, Profiles and Security Events) are billed in $0.01 units based on ingested volume (GB) and retention days (pro-rated from $0.10 per GB for 15 days of retention, 7-day minimum). Review daily usage by service or host and set daily ingestion caps on your Usage page:"}}
+
+{{> ButtonBlock buttonUrl=usageLink buttonText="View Telemetry Usage & Budgets" secondary=true}}
+{{/if}}
+
 {{> InfoBlock info="You have received this email because you are subscribed to receive invoice notifications for this project."}}
 
 {{> Footer this }}

@@ -183,6 +183,14 @@ const FINISHED_SUBSCRIPTION_STATUSES: Array<Stripe.Subscription.Status> = [
 const STATUSES_REFUSING_PAYMENT_METHOD_UPDATE: Array<Stripe.Subscription.Status> =
   ["incomplete"];
 
+/*
+ * Default footer printed on Stripe PDF invoices so metered telemetry line items
+ * billed in $0.01 units are self-explanatory and point straight to the in-app
+ * Usage & Budgets page.
+ */
+export const DEFAULT_STRIPE_INVOICE_FOOTER: string =
+  "Telemetry ingest is billed in $0.01 units based on GB ingested and retention days (pro-rated from $0.10/GB for 15-day retention, 7-day minimum). View daily usage by service or host and set daily ingestion caps in Project Settings > Telemetry & APM > Usage.";
+
 export class StripeBillingProvider implements BillingProvider {
   private stripe: Stripe = new Stripe(BillingPrivateKey, {
     apiVersion: "2022-08-01",
@@ -214,6 +222,9 @@ export class StripeBillingProvider implements BillingProvider {
         email: data.email.toString(),
         metadata: {
           id: data.id.toString(),
+        },
+        invoice_settings: {
+          footer: DEFAULT_STRIPE_INVOICE_FOOTER,
         },
       });
     return customer.id;
@@ -2957,10 +2968,12 @@ export class StripeBillingProvider implements BillingProvider {
       const description: string | undefined =
         stripeInvoice.description || undefined;
 
-      // Build dashboard link
+      // Build dashboard links
       let dashboardLink: string | undefined = undefined;
+      let usageLink: string | undefined = undefined;
       if (projectId && DashboardClientUrl) {
         dashboardLink = `${DashboardClientUrl.toString()}/dashboard/${projectId.toString()}/settings/billing`;
+        usageLink = `${DashboardClientUrl.toString()}/dashboard/${projectId.toString()}/settings/usage-history`;
       }
 
       for (const toEmail of toEmails) {
@@ -2979,6 +2992,7 @@ export class StripeBillingProvider implements BillingProvider {
                 description: description || "",
                 invoicePdfUrl: invoicePdfUrl || "",
                 dashboardLink: dashboardLink || "",
+                usageLink: usageLink || "",
               },
               subject: `Invoice #${invoiceNumber} from OneUptime`,
               isSubjectLiteral: true,
