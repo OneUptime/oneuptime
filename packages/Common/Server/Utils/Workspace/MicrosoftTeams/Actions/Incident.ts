@@ -81,7 +81,12 @@ import WorkspaceIncidentSubscriberNotification, {
 } from "../../WorkspaceIncidentSubscriberNotification";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
 import { OnCallPageRecordType } from "../../../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
-import { getExecuteOnCallPolicyFormDescription } from "../../WorkspaceExecuteOnCallPolicyForm";
+import {
+  WORKSPACE_EXECUTE_ON_CALL_POLICY_FIELD,
+  getExecuteOnCallPolicyFormDescription,
+  readPickedOnCallPolicyIds,
+} from "../../WorkspaceExecuteOnCallPolicyForm";
+import MicrosoftTeamsExecuteOnCallPolicies from "./ExecuteOnCallPolicies";
 
 // Incident.title is a LongText column.
 const MICROSOFT_TEAMS_INCIDENT_TITLE_MAX_LENGTH: number = ColumnLength.LongText;
@@ -545,46 +550,19 @@ export default class MicrosoftTeamsIncidentActions {
         return;
       }
 
-      // Check if form data is provided
-      const onCallPolicyId: JSONValue = value["onCallPolicy"];
+      // One policy or several (#13651), each once.
+      const policyIds: Array<ObjectID> = readPickedOnCallPolicyIds(
+        value[WORKSPACE_EXECUTE_ON_CALL_POLICY_FIELD],
+      );
 
-      if (onCallPolicyId) {
-        // Execute the policy
-        const incidentId: ObjectID = new ObjectID(actionValue);
-        const policyId: ObjectID = new ObjectID(onCallPolicyId.toString());
-
-        const incident: WorkspaceEventRecord =
-          await WorkspaceMemberActions.authorize({
-            props: databaseProps,
-            modelType: OnCallDutyPolicyExecutionLog,
-            action: "execute an on-call policy for this incident",
-            event: { type: WorkspaceEventType.Incident, id: incidentId },
-            resources: [{ service: OnCallDutyPolicyService, id: policyId }],
-          });
-
-        /*
-         * Executed by the member, as the dashboard's Execute On-Call Policy
-         * executes it for them: an execution log triggered by the incident.
-         */
-        await WorkspaceMemberActions.executeOnCallPolicy({
-          event: incident,
-          onCallDutyPolicyId: policyId,
+      if (policyIds.length > 0) {
+        await MicrosoftTeamsExecuteOnCallPolicies.execute({
+          turnContext: turnContext,
           props: databaseProps,
+          event: { type: WorkspaceEventType.Incident, id: new ObjectID(actionValue) },
+          action: "execute an on-call policy for this incident",
+          policyIds: policyIds,
         });
-
-        await MicrosoftTeamsReplies.sendBestEffort(
-          turnContext,
-          "✅ On-call policy executed successfully.",
-        );
-
-        /*
-         * The action is done: a refused reply or a failed delete of the
-         * form must not read as a failed action, which invites a repeat.
-         */
-        await MicrosoftTeamsReplies.deleteBestEffort(
-          turnContext,
-          turnContext.activity.replyToId,
-        );
 
         return;
       }
@@ -1328,12 +1306,16 @@ export default class MicrosoftTeamsIncidentActions {
         },
         {
           type: "Input.ChoiceSet",
-          id: "onCallPolicy",
-          label: "On-Call Policy",
+          id: WORKSPACE_EXECUTE_ON_CALL_POLICY_FIELD,
+          label: "On-Call Policies",
           style: "compact",
+          // One policy or several, each started (#13651).
+          isMultiSelect: true,
+          isRequired: true,
+          errorMessage: "Pick at least one on-call policy.",
           choices: choices,
         },
-        // How long the policy pages, as the Dashboard's form says (#9006).
+        // How long each policy pages, as the Dashboard's form says (#9006).
         MicrosoftTeamsCardChoices.buildNoteElement(
           getExecuteOnCallPolicyFormDescription(OnCallPageRecordType.Incident),
         ),

@@ -49,6 +49,7 @@ import IncidentService from "../../Services/IncidentService";
 import IncidentStateService from "../../Services/IncidentStateService";
 import IncidentStateTimelineService from "../../Services/IncidentStateTimelineService";
 import OnCallDutyPolicyExecutionLogService from "../../Services/OnCallDutyPolicyExecutionLogService";
+import OnCallDutyPolicyService from "../../Services/OnCallDutyPolicyService";
 import ScheduledMaintenanceService from "../../Services/ScheduledMaintenanceService";
 import ScheduledMaintenanceStateService from "../../Services/ScheduledMaintenanceStateService";
 import ScheduledMaintenanceStateTimelineService from "../../Services/ScheduledMaintenanceStateTimelineService";
@@ -60,6 +61,12 @@ import type { OnCallPersonPageRecordKind } from "../OnCall/OnCallPersonPageAnswe
 import WorkspaceActionAuthorization, {
   WorkspaceActionResource,
 } from "./WorkspaceActionAuthorization";
+import {
+  WorkspaceOnCallPoliciesExecution,
+  isOnCallPolicyRefusal,
+} from "./WorkspaceExecuteOnCallPolicyForm";
+import logger from "../Logger";
+import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 
 /*
  * WHAT A SLACK OR MICROSOFT TEAMS BUTTON CHANGES, IT CHANGES AS THE MEMBER
@@ -934,6 +941,96 @@ export default class WorkspaceMemberActions {
       data: executionLog,
       props: data.props,
     });
+  }
+
+  /*
+   * Starts each on-call policy picked in Slack's or Microsoft Teams'
+   * Execute On-Call Policy form (#13651), as executeOnCallPolicy starts
+   * one: a run per policy, as the member, one after the other in the order
+   * picked. One that is refused does not stop the next, as in the
+   * Dashboard's dialog (ExecuteOnCallPolicies): each is a run of its own,
+   * so somebody on call in two of them is paged by each, as when the
+   * policies are started one at a time. A policy picked twice starts once.
+   *
+   * The record is read once, as the member, for them all: one they may not
+   * read is refused before anyone is paged. After that, nothing a policy
+   * is refused with is thrown: says which started and which did not, each
+   * with its name as the member reads it and what refused it, for the chat
+   * to tell them. What is not a refusal is logged too.
+   */
+  @CaptureSpan()
+  public static async executeOnCallPolicies(data: {
+    event: WorkspaceEvent | WorkspaceEventRecord;
+    onCallDutyPolicyIds: Array<ObjectID>;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<WorkspaceOnCallPoliciesExecution> {
+    const event: WorkspaceEventRecord = await this.getEventRecord({
+      event: data.event,
+      props: data.props,
+    });
+    const execution: WorkspaceOnCallPoliciesExecution = {
+      started: [],
+      notStarted: [],
+    };
+    const seen: Set<string> = new Set<string>();
+
+    for (const policyId of data.onCallDutyPolicyIds) {
+      if (seen.has(policyId.toString())) {
+        continue;
+      }
+
+      seen.add(policyId.toString());
+
+      try {
+        await this.executeOnCallPolicy({
+          event: event,
+          onCallDutyPolicyId: policyId,
+          props: data.props,
+        });
+        execution.started.push(policyId);
+      } catch (error) {
+        if (!isOnCallPolicyRefusal(error)) {
+          logger.error(
+            `Could not start on-call policy ${policyId.toString()} from a chat`,
+          );
+          logger.error(error);
+        }
+
+        execution.notStarted.push({
+          policyId: policyId,
+          name: await this.readOnCallPolicyName({
+            policyId: policyId,
+            props: data.props,
+          }),
+          error: error,
+        });
+      }
+    }
+
+    return execution;
+  }
+
+  // A policy's name as the member reads it; null when they cannot read it.
+  private static async readOnCallPolicyName(data: {
+    policyId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<string | null> {
+    try {
+      const policy: OnCallDutyPolicy | null =
+        await OnCallDutyPolicyService.findOneById({
+          id: data.policyId,
+          select: {
+            name: true,
+          },
+          props: data.props,
+        });
+
+      return policy?.name?.trim() || null;
+    } catch (error) {
+      logger.debug("Could not read the name of an on-call policy");
+      logger.debug(error);
+      return null;
+    }
   }
 
   /*

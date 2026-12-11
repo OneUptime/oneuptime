@@ -1,4 +1,14 @@
+import BadDataException from "../../../Types/Exception/BadDataException";
+import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
+import PaymentRequiredException from "../../../Types/Exception/PaymentRequiredException";
+import ObjectID from "../../../Types/ObjectID";
 import { OnCallPageRecordType } from "../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
+import FeedMarkdown, {
+  MarkdownText,
+  mdText,
+} from "../../../Utils/Markdown/FeedMarkdown";
+import { WorkspaceAnswer } from "./WorkspaceActionAnswers";
+import WorkspaceProductRefusal from "./WorkspaceProductRefusal";
 
 /*
  * WHAT THE CHATS' EXECUTE ON-CALL POLICY FORM SAYS UNDER ITS POLICY (issue
@@ -14,11 +24,9 @@ import { OnCallPageRecordType } from "../../../Types/OnCallDutyPolicy/OnCallPage
  *
  * Now each says it under the dropdown - Slack's hint, a note on the card,
  * the dialog's help text - in the Dashboard's words: the sentence its form
- * shows on a record nobody acknowledged yet, said for the one policy a chat
- * picks (the Dashboard's form picks one or several, #13651, and says it of
- * each policy picked). It holds whatever the record's state, so a chat
- * need not read it to open the form: on an acknowledged record the people
- * are still paged until one of them answers, and a
+ * shows on a record nobody acknowledged yet. It holds whatever the record's
+ * state, so a chat need not read it to open the form: on an acknowledged
+ * record the people are still paged until one of them answers, and a
  * resolved one is refused in its own words when the form is sent
  * (WorkspaceLatePress.ExecuteOnCallPolicy).
  *
@@ -31,13 +39,13 @@ export const WORKSPACE_EXECUTE_ON_CALL_POLICY_DESCRIPTIONS: Readonly<
   Record<OnCallPageRecordType, string>
 > = {
   [OnCallPageRecordType.Incident]:
-    "Pages the people of the policy you pick about this incident, level by level, until one of them answers or the incident is resolved.",
+    "Each policy you pick pages its people about this incident, level by level, until one of them answers or the incident is resolved.",
   [OnCallPageRecordType.Alert]:
-    "Pages the people of the policy you pick about this alert, level by level, until one of them answers or the alert is resolved.",
+    "Each policy you pick pages its people about this alert, level by level, until one of them answers or the alert is resolved.",
   [OnCallPageRecordType.IncidentEpisode]:
-    "Pages the people of the policy you pick about this incident episode, level by level, until one of them answers or the episode is resolved.",
+    "Each policy you pick pages its people about this incident episode, level by level, until one of them answers or the episode is resolved.",
   [OnCallPageRecordType.AlertEpisode]:
-    "Pages the people of the policy you pick about this alert episode, level by level, until one of them answers or the episode is resolved.",
+    "Each policy you pick pages its people about this alert episode, level by level, until one of them answers or the episode is resolved.",
 };
 
 // What the form says under its policy dropdown, for a kind of record.
@@ -45,4 +53,193 @@ export function getExecuteOnCallPolicyFormDescription(
   recordType: OnCallPageRecordType,
 ): string {
   return WORKSPACE_EXECUTE_ON_CALL_POLICY_DESCRIPTIONS[recordType];
+}
+
+/*
+ * SEVERAL POLICIES AT ONCE (#13651).
+ *
+ * In a major incident a NOC pages several teams at once, and the
+ * Dashboard's Execute On-Call Policy dialog picks several policies and
+ * starts each of them (ExecuteOnCallPoliciesModal). Slack's modal and
+ * Microsoft Teams' card do the same: their policy dropdown is a
+ * multi-select, as their New Incident form's on-call policies already are,
+ * and each policy picked gets its own run (WorkspaceMemberActions
+ * .executeOnCallPolicies). So the sentence above says "each policy you
+ * pick", in the Dashboard's words. Mattermost's dialog picks one: its
+ * menu picks a single option (MattermostUtil.getDropdownBlock), and the
+ * sentence holds for that one policy too.
+ *
+ * What a chat then says, and where (Slack only to the person, Microsoft
+ * Teams in the conversation):
+ *
+ *   - Every policy started: Slack nothing more, as for any form it
+ *     closes; Microsoft Teams "On-call policy started." or "3 on-call
+ *     policies started.", as the Dashboard's dialog says it.
+ *   - One policy picked and refused: the refusal, as the chat always said
+ *     it.
+ *   - Several picked and some refused: which were not started, each by
+ *     its name with why, and how many others were, as the Dashboard's
+ *     dialog says it (getOnCallPoliciesNotStartedAnswer). Once one of
+ *     them started, the form is not left to be sent again - Slack closes
+ *     its modal as it is sent, Microsoft Teams takes its card away - so
+ *     no policy is started twice: the others are picked in a new form.
+ */
+
+// The field the form's policies are submitted under, in every chat.
+export const WORKSPACE_EXECUTE_ON_CALL_POLICY_FIELD: string = "onCallPolicy";
+
+// A picked policy that was not started.
+export interface WorkspaceOnCallPolicyNotStarted {
+  policyId: ObjectID;
+  // Its name as the person reads it; null when it could not be read.
+  name: string | null;
+  // What refused it: a refusal says why in its own words (isRefusal).
+  error: unknown;
+}
+
+// What starting the picked policies came to, each in the order picked.
+export interface WorkspaceOnCallPoliciesExecution {
+  started: Array<ObjectID>;
+  notStarted: Array<WorkspaceOnCallPolicyNotStarted>;
+}
+
+/*
+ * Said of a policy that did not start for a reason OneUptime does not tell
+ * the person: one that is not a refusal, which is logged for an operator.
+ */
+export const ON_CALL_POLICY_NOT_STARTED_FAULT: string =
+  "OneUptime could not start it. Try again in a few minutes.";
+
+/*
+ * The policies picked in the form, as ids, each once and in the order
+ * picked: Slack hands a multi-select's picks as a list, Microsoft Teams as
+ * one string with commas between them, and a form that picks one -
+ * Mattermost's, or one opened before the forms picked several - hands its
+ * one id. Anything that is not an id is left out.
+ */
+export function readPickedOnCallPolicyIds(value: unknown): Array<ObjectID> {
+  const picked: Array<unknown> = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? value.split(",")
+      : [];
+
+  const ids: Array<ObjectID> = [];
+  const seen: Set<string> = new Set<string>();
+
+  for (const item of picked) {
+    if (typeof item !== "string") {
+      continue;
+    }
+
+    const id: string = item.trim();
+
+    if (!ObjectID.isValidUUID(id) || seen.has(id)) {
+      continue;
+    }
+
+    seen.add(id);
+    ids.push(new ObjectID(id));
+  }
+
+  return ids;
+}
+
+/*
+ * Whether an error that kept a policy from starting is a refusal written
+ * for the person who asked - a permission, a plan, a value, a product
+ * switched off - whose own words say why. Anything else is OneUptime's.
+ */
+export function isOnCallPolicyRefusal(error: unknown): error is Error {
+  return (
+    error instanceof NotAuthorizedException ||
+    error instanceof BadDataException ||
+    error instanceof PaymentRequiredException ||
+    WorkspaceProductRefusal.isRefusal(error)
+  );
+}
+
+// Why a policy was not started, as the person is told it.
+export function getOnCallPolicyNotStartedReason(error: unknown): string {
+  if (isOnCallPolicyRefusal(error) && error.message) {
+    return error.message;
+  }
+
+  return ON_CALL_POLICY_NOT_STARTED_FAULT;
+}
+
+// Once every policy picked started: "On-call policy started.", "3 on-call policies started.".
+export function getOnCallPoliciesStartedText(count: number): string {
+  return count === 1
+    ? "On-call policy started."
+    : `${count} on-call policies started.`;
+}
+
+// Over the policies that were not started.
+function getNotStartedTitle(count: number): string {
+  return count === 1
+    ? "1 on-call policy was not started:"
+    : `${count} on-call policies were not started:`;
+}
+
+// Under them, when the others started.
+function getOthersStartedLine(count: number): string {
+  return count === 1
+    ? "The other on-call policy was started."
+    : `The other ${count} on-call policies were started.`;
+}
+
+/*
+ * The answer when some of the policies picked were not started: each by
+ * its name, with why, then how many others were started. Every name and
+ * reason is placed as text.
+ */
+export function getOnCallPoliciesNotStartedAnswer(
+  execution: WorkspaceOnCallPoliciesExecution,
+): WorkspaceAnswer {
+  const title: string = getNotStartedTitle(execution.notStarted.length);
+  const othersStarted: string | null =
+    execution.started.length > 0
+      ? getOthersStartedLine(execution.started.length)
+      : null;
+
+  const items: Array<MarkdownText> = execution.notStarted.map(
+    (notStarted: WorkspaceOnCallPolicyNotStarted): MarkdownText => {
+      const reason: string = getOnCallPolicyNotStartedReason(notStarted.error);
+
+      return notStarted.name
+        ? mdText`**${notStarted.name}**: ${reason}`
+        : mdText`${reason}`;
+    },
+  );
+
+  const markdown: MarkdownText = FeedMarkdown.join(
+    [
+      mdText`${title}`,
+      FeedMarkdown.bulletList(items),
+      ...(othersStarted ? [mdText`${othersStarted}`] : []),
+    ],
+    "\n\n",
+  );
+
+  const names: Array<string> = execution.notStarted
+    .map((notStarted: WorkspaceOnCallPolicyNotStarted): string => {
+      return notStarted.name || "";
+    })
+    .filter((name: string): boolean => {
+      return Boolean(name);
+    });
+
+  const text: string = [
+    names.length > 0
+      ? `${title} ${names.join(", ")}.`
+      : `${title.slice(0, -1)}.`,
+    othersStarted,
+  ]
+    .filter((line: string | null): line is string => {
+      return Boolean(line);
+    })
+    .join(" ");
+
+  return { markdown: markdown.toString(), text: text };
 }

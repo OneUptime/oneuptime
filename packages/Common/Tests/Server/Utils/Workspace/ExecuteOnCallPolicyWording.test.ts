@@ -525,7 +525,7 @@ describe("the Connect prompt names the button as the message draws it", () => {
   );
 });
 
-describe("Microsoft Teams' card is titled the same, and asks for the On-Call Policy", () => {
+describe("Microsoft Teams' card is titled the same, and asks for one on-call policy or several", () => {
   type CardBuilder = (
     recordId: string,
     projectId: ObjectID,
@@ -594,7 +594,11 @@ describe("Microsoft Teams' card is titled the same, and asks for the On-Call Pol
       expect(body[1]).toMatchObject({
         type: "Input.ChoiceSet",
         id: "onCallPolicy",
-        label: "On-Call Policy",
+        label: "On-Call Policies",
+        // One or several, as the Dashboard's dialog picks them (#13651).
+        isMultiSelect: true,
+        isRequired: true,
+        errorMessage: "Pick at least one on-call policy.",
       });
     },
   );
@@ -677,31 +681,19 @@ describe("the chats' Execute On-Call Policy forms say how long the policy pages 
   });
 
   test.each(FORM_RECORDS)(
-    "$record: the chats say the Dashboard's own sentence for a record nobody acknowledged, for the one policy they pick",
+    "$record: the chats say the Dashboard's own sentence for a record nobody acknowledged",
     (form: FormRecord) => {
       const sentence: string = getExecuteOnCallPolicyFormDescription(
         form.recordType,
       );
-      const dashboard: string =
-        EXECUTE_ON_CALL_POLICY_WORDS[form.recordType].open;
-      const fromTheRecord: (words: string) => string = (
-        words: string,
-      ): string => {
-        return words.slice(words.indexOf(`about this ${form.record},`));
-      };
 
+      expect(sentence).toBe(EXECUTE_ON_CALL_POLICY_WORDS[form.recordType].open);
       /*
-       * A chat's form picks one policy; the Dashboard's picks one or several
-       * (#13651) and says it of each. From the record on - which record,
-       * and when the paging ends - the two say the same.
+       * Of each policy picked: Slack's and Microsoft Teams' forms pick one
+       * or several, as the Dashboard's dialog does (#13651), and
+       * Mattermost's one, of which it holds too.
        */
-      expect(
-        sentence.startsWith("Pages the people of the policy you pick "),
-      ).toBe(true);
-      expect(
-        dashboard.startsWith("Each policy you pick pages its people "),
-      ).toBe(true);
-      expect(fromTheRecord(sentence)).toBe(fromTheRecord(dashboard));
+      expect(sentence).toMatch(/^Each policy you pick pages its people /);
       // It names the record, and when the paging ends.
       expect(sentence).toContain(`about this ${form.record},`);
       expect(sentence).toContain("until one of them answers or the ");
@@ -781,9 +773,18 @@ describe("the chats' Execute On-Call Policy forms say how long the policy pages 
 
       expect(dropdown).toMatchObject({
         _type: "WorkspaceDropdownBlock",
-        label: "On-Call Policy",
+        label: "On-Call Policies",
         description: getExecuteOnCallPolicyFormDescription(form.recordType),
+        // One or several, as the Dashboard's dialog picks them (#13651).
+        multiSelect: true,
       });
+      expect(
+        (
+          SlackUtil.getDropdownBlock({ payloadDropdownBlock: dropdown })[
+            "element"
+          ] as JSONObject
+        )["type"],
+      ).toBe("multi_static_select");
 
       // Drawn as the select's hint, in plain text.
       expect(

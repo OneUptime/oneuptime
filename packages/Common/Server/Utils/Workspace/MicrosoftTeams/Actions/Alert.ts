@@ -33,7 +33,12 @@ import FeedMarkdown, {
   mdText,
 } from "../../../../../Utils/Markdown/FeedMarkdown";
 import { OnCallPageRecordType } from "../../../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
-import { getExecuteOnCallPolicyFormDescription } from "../../WorkspaceExecuteOnCallPolicyForm";
+import {
+  WORKSPACE_EXECUTE_ON_CALL_POLICY_FIELD,
+  getExecuteOnCallPolicyFormDescription,
+  readPickedOnCallPolicyIds,
+} from "../../WorkspaceExecuteOnCallPolicyForm";
+import MicrosoftTeamsExecuteOnCallPolicies from "./ExecuteOnCallPolicies";
 import MicrosoftTeamsCardChoices, {
   MICROSOFT_TEAMS_MAX_CHOICE_TITLE_LENGTH,
 } from "../MicrosoftTeamsCardChoices";
@@ -344,46 +349,19 @@ export default class MicrosoftTeamsAlertActions {
         return;
       }
 
-      // Check if form data is provided
-      const onCallPolicyId: JSONValue = value["onCallPolicy"];
+      // One policy or several (#13651), each once.
+      const policyIds: Array<ObjectID> = readPickedOnCallPolicyIds(
+        value[WORKSPACE_EXECUTE_ON_CALL_POLICY_FIELD],
+      );
 
-      if (onCallPolicyId) {
-        // Execute the policy
-        const alertId: ObjectID = new ObjectID(actionValue);
-        const policyId: ObjectID = new ObjectID(onCallPolicyId.toString());
-
-        const alert: WorkspaceEventRecord =
-          await WorkspaceMemberActions.authorize({
-            props: databaseProps,
-            modelType: OnCallDutyPolicyExecutionLog,
-            action: "execute an on-call policy for this alert",
-            event: { type: WorkspaceEventType.Alert, id: alertId },
-            resources: [{ service: OnCallDutyPolicyService, id: policyId }],
-          });
-
-        /*
-         * Executed by the member, as the dashboard's Execute On-Call Policy
-         * executes it for them: an execution log triggered by the alert.
-         */
-        await WorkspaceMemberActions.executeOnCallPolicy({
-          event: alert,
-          onCallDutyPolicyId: policyId,
+      if (policyIds.length > 0) {
+        await MicrosoftTeamsExecuteOnCallPolicies.execute({
+          turnContext: turnContext,
           props: databaseProps,
+          event: { type: WorkspaceEventType.Alert, id: new ObjectID(actionValue) },
+          action: "execute an on-call policy for this alert",
+          policyIds: policyIds,
         });
-
-        await MicrosoftTeamsReplies.sendBestEffort(
-          turnContext,
-          "✅ On-call policy executed successfully.",
-        );
-
-        /*
-         * The action is done: a refused reply or a failed delete of the
-         * form must not read as a failed action, which invites a repeat.
-         */
-        await MicrosoftTeamsReplies.deleteBestEffort(
-          turnContext,
-          turnContext.activity.replyToId,
-        );
 
         return;
       }
@@ -608,12 +586,16 @@ export default class MicrosoftTeamsAlertActions {
         },
         {
           type: "Input.ChoiceSet",
-          id: "onCallPolicy",
-          label: "On-Call Policy",
+          id: WORKSPACE_EXECUTE_ON_CALL_POLICY_FIELD,
+          label: "On-Call Policies",
           style: "compact",
+          // One policy or several, each started (#13651).
+          isMultiSelect: true,
+          isRequired: true,
+          errorMessage: "Pick at least one on-call policy.",
           choices: choices,
         },
-        // How long the policy pages, as the Dashboard's form says (#9006).
+        // How long each policy pages, as the Dashboard's form says (#9006).
         MicrosoftTeamsCardChoices.buildNoteElement(
           getExecuteOnCallPolicyFormDescription(OnCallPageRecordType.Alert),
         ),
