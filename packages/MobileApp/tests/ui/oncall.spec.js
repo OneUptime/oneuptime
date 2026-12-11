@@ -100,6 +100,16 @@ test("on-call roster, coverage, pages, policies and calendar stay in the selecte
   await capture(page, "oncall-teammate-picker", testInfo);
   await page.getByTestId("user-picker-search").fill("Priya");
   await page.getByTestId("user-option-responder-2").click();
+  /*
+   * The picker slides away, then hands focus back to the teammate card that
+   * opened it (react-native-web's Modal does this once its exit animation
+   * ends), and the browser scrolls that card into view: on a phone, back to
+   * the top of the form. Wait for that first. A scroll to the bottom made
+   * before it is undone, and the clearance check below then measures Confirm
+   * where it sits in the unscrolled form (1107 on iphone-size, #13808).
+   */
+  await expect(page.getByTestId("user-picker-search")).toHaveCount(0);
+  await expect(page.getByTestId("open-user-picker")).toBeFocused();
   await page.getByTestId("duration-8").click();
   await expect(page.getByTestId("override-preview")).toContainText("8 hours");
   await expect(page.getByTestId("override-preview")).toContainText(
