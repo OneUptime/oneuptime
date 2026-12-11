@@ -711,6 +711,13 @@ function stubExecuteOnCallPolicy(expected: {
   id: string;
   failure: Error | undefined;
 }): WriteCheck {
+  // Still open: a resolved record is answered, and nobody is paged.
+  jest.spyOn(WorkspaceMemberActions, "getStanding").mockResolvedValue({
+    isAcknowledged: false,
+    isResolved: false,
+    hasStarted: true,
+    isComplete: false,
+  });
   const executeOnCallPolicy: SpyInstance<
     typeof WorkspaceMemberActions.executeOnCallPolicy
   > = jest
@@ -833,7 +840,7 @@ const SUBMITTED_FORMS: ReadonlyArray<SubmittedForm> = [
       MicrosoftTeamsIncidentActionType.SubmitExecuteIncidentOnCallPolicy,
     actionValue: INCIDENT_ID,
     fields: { onCallPolicy: ON_CALL_POLICY_ID },
-    confirmation: "✅ On-call policy executed successfully.",
+    confirmation: "✅ On-call policy started.",
     failureReply: ACTION_FAILED,
     stubWrite: (failure?: Error): WriteCheck => {
       return stubExecuteOnCallPolicy({
@@ -1100,7 +1107,7 @@ const SUBMITTED_FORMS: ReadonlyArray<SubmittedForm> = [
     actionType: MicrosoftTeamsAlertActionType.SubmitExecuteAlertOnCallPolicy,
     actionValue: ALERT_ID,
     fields: { onCallPolicy: ON_CALL_POLICY_ID },
-    confirmation: "✅ On-call policy executed successfully.",
+    confirmation: "✅ On-call policy started.",
     failureReply: ACTION_FAILED,
     stubWrite: (failure?: Error): WriteCheck => {
       return stubExecuteOnCallPolicy({
@@ -1163,7 +1170,7 @@ const SUBMITTED_FORMS: ReadonlyArray<SubmittedForm> = [
       MicrosoftTeamsAlertEpisodeActionType.SubmitExecuteAlertEpisodeOnCallPolicy,
     actionValue: ALERT_EPISODE_ID,
     fields: { onCallPolicy: ON_CALL_POLICY_ID },
-    confirmation: "✅ On-call policy executed successfully.",
+    confirmation: "✅ On-call policy started.",
     failureReply: ACTION_FAILED,
     stubWrite: (failure?: Error): WriteCheck => {
       return stubExecuteOnCallPolicy({
@@ -1228,7 +1235,7 @@ const SUBMITTED_FORMS: ReadonlyArray<SubmittedForm> = [
       MicrosoftTeamsIncidentEpisodeActionType.SubmitExecuteIncidentEpisodeOnCallPolicy,
     actionValue: INCIDENT_EPISODE_ID,
     fields: { onCallPolicy: ON_CALL_POLICY_ID },
-    confirmation: "On-call policy executed successfully.",
+    confirmation: "✅ On-call policy started.",
     failureReply: ACTION_FAILED,
     stubWrite: (failure?: Error): WriteCheck => {
       return stubExecuteOnCallPolicy({
@@ -1660,6 +1667,30 @@ const FAMILY_SOURCE_FILES: Record<HandlerFamily, string> = {
   "public note approval": "Actions/PublicNoteApproval.ts",
   "security playbook approval": "Actions/SecurityPlaybookApproval.ts",
 };
+
+/*
+ * Submits whose form is removed by a helper the family's file hands them
+ * to, rather than in that file: the four Execute On-Call Policy submits
+ * start what was picked through one shared helper (#13651), which takes
+ * the card away at its one place for them all.
+ */
+const SHARED_REMOVAL_FILES: Record<string, string> = {
+  [MicrosoftTeamsIncidentActionType.SubmitExecuteIncidentOnCallPolicy]:
+    "Actions/ExecuteOnCallPolicies.ts",
+  [MicrosoftTeamsAlertActionType.SubmitExecuteAlertOnCallPolicy]:
+    "Actions/ExecuteOnCallPolicies.ts",
+  [MicrosoftTeamsAlertEpisodeActionType.SubmitExecuteAlertEpisodeOnCallPolicy]:
+    "Actions/ExecuteOnCallPolicies.ts",
+  [MicrosoftTeamsIncidentEpisodeActionType.SubmitExecuteIncidentEpisodeOnCallPolicy]:
+    "Actions/ExecuteOnCallPolicies.ts",
+};
+
+// The file a submit's form is removed in.
+function removalFileOf(form: SubmittedForm): string {
+  return (
+    SHARED_REMOVAL_FILES[form.actionType] || FAMILY_SOURCE_FILES[form.family]
+  );
+}
 
 // The submit's value: the card's action data plus what the user filled in.
 function submitValue(form: SubmittedForm): JSONObject {
@@ -2619,6 +2650,7 @@ describe("the forms above are every form removal there is", (): void => {
         "MicrosoftTeamsReplies.ts",
         "MicrosoftTeamsCreateCommands.ts",
         ...Object.values(FAMILY_SOURCE_FILES),
+        ...Object.values(SHARED_REMOVAL_FILES),
       ]),
     );
 
@@ -2647,12 +2679,15 @@ describe("the forms above are every form removal there is", (): void => {
         continue;
       }
 
+      // A shared helper's one place counts once, for every submit it takes.
       const submitsDrivenAbove: number =
         new Set(
           SUBMITTED_FORMS.filter((form: SubmittedForm) => {
-            return FAMILY_SOURCE_FILES[form.family] === relativePath;
+            return removalFileOf(form) === relativePath;
           }).map((form: SubmittedForm) => {
-            return form.actionType;
+            return SHARED_REMOVAL_FILES[form.actionType]
+              ? relativePath
+              : form.actionType;
           }),
         ).size + (relativePath === "MicrosoftTeamsPage.ts" ? 1 : 0);
 
