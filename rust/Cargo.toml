@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/ou-config",
     "crates/ou-runtime",
+    "crates/ou-wire",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
