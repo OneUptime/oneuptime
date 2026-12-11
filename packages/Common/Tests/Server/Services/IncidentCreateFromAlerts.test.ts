@@ -1328,8 +1328,8 @@ describe("declaring an incident from alerts, through the real link service", () 
       leadWithAuthor: true,
       // The alerts it names, which the incident's Created card may name already (#13787).
       createdCardFacts: [
-        WorkspaceCreatedCardFacts.linkedAlert(ALERT_ID),
-        WorkspaceCreatedCardFacts.linkedAlert(ALERT_ID_2),
+        WorkspaceCreatedCardFacts.linkedAlert(new ObjectID(ALERT_ID)),
+        WorkspaceCreatedCardFacts.linkedAlert(new ObjectID(ALERT_ID_2)),
       ],
     });
     expect(String(entry["userId"])).toBe(USER_ID.toString());
