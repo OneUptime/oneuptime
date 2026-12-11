@@ -1,8 +1,9 @@
 import "@testing-library/jest-dom";
-import { afterEach, describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
 import { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { SpyInstance } from "jest-mock";
 import React from "react";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
@@ -144,11 +145,11 @@ describe("presses in the postmortem, on a real editor", () => {
   };
 
   // The postmortem's editor as the page renders it, over a document only it has.
-  const renderEditor: (heard: Heard) => Promise<Editor> = async (
-    heard: Heard,
-  ): Promise<Editor> => {
+  const renderEditor: (heard: Heard, markdown?: string) => Promise<Editor> =
+    async (heard: Heard, markdown?: string): Promise<Editor> => {
     const document: Y.Doc = createYDocFromMarkdown(
-      "The primary disk filled up at 09:12.\n\nThe alert fired late.",
+      markdown ??
+        "The primary disk filled up at 09:12.\n\nThe alert fired late.",
     );
     const session: DocumentSyncSession = {
       document: document,
@@ -245,5 +246,53 @@ describe("presses in the postmortem, on a real editor", () => {
     fireEvent.click(disk);
 
     expect(heard).toEqual({ opened: [OPEN_THREAD], pressedAway: 0 });
+  });
+
+  /*
+   * A Ctrl+click (Cmd+click on a Mac) on a link opens the link (#13701), and
+   * does only that: on words an open thread is on, it neither opens the
+   * thread nor lets the open one go. A plain press on the link is the
+   * editor's, and opens the thread as before.
+   */
+  test("a Ctrl+click on a link in an open thread's words opens the link alone; a plain press opens the thread", async () => {
+    const opened: SpyInstance<typeof window.open> = jest
+      .spyOn(window, "open")
+      .mockImplementation((): null => {
+        return null;
+      });
+
+    try {
+      const heard: Heard = { opened: [], pressedAway: 0 };
+      const editor: Editor = await renderEditor(
+        heard,
+        "The [runbook](https://runbooks.example.com/postgres-disk) has the steps.",
+      );
+      mark(editor, "runbook", OPEN_THREAD);
+
+      // The words pressed: the thread's piece, or the link inside it.
+      const words: HTMLElement = piecesOf(editor, OPEN_THREAD)[0]!;
+      const pressed: HTMLElement = words.querySelector("a") || words;
+
+      expect(words.textContent).toBe("runbook");
+      expect(pressed.closest("a")).not.toBeNull();
+
+      fireEvent.mouseDown(pressed, { button: 0, ctrlKey: true });
+      fireEvent.mouseUp(pressed, { button: 0, ctrlKey: true });
+      fireEvent.click(pressed, { button: 0, ctrlKey: true });
+
+      expect(opened).toHaveBeenCalledWith(
+        "https://runbooks.example.com/postgres-disk",
+        "_blank",
+        "noopener,noreferrer",
+      );
+      expect(heard).toEqual({ opened: [], pressedAway: 0 });
+
+      fireEvent.click(piecesOf(editor, OPEN_THREAD)[0]!);
+
+      expect(heard).toEqual({ opened: [OPEN_THREAD], pressedAway: 0 });
+      expect(opened).toHaveBeenCalledTimes(1);
+    } finally {
+      opened.mockRestore();
+    }
   });
 });
