@@ -29,6 +29,7 @@ import IncidentEpisodeFeedService from "./IncidentEpisodeFeedService";
 import WorkspaceStateChangePosting from "../Utils/Workspace/WorkspaceStateChangePosting";
 import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
 import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
+import WorkspaceChannelTopic from "../Utils/Workspace/WorkspaceChannelTopic";
 import NotificationRuleUpdates, {
   NotificationRuleUpdateKind,
 } from "../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
@@ -683,6 +684,12 @@ export class Service extends ProjectReferencesService<IncidentEpisodeStateTimeli
         stateEmoji: stateEmoji,
         isAcknowledged: isAcknowledged,
         isResolved: isResolvedState,
+      });
+
+      // And what its channels' topic says (WorkspaceChannelTopic, #13788).
+      WorkspaceChannelTopic.refreshInBackground({
+        recordType: WorkspaceLiveMessageAnnouncementRecordType.IncidentEpisode,
+        recordId: createdItem.incidentEpisodeId,
       });
     }
 

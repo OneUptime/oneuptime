@@ -35,7 +35,7 @@ flowchart TB
     carol -->|"back to the first"| alice
 ```
 
-**Who takes turns?** is optional. Leave it empty and the schedule starts without layers: it puts nobody on call until you add a layer on its **Layers** page. The question is asked only of people who may add layers.
+**Who takes turns?** is optional. Leave it empty and the schedule starts without layers: it puts nobody on call until you add a layer on its **Layers** page. That page opens with **Layer 1** ready to fill in, and nothing is saved until you click **Save changes**. The question is asked only of people who may add layers.
 
 Everything else waits under **More fields**, folded until you open it:
 
@@ -68,11 +68,11 @@ flowchart TB
 | Field | What it sets |
 | --- | --- |
 | **Layer name** | What the layer covers, such as "Weekday primary". |
-| **Rotation starts at** | The date and time the layer's rotation begins. |
-| **Rotate every** | How often on-call duty passes to the next person in the layer. |
-| **First hand-off time** | The first hand-off to the next person, at or after the start. Later hand-offs follow every rotation interval. |
-| **Restrictions** | The hours the layer is on call, under **Active hours**: **No Restrictions**, **Specific Times of the Day** or **Specific Times of the Week**, in the schedule's time zone. Outside them, lower layers take over. |
+| **Cadence** | How long each turn lasts: **Daily**, **Weekly**, or **Custom**, set under **Rotate every**. |
+| **Handoff day and time** | When each turn passes to the next person: a day and a time for turns counted in weeks, otherwise only the **Handoff time**. |
+| **Active hours** | The hours the layer is on call, in the schedule's time zone: **24/7**, **Business hours (Mon–Fri, 9:00–17:00)**, **Weeknights & weekends**, **Weekdays only**, or **Custom**, for **Specific Times of the Day** or **Specific Times of the Week**. Outside them, lower layers take over. |
 | **Holidays** | A holiday calendar whose holidays the layer is off on, or **None: on call on holidays too**. See [Holidays](#holidays). |
+| **Effective from** | Under **More fields**: when the first person in the layer goes on call. |
 
 A window of **Specific Times of the Week** runs from the day and time under **From:** to the day and time under **To:**, and the days it shows are the days it is on call. A window whose times fall on other days than it was saved with, such as one written through the API with its times dated on other days, or one saved before its schedule's time zone changed, is marked **Active hours to check** on its layer, and says under it which days it was saved as. It stays on call on the days shown, and **Save changes** keeps it there: pick the days you mean before you save.
 
@@ -91,7 +91,7 @@ Changes to who takes turns wait until you save them, so you can make several and
 
 If someone else changed the layers after you opened the page, your changes are not saved over theirs. The bar says so, and **Reload layers** shows the layers as they are now, for you to make your changes again. A layer added with **Add Layer**, and a change to a layer's settings, wait for **Save changes** too.
 
-Each person keeps one colour everywhere, so you can follow them at a glance: on every layer, in the final schedule and its overrides, and on the **Schedule Timeline**.
+Each person has a colour of their own, so you can follow them at a glance: on every layer, in the final schedule and its overrides, and on the **Schedule Timeline**. On a schedule of up to eight people, no two share a colour, and adding someone to it never changes anyone else's.
 
 ## When someone is away
 

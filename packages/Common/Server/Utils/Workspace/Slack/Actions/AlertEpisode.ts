@@ -45,7 +45,12 @@ import SlackActionAnswer from "./Answer";
 import { WorkspaceLatePress } from "../../WorkspaceActionAnswers";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { OnCallPageRecordType } from "../../../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
-import { getExecuteOnCallPolicyFormDescription } from "../../WorkspaceExecuteOnCallPolicyForm";
+import {
+  WORKSPACE_EXECUTE_ON_CALL_POLICY_FIELD,
+  getExecuteOnCallPolicyFormDescription,
+  readPickedOnCallPolicyIds,
+} from "../../WorkspaceExecuteOnCallPolicyForm";
+import SlackExecuteOnCallPolicies from "./ExecuteOnCallPolicies";
 
 export default class SlackAlertEpisodeActions {
   // Changing an alert episode's state, as a refusal names it.
@@ -426,14 +431,16 @@ export default class SlackAlertEpisodeActions {
 
     const onCallPolicyDropdown: WorkspaceDropdownBlock = {
       _type: "WorkspaceDropdownBlock",
-      label: "On-Call Policy",
-      blockId: "onCallPolicy",
-      placeholder: "Select On-Call Policy",
-      // How long the policy pages, as the Dashboard's form says (#9006).
+      label: "On-Call Policies",
+      blockId: WORKSPACE_EXECUTE_ON_CALL_POLICY_FIELD,
+      placeholder: "Select On-Call Policies",
+      // How long each policy pages, as the Dashboard's form says (#9006).
       description: getExecuteOnCallPolicyFormDescription(
         OnCallPageRecordType.AlertEpisode,
       ),
       options: dropdownOption,
+      // One policy or several, each started (#13651).
+      multiSelect: true,
     };
 
     const modalBlock: WorkspaceModalBlock = {
@@ -718,10 +725,12 @@ export default class SlackAlertEpisodeActions {
         response_action: "clear",
       });
 
-      if (
-        !data.slackRequest.viewValues ||
-        !data.slackRequest.viewValues["onCallPolicy"]
-      ) {
+      // One policy or several (#13651), each once.
+      const policyIds: Array<ObjectID> = readPickedOnCallPolicyIds(
+        data.slackRequest.viewValues?.[WORKSPACE_EXECUTE_ON_CALL_POLICY_FIELD],
+      );
+
+      if (policyIds.length === 0) {
         return Response.sendErrorResponse(
           req,
           res,
@@ -729,52 +738,16 @@ export default class SlackAlertEpisodeActions {
         );
       }
 
-      const onCallPolicyString: string =
-        data.slackRequest.viewValues["onCallPolicy"].toString();
-
-      // get the on-call policy id.
-      const onCallPolicyId: ObjectID = new ObjectID(onCallPolicyString);
-
-      const authorized: SlackAuthorizedEvent | null =
-        await SlackActionAuthorization.authorizeEvent({
-          requester: slackRequest,
-          modelType: OnCallDutyPolicyExecutionLog,
-          action: "execute an on-call policy for this alert episode",
-          event: { type: WorkspaceEventType.AlertEpisode, id: episodeId },
-          resources: [{ service: OnCallDutyPolicyService, id: onCallPolicyId }],
-        });
-
-      if (!authorized) {
-        return;
-      }
-
-      const { props, event: episode } = authorized;
-
-      // Resolved already: nobody is paged, and the person is told why.
-      if ((await WorkspaceMemberActions.getStanding(episode)).isResolved) {
-        await SlackActionAnswer.answerAlready({
-          source: slackRequest,
-          event: episode,
-          press: WorkspaceLatePress.ExecuteOnCallPolicy,
-        });
-
-        return;
-      }
-
       /*
        * Executed by the member, as the dashboard's Execute On-Call Policy
-       * executes it for them: an execution log triggered by the episode.
+       * executes them for them: an execution log per policy, triggered by
+       * the alert episode.
        */
-      await SlackActionAuthorization.runForRequester({
+      await SlackExecuteOnCallPolicies.execute({
         requester: slackRequest,
-        action: "execute the on-call policy",
-        run: async (): Promise<void> => {
-          await WorkspaceMemberActions.executeOnCallPolicy({
-            event: episode,
-            onCallDutyPolicyId: onCallPolicyId,
-            props: props,
-          });
-        },
+        event: { type: WorkspaceEventType.AlertEpisode, id: episodeId },
+        action: "execute an on-call policy for this alert episode",
+        policyIds: policyIds,
       });
     }
   }

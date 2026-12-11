@@ -7,6 +7,12 @@ import TimelineGrid from "./TimelineGrid";
 import { LABEL_COLUMN_WIDTH } from "./TimelineRow";
 import TimelineLegend from "./TimelineLegend";
 import { notifyScheduleUserOverridesChanged } from "../OnCallScheduleLayer/ScheduleOverrides";
+import PersonColors, {
+  PersonColorRequest,
+} from "../OnCallScheduleLayer/LayerUserColors";
+import PersonColorScope, {
+  useExtendedPersonColors,
+} from "../OnCallScheduleLayer/PersonColorScope";
 import { getGlobalUserOverrideLock } from "../UserOverrides/GlobalUserOverrideLock";
 import UserOverrideFormModal, {
   UserOverrideEditTarget,
@@ -315,6 +321,17 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
   // What the grid draws: the range the data belongs to, or the requested one.
   const shownRange: TimelineRange = loaded ? loaded.range : range;
 
+  /*
+   * One colour per person across every row, legend and bar, and no two
+   * people on one schedule in the same colour (LayerUserColors). Worked out
+   * from everything loaded, so the filters never repaint anyone.
+   */
+  const personColorRequest: PersonColorRequest | null = useMemo(() => {
+    return data ? TimelineModel.getPersonColorRequest(data.schedules) : null;
+  }, [data]);
+
+  const colors: PersonColors = useExtendedPersonColors(personColorRequest);
+
   const addressable: TimeInterval = useMemo(() => {
     const window: TimelineWindow =
       ScheduleTimelineUtil.getAddressableRange(now);
@@ -399,8 +416,9 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
       schedules: visibleSchedules,
       window: computedWindow,
       now,
+      colors,
     });
-  }, [visibleSchedules, computedWindow, now]);
+  }, [visibleSchedules, computedWindow, now, colors]);
 
   const hasActiveFilters: boolean =
     filters.search.trim().length > 0 ||
@@ -670,7 +688,7 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
         data.servedWindow.end.getTime() < shownRange.end.getTime()),
   );
 
-  return (
+  const timeline: ReactElement = (
     <div
       className="oneuptime-schedule-timeline-root"
       data-testid="schedule-timeline"
@@ -895,6 +913,8 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
       )}
     </div>
   );
+
+  return <PersonColorScope colors={colors}>{timeline}</PersonColorScope>;
 };
 
 export default ScheduleTimeline;

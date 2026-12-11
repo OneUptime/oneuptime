@@ -14,6 +14,7 @@ import ScheduledMaintenanceService from "./ScheduledMaintenanceService";
 import logger from "../Utils/Logger";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { mdText, MarkdownText } from "../../Utils/Markdown/FeedMarkdown";
+import WorkspaceCreatedCardFacts from "../Utils/Workspace/WorkspaceCreatedCardFacts";
 
 /*
  * A MAINTENANCE EVENT'S OWNERS, AND WHAT ITS CHANNELS HEAR OF THEM
@@ -146,6 +147,8 @@ export class Service extends ProjectReferencesService<Model> {
             workspaceNotification: {
               sendWorkspaceNotification: true,
               leadWithAuthor: true,
+              // What it says, which the record's Created card may say already (#13787).
+              createdCardFacts: [WorkspaceCreatedCardFacts.ownerUser(userId)],
             },
           },
         );

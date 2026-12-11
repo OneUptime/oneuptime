@@ -69,6 +69,8 @@ import MicrosoftTeamsIncidentActions from "../../../../Server/Utils/Workspace/Mi
 import MicrosoftTeamsIncidentEpisodeActions from "../../../../Server/Utils/Workspace/MicrosoftTeams/Actions/IncidentEpisode";
 import MicrosoftTeamsOnCallDutyActions from "../../../../Server/Utils/Workspace/MicrosoftTeams/Actions/OnCallDutyPolicy";
 import MicrosoftTeamsScheduledMaintenanceActions from "../../../../Server/Utils/Workspace/MicrosoftTeams/Actions/ScheduledMaintenance";
+import MicrosoftTeamsActionAnswer from "../../../../Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeamsActionAnswer";
+import { WorkspaceLatePress } from "../../../../Server/Utils/Workspace/WorkspaceActionAnswers";
 import { WorkspaceEventType } from "../../../../Server/Utils/Workspace/WorkspaceMemberActions";
 import { PlanType } from "../../../../Types/Billing/SubscriptionPlan";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
@@ -346,6 +348,8 @@ interface TeamsKind {
   timelineRecordColumn: string;
   timelineStateColumn: string;
   stubStates: () => ProjectStates;
+  // The kind of record, as the chats' actions name it.
+  eventType: WorkspaceEventType;
   stateService: unknown;
   ack: { actionType: string; refusal: string; confirmation: string };
   resolve: { actionType: string; refusal: string; confirmation: string };
@@ -425,6 +429,7 @@ const TEAMS_KINDS: Array<TeamsKind> = [
     timelineRecordColumn: "incidentId",
     timelineStateColumn: "incidentStateId",
     stubStates: incidentStates,
+    eventType: WorkspaceEventType.Incident,
     stateService: IncidentStateService,
     ack: {
       actionType: MicrosoftTeamsIncidentActionType.AckIncident,
@@ -495,6 +500,7 @@ const TEAMS_KINDS: Array<TeamsKind> = [
     timelineRecordColumn: "alertId",
     timelineStateColumn: "alertStateId",
     stubStates: alertStates,
+    eventType: WorkspaceEventType.Alert,
     stateService: AlertStateService,
     ack: {
       actionType: MicrosoftTeamsAlertActionType.AckAlert,
@@ -560,6 +566,7 @@ const TEAMS_KINDS: Array<TeamsKind> = [
     timelineRecordColumn: "alertEpisodeId",
     timelineStateColumn: "alertStateId",
     stubStates: alertStates,
+    eventType: WorkspaceEventType.AlertEpisode,
     stateService: AlertStateService,
     ack: {
       actionType: MicrosoftTeamsAlertEpisodeActionType.AckAlertEpisode,
@@ -627,6 +634,7 @@ const TEAMS_KINDS: Array<TeamsKind> = [
     timelineRecordColumn: "incidentEpisodeId",
     timelineStateColumn: "incidentStateId",
     stubStates: incidentStates,
+    eventType: WorkspaceEventType.IncidentEpisode,
     stateService: IncidentStateService,
     ack: {
       actionType: MicrosoftTeamsIncidentEpisodeActionType.AckIncidentEpisode,
@@ -1314,6 +1322,16 @@ describe.each(TEAMS_KINDS)(
     });
 
     describe("Execute On-Call Policy", (): void => {
+      /*
+       * The project's states, for where the record stands: one that is
+       * resolved already is answered before anyone is paged.
+       */
+      let states: ProjectStates;
+
+      beforeEach((): void => {
+        states = kind.stubStates();
+      });
+
       // The policy: readable, there but outside the member's read, or gone.
       function stubPolicy(readable: boolean | "outside"): AnySpy {
         const policy: OnCallDutyPolicy = new OnCallDutyPolicy();
@@ -1447,6 +1465,337 @@ describe.each(TEAMS_KINDS)(
           }),
         ).rejects.toThrow(
           "the on-call policy was not found. It may have been deleted.",
+        );
+
+        expect(createSpy).not.toHaveBeenCalled();
+      });
+
+      /*
+       * One policy or several (#13651): the card's multi-select hands its
+       * picks as one string with commas between them, and each is started
+       * for the record on its own, as the Dashboard's dialog starts them.
+       */
+      function stubRecordToPage(): void {
+        stubRecord({
+          service: kind.recordService,
+          makeRecord: kind.makeRecord,
+          stateColumn: kind.recordStateColumn,
+          currentStateId: states.created,
+        });
+      }
+
+      // Every policy the member reads, by its id, with its name.
+      function stubNamedPolicies(names: Record<string, string>): void {
+        jest
+          .spyOn(OnCallDutyPolicyService, "findOneBy")
+          .mockImplementation((async (findOneBy: {
+            query: { _id?: unknown };
+          }) => {
+            const id: string = String(findOneBy.query._id);
+            const policy: OnCallDutyPolicy = new OnCallDutyPolicy();
+            policy.id = new ObjectID(id);
+            policy.projectId = projectId;
+            policy.name = names[id] || "Primary on-call";
+            return policy;
+          }) as never);
+      }
+
+      // The create refuses the runs of `refused` with what each says.
+      function stubCreateRefusing(refused: Map<string, Error>): AnySpy {
+        return (
+          jest.spyOn(OnCallDutyPolicyExecutionLogService, "create") as AnySpy
+        ).mockImplementation(async (createBy: unknown): Promise<unknown> => {
+          const data: Record<string, unknown> = (
+            createBy as { data: Record<string, unknown> }
+          ).data;
+          const error: Error | undefined = refused.get(
+            String(data["onCallDutyPolicyId"]),
+          );
+
+          if (error) {
+            throw error;
+          }
+
+          return data;
+        });
+      }
+
+      // The policy of each run created, in order.
+      function policiesOf(createSpy: AnySpy): Array<string> {
+        return createSpy.mock.calls.map((call: Array<any>): string => {
+          return String(call[0].data["onCallDutyPolicyId"]);
+        });
+      }
+
+      // A press on the card a reply carried: the card Teams can take away.
+      function createCardTurn(): FakeTurn {
+        const turn: FakeTurn = createTurn();
+        (turn.turnContext.activity as { replyToId?: string }).replyToId =
+          "execute-on-call-policy-card";
+        return turn;
+      }
+
+      function cardTakenAway(turn: FakeTurn): boolean {
+        return (
+          (turn.turnContext.deleteActivity as unknown as AnySpy).mock.calls
+            .length > 0
+        );
+      }
+
+      const NO_RULES: string =
+        "This on-call policy has no escalation rules, so it pages nobody.";
+
+      test("several policies picked: each is executed by the member, for this record, in the order picked; the card says how many started, and goes", async (): Promise<void> => {
+        const props: DatabaseCommonInteractionProps = memberProps([
+          kind.role,
+          Permission.OnCallMember,
+        ]);
+        stubRecordToPage();
+        stubNamedPolicies({});
+        const createSpy: AnySpy = stubCreate(
+          OnCallDutyPolicyExecutionLogService,
+        );
+        const recordId: ObjectID = ObjectID.generate();
+        const policies: Array<string> = [
+          ObjectID.generate().toString(),
+          ObjectID.generate().toString(),
+          ObjectID.generate().toString(),
+        ];
+        const turn: FakeTurn = createCardTurn();
+
+        await kind.handle({
+          actionType: kind.execute.actionType,
+          actionValue: recordId.toString(),
+          value: { onCallPolicy: policies.join(",") },
+          props: props,
+          turnContext: turn.turnContext,
+        });
+
+        expect(policiesOf(createSpy)).toEqual(policies);
+
+        for (const call of createSpy.mock.calls) {
+          const createBy: {
+            data: Record<string, unknown>;
+            props: DatabaseCommonInteractionProps;
+          } = call[0] as never;
+          // Each made by the member, triggered by this record.
+          expect(createBy.props).toBe(props);
+          expect(String(createBy.data[kind.execute.triggerColumn])).toBe(
+            recordId.toString(),
+          );
+          expect(createBy.data["userNotificationEventType"]).toBe(
+            kind.execute.userNotificationEventType,
+          );
+        }
+
+        expect(repliesText(turn)).toEqual(["✅ 3 on-call policies started."]);
+        expect(turn.turnContext.deleteActivity).toHaveBeenCalledWith(
+          "execute-on-call-policy-card",
+        );
+      });
+
+      test("one policy picked and started says so as the Dashboard does", async (): Promise<void> => {
+        stubRecordToPage();
+        stubPolicy(true);
+        stubCreate(OnCallDutyPolicyExecutionLogService);
+        const turn: FakeTurn = createCardTurn();
+
+        await kind.handle({
+          actionType: kind.execute.actionType,
+          actionValue: ObjectID.generate().toString(),
+          value: { onCallPolicy: ObjectID.generate().toString() },
+          props: memberProps([kind.role, Permission.OnCallMember]),
+          turnContext: turn.turnContext,
+        });
+
+        expect(repliesText(turn)).toEqual(["✅ On-call policy started."]);
+        expect(cardTakenAway(turn)).toBe(true);
+      });
+
+      test("a policy picked twice is started once", async (): Promise<void> => {
+        stubRecordToPage();
+        stubNamedPolicies({});
+        const createSpy: AnySpy = stubCreate(
+          OnCallDutyPolicyExecutionLogService,
+        );
+        const payments: string = ObjectID.generate().toString();
+        const database: string = ObjectID.generate().toString();
+        const turn: FakeTurn = createCardTurn();
+
+        await kind.handle({
+          actionType: kind.execute.actionType,
+          actionValue: ObjectID.generate().toString(),
+          value: { onCallPolicy: `${payments},${database},${payments}` },
+          props: memberProps([kind.role, Permission.OnCallMember]),
+          turnContext: turn.turnContext,
+        });
+
+        expect(policiesOf(createSpy)).toEqual([payments, database]);
+        expect(repliesText(turn)).toEqual(["✅ 2 on-call policies started."]);
+      });
+
+      test("several picked and one refused: the others start; the member is told which was not, and why, and the card goes so none is started twice", async (): Promise<void> => {
+        stubRecordToPage();
+        const checkout: string = ObjectID.generate().toString();
+        const payments: string = ObjectID.generate().toString();
+        const database: string = ObjectID.generate().toString();
+        stubNamedPolicies({ [payments]: "Payments on-call" });
+        const createSpy: AnySpy = stubCreateRefusing(
+          new Map<string, Error>([[payments, new BadDataException(NO_RULES)]]),
+        );
+        const turn: FakeTurn = createCardTurn();
+
+        await kind.handle({
+          actionType: kind.execute.actionType,
+          actionValue: ObjectID.generate().toString(),
+          value: { onCallPolicy: `${checkout},${payments},${database}` },
+          props: memberProps([kind.role, Permission.OnCallMember]),
+          turnContext: turn.turnContext,
+        });
+
+        // The one refused did not stop the next.
+        expect(policiesOf(createSpy)).toEqual([checkout, payments, database]);
+
+        const answers: Array<string> = answerTexts(turn);
+        expect(answers).toHaveLength(1);
+        expect(answers[0]).toContain("1 on-call policy was not started:");
+        expect(answers[0]).toContain(`**Payments on-call**: ${NO_RULES}`);
+        expect(answers[0]).toContain(
+          "The other 2 on-call policies were started.",
+        );
+        expect(cardTakenAway(turn)).toBe(true);
+      });
+
+      test("several picked and none started: each is named, with why, and the card stays to pick again", async (): Promise<void> => {
+        stubRecordToPage();
+        const checkout: string = ObjectID.generate().toString();
+        const payments: string = ObjectID.generate().toString();
+        stubNamedPolicies({
+          [checkout]: "Checkout on-call",
+          [payments]: "Payments on-call",
+        });
+        const createSpy: AnySpy = stubCreateRefusing(
+          new Map<string, Error>([
+            [checkout, new BadDataException(NO_RULES)],
+            [payments, new BadDataException(NO_RULES)],
+          ]),
+        );
+        const turn: FakeTurn = createCardTurn();
+
+        await kind.handle({
+          actionType: kind.execute.actionType,
+          actionValue: ObjectID.generate().toString(),
+          value: { onCallPolicy: `${checkout},${payments}` },
+          props: memberProps([kind.role, Permission.OnCallMember]),
+          turnContext: turn.turnContext,
+        });
+
+        expect(createSpy).toHaveBeenCalledTimes(2);
+
+        const answers: Array<string> = answerTexts(turn);
+        expect(answers).toHaveLength(1);
+        expect(answers[0]).toContain("2 on-call policies were not started:");
+        expect(answers[0]).toContain(`**Checkout on-call**: ${NO_RULES}`);
+        expect(answers[0]).toContain(`**Payments on-call**: ${NO_RULES}`);
+        expect(answers[0]).not.toContain("were started.");
+        expect(cardTakenAway(turn)).toBe(false);
+      });
+
+      test("one policy picked and refused is thrown for the press to answer, as it always was, and the card stays", async (): Promise<void> => {
+        stubRecordToPage();
+        stubPolicy(true);
+        jest
+          .spyOn(OnCallDutyPolicyExecutionLogService, "create")
+          .mockRejectedValue(new BadDataException(NO_RULES));
+        const turn: FakeTurn = createCardTurn();
+
+        await expect(
+          kind.handle({
+            actionType: kind.execute.actionType,
+            actionValue: ObjectID.generate().toString(),
+            value: { onCallPolicy: ObjectID.generate().toString() },
+            props: memberProps([kind.role, Permission.OnCallMember]),
+            turnContext: turn.turnContext,
+          }),
+        ).rejects.toThrow(NO_RULES);
+
+        expect(turn.replies).toEqual([]);
+        expect(cardTakenAway(turn)).toBe(false);
+      });
+
+      test("a record resolved already: the member is told so, as Slack tells them, nobody is paged, and the card stays", async (): Promise<void> => {
+        stubRecord({
+          service: kind.recordService,
+          makeRecord: kind.makeRecord,
+          stateColumn: kind.recordStateColumn,
+          currentStateId: states.resolved,
+        });
+        stubNamedPolicies({});
+        const createSpy: AnySpy = stubCreate(
+          OnCallDutyPolicyExecutionLogService,
+        );
+        const replyAlready: AnySpy = jest
+          .spyOn(MicrosoftTeamsActionAnswer, "replyAlready")
+          .mockResolvedValue(true) as AnySpy;
+        const recordId: ObjectID = ObjectID.generate();
+        const turn: FakeTurn = createCardTurn();
+
+        await kind.handle({
+          actionType: kind.execute.actionType,
+          actionValue: recordId.toString(),
+          value: {
+            onCallPolicy: `${ObjectID.generate().toString()},${ObjectID.generate().toString()}`,
+          },
+          props: memberProps([kind.role, Permission.OnCallMember]),
+          turnContext: turn.turnContext,
+        });
+
+        expect(createSpy).not.toHaveBeenCalled();
+        expect(replyAlready).toHaveBeenCalledTimes(1);
+        expect(replyAlready.mock.calls[0]![0]).toMatchObject({
+          turnContext: turn.turnContext,
+          press: WorkspaceLatePress.ExecuteOnCallPolicy,
+          event: { type: kind.eventType, id: recordId },
+        });
+        expect(turn.replies).toEqual([]);
+        expect(cardTakenAway(turn)).toBe(false);
+      });
+
+      test("several picked, one outside the member's read: refused, and nobody is paged", async (): Promise<void> => {
+        stubRecordToPage();
+        const readable: string = ObjectID.generate().toString();
+        const outside: string = ObjectID.generate().toString();
+        jest
+          .spyOn(OnCallDutyPolicyService, "findOneBy")
+          .mockImplementation((async (findOneBy: {
+            query: { _id?: unknown };
+            props: { isRoot?: boolean };
+          }) => {
+            const id: string = String(findOneBy.query._id);
+
+            if (id === outside && !findOneBy.props.isRoot) {
+              return null;
+            }
+
+            const policy: OnCallDutyPolicy = new OnCallDutyPolicy();
+            policy.id = new ObjectID(id);
+            policy.projectId = projectId;
+            return policy;
+          }) as never);
+        const createSpy: AnySpy = stubCreate(
+          OnCallDutyPolicyExecutionLogService,
+        );
+
+        await expect(
+          kind.handle({
+            actionType: kind.execute.actionType,
+            actionValue: ObjectID.generate().toString(),
+            value: { onCallPolicy: `${readable},${outside}` },
+            props: memberProps([kind.role, Permission.OnCallMember]),
+            turnContext: createCardTurn().turnContext,
+          }),
+        ).rejects.toThrow(
+          "your access in this project does not include this on-call policy. Ask a Project Admin for access to it.",
         );
 
         expect(createSpy).not.toHaveBeenCalled();

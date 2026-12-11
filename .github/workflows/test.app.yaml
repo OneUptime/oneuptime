@@ -667,6 +667,7 @@ jobs:
               test-dashboard-value-widget-ui
               test-sign-in-options-ui
               test-server-setup-ui
+              test-on-call-person-colors-ui
           - group: 13
             suites: >-
               test-status-page-telemetry-guided-setups-ui
@@ -943,6 +944,8 @@ jobs:
             output/playwright/first-on-call-policy-ui/test-results
             output/playwright/on-call-guided-setup-ui/*.png
             output/playwright/on-call-guided-setup-ui/test-results
+            output/playwright/on-call-person-colors-ui/*.png
+            output/playwright/on-call-person-colors-ui/test-results
             output/playwright/website-down-guided-setup-ui/*.png
             output/playwright/website-down-guided-setup-ui/test-results
             output/playwright/status-page-telemetry-guided-setups-ui/*.png

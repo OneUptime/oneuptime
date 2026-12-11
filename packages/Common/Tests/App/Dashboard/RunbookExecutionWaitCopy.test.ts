@@ -117,6 +117,12 @@ describe("the execution page draws these words, and no others for a waiting step
   });
 
   test("the people who approved are fetched with those who completed or skipped", () => {
-    expect(source).toContain("userIdsToFetch.add(s.approvedByUserId);");
+    // By their ids lower-cased, as the project's memberships name them (#13790).
+    expect(source).toContain(
+      "userIdsToFetch.add(s.approvedByUserId.toLowerCase());",
+    );
+    expect(source).toContain(
+      "userIdsToFetch.add(s.completedByUserId.toLowerCase());",
+    );
   });
 });

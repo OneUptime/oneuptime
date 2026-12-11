@@ -177,6 +177,7 @@ import TimelineGrid from "../../../../App/FeatureSet/Dashboard/src/Components/On
 import TimelineModel, {
   TimelineData,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ScheduleTimeline/TimelineModel";
+import { getColorPreferences } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerUserColors";
 import ScheduleTimelineLayout, {
   TimelineRange,
   TimelineViewMode,
@@ -1020,6 +1021,162 @@ describe("highlighting a person", () => {
     );
 
     expect(bar).toHaveAttribute("aria-pressed", "false");
+  });
+});
+
+/*
+ * Everyone on the timeline in a colour of their own (#13789): the legend's
+ * dot, the bars' edges and avatars agree, nobody shares a colour while one
+ * is free, and a filter never repaints the people it leaves.
+ */
+describe("each person's colour", () => {
+  /*
+   * A colour's red, green and blue as hex, however the browser wrote it: a
+   * bar that runs in from before the window edges in its colour at 60%.
+   */
+  function channels(cssColor: string): string {
+    if (cssColor.startsWith("#")) {
+      return cssColor.toLowerCase();
+    }
+
+    const match: RegExpMatchArray | null = cssColor.match(
+      /rgba?\((\d+),\s*(\d+),\s*(\d+)/,
+    );
+
+    if (!match) {
+      throw new Error(`Not a colour: "${cssColor}"`);
+    }
+
+    return `#${[match[1], match[2], match[3]]
+      .map((channel: string | undefined): string => {
+        return Number(channel).toString(16).padStart(2, "0");
+      })
+      .join("")}`;
+  }
+
+  // A person's legend dot, as the browser reads its colour.
+  function legendColor(userId: string): string {
+    const chip: HTMLElement | undefined = screen
+      .getAllByTestId("timeline-person")
+      .find((element: HTMLElement) => {
+        return element.getAttribute("data-user-id") === userId;
+      });
+
+    if (!chip) {
+      throw new Error(`${userId} is not in the legend`);
+    }
+
+    return channels(
+      (chip.querySelector("span") as HTMLElement).style.backgroundColor,
+    );
+  }
+
+  // The colour down the leading edge of each of a person's bars.
+  function barColors(userId: string): Array<string> {
+    return screen
+      .getAllByTestId("timeline-shift-bar")
+      .filter((bar: HTMLElement) => {
+        return bar.getAttribute("data-user-id") === userId;
+      })
+      .map((bar: HTMLElement) => {
+        return channels(bar.style.borderLeftColor);
+      });
+  }
+
+  // Two ids whose own colour is the same one, the first sorting first.
+  function twoWantingOneColor(): [string, string] {
+    const byColor: Map<number, string> = new Map<number, string>();
+
+    for (let index: number = 10; index < 100; index++) {
+      const userId: string = `u-${index}`;
+      const own: number = getColorPreferences(userId)[0]!;
+      const other: string | undefined = byColor.get(own);
+
+      if (other) {
+        return [other, userId];
+      }
+
+      byColor.set(own, userId);
+    }
+
+    throw new Error("No two ids want one colour.");
+  }
+
+  test("is the same on the legend and on every bar, and nobody shares one", async () => {
+    renderTimeline();
+    await loaded();
+
+    const people: Array<string> = ["u-alice", "u-bob", "u-carol", "u-dan"];
+    const colors: Array<string> = people.map(legendColor);
+
+    expect(new Set<string>(colors).size).toBe(people.length);
+
+    people.forEach((userId: string, index: number) => {
+      const bars: Array<string> = barColors(userId);
+
+      expect(bars.length).toBeGreaterThan(0);
+
+      for (const color of bars) {
+        expect({ userId, color }).toEqual({ userId, color: colors[index] });
+      }
+    });
+  });
+
+  test("a filter never repaints the people it leaves", async () => {
+    const [first, second] = twoWantingOneColor();
+
+    /*
+     * `first` is on call now on Payments; `second` was on SRE primary, which
+     * nobody covers now. Coloured alone, `second` would take the colour
+     * they and `first` both want - so the filter that hides Payments would
+     * repaint them.
+     */
+    answerWith(
+      timeline({
+        schedules: [
+          {
+            ...PAYMENTS,
+            shifts: [
+              {
+                ...PAYMENTS.shifts[0]!,
+                userId: first,
+                userName: "First Person",
+                end: "2026-09-24T09:00:00.000Z",
+              },
+            ],
+          },
+          {
+            ...SRE,
+            shifts: [
+              {
+                ...SRE.shifts[0]!,
+                userId: second,
+                userName: "Second Person",
+              },
+            ],
+          },
+          LEGACY,
+        ],
+      }),
+    );
+
+    renderTimeline();
+    await loaded();
+
+    const before: string = legendColor(second);
+
+    expect(before).not.toBe(legendColor(first));
+
+    fireEvent.click(screen.getByTestId("timeline-summary-uncovered-now"));
+
+    expect(rowIds()).toEqual(["s-sre", "s-sre", "s-legacy"]);
+    expect(
+      screen.getAllByTestId("timeline-person").map((element: HTMLElement) => {
+        return element.getAttribute("data-user-id");
+      }),
+    ).toEqual([second]);
+    expect(legendColor(second)).toBe(before);
+    expect(barColors(second)).toEqual([before, before]);
   });
 });
 

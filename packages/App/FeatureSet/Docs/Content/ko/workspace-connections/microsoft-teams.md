@@ -119,6 +119,8 @@ SLO의 규칙은 오류 예산 정책의 변화를 게시합니다. SLO가 단�
 
 채널과 채팅은 읽기 쉽게 유지됩니다. 각 업데이트는 한 번만 게시되고, 레코드의 첫 상태는 레코드를 알리는 카드 안에 들어가며 따로 게시되지 않습니다. 온콜 정책의 실행은 하나의 카드이며, 에스컬레이션이 진행되는 대로 편집됩니다. 누가 호출되었는지, 몇 번 어떤 방법으로 호출되었는지, 누가 호출되지 않았고 왜 그런지, 누가 확인했는지가 담깁니다. 새 카드는 누군가 조치해야 할 때만 게시됩니다. 에스컬레이션 규칙이 아무에게도 닿지 않았거나, 아무도 확인하지 않은 채 실행이 끝났을 때입니다. 레코드의 소유자나 상태 페이지 구독자에게 알렸다는 사실은 OneUptime 의 레코드 피드에 남습니다.
 
+The card that announces an incident, an alert, an episode or a scheduled maintenance event also says who is on it, above its buttons: who owns it and, for an incident, who holds which incident role, the alerts linked to it and the alert incident rule that declared it. It is edited when one of them changes. What the record starts with is said there, not again in cards of their own: an incident declared from an alert, with an owner rule and an Incident Commander, is one card in its channel or chat, not one each for the alert, the owners and the role. A role, an owner or an alert that comes later is posted as an update. The record's feed in OneUptime keeps an entry for each.
+
 **프로젝트 설정** > **워크스페이스** > **Microsoft Teams** 에는 OneUptime 이 팀에서 볼 수 있는 채널과 OneUptime 이 추가된 채팅이 표시되고, 각각의 옆에 **테스트 보내기** 가 있습니다. 채팅은 Microsoft Teams 에서 OneUptime 앱이 추가되면 나타나며, **Refresh Chats** 는 새 채팅과 현재 이름을 가져옵니다.
 
 알림 규칙은 팀이 소유할 수 있습니다. **추가 필드** 아래 **담당 팀**에서 고른 팀에게만 규칙을 맡길 수 있습니다. 그 팀의 구성원과 프로젝트 관리자만 편집하거나 삭제할 수 있고, 규칙을 볼 수 있는 다른 모든 사람에게는 읽기 전용으로 표시됩니다. [팀이 소유한 규칙](/docs/permissions/index#팀이-소유한-규칙)을 참고하세요.
@@ -225,7 +227,7 @@ OneUptime 봇에게 `incident` 또는 `maintenance` 를 입력하면, 개인 채
 - **인시던트가 시작하는 상태.** 카드에서 선언한 인시던트는 OneUptime 에서 선언한 인시던트처럼 직접 선언한 것으로 다룹니다. 직접 선언한 인시던트를 인지된 상태로 시작하는 프로젝트에서는 온콜 정책이 선택되지 않으면 인지된 상태로 시작하므로 아무도 호출하지 않습니다. 카드의 온콜 정책 아래에 그렇게 표시되고, 봇의 확인 메시지도 선언과 동시에 인지되었다고 알려 줍니다. 담당자를 호출하려면 정책을 고르세요. [직접 선언한 인시던트](/docs/incidents/states-and-severities#직접-선언한-인시던트) 를 참조하세요.
 - **양식이 지정할 수 있는 것.** 채널이나 그룹 채팅에서는 그곳에 있는 누구나 양식을 제출할 수 있으며, 제출한 사람으로서 그 사람의 권한으로 제출됩니다. 인시던트나 이벤트는 그 권한으로 만들어지고 그 사람의 작업으로 기록됩니다. 그 사람이 읽을 수 없는 모니터, 온콜 정책, 레이블, 심각도, 상태, 또는 다른 프로젝트의 것은 프로젝트에 없는 것처럼 거부되며 아무것도 만들어지지 않습니다. 봇은 "One of the values you picked ... is not available in this project any more. Please pick it again." 라고 응답합니다.
 
-인시던트, 경고, 에피소드의 **Execute On-Call Policy** 도 같은 방식으로 작동합니다. 온콜 정책을 실행할 권한 ( **프로젝트 소유자**, **프로젝트 관리자**, **프로젝트 구성원**, **온콜 관리자**, **온콜 구성원**, 또는 사용자 지정 역할의 **Execute On-Call Policies** ) 과 해당 인시던트, 경고, 에피소드를 읽을 권한이 필요하며, 그 사람이 읽을 수 있는 활성 온콜 정책이 제공됩니다. 누군가 이미 인지했더라도, 그중 누군가 응답하거나 인시던트, 경고, 에피소드가 해결될 때까지 정책의 사람들을 호출하며, 카드의 목록 아래에도 그렇게 표시됩니다. 카드에서 모니터나 온콜 정책을 볼 때도 버튼을 누른 사람으로서 읽습니다.
+인시던트, 경고, 에피소드의 **Execute On-Call Policy** 도 같은 방식으로 작동합니다. 온콜 정책을 실행할 권한 ( **프로젝트 소유자**, **프로젝트 관리자**, **프로젝트 구성원**, **온콜 관리자**, **온콜 구성원**, 또는 사용자 지정 역할의 **Execute On-Call Policies** ) 과 해당 인시던트, 경고, 에피소드를 읽을 권한이 필요하며, 그 사람이 읽을 수 있는 활성 온콜 정책이 제공되며, 하나 이상을 선택할 수 있습니다. 누군가 이미 인지했더라도, 선택한 각 정책은 그중 누군가 응답하거나 인시던트, 경고, 에피소드가 해결될 때까지 자기 사람들을 호출하며, 카드의 목록 아래에도 그렇게 표시됩니다. 시작할 수 없는 정책이 있어도 나머지는 시작되며, 답장이 그 정책과 이유를 알려 줍니다. 카드에서 모니터나 온콜 정책을 볼 때도 버튼을 누른 사람으로서 읽습니다.
 
 ## Microsoft Teams 에서 누군가 호출하기
 

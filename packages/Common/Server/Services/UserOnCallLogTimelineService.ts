@@ -40,7 +40,7 @@ import {
   OnCallPageChannel,
   OnCallPageNotificationEvent,
   getOnCallPageChannelsOf,
-  isOnCallPageNotificationOut,
+  isOnCallPageNotificationOutOrSending,
 } from "../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import OnCallPageTiming, {
   OnCallPageStartMoment,
@@ -314,7 +314,7 @@ export class Service extends DatabaseService<Model> {
    * notifications that went out with it, and one that goes out later - a
    * call ten minutes on, by the person's own On-Call Rules - or that could
    * not be sent at all is an entry of its own. So does the run's Execution
-   * Timeline, on the page's step ("Notified Via").
+   * Timeline, on the page's step ("Notified Via"), once a provider takes it.
    */
   @CaptureSpan()
   protected override async onCreateSuccess(
@@ -339,12 +339,17 @@ export class Service extends DatabaseService<Model> {
 
     await this.refreshStepNotificationChannels([createdItem]);
 
+    /*
+     * Written as it is handed to its sender (Sending), it is told of then,
+     * as a page under way (OnCallPageChannel): what becomes of it is told
+     * as its provider answers (onUpdateSuccess).
+     */
     if (createdItem.status === UserNotificationStatus.Error) {
       await this.addNotificationToFeed(
         createdItem,
         OnCallPageNotificationEvent.Failed,
       );
-    } else if (isOnCallPageNotificationOut(createdItem.status)) {
+    } else if (isOnCallPageNotificationOutOrSending(createdItem.status)) {
       await this.addNotificationToFeed(
         createdItem,
         OnCallPageNotificationEvent.SentLater,

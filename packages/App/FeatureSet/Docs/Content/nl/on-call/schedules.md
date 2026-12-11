@@ -35,7 +35,7 @@ flowchart TB
     carol -->|"terug naar de eerste"| alice
 ```
 
-**Wie wisselen elkaar af?** is optioneel. Laat u het leeg, dan begint het schema zonder lagen: het zet niemand van dienst totdat u op de pagina **Lagen** ervan een laag toevoegt. De vraag wordt alleen gesteld aan wie lagen mag toevoegen.
+**Wie wisselen elkaar af?** is optioneel. Laat u het leeg, dan begint het schema zonder lagen: het zet niemand van dienst totdat u op de pagina **Lagen** ervan een laag toevoegt. Die pagina opent met **Layer 1** klaar om in te vullen, en er wordt niets opgeslagen totdat u op **Wijzigingen opslaan** klikt. De vraag wordt alleen gesteld aan wie lagen mag toevoegen.
 
 Al het andere staat onder **Meer velden**, ingeklapt tot u het opent:
 
@@ -68,11 +68,11 @@ flowchart TB
 | Veld | Wat het instelt |
 | --- | --- |
 | **Laagnaam** | Wat de laag dekt, zoals "Primair op werkdagen". |
-| **Rotatie begint op** | De datum en tijd waarop de rotatie van de laag begint. |
-| **Wissel elke** | Hoe vaak de dienst overgaat naar de volgende persoon in de laag. |
-| **Tijd van eerste overdracht** | De eerste overdracht aan de volgende persoon, bij of na het begin. Latere overdrachten volgen elk rotatie-interval. |
-| **Beperkingen** | De uren waarop de laag dienst heeft (**Actieve uren**): **Geen beperkingen**, **Specifieke tijdstippen van de dag** of **Specifieke tijdstippen van de week**, in de tijdzone van het schema. Daarbuiten nemen lagere lagen het over. |
+| **Ritme** | Hoe lang elke beurt duurt: **Dagelijks**, **Wekelijks** of **Aangepast**, in te stellen onder **Wissel elke**. |
+| **Overdrachtsdag en -tijd** | Wanneer elke beurt naar de volgende persoon gaat: een dag en een tijd voor beurten die in weken tellen, anders alleen de **Overdrachtstijd**. |
+| **Actieve uren** | De uren waarop de laag dienst heeft, in de tijdzone van het schema: **24/7**, **Kantooruren (ma–vr, 9:00–17:00)**, **Werkavonden & weekenden**, **Alleen werkdagen** of **Aangepast**, voor **Specifieke tijdstippen van de dag** of **Specifieke tijdstippen van de week**. Daarbuiten nemen lagere lagen het over. |
 | **Feestdagen** | Een feestdagenagenda op de feestdagen waarvan de laag vrij is, of **Geen: ook op feestdagen van dienst**. Zie [Feestdagen](#feestdagen). |
+| **Ingangsdatum** | Onder **Meer velden**: wanneer de eerste persoon in de laag dienst krijgt. |
 
 Een venster van **Specifieke tijdstippen van de week** loopt van de dag en tijd onder **Van:** tot de dag en tijd onder **Tot:**, en de dagen die het toont, zijn de dagen waarop het dienst heeft. Een venster waarvan de tijden op andere dagen vallen dan waarmee het is opgeslagen, zoals een venster dat via de API is geschreven met tijden die op andere dagen zijn gedateerd, of een venster dat is opgeslagen voordat de tijdzone van zijn schema veranderde, is op zijn laag gemarkeerd met **Actieve uren te controleren** en zegt eronder als welke dagen het is opgeslagen. Het blijft dienst hebben op de getoonde dagen, en **Wijzigingen opslaan** houdt het daar: kies de dagen die u bedoelt voordat u opslaat.
 
@@ -91,7 +91,7 @@ Wijzigingen in wie elkaar afwisselt, wachten tot u ze opslaat, zodat u er meerde
 
 Als iemand anders de lagen heeft gewijzigd nadat u de pagina opende, worden uw wijzigingen niet over die van hen heen opgeslagen. De balk meldt dat, en **Lagen opnieuw laden** toont de lagen zoals ze nu zijn, zodat u uw wijzigingen opnieuw kunt aanbrengen. Een laag die u met **Laag toevoegen** toevoegt, en een wijziging in de instellingen van een laag, wachten ook op **Wijzigingen opslaan**.
 
-Elke persoon houdt overal één kleur, zodat u hem of haar in één oogopslag kunt volgen: in elke laag, in het uiteindelijke schema en de overrides ervan, en op de **Tijdlijn van bereikbaarheidsschema's**.
+Elke persoon heeft een eigen kleur, zodat u hem of haar in één oogopslag kunt volgen: in elke laag, in het uiteindelijke schema en de overrides ervan, en op de **Tijdlijn van bereikbaarheidsschema's**. In een schema met maximaal acht personen hebben geen twee dezelfde kleur, en als u iemand toevoegt, verandert de kleur van de anderen nooit.
 
 ## Als iemand afwezig is
 

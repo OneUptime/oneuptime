@@ -50,6 +50,17 @@ export enum WorkspaceLiveMessageKind {
    * (WorkspaceRecordAnnouncementCard).
    */
   RecordAnnouncement = "RecordAnnouncement",
+  /*
+   * The topic of a channel OneUptime created for a record - Slack's channel
+   * topic, Mattermost's channel header, a Matrix room's topic - which says
+   * the record's severity, state, Incident Commander and title, and is
+   * changed as they change (WorkspaceChannelTopic, #13788). A row of this
+   * kind is a channel's topic, not a message: its message id is empty, and
+   * messageData.topic is the topic OneUptime last gave the channel. A topic
+   * that says anything else was set by somebody in the channel, and is left
+   * as they set it.
+   */
+  ChannelTopic = "ChannelTopic",
 }
 
 // How an on-call policy run's message told the run's ending, the first time.
@@ -113,6 +124,36 @@ export interface WorkspaceLiveMessageData {
    * needed when Microsoft Teams edits or reposts it.
    */
   parentMessageId?: string | undefined;
+  /*
+   * A record's channel topic (WorkspaceLiveMessageKind.ChannelTopic): the
+   * topic OneUptime last gave the channel, as the workspace was sent it.
+   */
+  topic?: string | undefined;
+  /*
+   * A record's Created card (RecordAnnouncement): what it showed of who is
+   * on the record and what it came from as it was first posted - its
+   * owners, roles, linked alerts (WorkspaceCreatedCardFacts). A message
+   * held back until the card was out is not posted when the card showed
+   * everything it says. Never changed by an edit of the card. Absent from
+   * a card posted before cards showed them.
+   */
+  createdCardFacts?: Array<string> | undefined;
+  /*
+   * A record's Created card: the state its last edit showed
+   * (WorkspaceRecordAnnouncementCard), so an edit for a change of its
+   * owners or roles shows the same state, buttons and all.
+   */
+  cardState?: WorkspaceLiveMessageCardState | undefined;
+}
+
+// The state a record's Created card shows, as its last edit was told it.
+export interface WorkspaceLiveMessageCardState {
+  stateName?: string | undefined;
+  stateEmoji?: string | undefined;
+  isAcknowledged?: boolean | undefined;
+  isResolved?: boolean | undefined;
+  isOngoing?: boolean | undefined;
+  isEnded?: boolean | undefined;
 }
 
 // Where in a workspace a live message sits.
@@ -183,6 +224,17 @@ export default class WorkspaceLiveMessageKey {
     recordId: ObjectID,
   ): string {
     return `${WorkspaceLiveMessageKind.RecordAnnouncement}:${recordType}:${recordId.toString().toLowerCase()}`;
+  }
+
+  /*
+   * The topics of a record's own channels: one key per record, a row per
+   * channel (WorkspaceChannelTopic).
+   */
+  public static forChannelTopic(
+    recordType: WorkspaceLiveMessageAnnouncementRecordType,
+    recordId: ObjectID,
+  ): string {
+    return `${WorkspaceLiveMessageKind.ChannelTopic}:${recordType}:${recordId.toString().toLowerCase()}`;
   }
 
   /*

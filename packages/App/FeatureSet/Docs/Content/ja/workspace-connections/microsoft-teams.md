@@ -119,6 +119,8 @@ SLO のルールは、エラーバジェットポリシーの変化を投稿し�
 
 チャネルとチャットは読みやすいままです。それぞれの更新は一度だけ投稿され、レコードの最初の状態は、そのレコードを知らせるカードの中にあり、別のカードにはなりません。オンコールポリシーの実行はひとつのカードで、エスカレーションが進むにつれて編集されます。誰が呼び出されたか、何回どの方法で呼び出されたか、誰が呼び出されなかったかとその理由、そして誰が確認したかが示されます。新しいカードが投稿されるのは、誰かが対応しなければならないときだけです。つまり、あるエスカレーションルールが誰にも届かなかったときか、誰も確認しないまま実行が終わったときです。レコードの所有者やステータスページの購読者に通知したことは、OneUptime のレコードのフィードに残ります。
 
+The card that announces an incident, an alert, an episode or a scheduled maintenance event also says who is on it, above its buttons: who owns it and, for an incident, who holds which incident role, the alerts linked to it and the alert incident rule that declared it. It is edited when one of them changes. What the record starts with is said there, not again in cards of their own: an incident declared from an alert, with an owner rule and an Incident Commander, is one card in its channel or chat, not one each for the alert, the owners and the role. A role, an owner or an alert that comes later is posted as an update. The record's feed in OneUptime keeps an entry for each.
+
 **プロジェクト設定** > **ワークスペース** > **Microsoft Teams** には、OneUptime がチームで見られるチャネルと、追加されたチャットが表示され、それぞれの横に **テストを送信** があります。チャットは、Microsoft Teams でそのチャットに OneUptime アプリが追加されると表示されます。 **チャットを更新** で新しいチャットとその現在の名前を取り込みます。
 
 通知ルールはチームが所有できます。**その他の項目** にある **担当チーム** で選んだチームだけにルールを任せられます。編集・削除できるのはそのチームのメンバーとプロジェクト管理者だけで、ルールを閲覧できるほかの人には読み取り専用で表示されます。[チームが所有するルール](/docs/permissions/index#チームが所有するルール) を参照してください。
@@ -225,7 +227,7 @@ OneUptime ボットに `incident` または `maintenance` と入力すると、�
 - **インシデントが始まる状態。** カードから宣言したインシデントは、OneUptime で宣言したインシデントと同じく、手動で宣言したものとして扱われます。手動で宣言したインシデントを確認済みの状態で始めるプロジェクトでは、オンコールポリシーが選ばれていなければインシデントは確認済みの状態で始まるため、誰も呼び出しません。カードのオンコールポリシーの下にその旨が表示され、ボットの確認メッセージでも、宣言と同時に確認済みになったことが伝えられます。担当者を呼び出すには、ポリシーを選んでください。[手動で宣言したインシデント](/docs/incidents/states-and-severities#手動で宣言したインシデント) を参照してください。
 - **フォームで指定できるもの。** チャネルやグループチャットでは、そこにいる誰でもフォームを送信でき、送信した人として、その人自身の権限で送信されます。インシデントやイベントはその権限で作成され、その人の操作として記録されます。その人が読めないモニター、オンコールポリシー、ラベル、重大度、ステータス、または別のプロジェクトのものは、プロジェクトにないものとして拒否され、何も作成されません。ボットは "One of the values you picked ... is not available in this project any more. Please pick it again." と返します。
 
-インシデント、アラート、エピソードの **Execute On-Call Policy** も同じように動作します。オンコールポリシーを実行する権限 ( **プロジェクト所有者**、 **プロジェクト管理者**、 **プロジェクトメンバー**、 **オンコール管理者**、 **オンコールメンバー**、またはカスタムロールの **Execute On-Call Policies** ) と、そのインシデント、アラート、エピソードを読む権限が必要で、その人が読める有効なオンコールポリシーが提示されます。誰かがすでに確認していても、担当者の誰かが応答するかインシデント、アラート、エピソードが解決されるまで、ポリシーの担当者を呼び出し、カードのリストの下にもそう表示されます。カードからモニターやオンコールポリシーを表示するときも、ボタンを押した人として読み取ります。
+インシデント、アラート、エピソードの **Execute On-Call Policy** も同じように動作します。オンコールポリシーを実行する権限 ( **プロジェクト所有者**、 **プロジェクト管理者**、 **プロジェクトメンバー**、 **オンコール管理者**、 **オンコールメンバー**、またはカスタムロールの **Execute On-Call Policies** ) と、そのインシデント、アラート、エピソードを読む権限が必要で、その人が読める有効なオンコールポリシーが提示され、1 つ以上を選択できます。誰かがすでに確認していても、選択した各ポリシーは、担当者の誰かが応答するかインシデント、アラート、エピソードが解決されるまで、自身の担当者を呼び出し、カードのリストの下にもそう表示されます。開始できないポリシーがあっても他のポリシーは開始され、返信がそのポリシーと理由を伝えます。カードからモニターやオンコールポリシーを表示するときも、ボタンを押した人として読み取ります。
 
 ## Microsoft Teams から誰かを呼び出す
 

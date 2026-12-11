@@ -324,16 +324,54 @@ describe("the step keeps the channels its page went out by", () => {
     expect(channelsOf()).toEqual([OnCallPageChannel.SMS]);
 
     // The person's own On-Call Rules call them ten minutes on.
-    notify({
+    const call: NotificationRow = notify({
       channel: OnCallPageChannel.Call,
       status: UserNotificationStatus.Sending,
     });
+    await refresh();
+
+    // Handed to Twilio, with no answer yet: not out until it takes the call.
+    expect(channelsOf()).toEqual([OnCallPageChannel.SMS]);
+
+    call.status = UserNotificationStatus.Sent;
     await refresh();
 
     expect(channelsOf()).toEqual([
       OnCallPageChannel.Call,
       OnCallPageChannel.SMS,
     ]);
+  });
+
+  /*
+   * REGRESSION (#13776): the step listed a notification still being sent as
+   * one that had reached the person, so for a moment it - and Who Was Told,
+   * which reads it - said the page reached Nitin by email, and then took it
+   * back when the email could not be sent. A notification is listed once
+   * its provider takes it, never before.
+   */
+  test("a notification still being sent is not listed until its provider takes it, and one that then fails never is", async () => {
+    const sms: NotificationRow = notify({
+      channel: OnCallPageChannel.SMS,
+      status: UserNotificationStatus.Sending,
+    });
+    const email: NotificationRow = notify({
+      channel: OnCallPageChannel.Email,
+      status: UserNotificationStatus.Sending,
+    });
+
+    // Both handed to their senders as the page goes out: none out yet.
+    await refresh();
+    expect(channelsOf()).toEqual([]);
+
+    // Twilio takes the SMS.
+    sms.status = UserNotificationStatus.Sent;
+    await refresh();
+    expect(channelsOf()).toEqual([OnCallPageChannel.SMS]);
+
+    // The mail server refuses the email.
+    email.status = UserNotificationStatus.Error;
+    await refresh();
+    expect(channelsOf()).toEqual([OnCallPageChannel.SMS]);
   });
 
   test("a notification that could not be sent does not add its channel", async () => {
@@ -574,10 +612,10 @@ describe("how it reads and writes", () => {
     const first: Promise<void> = refresh();
     await firstRead;
 
-    // Meanwhile the email goes out, and its own refresh starts.
+    // Meanwhile the email goes out - its mail server takes it - and its own refresh starts.
     notify({
       channel: OnCallPageChannel.Email,
-      status: UserNotificationStatus.Sending,
+      status: UserNotificationStatus.Sent,
     });
     const second: Promise<void> = refresh();
 
@@ -695,7 +733,7 @@ describe("the notification's own hooks keep it", () => {
     );
   }
 
-  test("written: its step's list is worked out again - the way a channel joins it", async () => {
+  test("written: its step's list is worked out again", async () => {
     await created(
       delivery({
         step: STEP,

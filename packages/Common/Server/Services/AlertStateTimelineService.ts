@@ -2,6 +2,7 @@ import ProjectMilestoneService from "./ProjectMilestoneService";
 import ActivationMilestone from "../../Types/Analytics/ActivationMilestone";
 import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
 import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
+import WorkspaceChannelTopic from "../Utils/Workspace/WorkspaceChannelTopic";
 import FormFollowUp from "../Utils/Form/FormFollowUp";
 import FormTargetType from "../../Types/Form/FormTargetType";
 import CreateBy from "../Types/Database/CreateBy";
@@ -680,6 +681,12 @@ export class Service extends ProjectReferencesService<AlertStateTimeline> {
         stateEmoji: stateEmoji,
         isAcknowledged: isAcknowledged,
         isResolved: isResolvedState,
+      });
+
+      // And what its channels' topic says (WorkspaceChannelTopic, #13788).
+      WorkspaceChannelTopic.refreshInBackground({
+        recordType: WorkspaceLiveMessageAnnouncementRecordType.Alert,
+        recordId: createdItem.alertId,
       });
 
       /*

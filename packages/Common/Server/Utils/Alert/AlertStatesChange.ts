@@ -55,6 +55,7 @@ import StateChangeFeedEmoji from "../StateChangeFeedEmoji";
 import StateChangeLock from "../StateChangeLock";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import WorkspaceRecordAnnouncementCard from "../Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
+import WorkspaceChannelTopic from "../Workspace/WorkspaceChannelTopic";
 
 /*
  * ALERTS MOVED INTO ONE STATE TOGETHER, BY ONEUPTIME (issue #12329).
@@ -1026,6 +1027,17 @@ export default class AlertStatesChange {
         alertIds: alertIds,
       });
     });
+
+    /*
+     * And what their channels' topics say, a few at a time, once each has
+     * settled (WorkspaceChannelTopic, #13788).
+     */
+    for (const alertId of alertIds) {
+      WorkspaceChannelTopic.refreshInBackground({
+        recordType: WorkspaceLiveMessageAnnouncementRecordType.Alert,
+        recordId: alertId,
+      });
+    }
 
     await this.quietly(data.projectId, null, () => {
       return this.tellFormFollowers({

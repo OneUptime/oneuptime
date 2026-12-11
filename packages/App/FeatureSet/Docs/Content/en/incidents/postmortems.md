@@ -41,6 +41,8 @@ Open the incident, then click **Postmortem** under **Investigation** in its side
 
 Click into the postmortem, under the facts, and type. Select words to format them: a menu over them, or under them on a touch screen, offers **Bold**, **Italic**, **Strikethrough**, **Code** and **Link**. Headings, lists, task lists, tables and quotes are blocks. Type `/` to add a block: **Incident Timeline** puts in the incident's state changes and notes as a table, oldest first, and **Postmortem Sections** the sections a postmortem answers, from the summary to the lessons learned, each with a line that says what goes there. While the postmortem is empty, **Start with**, under it, offers the same, and a template or a draft by OneUptime AI: see [Start from a template or an AI draft](#start-from-a-template-or-an-ai-draft).
 
+To follow a link, click it: a card under it shows where it goes, and clicking the address opens it in a new tab. Beside the address, **Edit Link** changes where it goes and **Remove Link** leaves its words as plain text. Ctrl+click (⌘+click on a Mac) or a middle click opens a link at once, as does Alt+Enter (⌥↵ on a Mac) with the cursor in it. Anyone who can only read the postmortem opens a link with a click.
+
 ### Write it together
 
 Everyone who has the postmortem open can write it at the same time: each edit shows for the others as it is typed, with the writer's cursor and name. The card's header shows who else has it open, and whether your edits are kept: **Saving…**, then **Saved**.

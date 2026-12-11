@@ -27,6 +27,8 @@ import IncidentRoleFeedText, {
 import FindBy from "../Types/Database/FindBy";
 import CountBy from "../Types/Database/CountBy";
 import PositiveNumber from "../../Types/PositiveNumber";
+import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
+import WorkspaceChannelTopic from "../Utils/Workspace/WorkspaceChannelTopic";
 import { applyIncidentEpisodeRelatedRecordPrivacyFilter } from "../Utils/IncidentEpisode/IncidentEpisodePrivacyFilter";
 
 /*
@@ -207,6 +209,9 @@ export class Service extends ProjectReferencesService<Model> {
         projectId: item.projectId!,
         props: props,
       });
+
+      // Nobody leads it now, or somebody else: its channels' topic says so.
+      this.refreshChannelTopic(item.incidentEpisodeId);
     }
 
     return onDelete;
@@ -254,6 +259,9 @@ export class Service extends ProjectReferencesService<Model> {
       }).catch((error: Error) => {
         logger.error(error);
       });
+
+      // Its new Incident Commander, in its channels' topic.
+      this.refreshChannelTopic(incidentEpisodeId);
     }
 
     return createdItem;
@@ -419,10 +427,30 @@ export class Service extends ProjectReferencesService<Model> {
         }).catch((error: Error) => {
           logger.error(error);
         });
+
+        // A role handed on, in its channels' topic.
+        this.refreshChannelTopic(change.incidentEpisodeId);
       }
     }
 
     return await super.onUpdateSuccess(onUpdate, updatedItemIds);
+  }
+
+  /*
+   * The topic of the episode's channels names who holds the primary
+   * incident role on it - its Incident Commander - and changes when that
+   * does, as an incident's does (IncidentMemberService,
+   * WorkspaceChannelTopic, #13788). Never throws.
+   */
+  private refreshChannelTopic(incidentEpisodeId: ObjectID | undefined): void {
+    if (!incidentEpisodeId) {
+      return;
+    }
+
+    WorkspaceChannelTopic.refreshInBackground({
+      recordType: WorkspaceLiveMessageAnnouncementRecordType.IncidentEpisode,
+      recordId: incidentEpisodeId,
+    });
   }
 
   /*

@@ -108,6 +108,8 @@ Mattermost には、OneUptime からあなたを案内できるサインイン�
 
 ルールが作成するチャネルには、そのレコードの名前が付きます。インシデント INC-42 は `inc-42` になります。Mattermost で使えるのは英小文字、数字、`-` と `_` で、64 文字までです。先頭と末尾は英字か数字でなければなりません。ルールのフォームには入力に合わせて名前が表示されます。同じ名前のチャネルがすでにある場合 (アーカイブ済みのチャネルなど)、OneUptime は `-2`、`-3` のように番号を付けます。非公開のインシデント、アラート、エピソードには非公開のチャネルが作成されます。
 
+A channel a rule creates for an incident, alert, episode or maintenance event says where the record stands in its header, as a Slack channel says it in its topic: see [Channel topics](/docs/workspace-connections/slack#channel-topics). Mattermost notes each change of the header in the channel. To leave the header to people, turn off **チャネルヘッダーを最新に保つ** under **その他の項目** in the rule's **送信先** step.
+
 既存のチャネルに投稿するには、チャネルのアドレスに表示されるとおりの名前 (例: `chat.example.com/team/channels/incidents` なら `incidents`) か、その表示名を入力します。OneUptime は公開チャネルに初めて投稿するときに自分で参加します。非公開チャネルには、ルールが投稿する前に Mattermost でボットを追加してください。ボットが複数のチームに参加している場合は、ルールでチャネルがあるチームも選びます。[複数のチーム](#複数のチーム) を参照してください。
 
 ルールのチャネルに人が参加するときは、その人が接続した Mattermost アカウントが使われ、それがなければその人のメールアドレスを持つ Mattermost アカウントが使われます。後者は、サーバーがボットにメールアドレスを表示する場合に限ります ( **System Console** > **Site Configuration** > **Users and Teams** > **Show Email Address** )。OneUptime は、追加できなかった人の名前を、チャネル内の 1 つのメッセージで、アカウントを接続するリンクとともに示します。
