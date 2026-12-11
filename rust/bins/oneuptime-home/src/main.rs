@@ -224,6 +224,17 @@ mod tests {
         let stopped = handle.await??;
         assert!(stopped.starts_with("stopped 127.0.0.1:"));
 
+        // Missing *_FILE secret fails cleanly
+        let mut bad_secret_env =
+            EnvSource::from_pairs([("DATABASE_PASSWORD_FILE", "/nonexistent/secret.txt")]);
+        assert!(run_home_cli_with_shutdown(
+            ["oneuptime-home", "--check-config"],
+            &mut bad_secret_env,
+            shutdown.clone()
+        )
+        .await
+        .is_err());
+
         // Invalid bind address returns error cleanly
         let mut bad_env = EnvSource::from_pairs([("BIND_HOST", "256.256.256.256")]);
         assert!(run_home_cli_with_shutdown(

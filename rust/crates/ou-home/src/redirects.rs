@@ -123,12 +123,11 @@ pub fn location_preserving_query(uri: &Uri, target: &str) -> String {
 /// Builds an HTTP redirect response (`301` or `302`) preserving the original query string.
 pub fn redirect_preserving_query(uri: &Uri, target: &str, status: StatusCode) -> Response {
     let location = location_preserving_query(uri, target);
-    let mut resp = Response::builder().status(status);
+    let mut resp = status.into_response();
     if let Ok(val) = HeaderValue::from_str(&location) {
-        resp = resp.header(header::LOCATION, val);
+        resp.headers_mut().insert(header::LOCATION, val);
     }
-    resp.body(axum::body::Body::empty())
-        .unwrap_or_else(|_| status.into_response())
+    resp
 }
 
 #[cfg(test)]
@@ -189,6 +188,10 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("/enterprise/demo?utm_source=ads&gclid=123")
         );
+        // Header value containing CR/LF is safely omitted without failing
+        let bad_loc = redirect_preserving_query(&uri_plain, "/bad\r\nheader", StatusCode::FOUND);
+        assert_eq!(bad_loc.status(), StatusCode::FOUND);
+        assert!(bad_loc.headers().get(header::LOCATION).is_none());
         Ok(())
     }
 }

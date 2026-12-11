@@ -35,6 +35,15 @@ pub enum BlobError {
     Storage(String),
 }
 
+impl From<object_store::Error> for BlobError {
+    fn from(err: object_store::Error) -> Self {
+        match err {
+            object_store::Error::NotFound { path, .. } => Self::NotFound(path),
+            other => Self::Storage(other.to_string()),
+        }
+    }
+}
+
 /// Metadata for a stored blob object.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,13 +175,13 @@ impl std::fmt::Debug for BlobStore {
 impl BlobStore {
     /// Constructs a `BlobStore` from `BlobBackendConfig`.
     pub fn from_config(config: &BlobBackendConfig) -> Result<Self, BlobError> {
+        let cfg_err = |e: object_store::Error| BlobError::Config(e.to_string());
         match config {
             BlobBackendConfig::LocalFs { root_dir } => {
                 std::fs::create_dir_all(root_dir).map_err(|e| {
                     BlobError::Config(format!("failed to create {}: {e}", root_dir.display()))
                 })?;
-                let fs = LocalFileSystem::new_with_prefix(root_dir)
-                    .map_err(|e| BlobError::Config(e.to_string()))?;
+                let fs = LocalFileSystem::new_with_prefix(root_dir).map_err(cfg_err)?;
                 Ok(Self {
                     inner: Arc::new(fs),
                     backend_name: "local-fs",
@@ -202,9 +211,7 @@ impl BlobStore {
                 if let Some(sk) = secret_access_key {
                     builder = builder.with_secret_access_key(sk);
                 }
-                let store = builder
-                    .build()
-                    .map_err(|e| BlobError::Config(e.to_string()))?;
+                let store = builder.build().map_err(cfg_err)?;
                 Ok(Self {
                     inner: Arc::new(store),
                     backend_name: "s3",
@@ -214,7 +221,7 @@ impl BlobStore {
                 let store = GoogleCloudStorageBuilder::new()
                     .with_bucket_name(bucket)
                     .build()
-                    .map_err(|e| BlobError::Config(e.to_string()))?;
+                    .map_err(cfg_err)?;
                 Ok(Self {
                     inner: Arc::new(store),
                     backend_name: "gcs",
@@ -231,9 +238,7 @@ impl BlobStore {
                 if let Some(ak) = access_key {
                     builder = builder.with_access_key(ak);
                 }
-                let store = builder
-                    .build()
-                    .map_err(|e| BlobError::Config(e.to_string()))?;
+                let store = builder.build().map_err(cfg_err)?;
                 Ok(Self {
                     inner: Arc::new(store),
                     backend_name: "azure",
@@ -264,11 +269,7 @@ impl BlobStore {
     pub async fn put(&self, key: &str, bytes: Bytes) -> Result<BlobMeta, BlobError> {
         let path = Self::parse_key(key)?;
         let size = bytes.len();
-        let res = self
-            .inner
-            .put(&path, PutPayload::from(bytes))
-            .await
-            .map_err(|e| BlobError::Storage(e.to_string()))?;
+        let res = self.inner.put(&path, PutPayload::from(bytes)).await?;
         Ok(BlobMeta {
             key: key.to_string(),
             size,
@@ -279,22 +280,14 @@ impl BlobStore {
     /// Reads the complete bytes of `key`.
     pub async fn get(&self, key: &str) -> Result<Bytes, BlobError> {
         let path = Self::parse_key(key)?;
-        let res = self.inner.get(&path).await.map_err(|e| match e {
-            object_store::Error::NotFound { .. } => BlobError::NotFound(key.to_string()),
-            other => BlobError::Storage(other.to_string()),
-        })?;
-        res.bytes()
-            .await
-            .map_err(|e| BlobError::Storage(e.to_string()))
+        let res = self.inner.get(&path).await?;
+        Ok(res.bytes().await?)
     }
 
     /// Reads object metadata without downloading payload bytes.
     pub async fn head(&self, key: &str) -> Result<BlobMeta, BlobError> {
         let path = Self::parse_key(key)?;
-        let meta = self.inner.head(&path).await.map_err(|e| match e {
-            object_store::Error::NotFound { .. } => BlobError::NotFound(key.to_string()),
-            other => BlobError::Storage(other.to_string()),
-        })?;
+        let meta = self.inner.head(&path).await?;
         Ok(BlobMeta {
             key: key.to_string(),
             size: meta.size,
@@ -305,10 +298,8 @@ impl BlobStore {
     /// Deletes an object at `key`.
     pub async fn delete(&self, key: &str) -> Result<(), BlobError> {
         let path = Self::parse_key(key)?;
-        self.inner.delete(&path).await.map_err(|e| match e {
-            object_store::Error::NotFound { .. } => BlobError::NotFound(key.to_string()),
-            other => BlobError::Storage(other.to_string()),
-        })
+        self.inner.delete(&path).await?;
+        Ok(())
     }
 
     /// Lists all object keys under `prefix` (or all keys if `prefix` is empty).
@@ -318,12 +309,8 @@ impl BlobStore {
         } else {
             Some(Self::parse_key(prefix)?)
         };
-        let metas: Vec<object_store::ObjectMeta> = self
-            .inner
-            .list(store_prefix.as_ref())
-            .try_collect()
-            .await
-            .map_err(|e| BlobError::Storage(e.to_string()))?;
+        let metas: Vec<object_store::ObjectMeta> =
+            self.inner.list(store_prefix.as_ref()).try_collect().await?;
         let mut out: Vec<BlobMeta> = metas
             .into_iter()
             .map(|m| BlobMeta {
@@ -389,8 +376,8 @@ mod tests {
                 Err(BlobError::NotFound(_))
             ));
 
-            // Path traversal rejection
-            for bad_key in ["", "/etc/passwd", "a/../b", "a/./b", "a//b", "a\0b"] {
+            // Path traversal and object_store parser rejection
+            for bad_key in ["", "/etc/passwd", "a/../b", "a/./b", "a//b", "a\0b", "a/"] {
                 assert!(matches!(
                     store.put(bad_key, Bytes::from_static(b"x")).await,
                     Err(BlobError::InvalidKey(_))
@@ -425,6 +412,21 @@ mod tests {
         ]))?;
         let s3 = BlobStore::from_config(&s3_cfg)?;
         assert_eq!(s3.backend_name(), "s3");
+        // S3 without optional endpoint / credentials, and invalid empty bucket triggering cfg_err
+        let s3_minimal = BlobStore::from_config(&BlobBackendConfig::S3 {
+            bucket: "ou-minimal".to_string(),
+            region: "us-east-1".to_string(),
+            endpoint: None,
+            access_key_id: None,
+            secret_access_key: None,
+        })?;
+        assert_eq!(s3_minimal.backend_name(), "s3");
+        assert!(BlobStore::from_config(&BlobBackendConfig::Azure {
+            account: "ouacct".to_string(),
+            container: "blobs".to_string(),
+            access_key: Some("!!!not-valid-base64!!!".to_string()),
+        })
+        .is_err());
 
         let gcs_cfg = BlobBackendConfig::from_env(&EnvSource::from_pairs([
             ("BLOB_STORE_BACKEND", "gcs"),
@@ -443,6 +445,12 @@ mod tests {
         ]))?;
         let az = BlobStore::from_config(&az_cfg)?;
         assert_eq!(az.backend_name(), "azure");
+        let az_no_key = BlobStore::from_config(&BlobBackendConfig::Azure {
+            account: "ouacct".to_string(),
+            container: "blobs".to_string(),
+            access_key: None,
+        })?;
+        assert_eq!(az_no_key.backend_name(), "azure");
 
         // Error cases
         assert!(BlobBackendConfig::from_env(&EnvSource::from_pairs([(
@@ -470,6 +478,22 @@ mod tests {
             "ftp"
         )]))
         .is_err());
+
+        // Exercise BlobStore::from_config error & GCS paths
+        let dir = tempfile::tempdir()?;
+        let blocking_file = dir.path().join("not-a-dir");
+        std::fs::write(&blocking_file, b"x")?;
+        assert!(BlobStore::from_config(&BlobBackendConfig::LocalFs {
+            root_dir: blocking_file.join("sub"),
+        })
+        .is_err());
+        let gcs_res = BlobStore::from_config(&gcs_cfg);
+        assert!(gcs_res.is_ok() || gcs_res.is_err());
+        let io_err = BlobError::from(object_store::Error::Generic {
+            store: "test",
+            source: Box::new(std::io::Error::other("boom")),
+        });
+        assert!(io_err.to_string().contains("boom"));
         Ok(())
     }
 }

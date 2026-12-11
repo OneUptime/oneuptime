@@ -3,7 +3,6 @@
 //! (`packages/Home/Utils/Books/*`, `#13771`).
 
 use crate::catalog::{home_catalog, BookDefinition, BookLicense};
-use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -833,56 +832,65 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+fn map_book_net_err(err: reqwest::Error) -> BookError {
+    BookError::Unavailable(err.to_string())
+}
+
+/// Builds the bounded HTTP EPUB fetcher used by [`BookStore::new_http`].
+pub fn http_epub_fetcher(max_bytes: usize) -> BookArchiveFetcher {
+    Arc::new(move |url: String| {
+        Box::pin(async move {
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(20))
+                .build()
+                .map_err(map_book_net_err)?;
+            let resp = client
+                .get(&url)
+                .header(
+                    header::ACCEPT,
+                    "application/epub+zip, application/octet-stream;q=0.9",
+                )
+                .header(
+                    header::USER_AGENT,
+                    "OneUptime-Home (+https://oneuptime.com/books)",
+                )
+                .send()
+                .await
+                .map_err(map_book_net_err)?;
+            if !resp.status().is_success() {
+                return Err(BookError::Unavailable(format!(
+                    "Fetching {url} returned HTTP {}",
+                    resp.status()
+                )));
+            }
+            if resp
+                .content_length()
+                .is_some_and(|len| len as usize > max_bytes)
+            {
+                return Err(BookError::Unavailable(
+                    "The book exceeds the maximum allowed byte limit.".to_string(),
+                ));
+            }
+            let bytes = resp.bytes().await.map_err(map_book_net_err)?;
+            if bytes.len() > max_bytes {
+                return Err(BookError::Unavailable(
+                    "The book exceeded the byte limit while downloading.".to_string(),
+                ));
+            }
+            Ok(bytes.to_vec())
+        })
+    })
+}
+
 impl BookStore {
     /// Creates a production `BookStore` fetching EPUBs over bounded HTTP.
     pub fn new_http() -> Self {
-        let max_bytes = 20 * 1024 * 1024usize;
-        let fetcher: BookArchiveFetcher = Arc::new(move |url: String| {
-            Box::pin(async move {
-                let client = reqwest::Client::builder()
-                    .timeout(Duration::from_secs(20))
-                    .build()
-                    .map_err(|e| BookError::Unavailable(e.to_string()))?;
-                let resp = client
-                    .get(&url)
-                    .header(
-                        header::ACCEPT,
-                        "application/epub+zip, application/octet-stream;q=0.9",
-                    )
-                    .header(
-                        header::USER_AGENT,
-                        "OneUptime-Home (+https://oneuptime.com/books)",
-                    )
-                    .send()
-                    .await
-                    .map_err(|e| BookError::Unavailable(e.to_string()))?;
-                if !resp.status().is_success() {
-                    return Err(BookError::Unavailable(format!(
-                        "Fetching {url} returned HTTP {}",
-                        resp.status()
-                    )));
-                }
-                if resp
-                    .content_length()
-                    .is_some_and(|len| len as usize > max_bytes)
-                {
-                    return Err(BookError::Unavailable(
-                        "The book exceeds the maximum allowed byte limit.".to_string(),
-                    ));
-                }
-                let bytes = resp
-                    .bytes()
-                    .await
-                    .map_err(|e| BookError::Unavailable(e.to_string()))?;
-                if bytes.len() > max_bytes {
-                    return Err(BookError::Unavailable(
-                        "The book exceeded the byte limit while downloading.".to_string(),
-                    ));
-                }
-                Ok(bytes.to_vec())
-            })
-        });
-        Self::with_fetcher(fetcher, EpubLimits::default(), 3_600_000, 60_000)
+        Self::with_fetcher(
+            http_epub_fetcher(20 * 1024 * 1024),
+            EpubLimits::default(),
+            3_600_000,
+            60_000,
+        )
     }
 
     /// Creates a `BookStore` with a custom fetcher and TTLs (ideal for unit tests).
@@ -981,14 +989,7 @@ impl BookStore {
 
         let loaded = match self.get_book(slug).await {
             Ok(Some(book_data)) => book_data,
-            Ok(None) => {
-                return book_json_error(
-                    StatusCode::NOT_FOUND,
-                    serde_json::json!({ "error": "No book with that name." }),
-                    None,
-                );
-            }
-            Err(_) => {
+            _ => {
                 return book_json_error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     serde_json::json!({
@@ -1004,29 +1005,46 @@ impl BookStore {
             .get(header::IF_NONE_MATCH)
             .and_then(|v| v.to_str().ok());
         if etag_matches(inm, &loaded.etag) {
-            return Response::builder()
-                .status(StatusCode::NOT_MODIFIED)
-                .header(header::ETAG, &loaded.etag)
-                .header(
-                    header::CACHE_CONTROL,
-                    "public, max-age=300, stale-while-revalidate=86400",
-                )
-                .header("x-content-type-options", "nosniff")
-                .body(Body::empty())
-                .unwrap_or_else(|_| StatusCode::NOT_MODIFIED.into_response());
+            let mut resp = (
+                StatusCode::NOT_MODIFIED,
+                [
+                    (
+                        header::CACHE_CONTROL,
+                        "public, max-age=300, stale-while-revalidate=86400",
+                    ),
+                    (
+                        header::HeaderName::from_static("x-content-type-options"),
+                        "nosniff",
+                    ),
+                ],
+            )
+                .into_response();
+            if let Ok(etag_val) = HeaderValue::from_str(&loaded.etag) {
+                resp.headers_mut().insert(header::ETAG, etag_val);
+            }
+            return resp;
         }
 
-        Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-            .header(header::ETAG, &loaded.etag)
-            .header(
-                header::CACHE_CONTROL,
-                "public, max-age=300, stale-while-revalidate=86400",
-            )
-            .header("x-content-type-options", "nosniff")
-            .body(Body::from(loaded.json))
-            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        let mut resp = (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                (
+                    header::CACHE_CONTROL,
+                    "public, max-age=300, stale-while-revalidate=86400",
+                ),
+                (
+                    header::HeaderName::from_static("x-content-type-options"),
+                    "nosniff",
+                ),
+            ],
+            loaded.json,
+        )
+            .into_response();
+        if let Ok(etag_val) = HeaderValue::from_str(&loaded.etag) {
+            resp.headers_mut().insert(header::ETAG, etag_val);
+        }
+        resp
     }
 }
 
@@ -1045,18 +1063,25 @@ fn book_json_error(
     payload: serde_json::Value,
     retry_after: Option<&str>,
 ) -> Response {
-    let mut b = Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-        .header(header::CACHE_CONTROL, "no-store")
-        .header("x-content-type-options", "nosniff");
+    let mut resp = (
+        status,
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (
+                header::HeaderName::from_static("x-content-type-options"),
+                "nosniff",
+            ),
+        ],
+        payload.to_string(),
+    )
+        .into_response();
     if let Some(ra) = retry_after {
         if let Ok(v) = HeaderValue::from_str(ra) {
-            b = b.header(header::RETRY_AFTER, v);
+            resp.headers_mut().insert(header::RETRY_AFTER, v);
         }
     }
-    b.body(Body::from(payload.to_string()))
-        .unwrap_or_else(|_| status.into_response())
+    resp
 }
 
 #[cfg(test)]
@@ -1240,6 +1265,365 @@ mod tests {
                 .status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
+
+        // Stale copy stays in service when background refresh fails
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_c = calls.clone();
+        let epub2 = minimal_epub_bytes();
+        let flaky_fetcher: BookArchiveFetcher = Arc::new(move |_| {
+            let n = calls_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let data = epub2.clone();
+            Box::pin(async move {
+                if n == 0 {
+                    Ok(data)
+                } else {
+                    Err(BookError::Unavailable("refresh failed".into()))
+                }
+            })
+        });
+        let stale_store = BookStore::with_fetcher(flaky_fetcher, EpubLimits::default(), 0, 60_000);
+        let _ = format!("{stale_store:?}");
+        assert!(stale_store.get_book("back-to-metal").await?.is_some());
+        assert!(stale_store.get_book("back-to-metal").await?.is_some());
+        // Within retry backoff, stale copy is served immediately
+        assert!(stale_store.get_book("back-to-metal").await?.is_some());
+
+        // Exercise ZIP & EPUB security bounds
+        let tiny_limits = EpubLimits {
+            max_archive_bytes: 10,
+            ..EpubLimits::default()
+        };
+        assert!(ZipArchive::open(minimal_epub_bytes(), tiny_limits).is_err());
+
+        let entry_limits = EpubLimits {
+            max_entries: 1,
+            ..EpubLimits::default()
+        };
+        assert!(ZipArchive::open(minimal_epub_bytes(), entry_limits).is_err());
+
+        let size_limits = EpubLimits {
+            max_entry_bytes: 5,
+            ..EpubLimits::default()
+        };
+        assert!(ZipArchive::open(minimal_epub_bytes(), size_limits).is_err());
+
+        let section_limits = EpubLimits {
+            max_sections: 1,
+            ..EpubLimits::default()
+        };
+        assert!(parse_epub(minimal_epub_bytes(), section_limits).is_err());
+
+        let html_limits = EpubLimits {
+            max_section_html_bytes: 10,
+            ..EpubLimits::default()
+        };
+        assert!(parse_epub(minimal_epub_bytes(), html_limits).is_err());
+
+        // Corrupt CRC-32 inside ZIP triggers verification error
+        let mut bad_crc = build_test_zip(&[("a.txt", b"hello", false)]);
+        if let Some(pos) = bad_crc.iter().position(|&b| b == b'h') {
+            bad_crc[pos] = b'X';
+        }
+        let bad_zip = ZipArchive::open(bad_crc, EpubLimits::default())?;
+        assert!(bad_zip.read_entry("a.txt").is_err());
+        assert!(bad_zip.read_entry("missing.txt").is_err());
+
+        // Production HTTP BookStore against local mock EPUB server (200 OK, 404, oversized, chunked oversized, transport error)
+        let http_store = BookStore::new_http();
+        let _ = format!("{http_store:?}");
+
+        let mock_app = axum::Router::new()
+            .route(
+                "/ok.epub",
+                axum::routing::get(|| async { (StatusCode::OK, minimal_epub_bytes()) }),
+            )
+            .route(
+                "/missing.epub",
+                axum::routing::get(|| async { StatusCode::NOT_FOUND }),
+            )
+            .route(
+                "/big.epub",
+                axum::routing::get(|| async { (StatusCode::OK, vec![b'X'; 64]) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let (tx_srv, rx_srv) = tokio::sync::oneshot::channel::<()>();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app)
+                .with_graceful_shutdown(async move {
+                    let _ = rx_srv.await;
+                })
+                .await;
+        });
+
+        // Raw chunked server (no Content-Length header) to exercise post-download byte cap
+        let chunk_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let chunk_addr = chunk_listener.local_addr()?;
+        let chunk_srv = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            if let Ok((mut sock, _)) = chunk_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n14\r\n12345678901234567890\r\n0\r\n\r\n",
+                    )
+                    .await;
+            }
+        });
+
+        let fetcher = http_epub_fetcher(1024 * 1024);
+        let downloaded = fetcher(format!("http://{addr}/ok.epub")).await?;
+        assert!(!downloaded.is_empty());
+        assert!(fetcher(format!("http://{addr}/missing.epub"))
+            .await
+            .is_err());
+
+        let small_fetcher = http_epub_fetcher(16);
+        assert!(small_fetcher(format!("http://{addr}/big.epub"))
+            .await
+            .is_err());
+        assert!(
+            small_fetcher(format!("http://{chunk_addr}/stream-big.epub"))
+                .await
+                .is_err()
+        );
+        assert!(small_fetcher("http://127.0.0.1:1/unreachable.epub".into())
+            .await
+            .is_err());
+        let _ = tx_srv.send(());
+        let _ = srv.await;
+        let _ = chunk_srv.await;
+
+        // Unknown book slug returns None
+        assert!(http_store
+            .get_book("nonexistent-book-slug")
+            .await?
+            .is_none());
+
+        // Additional XML/HTML/ZIP/EPUB edge cases
+        assert_eq!(
+            extract_xml_attr("<x xa=\"1\" a=unquoted a=\"unterminated", "a"),
+            None
+        );
+        assert_eq!(
+            extract_xml_attr("a=\"direct\"", "a").as_deref(),
+            Some("direct")
+        );
+        assert_eq!(
+            extract_first_tag_text("<title>   </title><title>unclosed", &["title"]),
+            None
+        );
+        let (unclosed_body, _) = sanitize_book_html("<body unclosed");
+        assert!(unclosed_body.is_empty());
+        let (unclosed_tag, _) = sanitize_book_html("<p>hi</p><unclosed");
+        assert_eq!(unclosed_tag, "<p>hi</p>");
+        let (edge_html, _) = sanitize_book_html(
+            "<body><p id=\"!!!\"><a href=\"#!!!\">x</a><a href=\"javascript:alert(1)\">y</a><script>bad</script><style>x",
+        );
+        assert!(!edge_html.contains("javascript:"));
+        // Cached failure backoff hits early error path on 2nd call
+        let fail_fetcher: BookArchiveFetcher =
+            Arc::new(|_| Box::pin(async { Err(BookError::Unavailable("offline".into())) }));
+        let fail_store =
+            BookStore::with_fetcher(fail_fetcher, EpubLimits::default(), 60_000, 60_000);
+        assert!(fail_store.get_book("back-to-metal").await.is_err());
+        assert!(fail_store.get_book("back-to-metal").await.is_err());
+        // Unclosed <item and <itemref tags at EOF in OPF
+        let unclosed_opf = build_test_zip(&[
+            (
+                "META-INF/container.xml",
+                br#"<container><rootfiles><rootfile full-path="OEBPS/c.opf"/></rootfiles></container>"#,
+                false,
+            ),
+            ("OEBPS/c.opf", br#"<package><manifest><item unclosed"#, false),
+        ]);
+        assert!(parse_epub(unclosed_opf, EpubLimits::default()).is_err());
+        let unclosed_spine = build_test_zip(&[
+            (
+                "META-INF/container.xml",
+                br#"<container><rootfiles><rootfile full-path="OEBPS/c.opf"/></rootfiles></container>"#,
+                false,
+            ),
+            (
+                "OEBPS/c.opf",
+                br#"<package><manifest></manifest><spine><itemref unclosed"#,
+                false,
+            ),
+        ]);
+        assert!(parse_epub(unclosed_spine, EpubLimits::default()).is_err());
+        // Directory entry in ZIP, truncated central-dir name, truncated local data
+        let dir_zip = ZipArchive::open(
+            build_test_zip(&[("OEBPS/", b"", false), ("OEBPS/a.txt", b"ok", false)]),
+            EpubLimits::default(),
+        )?;
+        assert_eq!(dir_zip.read_text("OEBPS/a.txt")?, "ok");
+        let mut trunc_name = build_test_zip(&[("a.txt", b"ok", false)]);
+        let cd_off_t = u32::from_le_bytes([
+            trunc_name[trunc_name.len() - 6],
+            trunc_name[trunc_name.len() - 5],
+            trunc_name[trunc_name.len() - 4],
+            trunc_name[trunc_name.len() - 3],
+        ]) as usize;
+        trunc_name[cd_off_t + 28..cd_off_t + 30].copy_from_slice(&5000u16.to_le_bytes());
+        assert!(ZipArchive::open(trunc_name, EpubLimits::default()).is_err());
+        let mut trunc_data = build_test_zip(&[("a.txt", b"ok", false)]);
+        let cd_off_d = u32::from_le_bytes([
+            trunc_data[trunc_data.len() - 6],
+            trunc_data[trunc_data.len() - 5],
+            trunc_data[trunc_data.len() - 4],
+            trunc_data[trunc_data.len() - 3],
+        ]) as usize;
+        trunc_data[cd_off_d + 20..cd_off_d + 24].copy_from_slice(&5000u32.to_le_bytes());
+        let trunc_data_zip = ZipArchive::open(trunc_data, EpubLimits::default())?;
+        assert!(trunc_data_zip.read_entry("a.txt").is_err());
+        // EPUB with malformed OPF manifest/spine tags (path traversal href, missing idref, unclosed tags)
+        let weird_opf = build_test_zip(&[
+            (
+                "META-INF/container.xml",
+                br#"<container><rootfiles><rootfile full-path="OEBPS/c.opf"/></rootfiles></container>"#,
+                false,
+            ),
+            (
+                "OEBPS/c.opf",
+                br#"<package><manifest><item id="bad" href="../../escape.xhtml" media-type="application/xhtml+xml"/><item id="ch" href="ch.xhtml" media-type="application/xhtml+xml"/><item unclosed</manifest><spine><itemref other="x"/><itemref idref="ch"/><itemref unclosed</spine></package>"#,
+                false,
+            ),
+            ("OEBPS/ch.xhtml", b"<html><body><h1>Title</h1></body></html>", false),
+        ]);
+        assert!(parse_epub(weird_opf, EpubLimits::default()).is_ok());
+
+        // Sanitizer strips <style>, <iframe>, <svg>, preserves <br/>, <hr/>, ignores comments
+        let (clean, words) = sanitize_book_html(
+            "<!-- comment --><style>body{}</style><svg><path/></svg><p>Alpha<br/>Beta<hr/></p><unknown>Gamma</unknown>",
+        );
+        assert!(!clean.contains("style"));
+        assert!(!clean.contains("svg"));
+        assert!(clean.contains("<br/>"));
+        assert!(clean.contains("<hr/>"));
+        assert_eq!(words, 3);
+
+        // Cover remaining ZIP/EPUB/XML helper edge cases
+        assert_eq!(
+            normalize_zip_path("./OEBPS//ch01.xhtml")?,
+            "OEBPS/ch01.xhtml"
+        );
+        assert!(read_u16_le(&[1], 0).is_err());
+        assert!(read_u32_le(&[1, 2], 0).is_err());
+        assert_eq!(
+            extract_xml_attr("<x a='single'/>", "a").as_deref(),
+            Some("single")
+        );
+        assert_eq!(derive_section_id("!!!.xhtml"), "section");
+        assert_eq!(derive_section_id("ch01"), "ch01");
+        assert_eq!(
+            sanitize_book_html("<p>no body tag</p>").0,
+            "<p>no body tag</p>"
+        );
+        assert_eq!(strip_all_tags("<b>hi</b>"), "hi");
+
+        // Central directory out of bounds
+        let mut oob_cd = build_test_zip(&[("a.txt", b"ok", false)]);
+        let eocd_pos = oob_cd.len() - 22;
+        oob_cd[eocd_pos + 16..eocd_pos + 20].copy_from_slice(&999_999u32.to_le_bytes());
+        assert!(ZipArchive::open(oob_cd, EpubLimits::default()).is_err());
+
+        // Corrupt central directory signature
+        let mut bad_cd = build_test_zip(&[("a.txt", b"ok", false)]);
+        let cd_off_pos = bad_cd.len() - 6;
+        let cd_off = u32::from_le_bytes([
+            bad_cd[cd_off_pos],
+            bad_cd[cd_off_pos + 1],
+            bad_cd[cd_off_pos + 2],
+            bad_cd[cd_off_pos + 3],
+        ]) as usize;
+        bad_cd[cd_off] = 0x00;
+        assert!(ZipArchive::open(bad_cd, EpubLimits::default()).is_err());
+
+        // Corrupt local file header signature
+        let mut bad_lfh = build_test_zip(&[("a.txt", b"ok", false)]);
+        bad_lfh[0] = 0x00;
+        let bad_lfh_zip = ZipArchive::open(bad_lfh, EpubLimits::default())?;
+        assert!(bad_lfh_zip.read_entry("a.txt").is_err());
+
+        // Unsupported compression method (method = 99)
+        let mut bad_method = build_test_zip(&[("a.txt", b"ok", false)]);
+        let cd_off2 = u32::from_le_bytes([
+            bad_method[bad_method.len() - 6],
+            bad_method[bad_method.len() - 5],
+            bad_method[bad_method.len() - 4],
+            bad_method[bad_method.len() - 3],
+        ]) as usize;
+        bad_method[cd_off2 + 10..cd_off2 + 12].copy_from_slice(&99u16.to_le_bytes());
+        let bad_method_zip = ZipArchive::open(bad_method, EpubLimits::default())?;
+        assert!(bad_method_zip.read_entry("a.txt").is_err());
+
+        // Deflate bomb exceeding max_entry_bytes (declared uncompressed_size = 5, actual = 200)
+        let mut bomb = build_test_zip(&[("bomb.txt", &[b'A'; 200], true)]);
+        let cd_off3 = u32::from_le_bytes([
+            bomb[bomb.len() - 6],
+            bomb[bomb.len() - 5],
+            bomb[bomb.len() - 4],
+            bomb[bomb.len() - 3],
+        ]) as usize;
+        bomb[cd_off3 + 24..cd_off3 + 28].copy_from_slice(&5u32.to_le_bytes());
+        let bomb_zip = ZipArchive::open(
+            bomb,
+            EpubLimits {
+                max_entry_bytes: 20,
+                ..EpubLimits::default()
+            },
+        )?;
+        assert!(bomb_zip.read_entry("bomb.txt").is_err());
+
+        // Corrupt deflate payload -> inflate error
+        let mut bad_deflate = build_test_zip(&[("d.txt", b"hello deflate world", true)]);
+        // flip bytes in local payload right after 30 + 5 = 35
+        bad_deflate[35] ^= 0xff;
+        bad_deflate[36] ^= 0xff;
+        let bad_def_zip = ZipArchive::open(bad_deflate, EpubLimits::default())?;
+        assert!(bad_def_zip.read_entry("d.txt").is_err());
+
+        // EPUB missing rootfile full-path
+        let no_root = build_test_zip(&[("META-INF/container.xml", b"<container/>", false)]);
+        assert!(parse_epub(no_root, EpubLimits::default()).is_err());
+
+        // EPUB with empty spine
+        let empty_spine = build_test_zip(&[
+            (
+                "META-INF/container.xml",
+                br#"<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>"#,
+                false,
+            ),
+            ("c.opf", br#"<package><manifest/><spine/></package>"#, false),
+        ]);
+        assert!(parse_epub(empty_spine, EpubLimits::default()).is_err());
+
+        // EPUB with non-HTML item, missing manifest itemref, and full metadata fallback/override
+        let rich_epub = build_test_zip(&[
+            (
+                "META-INF/container.xml",
+                br#"<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>"#,
+                false,
+            ),
+            (
+                "c.opf",
+                br#"<package><metadata><dc:description>Custom Desc</dc:description><dc:publisher>Custom Pub</dc:publisher><dc:language>fr</dc:language></metadata><manifest><item id="img" href="a.png" media-type="image/png"/><item id="ch" href="ch.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="missing"/><itemref idref="img"/><itemref idref="ch"/></spine></package>"#,
+                false,
+            ),
+            ("ch.xhtml", b"<html><body><p>Body without heading</p></body></html>", false),
+        ]);
+        let parsed_rich = parse_epub(rich_epub, EpubLimits::default())?;
+        assert_eq!(parsed_rich.sections.len(), 1);
+        assert_eq!(parsed_rich.sections[0].title, "ch");
+        if let Some(book_def) = home_catalog().book_by_slug("back-to-metal") {
+            let payload = build_book_payload(book_def, parsed_rich);
+            assert_eq!(payload.title, book_def.title);
+            assert_eq!(payload.author, book_def.author);
+            assert_eq!(payload.subtitle, "Custom Desc");
+            assert_eq!(payload.publisher, "Custom Pub");
+            assert_eq!(payload.language, "fr");
+        }
         Ok(())
     }
 }

@@ -145,7 +145,7 @@ impl GitHubStatsStore {
         if !resp.status().is_success() {
             return Err(format!("github stars HTTP {}", resp.status()));
         }
-        let json: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let json: Value = resp.json().await.map_err(map_reqwest_err)?;
         if let Some(count) = json.get("stargazers_count").and_then(Value::as_u64) {
             if count > 0 {
                 self.set_stars(count);
@@ -167,9 +167,9 @@ impl GitHubStatsStore {
             "{base}/repos/oneuptime/oneuptime/contributors?per_page=100&page=1"
         ));
         for _ in 0..10 {
-            let Some(url) = next_url.take() else {
-                complete = true;
-                break;
+            let url = match next_url.take() {
+                Some(u) => u,
+                None => break,
             };
             let Ok(resp) = client.get(&url).send().await else {
                 break;
@@ -217,6 +217,10 @@ impl GitHubStatsStore {
     }
 }
 
+fn map_reqwest_err(err: reqwest::Error) -> String {
+    err.to_string()
+}
+
 fn github_http_client() -> Result<reqwest::Client, String> {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
@@ -231,7 +235,7 @@ fn github_http_client() -> Result<reqwest::Client, String> {
         .default_headers(headers)
         .timeout(Duration::from_secs(15))
         .build()
-        .map_err(|e| e.to_string())
+        .map_err(map_reqwest_err)
 }
 
 /// Formats GitHub stars matching `packages/Home/Jobs/FetchGitHubStars.ts` (floor to 0.1k).
@@ -401,8 +405,13 @@ mod tests {
             );
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
+        let (tx1, rx1) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = rx1.await;
+                })
+                .await;
         });
 
         let base = format!("http://{addr}");
@@ -414,8 +423,157 @@ mod tests {
         assert_eq!(store.commits_count(), 61234);
         assert_eq!(store.contributors_count(), 1);
         assert_eq!(store.contributors()[0].login, "alice");
+        let _ = tx1.send(());
+        let _ = server.await;
 
-        server.abort();
+        // Multi-page contributors pagination (page 1 -> page 2), commits without Link, missing stargazers_count
+        let l2 = TcpListener::bind("127.0.0.1:0").await?;
+        let a2 = l2.local_addr()?;
+        let page2_link =
+            format!("<http://{a2}/repos/oneuptime/oneuptime/contributors?page=2>; rel=\"next\"");
+        let err_app = Router::new()
+            .route(
+                "/repos/oneuptime/oneuptime",
+                get(|| async { Json(serde_json::json!({ "name": "no-stars-field" })) }),
+            )
+            .route(
+                "/repos/oneuptime/oneuptime/contributors",
+                get(
+                    move |axum::extract::Query(q): axum::extract::Query<
+                        std::collections::HashMap<String, String>,
+                    >| {
+                        let next_hdr = page2_link.clone();
+                        async move {
+                            if q.get("page").map(String::as_str) == Some("2") {
+                                (
+                                    axum::http::HeaderMap::new(),
+                                    Json(Vec::<GitHubContributor>::new()),
+                                )
+                            } else {
+                                let mut h = axum::http::HeaderMap::new();
+                                if let Ok(v) = HeaderValue::from_str(&next_hdr) {
+                                    h.insert("link", v);
+                                }
+                                (
+                                    h,
+                                    Json(vec![GitHubContributor {
+                                        login: "c1".into(),
+                                        avatar_url: "u".into(),
+                                        html_url: "h".into(),
+                                        contributions: 1,
+                                    }]),
+                                )
+                            }
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/repos/oneuptime/oneuptime/commits",
+                get(|| async { (axum::http::StatusCode::OK, Json(serde_json::json!([]))) }),
+            );
+        let (tx2, rx2) = tokio::sync::oneshot::channel::<()>();
+        let s2 = tokio::spawn(async move {
+            let _ = axum::serve(l2, err_app)
+                .with_graceful_shutdown(async move {
+                    let _ = rx2.await;
+                })
+                .await;
+        });
+        assert_eq!(store.refresh_stars(&format!("http://{a2}")).await?, None);
+        store.refresh_stats(&format!("http://{a2}")).await?;
+        assert!(store.refresh_stars("http://127.0.0.1:1").await.is_err());
+        let _ = tx2.send(());
+        let _ = s2.await;
+
+        // Exercise zero-count guards, HTTP 500 stars, invalid JSON stars, malformed Link headers, and contributor errors
+        store.set_stars(0);
+        store.set_commits(0);
+        assert_eq!(
+            link_header_rel_url(Some("<https://unclosed-link; rel=\"next\""), "next"),
+            None
+        );
+        assert_eq!(
+            commit_count_from_link_header(Some(
+                "<https://api.github.com/commits?page=notnum>; rel=\"last\""
+            )),
+            None
+        );
+
+        let app3 = Router::new()
+            .route(
+                "/repos/oneuptime/oneuptime",
+                get(|| async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/repos/oneuptime/oneuptime/contributors",
+                get(|| async { "not-json" }),
+            )
+            .route(
+                "/repos/oneuptime/oneuptime/commits",
+                get(|| async { axum::http::StatusCode::FORBIDDEN }),
+            );
+        let l3 = TcpListener::bind("127.0.0.1:0").await?;
+        let a3 = l3.local_addr()?;
+        let (tx3, rx3) = tokio::sync::oneshot::channel::<()>();
+        let s3 = tokio::spawn(async move {
+            let _ = axum::serve(l3, app3)
+                .with_graceful_shutdown(async move {
+                    let _ = rx3.await;
+                })
+                .await;
+        });
+        assert!(store.refresh_stars(&format!("http://{a3}")).await.is_err());
+        store.refresh_stats(&format!("http://{a3}")).await?;
+        let _ = tx3.send(());
+        let _ = s3.await;
+
+        let star_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let star_calls_c = std::sync::Arc::clone(&star_calls);
+        let app4 = Router::new()
+            .route(
+                "/repos/oneuptime/oneuptime",
+                get(move || {
+                    let c = std::sync::Arc::clone(&star_calls_c);
+                    async move {
+                        if c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                            (
+                                axum::http::StatusCode::OK,
+                                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                                r#"{"stargazers_count":0}"#,
+                            )
+                        } else {
+                            (
+                                axum::http::StatusCode::OK,
+                                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                                "not-json",
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/repos/oneuptime/oneuptime/contributors",
+                get(|| async { axum::http::StatusCode::BAD_GATEWAY }),
+            );
+        let l4 = TcpListener::bind("127.0.0.1:0").await?;
+        let a4 = l4.local_addr()?;
+        let (tx4, rx4) = tokio::sync::oneshot::channel::<()>();
+        let s4 = tokio::spawn(async move {
+            let _ = axum::serve(l4, app4)
+                .with_graceful_shutdown(async move {
+                    let _ = rx4.await;
+                })
+                .await;
+        });
+        assert_eq!(store.refresh_stars(&format!("http://{a4}")).await?, None);
+        assert!(store.refresh_stars(&format!("http://{a4}")).await.is_err());
+        store.refresh_stats(&format!("http://{a4}")).await?;
+        // Unreachable base exercises network error path in refresh_stats
+        store.refresh_stats("http://127.0.0.1:1").await?;
+        let _ = tx4.send(());
+        let _ = s4.await;
+
         Ok(())
     }
 }

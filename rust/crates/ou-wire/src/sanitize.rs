@@ -74,12 +74,12 @@ fn insert_nested(current: &mut Map<String, Value>, segments: &[&str], value: Val
 
     let head = segments[0];
     let tail = &segments[1..];
-    if !matches!(current.get(head), Some(Value::Object(_))) {
-        current.insert(head.to_string(), Value::Object(Map::new()));
-    }
-    if let Some(Value::Object(child)) = current.get_mut(head) {
-        insert_nested(child, tail, value);
-    }
+    let mut child = match current.remove(head) {
+        Some(Value::Object(map)) => map,
+        _ => Map::new(),
+    };
+    insert_nested(&mut child, tail, value);
+    current.insert(head.to_string(), Value::Object(child));
 }
 
 /// Flattens nested JSON objects into dot-separated keys, skipping unsafe paths.

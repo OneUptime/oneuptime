@@ -85,6 +85,7 @@ ou-config = { version = "18.7.0", path = "crates/ou-config" }
 ou-db-ch = { version = "18.7.0", path = "crates/ou-db-ch" }
 ou-db-pg = { version = "18.7.0", path = "crates/ou-db-pg" }
 ou-home = { version = "18.7.0", path = "crates/ou-home" }
+ou-http-kit = { version = "18.7.0", path = "crates/ou-http-kit" }
 ou-runtime = { version = "18.7.0", path = "crates/ou-runtime" }
 ou-wire = { version = "18.7.0", path = "crates/ou-wire" }
 

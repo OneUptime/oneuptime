@@ -60,8 +60,7 @@ mod tests {
         for (name, entry) in variants {
             let wire = &entry["wire"];
             let expected = &entry["roundTripped"];
-            let decoded = deserialize_value(wire, false)
-                .map_err(|e| format!("failed decoding golden variant {name}: {e}"))?;
+            let decoded = deserialize_value(wire, false)?;
             let reencoded = serialize_value(&decoded);
             assert_eq!(&reencoded, expected, "golden mismatch for variant {name}");
         }
@@ -80,6 +79,13 @@ mod tests {
             .as_object()
             .ok_or("missing nestJson.output")?;
         assert_eq!(&nest_json(nest_in), nest_expected);
+
+        // Collision where existing scalar is replaced by nested object
+        let mut collide_map = serde_json::Map::new();
+        collide_map.insert("a".to_string(), serde_json::json!(1));
+        collide_map.insert("a.b".to_string(), serde_json::json!(2));
+        let nested_collide = nest_json(&collide_map);
+        assert_eq!(nested_collide.get("a"), Some(&serde_json::json!({"b": 2})));
 
         Ok(())
     }

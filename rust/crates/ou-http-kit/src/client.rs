@@ -99,6 +99,10 @@ pub fn is_retryable_status(status: StatusCode) -> bool {
     )
 }
 
+fn map_http_transport(err: reqwest::Error) -> HttpClientError {
+    HttpClientError::Transport(err.to_string())
+}
+
 /// Executes an SSRF-validated, DNS-pinned, non-redirecting HTTP request with
 /// retries, `Retry-After` support, and strict response size limits.
 pub async fn send_pinned_request(
@@ -111,12 +115,10 @@ pub async fn send_pinned_request(
     body: Option<Bytes>,
 ) -> Result<BoundedResponse, HttpClientError> {
     let validated_url = policy.validate_url_and_ips(raw_url, &resolved_ips)?;
-    let host = validated_url
-        .host_str()
-        .ok_or_else(|| SsrfError::InvalidUrl("missing host".to_string()))?
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or_else(|| validated_url.host_str().unwrap_or(""))
+    let raw_host = validated_url.host_str().unwrap_or("");
+    let host = raw_host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
         .to_string();
 
     let mut builder = Client::builder()
@@ -125,9 +127,7 @@ pub async fn send_pinned_request(
     if !resolved_ips.is_empty() && host.parse::<IpAddr>().is_err() {
         builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(host, resolved_ips)));
     }
-    let client = builder
-        .build()
-        .map_err(|e| HttpClientError::Transport(e.to_string()))?;
+    let client = builder.build().map_err(map_http_transport)?;
 
     let attempts = retry.max_attempts.max(1);
     let mut attempt = 0u32;
@@ -138,10 +138,7 @@ pub async fn send_pinned_request(
         if let Some(ref payload) = body {
             req = req.body(payload.clone());
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| HttpClientError::Transport(e.to_string()))?;
+        let resp = req.send().await.map_err(map_http_transport)?;
         let status = resp.status();
         let resp_headers = resp.headers().clone();
 
@@ -175,11 +172,7 @@ async fn read_bounded_body(
         }
     }
     let mut acc = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| HttpClientError::Transport(e.to_string()))?
-    {
+    while let Some(chunk) = resp.chunk().await.map_err(map_http_transport)? {
         if acc.len().saturating_add(chunk.len()) > max_bytes {
             return Err(HttpClientError::ResponseTooLarge { max_bytes });
         }

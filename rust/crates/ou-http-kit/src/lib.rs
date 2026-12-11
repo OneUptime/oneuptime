@@ -2,6 +2,7 @@
 //! HMAC signing/verification kit (`ou-http-kit`).
 
 pub mod client;
+pub mod cluster_key;
 pub mod proxy;
 pub mod ssrf;
 pub mod webhook;
@@ -9,6 +10,10 @@ pub mod webhook;
 pub use client::{
     backoff_delay, is_retryable_status, parse_retry_after, send_pinned_request, BoundedResponse,
     HttpClientError, RetryConfig, WEBHOOK_MAX_RESPONSE_BYTES,
+};
+pub use cluster_key::{
+    encode_cluster_key_header_value, is_shipped_secret_value, post_internal_with_cluster_key,
+    ClusterKeyError, CLUSTER_KEY_HEADER, SHIPPED_SECRET_FALLBACK, SHIPPED_SECRET_PLACEHOLDER_MARK,
 };
 pub use proxy::{format_proxy_tunnel_refusal, ProxyConfig};
 pub use ssrf::{
@@ -374,15 +379,40 @@ mod tests {
                 now,
                 300
             ));
+            let many_sigs = "v1,!!!bad-b64 v1,AAAA v1,BBBB v1,CCCC v1,DDDD v1,EEEE v2,ignored";
             assert!(!verify_standard_webhook(
                 &whsec,
                 "msg_123",
                 &now.to_string(),
-                "v2,ignored",
+                many_sigs,
                 body,
                 now,
                 300
             ));
+            // > MAX_DIGESTS_PER_SIGNATURE in verify_timestamped_v1
+            assert!(!verify_timestamped_v1(
+                "sec",
+                body,
+                &format!("t={now},v1=a,v1=b,v1=c,v1=d,v1=e,v1=f,unknown=1"),
+                now,
+                300
+            ));
+            // Exercise >64-byte webhook secret for RFC 2104 key hashing branch
+            let long_secret = "s".repeat(80);
+            let long_sig = sign_oneuptime_webhook(&long_secret, body);
+            assert!(verify_sha256_signature(&long_secret, body, &long_sig));
+        }
+        // Non-matching CIDR + unparseable CIDR entry in NO_PROXY (covers proxy.rs:128)
+        let cidr_proxy = ProxyConfig {
+            http_proxy: Some("http://proxy.internal:3128".to_string()),
+            https_proxy: None,
+            all_proxy: None,
+            no_proxy: vec!["10.0.0.0/8".to_string(), "bad/cidr/entry".to_string()],
+            cluster_domain: String::new(),
+            own_service_hosts: Vec::new(),
+        };
+        if let Ok(u) = Url::parse("http://192.168.1.5/") {
+            assert_eq!(cidr_proxy.proxy_for(&u), Some("http://proxy.internal:3128"));
         }
     }
 
@@ -520,7 +550,315 @@ mod tests {
         let wrong_name: reqwest::dns::Name = "evil.test".parse()?;
         assert!(resolver.resolve(wrong_name).await.is_err());
 
+        // 5. Additional edge coverage: RetryConfig::default, 503 without Retry-After (backoff),
+        // chunked body exceeding max_response_bytes, transport error, IPv6 classify_ip,
+        // custom cluster domain proxy, CIDR no_proxy miss, missing-host URL, and >5 webhook digests.
+        let def = RetryConfig::default();
+        assert_eq!(def.max_attempts, 3);
+        assert_eq!(
+            classify_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+            AddressTier::Forbidden
+        );
+        assert!(AllowlistEntry::parse("::/0")
+            .is_some_and(|e| e.matches_ip(IpAddr::V6(Ipv6Addr::LOCALHOST))));
+        let data_policy = SsrfPolicy {
+            allowed_protocols: vec!["data".to_string()],
+            ..SsrfPolicy::default()
+        };
+        assert!(data_policy
+            .validate_url_and_ips("data:text/plain,hi", &[])
+            .is_err());
+
+        let proxy_cfg = ProxyConfig::from_map(&std::collections::BTreeMap::from([
+            (
+                "HTTPS_PROXY".to_string(),
+                "http://proxy.corp:8080".to_string(),
+            ),
+            ("NO_PROXY".to_string(), "10.0.0.0/8".to_string()),
+            (
+                "KUBERNETES_CLUSTER_DOMAIN".to_string(),
+                "custom.local".to_string(),
+            ),
+        ]));
+        assert_eq!(
+            proxy_cfg.proxy_for(&Url::parse("https://[2606:4700:4700::1111]/")?),
+            Some("http://proxy.corp:8080")
+        );
+        assert_eq!(
+            proxy_cfg.proxy_for(&Url::parse("https://svc.ns.svc.custom.local/")?),
+            None
+        );
+
+        assert!(!verify_timestamped_v1(
+            "secret",
+            b"body",
+            "t=100,v1=aa,v1=bb,v1=cc,v1=dd,v1=ee,v1=ff",
+            100,
+            300
+        ));
+        assert!(!verify_standard_webhook(
+            "whsec_MDEyMzQ1Njc4OWFiY2RlZg==",
+            "msg",
+            "100",
+            "v1,AAAA",
+            b"body",
+            100,
+            300
+        ));
+
+        let streamed_hits = Arc::new(AtomicU32::new(0));
+        let streamed_hits_c = Arc::clone(&streamed_hits);
+        let extra_app = Router::new().route(
+            "/backoff",
+            get(move || {
+                let c = Arc::clone(&streamed_hits_c);
+                async move {
+                    if c.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (StatusCode::BAD_GATEWAY, "retry-without-header").into_response()
+                    } else {
+                        (StatusCode::OK, "ok").into_response()
+                    }
+                }
+            }),
+        );
+        let extra_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let extra_port = extra_listener.local_addr()?.port();
+        let extra_task = tokio::spawn(async move {
+            let _ = axum::serve(extra_listener, extra_app).await;
+        });
+
+        let backoff_resp = send_pinned_request(
+            &policy,
+            &retry,
+            Method::GET,
+            &format!("http://pinned.test:{extra_port}/backoff"),
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            HeaderMap::new(),
+            None,
+        )
+        .await?;
+        assert_eq!(backoff_resp.status, StatusCode::OK);
+        extra_task.abort();
+
+        // Raw chunked response without Content-Length exceeding max_response_bytes
+        let raw_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let raw_port = raw_listener.local_addr()?.port();
+        let raw_task = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            if let Ok((mut sock, _)) = raw_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf).await;
+                let chunk1 = "A".repeat(150);
+                let chunk2 = "B".repeat(200);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{chunk1}\r\n{:x}\r\n{chunk2}\r\n0\r\n\r\n",
+                    chunk1.len(),
+                    chunk2.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let chunked_err = send_pinned_request(
+            &policy,
+            &retry,
+            Method::GET,
+            &format!("http://pinned.test:{raw_port}/chunked-big"),
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            HeaderMap::new(),
+            None,
+        )
+        .await;
+        assert!(matches!(
+            chunked_err,
+            Err(HttpClientError::ResponseTooLarge { .. })
+        ));
+        raw_task.abort();
+        // Transport error against a closed port
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let closed_port = closed_listener.local_addr()?.port();
+        drop(closed_listener);
+        let transport_err = send_pinned_request(
+            &policy,
+            &retry,
+            Method::GET,
+            &format!("http://pinned.test:{closed_port}/down"),
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            HeaderMap::new(),
+            None,
+        )
+        .await;
+        assert!(matches!(transport_err, Err(HttpClientError::Transport(_))));
+
+        // Direct IP literal URL skips DNS resolver pinning (client.rs:125 false branch)
+        let ip_policy = SsrfPolicy {
+            allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+            ..SsrfPolicy::default()
+        };
+        let ip_resp = send_pinned_request(
+            &ip_policy,
+            &retry,
+            Method::GET,
+            &format!("http://127.0.0.1:{port}/flaky"),
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            HeaderMap::new(),
+            None,
+        )
+        .await?;
+        assert_eq!(ip_resp.status, StatusCode::OK);
+
         server_task.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cluster_key_enforces_shipped_refusal_uri_encoding_and_no_redirects(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert!(is_shipped_secret_value(None));
+        assert!(is_shipped_secret_value(Some("")));
+        assert!(is_shipped_secret_value(Some("   ")));
+        assert!(is_shipped_secret_value(Some("secret")));
+        assert!(is_shipped_secret_value(Some(" secret ")));
+        assert!(is_shipped_secret_value(Some(
+            "please-change-this-to-random-value"
+        )));
+        assert!(!is_shipped_secret_value(Some("prod-key+1/2=3")));
+
+        assert_eq!(
+            encode_cluster_key_header_value("secret"),
+            Err(ClusterKeyError::ShippedOrEmpty)
+        );
+        assert_eq!(
+            encode_cluster_key_header_value("k+1/2=?& -_.!~*'()"),
+            Ok("k%2B1%2F2%3D%3F%26%20-_.!~*'()".to_string())
+        );
+
+        let seen_header: Arc<tokio::sync::Mutex<Option<String>>> =
+            Arc::new(tokio::sync::Mutex::new(None));
+        let seen_c = Arc::clone(&seen_header);
+        let redirect_hits = Arc::new(AtomicU32::new(0));
+        let redirect_hits_c = Arc::clone(&redirect_hits);
+
+        let app = Router::new()
+            .route(
+                "/ok",
+                axum::routing::post(move |headers: HeaderMap| {
+                    let s = Arc::clone(&seen_c);
+                    async move {
+                        let val = headers
+                            .get(CLUSTER_KEY_HEADER)
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        *s.lock().await = val;
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .route(
+                "/redir",
+                axum::routing::post(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(header::LOCATION, "/stolen")],
+                        "redirect",
+                    )
+                }),
+            )
+            .route(
+                "/stolen",
+                axum::routing::post(move || {
+                    let h = Arc::clone(&redirect_hits_c);
+                    async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let (tx_srv, rx_srv) = tokio::sync::oneshot::channel::<()>();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = rx_srv.await;
+                })
+                .await;
+        });
+
+        // Prove `/stolen` detector increments on direct call, then reset before redirect test
+        let payload = serde_json::json!({"ok": true});
+        post_internal_with_cluster_key(
+            &format!("http://{addr}/stolen"),
+            None,
+            &payload,
+            Duration::from_secs(5),
+        )
+        .await?;
+        assert_eq!(redirect_hits.swap(0, Ordering::SeqCst), 1);
+        post_internal_with_cluster_key(
+            &format!("http://{addr}/ok"),
+            Some("my+secret/key=1"),
+            &payload,
+            Duration::from_secs(5),
+        )
+        .await?;
+        assert_eq!(
+            seen_header.lock().await.as_deref(),
+            Some("my%2Bsecret%2Fkey%3D1")
+        );
+
+        // None omits the header
+        post_internal_with_cluster_key(
+            &format!("http://{addr}/ok"),
+            None,
+            &payload,
+            Duration::from_secs(5),
+        )
+        .await?;
+        assert_eq!(seen_header.lock().await.as_deref(), None);
+
+        // Shipped secret refused before hitting the wire
+        assert_eq!(
+            post_internal_with_cluster_key(
+                &format!("http://{addr}/ok"),
+                Some("please-change-this-to-random-value"),
+                &payload,
+                Duration::from_secs(5),
+            )
+            .await,
+            Err(ClusterKeyError::ShippedOrEmpty)
+        );
+
+        // 302 redirect is NOT followed (header never leaks)
+        assert_eq!(
+            post_internal_with_cluster_key(
+                &format!("http://{addr}/redir"),
+                Some("prod-random-key"),
+                &payload,
+                Duration::from_secs(5),
+            )
+            .await,
+            Err(ClusterKeyError::UpstreamStatus(302))
+        );
+        assert_eq!(redirect_hits.load(Ordering::SeqCst), 0);
+
+        // Transport error on closed port
+        let closed = TcpListener::bind("127.0.0.1:0").await?;
+        let closed_addr = closed.local_addr()?;
+        drop(closed);
+        assert!(matches!(
+            post_internal_with_cluster_key(
+                &format!("http://{closed_addr}/ok"),
+                Some("prod-random-key"),
+                &payload,
+                Duration::from_secs(2),
+            )
+            .await,
+            Err(ClusterKeyError::Transport(_))
+        ));
+
+        let _ = tx_srv.send(());
+        let _ = srv.await;
         Ok(())
     }
 }

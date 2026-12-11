@@ -656,7 +656,61 @@ mod tests {
         let resellers = cat.resellers_content_with_inbox("channel@example.com");
         assert_eq!(resellers["form"]["fallbackEmail"], "channel@example.com");
 
-        // Error decoding invalid gzip
+        // Error decoding invalid gzip & valid gzip containing invalid JSON
         assert!(decode_catalog_gz(b"not-gzip").is_err());
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let _ = std::io::Write::write_all(&mut gz, b"{bad json");
+        let bad_json_gz = gz.finish().unwrap_or_default();
+        assert!(decode_catalog_gz(&bad_json_gz).is_err());
+
+        // Edge cases: double-dash title_case, missing verification, primary_book fallback,
+        // non-object page_seo / mcp_manifest / resellers content, empty recent posts
+        assert_eq!(title_case_slug("foo--bar"), "Foo Bar");
+        let mut alt_cat = cat.clone();
+        alt_cat
+            .integrations
+            .guide_slugs
+            .push("nonexistent-otel-guide".into());
+        let rep = alt_cat.verify_opentelemetry_guides();
+        assert_eq!(
+            rep.missing_verifications,
+            vec!["nonexistent-otel-guide".to_string()]
+        );
+
+        alt_cat.books.catalog.retain(|b| b.slug != "back-to-metal");
+        let _ = alt_cat.primary_book();
+
+        alt_cat.page_seo.insert("/null-seo".into(), Value::Null);
+        assert_eq!(
+            alt_cat.seo_for_path("/null-seo", "https://custom.local"),
+            Value::Null
+        );
+
+        alt_cat.ai_discovery.mcp_manifest = json!({"name": "no-auth"});
+        assert!(alt_cat
+            .mcp_manifest("https://custom.local", false)
+            .is_object());
+        alt_cat.ai_discovery.mcp_manifest = Value::Null;
+        assert_eq!(
+            alt_cat.mcp_manifest("https://custom.local", false),
+            Value::Null
+        );
+
+        alt_cat.resellers.content = Value::Null;
+        assert_eq!(alt_cat.resellers_content_with_inbox("a@b.com"), Value::Null);
+
+        assert!(!cat.llms_txt("https://oneuptime.com", &[]).is_empty());
+        assert!(!cat.llms_full_txt("https://oneuptime.com", &[]).is_empty());
+
+        // rewrite_json_origin across arrays, objects, strings, primitives
+        let rewritten = rewrite_json_origin(
+            &json!({ "arr": ["https://oneuptime.com/a", 42], "b": true }),
+            "https://oneuptime.com",
+            "https://custom.local/",
+        );
+        assert_eq!(rewritten["arr"][0], "https://custom.local/a");
+        assert_eq!(rewritten["arr"][1], 42);
+        assert_eq!(title_case_slug("foo-bar"), "Foo Bar");
+        assert_eq!(title_case_slug(""), "");
     }
 }

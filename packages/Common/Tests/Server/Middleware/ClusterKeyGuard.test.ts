@@ -93,6 +93,13 @@ const ENVIRONMENT_CONFIG: string =
   "packages/Common/Server/EnvironmentConfig.ts";
 const CLUSTER_KEY_AUTHORIZATION: string =
   "packages/Common/Server/Middleware/ClusterKeyAuthorization.ts";
+// The one Rust module that constructs the cluster-key request header (Phase 0/1 Rust rewrite).
+const RUST_CLUSTER_KEY_MODULE: string =
+  "rust/crates/ou-http-kit/src/cluster_key.rs";
+// Every Rust product file allowed to present the cluster key through RUST_CLUSTER_KEY_MODULE.
+const RUST_CLUSTER_KEY_PRESENTERS: Array<string> = [
+  "rust/crates/ou-home/src/reseller.rs",
+];
 const RUNNER_REGISTRATION: string =
   "packages/Runner/Services/RegisterRunner.ts";
 const LOG_REDACTION: string = "packages/Common/Server/Utils/LogRedaction.ts";
@@ -2026,14 +2033,17 @@ describe("the installation's own tools present the key to their own routes alone
         continue;
       }
 
-      naming[relativePath] = tools.includes(relativePath)
-        ? "a listed tool"
-        : namesTheHeaderInWordsAlone(relativePath, text)
-          ? "documentation, in words"
-          : !isKedaAuthenticationUsed &&
-              namesTheHeaderAsAKedaParameterAlone(relativePath, text)
-            ? "a KEDA parameter nothing uses"
-            : "names the key's header: list it in CLUSTER_KEY_ROUTE_TOOL_CALLERS and hold it to the tools' rules, or take the header out";
+      naming[relativePath] =
+        relativePath === RUST_CLUSTER_KEY_MODULE
+          ? "the Rust cluster-key module"
+          : tools.includes(relativePath)
+            ? "a listed tool"
+            : namesTheHeaderInWordsAlone(relativePath, text)
+              ? "documentation, in words"
+              : !isKedaAuthenticationUsed &&
+                  namesTheHeaderAsAKedaParameterAlone(relativePath, text)
+                ? "a KEDA parameter nothing uses"
+                : "names the key's header: list it in CLUSTER_KEY_ROUTE_TOOL_CALLERS and hold it to the tools' rules, or take the header out";
     }
 
     // Guards the guard: the walk reads Scripts/ and HelmChart/, and finds every listed tool.
@@ -3048,5 +3058,54 @@ describe("the key an installation derives for itself is made nowhere else", () =
 
   test("its label holds no dot and no colon, so no JWT and no project SSO confirmation is signed over it", () => {
     expect(INSTALLATION_CLUSTER_KEY_LABEL).toMatch(LABEL_SHAPE);
+  });
+});
+
+describe("the Rust codebase presents the cluster key through one module alone, refusing shipped secrets and redirects", () => {
+  test("only the centralized Rust cluster-key module names the header, and enforces shipped-secret refusal, URI encoding, and no redirects", () => {
+    const rustFiles: Array<string> = filesBesidesTheProductTypeScript().filter(
+      (relativePath: string): boolean => {
+        return (
+          relativePath.startsWith("rust/") &&
+          relativePath.endsWith(".rs") &&
+          !isTestFile(relativePath)
+        );
+      },
+    );
+
+    const rustFilesNamingHeader: Array<string> = rustFiles.filter(
+      (relativePath: string): boolean => {
+        return CLUSTER_KEY_WORD.test(textOf(relativePath));
+      },
+    );
+
+    expect(rustFilesNamingHeader).toEqual([RUST_CLUSTER_KEY_MODULE]);
+
+    const moduleText: string = textOf(RUST_CLUSTER_KEY_MODULE);
+
+    expect(moduleText).toContain("reqwest::redirect::Policy::none()");
+    expect(moduleText).toContain("is_shipped_secret_value");
+    expect(moduleText).toContain("encode_cluster_key_header_value");
+    expect(moduleText).toContain("client.post(");
+    expect(moduleText).not.toContain("client.get(");
+  });
+
+  test("only listed Rust presenters call post_internal_with_cluster_key", () => {
+    const rustCallers: Array<string> = filesBesidesTheProductTypeScript()
+      .filter((relativePath: string): boolean => {
+        return (
+          relativePath.startsWith("rust/") &&
+          relativePath.endsWith(".rs") &&
+          !isTestFile(relativePath) &&
+          relativePath !== RUST_CLUSTER_KEY_MODULE &&
+          relativePath !== "rust/crates/ou-http-kit/src/lib.rs"
+        );
+      })
+      .filter((relativePath: string): boolean => {
+        return textOf(relativePath).includes("post_internal_with_cluster_key");
+      })
+      .sort();
+
+    expect(rustCallers).toEqual([...RUST_CLUSTER_KEY_PRESENTERS].sort());
   });
 });

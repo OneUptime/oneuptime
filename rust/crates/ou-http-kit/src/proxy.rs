@@ -75,9 +75,8 @@ impl ProxyConfig {
     pub fn proxy_for(&self, target_url: &Url) -> Option<&str> {
         let host = target_url
             .host_str()?
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or_else(|| target_url.host_str().unwrap_or(""))
+            .trim_start_matches('[')
+            .trim_end_matches(']')
             .to_ascii_lowercase();
         let port = target_url.port_or_known_default();
 

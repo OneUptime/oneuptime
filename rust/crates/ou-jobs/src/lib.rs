@@ -449,13 +449,15 @@ mod tests {
     #[tokio::test]
     async fn live_postgres_skip_locked_lease_recovery_retries_dlq_and_cron(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let Ok(url) = std::env::var("OU_TEST_PG_URL") else {
-            return Ok(());
+        let pool = match std::env::var("OU_TEST_PG_URL") {
+            Ok(url) => {
+                sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(8)
+                    .connect(&url)
+                    .await?
+            }
+            Err(_) => return Ok(()),
         };
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(8)
-            .connect(&url)
-            .await?;
         let queue = PgJobQueue::new(pool.clone());
         queue.ensure_schema().await?;
 
@@ -495,12 +497,12 @@ mod tests {
             .await?
             .is_none());
 
-        // Ack job 1
-        let (w1, w2) = if c1.id == id1 {
-            ("worker-a", "worker-b")
-        } else {
-            ("worker-b", "worker-a")
-        };
+        // Ack job 1 using whichever worker claimed id1
+        let workers = [(c1.id, "worker-a"), (c2.id, "worker-b")];
+        let w1 = workers
+            .iter()
+            .find(|(id, _)| *id == id1)
+            .map_or("worker-a", |(_, w)| *w);
         assert!(queue.ack(id1, w1).await?);
         assert!(!queue.ack(id1, w1).await?);
 
@@ -542,7 +544,6 @@ mod tests {
         assert_eq!(nack2, NackOutcome::DeadLettered);
 
         // 4. Crash-recovery lease expiry on job 2
-        let _ = w2;
         sqlx::query(r#"UPDATE "ou_jobs" SET "lease_expires_at" = NOW() - INTERVAL '10 seconds' WHERE "id" = $1"#)
             .bind(id2)
             .execute(&pool)

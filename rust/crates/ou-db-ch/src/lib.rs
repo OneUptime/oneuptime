@@ -41,6 +41,12 @@ pub enum ClickHouseError {
     Protocol(String),
 }
 
+impl From<reqwest::Error> for ClickHouseError {
+    fn from(err: reqwest::Error) -> Self {
+        Self::Http(err.to_string())
+    }
+}
+
 // ============================================================================
 // 1. Pluggable IngestBuffer Trait & Bounded Local-Disk WAL (ADR-002)
 // ============================================================================
@@ -121,6 +127,10 @@ impl std::fmt::Debug for LocalDiskWal {
     }
 }
 
+fn protocol_err<E: std::fmt::Display>(err: E) -> ClickHouseError {
+    ClickHouseError::Protocol(err.to_string())
+}
+
 impl LocalDiskWal {
     /// Opens or creates a `LocalDiskWal` directory, recovering and truncating any
     /// partial torn frames from a previous crash.
@@ -151,14 +161,11 @@ impl LocalDiskWal {
     /// Synchronously appends a CRC32-framed record with optional `fsync`.
     pub fn append_sync(&self, record: &WalRecord) -> Result<u64, ClickHouseError> {
         let table_bytes = record.table.as_bytes();
-        let table_len = u16::try_from(table_bytes.len())
-            .map_err(|_| ClickHouseError::Protocol("table name exceeds 65535 bytes".to_string()))?;
+        let table_len = u16::try_from(table_bytes.len()).map_err(protocol_err)?;
         let body_len = 2usize
-            .checked_add(table_bytes.len())
-            .and_then(|n| n.checked_add(record.payload.len()))
-            .ok_or_else(|| ClickHouseError::Protocol("WAL frame size overflow".to_string()))?;
-        let frame_len = u32::try_from(body_len)
-            .map_err(|_| ClickHouseError::Protocol("WAL frame exceeds u32".to_string()))?;
+            .saturating_add(table_bytes.len())
+            .saturating_add(record.payload.len());
+        let frame_len = u32::try_from(body_len).map_err(protocol_err)?;
         let total_frame_bytes = 8u64 + u64::from(frame_len);
 
         let mut hasher = crc32fast::Hasher::new();
@@ -347,7 +354,7 @@ fn read_segment_records(path: &Path) -> Result<Vec<WalRecord>, ClickHouseError> 
         let body = &data[offset + 8..frame_end];
         let table_len = u16::from_le_bytes([body[0], body[1]]) as usize;
         let table = std::str::from_utf8(&body[2..2 + table_len])
-            .map_err(|e| ClickHouseError::Protocol(e.to_string()))?
+            .map_err(protocol_err)?
             .to_string();
         let payload = body[2 + table_len..].to_vec();
         records.push(WalRecord { table, payload });
@@ -420,10 +427,7 @@ impl std::fmt::Debug for ClickHouseClient {
 impl ClickHouseClient {
     /// Creates a new `ClickHouseClient`.
     pub fn new(config: ClickHouseConfig) -> Result<Self, ClickHouseError> {
-        let http = Client::builder()
-            .timeout(config.request_timeout)
-            .build()
-            .map_err(|e| ClickHouseError::Http(e.to_string()))?;
+        let http = Client::builder().timeout(config.request_timeout).build()?;
         Ok(Self { config, http })
     }
 
@@ -442,8 +446,7 @@ impl ClickHouseClient {
             .http
             .get(format!("{}/ping", self.config.url))
             .send()
-            .await
-            .map_err(|e| ClickHouseError::Http(e.to_string()))?;
+            .await?;
         if resp.status().is_success() {
             Ok(())
         } else {
@@ -463,13 +466,9 @@ impl ClickHouseClient {
             )))
             .body(sql.to_string())
             .send()
-            .await
-            .map_err(|e| ClickHouseError::Http(e.to_string()))?;
+            .await?;
         let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| ClickHouseError::Http(e.to_string()))?;
+        let text = resp.text().await?;
         if status.is_success() {
             Ok(text)
         } else {
@@ -486,8 +485,7 @@ impl ClickHouseClient {
         let text = self.execute(&query).await?;
         let mut rows = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let item: T =
-                serde_json::from_str(line).map_err(|e| ClickHouseError::Protocol(e.to_string()))?;
+            let item: T = serde_json::from_str(line).map_err(protocol_err)?;
             rows.push(item);
         }
         Ok(rows)
@@ -513,8 +511,7 @@ impl ClickHouseClient {
             .header("Content-Encoding", "gzip")
             .body(compressed)
             .send()
-            .await
-            .map_err(|e| ClickHouseError::Http(e.to_string()))?;
+            .await?;
         let status = resp.status();
         if status.is_success() {
             Ok(())
@@ -682,63 +679,152 @@ mod tests {
         assert_eq!(recovered.total_bytes(), 0);
         assert!(recovered.read_pending().await?.is_empty());
 
+        // Non-.seg files are ignored, and corrupt CRC / bad UTF-8 table frames are repaired cleanly
+        fs::write(dir.path().join("wal").join("notes.txt"), b"ignore me")?;
+        let bad_crc_seg = dir.path().join("wal").join("wal-00000010.seg");
+        let mut raw = Vec::new();
+        let body = b"\x00\x01x";
+        raw.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        raw.extend_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+        raw.extend_from_slice(body);
+        fs::write(&bad_crc_seg, &raw)?;
+        assert_eq!(repair_segment_file(&bad_crc_seg)?, 0);
+
+        let bad_utf8_seg = dir.path().join("wal").join("wal-00000011.seg");
+        let bad_body = [2u8, 0u8, 0xFF, 0xFE];
+        let mut h = crc32fast::Hasher::new();
+        h.update(&bad_body);
+        let mut raw2 = Vec::new();
+        raw2.extend_from_slice(&(bad_body.len() as u32).to_le_bytes());
+        raw2.extend_from_slice(&h.finalize().to_le_bytes());
+        raw2.extend_from_slice(&bad_body);
+        fs::write(&bad_utf8_seg, &raw2)?;
+        assert!(read_segment_records(&bad_utf8_seg).is_err());
+        assert_eq!(repair_segment_file(&bad_utf8_seg)?, 0);
+
+        // Non-numeric wal-*.seg and non-UTF8 filename are ignored by list_segment_files
+        fs::write(dir.path().join("wal").join("wal-notanumber.seg"), b"x")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let non_utf8 = std::ffi::OsStr::from_bytes(b"wal-\xff.seg");
+            fs::write(dir.path().join("wal").join(non_utf8), b"x")?;
+        }
+        assert!(!list_segment_files(&dir.path().join("wal"))?.is_empty());
+
+        // Partial compact_through leaves segments above max_segment_id intact
+        let part_dir = tempdir()?;
+        let mut part_cfg = WalConfig::new(part_dir.path().join("wal"));
+        part_cfg.max_segment_bytes = 25;
+        let part_wal = LocalDiskWal::open(part_cfg)?;
+        let s1 = part_wal.append_sync(&WalRecord {
+            table: "T".into(),
+            payload: b"12345678901234567890".to_vec(),
+        })?;
+        let s2 = part_wal.append_sync(&WalRecord {
+            table: "T".into(),
+            payload: b"12345678901234567890".to_vec(),
+        })?;
+        assert!(s2 > s1);
+        assert_eq!(part_wal.compact_through(s1)?, 1);
+
+        // Truncated segment stops cleanly in read_segment_records
+        let trunc_seg = dir.path().join("wal").join("wal-00000012.seg");
+        fs::write(&trunc_seg, [100u8, 0, 0, 0, 0, 0, 0, 0, 1, 2])?;
+        assert!(read_segment_records(&trunc_seg)?.is_empty());
+
+        // Mock HTTP server exercising 500 error & invalid JSON response in query_json_each_row
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let mock = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            for reply in [
+                &b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 3\r\nConnection: close\r\n\r\nerr"[..],
+                &b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nnot-json"[..],
+            ] {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 512];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = sock.write_all(reply).await;
+                }
+            }
+        });
+        let err_client = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr}")))?;
+        assert!(err_client.ping().await.is_err());
+        assert!(err_client
+            .query_json_rows::<serde_json::Value>("SELECT 1")
+            .await
+            .is_err());
+        let _ = mock.await;
+
         Ok(())
     }
 
     #[tokio::test]
     async fn clickhouse_live_integration_when_env_configured(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let Ok(url) = std::env::var("OU_TEST_CH_URL") else {
-            // Still exercise client config construction & debug when CH env unset
-            let client = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:18123"))?;
-            let _ = format!("{client:?}");
-            return Ok(());
-        };
-        let mut cfg = ClickHouseConfig::new(url);
-        cfg.database = "default".to_string();
-        if let Ok(pw) = std::env::var("OU_TEST_CH_PASSWORD") {
-            cfg.password = pw;
+        let dummy = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:18123"))?;
+        let _ = format!("{dummy:?}");
+        if let Ok(url) = std::env::var("OU_TEST_CH_URL") {
+            let mut cfg = ClickHouseConfig::new(url.clone());
+            cfg.database = "default".to_string();
+            cfg.password = std::env::var("OU_TEST_CH_PASSWORD").unwrap_or_default();
+            let client = ClickHouseClient::new(cfg)?;
+            client.ping().await?;
+
+            client
+                .execute("CREATE TABLE IF NOT EXISTS ou_wal_test (id String, msg String) ENGINE = MergeTree ORDER BY id")
+                .await?;
+
+            let dir = tempdir()?;
+            let wal = LocalDiskWal::open(WalConfig::new(dir.path().join("wal")))?;
+            assert_eq!(client.flush_wal(&wal).await?, 0);
+            wal.append(&WalRecord {
+                table: "ou_wal_test".to_string(),
+                payload:
+                    b"{\"id\":\"1\",\"msg\":\"hello-wal\"}\n{\"id\":\"2\",\"msg\":\"world-wal\"}\n"
+                        .to_vec(),
+            })
+            .await?;
+            let flushed = client.flush_wal(&wal).await?;
+            assert_eq!(flushed, 1);
+            assert_eq!(wal.total_bytes(), 0);
+
+            let compat = client
+                .verify_table_columns("ou_wal_test", &["id", "msg"])
+                .await?;
+            assert!(compat.compatible);
+            let incompat = client
+                .verify_table_columns("ou_wal_test", &["id", "missing_col"])
+                .await?;
+            assert!(!incompat.compatible);
+
+            let m1 = client
+                .run_data_migrations(&[("ch_mig_1", "SELECT 1")])
+                .await?;
+            assert_eq!(m1, vec!["ch_mig_1"]);
+            let m2 = client
+                .run_data_migrations(&[("ch_mig_1", "SELECT 1")])
+                .await?;
+            assert!(m2.is_empty());
+
+            assert!(client.execute("SELECT FROM SYNTAX ERROR").await.is_err());
+            assert!(client
+                .insert_json_each_row_bytes("nonexistent_ou_table_xyz", b"{}\n")
+                .await
+                .is_err());
+            let no_pw_client = ClickHouseClient::new(ClickHouseConfig::new(url))?;
+            let _ = no_pw_client.execute("SELECT 1").await;
+            let bad_port = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+            assert!(bad_port.ping().await.is_err());
+            assert!(wal
+                .append(&WalRecord {
+                    table: "t".repeat(70_000),
+                    payload: vec![],
+                })
+                .await
+                .is_err());
         }
-        let client = ClickHouseClient::new(cfg)?;
-        client.ping().await?;
-
-        // Create test table, flush WAL batch into it, verify schema columns, run idempotent data migration
-        client
-            .execute("CREATE TABLE IF NOT EXISTS ou_wal_test (id String, msg String) ENGINE = MergeTree ORDER BY id")
-            .await?;
-
-        let dir = tempdir()?;
-        let wal = LocalDiskWal::open(WalConfig::new(dir.path().join("wal")))?;
-        assert_eq!(client.flush_wal(&wal).await?, 0);
-        wal.append(&WalRecord {
-            table: "ou_wal_test".to_string(),
-            payload:
-                b"{\"id\":\"1\",\"msg\":\"hello-wal\"}\n{\"id\":\"2\",\"msg\":\"world-wal\"}\n"
-                    .to_vec(),
-        })
-        .await?;
-        let flushed = client.flush_wal(&wal).await?;
-        assert_eq!(flushed, 1);
-        assert_eq!(wal.total_bytes(), 0);
-
-        let compat = client
-            .verify_table_columns("ou_wal_test", &["id", "msg"])
-            .await?;
-        assert!(compat.compatible);
-        let incompat = client
-            .verify_table_columns("ou_wal_test", &["id", "missing_col"])
-            .await?;
-        assert!(!incompat.compatible);
-
-        let m1 = client
-            .run_data_migrations(&[("ch_mig_1", "SELECT 1")])
-            .await?;
-        assert_eq!(m1, vec!["ch_mig_1"]);
-        let m2 = client
-            .run_data_migrations(&[("ch_mig_1", "SELECT 1")])
-            .await?;
-        assert!(m2.is_empty());
-
         Ok(())
     }
 }

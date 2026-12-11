@@ -54,6 +54,19 @@ impl TemplateEngine {
         static_url_resolver: StaticUrlResolver,
         blog_tag_path_resolver: BlogTagPathResolver,
     ) -> Result<Self, TemplateError> {
+        Self::compile_from_pairs(
+            EMBEDDED_TEMPLATES,
+            static_url_resolver,
+            blog_tag_path_resolver,
+        )
+    }
+
+    /// Compiles and registers an explicit `(name, source)` slice of templates.
+    pub fn compile_from_pairs(
+        templates: &[(&'static str, &'static str)],
+        static_url_resolver: StaticUrlResolver,
+        blog_tag_path_resolver: BlogTagPathResolver,
+    ) -> Result<Self, TemplateError> {
         let mut env = Environment::new();
         env.set_auto_escape_callback(|name| {
             if name.ends_with(".html.j2") {
@@ -66,7 +79,7 @@ impl TemplateEngine {
 
         register_helpers(&mut env, static_url_resolver, blog_tag_path_resolver);
 
-        for (name, source) in EMBEDDED_TEMPLATES {
+        for (name, source) in templates {
             env.add_template(name, source)
                 .map_err(|source| TemplateError::Compile {
                     template: (*name).to_string(),
@@ -731,11 +744,113 @@ mod tests {
             resolve_partial_rel_path("Blog/Post.html.j2", "./Partials/Tags.ejs"),
             "Blog/Partials/Tags.html.j2"
         );
+        assert_eq!(
+            resolve_partial_rel_path("Blog/Sub/Post.html.j2", "../Partials/Tags"),
+            "Blog/Partials/Tags.html.j2"
+        );
+        assert_eq!(
+            resolve_partial_rel_path("index.html.j2", "Partials/head"),
+            "Partials/head.html.j2"
+        );
+        assert_eq!(
+            resolve_partial_rel_path("index.html.j2", "Partials/head.html.j2"),
+            "Partials/head.html.j2"
+        );
         assert_eq!(format_en_us_number(1234567), "1,234,567");
         assert_eq!(format_en_us_number(-42), "-42");
         assert_eq!(format_clean_num(25.0), "25");
         assert_eq!(format_clean_num(25.5), "25.5");
         assert_eq!(normalize_slice_idx(-2, 5), 3);
         assert_eq!(normalize_slice_idx(10, 5), 5);
+    }
+
+    #[test]
+    fn all_minijinja_helpers_execute_cleanly() -> Result<(), Box<dyn std::error::Error>> {
+        let mut engine = test_engine()?;
+        let _ = format!("{engine:?}");
+        assert!(engine
+            .render("nonexistent.html.j2", &serde_json::json!({}))
+            .is_err());
+
+        engine.env.add_template(
+            "_test_helpers.txt",
+            concat!(
+                "add={{ js_add(1.5, 2.5) }}|{{ js_add('a', 1) }}|{{ js_add(2, 3) }}|{{ js_add(none, 'x') }};",
+                "slice={{ js_slice('hello', 3, 1) }}|{{ js_slice([1,2,3], 0, 2) | length }}|{{ js_slice([1,2], 2, 1) | length }}|{{ js_slice(42, 0, 1) }};",
+                "split={{ js_split('ab', '') | length }};",
+                "rep={{ js_replace('a-b-a', '/a/g', 'x') }}|{{ js_replace('a-b-a', '/a/', 'x') }}|{{ js_replace('a-b-a', '/A/i', 'x') }}|{{ js_replace('a-b-a', 'a', 'z') }};",
+                "sw={{ js_starts_with('hello', 'he') }}|ew={{ js_ends_with('hello', 'lo') }};",
+                "idx={{ js_index_of([10,20,30], 20) }}|{{ js_index_of([10], 99) }}|{{ js_index_of(42, 1) }};",
+                "cat={{ js_concat([1], [2,3]) | length }}|{{ js_concat([1], 2) | length }}|{{ js_concat([1], none) | length }};",
+                "push={{ js_push([1], 2) | length }};",
+                "mm={{ js_max(3, 7) }}|{{ js_min(3, 7) }};",
+                "ty={{ js_typeof(undef) }}|{{ js_typeof(none) }}|{{ js_typeof('s') }}|{{ js_typeof(5) }}|{{ js_typeof(true) }}|{{ js_typeof([1]) }};",
+                "sum={{ sum_contributions([{'contributions': 4}, {'contributions': 6}, {}]) }}|{{ sum_contributions(42) }};",
+                "yr={{ current_year() }}|dt={{ current_date() | length }};",
+                "num={{ format_locale_number(12345) }}|enc={{ encode_uri_component('a b') }};",
+                "ht={{ hash_tag('Rust') }}|dn={{ display_name({'name':'Bob'}) }}|{{ display_name({'username':'','name':'EmptyUser'}) }}|{{ display_name({'username':'alice','name':'Alice'}) }};",
+                "sb={{ status_bars({'0':'bg-red-500'}) | length }};",
+                "ls={{ label_style({'start':0,'width':60}) }}|{{ label_style({'start':50,'width':30}) }}|{{ label_style({'start':10,'width':20}) }};",
+                "init={{ initials_of('Jane Doe') }}|ln={{ list_names(['A']) }}|{{ list_names(['A','B','C']) }};",
+                "sec={{ section_of('s1').id }}|{{ section_of('missing') is none }};",
+                "logo={{ customer_logo_seconds([{'width': 100}]) }}|{{ customer_logo_seconds(42) }}|p2={{ pad2(5) }}|{{ pad2(12) }};",
+                "pp={{ page_path(1) }}|{{ page_path(2) }}|bt={{ blog_tag_path('') is none }};",
+                "rp={{ resolve_partial_path('Blog/Post.html.j2', './Tags') }};",
+                "re={{ js_regex_test('/<h2/i', '<h2>Hi</h2>') }}|{{ js_regex_test('/abc/i', 'XYZABC') }}|{{ js_regex_test('abc', 'abc') }};",
+                "sk={{ js_set_key({'a':1}, 'b', 2).b }}|{{ js_set_key(42, 'b', 2).b }}|ib={{ js_index_by([{'k':'x'}, {'k':''}, {}], 'k').x.k }}|{{ js_index_by(42, 'k') | length }};",
+                "inc={{ include_partial('_test_child.txt', none) }}|{{ include_partial('_test_child.txt', {'extra': 'ok'}) }}"
+            ),
+        )?;
+        engine
+            .env
+            .add_template("_test_child.txt", "child:{{ extra | default('d') }}")?;
+        engine.env.add_template(
+            "_test_no_guide.txt",
+            "{{ section_of('x') is none }}|{{ page_path(2) }}",
+        )?;
+        engine
+            .env
+            .add_template("_test_bad_guide.txt", "{{ section_of('x') is none }}")?;
+        engine
+            .env
+            .add_template("_test_render_err.txt", "{{ 1 // 0 }}")?;
+        let out = engine.render(
+            "_test_helpers.txt",
+            &serde_json::json!({
+                "guide": { "sections": [{ "id": "s1" }] },
+                "__blog_base_path": "/blog",
+                "product": "oneuptime"
+            }),
+        )?;
+        assert!(out.contains("inc=child:d|child:ok"));
+        assert_eq!(
+            engine.render("_test_no_guide.txt", &serde_json::json!({}))?,
+            "True|/blog?page=2"
+        );
+        assert_eq!(
+            engine.render("_test_bad_guide.txt", &serde_json::json!({"guide": 42}))?,
+            "True"
+        );
+        assert!(engine
+            .render("_test_render_err.txt", &serde_json::json!({}))
+            .is_err());
+        // Exercise TemplateError::Compile formatting as well
+        let bad_compile = TemplateEngine::compile_from_pairs(
+            &[("broken.html.j2", "{% if unclosed")],
+            Arc::new(|p| p.to_string()),
+            Arc::new(|_| None),
+        );
+        assert!(bad_compile.is_err());
+        assert!(out.contains("add=4.0|a1|5|x;"));
+        assert!(out.contains("rep=x-b-x|x-b-a|a-b-a|z-b-a"));
+        assert!(out.contains("ty=undefined|object|string|number|boolean|object"));
+        assert!(out.contains("sum=10"));
+        assert!(out.contains("ln=A|A, B and C"));
+        assert!(out.contains("pp=/blog|/blog?page=2"));
+        assert!(out.contains("re=True|True|True"));
+        assert!(out.contains("sk=2|2|ib=x|0"));
+        let err = custom_template_error("t.html.j2", "boom");
+        assert!(err.to_string().contains("boom"));
+        Ok(())
     }
 }

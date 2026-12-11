@@ -2,7 +2,7 @@
 //! content-versioned static assets, `.well-known/*` documents (Nostr NIP-05,
 //! Microsoft Entra publisher association), IndexNow batch notifier, and `robots.txt`.
 
-use crate::templates::{TemplateEngine, TemplateError};
+use crate::templates::TemplateEngine;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -140,7 +140,7 @@ pub fn build_product_icon_sprite(engine: &TemplateEngine) -> Result<ProductIconS
             .unwrap_or(tmpl_name);
         let rendered = engine
             .render(tmpl_name, &empty)
-            .map_err(|e: TemplateError| e.to_string())?;
+            .map_err(|e| e.to_string())?;
         let drawing = extract_icon_drawing(&rendered)?;
         groups.push_str(&format!("<g id=\"{icon_id}\">{drawing}</g>"));
     }
@@ -163,12 +163,15 @@ pub fn serve_product_icon_sprite(sprite: &ProductIconSprite, req_path: &str) -> 
     } else {
         "no-store"
     };
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")
-        .header(header::CACHE_CONTROL, cache)
-        .body(Body::from(sprite.svg.clone()))
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/svg+xml; charset=utf-8"),
+            (header::CACHE_CONTROL, cache),
+        ],
+        sprite.svg.clone(),
+    )
+        .into_response()
 }
 
 // ============================================================================
@@ -677,12 +680,16 @@ pub type IndexNowSender = Box<
         + Sync,
 >;
 
+fn map_asset_err<E: std::fmt::Display>(err: E) -> String {
+    err.to_string()
+}
+
 /// Sends one IndexNow batch request via `reqwest` to `endpoint`.
 pub async fn send_indexnow_http(endpoint: &str, request: &IndexNowRequest) -> Result<u16, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(map_asset_err)?;
     let resp = client
         .post(endpoint)
         .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
@@ -693,13 +700,23 @@ pub async fn send_indexnow_http(endpoint: &str, request: &IndexNowRequest) -> Re
         .json(request)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(map_asset_err)?;
     Ok(resp.status().as_u16())
 }
 
 /// Notifies IndexNow about blog posts touched by `changed_files` when `host == "oneuptime.com"`.
 /// Returns total number of URLs accepted (HTTP 200 or 202).
 pub async fn notify_indexnow_of_changed_posts(
+    host: &str,
+    changed_files: &[String],
+    sender: Option<&IndexNowSender>,
+) -> usize {
+    notify_indexnow_to_endpoint(INDEXNOW_ENDPOINT, host, changed_files, sender).await
+}
+
+/// Notifies IndexNow at `endpoint` (separated for local HTTP endpoint testing).
+pub async fn notify_indexnow_to_endpoint(
+    endpoint: &str,
     host: &str,
     changed_files: &[String],
     sender: Option<&IndexNowSender>,
@@ -717,7 +734,7 @@ pub async fn notify_indexnow_of_changed_posts(
         let count = req.url_list.len();
         let res = match sender {
             Some(f) => f(req).await,
-            None => send_indexnow_http(INDEXNOW_ENDPOINT, &req).await,
+            None => send_indexnow_http(endpoint, &req).await,
         };
         match res {
             Ok(200 | 202) => accepted += count,
@@ -772,9 +789,9 @@ pub fn generate_robots_txt(host: &str, home_url: &str) -> String {
 
 /// Sets standard `Cache-Control` + open CORS headers used by AI & `.well-known` endpoints.
 pub fn apply_public_cors_headers(headers: &mut HeaderMap, max_age_secs: u64) {
-    if let Ok(v) = HeaderValue::from_str(&format!("public, max-age={max_age_secs}")) {
-        headers.insert(header::CACHE_CONTROL, v);
-    }
+    let cache_val = HeaderValue::from_str(&format!("public, max-age={max_age_secs}"))
+        .unwrap_or_else(|_| HeaderValue::from_static("public, max-age=600"));
+    headers.insert(header::CACHE_CONTROL, cache_val);
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_ORIGIN,
         HeaderValue::from_static("*"),
@@ -1079,5 +1096,96 @@ mod tests {
             notify_indexnow_of_changed_posts("oneuptime.com", &files, Some(&net_err_sender)).await,
             0
         );
+
+        // Live local mock HTTP IndexNow endpoint (with graceful shutdown & None sender path)
+        let app = axum::Router::new().route(
+            "/indexnow",
+            axum::routing::post(|| async { StatusCode::ACCEPTED }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| e.to_string());
+        assert!(listener.is_ok());
+        if let Ok(l) = listener {
+            let addr = l.local_addr().ok();
+            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+            let srv = tokio::spawn(async move {
+                let _ = axum::serve(l, app)
+                    .with_graceful_shutdown(async move {
+                        let _ = rx.await;
+                    })
+                    .await;
+            });
+            if let Some(a) = addr {
+                let ep = format!("http://{a}/indexnow");
+                let req = get_indexnow_requests("oneuptime.com", &urls).remove(0);
+                let status = send_indexnow_http(&ep, &req).await;
+                assert_eq!(status.ok(), Some(202));
+                assert_eq!(
+                    notify_indexnow_to_endpoint(&ep, "oneuptime.com", &files, None).await,
+                    2
+                );
+                assert!(send_indexnow_http("http://127.0.0.1:1/indexnow", &req)
+                    .await
+                    .is_err());
+            }
+            let _ = tx.send(());
+            let _ = srv.await;
+        }
+
+        // Additional edge branches: short npub (wrong byte length), duplicate post in changed files,
+        // asset version cache invalidation on file edit, missing static asset, missing .br/.gz fallback
+        assert!(extract_icon_drawing("<svg unclosed").is_err());
+        assert!(extract_icon_drawing("</svg><svg>").is_err());
+        assert!(!is_product_icon_sprite_path(
+            "/img/product-icons.1234567890ab.png"
+        ));
+        assert_eq!(
+            content_type_for_path(Path::new("style.css")),
+            "text/css; charset=utf-8"
+        );
+        assert!(five_bit_words_to_bytes(&[1, 1]).is_err());
+        assert!(five_bit_words_to_bytes(&[0, 0]).is_ok());
+        assert_eq!(
+            get_posts_in_changed_files(&["posts/p1/README.md".into(), "posts/p1/img.png".into(),]),
+            vec!["p1".to_string()]
+        );
+        // Valid bech32 npub with 1 byte (fails 32-byte length check)
+        let short_npub = {
+            let mut words = vec![0u8, 0u8]; // 10 bits -> 1 byte
+            let mut chk_vals = vec![3, 3, 3, 3, 0, 14, 16, 21, 2]; // hrp_expand("npub")
+            chk_vals.extend_from_slice(&words);
+            chk_vals.extend_from_slice(&[0u8; 6]);
+            let pm = bech32_polymod(&chk_vals) ^ 1;
+            for i in 0..6 {
+                words.push(((pm >> (5 * (5 - i))) & 31) as u8);
+            }
+            const ALPH: &[u8] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+            let data: String = words
+                .iter()
+                .map(|&w| char::from(ALPH[w as usize]))
+                .collect();
+            format!("npub1{data}")
+        };
+        assert!(npub_to_public_key_hex(&short_npub).is_err());
+
+        let tmp = tempfile::tempdir().ok();
+        if let Some(t) = tmp {
+            let f = t.path().join("app.js");
+            let _ = std::fs::write(&f, b"console.log(1);");
+            let store = StaticAssets::new(Some(t.path().to_path_buf()));
+            let v1 = store.version_of_file(&f);
+            let _ = std::fs::write(&f, b"console.log(123456);");
+            let v2 = store.version_of_file(&f);
+            assert_ne!(v1, v2);
+            assert_eq!(store.versioned_path("/missing.js"), "/missing.js");
+            let mut hdrs = HeaderMap::new();
+            hdrs.insert(
+                header::ACCEPT_ENCODING,
+                HeaderValue::from_static("br, gzip"),
+            );
+            let resp = serve_precompressed_file(&f, "application/javascript", "public", &hdrs);
+            assert!(resp.is_some());
+        }
     }
 }

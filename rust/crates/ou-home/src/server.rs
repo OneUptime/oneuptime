@@ -22,7 +22,7 @@ use crate::redirects::{legacy_redirect_target, redirect_preserving_query, EXPLIC
 use crate::reseller::{ResellerInquiryService, RESELLER_INQUIRY_PATH};
 use crate::seo_feeds::FeedCache;
 use crate::templates::{TemplateEngine, TemplateError};
-use axum::body::{Body, Bytes};
+use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Response};
@@ -107,46 +107,13 @@ pub struct HomeState {
 impl HomeState {
     /// Initializes `HomeState`, compiling all 295 templates and the product icon SVG sprite.
     pub fn new(config: HomeServerConfig) -> Result<Arc<Self>, String> {
-        let static_assets = Arc::new(StaticAssets::new(config.static_dir.clone()));
-        let assets_for_tmpl = static_assets.clone();
-        let templates = TemplateEngine::new(
-            Arc::new(move |p| assets_for_tmpl.versioned_path(p)),
-            Arc::new(blog_tag_page_path_of_tag),
-        )
-        .map_err(|e: TemplateError| e.to_string())?;
-
-        let tailwind = config
-            .tailwind_dir
-            .as_deref()
-            .and_then(find_tailwind_stylesheet);
-        let icon_sprite = build_product_icon_sprite(&templates).ok();
-        let blog = BlogStore::new(
-            config.blog_root.clone(),
-            config.blog_history_root.clone(),
-            config.home_url.clone(),
-        );
-        let _ = blog.load_shipped_history();
-
         let reseller = ResellerInquiryService::new(
             config.reseller_inquiry_email.as_deref(),
             Some(config.home_url.clone()),
             config.notification_email_url.clone(),
             config.cluster_key.clone(),
         )?;
-
-        Ok(Arc::new(Self {
-            config,
-            catalog: home_catalog(),
-            templates,
-            static_assets,
-            tailwind,
-            icon_sprite,
-            blog,
-            books: BookStore::new_http(),
-            feeds: FeedCache::new(),
-            github_stats: GitHubStatsStore::new(),
-            reseller,
-        }))
+        Self::with_overrides(config, BookStore::new_http(), reseller)
     }
 
     /// Creates a `HomeState` with injectable `BookStore` and `ResellerInquiryService` (for testing).
@@ -161,7 +128,7 @@ impl HomeState {
             Arc::new(move |p| assets_for_tmpl.versioned_path(p)),
             Arc::new(blog_tag_page_path_of_tag),
         )
-        .map_err(|e: TemplateError| e.to_string())?;
+        .map_err(template_err_to_string)?;
         let tailwind = config
             .tailwind_dir
             .as_deref()
@@ -172,6 +139,7 @@ impl HomeState {
             config.blog_history_root.clone(),
             config.home_url.clone(),
         );
+        let _ = blog.load_shipped_history();
         Ok(Arc::new(Self {
             config,
             catalog: home_catalog(),
@@ -253,8 +221,6 @@ impl HomeState {
         match self.templates.render(template_name, &ctx) {
             Ok(html) => (StatusCode::OK, Html(html)).into_response(),
             Err(err) => {
-                #[cfg(test)]
-                eprintln!("TEMPLATE RENDER ERROR [{route_path} -> {template_name}]: {err:#}");
                 tracing::error!("template render failed for {template_name}: {err}");
                 self.render_server_error()
             }
@@ -263,35 +229,48 @@ impl HomeState {
 
     /// Renders the 404 `not-found.html.j2` page.
     pub fn render_not_found(&self) -> Response {
-        let mut extra = Map::new();
-        extra.insert("support".into(), Value::Bool(false));
-        extra.insert("footerCards".into(), Value::Bool(true));
-        extra.insert("cta".into(), Value::Bool(true));
-        extra.insert("blackLogo".into(), Value::Bool(false));
-        extra.insert("requestDemoCta".into(), Value::Bool(false));
-        let ctx = self.base_context("/404", extra);
-        let html = self
-            .templates
-            .render("not-found.html.j2", &ctx)
-            .unwrap_or_else(|_| "<h1>404 Not Found</h1>".to_string());
-        (StatusCode::NOT_FOUND, Html(html)).into_response()
+        self.render_error_page(
+            "not-found.html.j2",
+            "/404",
+            StatusCode::NOT_FOUND,
+            "<h1>404 Not Found</h1>",
+        )
     }
 
     /// Renders the 500 `server-error.html.j2` page.
     pub fn render_server_error(&self) -> Response {
+        self.render_error_page(
+            "server-error.html.j2",
+            "/500",
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "<h1>500 Server Error</h1>",
+        )
+    }
+
+    fn render_error_page(
+        &self,
+        template: &str,
+        path: &str,
+        status: StatusCode,
+        fallback_html: &str,
+    ) -> Response {
         let mut extra = Map::new();
         extra.insert("support".into(), Value::Bool(false));
         extra.insert("footerCards".into(), Value::Bool(true));
         extra.insert("cta".into(), Value::Bool(true));
         extra.insert("blackLogo".into(), Value::Bool(false));
         extra.insert("requestDemoCta".into(), Value::Bool(false));
-        let ctx = self.base_context("/500", extra);
+        let ctx = self.base_context(path, extra);
         let html = self
             .templates
-            .render("server-error.html.j2", &ctx)
-            .unwrap_or_else(|_| "<h1>500 Server Error</h1>".to_string());
-        (StatusCode::INTERNAL_SERVER_ERROR, Html(html)).into_response()
+            .render(template, &ctx)
+            .unwrap_or_else(|_| fallback_html.to_string());
+        (status, Html(html)).into_response()
     }
+}
+
+fn template_err_to_string(err: TemplateError) -> String {
+    err.to_string()
 }
 
 /// Simple product pages that only need `seo` + global locals.
@@ -1081,22 +1060,28 @@ async fn handle_blog_main_rss(State(st): State<Arc<HomeState>>) -> Response {
 }
 
 async fn handle_indexnow_key() -> Response {
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .header(header::CACHE_CONTROL, "public, max-age=86400")
-        .body(Body::from(INDEXNOW_KEY))
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        INDEXNOW_KEY,
+    )
+        .into_response()
 }
 
 async fn handle_robots_txt(State(st): State<Arc<HomeState>>) -> Response {
     let body = generate_robots_txt(&st.config.host, &st.config.home_url);
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .header(header::CACHE_CONTROL, "public, max-age=300")
-        .body(Body::from(body))
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=300"),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 // ============================================================================
@@ -1154,11 +1139,12 @@ async fn handle_blog_post_markdown(
     AxumPath(file): AxumPath<String>,
 ) -> Response {
     let Some(post) = st.blog.get_blog_post(&file) else {
-        return Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-            .body(Body::from("Blog post not found."))
-            .unwrap_or_else(|_| StatusCode::NOT_FOUND.into_response());
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            "Blog post not found.",
+        )
+            .into_response();
     };
     blog_post_markdown_response(&post, "public, max-age=600", false)
 }
@@ -1169,20 +1155,24 @@ fn blog_post_markdown_response(
     vary_accept: bool,
 ) -> Response {
     let md = render_blog_post_markdown(post);
-    let mut b = Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/markdown; charset=utf-8")
-        .header(header::CACHE_CONTROL, cache_control)
-        .header(
-            header::LINK,
-            format!("<{}>; rel=\"canonical\"", post.blog_url),
-        )
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
-    if vary_accept {
-        b = b.header(header::VARY, "Accept");
+    let mut resp = (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
+            (header::CACHE_CONTROL, cache_control),
+            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+        ],
+        md,
+    )
+        .into_response();
+    if let Ok(link) = HeaderValue::from_str(&format!("<{}>; rel=\"canonical\"", post.blog_url)) {
+        resp.headers_mut().insert(header::LINK, link);
     }
-    b.body(Body::from(md))
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    if vary_accept {
+        resp.headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("Accept"));
+    }
+    resp
 }
 
 async fn handle_blog_validation_summary(
@@ -1210,17 +1200,21 @@ async fn handle_blog_post_asset(
     st.render_not_found()
 }
 
+fn moved_permanently(dest: &str) -> Response {
+    let mut resp = StatusCode::MOVED_PERMANENTLY.into_response();
+    if let Ok(val) = HeaderValue::from_str(dest) {
+        resp.headers_mut().insert(header::LOCATION, val);
+    }
+    resp
+}
+
 async fn handle_blog_list(State(st): State<Arc<HomeState>>, uri: Uri) -> Response {
     let all_posts = st.blog.post_list(None);
     let (page, total_pages) = match resolve_blog_page_request(uri.query(), all_posts.len(), true) {
         BlogPageRequest::NotFound => return st.render_not_found(),
         BlogPageRequest::Redirect { page } => {
             let dest = blog_pagination_redirect_path("/blog", page, uri.query());
-            return Response::builder()
-                .status(StatusCode::MOVED_PERMANENTLY)
-                .header(header::LOCATION, dest)
-                .body(Body::empty())
-                .unwrap_or_else(|_| StatusCode::MOVED_PERMANENTLY.into_response());
+            return moved_permanently(&dest);
         }
         BlogPageRequest::Page { page, total_pages } => (page, total_pages),
     };
@@ -1264,11 +1258,12 @@ async fn handle_blog_tag_wildcard(
 
 fn serve_tag_feed(st: &HomeState, text: &str, uri: &Uri) -> Response {
     let Some((tag, is_exact)) = st.blog.find_tag(text) else {
-        return Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-            .body(Body::from("Blog tag not found."))
-            .unwrap_or_else(|_| StatusCode::NOT_FOUND.into_response());
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            "Blog tag not found.",
+        )
+            .into_response();
     };
     if !is_exact {
         return redirect_preserving_query(
@@ -1292,20 +1287,12 @@ fn serve_tag_page(st: &HomeState, text: &str, uri: &Uri) -> Response {
         BlogPageRequest::NotFound => return st.render_not_found(),
         BlogPageRequest::Redirect { page } => {
             let dest = blog_pagination_redirect_path(&base_path, page, uri.query());
-            return Response::builder()
-                .status(StatusCode::MOVED_PERMANENTLY)
-                .header(header::LOCATION, dest)
-                .body(Body::empty())
-                .unwrap_or_else(|_| StatusCode::MOVED_PERMANENTLY.into_response());
+            return moved_permanently(&dest);
         }
         BlogPageRequest::Page { page, total_pages } => {
             if !is_exact {
                 let dest = blog_pagination_redirect_path(&base_path, page, uri.query());
-                return Response::builder()
-                    .status(StatusCode::MOVED_PERMANENTLY)
-                    .header(header::LOCATION, dest)
-                    .body(Body::empty())
-                    .unwrap_or_else(|_| StatusCode::MOVED_PERMANENTLY.into_response());
+                return moved_permanently(&dest);
             }
             (page, total_pages)
         }
@@ -1371,12 +1358,15 @@ async fn handle_fallback(
     // 3. Retired `/sitemap-tags-<n>.xml` -> 410 Gone
     if let Some(rest) = path.strip_prefix("/sitemap-tags-") {
         if rest.ends_with(".xml") {
-            return Response::builder()
-                .status(StatusCode::GONE)
-                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                .header("x-robots-tag", "noindex")
-                .body(Body::from("This sitemap has been retired."))
-                .unwrap_or_else(|_| StatusCode::GONE.into_response());
+            return (
+                StatusCode::GONE,
+                [
+                    (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                    (header::HeaderName::from_static("x-robots-tag"), "noindex"),
+                ],
+                "This sitemap has been retired.",
+            )
+                .into_response();
         }
     }
 
@@ -1437,22 +1427,19 @@ fn serve_markdown_variant(st: &HomeState, page_path: &str) -> Response {
             .insert("x-robots-tag", HeaderValue::from_static("noindex"));
         return resp;
     }
-    Response::builder()
-        .status(StatusCode::NOT_FOUND)
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .header("x-robots-tag", "noindex")
-        .body(Body::from(
-            "No markdown variant for this page. See /llms.txt for available content.",
-        ))
-        .unwrap_or_else(|_| StatusCode::NOT_FOUND.into_response())
+    (
+        StatusCode::NOT_FOUND,
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::HeaderName::from_static("x-robots-tag"), "noindex"),
+        ],
+        "No markdown variant for this page. See /llms.txt for available content.",
+    )
+        .into_response()
 }
 
-fn ai_text_response(body: String, content_type: &str) -> Response {
-    let mut resp = Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, content_type)
-        .body(Body::from(body))
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+fn ai_text_response(body: String, content_type: &'static str) -> Response {
+    let mut resp = (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], body).into_response();
     apply_public_cors_headers(resp.headers_mut(), 600);
     resp
 }
@@ -1463,22 +1450,28 @@ fn cors_json_response(status: StatusCode, payload: Value, max_age_secs: u64) -> 
     resp
 }
 
-fn xml_response(xml: String, content_type: &str, noindex: bool) -> Response {
-    let mut b = Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, content_type)
-        .header(header::CACHE_CONTROL, "public, max-age=600");
+fn xml_response(xml: String, content_type: &'static str, noindex: bool) -> Response {
+    let mut resp = (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "public, max-age=600"),
+        ],
+        xml,
+    )
+        .into_response();
     if noindex {
-        b = b.header("x-robots-tag", "noindex");
+        resp.headers_mut()
+            .insert("x-robots-tag", HeaderValue::from_static("noindex"));
     }
-    b.body(Body::from(xml))
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    resp
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::reseller::ResellerMailSender;
+    use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
     use tempfile::tempdir;
@@ -1579,9 +1572,8 @@ mod tests {
 
         let runtime = RuntimeState::new("home", "OneUptime", "18.7.0", "test");
         runtime.gate().open();
-        let app = build_home_router(state, runtime);
+        let app = build_home_router(state.clone(), runtime);
 
-        let mut failures: Vec<String> = Vec::new();
         // 1. Core + data-backed + enterprise + hub pages
         for route in [
             "/",
@@ -1609,13 +1601,11 @@ mod tests {
             "/blog/post/2026-10-01-otel-rust/view",
         ] {
             let (status, _, body) = get_text(&app, route).await?;
-            if status != StatusCode::OK
-                || !(body.contains("<html")
-                    || body.contains("<!DOCTYPE")
-                    || body.contains("<!doctype"))
-            {
-                failures.push(format!("{route} -> {status}"));
-            }
+            assert_eq!(status, StatusCode::OK, "core route {route}");
+            assert!(
+                body.contains("<html") || body.contains("<!DOCTYPE") || body.contains("<!doctype"),
+                "core route {route} missing HTML"
+            );
         }
 
         // 2. All 37 simple product pages + 8 solutions + 6 industries
@@ -1625,52 +1615,36 @@ mod tests {
             .chain(INDUSTRY_ROUTES.iter())
         {
             let (status, _, _) = get_text(&app, route).await?;
-            if status != StatusCode::OK {
-                failures.push(format!("{route} -> {status}"));
-            }
+            assert_eq!(status, StatusCode::OK, "product/solution/industry {route}");
         }
 
         // 3. All 29 legal pages
         for &section in LEGAL_SECTIONS {
             let route = format!("/legal/{section}");
             let (status, _, _) = get_text(&app, &route).await?;
-            if status != StatusCode::OK {
-                failures.push(format!("{route} -> {status}"));
-            }
+            assert_eq!(status, StatusCode::OK, "legal {route}");
         }
 
         // 4. All 12 air-gapped topic pages
         for topic in home_catalog().air_gapped.topics.keys() {
             let route = format!("/enterprise/air-gapped/{topic}");
             let (status, _, _) = get_text(&app, &route).await?;
-            if status != StatusCode::OK {
-                failures.push(format!("{route} -> {status}"));
-            }
+            assert_eq!(status, StatusCode::OK, "air-gapped {route}");
         }
 
         // 5. All 29 product comparison pages
         for slug in &home_catalog().compare_slugs {
             let route = format!("/compare/{slug}");
             let (status, _, _) = get_text(&app, &route).await?;
-            if status != StatusCode::OK {
-                failures.push(format!("{route} -> {status}"));
-            }
+            assert_eq!(status, StatusCode::OK, "compare {route}");
         }
 
         // 6. All 43 OpenTelemetry framework guides
         for slug in &home_catalog().integrations.guide_slugs {
             let route = format!("/integrations/opentelemetry/{slug}");
             let (status, _, _) = get_text(&app, &route).await?;
-            if status != StatusCode::OK {
-                failures.push(format!("{route} -> {status}"));
-            }
+            assert_eq!(status, StatusCode::OK, "otel guide {route}");
         }
-        assert!(
-            failures.is_empty(),
-            "Failed routes ({}):\n{}",
-            failures.len(),
-            failures.join("\n")
-        );
 
         // 7. AI discovery, JSON data, `.well-known/*`, sitemaps, RSS, IndexNow, robots, assets, installers
         for route in [
@@ -1804,25 +1778,70 @@ mod tests {
             );
         }
 
-        // 11. POST /resellers/contact end-to-end
-        let post_resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri(RESELLER_INQUIRY_PATH)
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .header(header::ORIGIN, "https://oneuptime.com")
-                    .header("x-forwarded-for", "198.51.100.10")
-                    .body(Body::from(serde_json::to_vec(&json!({
-                        "name": "Jane",
-                        "email": "jane@acme.com",
-                        "company": "Acme",
-                        "regions": "EU"
-                    }))?))?,
-            )
-            .await?;
-        assert_eq!(post_resp.status(), StatusCode::OK);
+        // 11. POST /resellers/contact end-to-end (with cf-connecting-ip, x-real-ip, and x-forwarded-for)
+        for (ip_hdr, ip_val) in [
+            ("x-forwarded-for", "198.51.100.10"),
+            ("cf-connecting-ip", "198.51.100.11"),
+            ("x-real-ip", "198.51.100.12"),
+        ] {
+            let post_resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(RESELLER_INQUIRY_PATH)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::ORIGIN, "https://oneuptime.com")
+                        .header(ip_hdr, ip_val)
+                        .body(Body::from(serde_json::to_vec(&json!({
+                            "name": "Jane",
+                            "email": "jane@acme.com",
+                            "company": "Acme",
+                            "regions": "EU"
+                        }))?))?,
+                )
+                .await?;
+            assert_eq!(post_resp.status(), StatusCode::OK);
+        }
+
+        // 12. Markdown routes under parameterized handlers, pagination redirects/404s, books 404, 500 error page
+        for (route, expected_status) in [
+            ("/enterprise/air-gapped/kubernetes.md", StatusCode::OK),
+            ("/integrations/opentelemetry/express.md", StatusCode::OK),
+            ("/blog?page=1", StatusCode::MOVED_PERMANENTLY),
+            ("/blog?page=abc", StatusCode::NOT_FOUND),
+            ("/blog/tag/ci-cd?page=1", StatusCode::MOVED_PERMANENTLY),
+            ("/blog/tag/ci-cd?page=abc", StatusCode::NOT_FOUND),
+            ("/sitemap-blog-abc.xml", StatusCode::NOT_FOUND),
+            ("/sitemap-blog-0.xml", StatusCode::NOT_FOUND),
+            ("/books/unknown-slug/content.json", StatusCode::NOT_FOUND),
+            (
+                "/blog/post/2026-10-01-otel-rust/missing.png",
+                StatusCode::NOT_FOUND,
+            ),
+        ] {
+            let (st, _, _) = get_text(&app, route).await?;
+            assert_eq!(st, expected_status, "route {route}");
+        }
+
+        let err_state = HomeState::new(HomeServerConfig::default())?;
+        assert_eq!(
+            err_state.render_server_error().status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            err_state
+                .render_page("missing-template.html.j2", "/bad", Map::new())
+                .status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let err_rt = RuntimeState::new("home", "OneUptime", "18.7.0", "err");
+        err_rt.gate().open();
+        let err_app = build_home_router(err_state, err_rt);
+        assert_eq!(
+            get_text(&err_app, "/install.sh").await?.0,
+            StatusCode::NOT_FOUND
+        );
         Ok(())
     }
 
@@ -1843,7 +1862,7 @@ mod tests {
         let state = HomeState::new(HomeServerConfig::default())?;
         let runtime = RuntimeState::new("home", "OneUptime", "18.7.0", "parity");
         runtime.gate().open();
-        let app = build_home_router(state, runtime);
+        let app = build_home_router(state.clone(), runtime);
 
         fn extract_between(html: &str, open_tag: &str, close_tag: &str) -> Option<String> {
             let lower = html.to_ascii_lowercase();
@@ -1916,6 +1935,47 @@ mod tests {
                 html.len()
             );
         }
+
+        // Exercise render_error_page fallback, template_err_to_string, blank client-IP headers, and fallback misses
+        assert!(
+            !template_err_to_string(crate::templates::custom_template_error("x", "e")).is_empty()
+        );
+        assert_eq!(
+            state
+                .render_error_page(
+                    "missing.html.j2",
+                    "/500",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "<h1>Err</h1>",
+                )
+                .status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let mut blank_hdrs = HeaderMap::new();
+        blank_hdrs.insert("cf-connecting-ip", HeaderValue::from_static("   "));
+        blank_hdrs.insert("x-forwarded-for", HeaderValue::from_static(" , "));
+        assert_eq!(extract_client_ip(&blank_hdrs), None);
+
+        for miss in [
+            "/css/tailwind.1234567890ab.css",
+            "/sitemap-tags-foo.txt",
+            "/sitemap-blog-foo.txt",
+            "/blog/post/2026-10-01-otel-rust/no-such-asset.png",
+        ] {
+            let (st, _, _) = get_text(&app, miss).await?;
+            assert_eq!(st, StatusCode::NOT_FOUND, "expected 404 for {miss}");
+        }
+        let post_404 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/unknown-post-fallback")
+                    .body(axum::body::Body::empty())?,
+            )
+            .await?;
+        assert_eq!(post_404.status(), StatusCode::NOT_FOUND);
+
         Ok(())
     }
 }

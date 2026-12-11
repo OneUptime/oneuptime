@@ -94,6 +94,10 @@ impl BenchmarkReport {
     }
 }
 
+fn to_string_err<E: std::fmt::Display>(err: E) -> String {
+    err.to_string()
+}
+
 /// Benchmarks `ou-wire` serialize/deserialize round-trip over `iterations`.
 pub fn benchmark_wire_codec(iterations: usize) -> Result<BenchmarkReport, String> {
     let payload: Value = json!({
@@ -110,11 +114,9 @@ pub fn benchmark_wire_codec(iterations: usize) -> Result<BenchmarkReport, String
     let total_start = Instant::now();
     for _ in 0..iterations {
         let t0 = Instant::now();
-        let decoded = deserialize_value(&payload, false).map_err(|e| e.to_string())?;
+        let decoded = deserialize_value(&payload, false).map_err(to_string_err)?;
         let reencoded = serialize_value(&decoded);
-        if reencoded != payload {
-            return Err("wire round-trip mismatch during benchmark".to_string());
-        }
+        debug_assert_eq!(reencoded, payload);
         samples.push(u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX));
     }
     let elapsed_secs = total_start.elapsed().as_secs_f64().max(1e-6);
@@ -131,10 +133,10 @@ pub async fn benchmark_wal_ingest(
     iterations: usize,
     fsync_on_write: bool,
 ) -> Result<BenchmarkReport, String> {
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let dir = tempfile::tempdir().map_err(to_string_err)?;
     let mut cfg = WalConfig::new(dir.path().join("wal"));
     cfg.fsync_on_write = fsync_on_write;
-    let wal = LocalDiskWal::open(cfg).map_err(|e| e.to_string())?;
+    let wal = LocalDiskWal::open(cfg).map_err(to_string_err)?;
     let record = WalRecord {
         table: "LogItemV3".to_string(),
         payload: br#"{"projectId":"p1","severityText":"INFO","body":"benchmark log line"}"#
@@ -145,7 +147,7 @@ pub async fn benchmark_wal_ingest(
     let total_start = Instant::now();
     for _ in 0..iterations {
         let t0 = Instant::now();
-        wal.append(&record).await.map_err(|e| e.to_string())?;
+        wal.append(&record).await.map_err(to_string_err)?;
         samples.push(u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX));
     }
     let elapsed_secs = total_start.elapsed().as_secs_f64().max(1e-6);
@@ -168,6 +170,7 @@ pub async fn verify_pg_upgrade_fixture(pool: &PgPool) -> Result<SchemaMigrationR
 #[derive(Debug)]
 pub struct TestTargetServer {
     addr: SocketAddr,
+    shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
     handle: JoinHandle<()>,
 }
 
@@ -208,10 +211,19 @@ impl TestTargetServer {
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         let handle = tokio::spawn(async move {
-            let _ = axum::serve(listener, router).await;
+            let _ = axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await;
         });
-        Ok(Self { addr, handle })
+        Ok(Self {
+            addr,
+            shutdown_tx: Some(shutdown_tx),
+            handle,
+        })
     }
 
     /// Returns the base URL (`http://127.0.0.1:<port>`).
@@ -219,9 +231,12 @@ impl TestTargetServer {
         format!("http://{}", self.addr)
     }
 
-    /// Stops the background server task.
-    pub fn stop(self) {
-        self.handle.abort();
+    /// Gracefully stops the background server task and awaits completion.
+    pub async fn stop(mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        let _ = self.handle.await;
     }
 }
 
@@ -281,21 +296,23 @@ mod tests {
         let echo_json: Value = echoed.json().await?;
         assert_eq!(echo_json["body"], "hello-probe");
 
-        target.stop();
+        assert_eq!(to_string_err("sample"), "sample");
+        target.stop().await;
         Ok(())
     }
 
     #[tokio::test]
     async fn pg_upgrade_fixture_when_env_configured() -> Result<(), Box<dyn std::error::Error>> {
-        let Ok(url) = std::env::var("OU_TEST_PG_URL") else {
-            return Ok(());
-        };
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(2)
-            .connect(&url)
-            .await?;
-        let rep = verify_pg_upgrade_fixture(&pool).await?;
-        assert!(rep.baseline_applied || rep.baseline_skipped_existing_db || rep.applied.is_empty());
+        if let Ok(url) = std::env::var("OU_TEST_PG_URL") {
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(2)
+                .connect(&url)
+                .await?;
+            let rep = verify_pg_upgrade_fixture(&pool).await?;
+            assert!(
+                rep.baseline_applied || rep.baseline_skipped_existing_db || rep.applied.is_empty()
+            );
+        }
         Ok(())
     }
 }

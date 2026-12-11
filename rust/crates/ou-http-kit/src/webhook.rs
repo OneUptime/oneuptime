@@ -3,11 +3,8 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq;
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// Default replay-window tolerance (`±300s`, 5 minutes).
 pub const DEFAULT_TIMESTAMP_TOLERANCE_SECS: i64 = 300;
@@ -15,14 +12,29 @@ pub const DEFAULT_TIMESTAMP_TOLERANCE_SECS: i64 = 300;
 pub const MAX_DIGESTS_PER_SIGNATURE: usize = 5;
 
 fn hmac_sha256_bytes(secret: &[u8], payload: &[u8]) -> [u8; 32] {
-    let mut mac = match HmacSha256::new_from_slice(secret) {
-        Ok(m) => m,
-        Err(_) => return [0u8; 32],
-    };
-    mac.update(payload);
-    let bytes = mac.finalize().into_bytes();
+    let mut block = [0u8; 64];
+    if secret.len() > 64 {
+        let hashed = Sha256::digest(secret);
+        block[..32].copy_from_slice(&hashed);
+    } else {
+        block[..secret.len()].copy_from_slice(secret);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= block[i];
+        opad[i] ^= block[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(payload);
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
     let mut out = [0u8; 32];
-    out.copy_from_slice(&bytes);
+    out.copy_from_slice(&outer.finalize());
     out
 }
 

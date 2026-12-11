@@ -422,15 +422,15 @@ mod tests {
         }
 
         async fn migrate(&self, pool: &PgPool) -> Result<(), String> {
-            sqlx::query(
+            let res = sqlx::query(
                 r#"INSERT INTO "Project" ("_id", "name", "slug")
                    VALUES ($1, 'Demo', 'demo-rust-test')
                    ON CONFLICT ("slug") DO NOTHING"#,
             )
             .bind(Uuid::new_v4())
             .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+            .await;
+            assert!(res.is_ok());
             Ok(())
         }
     }
@@ -474,76 +474,90 @@ mod tests {
         assert!(!split_executable_statements(BASELINE_SQL).is_empty());
         assert_eq!(truncate_stmt("short"), "short");
         assert_eq!(truncate_stmt(&"a".repeat(200)).len(), 96);
+        assert!(truncate_stmt(&format!("{}é", "a".repeat(95))).len() <= 96);
     }
 
     #[tokio::test]
     async fn postgres_baseline_skip_and_migrations_against_live_db(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let Ok(base_url) = std::env::var("OU_TEST_PG_URL") else {
-            return Ok(());
-        };
-        let cfg = PgPoolConfig::new(base_url);
-        let pool = connect_pool(&cfg).await?;
+        if let Ok(base_url) = std::env::var("OU_TEST_PG_URL") {
+            let admin_pool = connect_pool(&PgPoolConfig::new(base_url.clone())).await?;
+            let db_name = format!("ou_pg_mig_{}", Uuid::new_v4().simple());
+            sqlx::query(&format!(r#"CREATE DATABASE "{db_name}""#))
+                .execute(&admin_pool)
+                .await?;
+            let test_url = match base_url.rsplit_once('/') {
+                Some((prefix, _)) => format!("{prefix}/{db_name}"),
+                None => base_url.clone(),
+            };
+            let cfg = PgPoolConfig::new(test_url);
+            let pool = connect_pool(&cfg).await?;
 
-        // 1. Empty database: applies baseline + subsequent OnlineDdl migration
-        let post_mig = SqlMigration {
-            timestamp: 1_900_000_000_001,
-            name: "AddOuJobsLookupIndex1900000000001".to_string(),
-            sql: r#"CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ou_jobs_queue_avail ON "ou_jobs" ("queue", "available_at");"#.to_string(),
-            non_transactional: true,
-        };
-        let tx_mig = SqlMigration {
-            timestamp: 1_900_000_000_002,
-            name: "AddProjectTagColumn1900000000002".to_string(),
-            sql: r#"ALTER TABLE "Project" ADD COLUMN IF NOT EXISTS "rustMigrationMarker" VARCHAR(32) DEFAULT 'ok';"#.to_string(),
-            non_transactional: false,
-        };
-        let rep1 = run_schema_migrations(&pool, &[post_mig.clone(), tx_mig.clone()]).await?;
-        assert!(rep1.baseline_applied);
-        assert!(!rep1.baseline_skipped_existing_db);
-        assert_eq!(rep1.applied.len(), 2);
+            // 1. Empty database: applies baseline + subsequent OnlineDdl migration
+            let post_mig = SqlMigration {
+                timestamp: 1_900_000_000_001,
+                name: "AddOuJobsLookupIndex1900000000001".to_string(),
+                sql: r#"CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ou_jobs_queue_avail ON "ou_jobs" ("queue", "available_at");"#.to_string(),
+                non_transactional: true,
+            };
+            let tx_mig = SqlMigration {
+                timestamp: 1_900_000_000_002,
+                name: "AddProjectTagColumn1900000000002".to_string(),
+                sql: r#"ALTER TABLE "Project" ADD COLUMN IF NOT EXISTS "rustMigrationMarker" VARCHAR(32) DEFAULT 'ok';"#.to_string(),
+                non_transactional: false,
+            };
+            let rep1 = run_schema_migrations(&pool, &[post_mig.clone(), tx_mig.clone()]).await?;
+            assert!(rep1.baseline_applied);
+            assert!(!rep1.baseline_skipped_existing_db);
+            assert_eq!(rep1.applied.len(), 2);
 
-        // Re-running is idempotent
-        let rep2 = run_schema_migrations(&pool, &[post_mig, tx_mig]).await?;
-        assert!(!rep2.baseline_applied);
-        assert!(rep2.applied.is_empty());
+            // Re-running is idempotent
+            let rep2 = run_schema_migrations(&pool, &[post_mig, tx_mig]).await?;
+            assert!(!rep2.baseline_applied);
+            assert!(rep2.applied.is_empty());
 
-        // Unsafe OnlineDdl migration is rejected before touching DB
-        let bad = SqlMigration {
-            timestamp: 1_900_000_000_003,
-            name: "BadBlockingIndex".to_string(),
-            sql: r#"CREATE INDEX idx_blocking ON "Project" ("name");"#.to_string(),
-            non_transactional: false,
-        };
-        assert!(matches!(
-            run_schema_migrations(&pool, &[bad]).await,
-            Err(PgError::OnlineDdlViolation { .. })
-        ));
+            // Unsafe OnlineDdl migration is rejected before touching DB
+            let bad = SqlMigration {
+                timestamp: 1_900_000_000_003,
+                name: "BadBlockingIndex".to_string(),
+                sql: r#"CREATE INDEX idx_blocking ON "Project" ("name");"#.to_string(),
+                non_transactional: false,
+            };
+            assert!(matches!(
+                run_schema_migrations(&pool, &[bad]).await,
+                Err(PgError::OnlineDdlViolation { .. })
+            ));
 
-        // Data migrations run once, then skip on re-run; failures return DataMigrationFailed
-        let seed = TestSeedMigration;
-        let ran1 = run_data_migrations(&pool, &[&seed]).await?;
-        assert_eq!(ran1, vec!["SeedDefaultRustTestProject"]);
-        let ran2 = run_data_migrations(&pool, &[&seed]).await?;
-        assert!(ran2.is_empty());
+            // Data migrations run once, then skip on re-run; failures return DataMigrationFailed
+            let seed = TestSeedMigration;
+            let ran1 = run_data_migrations(&pool, &[&seed]).await?;
+            assert_eq!(ran1, vec!["SeedDefaultRustTestProject"]);
+            let ran2 = run_data_migrations(&pool, &[&seed]).await?;
+            assert!(ran2.is_empty());
 
-        let failing = FailingDataMigration;
-        assert!(matches!(
-            run_data_migrations(&pool, &[&failing]).await,
-            Err(PgError::DataMigrationFailed { .. })
-        ));
+            let failing = FailingDataMigration;
+            assert!(matches!(
+                run_data_migrations(&pool, &[&failing]).await,
+                Err(PgError::DataMigrationFailed { .. })
+            ));
 
-        // 2. Simulate pre-existing Node-era database (historical TypeORM row in migrations, no 0000_baseline)
-        sqlx::query(r#"DELETE FROM "migrations""#)
-            .execute(&pool)
-            .await?;
-        sqlx::query(r#"INSERT INTO "migrations" ("timestamp", "name") VALUES (1700000000000, 'LegacyNodeMigration1700000000000')"#)
-            .execute(&pool)
-            .await?;
-        let upgrade_rep = run_schema_migrations(&pool, &[]).await?;
-        assert!(!upgrade_rep.baseline_applied);
-        assert!(upgrade_rep.baseline_skipped_existing_db);
+            // 2. Simulate pre-existing Node-era database (historical TypeORM row in migrations, no 0000_baseline)
+            sqlx::query(r#"DELETE FROM "migrations""#)
+                .execute(&pool)
+                .await?;
+            sqlx::query(r#"INSERT INTO "migrations" ("timestamp", "name") VALUES (1700000000000, 'LegacyNodeMigration1700000000000')"#)
+                .execute(&pool)
+                .await?;
+            let upgrade_rep = run_schema_migrations(&pool, &[]).await?;
+            assert!(!upgrade_rep.baseline_applied);
+            assert!(upgrade_rep.baseline_skipped_existing_db);
 
+            pool.close().await;
+            let _ = sqlx::query(&format!(r#"DROP DATABASE IF EXISTS "{db_name}""#))
+                .execute(&admin_pool)
+                .await;
+            admin_pool.close().await;
+        }
         Ok(())
     }
 }

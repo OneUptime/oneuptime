@@ -259,17 +259,13 @@ impl ServerTranslator {
 
     fn lookup(&self, key: &str) -> Option<&str> {
         let dict = locales().dictionaries.get(self.language)?;
-        let val = dict.get(key)?.as_str();
-        if val.is_empty() {
-            return None;
-        }
-        if self.language == DEFAULT_LANGUAGE {
-            return Some(val);
-        }
-        if val != key || self.is_same_as_english(key) {
-            return Some(val);
-        }
-        None
+        let val = dict
+            .get(key)
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())?;
+        let is_valid =
+            self.language == DEFAULT_LANGUAGE || val != key || self.is_same_as_english(key);
+        is_valid.then_some(val)
     }
 
     /// Returns `true` if `key` has a non-fallback translation in this locale.
@@ -644,5 +640,15 @@ mod tests {
             en.translate_template("Hello {{missing}} and {{unclosed", &[]),
             "Hello {{missing}} and {{unclosed"
         );
+        // Multi-byte truncation in Accept-Language, non-fr/ru/ja CLDR plural, and plural fallback
+        let long_al = format!("{}é", "a".repeat(MAX_ACCEPT_LANGUAGE_LENGTH - 1));
+        assert_eq!(from_accept_language(&long_al), None);
+        let de = ServerTranslator::for_reader(Some("de"));
+        assert!(de
+            .translate_plural("{{count}} alert", "{{count}} alerts", 1, &[])
+            .contains('1'));
+        let es = ServerTranslator::for_reader(Some("es"));
+        assert!(!es.translate_plural("1 item", "Status", 1, &[]).is_empty());
+        assert_eq!(from_accept_language("de-DE;extra=1;q=0.8"), Some("de"));
     }
 }

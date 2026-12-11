@@ -105,6 +105,7 @@ mod tests {
             &EnvSource::new()
         )
         .is_err());
+        assert!(run_agent_cli(["oneuptime-agent", "--unknown-flag"], &EnvSource::new()).is_err());
         Ok(())
     }
 }

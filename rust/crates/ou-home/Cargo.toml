@@ -18,6 +18,7 @@ flate2.workspace = true
 hex.workspace = true
 http.workspace = true
 minijinja.workspace = true
+ou-http-kit.workspace = true
 ou-runtime.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true

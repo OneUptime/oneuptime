@@ -510,18 +510,23 @@ mod tests {
     fn sitemaps_and_rss_feeds_generate_valid_xml_and_cache(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
-        std::fs::write(
-            dir.path().join("Blogs.json"),
-            serde_json::to_string(&serde_json::json!([
-                {
-                    "post": "2026-10-01-hello-otel",
-                    "title": "Hello & <OTel>",
-                    "description": "Tracing \"fast\" 'logs'",
-                    "tags": ["Rust", "CI/CD"],
-                    "authorGitHubUsername": "alice"
-                }
-            ]))?,
-        )?;
+        let blogs_json = serde_json::to_string(&serde_json::json!([
+            {
+                "post": "2026-10-01-hello-otel",
+                "title": "Hello & <OTel>",
+                "description": "Tracing \"fast\" 'logs'",
+                "tags": ["Rust", "CI/CD", "   "],
+                "authorGitHubUsername": "alice"
+            },
+            {
+                "post": "undated-post",
+                "title": "Undated Post",
+                "description": "No author or valid date",
+                "tags": [],
+                "authorGitHubUsername": ""
+            }
+        ]))?;
+        std::fs::write(dir.path().join("Blogs.json"), blogs_json)?;
         let blog = BlogStore::new(
             dir.path().to_path_buf(),
             None,
@@ -537,10 +542,54 @@ mod tests {
         assert!(index.contains("https://oneuptime.com/sitemap-blog-1.xml"));
         assert!(index.contains("https://oneuptime.com/sitemap-docs.xml"));
         assert!(index.contains("https://oneuptime.com/sitemap-reference.xml"));
-        // Cache hit returns identical XML
+        // Cache hit returns identical XML, and expired entry regenerates cleanly
         assert_eq!(
             cache.sitemap_index_xml("https://oneuptime.com", &blog),
             index
+        );
+        {
+            let mut guard = cache.entries.lock();
+            for entry in guard.values_mut() {
+                if let Some(past) = entry
+                    .generated_at
+                    .checked_sub(FEED_CACHE_TTL + Duration::from_secs(1))
+                {
+                    entry.generated_at = past;
+                }
+            }
+        }
+        assert_eq!(
+            cache.sitemap_index_xml("https://oneuptime.com", &blog),
+            index
+        );
+
+        // Sitemap index & RSS with a fresh cache and undated-only blog store (exercises newest=None & date fallback)
+        let undated_dir = tempdir()?;
+        std::fs::write(
+            undated_dir.path().join("Blogs.json"),
+            r#"[{"post":"no-date","title":"T","description":"D","tags":[]}]"#,
+        )?;
+        let undated_blog = BlogStore::new(
+            undated_dir.path().to_path_buf(),
+            None,
+            "https://oneuptime.com".into(),
+        );
+        let fresh_cache = FeedCache::new();
+        assert!(fresh_cache
+            .sitemap_index_xml("https://oneuptime.com", &undated_blog)
+            .contains("sitemap-blog-1.xml"));
+        assert!(fresh_cache
+            .main_rss_xml("https://oneuptime.com", &undated_blog)
+            .contains("<pubDate>"));
+
+        // full_post_url branches: absolute URL, leading-slash, relative path
+        assert_eq!(
+            full_post_url("https://oneuptime.com", "https://oneuptime.com/blog/p"),
+            "https://oneuptime.com/blog/p"
+        );
+        assert_eq!(
+            full_post_url("https://oneuptime.com", "blog/p"),
+            "https://oneuptime.com/blog/p"
         );
 
         let pages = cache.pages_sitemap_xml("https://oneuptime.com");

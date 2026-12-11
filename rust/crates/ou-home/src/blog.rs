@@ -1556,6 +1556,382 @@ mod tests {
 
         store.clear_caches_after_pull();
         assert_eq!(store.post_list(None).len(), 3);
+
+        // Additional edge branches: BlogPostHistory multi-commit updates, non-GitHub authors,
+        // missing shipped history, invalid hash, bad gzip, non-title README, fallback author
+        let mut hist = BlogPostHistory::new();
+        hist.add_commits(
+            &[
+                BlogHistoryCommit {
+                    author_name: "New Name".into(),
+                    author_email: "dev@example.com".into(),
+                    committed_at: "2026-10-12T00:00:00Z".into(),
+                    files: vec![
+                        "README.md".into(),
+                        "posts/".into(),
+                        "posts/p1/README.md".into(),
+                        "posts/p1/img.png".into(),
+                    ],
+                },
+                BlogHistoryCommit {
+                    author_name: "Old Name".into(),
+                    author_email: "dev@example.com".into(),
+                    committed_at: "2026-10-01T00:00:00Z".into(),
+                    files: vec!["posts/p1/README.md".into()],
+                },
+                BlogHistoryCommit {
+                    author_name: String::new(),
+                    author_email: String::new(),
+                    committed_at: "bad-date".into(),
+                    files: vec!["posts/p1/other.md".into()],
+                },
+            ],
+            &"b".repeat(40),
+        );
+        let contribs = hist.contributors_of("p1");
+        assert_eq!(contribs.len(), 1);
+        assert_eq!(contribs[0].name, "New Name");
+        assert_eq!(hist.updated_date_of("p1").as_deref(), Some("2026-10-12"));
+        assert!(hist.updated_date_of("missing").is_none());
+        assert!(hist.contributors_of("missing").is_empty());
+
+        let missing_hist = dir.path().join("no-history");
+        assert!(read_shipped_blog_history(&missing_hist)?.is_none());
+        let bad_hash_dir = dir.path().join("bad-hash");
+        std::fs::create_dir_all(&bad_hash_dir)?;
+        std::fs::write(bad_hash_dir.join("commit"), "not-a-hash")?;
+        assert!(read_shipped_blog_history(&bad_hash_dir).is_err());
+        let bad_gz_dir = dir.path().join("bad-gz");
+        std::fs::create_dir_all(&bad_gz_dir)?;
+        std::fs::write(bad_gz_dir.join("commit"), "c".repeat(40))?;
+        std::fs::write(bad_gz_dir.join("log.gz"), b"not-gzip")?;
+        assert!(read_shipped_blog_history(&bad_gz_dir).is_err());
+
+        assert_eq!(extract_date_prefix("no-date-slug"), "2026-01-01");
+        assert_eq!(format_human_date("not-a-date"), "not-a-date");
+        assert_eq!(strip_leading_markdown_title("plain text"), "plain text");
+        assert_eq!(strip_leading_markdown_title(""), "");
+        assert!(store.get_blog_post("../escape").is_none());
+        assert!(store.get_validation_summary_html("../escape").is_none());
+        assert!(store.related_posts("nonexistent").is_empty());
+
+        // Real local git pull + diff + IndexNow sync test
+        let git_dir = tempdir()?;
+        let bare = git_dir.path().join("remote.git");
+        let seed = git_dir.path().join("seed");
+        let work = git_dir.path().join("work");
+        assert!(Command::new("git")
+            .args(["init", "--bare", &bare.to_string_lossy()])
+            .status()?
+            .success());
+        assert!(Command::new("git")
+            .args(["clone", &bare.to_string_lossy(), &seed.to_string_lossy()])
+            .status()?
+            .success());
+        for (k, v) in [
+            ("user.name", "Test User"),
+            ("user.email", "test@example.com"),
+        ] {
+            assert!(Command::new("git")
+                .args(["-C", &seed.to_string_lossy(), "config", k, v])
+                .status()?
+                .success());
+        }
+        std::fs::create_dir_all(seed.join("posts/2026-10-01-a"))?;
+        std::fs::write(seed.join("posts/2026-10-01-a/README.md"), "# A\nBody")?;
+        assert!(Command::new("git")
+            .args(["-C", &seed.to_string_lossy(), "add", "."])
+            .status()?
+            .success());
+        assert!(Command::new("git")
+            .args(["-C", &seed.to_string_lossy(), "commit", "-m", "init"])
+            .status()?
+            .success());
+        assert!(Command::new("git")
+            .args(["-C", &seed.to_string_lossy(), "push"])
+            .status()?
+            .success());
+        assert!(Command::new("git")
+            .args(["clone", &bare.to_string_lossy(), &work.to_string_lossy()])
+            .status()?
+            .success());
+
+        // Push a second commit touching posts/2026-10-02-b/README.md
+        std::fs::create_dir_all(seed.join("posts/2026-10-02-b"))?;
+        std::fs::write(seed.join("posts/2026-10-02-b/README.md"), "# B\nNew post")?;
+        assert!(Command::new("git")
+            .args(["-C", &seed.to_string_lossy(), "add", "."])
+            .status()?
+            .success());
+        assert!(Command::new("git")
+            .args(["-C", &seed.to_string_lossy(), "commit", "-m", "add b"])
+            .status()?
+            .success());
+        assert!(Command::new("git")
+            .args(["-C", &seed.to_string_lossy(), "push"])
+            .status()?
+            .success());
+
+        let rt = tokio::runtime::Runtime::new()?;
+        let git_store = BlogStore::new(work, None, "https://oneuptime.com".into());
+        let ok_indexnow: IndexNowSender = Box::new(|_| Box::pin(async { Ok(200) }));
+        let notified = rt.block_on(git_store.sync_from_git("oneuptime.com", Some(&ok_indexnow)))?;
+        assert_eq!(notified, 1);
+        // Second sync with no new commits notifies 0; non-git dir returns Err cleanly
+        assert_eq!(
+            rt.block_on(git_store.sync_from_git("oneuptime.com", Some(&ok_indexnow)))?,
+            0
+        );
+        let non_git = tempdir()?;
+        let non_git_store = BlogStore::new(
+            non_git.path().to_path_buf(),
+            None,
+            "https://oneuptime.com".into(),
+        );
+        assert!(rt
+            .block_on(non_git_store.sync_from_git("oneuptime.com", Some(&ok_indexnow)))
+            .is_err());
+        assert!(non_git_store.featured_tags().is_empty());
+
+        // Fallback author profile when Authors.json has no entry (bob) + contributor tie-breaking
+        std::fs::write(
+            dir.path()
+                .join("blog/posts/2026-10-02-typha-deep-dive/README.md"),
+            "# Typha Deep Dive\n\nContent\n",
+        )?;
+        let bob_post = store
+            .get_blog_post("2026-10-02-typha-deep-dive")
+            .ok_or("expected bob post")?;
+        assert_eq!(
+            bob_post.author.as_ref().map(|a| a.username.as_str()),
+            Some("bob")
+        );
+        // Cached hit on get_blog_post
+        assert_eq!(
+            store
+                .get_blog_post("2026-10-02-typha-deep-dive")
+                .map(|p| p.title),
+            Some(bob_post.title)
+        );
+        // History tie-breaking between 2 distinct contributors & repeated contributor update
+        hist.add_commits(
+            &[
+                BlogHistoryCommit {
+                    author_name: "Second Dev".into(),
+                    author_email: "second@example.com".into(),
+                    committed_at: "2026-10-13T00:00:00Z".into(),
+                    files: vec!["posts/p1/README.md".into()],
+                },
+                BlogHistoryCommit {
+                    author_name: "Second Dev Updated".into(),
+                    author_email: "second@example.com".into(),
+                    committed_at: "2026-10-14T00:00:00Z".into(),
+                    files: vec!["posts/p1/README.md".into()],
+                },
+            ],
+            &"d".repeat(40),
+        );
+        assert_eq!(hist.contributors_of("p1").len(), 2);
+
+        // Additional blog pagination, Accept negotiation, and percent-decode edge cases
+        assert_eq!(
+            resolve_blog_page_request(Some("page=abc&other=1"), 30, false),
+            BlogPageRequest::NotFound
+        );
+        assert_eq!(
+            resolve_blog_page_request(Some("page=99999999999999999999999999999"), 30, false),
+            BlogPageRequest::NotFound
+        );
+        assert_eq!(
+            resolve_blog_page_request(Some("page=1&page=2"), 30, false),
+            BlogPageRequest::NotFound
+        );
+        assert_eq!(
+            resolve_blog_page_request(Some("page=0"), 30, false),
+            BlogPageRequest::NotFound
+        );
+        assert_eq!(
+            blog_pagination_redirect_path("/blog", 1, Some("page=1&&utm=1")),
+            "/blog?utm=1"
+        );
+        assert_eq!(decode_query_key_name("%FF"), "%FF");
+        assert_eq!(
+            updated_date_after_publishing(Some("2026-10-01"), "2026-10-05"),
+            None
+        );
+        assert!(!is_safe_segment(""));
+        assert!(!is_safe_segment("bad/tag"));
+        assert!(blog_tag_page_path_of_tag("   ").is_none());
+        assert!(!client_prefers_markdown(Some(
+            "text/markdown;foo;level=1;q=0.9, text/html;q=bad, */*;q=0.1"
+        )));
+        assert!(client_prefers_markdown(Some(
+            "text/markdown;level=1;q=0.9, text/html;q=0.5, */*;q=0.1"
+        )));
+        assert!(!client_prefers_markdown(Some(
+            "text/html;q=0.9, text/markdown;q=0.5"
+        )));
+        assert!(!client_prefers_markdown(Some("image/png")));
+        assert_eq!(decode_query_key_name("bad%ZZhex"), "bad%ZZhex");
+        assert!(get_post_of_readme("other/path.md").is_none());
+        assert!(get_post_of_readme("posts/onlyone").is_none());
+        assert!(get_post_of_readme("posts//README.md").is_none());
+
+        // History edge cases: older README day after newer, equal timestamp tie-break,
+        // single-commit updated_date_of -> None, empty git author name with GitHub noreply email
+        let mut h2 = BlogPostHistory::new();
+        h2.add_commits(
+            &[
+                BlogHistoryCommit {
+                    author_name: "".into(),
+                    author_email: "99+ghonly@users.noreply.github.com".into(),
+                    committed_at: "2026-10-20T00:00:00Z".into(),
+                    files: vec!["posts/tie/README.md".into()],
+                },
+                BlogHistoryCommit {
+                    author_name: "Tie Two".into(),
+                    author_email: "tie2@example.com".into(),
+                    committed_at: "2026-10-20T00:00:00Z".into(),
+                    files: vec!["posts/tie/README.md".into()],
+                },
+                BlogHistoryCommit {
+                    author_name: "Earlier Day".into(),
+                    author_email: "earlier@example.com".into(),
+                    committed_at: "2026-10-18T00:00:00Z".into(),
+                    files: vec!["posts/tie/README.md".into()],
+                },
+                BlogHistoryCommit {
+                    author_name: "Solo".into(),
+                    author_email: "solo@example.com".into(),
+                    committed_at: "2026-10-10T00:00:00Z".into(),
+                    files: vec!["posts/solo/README.md".into()],
+                },
+            ],
+            &"e".repeat(40),
+        );
+        assert_eq!(h2.contributors_of("tie").len(), 3);
+        assert_eq!(h2.updated_date_of("solo"), None);
+        // parse_git_commit_log with leading orphan line and empty input
+        assert!(parse_git_commit_log("orphan/file.md\n").is_empty());
+        assert!(parse_git_commit_log("").is_empty());
+
+        // RelatedPostsIndex with duplicate/empty tags & 3 posts sharing tags (triggers sort comparator)
+        let mk_hdr = |name: &str, tags: Vec<&str>| BlogPostHeader {
+            title: name.into(),
+            description: "d".into(),
+            file_name: name.into(),
+            tags: tags.into_iter().map(ToString::to_string).collect(),
+            post_date: "2026-10-01".into(),
+            formatted_post_date: "Oct 1, 2026".into(),
+            blog_url: format!("/blog/post/{name}/view"),
+            author_git_hub_username: String::new(),
+            contributors: vec![],
+        };
+        let rel_posts = vec![
+            mk_hdr("p1", vec!["Rust", "rust", "!!!", "Otel"]),
+            mk_hdr("p2", vec!["Rust", "Otel"]),
+            mk_hdr("p3", vec!["Rust", "Otel"]),
+            mk_hdr("p4", vec!["Go"]),
+        ];
+        let rel_idx = RelatedPostsIndex::build(&rel_posts);
+        assert_eq!(rel_idx.find_related(&rel_posts, "p1", 3).len(), 2);
+        // build_tag_index with empty tag and competing casing
+        let tag_idx = build_tag_index(&rel_posts);
+        assert!(tag_idx.contains_key("rust"));
+
+        // render_blog_post_markdown without author or tags
+        let bare_post = BlogPost {
+            title: "Bare".into(),
+            description: "Desc".into(),
+            file_name: "bare".into(),
+            tags: vec![],
+            post_date: "2026-10-01".into(),
+            formatted_post_date: "Oct 1, 2026".into(),
+            updated_date: None,
+            formatted_updated_date: None,
+            blog_url: "https://oneuptime.com/blog/post/bare/view".into(),
+            social_media_image_url: String::new(),
+            author: None,
+            contributors: vec![],
+            html_body: String::new(),
+            markdown_body: "Body".into(),
+            validation_status: None,
+            validation_date: None,
+        };
+        let bare_md = render_blog_post_markdown(&bare_post);
+        assert!(bare_md.contains("Bare"));
+        assert!(!bare_md.contains("- Author:"));
+
+        // read_shipped_blog_history error branches (directory as commit, missing log.gz)
+        let bad_hist_dir = tempdir()?;
+        std::fs::create_dir(bad_hist_dir.path().join("commit"))?;
+        assert!(read_shipped_blog_history(bad_hist_dir.path()).is_err());
+        let bad_hist_dir2 = tempdir()?;
+        std::fs::write(bad_hist_dir2.path().join("commit"), "a".repeat(40))?;
+        assert!(read_shipped_blog_history(bad_hist_dir2.path()).is_err());
+
+        // BlogStore with no history root, empty-field author fallback, invalid validation.json, non-git helpers
+        let no_hist_dir = tempdir()?;
+        std::fs::write(
+            no_hist_dir.path().join("Blogs.json"),
+            r#"[{"post":"2026-10-01-bare","title":"Bare","description":"D","tags":["Rust"],"authorGitHubUsername":"minimal"},{"post":"2026-10-02-noauth","title":"NoAuth","description":"D","tags":["Rust"],"authorGitHubUsername":""}]"#,
+        )?;
+        std::fs::write(
+            no_hist_dir.path().join("Authors.json"),
+            r#"{"minimal":{"githubUsername":"minimal","name":"","githubUrl":"","profileImageUrl":""}}"#,
+        )?;
+        std::fs::create_dir_all(no_hist_dir.path().join("posts/2026-10-01-bare"))?;
+        std::fs::write(
+            no_hist_dir.path().join("posts/2026-10-01-bare/README.md"),
+            "# Bare\nHello",
+        )?;
+        std::fs::write(
+            no_hist_dir
+                .path()
+                .join("posts/2026-10-01-bare/validation.json"),
+            "{not valid json",
+        )?;
+        std::fs::create_dir_all(no_hist_dir.path().join("posts/2026-10-02-noauth"))?;
+        std::fs::write(
+            no_hist_dir.path().join("posts/2026-10-02-noauth/README.md"),
+            "# NoAuth\nHello",
+        )?;
+        let no_hist_store = BlogStore::new(
+            no_hist_dir.path().to_path_buf(),
+            None,
+            "https://oneuptime.com".into(),
+        );
+        assert!(!no_hist_store.load_shipped_history()?);
+        let min_post = no_hist_store
+            .get_blog_post("2026-10-01-bare")
+            .ok_or("min_post")?;
+        assert_eq!(
+            min_post.author.as_ref().map(|a| a.name.as_str()),
+            Some("minimal")
+        );
+        assert!(no_hist_store.get_blog_post("2026-10-02-noauth").is_some());
+        // History root pointing to empty dir returns Ok(false) (covers 821-822)
+        let empty_hist_dir = tempdir()?;
+        let empty_hist_store = BlogStore::new(
+            no_hist_dir.path().to_path_buf(),
+            Some(empty_hist_dir.path().to_path_buf()),
+            "https://oneuptime.com".into(),
+        );
+        assert!(!empty_hist_store.load_shipped_history()?);
+        // Duplicate git contributor matching post author name is deduplicated (line 1169)
+        no_hist_store.cache.write().history.add_commits(
+            &[BlogHistoryCommit {
+                author_name: "minimal".into(),
+                author_email: "minimal@example.com".into(),
+                committed_at: "2026-10-15T00:00:00Z".into(),
+                files: vec!["posts/2026-10-01-bare/README.md".into()],
+            }],
+            &"f".repeat(40),
+        );
+        no_hist_store.clear_caches_after_pull();
+        assert!(no_hist_store.get_blog_post("2026-10-01-bare").is_some());
+        assert!(git_diff_names(no_hist_dir.path(), "HEAD", "HEAD").is_empty());
+        assert!(git_log_range(no_hist_dir.path(), "HEAD", "HEAD").is_none());
         Ok(())
     }
 }

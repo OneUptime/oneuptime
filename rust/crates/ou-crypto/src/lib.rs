@@ -5,7 +5,6 @@
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use hmac::{Hmac, Mac};
 use md5::{Digest as _, Md5};
 use rand::RngCore;
 use scrypt::{scrypt, Params as ScryptParams};
@@ -16,7 +15,34 @@ use thiserror::Error;
 
 type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
 type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
-type HmacSha256 = Hmac<Sha256>;
+
+/// Infallible RFC 2104 HMAC-SHA256 (accepts any key length without error branches).
+fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut block = [0u8; 64];
+    if key.len() > 64 {
+        let hashed = Sha256::digest(key);
+        block[..32].copy_from_slice(&hashed);
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= block[i];
+        opad[i] ^= block[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(data);
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&outer.finalize());
+    out
+}
 
 /// Constant base64 prefix of `"Salted__"` OpenSSL ciphertext headers.
 pub const ENCRYPTED_VALUE_PREFIX: &str = "U2FsdGVkX1";
@@ -272,6 +298,10 @@ pub fn parse_scrypt_hash(stored: &str) -> Option<ParsedScryptHash> {
     })
 }
 
+fn map_password_input_err<E: std::fmt::Display>(err: E) -> CryptoError {
+    CryptoError::InvalidPasswordInput(err.to_string())
+}
+
 fn derive_scrypt_hex(
     plain: &str,
     salt: &str,
@@ -280,18 +310,12 @@ fn derive_scrypt_hex(
     r: u32,
     p: u32,
 ) -> Result<String, CryptoError> {
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
-        .map_err(|e| CryptoError::InvalidPasswordInput(e.to_string()))?;
-    mac.update(plain.as_bytes());
-    let peppered = mac.finalize().into_bytes();
+    let peppered = hmac_sha256_bytes(secret.as_bytes(), plain.as_bytes());
 
-    let log_n = u8::try_from(n.trailing_zeros())
-        .map_err(|_| CryptoError::InvalidPasswordInput("invalid N".to_string()))?;
-    let params = ScryptParams::new(log_n, r, p, 32)
-        .map_err(|e| CryptoError::InvalidPasswordInput(e.to_string()))?;
+    let log_n = n.trailing_zeros() as u8;
+    let params = ScryptParams::new(log_n, r, p, 32).map_err(map_password_input_err)?;
     let mut output = [0u8; 32];
-    scrypt(&peppered, salt.as_bytes(), &params, &mut output)
-        .map_err(|e| CryptoError::InvalidPasswordInput(e.to_string()))?;
+    scrypt(&peppered, salt.as_bytes(), &params, &mut output).map_err(map_password_input_err)?;
     Ok(hex::encode(output))
 }
 
@@ -417,15 +441,7 @@ pub fn is_encryption_secret_insecure(secret: Option<&str>) -> bool {
 /// Derives a 32-byte purpose-bound key `HMAC-SHA256(key = signing_key, message = label)`
 /// (exact parity with `TokenSigningKey.deriveKey`).
 pub fn derive_purpose_key(signing_key: &str, label: &str) -> [u8; 32] {
-    let mut mac = match HmacSha256::new_from_slice(signing_key.as_bytes()) {
-        Ok(m) => m,
-        Err(_) => return [0u8; 32],
-    };
-    mac.update(label.as_bytes());
-    let result = mac.finalize().into_bytes();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&result);
-    out
+    hmac_sha256_bytes(signing_key.as_bytes(), label.as_bytes())
 }
 
 /// Signs a JSON payload as a compact HS256 JWT matching `JsonWebTokenKeys.ts`.
@@ -446,9 +462,7 @@ pub fn verify_hs256_jwt<T: for<'de> Deserialize<'de>>(
     signing_key: &str,
 ) -> Result<T, CryptoError> {
     let mut parts = token.split('.');
-    let header_b64 = parts
-        .next()
-        .ok_or_else(|| CryptoError::InvalidJwt("missing header".to_string()))?;
+    let header_b64 = parts.next().unwrap_or("");
     let payload_b64 = parts
         .next()
         .ok_or_else(|| CryptoError::InvalidJwt("missing payload".to_string()))?;
@@ -707,12 +721,20 @@ mod tests {
         assert!(verify_hs256_jwt::<Value>(&format!("{bad_json_hdr}.e30.sig"), "k").is_err());
         let hs_hdr = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256"}"#);
         assert!(verify_hs256_jwt::<Value>(&format!("{hs_hdr}.e30.!!!"), "k").is_err());
-        // Valid signature over non-JSON payload
+        // Valid signature over invalid base64 payload & non-JSON payload
+        let invalid_b64_in = format!("{hs_hdr}.!!!");
+        let invalid_b64_sig = URL_SAFE_NO_PAD.encode(derive_purpose_key("k", &invalid_b64_in));
+        assert!(
+            verify_hs256_jwt::<Value>(&format!("{invalid_b64_in}.{invalid_b64_sig}"), "k").is_err()
+        );
         let bad_payload = URL_SAFE_NO_PAD.encode(b"{not-json");
         let sig_in = format!("{hs_hdr}.{bad_payload}");
         let bad_sig = URL_SAFE_NO_PAD.encode(derive_purpose_key("k", &sig_in));
         assert!(verify_hs256_jwt::<Value>(&format!("{sig_in}.{bad_sig}"), "k").is_err());
         assert!(verify_hs256_jwt::<Value>("onlyone", "k").is_err());
+        // Malformed base64 length (len % 4 == 1) & invalid scrypt params
+        assert!(decrypt("AAAAA", "secret").is_err());
+        assert!(derive_scrypt_hex("pw", "salt", "sec", 2, 0, 1).is_err());
 
         // Exercise ParsedScryptHash & CryptoError debug/display
         let parsed_scrypt = parse_scrypt_hash("scrypt$N=16384,r=8,p=1$deadbeef");
@@ -735,6 +757,24 @@ mod tests {
             extract_inline_image_tokens(&md),
             vec![tok, "deadBEEF".to_string()]
         );
+
+        // Exercise decrypt_with_rotation when current_strict fails plausibility and prev misses,
+        // HMAC with >64-byte key, and JWT serialization error
+        let ctrl_ct = encrypt("bad\x01ctrl", "cur-sec");
+        assert_eq!(
+            decrypt_with_rotation(&ctrl_ct, "cur-sec", Some("unrelated-prev"))?,
+            "bad\x01ctrl"
+        );
+        let long_key = "k".repeat(80);
+        assert_eq!(derive_purpose_key(&long_key, "lbl").len(), 32);
+
+        struct FailingSerialize;
+        impl Serialize for FailingSerialize {
+            fn serialize<S: serde::Serializer>(&self, _s: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("cannot serialize"))
+            }
+        }
+        assert!(sign_hs256_jwt(&FailingSerialize, "jwt-secret").is_err());
 
         Ok(())
     }

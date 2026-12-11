@@ -492,6 +492,9 @@ mod tests {
 
         assert!(GeoIpDatabase::open_file(&dir.path().join("missing.mmdb")).is_err());
         assert!(GeoIpDatabase::from_bytes(b"not-a-valid-mmdb".to_vec()).is_err());
+        // Multi-byte UTF-8 boundary truncation
+        let long_city = format!("{}é", "a".repeat(MAX_HEADER_VALUE_LENGTH - 1));
+        assert!(sanitize_place_name(&long_city).is_none());
         Ok(())
     }
 }

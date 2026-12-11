@@ -50,16 +50,15 @@ pub enum Command {
 }
 
 /// Builds the Axum router for the configured `oneuptime` server role.
-pub fn build_app_router(config: &AppConfig, state: RuntimeState) -> Router {
+pub fn build_app_router(config: &AppConfig, state: RuntimeState) -> Result<Router, String> {
     if config.role == AppRole::Home {
         let home_cfg = ou_home::HomeServerConfig {
             host: config.host.clone(),
             home_url: format!("{}://{}", config.http_protocol, config.host),
             ..ou_home::HomeServerConfig::default()
         };
-        if let Ok(home_state) = ou_home::HomeState::new(home_cfg) {
-            return ou_home::build_home_router(home_state, state);
-        }
+        let home_state = ou_home::HomeState::new(home_cfg)?;
+        return Ok(ou_home::build_home_router(home_state, state));
     }
     let role_name = config.role.as_str().to_string();
     let features: Vec<&'static str> = config.enabled_features.iter().map(|f| f.as_str()).collect();
@@ -76,7 +75,7 @@ pub fn build_app_router(config: &AppConfig, state: RuntimeState) -> Router {
             }
         }),
     );
-    build_runtime_router(state, base)
+    Ok(build_runtime_router(state, base))
 }
 
 /// Binds and serves the `oneuptime` HTTP server until `shutdown_signal` fires.
@@ -85,7 +84,7 @@ pub async fn serve_with_shutdown(
     state: RuntimeState,
     shutdown_signal: ou_runtime::ShutdownSignal,
 ) -> Result<String, String> {
-    let router = build_app_router(config, state.clone());
+    let router = build_app_router(config, state.clone())?;
     let addr = format!("{}:{}", config.bind_host, config.port);
     let listener = TcpListener::bind(&addr)
         .await
@@ -283,9 +282,21 @@ mod tests {
         .await
         .is_err());
 
-        // Invalid CLI flag fails cleanly
+        // Invalid CLI flag, missing *_FILE secret, and invalid PORT fail cleanly
         let bad_flag = run_cli(["oneuptime", "--unknown-flag"], &mut err_env).await;
         assert!(bad_flag.is_err());
+        let mut bad_secret =
+            EnvSource::from_pairs([("DATABASE_PASSWORD_FILE", "/nonexistent/secret.txt")]);
+        assert!(run_cli(["oneuptime", "--check-config"], &mut bad_secret)
+            .await
+            .is_err());
+        let mut bad_port = EnvSource::new();
+        assert!(run_cli(
+            ["oneuptime", "--port", "0", "--check-config"],
+            &mut bad_port
+        )
+        .await
+        .is_err());
 
         Ok(())
     }
@@ -295,7 +306,7 @@ mod tests {
         let cfg = AppConfig::from_env(&EnvSource::new(), Some(AppRole::StatusPage), None)?;
         let state = RuntimeState::new("api", "OneUptime", "18.7.0", "dev");
         state.gate().open();
-        let app = build_app_router(&cfg, state);
+        let app = build_app_router(&cfg, state)?;
 
         let resp = app
             .oneshot(
@@ -308,6 +319,16 @@ mod tests {
         let body = resp.into_body().collect().await?.to_bytes();
         let parsed: serde_json::Value = serde_json::from_slice(&body)?;
         assert_eq!(parsed["role"], "status-page");
+
+        // Home role mounts ou-home router directly
+        let home_cfg = AppConfig::from_env(&EnvSource::new(), Some(AppRole::Home), None)?;
+        let home_state = RuntimeState::new("home", "OneUptime", "18.7.0", "dev");
+        home_state.gate().open();
+        let home_app = build_app_router(&home_cfg, home_state)?;
+        let home_resp = home_app
+            .oneshot(Request::builder().uri("/robots.txt").body(Body::empty())?)
+            .await?;
+        assert_eq!(home_resp.status(), StatusCode::OK);
 
         // Exercise serve_with_shutdown on an ephemeral port
         let mut live_cfg = AppConfig::from_env(

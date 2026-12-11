@@ -171,31 +171,28 @@ impl FixedWindowRateLimiter {
             inner.order.push_back((key.to_string(), gen));
         }
 
-        if let Some(win) = inner.windows.get_mut(key) {
-            win.count += 1;
-            if win.count <= self.limit {
-                return RateLimitDecision {
-                    allowed: true,
-                    retry_after_seconds: 0,
-                    is_first_refusal_in_window: false,
-                };
-            }
-            let remaining_ms = win
-                .started_at_ms
-                .saturating_add(self.window_ms)
-                .saturating_sub(now);
-            let retry_after = remaining_ms.div_ceil(1000).max(1);
+        let win = inner.windows.entry(key.to_string()).or_insert(WindowState {
+            started_at_ms: now,
+            count: 0,
+            generation: 0,
+        });
+        win.count += 1;
+        if win.count <= self.limit {
             return RateLimitDecision {
-                allowed: false,
-                retry_after_seconds: retry_after,
-                is_first_refusal_in_window: win.count == self.limit + 1,
+                allowed: true,
+                retry_after_seconds: 0,
+                is_first_refusal_in_window: false,
             };
         }
-
+        let remaining_ms = win
+            .started_at_ms
+            .saturating_add(self.window_ms)
+            .saturating_sub(now);
+        let retry_after = remaining_ms.div_ceil(1000).max(1);
         RateLimitDecision {
-            allowed: true,
-            retry_after_seconds: 0,
-            is_first_refusal_in_window: false,
+            allowed: false,
+            retry_after_seconds: retry_after,
+            is_first_refusal_in_window: win.count == self.limit + 1,
         }
     }
 }
@@ -422,9 +419,6 @@ pub fn is_acceptable_website(value: &str) -> bool {
     let Ok(parsed) = Url::parse(&address) else {
         return false;
     };
-    if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return false;
-    }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return false;
     }
@@ -676,20 +670,14 @@ impl ResellerInquiryService {
             let endpoint = notification_endpoint.clone();
             let key = cluster_key.clone();
             Box::pin(async move {
-                let client = reqwest::Client::builder()
-                    .timeout(Duration::from_secs(15))
-                    .build()
-                    .map_err(|e| e.to_string())?;
-                let mut req = client.post(&endpoint).json(&payload);
-                if let Some(k) = key.as_deref().filter(|s| !s.is_empty()) {
-                    req = req.header("clusterkey", k);
-                }
-                let resp = req.send().await.map_err(|e| e.to_string())?;
-                if resp.status().is_success() {
-                    Ok(())
-                } else {
-                    Err(format!("notification service status {}", resp.status()))
-                }
+                ou_http_kit::post_internal_with_cluster_key(
+                    &endpoint,
+                    key.as_deref(),
+                    &payload,
+                    Duration::from_secs(15),
+                )
+                .await
+                .map_err(|e| e.to_string())
             })
         });
         Self::with_sender(
@@ -862,18 +850,21 @@ fn json_answer(
     retry_after_seconds: Option<u64>,
 ) -> Response {
     let serialized = serde_json::to_string(&body).unwrap_or_else(|_| "{}".to_string());
-    let mut builder = Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-        .header(header::CACHE_CONTROL, "no-store");
+    let mut resp = (
+        status,
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        serialized,
+    )
+        .into_response();
     if let Some(sec) = retry_after_seconds {
         if let Ok(v) = HeaderValue::from_str(&sec.to_string()) {
-            builder = builder.header(header::RETRY_AFTER, v);
+            resp.headers_mut().insert(header::RETRY_AFTER, v);
         }
     }
-    builder
-        .body(axum::body::Body::from(serialized))
-        .unwrap_or_else(|_| status.into_response())
+    resp
 }
 
 #[cfg(test)]
@@ -913,9 +904,11 @@ mod tests {
         assert!(limiter.consume("c").allowed);
         assert_eq!(limiter.size(), 2);
 
-        // Window expiry resets count
+        // Window expiry resets count + stale generation skipped during eviction
         now.store(20_000, Ordering::Relaxed);
         assert!(limiter.consume("b").allowed);
+        assert!(limiter.consume("d").allowed);
+        assert_eq!(limiter.size(), 2);
 
         // IPv6 /64 bucketing + IPv4-mapped IPv6
         assert_eq!(
@@ -966,6 +959,7 @@ mod tests {
         assert!(is_acceptable_website("https://www.acme.co.uk/en"));
         assert!(!is_acceptable_website("https://user:pass@acme.com"));
         assert!(!is_acceptable_website("ftp://acme.com"));
+        assert!(!is_acceptable_website("http://[invalid"));
         assert!(!is_acceptable_website("localhost"));
 
         assert_eq!(
@@ -1125,9 +1119,16 @@ mod tests {
             StatusCode::UNSUPPORTED_MEDIA_TYPE
         );
 
-        // 3. Invalid JSON -> 400
+        // 3. Invalid JSON & invalid inquiry field -> 400
         assert_eq!(
             svc.handle_post(&json_hdrs, Some("1.1.1.1"), b"not-json")
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let invalid_field_body = serde_json::to_vec(&json!({ "name": "" }))?;
+        assert_eq!(
+            svc.handle_post(&json_hdrs, Some("1.1.1.3"), &invalid_field_body)
                 .await
                 .status(),
             StatusCode::BAD_REQUEST
@@ -1175,12 +1176,26 @@ mod tests {
                 .status(),
             StatusCode::OK
         );
+        // 7b. Overall rate limit refused (1st refusal logs warning, 2nd refusal stays quiet)
         assert_eq!(
             svc.handle_post(&json_hdrs, Some("4.4.4.4"), &valid_body)
                 .await
                 .status(),
             StatusCode::TOO_MANY_REQUESTS
         );
+        assert_eq!(
+            svc.handle_post(&json_hdrs, Some("4.4.4.5"), &valid_body)
+                .await
+                .status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        // Same-origin sec-fetch-site is accepted
+        let mut same_site = json_hdrs.clone();
+        same_site.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(!is_foreign_page_request(
+            &same_site,
+            Some("https://oneuptime.com")
+        ));
 
         // 8. Upstream notification failure -> 502
         let fail_sender: ResellerMailSender =
@@ -1201,6 +1216,50 @@ mod tests {
                 .status(),
             StatusCode::BAD_GATEWAY
         );
+
+        // 9. Production HTTP mail dispatch (200 OK & 500 error) + Debug + Origin: null
+        let _ = format!("{fail_svc:?} {:?}", fail_svc.per_sender);
+        let mut null_origin = json_hdrs.clone();
+        null_origin.insert(header::ORIGIN, HeaderValue::from_static("null"));
+        assert!(is_foreign_page_request(
+            &null_origin,
+            Some("https://oneuptime.com")
+        ));
+
+        let mail_app = axum::Router::new()
+            .route("/ok", axum::routing::post(|| async { StatusCode::OK }))
+            .route(
+                "/fail",
+                axum::routing::post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, mail_app).await;
+        });
+        let http_ok = ResellerInquiryService::new(
+            Some("partners@oneuptime.com"),
+            Some("https://oneuptime.com".into()),
+            format!("http://{addr}/ok"),
+            Some("test-cluster-key".into()),
+        )?;
+        assert_eq!(
+            http_ok
+                .handle_post(&json_hdrs, Some("6.6.6.6"), &valid_body)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let http_err =
+            ResellerInquiryService::new(None, None, format!("http://{addr}/fail"), None)?;
+        assert_eq!(
+            http_err
+                .handle_post(&json_hdrs, Some("6.6.6.7"), &valid_body)
+                .await
+                .status(),
+            StatusCode::BAD_GATEWAY
+        );
+        srv.abort();
         Ok(())
     }
 }
