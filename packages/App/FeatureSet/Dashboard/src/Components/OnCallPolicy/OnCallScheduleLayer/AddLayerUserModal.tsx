@@ -1,6 +1,7 @@
 import { ON_CALL_SECTION_LABEL_ON_WHITE_CLASS_NAME } from "../OnCallLabelClasses";
 import ProjectUser, { ProjectUserResult } from "../../../Utils/ProjectUser";
-import { getUserAvatarStyle, getUserInitials } from "./LayerUserColors";
+import PersonColors, { getUserInitials } from "./LayerUserColors";
+import { usePersonColors } from "./PersonColorScope";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -36,6 +37,7 @@ const AddLayerUserModal: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const colors: PersonColors = usePersonColors();
   const [searchText, setSearchText] = useState<string>("");
   const [debouncedSearch, setDebouncedSearch] = useState<string>("");
   const [results, setResults] = useState<Array<ProjectUserResult>>([]);
@@ -190,7 +192,7 @@ const AddLayerUserModal: FunctionComponent<ComponentProps> = (
 
               <span
                 className="inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-xs font-semibold shadow-sm ring-2 ring-white"
-                style={getUserAvatarStyle(user.userId)}
+                style={colors.getAvatarStyle(user.userId)}
               >
                 {getUserInitials(user.name, user.email)}
               </span>

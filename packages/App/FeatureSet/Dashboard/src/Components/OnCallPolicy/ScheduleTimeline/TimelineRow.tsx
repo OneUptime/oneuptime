@@ -6,7 +6,8 @@ import {
   TimelineGapFillRequest,
   TimelineShiftOverrideRequest,
 } from "./TimelineBar";
-import { getColorForUserId } from "../OnCallScheduleLayer/LayerUserColors";
+import PersonColors from "../OnCallScheduleLayer/LayerUserColors";
+import { usePersonColors } from "../OnCallScheduleLayer/PersonColorScope";
 import TimelineModel, {
   TimelineSchedule,
   TimelineShift,
@@ -82,6 +83,7 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const colors: PersonColors = usePersonColors();
   const schedule: TimelineSchedule = props.schedule;
 
   /*
@@ -163,7 +165,7 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
             <span
               className="inline-block h-2 w-2 shrink-0 rounded-sm"
               style={{
-                backgroundColor: getColorForUserId(active.userId),
+                backgroundColor: colors.getColor(active.userId),
               }}
             />
             <span className="truncate font-medium text-gray-800">

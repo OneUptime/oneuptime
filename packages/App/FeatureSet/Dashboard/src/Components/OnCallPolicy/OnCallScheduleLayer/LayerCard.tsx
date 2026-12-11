@@ -22,11 +22,8 @@ import {
 import { HolidayDates } from "Common/Types/OnCallDutyPolicy/HolidayCalendar";
 import LayerUser from "./LayerUser";
 import { isEveryoneInLayerAway } from "./LayerUserAway";
-import {
-  getColorForUserId,
-  getUserAvatarStyle,
-  getUserInitials,
-} from "./LayerUserColors";
+import PersonColors, { getUserInitials } from "./LayerUserColors";
+import { usePersonColors } from "./PersonColorScope";
 import {
   formatRelativeStart,
   hasWeeklyWindowsToCheck,
@@ -141,6 +138,7 @@ const LayerCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const colors: PersonColors = usePersonColors();
   const layer: OnCallDutyPolicyScheduleLayer = props.layer;
   const isTopPriority: boolean = props.index === 0;
 
@@ -381,7 +379,7 @@ const LayerCard: FunctionComponent<ComponentProps> = (
                 <Tooltip key={rowKey} text={name || email || "Unknown user"}>
                   <span
                     className="inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold ring-2 ring-white"
-                    style={getUserAvatarStyle(userId)}
+                    style={colors.getAvatarStyle(userId)}
                   >
                     {getUserInitials(name, email)}
                   </span>
@@ -558,7 +556,7 @@ const LayerCard: FunctionComponent<ComponentProps> = (
                 className="mt-1 inline-block h-2 w-2 flex-shrink-0 rounded-full"
                 style={{
                   backgroundColor: currentAndNext.current
-                    ? getColorForUserId(currentAndNext.current.userId)
+                    ? colors.getColor(currentAndNext.current.userId)
                     : "#d1d5db",
                 }}
               />

@@ -12,6 +12,12 @@ import {
 } from "./LayerConfigForm";
 import { formatWindowSpan } from "./LayerSummary";
 import LayersPreview, { hasGapsOutsideActiveHours } from "./LayersPreview";
+import PersonColors, {
+  PersonColorRequest,
+  getOverridePeople,
+  getSchedulePeople,
+} from "./LayerUserColors";
+import PersonColorScope, { useExtendedPersonColors } from "./PersonColorScope";
 import OnCallHoursSuggestion from "./OnCallHoursSuggestion";
 import LayersSaveBar, {
   LAYERS_CONFLICT_NOT_SAVED,
@@ -485,6 +491,8 @@ const Layers: FunctionComponent<ComponentProps> = (
               profilePictureId: true,
             },
             order: true,
+            // When each person joined: who keeps their colour (LayerUserColors).
+            createdAt: true,
           },
           sort: {
             order: SortOrder.Ascending,
@@ -1647,6 +1655,32 @@ const Layers: FunctionComponent<ComponentProps> = (
     });
 
   /*
+   * Everyone's colour on this page - the layer cards, their people and the
+   * final schedule under them (LayerUserColors): the layers' people as the
+   * page has them, by when each joined the schedule, then the substitutes
+   * the overrides bring. Someone added here comes last, so adding a person
+   * or changing the turn order never repaints anyone.
+   */
+  const schedulePeople: PersonColorRequest = useMemo(() => {
+    return getSchedulePeople(
+      keptLayerIds.map(
+        (layerId: string): Array<OnCallDutyPolicyScheduleLayerUser> => {
+          return keptLayerUsers[layerId] || [];
+        },
+      ),
+    );
+  }, [keptLayerIds, keptLayerUsers]);
+
+  const overridePeople: PersonColorRequest = useMemo(() => {
+    return getOverridePeople(overrideResolution.records);
+  }, [overrideResolution.records]);
+
+  const personColors: PersonColors = useExtendedPersonColors(
+    schedulePeople,
+    overridePeople,
+  );
+
+  /*
    * The schedule's coverage over the shared window, computed with exactly the
    * same resolution (ScheduleResolution) and ScheduleShiftUtil pipeline the
    * preview at the bottom of the page uses, so the two can never disagree -
@@ -2101,6 +2135,7 @@ const Layers: FunctionComponent<ComponentProps> = (
   }
 
   return (
+    <PersonColorScope colors={personColors}>
     <div>
       {timezoneCard()}
 
@@ -2346,6 +2381,7 @@ const Layers: FunctionComponent<ComponentProps> = (
         />
       )}
     </div>
+    </PersonColorScope>
   );
 };
 
