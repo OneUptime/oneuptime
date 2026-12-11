@@ -337,6 +337,11 @@ export default class WorkspaceChannelTopic {
           return;
         }
 
+        // A topic change shows in the channel, as the bot: nothing is sent for a blocked project.
+        if (await BlockedProjectNotifications.isBlocked(data.projectId)) {
+          return;
+        }
+
         const topic: string = WorkspaceChannelTopicText.getTopic({
           facts: recordFacts.facts,
           format: provider.format,

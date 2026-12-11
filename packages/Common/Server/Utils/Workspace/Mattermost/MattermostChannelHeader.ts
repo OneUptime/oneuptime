@@ -1,6 +1,6 @@
 import HTTPMethod from "../../../../Types/API/HTTPMethod";
 import { JSONObject } from "../../../../Types/JSON";
-import { escapeMarkdownInline } from "../../../../Utils/Markdown/MarkdownEscape";
+import { mdText } from "../../../../Utils/Markdown/FeedMarkdown";
 import { WorkspaceChannelTopicFormat } from "../../../../Utils/Workspace/WorkspaceChannelTopicText";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import {
@@ -43,8 +43,9 @@ export default class MattermostChannelHeader {
     },
   };
 
+  // As every post places text: mdText escapes it for the start of a line.
   public static escape(text: string): string {
-    return MattermostUtil.neutralizeMentions(escapeMarkdownInline(text));
+    return MattermostUtil.neutralizeMentions(mdText`${text}`.toString());
   }
 
   // A header as it reads, on one line.

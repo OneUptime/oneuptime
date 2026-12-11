@@ -415,6 +415,11 @@ describe("a Mattermost channel's header", () => {
     expect(header).toContain("\\*prod\\*");
     expect(header).not.toContain("@channel");
     expect(header).not.toContain("@jane");
+
+    // A severity a project named "# SEV1" opens no heading: the header is a line.
+    expect(MattermostChannelHeader.escape("# SEV1 · Ongoing")).not.toMatch(
+      /^# /,
+    );
   });
 
   test("a header fits Mattermost's 1024 characters as it is stored", () => {

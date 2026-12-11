@@ -614,6 +614,15 @@ describe("a new channel's topic", () => {
     expect(fake.writes).toEqual([{ channelId: "C1", topic: IDENTIFIED_TOPIC }]);
   });
 
+  test("is not set for a blocked project: a topic change shows in the channel, as the bot", async () => {
+    isBlocked = true;
+
+    await setOnNew({});
+
+    expect(fake.writes).toEqual([]);
+    expect(table.forKey(KEY)).toEqual([]);
+  });
+
   test("is not set in Microsoft Teams, nor for a monitor's or an on-call policy's channel", async () => {
     await setOnNew({ workspaceType: WorkspaceType.MicrosoftTeams });
     await setOnNew({ notificationFor: { monitorId: ObjectID.generate() } });
