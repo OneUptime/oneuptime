@@ -94,12 +94,19 @@ jobs:
 
       - name: Install cross-compilation targets
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
           rustup toolchain install stable
           rustup default stable
           rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
 
       - name: Check amd64 and arm64 compilation
         working-directory: rust
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
         run: |
           cargo check --workspace --target x86_64-unknown-linux-gnu
           cargo check --workspace --target aarch64-unknown-linux-gnu
