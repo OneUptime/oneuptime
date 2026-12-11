@@ -1,6 +1,12 @@
 import "@testing-library/jest-dom";
 import { afterEach, describe, expect, test } from "@jest/globals";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { validateLayerConfig } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerConfigForm";
@@ -62,8 +68,9 @@ function dailyNights(): RestrictionTimes {
   return restrictionTimes;
 }
 
+// The choices picked in the Active hours group.
 function pressed(): Array<string> {
-  return screen
+  return within(screen.getByRole("group", { name: "Active hours" }))
     .getAllByRole("button")
     .filter((button: HTMLElement): boolean => {
       return button.getAttribute("aria-pressed") === "true";

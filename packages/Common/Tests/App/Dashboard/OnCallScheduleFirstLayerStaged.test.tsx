@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom";
 import {
+  RenderResult,
   act,
   cleanup,
   fireEvent,
@@ -8,7 +9,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import React from "react";
+import React, { ReactElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 import {
   afterEach,
@@ -410,15 +411,19 @@ afterEach(() => {
   OneUptimeDate.setUserTimezone(null);
 });
 
-async function renderLayers(): Promise<void> {
-  render(
+function layersPage(): ReactElement {
+  return (
     <MemoryRouter>
       <Layers
         onCallDutyPolicyScheduleId={new ObjectID(SCHEDULE_ID)}
         projectId={new ObjectID(PROJECT_ID)}
       />
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+}
+
+async function renderLayers(): Promise<RenderResult> {
+  const view: RenderResult = render(layersPage());
 
   await waitFor(
     () => {
@@ -430,6 +435,8 @@ async function renderLayers(): Promise<void> {
   await act(async (): Promise<void> => {
     await Promise.resolve();
   });
+
+  return view;
 }
 
 // The name field of the open layer's form.
@@ -604,7 +611,7 @@ describe("a schedule with no layers, for someone who may add them", () => {
   });
 
   test("Delete layer on it asks for a layer again, with nothing to save", async () => {
-    await renderLayers();
+    const view: RenderResult = await renderLayers();
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Delete layer" }));
@@ -616,6 +623,12 @@ describe("a schedule with no layers, for someone who may add them", () => {
     expect(screen.queryByTestId("layer-name-input")).toBeNull();
     expectNothingHeld();
     expect(createMock).not.toHaveBeenCalled();
+
+    // Drawn again, it stays as the reader left it.
+    view.rerender(layersPage());
+
+    expect(screen.getByText("Build your on-call rotation")).toBeInTheDocument();
+    expect(screen.queryByTestId("layer-name-input")).toBeNull();
   });
 
   test("Add Layer beside it makes both layers the reader's, each named on the bar", async () => {
@@ -648,6 +661,28 @@ describe("a schedule with no layers, for someone who may not add them", () => {
     ).toBeInTheDocument();
     expect(screen.queryByTestId("layer-name-input")).toBeNull();
     expectNothingHeld();
+  });
+
+  test("permissions that land after the layers stage Layer 1 then, writing nothing", async () => {
+    mockPermissions = [];
+
+    const view: RenderResult = await renderLayers();
+
+    expect(
+      await screen.findByText("Build your on-call rotation"),
+    ).toBeInTheDocument();
+
+    // The dashboard draws every page again when the permissions land.
+    mockPermissions = ["ProjectAdmin"];
+    view.rerender(layersPage());
+
+    await waitFor(() => {
+      expect(nameField().value).toBe("Layer 1");
+    });
+    expect(screen.queryByText("Build your on-call rotation")).toBeNull();
+    expectNothingHeld();
+    expect(createMock).not.toHaveBeenCalled();
+    expect(otherWriteMock).not.toHaveBeenCalled();
   });
 });
 

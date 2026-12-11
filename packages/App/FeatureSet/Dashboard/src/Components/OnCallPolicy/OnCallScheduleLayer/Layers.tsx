@@ -590,9 +590,42 @@ const Layers: FunctionComponent<ComponentProps> = (
   };
 
   /*
+   * Whether the page has staged a first layer since the layers were read:
+   * once, so a staged layer the reader deleted is not staged again.
+   */
+  const hasStagedStarterRef: React.MutableRefObject<boolean> =
+    React.useRef<boolean>(false);
+
+  /*
+   * A schedule's first layer, staged open as the only layer of the draft -
+   * not focused, so the page opens where it starts (#7812).
+   */
+  const stageStarterLayer: (timezone: string | undefined) => void = (
+    timezone: string | undefined,
+  ): void => {
+    const starter: { layerId: string; layer: OnCallDutyPolicyScheduleLayer } =
+      buildDraftLayer({
+        order: 1,
+        existingNames: [],
+        timezone,
+      });
+
+    hasStagedStarterRef.current = true;
+    setStarterLayer({
+      layerId: starter.layerId,
+      asStaged: cloneScheduleLayer(starter.layer),
+    });
+    setLayerOrder([starter.layerId]);
+    setDraftAddedLayerIds(new Set<string>([starter.layerId]));
+    setDraftLayersById({ [starter.layerId]: starter.layer });
+    setDraftLayerUsers({ [starter.layerId]: [] });
+    setExpandedLayerIds(new Set<string>([starter.layerId]));
+  };
+
+  /*
    * The draft as the saved layers are: no changes held. A schedule with no
-   * layers gets its first one staged, open, for a reader who may add it
-   * (starterLayer) - not focused, so the page opens where it starts (#7812).
+   * layers gets its first one staged for a reader who may add it
+   * (starterLayer).
    */
   const resetDraft: (saved: {
     layers: Array<OnCallDutyPolicyScheduleLayer>;
@@ -605,6 +638,7 @@ const Layers: FunctionComponent<ComponentProps> = (
   }): void => {
     setDeletedLayerIds(new Set<string>());
     setValidationErrorsByLayerId({});
+    hasStagedStarterRef.current = false;
 
     if (saved.layers.length > 0 || !canAddLayers()) {
       setStarterLayer(null);
@@ -615,22 +649,7 @@ const Layers: FunctionComponent<ComponentProps> = (
       return;
     }
 
-    const starter: { layerId: string; layer: OnCallDutyPolicyScheduleLayer } =
-      buildDraftLayer({
-        order: 1,
-        existingNames: [],
-        timezone: saved.timezone,
-      });
-
-    setStarterLayer({
-      layerId: starter.layerId,
-      asStaged: cloneScheduleLayer(starter.layer),
-    });
-    setLayerOrder([starter.layerId]);
-    setDraftAddedLayerIds(new Set<string>([starter.layerId]));
-    setDraftLayersById({ [starter.layerId]: starter.layer });
-    setDraftLayerUsers({ [starter.layerId]: [] });
-    setExpandedLayerIds(new Set<string>([starter.layerId]));
+    stageStarterLayer(saved.timezone);
   };
 
   // The layers as read, saved and on the page alike: no changes held.
@@ -683,6 +702,29 @@ const Layers: FunctionComponent<ComponentProps> = (
       isCurrent = false;
     };
   }, []);
+
+  /*
+   * The reader's permissions can land after the layers, as on a reload of
+   * this page (the dashboard draws every page again when they do): the
+   * first layer is staged then, while the page is still as it was read -
+   * no layer saved, none added, none staged before.
+   */
+  const mayAddLayers: boolean = canAddLayers();
+
+  useEffect(() => {
+    if (
+      !mayAddLayers ||
+      isLoading ||
+      error ||
+      hasStagedStarterRef.current ||
+      savedLayers.length > 0 ||
+      layerOrder.length > 0
+    ) {
+      return;
+    }
+
+    stageStarterLayer(scheduleTimezone);
+  }, [mayAddLayers, isLoading]);
 
   const savedLayerById: Map<string, OnCallDutyPolicyScheduleLayer> =
     useMemo(() => {
