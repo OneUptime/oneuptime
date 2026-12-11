@@ -56,7 +56,9 @@ import TelemetryFanInWriter, {
 import FluentRecordTimeUtil, {
   FluentRecordTime,
 } from "../Utils/FluentRecordTime";
+import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
 import TelemetryIngestAttribution from "Common/Server/Utils/Telemetry/TelemetryIngestAttribution";
+import TelemetryIngestionBudgetBatchMeter from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetBatchMeter";
 import {
   measureTelemetryIngestRequest,
   sendTelemetryIngestionBudgetRefusal,
@@ -305,6 +307,8 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
        */
       const attribution: TelemetryIngestAttribution | null =
         (req as TelemetryRequest).telemetryIngestAttribution || null;
+      const budgetMeter: TelemetryIngestionBudgetBatchMeter | null =
+        (req as TelemetryRequest).telemetryIngestionBudgetMeter || null;
 
       if (
         attribution &&
@@ -315,6 +319,7 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
           records: entries.length,
         }))
       ) {
+        budgetMeter?.recordDroppedRows();
         await attribution.settle();
         logger.debug(
           `Fluent logs ingest: dropped ${entries.length} entries for project ${projectId.toString()}: a team or label budget of ${serviceName} is used up.`,
@@ -497,6 +502,7 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
             loadedDropFilters.length > 0 &&
             LogDropFilterService.shouldDropLog(logRow, loadedDropFilters)
           ) {
+            budgetMeter?.recordDroppedRows();
             continue;
           }
 
@@ -514,6 +520,10 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
           }
 
           dbLogs.push(logRow);
+          budgetMeter?.recordRow({
+            tableName: AnalyticsTableName.Log,
+            row: logRow,
+          });
           processed++;
 
           if (dbLogs.length >= TELEMETRY_LOG_FLUSH_BATCH_SIZE) {

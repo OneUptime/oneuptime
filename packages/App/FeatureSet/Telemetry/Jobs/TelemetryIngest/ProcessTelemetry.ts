@@ -77,6 +77,7 @@ import defaultDecodeByteBudget, {
   getDeclaredDecodeLimit,
 } from "../../Utils/TelemetryDecodeByteBudget";
 import TelemetryIngestionBudget from "Common/Server/Utils/Telemetry/TelemetryIngestionBudget";
+import TelemetryIngestionBudgetBatchMeter from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetBatchMeter";
 import TelemetryBodyStore from "../../Utils/TelemetryBodyStore";
 import ProbeIngestScreenshots from "../../Utils/ProbeIngestScreenshots";
 import SessionReplayChunkStore from "../../Utils/SessionReplayChunkStore";
@@ -384,18 +385,6 @@ async function resolveOtelBody(
     // Self-observability must never break OTLP decode.
   }
 
-  /*
-   * Only a body counted at an estimate has a charge to settle (one counted
-   * at its size says so, isExact, and reconcile leaves it).
-   */
-  if (jobData.ingestionBudgetCharge) {
-    await settleIngestionBudgetCharge({
-      jobData: jobData,
-      decodedBytes: decoded.decodedBytes,
-      isFirstAttempt: options.isFirstAttempt !== false,
-    });
-  }
-
   applyPinnedServiceName(decoded.body, jobData);
 
   return { body: decoded.body, decodedBytes: decoded.decodedBytes };
@@ -442,7 +431,9 @@ export async function resolveAttributedOtelRequest(data: {
   maxDecodedBytes?: number | undefined;
 }): Promise<{
   body: JSONObject;
+  decodedBytes: number | null;
   attribution: TelemetryIngestAttribution | null;
+  budgetMeter: TelemetryIngestionBudgetBatchMeter | null;
 }> {
   const signal: TelemetryIngestionBudgetSignal | null =
     getTelemetryIngestionBudgetSignalForTelemetryType(data.jobData.type);
@@ -481,7 +472,24 @@ export async function resolveAttributedOtelRequest(data: {
         })
       : null;
 
-  return { body: resolved.body, attribution: attribution };
+  const hasGateChargeToSettle: boolean = Boolean(
+    data.jobData.ingestionBudgetCharge &&
+      (data.countsAttribution ?? data.isFirstAttempt),
+  );
+  const budgetMeter: TelemetryIngestionBudgetBatchMeter | null =
+    hasGateChargeToSettle || attribution
+      ? new TelemetryIngestionBudgetBatchMeter({
+          attribution: attribution,
+          reconcilesGateCharge: hasGateChargeToSettle,
+        })
+      : null;
+
+  return {
+    body: resolved.body,
+    decodedBytes: resolved.decodedBytes,
+    attribution: attribution,
+    budgetMeter: budgetMeter,
+  };
 }
 
 /*
@@ -633,19 +641,41 @@ async function processSyslogBatch(data: {
   isFirstAttempt: boolean;
   countsAttribution: boolean;
 }): Promise<void> {
-  const mockRequest: TelemetryRequest = {
-    projectId: new ObjectID(data.jobData.projectId!.toString()),
-    body: data.body,
-    headers: data.jobData.requestHeaders!,
-    telemetryIngestAttribution: await resolveAttributedRequestBody({
+  const attribution: TelemetryIngestAttribution | null =
+    await resolveAttributedRequestBody({
       jobData: data.jobData,
       isFirstAttempt: data.isFirstAttempt,
       countsAttribution: data.countsAttribution,
       body: data.body,
-    }),
+    });
+  const hasGateChargeToSettle: boolean = Boolean(
+    data.jobData.ingestionBudgetCharge && data.countsAttribution,
+  );
+  const budgetMeter: TelemetryIngestionBudgetBatchMeter | null =
+    hasGateChargeToSettle || attribution
+      ? new TelemetryIngestionBudgetBatchMeter({
+          attribution: attribution,
+          reconcilesGateCharge: hasGateChargeToSettle,
+        })
+      : null;
+  const mockRequest: TelemetryRequest = {
+    projectId: new ObjectID(data.jobData.projectId!.toString()),
+    body: data.body,
+    headers: data.jobData.requestHeaders!,
+    telemetryIngestAttribution: attribution,
+    telemetryIngestionBudgetMeter: budgetMeter,
   } as TelemetryRequest;
 
   await SyslogIngestService.processSyslogFromQueue(mockRequest);
+
+  await settleIngestionBudgetCharge({
+    jobData: data.jobData,
+    decodedBytes: null,
+    storedBytes: budgetMeter?.hasStoredBytesMeasurement()
+      ? budgetMeter.getTotalStoredBytes()
+      : null,
+    isFirstAttempt: data.countsAttribution,
+  });
 }
 
 async function processFluentLogsBatch(data: {
@@ -654,58 +684,110 @@ async function processFluentLogsBatch(data: {
   isFirstAttempt: boolean;
   countsAttribution: boolean;
 }): Promise<void> {
-  const mockRequest: TelemetryRequest = {
-    projectId: new ObjectID(data.jobData.projectId!.toString()),
-    body: data.body,
-    headers: data.jobData.requestHeaders!,
-    telemetryIngestAttribution: await resolveAttributedRequestBody({
+  const attribution: TelemetryIngestAttribution | null =
+    await resolveAttributedRequestBody({
       jobData: data.jobData,
       isFirstAttempt: data.isFirstAttempt,
       countsAttribution: data.countsAttribution,
       body: data.body,
-    }),
+    });
+  const hasGateChargeToSettle: boolean = Boolean(
+    data.jobData.ingestionBudgetCharge && data.countsAttribution,
+  );
+  const budgetMeter: TelemetryIngestionBudgetBatchMeter | null =
+    hasGateChargeToSettle || attribution
+      ? new TelemetryIngestionBudgetBatchMeter({
+          attribution: attribution,
+          reconcilesGateCharge: hasGateChargeToSettle,
+        })
+      : null;
+  const mockRequest: TelemetryRequest = {
+    projectId: new ObjectID(data.jobData.projectId!.toString()),
+    body: data.body,
+    headers: data.jobData.requestHeaders!,
+    telemetryIngestAttribution: attribution,
+    telemetryIngestionBudgetMeter: budgetMeter,
   } as TelemetryRequest;
 
   await FluentLogsIngestService.processFluentLogsFromQueue(mockRequest);
+
+  await settleIngestionBudgetCharge({
+    jobData: data.jobData,
+    decodedBytes: null,
+    storedBytes: budgetMeter?.hasStoredBytesMeasurement()
+      ? budgetMeter.getTotalStoredBytes()
+      : null,
+    isFirstAttempt: data.countsAttribution,
+  });
 }
 
 async function processSecurityEventsBatch(data: {
   jobData: TelemetryIngestJobData;
   body: unknown;
+  isFirstAttempt: boolean;
 }): Promise<void> {
+  const budgetMeter: TelemetryIngestionBudgetBatchMeter | null =
+    data.jobData.ingestionBudgetCharge && data.isFirstAttempt
+      ? new TelemetryIngestionBudgetBatchMeter()
+      : null;
   const mockRequest: TelemetryRequest = {
     projectId: new ObjectID(data.jobData.projectId!.toString()),
     body: data.body,
     headers: data.jobData.requestHeaders!,
+    telemetryIngestionBudgetMeter: budgetMeter,
   } as TelemetryRequest;
 
   await SecurityEventsIngestService.processSecurityEventsFromQueue(mockRequest);
+
+  await settleIngestionBudgetCharge({
+    jobData: data.jobData,
+    decodedBytes: null,
+    storedBytes: budgetMeter?.hasStoredBytesMeasurement()
+      ? budgetMeter.getTotalStoredBytes()
+      : null,
+    isFirstAttempt: data.isFirstAttempt,
+  });
 }
 
 /*
- * A compressed OTLP/HTTP body was counted against its ingestion budget on
- * arrival at the size its own header declared (gzip's ISIZE, a zstd frame's
- * content size) or, with none, at its compressed size. Now that it is
- * inflated its real size is known: add the difference to the day it was
- * counted on, so the budget counts what was actually sent.
+ * A batch was counted against its ingestion budget on arrival at its wire
+ * size (or declared uncompressed size for gzip/zstd). Once the worker has
+ * built the ClickHouse rows, settle the difference to the actual billable
+ * stored row bytes (matching TelemetryUsageBillingService /
+ * TelemetryUsageIngestTracker) — or fall back to the decoded wire size when
+ * stored row bytes were not measured (e.g. an unparseable payload).
  *
  * Only on the job's first attempt - a retry re-reads the same body and
  * would add the same difference again - and never when the body was gone
  * (nothing was stored). Best effort: TelemetryIngestionBudget.reconcile
- * never throws, and a lost settlement leaves the count at its estimate.
+ * never throws, and a lost settlement leaves the count at its arrival charge.
  *
  * Exported for tests.
  */
 export async function settleIngestionBudgetCharge(data: {
   jobData: TelemetryIngestJobData;
   decodedBytes: number | null;
+  storedBytes?: number | null | undefined;
   isFirstAttempt: boolean;
 }): Promise<void> {
+  if (!data.jobData.ingestionBudgetCharge || !data.isFirstAttempt) {
+    return;
+  }
+
   if (
-    !data.jobData.ingestionBudgetCharge ||
-    data.decodedBytes === null ||
-    !data.isFirstAttempt
+    data.storedBytes !== undefined &&
+    data.storedBytes !== null &&
+    Number.isFinite(data.storedBytes) &&
+    data.storedBytes >= 0
   ) {
+    await TelemetryIngestionBudget.reconcile({
+      charge: data.jobData.ingestionBudgetCharge,
+      storedBytes: data.storedBytes,
+    });
+    return;
+  }
+
+  if (data.decodedBytes === null) {
     return;
   }
 
@@ -1144,7 +1226,9 @@ export function createTelemetryJobHandler(
               ): Promise<void> => {
                 const otel: {
                   body: JSONObject;
+                  decodedBytes: number | null;
                   attribution: TelemetryIngestAttribution | null;
+                  budgetMeter: TelemetryIngestionBudgetBatchMeter | null;
                 } = await resolveAttributedOtelRequest({
                   jobData: jobData,
                   isFirstAttempt: isFirstAttempt,
@@ -1157,9 +1241,19 @@ export function createTelemetryJobHandler(
                   body: otel.body,
                   headers: jobData.requestHeaders!,
                   telemetryIngestAttribution: otel.attribution,
+                  telemetryIngestionBudgetMeter: otel.budgetMeter,
                 } as TelemetryRequest;
 
                 await OtelLogsIngestService.processLogsFromQueue(mockRequest);
+
+                await settleIngestionBudgetCharge({
+                  jobData: jobData,
+                  decodedBytes: otel.decodedBytes,
+                  storedBytes: otel.budgetMeter?.hasStoredBytesMeasurement()
+                    ? otel.budgetMeter.getTotalStoredBytes()
+                    : null,
+                  isFirstAttempt: countsAttribution,
+                });
               },
             );
             logger.debug(
@@ -1177,7 +1271,9 @@ export function createTelemetryJobHandler(
               ): Promise<void> => {
                 const otel: {
                   body: JSONObject;
+                  decodedBytes: number | null;
                   attribution: TelemetryIngestAttribution | null;
+                  budgetMeter: TelemetryIngestionBudgetBatchMeter | null;
                 } = await resolveAttributedOtelRequest({
                   jobData: jobData,
                   isFirstAttempt: isFirstAttempt,
@@ -1190,11 +1286,21 @@ export function createTelemetryJobHandler(
                   body: otel.body,
                   headers: jobData.requestHeaders!,
                   telemetryIngestAttribution: otel.attribution,
+                  telemetryIngestionBudgetMeter: otel.budgetMeter,
                 } as TelemetryRequest;
 
                 await OtelTracesIngestService.processTracesFromQueue(
                   mockRequest,
                 );
+
+                await settleIngestionBudgetCharge({
+                  jobData: jobData,
+                  decodedBytes: otel.decodedBytes,
+                  storedBytes: otel.budgetMeter?.hasStoredBytesMeasurement()
+                    ? otel.budgetMeter.getTotalStoredBytes()
+                    : null,
+                  isFirstAttempt: countsAttribution,
+                });
               },
             );
             logger.debug(
@@ -1212,7 +1318,9 @@ export function createTelemetryJobHandler(
               ): Promise<void> => {
                 const otel: {
                   body: JSONObject;
+                  decodedBytes: number | null;
                   attribution: TelemetryIngestAttribution | null;
+                  budgetMeter: TelemetryIngestionBudgetBatchMeter | null;
                 } = await resolveAttributedOtelRequest({
                   jobData: jobData,
                   isFirstAttempt: isFirstAttempt,
@@ -1227,11 +1335,21 @@ export function createTelemetryJobHandler(
                   // When the batch arrived, not when this worker got to it.
                   receivedAt: jobData.ingestionTimestamp,
                   telemetryIngestAttribution: otel.attribution,
+                  telemetryIngestionBudgetMeter: otel.budgetMeter,
                 } as TelemetryRequest;
 
                 await OtelMetricsIngestService.processMetricsFromQueue(
                   mockRequest,
                 );
+
+                await settleIngestionBudgetCharge({
+                  jobData: jobData,
+                  decodedBytes: otel.decodedBytes,
+                  storedBytes: otel.budgetMeter?.hasStoredBytesMeasurement()
+                    ? otel.budgetMeter.getTotalStoredBytes()
+                    : null,
+                  isFirstAttempt: countsAttribution,
+                });
               },
             );
             logger.debug(
@@ -1249,7 +1367,9 @@ export function createTelemetryJobHandler(
               ): Promise<void> => {
                 const otel: {
                   body: JSONObject;
+                  decodedBytes: number | null;
                   attribution: TelemetryIngestAttribution | null;
+                  budgetMeter: TelemetryIngestionBudgetBatchMeter | null;
                 } = await resolveAttributedOtelRequest({
                   jobData: jobData,
                   isFirstAttempt: isFirstAttempt,
@@ -1262,11 +1382,21 @@ export function createTelemetryJobHandler(
                   body: otel.body,
                   headers: jobData.requestHeaders!,
                   telemetryIngestAttribution: otel.attribution,
+                  telemetryIngestionBudgetMeter: otel.budgetMeter,
                 } as TelemetryRequest;
 
                 await OtelProfilesIngestService.processProfilesFromQueue(
                   mockRequest,
                 );
+
+                await settleIngestionBudgetCharge({
+                  jobData: jobData,
+                  decodedBytes: otel.decodedBytes,
+                  storedBytes: otel.budgetMeter?.hasStoredBytesMeasurement()
+                    ? otel.budgetMeter.getTotalStoredBytes()
+                    : null,
+                  isFirstAttempt: countsAttribution,
+                });
               },
             );
             logger.debug(
@@ -1316,6 +1446,7 @@ export function createTelemetryJobHandler(
                   await processSecurityEventsBatch({
                     jobData: jobData,
                     body: body,
+                    isFirstAttempt: isFirstAttempt,
                   });
                 },
               );
@@ -1323,6 +1454,7 @@ export function createTelemetryJobHandler(
               await processSecurityEventsBatch({
                 jobData: jobData,
                 body: jobData.requestBody!,
+                isFirstAttempt: isFirstAttempt,
               });
             }
             logger.debug(
