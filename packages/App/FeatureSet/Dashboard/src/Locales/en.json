@@ -69941,5 +69941,11 @@
   "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.",
   "Remove Forms": "Remove Forms",
   "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.",
-  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan."
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.",
+  "Post follow-up updates in a thread": "Post follow-up updates in a thread",
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.": "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.",
+  "Also show key updates in the channel": "Also show key updates in the channel",
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.": "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.",
+  "Follow-up updates posted in a thread": "Follow-up updates posted in a thread",
+  "Follow-up updates posted in a thread, with key updates shown in the channel": "Follow-up updates posted in a thread, with key updates shown in the channel"
 }

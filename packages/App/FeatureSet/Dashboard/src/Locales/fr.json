@@ -69941,5 +69941,11 @@
   "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "Une pull request vers le code est ouverte dans {{repository}}, mais le correctif a été annulé : ne la fusionnez que si vous voulez toujours cette modification.",
   "Remove Forms": "Retirer les formulaires",
   "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "S'exécute lorsqu'un contrôle canari, de taux d'erreur, de latence, d'exception, de SLO, de moniteur, de données insuffisantes ou de validation échoue, ou lorsque ce qu'il vérifie ne peut pas être lu.",
-  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Votre forfait n'inclut pas les formulaires sur les pages d'état, donc les visiteurs ne voient pas ces formulaires. Vous pouvez les retirer, mais pour associer de nouveau des formulaires, il faut le forfait {{planName}}."
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Votre forfait n'inclut pas les formulaires sur les pages d'état, donc les visiteurs ne voient pas ces formulaires. Vous pouvez les retirer, mais pour associer de nouveau des formulaires, il faut le forfait {{planName}}.",
+  "Post follow-up updates in a thread": "Publier les mises à jour suivantes dans un fil",
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.": "Regrouper les mises à jour de chaque élément en réponses sous son premier message dans les canaux existants, au lieu de les publier séparément dans le canal.",
+  "Also show key updates in the channel": "Afficher aussi les mises à jour clés dans le canal",
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.": "Relayer aussi les mises à jour clés et les alertes d'astreinte dans le fil principal du canal tout en les gardant dans le fil de discussion.",
+  "Follow-up updates posted in a thread": "Mises à jour suivantes publiées dans un fil",
+  "Follow-up updates posted in a thread, with key updates shown in the channel": "Mises à jour suivantes publiées dans un fil, avec les mises à jour clés affichées dans le canal"
 }

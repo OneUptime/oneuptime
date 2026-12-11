@@ -69941,5 +69941,11 @@
   "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "En pull request till koden är öppen i {{repository}}, men åtgärden rullades tillbaka: slå bara ihop den om du fortfarande vill ha ändringen.",
   "Remove Forms": "Ta bort formulär",
   "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Körs när en canary-kontroll, felfrekvens, latens, undantag, SLO, monitor, otillräckliga data eller validering misslyckas, eller när det som kontrolleras inte kan läsas.",
-  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Ditt abonnemang omfattar inte formulär på statussidor, så besökare ser inte de här formulären. Du kan ta bort dem, men för att koppla formulär igen behöver du {{planName}}-abonnemanget."
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Ditt abonnemang omfattar inte formulär på statussidor, så besökare ser inte de här formulären. Du kan ta bort dem, men för att koppla formulär igen behöver du {{planName}}-abonnemanget.",
+  "Post follow-up updates in a thread": "Skicka uppföljande uppdateringar i en tråd",
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.": "Samla varje posts uppdateringar som svar under dess första meddelande i befintliga kanaler i stället för att skicka dem separat i kanalen.",
+  "Also show key updates in the channel": "Visa även viktiga uppdateringar i kanalen",
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.": "Spegla viktiga uppdateringar och jourlarm till kanalens flöde samtidigt som de ligger kvar i tråden.",
+  "Follow-up updates posted in a thread": "Uppföljande uppdateringar skickade i en tråd",
+  "Follow-up updates posted in a thread, with key updates shown in the channel": "Uppföljande uppdateringar skickade i en tråd, med viktiga uppdateringar visade i kanalen"
 }

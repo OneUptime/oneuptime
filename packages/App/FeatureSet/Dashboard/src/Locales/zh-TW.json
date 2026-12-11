@@ -69941,5 +69941,11 @@
   "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "{{repository}} 中有一個針對該程式碼的提取要求處於開啟狀態，但此修正已回復：僅在仍需要此變更時才合併它。",
   "Remove Forms": "移除表單",
   "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "當金絲雀驗證失敗、錯誤率、延遲、例外、SLO、監測器、資料不足或驗證失敗時，或無法讀取所檢查的內容時執行。",
-  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "您的方案不包含狀態頁表單，因此訪客看不到這些表單。您可以移除它們，但再次關聯表單需要 {{planName}} 方案。"
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "您的方案不包含狀態頁表單，因此訪客看不到這些表單。您可以移除它們，但再次關聯表單需要 {{planName}} 方案。",
+  "Post follow-up updates in a thread": "在討論串回覆中傳送後續更新",
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.": "在現有頻道中，將每筆記錄的更新作為第一則訊息的回覆傳送，而不是在頻道中分別傳送。",
+  "Also show key updates in the channel": "同時在頻道中顯示關鍵更新",
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.": "將關鍵更新與值班告警保留在討論串中的同時，也同步顯示於頻道訊息流中。",
+  "Follow-up updates posted in a thread": "後續更新於討論串中傳送",
+  "Follow-up updates posted in a thread, with key updates shown in the channel": "後續更新於討論串中傳送，並在頻道中顯示關鍵更新"
 }

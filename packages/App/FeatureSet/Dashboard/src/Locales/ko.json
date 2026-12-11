@@ -69941,5 +69941,11 @@
   "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "{{repository}}에 코드에 대한 풀 리퀘스트가 열려 있지만 수정은 롤백되었습니다. 변경이 아직 필요한 경우에만 병합하세요.",
   "Remove Forms": "양식 제거",
   "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "카나리 실패, 오류율, 지연 시간, 예외, SLO, 모니터, 데이터 부족 또는 검증 검사가 실패하거나 검사 대상을 읽을 수 없을 때 실행됩니다.",
-  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "현재 요금제에는 상태 페이지 양식이 포함되어 있지 않아 방문자에게 이 양식이 표시되지 않습니다. 양식을 제거할 수는 있지만 다시 연결하려면 {{planName}} 요금제가 필요합니다."
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "현재 요금제에는 상태 페이지 양식이 포함되어 있지 않아 방문자에게 이 양식이 표시되지 않습니다. 양식을 제거할 수는 있지만 다시 연결하려면 {{planName}} 요금제가 필요합니다.",
+  "Post follow-up updates in a thread": "후속 업데이트를 스레드에 게시",
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.": "기존 채널에서 각 항목의 업데이트를 채널에 별도로 올리지 않고 첫 메시지의 답글 스레드로 모아 게시합니다.",
+  "Also show key updates in the channel": "주요 업데이트는 채널에도 표시",
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.": "주요 업데이트와 온콜 알람을 스레드에 유지하면서 채널 피드에도 함께 표시합니다.",
+  "Follow-up updates posted in a thread": "후속 업데이트를 스레드에 게시",
+  "Follow-up updates posted in a thread, with key updates shown in the channel": "후속 업데이트를 스레드에 게시하고 주요 업데이트는 채널에도 표시"
 }

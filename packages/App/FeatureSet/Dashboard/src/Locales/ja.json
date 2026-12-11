@@ -69941,5 +69941,11 @@
   "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "{{repository}} でコードへのプルリクエストが開いていますが、修正はロールバックされました。変更がまだ必要な場合にのみマージしてください。",
   "Remove Forms": "フォームを外す",
   "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "カナリア失敗、エラー率、レイテンシ、例外、SLO、モニター、データ不足、または検証エラー時、あるいはチェック対象を読み取れない場合に実行されます。",
-  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "ご利用のプランにはステータスページのフォームが含まれていないため、訪問者にはこれらのフォームが表示されません。フォームを外すことはできますが、再びフォームを関連付けるには {{planName}} プランが必要です。"
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "ご利用のプランにはステータスページのフォームが含まれていないため、訪問者にはこれらのフォームが表示されません。フォームを外すことはできますが、再びフォームを関連付けるには {{planName}} プランが必要です。",
+  "Post follow-up updates in a thread": "フォローアップの更新をスレッドに投稿する",
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.": "既存チャンネルでは各レコードの更新を個別メッセージとして投稿せず、最初のメッセージへの返信としてまとめます。",
+  "Also show key updates in the channel": "重要な更新はチャンネルにも表示する",
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.": "重要な更新とオンコールアラームをスレッドに残しつつ、チャンネルのフィードにも表示します。",
+  "Follow-up updates posted in a thread": "フォローアップの更新をスレッドに投稿",
+  "Follow-up updates posted in a thread, with key updates shown in the channel": "フォローアップの更新をスレッドに投稿し、重要な更新はチャンネルにも表示"
 }

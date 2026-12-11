@@ -69941,5 +69941,11 @@
   "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "Er staat een pull request voor de code open in {{repository}}, maar de fix is teruggedraaid: voeg hem alleen samen als je de wijziging nog wilt.",
   "Remove Forms": "Formulieren verwijderen",
   "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Wordt uitgevoerd wanneer een canary-test, foutpercentage, latentie, uitzondering, SLO, monitor, onvoldoende gegevens of validatie faalt, of wanneer wat hij controleert niet kan worden gelezen.",
-  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Uw abonnement bevat geen formulieren op statuspagina's, dus bezoekers zien deze formulieren niet. U kunt ze verwijderen, maar om weer formulieren te koppelen hebt u het {{planName}}-abonnement nodig."
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Uw abonnement bevat geen formulieren op statuspagina's, dus bezoekers zien deze formulieren niet. U kunt ze verwijderen, maar om weer formulieren te koppelen hebt u het {{planName}}-abonnement nodig.",
+  "Post follow-up updates in a thread": "Vervolgupdates in een thread plaatsen",
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.": "Houd updates van elk item als reacties onder het eerste bericht in bestaande kanalen, in plaats van ze los in het kanaal te plaatsen.",
+  "Also show key updates in the channel": "Belangrijke updates ook in het kanaal tonen",
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.": "Toon belangrijke updates en piketalarmen ook in de kanaalfeed, terwijl ze in de thread blijven.",
+  "Follow-up updates posted in a thread": "Vervolgupdates in een thread geplaatst",
+  "Follow-up updates posted in a thread, with key updates shown in the channel": "Vervolgupdates in een thread geplaatst, met belangrijke updates in het kanaal"
 }

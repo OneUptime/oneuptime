@@ -69941,5 +69941,11 @@
   "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "Una pull request al codice è aperta in {{repository}}, ma la correzione è stata annullata: uniscila solo se vuoi ancora la modifica.",
   "Remove Forms": "Rimuovi moduli",
   "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Si esegue quando fallisce un controllo canary, tasso di errore, latenza, eccezione, SLO, monitor, dati insufficienti o convalida, o quando ciò che controlla non può essere letto.",
-  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Il tuo piano non include i moduli sulle pagine di stato, quindi i visitatori non vedono questi moduli. Puoi rimuoverli, ma per collegare di nuovo dei moduli serve il piano {{planName}}."
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Il tuo piano non include i moduli sulle pagine di stato, quindi i visitatori non vedono questi moduli. Puoi rimuoverli, ma per collegare di nuovo dei moduli serve il piano {{planName}}.",
+  "Post follow-up updates in a thread": "Pubblica gli aggiornamenti successivi in un thread",
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.": "Mantieni gli aggiornamenti di ciascun elemento come risposte sotto il suo primo messaggio nei canali esistenti, invece di pubblicarli separatamente nel canale.",
+  "Also show key updates in the channel": "Mostra anche gli aggiornamenti chiave nel canale",
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.": "Riporta anche nel feed del canale gli aggiornamenti chiave e gli allarmi di reperibilità, mantenendoli comunque nel thread.",
+  "Follow-up updates posted in a thread": "Aggiornamenti successivi pubblicati in un thread",
+  "Follow-up updates posted in a thread, with key updates shown in the channel": "Aggiornamenti successivi pubblicati in un thread, con gli aggiornamenti chiave mostrati nel canale"
 }

@@ -69941,5 +69941,11 @@
   "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "Hay una pull request al código abierta en {{repository}}, pero la corrección se revirtió: fusiónela solo si todavía quiere el cambio.",
   "Remove Forms": "Quitar formularios",
   "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "Se ejecuta cuando falla una verificación canaria, tasa de error, latencia, excepción, SLO, monitor, datos insuficientes o validación, o cuando no se puede leer lo que comprueba.",
-  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Tu plan no incluye formularios en páginas de estado, así que los visitantes no ven estos formularios. Puedes quitarlos, pero para volver a vincular formularios necesitas el plan {{planName}}."
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "Tu plan no incluye formularios en páginas de estado, así que los visitantes no ven estos formularios. Puedes quitarlos, pero para volver a vincular formularios necesitas el plan {{planName}}.",
+  "Post follow-up updates in a thread": "Publicar las actualizaciones posteriores en un hilo",
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.": "Mantener las actualizaciones de cada registro como respuestas bajo su primer mensaje en los canales existentes, en lugar de publicarlas por separado en el canal.",
+  "Also show key updates in the channel": "Mostrar también las actualizaciones clave en el canal",
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.": "Reflejar también las actualizaciones clave y las alarmas de guardia en el canal, manteniéndolas además en el hilo.",
+  "Follow-up updates posted in a thread": "Actualizaciones posteriores publicadas en un hilo",
+  "Follow-up updates posted in a thread, with key updates shown in the channel": "Actualizaciones posteriores publicadas en un hilo, con actualizaciones clave mostradas en el canal"
 }

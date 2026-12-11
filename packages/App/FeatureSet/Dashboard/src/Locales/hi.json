@@ -69941,5 +69941,11 @@
   "A pull request to the code is open in {{repository}}, but the fix was rolled back: merge it only if you still want the change.": "{{repository}} में कोड के लिए एक पुल रिक्वेस्ट खुला है, लेकिन सुधार रोलबैक हो चुका है: इसे तभी मर्ज करें जब आपको यह बदलाव अब भी चाहिए।",
   "Remove Forms": "फ़ॉर्म हटाएँ",
   "Runs when a canary failure, error rate, latency, exception, SLO, monitor, insufficient-data, or validation check fails, or when what it checks cannot be read.": "कैनरी विफलता, त्रुटि दर, विलंबता, अपवाद, SLO, मॉनिटर, अपर्याप्त डेटा या सत्यापन जांच विफल होने पर, या जिसकी जांच होती है उसे पढ़ा न जा सकने पर चलता है।",
-  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "आपके प्लान में स्थिति पृष्ठ के फ़ॉर्म शामिल नहीं हैं, इसलिए आगंतुकों को ये फ़ॉर्म दिखाई नहीं देते। आप इन्हें हटा सकते हैं, लेकिन फ़ॉर्म फिर से संलग्न करने के लिए {{planName}} प्लान चाहिए।"
+  "Your plan does not include status page forms, so visitors do not see these forms. You can remove them, but attaching forms again needs the {{planName}} plan.": "आपके प्लान में स्थिति पृष्ठ के फ़ॉर्म शामिल नहीं हैं, इसलिए आगंतुकों को ये फ़ॉर्म दिखाई नहीं देते। आप इन्हें हटा सकते हैं, लेकिन फ़ॉर्म फिर से संलग्न करने के लिए {{planName}} प्लान चाहिए।",
+  "Post follow-up updates in a thread": "फ़ॉलो-अप अपडेट को थ्रेड में पोस्ट करें",
+  "Keep each record's updates as replies under its first message in existing channels, instead of posting them separately in the channel.": "मौजूदा चैनलों में प्रत्येक रिकॉर्ड के अपडेट को चैनल में अलग से पोस्ट करने के बजाय उसके पहले संदेश के नीचे उत्तर के रूप में रखें।",
+  "Also show key updates in the channel": "प्रमुख अपडेट चैनल में भी दिखाएं",
+  "Mirror key updates and on-call alarms to the channel feed too, while keeping them in the thread.": "प्रमुख अपडेट और ऑन-कॉल अलार्म को थ्रेड में रखते हुए चैनल फ़ीड में भी दिखाएं।",
+  "Follow-up updates posted in a thread": "फ़ॉलो-अप अपडेट थ्रेड में पोस्ट किए गए",
+  "Follow-up updates posted in a thread, with key updates shown in the channel": "फ़ॉलो-अप अपडेट थ्रेड में पोस्ट किए गए, और प्रमुख अपडेट चैनल में भी दिखाए गए"
 }
