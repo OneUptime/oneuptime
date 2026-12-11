@@ -136,7 +136,10 @@ describe("REGRESSION #13776: an entry written as a page goes out says it is unde
         step({ channels: [OnCallPageChannel.SMS, OnCallPageChannel.Email] }),
       ),
     ],
-    ["a policy's page with no channel known", OnCallFeedText.getStepMarkdown(step())],
+    [
+      "a policy's page with no channel known",
+      OnCallFeedText.getStepMarkdown(step()),
+    ],
     [
       "a later notification of a policy's page",
       OnCallFeedText.getStepNotificationMarkdown(

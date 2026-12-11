@@ -335,9 +335,9 @@ describe("OwnersReachedByAPage", () => {
     ).toEqual(["Bo Chen"]);
 
     // Asked of the database by status, too: a row still Sending is never read.
-    expect(anyOf((pages.reads[0]!.query as JSONObject)["status"])).not.toContain(
-      UserNotificationStatus.Sending.toLowerCase(),
-    );
+    expect(
+      anyOf((pages.reads[0]!.query as JSONObject)["status"]),
+    ).not.toContain(UserNotificationStatus.Sending.toLowerCase());
   });
 
   test("a page of somebody's that has sent nothing yet - held for working hours, or their first rule waits - leaves them to be told", async () => {

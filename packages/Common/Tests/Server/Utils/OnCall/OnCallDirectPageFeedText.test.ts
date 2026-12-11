@@ -93,7 +93,9 @@ describe("a person a direct page paged", () => {
         recipient: NITIN,
         teamName: "Platform",
       }),
-    ).toBe(`${WORKFLOW_MD} is paging ${NITIN_MD}, as a member of **Platform**.`);
+    ).toBe(
+      `${WORKFLOW_MD} is paging ${NITIN_MD}, as a member of **Platform**.`,
+    );
   });
 
   test("a line that names a schedule and a team says the schedule, once", () => {
