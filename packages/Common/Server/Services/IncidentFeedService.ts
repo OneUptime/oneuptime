@@ -432,7 +432,6 @@ export class Service extends ProjectReferencesService<IncidentFeed> {
       // we dont throw this error as it is not a critical error
     }
 
-
     /*
      * Who is on the incident changed - an owner, a role, a linked alert:
      * its Created card says who is on it now (#13787), whether or not the
@@ -449,6 +448,7 @@ export class Service extends ProjectReferencesService<IncidentFeed> {
         recordId: data.incidentId,
       });
     }
+
     return posted;
   }
 

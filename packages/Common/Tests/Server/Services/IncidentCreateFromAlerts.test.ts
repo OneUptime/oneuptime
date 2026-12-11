@@ -43,6 +43,7 @@ import {
   INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY,
 } from "../../../Types/Incident/IncidentAlertLink";
 import { JSONObject } from "../../../Types/JSON";
+import WorkspaceCreatedCardFacts from "../../../Server/Utils/Workspace/WorkspaceCreatedCardFacts";
 import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import Permission, {
@@ -1325,6 +1326,11 @@ describe("declaring an incident from alerts, through the real link service", () 
     expect(entry["workspaceNotification"]).toEqual({
       sendWorkspaceNotification: true,
       leadWithAuthor: true,
+      // The alerts it names, which the incident's Created card may name already (#13787).
+      createdCardFacts: [
+        WorkspaceCreatedCardFacts.linkedAlert(ALERT_ID),
+        WorkspaceCreatedCardFacts.linkedAlert(ALERT_ID_2),
+      ],
     });
     expect(String(entry["userId"])).toBe(USER_ID.toString());
     expect(entry["feedInfoInMarkdown"]).toBe(

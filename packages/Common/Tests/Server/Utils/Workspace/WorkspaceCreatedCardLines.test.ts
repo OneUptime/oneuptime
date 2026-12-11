@@ -420,13 +420,47 @@ describe("what an incident's Created card says of who is on it", () => {
     );
   });
 
-  test("an incident no alert incident rule declared has no rule line, nor a rule with no name", async () => {
+  test("a rule with no name to say has no rule line", async () => {
+    const linked: Alert = alert({ number: "ALT-1", title: "One" });
+    links = [link(linked)];
     declaringRule = new AlertIncidentRule();
     declaringRule.id = ObjectID.generate();
     declaringRule.name = "   ";
 
-    expect(linesOf(await readIncidentCard())).toEqual([]);
+    const card: WorkspaceCreatedCard = await readIncidentCard();
+
+    expect(linesOf(card)).toEqual([
+      `🔗 Linked alert: **[Alert ALT-1](${ALERT_LINK}/${linked.id!.toString()})**: One`,
+    ]);
+    expect(card.facts).toEqual([
+      WorkspaceCreatedCardFacts.linkedAlert(linked.id!),
+    ]);
     expect(incidentFind).toHaveBeenCalledTimes(1);
+  });
+
+  test("the rule is read as OneUptime, by its name and id", async () => {
+    links = [link(alert({ number: "ALT-1", title: "One" }))];
+
+    await readIncidentCard();
+
+    const args: Record<string, unknown> = incidentFind.mock
+      .calls[0]![0] as never;
+
+    expect(args["id"]).toBe(INCIDENT_ID);
+    expect(args["props"]).toEqual({ isRoot: true });
+    expect(args["select"]).toEqual({
+      alertIncidentRuleId: true,
+      alertIncidentRule: { _id: true, name: true },
+    });
+  });
+
+  test("an incident with no alert linked - nearly every one - is not read again for a rule: a rule declares from alerts", async () => {
+    declaringRule = new AlertIncidentRule();
+    declaringRule.id = ObjectID.generate();
+    declaringRule.name = "Checkout";
+
+    expect(linesOf(await readIncidentCard())).toEqual([]);
+    expect(incidentFind).not.toHaveBeenCalled();
   });
 
   test("a part that cannot be read is left out - its messages are posted - and the rest is still said", async () => {

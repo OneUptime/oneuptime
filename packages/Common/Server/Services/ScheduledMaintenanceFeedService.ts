@@ -174,8 +174,8 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     /*
-     * Who is on the maintenance event changed - an owner: its Created card says who
-     * is on it now (#13787), whether or not the entry was written.
+     * Who is on the maintenance event changed - an owner: its Created card
+     * says who is on it now (#13787), whether or not the entry was written.
      */
     if (
       data.scheduledMaintenanceId &&

@@ -132,6 +132,8 @@ export default class WorkspaceCreatedCardLines {
     });
 
     if (isIncident) {
+      const factsBeforeAlerts: number = card.facts.length;
+
       await this.addPart(card, data, "linked alerts", () => {
         return this.readLinkedAlerts({
           projectId: data.projectId,
@@ -139,11 +141,18 @@ export default class WorkspaceCreatedCardLines {
         });
       });
 
-      await this.addPart(card, data, "alert incident rule", () => {
-        return this.readAlertIncidentRule({
-          incidentId: data.recordId,
+      /*
+       * An alert incident rule declares an incident from its alerts: the
+       * card names the rule with them, and an incident with no alert linked
+       * - nearly every one - is not read again for it.
+       */
+      if (card.facts.length > factsBeforeAlerts) {
+        await this.addPart(card, data, "alert incident rule", () => {
+          return this.readAlertIncidentRule({
+            incidentId: data.recordId,
+          });
         });
-      });
+      }
     }
 
     return card;
