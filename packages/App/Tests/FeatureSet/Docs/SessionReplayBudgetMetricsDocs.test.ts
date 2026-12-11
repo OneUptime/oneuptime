@@ -1145,7 +1145,7 @@ describe("Session replay storage budget alerts docs", (): void => {
         `brings the monitor back, as each recommendation's Healthy does, set it to **${NoDataPolicy.TreatAsZero}** instead`,
       );
       expect(own).toContain(
-        "the alert resolves, but the monitor keeps the status the alert gave it",
+        "the alert resolves, but the monitor keeps the status it took when the alert opened",
       );
       expect(own).toContain(
         `Filter the monthly pair on \`${SESSION_REPLAY_BUDGET_METRIC_RUM_APPLICATION_ID_ATTRIBUTE}\``,
