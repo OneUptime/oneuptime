@@ -315,8 +315,9 @@ describe("HostCredentialProfileService: what an update writes round the hooks is
     saved.username = "monitor";
     saved.isPasswordSet = true;
 
+    // The profiles the update writes, as the update path reads and holds them.
     jest
-      .spyOn(HostCredentialProfileService, "findBy")
+      .spyOn(HostCredentialProfileService, "findRowsAndHoldUpdateToThem")
       .mockResolvedValue([saved]);
     jest.spyOn(HostService, "findBy").mockResolvedValue([
       {
