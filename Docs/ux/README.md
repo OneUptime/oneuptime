@@ -960,7 +960,9 @@ what was further down.
   timeline's icon. Enforced by
   [ProviderLogosGuard](../../packages/Common/Tests/UI/Components/ProviderLogo/ProviderLogosGuard.test.ts)
   and [TimelineIconGuard](../../packages/App/Tests/Dashboard/TimelineIconGuard.test.ts).
-- **A person has one colour** on every on-call screen. Enforced by
+- **A person has one colour on a page,** and no two people on a schedule share one while a colour is
+  free: an on-call page colours its people together, and every card on it reads that colouring.
+  Enforced by
   [OnCallPersonColorGuard](../../packages/Common/Tests/App/Dashboard/OnCallPersonColorGuard.test.ts).
 - **Every page works in the dark theme.** Enforced by
   [AccountsDarkModeGuard](../../packages/App/Tests/Accounts/AccountsDarkModeGuard.test.ts) for the

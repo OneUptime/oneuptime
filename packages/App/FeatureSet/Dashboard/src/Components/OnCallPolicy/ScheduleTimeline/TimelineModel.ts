@@ -1,4 +1,7 @@
-import { getColorForUserId } from "../OnCallScheduleLayer/LayerUserColors";
+import PersonColors, {
+  PersonColorRequest,
+  PersonToColor,
+} from "../OnCallScheduleLayer/LayerUserColors";
 import {
   ScheduleTimelineIntervalJson,
   ScheduleTimelineResponse,
@@ -511,13 +514,64 @@ export default class TimelineModel {
   }
 
   /*
+   * Who the timeline colours, and what it keeps apart (LayerUserColors):
+   * everyone with a shift in what was loaded, and everyone an override took
+   * a shift from (the lane under the row strikes them through in their
+   * colour). Every schedule loaded - not only those the filters show - so
+   * a filter never repaints the people it leaves. By user id, since the
+   * timeline cannot know when anyone joined a schedule. A schedule's people
+   * are one row; each shift's person and the next one's hand over, and so
+   * do a substitute and the person they cover, drawn one above the other.
+   */
+  public static getPersonColorRequest(
+    schedules: Array<TimelineSchedule>,
+  ): PersonColorRequest {
+    const people: Array<PersonToColor> = [];
+    const handOffs: Array<[string, string]> = [];
+    const groups: Array<Array<string>> = [];
+
+    for (const schedule of schedules) {
+      const members: Set<string> = new Set<string>();
+      const shifts: Array<TimelineShift> = [...schedule.shifts].sort(
+        (a: TimelineShift, b: TimelineShift): number => {
+          return a.start.getTime() - b.start.getTime();
+        },
+      );
+
+      shifts.forEach((shift: TimelineShift, index: number) => {
+        members.add(shift.userId);
+
+        const previous: TimelineShift | undefined = shifts[index - 1];
+
+        if (previous && previous.userId !== shift.userId) {
+          handOffs.push([previous.userId, shift.userId]);
+        }
+
+        if (shift.override?.originalUserId) {
+          members.add(shift.override.originalUserId);
+          handOffs.push([shift.userId, shift.override.originalUserId]);
+        }
+      });
+
+      members.forEach((userId: string) => {
+        people.push({ userId });
+      });
+
+      groups.push(Array.from(members));
+    }
+
+    return { people, handOffs, groups };
+  }
+
+  /*
    * Everyone with time on call inside `window`, heaviest load first (then by
-   * name), with the colour their bars are drawn in.
+   * name), with the colour the page draws their bars in.
    */
   public static collectPeople(data: {
     schedules: Array<TimelineSchedule>;
     window: TimeInterval | null;
     now: Date;
+    colors: PersonColors;
   }): Array<TimelinePerson> {
     if (!data.window) {
       return [];
@@ -581,7 +635,7 @@ export default class TimelineModel {
         people.push({
           userId,
           userName: entry.userName,
-          color: getColorForUserId(userId),
+          color: data.colors.getColor(userId),
           onCallMilliseconds: ScheduleTimelineLayout.sumWithin(
             entry.intervals,
             window,

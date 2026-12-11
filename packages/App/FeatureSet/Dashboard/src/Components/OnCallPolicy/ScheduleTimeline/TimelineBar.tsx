@@ -2,11 +2,10 @@ import AppLink from "../../AppLink/AppLink";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import { ON_CALL_TAG_TEXT_CLASS_NAME } from "../OnCallLabelClasses";
-import {
-  getColorForUserId,
-  getUserAvatarStyle,
+import PersonColors, {
   getUserInitials,
 } from "../OnCallScheduleLayer/LayerUserColors";
+import { usePersonColors } from "../OnCallScheduleLayer/PersonColorScope";
 import { OVERRIDE_TITLE_MARKER } from "../OnCallScheduleLayer/OverridePresentation";
 import { TimelineShift } from "./TimelineModel";
 import Route from "Common/Types/API/Route";
@@ -106,8 +105,9 @@ export const ShiftBar: FunctionComponent<ShiftBarProps> = (
   const buttonRef: React.MutableRefObject<HTMLButtonElement | null> =
     useRef<HTMLButtonElement | null>(null);
   const [isPopoverOpen, setIsPopoverOpen] = useState<boolean>(false);
+  const colors: PersonColors = usePersonColors();
   const shift: TimelineShift = props.positioned.item;
-  const color: string = getColorForUserId(shift.userId);
+  const color: string = colors.getColor(shift.userId);
   const isActive: boolean =
     shift.start.getTime() <= props.now.getTime() &&
     shift.end.getTime() > props.now.getTime();
@@ -268,7 +268,7 @@ export const ShiftBar: FunctionComponent<ShiftBarProps> = (
             <span
               aria-hidden="true"
               className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-[9px] font-bold"
-              style={getUserAvatarStyle(shift.userId)}
+              style={colors.getAvatarStyle(shift.userId)}
             >
               {getUserInitials(shift.userName, "")}
             </span>
@@ -572,15 +572,14 @@ export const OverriddenSegment: FunctionComponent<OverriddenSegmentProps> = (
   props: OverriddenSegmentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const colors: PersonColors = usePersonColors();
   const shift: TimelineShift = props.positioned.item;
 
   if (!shift.override) {
     return <></>;
   }
 
-  const originalColor: string = getColorForUserId(
-    shift.override.originalUserId,
-  );
+  const originalColor: string = colors.getColor(shift.override.originalUserId);
 
   const isDimmed: boolean =
     props.highlightedUserId !== null &&

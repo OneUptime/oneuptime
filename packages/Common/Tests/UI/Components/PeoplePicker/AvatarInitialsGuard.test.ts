@@ -69,7 +69,7 @@ const KNOWN: ReadonlyArray<{
     name: "getUserInitials",
     readsNameInitials: false,
     reason:
-      "on-call's people: two letters of a one-word name beside the colour each keeps (OnCallPersonColorGuard)",
+      "on-call's people: two letters of a one-word name beside the colour each has on the page (OnCallPersonColorGuard)",
   },
   {
     file: "App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/FinalScheduleSummary.tsx",

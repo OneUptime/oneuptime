@@ -91,7 +91,7 @@ Um zu ändern, welche Ebene zuerst kommt, verwenden Sie die Pfeile auf der Karte
 
 Hat jemand anderes die Ebenen geändert, nachdem Sie die Seite geöffnet haben, werden Ihre Änderungen nicht über seine gespeichert. Die Leiste sagt das, und **Ebenen neu laden** zeigt die Ebenen im aktuellen Stand, damit Sie Ihre Änderungen erneut vornehmen. Auch eine mit **Ebene hinzufügen** angelegte Ebene und eine Änderung an den Einstellungen einer Ebene warten auf **Änderungen speichern**.
 
-Jede Person behält überall dieselbe Farbe, damit Sie ihr auf einen Blick folgen können: auf jeder Ebene, im endgültigen Plan und seinen Vertretungen und auf der **Zeitachse der Bereitschaftspläne**.
+Jede Person hat ihre eigene Farbe, damit Sie ihr auf einen Blick folgen können: auf jeder Ebene, im endgültigen Plan und seinen Vertretungen und auf der **Zeitachse der Bereitschaftspläne**. In einem Plan mit bis zu acht Personen haben keine zwei dieselbe Farbe, und wenn Sie jemanden hinzufügen, ändert sich die Farbe der anderen nie.
 
 ## Wenn jemand abwesend ist
 

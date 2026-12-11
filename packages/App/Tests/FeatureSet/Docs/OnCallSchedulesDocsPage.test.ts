@@ -713,16 +713,30 @@ describe("the On-Call Schedules docs page", () => {
       expect(layers).not.toContain("adds its layer at once");
     });
 
-    it("says each person keeps one colour, as the layer cards and the timeline both draw it", () => {
+    it("says each person has a colour of their own, as the layer cards and the timeline both draw it", () => {
       const layers: string = pageSections[1]!.body;
 
       expect(layers).toContain(
-        "Each person keeps one colour everywhere, so you can follow them at a glance",
+        "Each person has a colour of their own, so you can follow them at a glance",
       );
       expect(layers).toContain(`**${TIMELINE_PAGE_TITLE}**`);
+      expect(layers).toContain(
+        "On a schedule of up to eight people, no two share a colour, and adding someone to it never changes anyone else's.",
+      );
+      expect(layers).not.toContain("keeps one colour everywhere");
 
-      // One colour rule, worked out from the person, that the timeline asks too.
-      expect(readRepoFile(PERSON_COLORS_FILE)).toContain("pickColorForName(");
+      /*
+       * One colour rule, that colours a page's people together from eight
+       * colours, by who joined first (#13789) - and the timeline asks it too.
+       */
+      const personColors: string = readRepoFile(PERSON_COLORS_FILE);
+
+      expect(personColors).toMatch(
+        /export const ON_CALL_PERSON_COLORS: ReadonlyArray<PersonColor> = \[(\s*\{ color: "#[0-9a-f]{6}", ink: \w+ \},){8}\s*\];/,
+      );
+      expect(personColors).toContain(
+        "public extend(request: PersonColorRequest)",
+      );
       expect(readRepoFile(TIMELINE_MODEL_FILE)).toContain(
         "OnCallScheduleLayer/LayerUserColors",
       );

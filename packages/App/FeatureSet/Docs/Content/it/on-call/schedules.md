@@ -91,7 +91,7 @@ Le modifiche a chi si alterna aspettano che tu le salvi, così puoi farne divers
 
 Se qualcun altro ha modificato i livelli dopo che hai aperto la pagina, le tue modifiche non vengono salvate sopra le sue. La barra lo dice, e **Ricarica livelli** mostra i livelli come sono ora, così puoi rifare le tue modifiche. Anche un livello aggiunto con **Aggiungi livello** e una modifica alle impostazioni di un livello aspettano **Salva modifiche**.
 
-Ogni persona mantiene un unico colore ovunque, così puoi seguirla a colpo d'occhio: su ogni livello, nella pianificazione finale e nelle sue sostituzioni, e nella **Cronologia delle reperibilità**.
+Ogni persona ha un proprio colore, così puoi seguirla a colpo d'occhio: su ogni livello, nella pianificazione finale e nelle sue sostituzioni, e nella **Cronologia delle reperibilità**. In una pianificazione fino a otto persone non ce ne sono due dello stesso colore, e aggiungere qualcuno non cambia mai il colore degli altri.
 
 ## Quando qualcuno è assente
 

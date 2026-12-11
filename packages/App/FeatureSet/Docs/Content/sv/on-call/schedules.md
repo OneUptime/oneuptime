@@ -91,7 +91,7 @@ För att ändra vilket lager som kommer först använder du pilarna på ett lage
 
 Om någon annan ändrade lagren efter att du öppnade sidan sparas inte dina ändringar över deras. Listen säger det, och **Läs in lager igen** visar lagren som de är nu, så att du kan göra dina ändringar igen. Ett lager som läggs till med **Lägg till lager**, och en ändring av ett lagers inställningar, väntar också på **Spara ändringar**.
 
-Varje person behåller en färg överallt, så att du kan följa personen med en blick: i varje lager, i det slutliga schemat och dess åsidosättningar och på **Tidslinje för jourscheman**.
+Varje person har en egen färg, så att du kan följa personen med en blick: i varje lager, i det slutliga schemat och dess åsidosättningar och på **Tidslinje för jourscheman**. I ett schema med upp till åtta personer har inga två samma färg, och när du lägger till någon ändras aldrig de andras färg.
 
 ## När någon är borta
 
