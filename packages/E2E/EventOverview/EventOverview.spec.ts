@@ -325,8 +325,13 @@ const ALERT_PAGE: EventPage = {
   readyTexts: [
     "Alert #311 Created:",
     "Payments on-call",
-    // Its monitor and its one service.
-    "2 resources",
+    /*
+     * Affected Resources' one section, its one service: the monitor that
+     * raised the alert is named in its header, and the card lists it only
+     * when nothing else is linked (#13644). One section counts its own
+     * items, so the card adds up no total.
+     */
+    "Services 1",
     // The Measurements card, which reads its own rows.
     "Time to resolve",
   ],
@@ -11349,8 +11354,12 @@ test.describe("alert affected resources", () => {
    * An alert names its monitor under Resources Affected in its "created"
    * feed item. The Affected Resources card used to hide monitors, so an
    * alert raised on one read "No resources affected." beside that feed item.
+   * Since #13644 the card lists that monitor only when nothing else is
+   * linked (EventOverviewPages' unit tests hold an alert on a monitor alone
+   * to listing it): an alert about a service lists the service, and its
+   * header names the monitor, so the page never names it twice.
    */
-  test("the card lists the monitor the alert was raised on beside its service", async ({
+  test("the card lists the service the alert is about, and the header the monitor it was raised on", async ({
     page,
   }: {
     page: Page;
@@ -11359,16 +11368,23 @@ test.describe("alert affected resources", () => {
 
     const resources: Locator = card(page, "Affected Resources");
     await expect(
-      resources.getByText("Monitors", { exact: true }),
-    ).toBeVisible();
-    await expect(
-      resources.getByText("Payment webhook error rate", { exact: true }),
+      resources.getByText("Services", { exact: true }),
     ).toBeVisible();
     await expect(
       resources.getByText("payments-webhooks", { exact: true }),
     ).toBeVisible();
-    await expect(resources.getByText("across 2 categories")).toBeVisible();
+    await expect(resources.getByText("Monitors", { exact: true })).toHaveCount(
+      0,
+    );
+    await expect(
+      resources.getByText("Payment webhook error rate", { exact: true }),
+    ).toHaveCount(0);
     await expect(resources.getByText("No resources affected.")).toHaveCount(0);
+
+    expect(await heroFacts(hero(page))).toContainEqual({
+      label: "Monitor",
+      value: "Payment webhook error rate",
+    });
   });
 });
 
@@ -11388,7 +11404,8 @@ test.describe("alert affected resources", () => {
 interface ResourcesCase {
   eventPage: EventPage;
   headings: ReadonlyArray<string>;
-  summary: string;
+  // Null where one section counts its own items: the card adds up no total.
+  summary: string | null;
   rows: number;
 }
 
@@ -11400,10 +11417,15 @@ const RESOURCES_CASES: ReadonlyArray<ResourcesCase> = [
     rows: 4,
   },
   {
+    /*
+     * Its service alone: the monitor that raised the alert is listed only
+     * when nothing else is linked, so an alert about one service does not
+     * name it twice (#13644).
+     */
     eventPage: ALERT_PAGE,
-    headings: ["Monitors 1", "Services 1"],
-    summary: "2 resources across 2 categories",
-    rows: 2,
+    headings: ["Services 1"],
+    summary: null,
+    rows: 1,
   },
   {
     eventPage: SCHEDULED_MAINTENANCE_PAGE,
@@ -11550,10 +11572,15 @@ test.describe("affected resources card", () => {
       await page.mouse.move(0, 0);
 
       const resources: Locator = resourcesCard(page);
+      const summary: Locator = resources.getByTestId(
+        "affected-resources-summary",
+      );
       expect(await resourceHeadings(page)).toEqual(resourcesCase.headings);
-      await expect(
-        resources.getByTestId("affected-resources-summary"),
-      ).toHaveText(resourcesCase.summary);
+      if (resourcesCase.summary === null) {
+        await expect(summary).toHaveCount(0);
+      } else {
+        await expect(summary).toHaveText(resourcesCase.summary);
+      }
       await expect(resourceRows(page)).toHaveCount(resourcesCase.rows);
 
       // Nothing inside the card is boxed: no shadow, border or white fill.
@@ -11578,8 +11605,15 @@ test.describe("affected resources card", () => {
         surfaceBox.x + surfaceBox.width - (gridBox.x + gridBox.width);
       expect(Math.abs(leftInset - rightInset)).toBeLessThanOrEqual(1);
 
-      // Hovering the body washes nothing between it and the card in grey.
-      await resources.getByTestId("affected-resources-summary").hover();
+      /*
+       * Hovering the body washes nothing between it and the card in grey:
+       * over its total, or the one section's heading where it has none.
+       */
+      await (
+        resourcesCase.summary === null
+          ? resources.getByRole("heading", { level: 3 }).first()
+          : summary
+      ).hover();
       expect(
         await resourcesBody(page).evaluate(
           (element: Element): Array<string> => {
@@ -11605,12 +11639,13 @@ test.describe("affected resources card", () => {
       const sections: Locator = resourceSections(page);
       await expect(sections).toHaveCount(resourcesCase.headings.length);
       expect(await computed(sections.nth(0), "border-top-width")).toBe("0px");
-      expect(await computed(sections.nth(1), "border-top-width")).toBe("1px");
-      expect(await computed(sections.nth(1), "border-top-color")).toBe(
-        "rgb(243, 244, 246)",
-      );
-      for (const index of [0, 1]) {
-        const section: Locator = sections.nth(index);
+      if (resourcesCase.headings.length > 1) {
+        expect(await computed(sections.nth(1), "border-top-width")).toBe("1px");
+        expect(await computed(sections.nth(1), "border-top-color")).toBe(
+          "rgb(243, 244, 246)",
+        );
+      }
+      for (const section of await sections.all()) {
         expect(await computed(section, "background-color")).toBe(
           "rgba(0, 0, 0, 0)",
         );
