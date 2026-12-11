@@ -1,6 +1,6 @@
 {
   "name": "oneuptime-browser-runner",
-  "version": "18.7.0",
+  "version": "18.8.0",
   "description": "Isolated, stateless Playwright synthetic browser sidecar for OneUptime Rust Probe",
   "private": true,
   "license": "Apache-2.0",
