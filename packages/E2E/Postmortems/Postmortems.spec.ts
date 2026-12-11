@@ -843,12 +843,10 @@ test.describe("an incident's Postmortem page", () => {
     expect(page.context().pages()).toHaveLength(1);
 
     // The card hangs under the link, from where it starts.
-    const linkBox: { x: number; y: number; height: number } =
-      (await link.boundingBox())!;
-    const cardBox: { x: number; y: number } = (await card.boundingBox())!;
-    expect(cardBox.y).toBeGreaterThanOrEqual(linkBox.y + linkBox.height);
-    expect(cardBox.y).toBeLessThan(linkBox.y + linkBox.height + 24);
-    expect(Math.abs(cardBox.x - linkBox.x)).toBeLessThan(12);
+    const [linkBox, cardBox] = await boxesInOneFrame([link, card]);
+    expect(cardBox!.y).toBeGreaterThanOrEqual(linkBox!.y + linkBox!.height);
+    expect(cardBox!.y).toBeLessThan(linkBox!.y + linkBox!.height + 24);
+    expect(Math.abs(cardBox!.x - linkBox!.x)).toBeLessThan(12);
     await screenshot(page, "tab-link-card", false);
 
     // Its address opens the link in a new tab, and the card stays.

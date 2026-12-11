@@ -121,17 +121,17 @@ SLO のルールは、エラーバジェットポリシーの変化を投稿し�
 
 チャネルは読みやすいままです。それぞれの更新は一度だけ投稿され、レコードの最初の状態は、そのレコードを知らせるメッセージの中にあり、別のメッセージにはなりません。オンコールポリシーの実行はひとつのメッセージで、エスカレーションが進むにつれて編集されます。誰が呼び出されたか、何回どの方法で呼び出されたか、誰が呼び出されなかったかとその理由、そして誰が確認したかが示されます。新しいメッセージが投稿されるのは、誰かが対応しなければならないときだけです。つまり、あるエスカレーションルールが誰にも届かなかったときか、誰も確認しないまま実行が終わったときです。Slack アカウントを OneUptime に接続していない人は、その人のメールアドレスを持つ Slack アカウントで追加されます。どちらの方法でも OneUptime が見つけられない人や、Slack のゲストは、チャネルに追加できません。OneUptime はそのことをチャネルごとに一度だけ、該当する全員の名前を挙げるひとつのメッセージで伝え、一覧が増えるとそのメッセージを編集します。そのメッセージの **Connect Slack account** リンクを本人に送ると、1 ステップでアカウントを接続できます。レコードの所有者やステータスページの購読者に通知したことは、OneUptime のレコードのフィードに残ります。
 
-The message that announces an incident, an alert, an episode or a scheduled maintenance event also says who is on it, above its buttons: who owns it and, for an incident, who holds which incident role, the alerts linked to it and the alert incident rule that declared it. It is edited when one of them changes. What the record starts with is said there, not again in messages of their own: an incident declared from an alert, with an owner rule and an Incident Commander, is one message in its channel, not one each for the alert, the owners and the role. A role, an owner or an alert that comes later is posted as an update. The record's feed in OneUptime keeps an entry for each.
+インシデント、アラート、エピソード、メンテナンスイベントを知らせるメッセージは、そのボタンの上に、誰が対応しているかも示します。所有者と、インシデントの場合は誰がどのインシデントロールを担っているか、リンクされたアラート、そしてそのインシデントを宣言したアラートのインシデントルールです。これらのどれかが変わると、メッセージは編集されます。レコードが最初に持つものはそこで示され、別のメッセージで繰り返されることはありません。所有者ルールと Incident Commander があり、アラートから宣言されたインシデントは、チャネル内のひとつのメッセージになり、アラート、所有者、ロールごとに別々のメッセージにはなりません。後から加わるロール、所有者、アラートは更新として投稿されます。OneUptime のレコードのフィードには、それぞれのエントリーが残ります。
 
-既存のチャンネルに投稿するインシデント、アラート、エピソード、予定メンテナンスでは、ルールの**更新**ステップで**フォローアップの更新をスレッドに投稿する**を有効にすると、各レコードの更新を最初のメッセージへの返信としてまとめられます。**重要な更新はチャンネルにも表示する**を有効にすると、重要な更新やオンコールアラームをスレッドに残したままチャンネルのフィードにも表示できます。そのスレッド内の返信をピン留めまたはリアクションすると、そのスレッドに紐づくレコードにメモとして保存されます。
+既存のチャンネルに投稿するインシデント、アラート、エピソード、定期メンテナンスでは、ルールの**更新**ステップで**フォローアップの更新をスレッドに投稿する**を有効にすると、各レコードの更新を最初のメッセージへの返信としてまとめられます。**重要な更新はチャンネルにも表示する**を有効にすると、重要な更新やオンコールアラームをスレッドに残したままチャンネルのフィードにも表示できます。そのスレッド内の返信をピン留めまたはリアクションすると、そのスレッドに紐づくレコードにメモとして保存されます。
 
 **プロジェクト設定** > **ワークスペース** > **Slack** には OneUptime が見られるチャネルが表示され、それぞれの横に **テストを送信** があります。OneUptime は公開チャネルに初めて投稿するときに自分で参加します。非公開チャネルは、Slack で OneUptime のアプリを招待した後にだけ一覧に表示され、投稿できるようになります。
 
 通知ルールはチームが所有できます。**その他の項目** にある **担当チーム** で選んだチームだけにルールを任せられます。編集・削除できるのはそのチームのメンバーとプロジェクト管理者だけで、ルールを閲覧できるほかの人には読み取り専用で表示されます。[チームが所有するルール](/docs/permissions/index#チームが所有するルール) を参照してください。
 
-### Channel topics
+### チャネルのトピック
 
-A channel a rule creates for an incident, alert, episode or maintenance event says in its topic, beside its name, where the record stands: its severity, state, Incident Commander and title, such as "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". The names are your project's own: its severities, its states and the name of its primary incident role. An alert's topic names no commander, and a maintenance event's says its state and title. A title too long for the topic is cut short. OneUptime sets the topic before anybody joins the channel, and changes it a few seconds after one of these changes, once for changes made together; Slack notes each change in the channel. A topic someone sets in Slack is theirs: OneUptime leaves it as it is until it is cleared. A channel archived when its record is resolved keeps the topic it had. To leave the topic to people, turn off **チャネルのトピックを最新に保つ** under **その他の項目** in the rule's **送信先** step.
+ルールがインシデント、アラート、エピソード、メンテナンスイベントのために作成するチャネルは、名前の横にあるトピックで、レコードの現在の状況を示します: 重大度、状態、Incident Commander、タイトルで、たとえば "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike" のようになります。名前はプロジェクト独自のもので、その重大度、状態、プライマリのインシデントロールの名前です。アラートのトピックには Incident Commander は入らず、メンテナンスイベントのトピックには状態とタイトルが入ります。トピックに対して長すぎるタイトルは短く切り詰められます。OneUptime は誰かがチャネルに参加する前にトピックを設定し、これらのどれかが変わると数秒後に変更します。同時に行われた変更には 1 回だけ変更します。Slack はそれぞれの変更をチャネルに記録します。Slack で誰かが設定したトピックはその人のものです。OneUptime はそれがクリアされるまでそのままにします。レコードが解決されたときにアーカイブされるチャネルは、それまでのトピックを保持します。トピックを人に任せるには、ルールの **送信先** ステップの **その他の項目** で **チャネルのトピックを最新に保つ** をオフにします。
 
 ### オンコールのメッセージ
 

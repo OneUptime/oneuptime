@@ -48,6 +48,7 @@ import IncidentNotificationRule from "../../../../../Types/Workspace/Notificatio
 import { NotificationRuleUpdateKind } from "../../../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import WorkspaceLiveMessageKey, {
   WorkspaceLiveMessageAnnouncementRecordType,
+  WorkspaceLiveMessageData,
   WorkspaceLiveMessageDestinationType,
 } from "../../../../../Types/Workspace/WorkspaceLiveMessageKey";
 import WorkspaceMessagePayload, {
@@ -55,6 +56,7 @@ import WorkspaceMessagePayload, {
   WorkspacePayloadMarkdown,
 } from "../../../../../Types/Workspace/WorkspaceMessagePayload";
 import WorkspaceType from "../../../../../Types/Workspace/WorkspaceType";
+import NotificationRuleWorkspaceChannel from "../../../../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "11111111-1111-4111-8111-111111111111",
@@ -83,7 +85,7 @@ function makeRule(data: {
   id?: ObjectID;
   workspaceType?: WorkspaceType;
   eventType?: NotificationRuleEventType;
-  rule: Partial<IncidentNotificationRule>;
+  rule: Partial<IncidentNotificationRule> | Partial<BaseNotificationRule>;
 }): WorkspaceNotificationRule {
   const row: WorkspaceNotificationRule = new WorkspaceNotificationRule();
   row.id = data.id || ObjectID.generate();
@@ -243,12 +245,7 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
   describe("routing, precedence, filtering orthogonality, and dedicated channels", () => {
     function setupRoutingMocks(data: {
       rules: Array<WorkspaceNotificationRule>;
-      recordChannels?: Array<{
-        id: string;
-        name: string;
-        workspaceType: WorkspaceType;
-        notificationRuleId?: string;
-      }>;
+      recordChannels?: Array<NotificationRuleWorkspaceChannel>;
       announcements?: Array<WorkspaceLiveMessage>;
       workspaceTypes?: Array<WorkspaceType>;
     }): {
@@ -302,18 +299,19 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
 
       jest
         .spyOn(IncidentService, "getWorkspaceChannelForIncident")
-        .mockImplementation(async (args: { workspaceType: WorkspaceType }) => {
-          return (data.recordChannels || []).filter(
-            (c: {
-              id: string;
-              name: string;
-              workspaceType: WorkspaceType;
-              notificationRuleId?: string;
-            }) => {
-              return c.workspaceType === args.workspaceType;
-            },
-          );
-        });
+        .mockImplementation(
+          async (
+            args: Parameters<
+              typeof IncidentService.getWorkspaceChannelForIncident
+            >[0],
+          ) => {
+            return (data.recordChannels || []).filter(
+              (c: NotificationRuleWorkspaceChannel) => {
+                return c.workspaceType === args.workspaceType;
+              },
+            );
+          },
+        );
 
       jest
         .spyOn(WorkspaceUtil, "getMessageBlocksByMarkdown")
@@ -385,9 +383,11 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
                 return row.id?.toString() === args.id.toString();
               });
             if (target && args.data.messageData) {
-              target.messageData = args.data.messageData;
+              target.messageData = args.data
+                .messageData as WorkspaceLiveMessageData;
             }
-            return target || new WorkspaceLiveMessage();
+            // updateOneById answers how many rows it updated.
+            return target ? 1 : 0;
           },
         );
 
@@ -1099,7 +1099,7 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
         typeof WorkspaceLiveMessageService.updateOneById
       > = jest
         .spyOn(WorkspaceLiveMessageService, "updateOneById")
-        .mockResolvedValue(existingRow);
+        .mockResolvedValue(1);
 
       await WorkspaceRecordThreads.recordRootsAfterSend({
         projectId: PROJECT_ID,
@@ -1148,7 +1148,6 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
         accessToken: "mm-token",
         teamId: MATTERMOST_TEAM_ID,
         botUserId: "f".repeat(26),
-        signingSecret: "secret",
       });
 
       jest.spyOn(MattermostUtil, "findChannelByName").mockResolvedValue({
@@ -1157,6 +1156,7 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
         displayName: "Incidents",
         teamId: MATTERMOST_TEAM_ID,
         type: "O",
+        workspaceType: WorkspaceType.Mattermost,
       });
 
       const postedBodies: Array<JSONObject> = [];
@@ -1535,7 +1535,7 @@ describe("WorkspaceRecordThreads & threaded record updates (#12997)", () => {
         typeof WorkspaceLiveMessageService.updateOneById
       > = jest
         .spyOn(WorkspaceLiveMessageService, "updateOneById")
-        .mockResolvedValue(kept!);
+        .mockResolvedValue(1);
 
       await WorkspaceLiveMessages.updateKept({
         keptMessage: kept!,

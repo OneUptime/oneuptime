@@ -212,7 +212,7 @@ En PowerStores egne advarsler kommer som protokoller, så deres skabeloner er mo
 | Skabelon | Kategori | Alvorlighed | Overvåger | Udløser når |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | Tilgængelighed | Kritisk | `netapp_cluster_new_status`, Count, seneste 10 minutter | Ingen data i hele vinduet — agenten eller Harvest er stoppet, eller klyngen er holdt op med at svare Harvest; genopretter, når data kommer igen |
-| Cluster Not Healthy | Arrayets sundhed | Advarsel | `netapp_cluster_new_status`, Max, seneste 10 minutter | < 1 — ONTAP rapporterer klyngen som ikke sund; genopretter ved ≥ 1 |
+| Cluster Not Healthy | Arrayets sundhed | Advarsel | `netapp_cluster_new_status`, Min, seneste 10 minutter | < 1 — ONTAP rapporterer klyngen som ikke sund; genopretter ved ≥ 1 |
 | System Health Alert | Arrayets sundhed | Advarsel | `netapp_health_support_alerts`, Max pr. `name`, seneste 5 minutter | > 0 — ONTAPs systemsundhedsmonitor har udløst en advarsel (en manglende sti til en diskhylde, et forbindelsesproblem på en node). Én hændelse pr. advarsel; genopretter, når ONTAP rydder den |
 | Emergency EMS Event | Arrayets sundhed | Kritisk | `netapp_ems_events` filtreret til `severity=emergency`, Max pr. `message`, seneste 1 time, én værdi er nok | > 0 — ONTAP har logget en begivenhed af typen emergency. Én hændelse pr. begivenhed; genopretter, når der går en time uden en ny |
 | Alert EMS Event | Arrayets sundhed | Kritisk | `netapp_ems_events` filtreret til `severity=alert`, Max pr. `message`, seneste 1 time, én værdi er nok | > 0 — ONTAP har logget en begivenhed af typen alert (en blæser er svigtet); genopretter, når der går en time uden en ny |
@@ -225,22 +225,22 @@ En PowerStores egne advarsler kommer som protokoller, så deres skabeloner er mo
 | High Read Latency | Ydeevne | Advarsel | `netapp_cluster_read_latency`, Avg, seneste 15 minutter | > 10000 µs (10 ms); genopretter ved ≤ 9000 |
 | High Write Latency | Ydeevne | Advarsel | `netapp_cluster_write_latency`, Avg, seneste 15 minutter | > 10000 µs (10 ms); genopretter ved ≤ 9000 |
 | Volume Latency Above 20 ms | Ydeevne | Advarsel | `netapp_volume_read_latency`, Avg pr. `volume` og `svm`, seneste 15 minutter | > 20000 µs; genopretter ved ≤ 18000 |
-| Node Not Healthy | Hardware | Kritisk | `netapp_node_new_status`, Max pr. `node`, seneste 10 minutter | < 1 — ONTAP rapporterer noden som ikke sund; genopretter ved ≥ 1 |
+| Node Not Healthy | Hardware | Kritisk | `netapp_node_new_status`, Min pr. `node`, seneste 10 minutter | < 1 — ONTAP rapporterer noden som ikke sund; genopretter ved ≥ 1 |
 | Takeover Not Possible | Hardware | Kritisk | `netapp_health_ha_alerts`, Max pr. `node`, seneste 5 minutter | > 0 — en node kan ikke overtage sin HA-partner, så et svigt ville tage partnerens lager offline; genopretter, når den kan igen |
 | Disk Failed | Hardware | Kritisk | `netapp_health_disk_alerts` filtreret til `container_type=broken`, Max pr. `disk`, seneste 5 minutter | > 0 — en disk er defekt; genopretter, når den er udskiftet |
 | Shelf Fault | Hardware | Kritisk | `netapp_health_shelf_alerts` filtreret til `severity=error`, Max pr. `shelf`, seneste 5 minutter | > 0 — ONTAP rapporterer en fejl på en diskhylde (en strømforsyning, et modul, en sti); genopretter, når ONTAP rydder den |
 | Node Fan Failed | Hardware | Advarsel | `netapp_node_failed_fan`, Max pr. `node`, seneste 10 minutter | > 0 defekte blæsere; genopretter ved ≤ 0 |
 | Node Power Supply Failed | Hardware | Kritisk | `netapp_node_failed_power`, Max pr. `node`, seneste 10 minutter | > 0 defekte strømforsyninger; genopretter ved ≤ 0 |
-| Shelf Power Supply Failed | Hardware | Kritisk | `netapp_shelf_psu_status`, Max pr. `shelf`, seneste 10 minutter | < 1 — en diskhyldes strømforsyning er ikke normal; genopretter ved ≥ 1 |
-| Shelf Fan Failed | Hardware | Advarsel | `netapp_shelf_fan_status`, Max pr. `shelf`, seneste 10 minutter | < 1 — en diskhyldes blæser er ikke normal; genopretter ved ≥ 1 |
+| Shelf Power Supply Failed | Hardware | Kritisk | `netapp_shelf_psu_status`, Min pr. `shelf`, seneste 10 minutter | < 1 — en diskhyldes strømforsyning er ikke normal; genopretter ved ≥ 1 |
+| Shelf Fan Failed | Hardware | Advarsel | `netapp_shelf_fan_status`, Min pr. `shelf`, seneste 10 minutter | < 1 — en diskhyldes blæser er ikke normal; genopretter ved ≥ 1 |
 | Ethernet Port Down | Hardware | Advarsel | `netapp_health_network_ethernet_port_alerts`, Max pr. `port` og `node`, seneste 5 minutter | > 0 — en aktiveret Ethernet-port er nede; genopretter, når dens forbindelse er oppe igen |
 | FC Port Link Failures | Hardware | Advarsel | `netapp_fcp_link_failure`, Max pr. `port` og `node`, seneste 15 minutter | > 0 — en Fibre Channel-ports forbindelse svigtede i vinduet; genopretter ved ≤ 0 |
 | SnapMirror Behind Schedule | Replikering | Advarsel | `netapp_snapmirror_lag_time` delt med `netapp_snapmirror_schedule_seconds`, Max pr. `destination_location`, seneste 15 minutter | > 1.5 — en relation er mere end halvandet tidsplaninterval bagud (med en tidsplan hver time 90 minutter); genopretter ved ≤ 1.35 |
 | SnapMirror Relationship Unhealthy | Replikering | Kritisk | `netapp_snapmirror_labels` filtreret til `healthy=false`, Max pr. `destination_location`, seneste 5 minutter | > 0 — ONTAP rapporterer relationen som usund, med årsagen i dens label `unhealthy_reason`; genopretter, når ONTAP rapporterer den som sund |
 | SnapMirror Lag Above 1 Day | Replikering | Advarsel | `netapp_snapmirror_lag_time`, Max pr. `destination_location`, seneste 15 minutter | > 86400 s, uanset tidsplan; genopretter ved ≤ 77760 |
-| Aggregate Offline | Tilgængelighed | Kritisk | `netapp_aggr_new_status`, Max pr. `aggr`, seneste 10 minutter | < 1 — et aggregat er ikke online, så ingen af dets volumener kan nås; genopretter ved ≥ 1 |
-| Volume Offline | Tilgængelighed | Advarsel | `netapp_volume_new_status`, Max pr. `volume` og `svm`, seneste 10 minutter | < 1 — et volumen er ikke online; genopretter ved ≥ 1 |
-| LUN Offline | Tilgængelighed | Kritisk | `netapp_lun_new_status`, Max pr. `lun`, `volume` og `svm`, seneste 10 minutter | < 1 — en LUN er ikke online, og dens værter har mistet disken; genopretter ved ≥ 1 |
+| Aggregate Offline | Tilgængelighed | Kritisk | `netapp_aggr_new_status`, Min pr. `aggr`, seneste 10 minutter | < 1 — et aggregat er ikke online, så ingen af dets volumener kan nås; genopretter ved ≥ 1 |
+| Volume Offline | Tilgængelighed | Advarsel | `netapp_volume_new_status`, Min pr. `volume` og `svm`, seneste 10 minutter | < 1 — et volumen er ikke online; genopretter ved ≥ 1 |
+| LUN Offline | Tilgængelighed | Kritisk | `netapp_lun_new_status`, Min pr. `lun`, `volume` og `svm`, seneste 10 minutter | < 1 — en LUN er ikke online, og dens værter har mistet disken; genopretter ved ≥ 1 |
 | SVM Stopped | Tilgængelighed | Advarsel | `netapp_svm_labels` filtreret til `state=stopped` og `type=data`, Max pr. `svm`, seneste 10 minutter | > 0 — en data-SVM er stoppet; genopretter, når den kører igen. De SVM'er, ONTAP beholder til sig selv, overvåges aldrig |
 
 ### PowerMax
@@ -276,7 +276,7 @@ En PowerStores egne advarsler kommer som protokoller, så deres skabeloner er mo
 | Capacity Above 80% | Kapacitet | Advarsel | `powerscale_ifs_used_percent`, Max, seneste 15 minutter | > 80, medregnet den plads, der holdes tilbage til virtuelle hot spares; genopretter ved ≤ 72 |
 | Capacity Above 90% | Kapacitet | Kritisk | `powerscale_ifs_used_percent`, Max, seneste 5 minutter | > 90 — klyngen er tæt på at afvise skrivninger; genopretter ved ≤ 81 |
 | Quota Near Its Limit | Kapacitet | Advarsel | `powerscale_quota_used_percent`, Max pr. `quota`, seneste 15 minutter | > 90 af dens hårde grænse eller af dens bløde grænse, når den ikke har nogen. Én hændelse pr. kvote; genopretter ved ≤ 81 |
-| Quota Full | Kapacitet | Kritisk | `powerscale_quota_used_percent`, Max pr. `quota`, seneste 5 minutter | ≥ 100 — skrivninger under kvotens sti fejler ved en hård grænse. Én hændelse pr. kvote; genopretter ved < 90 |
+| Quota Full | Kapacitet | Kritisk | `powerscale_quota_used_percent`, Max pr. `quota`, seneste 15 minutter | ≥ 100 — skrivninger under kvotens sti fejler ved en hård grænse. Én hændelse pr. kvote; genopretter ved < 90 |
 | High Protocol Latency | Ydeevne | Advarsel | `powerscale_protocol_latency_microseconds`, Max pr. `protocol`, seneste 10 minutter | > 20000 µs (20 ms) på den langsomste node. Én hændelse pr. protokol; genopretter ved ≤ 18000 |
 
 ### 3PAR / Primera / Alletra

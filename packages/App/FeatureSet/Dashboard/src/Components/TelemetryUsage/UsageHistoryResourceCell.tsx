@@ -78,11 +78,11 @@ export const extractNonServiceEntityLookup: (
 
 export const getUsageHistoryResourceTypeOptions: () => Array<DropdownOption> =
   (): Array<DropdownOption> => {
-    return Object.entries(TELEMETRY_USAGE_RESOURCE_TYPE_LABELS).map(
-      ([value, label]: [string, string]): DropdownOption => {
+    return Object.keys(TELEMETRY_USAGE_RESOURCE_TYPE_LABELS).map(
+      (value: string): DropdownOption => {
         return {
           value,
-          label,
+          label: TELEMETRY_USAGE_RESOURCE_TYPE_LABELS[value] as string,
         };
       },
     );

@@ -439,8 +439,12 @@ describe("Billing page: choosing the payment method autopay charges", () => {
         makeCard({ id: OLD_CARD_ID, last4: "1111", isDefault: false }),
       ];
       renderBilling();
-      await screen.findByTestId("payment-methods-table");
-      expect(screen.queryByTestId("pill")).not.toBeInTheDocument();
+      // In the table: the spending controls card has pills of its own.
+      expect(
+        within(
+          await screen.findByTestId("payment-methods-table"),
+        ).queryByTestId("pill"),
+      ).not.toBeInTheDocument();
       expect(
         within(row(NEW_CARD_ID)).getByRole("button", {
           name: "Set as Default",

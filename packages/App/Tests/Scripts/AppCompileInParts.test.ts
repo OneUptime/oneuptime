@@ -58,6 +58,8 @@ const PARTS: Array<string> = partsOfScript(SCRIPT_TEXT);
 const LINT_PROJECT_OF_PART: Record<string, string> = {
   "tsconfig.tests.dashboard.json": "Tests/Dashboard/tsconfig.json",
   "tsconfig.tests.featureset.json": "Tests/FeatureSet/tsconfig.json",
+  "tsconfig.tests.telemetry.json": "Tests/Telemetry/tsconfig.json",
+  "tsconfig.tests.workers.json": "Tests/Workers/tsconfig.json",
   "tsconfig.tests.rest.json": "Tests/tsconfig.json",
 };
 
@@ -220,10 +222,12 @@ describe("the build and the test program", () => {
 });
 
 describe("the parts of the test program", () => {
-  test("are the three the script runs", () => {
+  test("are the five the script runs", () => {
     expect(PARTS).toEqual([
       "tsconfig.tests.dashboard.json",
       "tsconfig.tests.featureset.json",
+      "tsconfig.tests.telemetry.json",
+      "tsconfig.tests.workers.json",
       "tsconfig.tests.rest.json",
     ]);
   });
@@ -346,7 +350,7 @@ describe("scripts/compile-tests.js", () => {
       fs.mkdirSync(path.join(sandbox, "Tests", "Dashboard"), {
         recursive: true,
       });
-      fs.mkdirSync(path.join(sandbox, "Tests", "Workers"), {
+      fs.mkdirSync(path.join(sandbox, "Tests", "Notification"), {
         recursive: true,
       });
       fs.writeFileSync(
@@ -354,7 +358,7 @@ describe("scripts/compile-tests.js", () => {
         "export const kept: number = 1;\n",
       );
       fs.writeFileSync(
-        path.join(sandbox, "Tests", "Workers", "Left.test.ts"),
+        path.join(sandbox, "Tests", "Notification", "Left.test.ts"),
         "export const left: number = 1;\n",
       );
       fs.writeFileSync(
@@ -376,9 +380,11 @@ describe("scripts/compile-tests.js", () => {
           include: ["Tests/Dashboard/**/*.ts"],
         }),
       );
-      // The other two parts hold a test each, and Tests/Workers is in none.
+      // The other four parts hold a test each; Tests/Notification is in none.
       for (const [part, directory] of [
         ["tsconfig.tests.featureset.json", "FeatureSet"],
+        ["tsconfig.tests.telemetry.json", "Telemetry"],
+        ["tsconfig.tests.workers.json", "Workers"],
         ["tsconfig.tests.rest.json", "Runbook"],
       ] as Array<[string, string]>) {
         fs.mkdirSync(path.join(sandbox, "Tests", directory));
@@ -415,7 +421,7 @@ describe("scripts/compile-tests.js", () => {
         "compile-tests: 1 file(s) of tsconfig.tests.json are in none of its parts",
       );
       expect(run.stderr).toContain(
-        path.join("Tests", "Workers", "Left.test.ts"),
+        path.join("Tests", "Notification", "Left.test.ts"),
       );
       // Refused before any part ran.
       expect(run.stdout).not.toContain("compile-tests: type-checking");

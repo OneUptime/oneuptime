@@ -17,7 +17,7 @@ import path from "path";
  * (#13787), against the code that makes it so.
  *
  * The message that announces an incident, an alert, an episode or a
- * scheduled maintenance event says who is on it, is edited when that
+ * maintenance event says who is on it, is edited when that
  * changes, and the messages that once followed it in the same second -
  * declared from an alert, an owner added, a role taken - are not posted to
  * a channel whose card says them. Markdown is not compiled: these tests
@@ -40,13 +40,13 @@ const PAGES: Array<Page> = [
   {
     file: "workspace-connections/slack.md",
     opening:
-      "The message that announces an incident, an alert, an episode or a scheduled maintenance event also says who is on it",
+      "The message that announces an incident, an alert, an episode or a maintenance event also says who is on it",
     oneOf: "is one message in its channel",
   },
   {
     file: "workspace-connections/microsoft-teams.md",
     opening:
-      "The card that announces an incident, an alert, an episode or a scheduled maintenance event also says who is on it",
+      "The card that announces an incident, an alert, an episode or a maintenance event also says who is on it",
     oneOf: "is one card in its channel or chat",
   },
 ];
@@ -107,12 +107,18 @@ describe.each(PAGES)("$file", (page: Page) => {
     SUPPORTED_DOCS_LANGUAGE_CODES.filter((language: string): boolean => {
       return language !== "en";
     }),
-  )("%s has it at the same line, word for word", (language: string) => {
+  )("%s has it at the same line, in its own words", (language: string) => {
     const english: { index: number; text: string } = paragraphOf(page);
     const translated: Array<string> = linesOf(language, page.file);
+    const paragraph: string = translated[english.index] || "";
 
     expect(translated.length).toBe(linesOf("en", page.file).length);
-    expect(translated[english.index]).toBe(english.text);
+    expect(translated[english.index - 1]).toBe("");
+    expect(translated[english.index + 1]).toBe("");
+    // Translated, as every docs paragraph is; the role's name and OneUptime stay as written.
+    expect(paragraph).not.toBe(english.text);
+    expect(paragraph).toContain("Incident Commander");
+    expect(paragraph).toContain("OneUptime");
   });
 });
 
