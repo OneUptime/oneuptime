@@ -61,6 +61,7 @@ import {
 import useUserOverrideTeamPeople, {
   UserOverrideTeamPeople,
 } from "../UserOverrides/UseUserOverrideTeamPeople";
+import { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { canAddScheduleLayers } from "./CanAddScheduleLayers";
 import {
   SCHEDULE_FINAL_SCHEDULE_DESCRIPTION,
