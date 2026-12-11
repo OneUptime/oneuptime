@@ -333,6 +333,12 @@ export interface LinkedAlertMention {
   isPrivate: boolean;
 }
 
+// The one entry for an incident declared from alerts, and the alerts it names.
+interface DeclaredFromAlerts {
+  markdown: string;
+  alertIds: Array<ObjectID>;
+}
+
 /*
  * "**[Alert #3](link)**: <title>", or "**[Alert #3](link)** (private alert)"
  * for a private alert: its number and link are kept so the entry still says
@@ -344,12 +350,6 @@ export interface LinkedAlertMention {
  * typed and cannot become a link, an image, raw HTML or a chat mention in
  * the feed or in the posts.
  */
-// The one entry for an incident declared from alerts, and the alerts it names.
-interface DeclaredFromAlerts {
-  markdown: string;
-  alertIds: Array<ObjectID>;
-}
-
 // How a feed entry names a linked alert or incident.
 interface LinkedRecordMention {
   subject: MarkdownText;

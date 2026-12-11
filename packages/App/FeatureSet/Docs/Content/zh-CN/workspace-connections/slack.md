@@ -121,6 +121,8 @@ SLO 的规则会发布其错误预算策略的变化：在 SLO 进入某个级�
 
 频道保持易读：每次更新只发布一次，记录的第一个状态写在宣布该记录的消息里，而不是单独发一条消息。值班策略的一次运行就是一条消息，随着升级推进而被编辑：呼叫了谁、呼叫了几次以及通过什么方式、谁没有被呼叫以及原因、谁确认了。只有在需要有人采取行动时才会发布新消息：某条升级规则没有呼叫到任何人，或者运行结束时仍没有人确认。Slack 账户未连接到 OneUptime 的人，OneUptime 会添加使用其电子邮件地址的那个 Slack 账户。OneUptime 用这两种方式都找不到的人，或在 Slack 中是访客的人，无法被添加到频道；OneUptime 在每个频道中只说一次，用一条列出所有这些人的消息，名单变长时编辑这条消息。把该消息中的 **Connect Slack account** 链接发给他们，即可一步连接账户。记录的所有者或状态页订阅者已收到通知这件事，保留在 OneUptime 中该记录的信息流里。
 
+The message that announces a record also says who is on it, above its buttons: who holds which incident role, who owns the record and, for an incident, the alerts linked to it and the alert incident rule that declared it. It is edited when one of them changes. What a record starts with is said there, not again in messages of their own: an incident declared from an alert, with an owner rule and an Incident Commander, is one message in its channel, not one each for the alert, the owners and the role. A role, an owner or an alert that comes later is posted as an update. The record's feed in OneUptime keeps an entry for each.
+
 对于发布到现有频道的事件、告警、事件组和计划维护，可在规则的**更新**步骤中开启**在话题回复中发送后续更新**，将该记录的后续更新集中作为第一条消息的回复发送。开启**同时在频道中显示关键更新**后，关键更新和值班告警在保留于话题中的同时也会同步显示到频道消息流。置顶或回应此类话题中的回复时，备注会保存到该话题对应的记录中。
 
 **项目设置** > **工作区** > **Slack** 列出 OneUptime 能看到的频道，每个频道旁边都有 **发送测试**。OneUptime 第一次在公开频道发布时会自行加入。私密频道只有在 Slack 中邀请 OneUptime 应用加入后，才会被列出并可以发布消息。

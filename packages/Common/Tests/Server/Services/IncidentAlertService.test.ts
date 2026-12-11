@@ -11,6 +11,7 @@ import IncidentAlertService, {
 } from "../../../Server/Services/IncidentAlertService";
 import IncidentFeedService from "../../../Server/Services/IncidentFeedService";
 import IncidentService from "../../../Server/Services/IncidentService";
+import WorkspaceCreatedCardFacts from "../../../Server/Utils/Workspace/WorkspaceCreatedCardFacts";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import DeleteBy from "../../../Server/Types/Database/DeleteBy";
 import FindBy from "../../../Server/Types/Database/FindBy";
@@ -2056,6 +2057,12 @@ describe("the one incident entry for an incident declared from alerts", () => {
       expect(entry["workspaceNotification"]).toEqual({
         sendWorkspaceNotification: true,
         leadWithAuthor: true,
+        // What it says, which the incident's Created card may say already (#13787).
+        createdCardFacts: [
+          WorkspaceCreatedCardFacts.linkedAlert(ALERT_ID),
+          WorkspaceCreatedCardFacts.linkedAlert(ALERT_ID_2),
+          WorkspaceCreatedCardFacts.linkedAlert(ALERT_ID_3),
+        ],
       });
       expect(entry["feedInfoInMarkdown"]).toContain(
         "🔗 Declared from 3 alerts:",
@@ -2080,7 +2087,89 @@ describe("the one incident entry for an incident declared from alerts", () => {
       expect(entry["workspaceNotification"]).toEqual({
         sendWorkspaceNotification: true,
         leadWithAuthor: true,
+        createdCardFacts: [WorkspaceCreatedCardFacts.linkedAlert(ALERT_ID)],
       });
+    });
+
+    test("the alerts it names are its facts once each, in its order; one that no longer exists is none (#13787)", async () => {
+      await IncidentAlertService.createDeclaredFromAlertsFeedItem({
+        projectId: PROJECT_ID,
+        incidentId: INCIDENT_ID,
+        alertIds: [ALERT_ID_2, ObjectID.generate(), ALERT_ID, ALERT_ID_3, ALERT_ID],
+        actorUserId: USER_ID,
+      });
+
+      const entry: Record<string, unknown> = incidentFeed.mock.calls[0]![0];
+
+      expect(
+        (entry["workspaceNotification"] as Record<string, unknown>)[
+          "createdCardFacts"
+        ],
+      ).toEqual([
+        WorkspaceCreatedCardFacts.linkedAlert(ALERT_ID_2),
+        WorkspaceCreatedCardFacts.linkedAlert(ALERT_ID),
+        WorkspaceCreatedCardFacts.linkedAlert(ALERT_ID_3),
+      ]);
+    });
+
+    test("declared by an alert incident rule: the rule is one of its facts too, as the card names it", async () => {
+      const ruleId: ObjectID = ObjectID.generate();
+
+      await IncidentAlertService.createDeclaredFromAlertsFeedItem({
+        projectId: PROJECT_ID,
+        incidentId: INCIDENT_ID,
+        alertIds: [ALERT_ID],
+        actorUserId: undefined,
+        declaredByRuleName: "Checkout",
+        declaredByRuleId: ruleId,
+      });
+
+      const entry: Record<string, unknown> = incidentFeed.mock.calls[0]![0];
+
+      expect(entry["workspaceNotification"]).toEqual({
+        sendWorkspaceNotification: true,
+        leadWithAuthor: true,
+        createdCardFacts: [
+          WorkspaceCreatedCardFacts.linkedAlert(ALERT_ID),
+          WorkspaceCreatedCardFacts.alertIncidentRule(ruleId),
+        ],
+      });
+    });
+
+    test("a rule named without its id cannot be checked against the card: the entry is posted wherever its rules send it", async () => {
+      await IncidentAlertService.createDeclaredFromAlertsFeedItem({
+        projectId: PROJECT_ID,
+        incidentId: INCIDENT_ID,
+        alertIds: [ALERT_ID],
+        actorUserId: undefined,
+        declaredByRuleName: "Checkout",
+      });
+
+      const entry: Record<string, unknown> = incidentFeed.mock.calls[0]![0];
+
+      expect(entry["workspaceNotification"]).toEqual({
+        sendWorkspaceNotification: true,
+        leadWithAuthor: true,
+      });
+    });
+
+    test("a rule's id with no name to say: the alerts alone are its facts", async () => {
+      await IncidentAlertService.createDeclaredFromAlertsFeedItem({
+        projectId: PROJECT_ID,
+        incidentId: INCIDENT_ID,
+        alertIds: [ALERT_ID],
+        actorUserId: undefined,
+        declaredByRuleName: "  ",
+        declaredByRuleId: ObjectID.generate(),
+      });
+
+      const entry: Record<string, unknown> = incidentFeed.mock.calls[0]![0];
+
+      expect(
+        (entry["workspaceNotification"] as Record<string, unknown>)[
+          "createdCardFacts"
+        ],
+      ).toEqual([WorkspaceCreatedCardFacts.linkedAlert(ALERT_ID)]);
     });
 
     test("posts nothing when none of the alerts exists any more", async () => {

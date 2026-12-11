@@ -119,6 +119,8 @@ SLO 的規則會發布其錯誤預算策略的變化：在 SLO 進入某個級�
 
 頻道和聊天保持易讀：每次更新只發布一次，紀錄的第一個狀態寫在宣布該紀錄的卡片裡，而不是單獨發一張卡片。待命策略的一次執行就是一張卡片，隨著上報推進而被編輯：呼叫了誰、呼叫了幾次以及透過什麼方式、誰沒有被呼叫以及原因、誰確認了。只有在需要有人採取行動時才會發布新卡片：某條上報規則沒有呼叫到任何人，或者執行結束時仍沒有人確認。紀錄的擁有者或狀態頁面訂閱者已收到通知這件事，保留在 OneUptime 中該紀錄的動態裡。
 
+The card that announces a record also says who is on it, above its buttons: who holds which incident role, who owns the record and, for an incident, the alerts linked to it and the alert incident rule that declared it. It is edited when one of them changes. What a record starts with is said there, not again in cards of their own: an incident declared from an alert, with an owner rule and an Incident Commander, is one card in its channel or chat, not one each for the alert, the owners and the role. A role, an owner or an alert that comes later is posted as an update. The record's feed in OneUptime keeps an entry for each.
+
 **專案設定** > **工作區** > **Microsoft Teams** 列出 OneUptime 在您的團隊中看得到的頻道，以及已新增它的聊天，每一項旁邊都有 **傳送測試**。在 Microsoft Teams 中將 OneUptime 應用程式新增到聊天後，該聊天就會出現； **Refresh Chats** 會取得新的聊天及其目前名稱。
 
 通知規則可以屬於團隊。**更多欄位** 下的 **負責團隊** 將規則限定給你選擇的團隊：只有這些團隊的成員與專案管理員可以編輯或刪除它，其他能看到規則的人只能以唯讀方式檢視。請參閱 [屬於團隊的規則](/docs/permissions/index#屬於團隊的規則)。
