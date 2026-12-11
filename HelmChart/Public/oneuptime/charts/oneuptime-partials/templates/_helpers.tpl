@@ -5440,7 +5440,7 @@ tests/hpa-request-warning_test.yaml checks the two agree.
 {{- end -}}
 {{- /* templates/home.yaml, with its stock resources */ -}}
 {{- if and $V.home.enabled (not $V.home.disableAutoscaler) -}}
-{{- $homeStockResources := dict "requests" (dict "cpu" "300m" "memory" "512Mi") -}}
+{{- $homeStockResources := dict "requests" (dict "cpu" "300m" "memory" "128Mi") -}}
 {{- $services = append $services (dict "Key" "home" "Override" $V.home.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "home" "Configured" $V.home.resources "StockDefault" $homeStockResources) | fromYaml)) -}}
 {{- end -}}
 {{- /* templates/worker.yaml: KEDA replaces the HPA when it scales the worker */ -}}
@@ -5490,13 +5490,14 @@ tests/hpa-request-warning_test.yaml checks the two agree.
 oneuptime.singleProcessCpuWarnings returns one line per Node.js service whose
 CPU utilization target is above what one Node.js process can reach, for
 NOTES.txt. Every pod of these services runs one Node.js process (app, worker,
-ingest and telemetryWriter are the App image with different roles; probes and
-home each run `node Index.js`), and one process uses at most one CPU, however
+ingest and telemetryWriter are the App image with different roles; probes run
+`node Index.js`), and one process uses at most one CPU, however
 many the pod requests. Utilization is measured against the request, so the
 most a pod can show is 100 / requests.cpu (in cores) percent, and a higher
 target is never reached: the service never scales up and its pods saturate
 until the liveness probe restarts them. Services that are not one Node.js
-process (nginx, the global Runner, the databases) are left out.
+process (nginx, home — which runs the multi-threaded Rust `oneuptime-home`
+binary — the global Runner, the databases) are left out.
 
 Warns when target * request (in millicores) > 100000, and never fails: an
 install with such a target keeps upgrading. A service with no CPU request is
@@ -5546,10 +5547,6 @@ tests/single-process-cpu-target-warning_test.yaml checks them.
 {{- $services = append $services (dict "Key" "telemetryWriter" "Path" "telemetryWriter.keda.targetCPUUtilizationPercentage" "Target" $V.telemetryWriter.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "telemetryWriter" "Configured" $V.telemetryWriter.resources) | fromYaml)) -}}
 {{- else if and $twEnabled (($V.telemetryWriter.autoscaling | default dict).enabled) -}}
 {{- $services = append $services (dict "Key" "telemetryWriter" "Override" $V.telemetryWriter.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "telemetryWriter" "Configured" $V.telemetryWriter.resources) | fromYaml)) -}}
-{{- end -}}
-{{- if and $V.home.enabled (not $V.home.disableAutoscaler) -}}
-{{- $homeStockResources := dict "requests" (dict "cpu" "300m" "memory" "512Mi") -}}
-{{- $services = append $services (dict "Key" "home" "Override" $V.home.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "home" "Configured" $V.home.resources "StockDefault" $homeStockResources) | fromYaml)) -}}
 {{- end -}}
 {{- range $key, $val := $V.probes -}}
 {{- if and (or (not (hasKey $val "enabled")) $val.enabled) (not $val.disableAutoscaler) (not (and $V.keda.enabled (and $val.keda $val.keda.enabled))) -}}

@@ -87,7 +87,7 @@ describe("the marketing site's image", () => {
     expect(workdir).toBeGreaterThan(-1);
   });
 
-  test("ships what it wrote: the image copies /usr/src out of the build stage, and the prune after the compression removes none of it", () => {
+  test("ships what it wrote: the Rust image copies every precompressed directory out of the build stage, and nothing removes them", () => {
     const lastWrite = lines.reduce((last, line, index) => {
       return line.startsWith(WRITE) ? index : last;
     }, -1);
@@ -103,11 +103,17 @@ describe("the marketing site's image", () => {
       });
 
     expect(build).toBeDefined();
-    expect(image).toContain("COPY --from=build /usr/src /usr/src");
+    expect(image).toEqual(
+      expect.arrayContaining([
+        "COPY --from=build --chown=1000:1000 /usr/src/app/Static /usr/src/app/Static",
+        "COPY --from=build --chown=1000:1000 /usr/src/app/build/tailwind /usr/src/app/build/tailwind",
+        "COPY --from=build --chown=1000:1000 /usr/src/Common/Server/Static/Vendor /usr/src/Common/Server/Static/Vendor",
+        "COPY --from=build --chown=1000:1000 /usr/src/Common/Server/Static/Brand /usr/src/Common/Server/Static/Brand",
+        "COPY --from=build --chown=1000:1000 /usr/src/Common/build/mermaid-browser /usr/src/Common/build/mermaid-browser",
+      ]),
+    );
     expect(lastWrite).toBeGreaterThan(-1);
-    expect(removals).toEqual([
-      "rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build/dist",
-    ]);
+    expect(removals).toEqual([]);
   });
 
   test("names the folders Home serves its files from", () => {
@@ -119,7 +125,10 @@ describe("the marketing site's image", () => {
     );
   });
 
-  test("sends what the image compressed", () => {
+  test("sends what the image compressed (both Rust production server and Node dev server)", () => {
+    expect(read("rust/crates/ou-home/src/assets.rs")).toContain(
+      "serve_precompressed_file(",
+    );
     expect(read("packages/Home/Routes.ts")).toMatch(
       /PrecompressedFiles\.getStaticFilesHandler\(\{\s*root: StaticPath,/,
     );

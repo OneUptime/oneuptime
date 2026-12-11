@@ -322,6 +322,9 @@ const bootsThroughTsNode: (image: ServiceImage) => boolean = (
 
 const SERVICE_IMAGES: Array<ServiceImage> = listServiceImages();
 
+// Services whose production image runs a compiled native Rust binary instead of Node.js.
+const NATIVE_RUST_SERVICES: Array<string> = ["Home"];
+
 // The nginx image boots run.sh, which calls `npm start` internally.
 const NGINX_WRAPPER_SERVICES: Array<string> = ["Nginx"];
 
@@ -377,20 +380,21 @@ describe("Container boot configuration", () => {
     const servers: Array<ServiceImage> = SERVICE_IMAGES.filter(
       (image: ServiceImage) => {
         return (
+          !NATIVE_RUST_SERVICES.includes(image.service) &&
           image.startScript !== null &&
           STARTS_PRECOMPILED_SERVER.test(image.startScript)
         );
       },
     );
 
-    test("the App, Home, the ingress, the Probe, the Runner and the test server", () => {
+    test("the App, the ingress, the Probe, the Runner and the test server", () => {
       expect(
         servers
           .map((image: ServiceImage) => {
             return image.service;
           })
           .sort(),
-      ).toEqual(["App", "Home", "Nginx", "Probe", "Runner", "TestServer"]);
+      ).toEqual(["App", "Nginx", "Probe", "Runner", "TestServer"]);
     });
 
     /*
@@ -456,9 +460,10 @@ describe("Container boot configuration", () => {
     const compiledImages: Array<ServiceImage> = SERVICE_IMAGES.filter(
       (image: ServiceImage) => {
         return (
-          CMD_PRECOMPILED_ENTRYPOINT.test(image.productionStanza) ||
-          (image.startScript !== null &&
-            STARTS_PRECOMPILED_SERVER.test(image.startScript))
+          !NATIVE_RUST_SERVICES.includes(image.service) &&
+          (CMD_PRECOMPILED_ENTRYPOINT.test(image.productionStanza) ||
+            (image.startScript !== null &&
+              STARTS_PRECOMPILED_SERVER.test(image.startScript)))
         );
       },
     );
@@ -485,6 +490,26 @@ describe("Container boot configuration", () => {
       const scriptName: string = match![1]!;
       expect(image?.scripts[scriptName] ?? "").toMatch(/\btsc\b/);
     });
+  });
+
+  describe("native Rust server images compile at build time and boot the Rust binary", () => {
+    test.each(NATIVE_RUST_SERVICES)(
+      "%s builds a release Rust binary, runs as node, and never starts ts-node",
+      (service: string) => {
+        const image: ServiceImage | undefined = SERVICE_IMAGES.find(
+          (i: ServiceImage) => {
+            return i.service === service;
+          },
+        );
+        const stanza: string = image?.productionDockerfile ?? "";
+
+        expect(image).toBeDefined();
+        expect(stanza).toMatch(/RUN\s+cargo\s+build\s+--release\s+--bin\s+/);
+        expect(stanza).toMatch(USER_NODE_INSTRUCTION);
+        expect(stanza).toMatch(/ENTRYPOINT\s*\[\s*"\/usr\/local\/bin\//);
+        expect(stanza).not.toMatch(TS_NODE_ANYWHERE);
+      },
+    );
   });
 
   describe("the dev loop keeps its existing transpile-only behaviour", () => {
