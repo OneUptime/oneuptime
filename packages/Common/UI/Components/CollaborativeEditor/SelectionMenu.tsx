@@ -1,3 +1,7 @@
+import {
+  MENTION_PLUGIN_KEY,
+  SLASH_COMMANDS_PLUGIN_KEY,
+} from "./CollaborativeEditorExtensions";
 import { isInSight } from "./InSight";
 import {
   getLinkAtCaret,
@@ -16,7 +20,7 @@ import { translationKey, Translator } from "../../Utils/TranslateTemplate";
 import KeyboardKey, { KeyboardKeyUtil } from "../KeyboardShortcut/KeyboardKey";
 import { normalizeLinkUrl } from "../Markdown.tsx/MarkdownEditorEnhancements";
 import { Editor } from "@tiptap/core";
-import { TextSelection } from "@tiptap/pm/state";
+import { PluginKey, TextSelection } from "@tiptap/pm/state";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -67,27 +71,29 @@ import React, {
  * With the caret in a link and nothing selected, a card under the link
  * shows where it goes, as the Markdown editor's link bar does: its address,
  * which opens it in a new tab, then Edit Link - the link's address, as
- * Mod-K opens it - and Remove Link, which leaves its words. A press on a
- * link puts the caret in it, so a press shows the card, and one more opens
- * the link; Ctrl+click (Cmd+click on a Mac) opens it at once (OpenLinks).
- * Only an address that may be opened is a link on the card: one that is
- * never to be opened (javascript:, data:) is shown as words. It hangs under
- * the link, where the words over it stay in sight, on a touch screen too.
+ * Mod-K opens it - and Remove Link, which leaves its words, and the caret
+ * where it was. A press on a link puts the caret in it, so a press shows
+ * the card, and one more opens the link; Ctrl+click (Cmd+click on a Mac)
+ * opens it at once (OpenLinks). Only an address that may be opened is a
+ * link on the card: one that is never to be opened (javascript:, data:) is
+ * shown as words. It hangs under the link, where the words over it stay in
+ * sight, on a touch screen too.
  *
  * It is the menu's, with what the menu has: for someone who may write the
- * postmortem, with the focus in it; hidden under a dialog or a menu, and
- * while the link is out of sight; and Escape puts it away, and is spent
- * there, the caret left in the link. It stays away - and the next Escape is
- * the page's - until the person presses or types in the postmortem again;
- * so does a card the caret lands in as Escape puts the menu over selected
- * words away.
+ * postmortem, with the focus in it; hidden under a dialog or a menu, while
+ * the "/" or "@" list hangs where it would, and while the link is out of
+ * sight; and Escape puts it away, and is spent there, the caret left in the
+ * link. It stays away - and the next Escape is the page's - until the
+ * person presses or types in the postmortem again; so does a card the caret
+ * lands in as Escape puts the menu over selected words away.
  *
  * The address typed for a link is read as the Markdown editor reads it
  * (normalizeLinkUrl): a bare domain ("runbooks.example.com") is made a web
  * address - kept as written, it was a path of OneUptime's, and opened a
  * page of the Dashboard that does not exist - and javascript:, vbscript:
- * and data: are refused, with why under the field, where Apply closed the
- * field and did nothing.
+ * and data: are refused, as is an address the editor makes no link of
+ * (C:\share), with why under the field, where Apply closed the field and
+ * did nothing.
  */
 
 export const COMMENT_ON_SELECTION: string = translationKey("Comment");
@@ -303,10 +309,26 @@ const isSelectionInSight: (editor: Editor) => boolean = (
   return Boolean(box && isInSight(box, editor.view.dom));
 };
 
+// Whether the "/" or "@" list is open at the caret, where it hangs as the card would.
+const isListOpenAtCaret: (editor: Editor) => boolean = (
+  editor: Editor,
+): boolean => {
+  return [SLASH_COMMANDS_PLUGIN_KEY, MENTION_PLUGIN_KEY].some(
+    (key: PluginKey): boolean => {
+      const list: { active?: boolean } | undefined = key.getState(
+        editor.state,
+      );
+
+      return Boolean(list?.active);
+    },
+  );
+};
+
 /*
  * The link whose card is up: the one the caret is in, for someone who may
  * change the postmortem, with the focus in it, unless Escape put the card
- * away - and with words selected, the menu over them is up instead.
+ * away - and with words selected, the menu over them is up instead, as the
+ * "/" or "@" list is while one is open.
  */
 const getLinkOnCard: (
   editor: Editor,
@@ -322,7 +344,8 @@ const getLinkOnCard: (
     isDismissed ||
     editor.isDestroyed ||
     !editor.view.hasFocus() ||
-    isSelectingWords(editor)
+    isSelectingWords(editor) ||
+    isListOpenAtCaret(editor)
   ) {
     return null;
   }
@@ -552,6 +575,55 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
   }, [editor]);
 
   /*
+   * Where the link on the card goes: its address, which opens it in a new
+   * tab, cut loose from the page; as words, an address never to be opened
+   * (javascript:, data:); nothing, for a link with no address at all.
+   */
+  const renderLinkAddress: (link: LinkAtCaret) => ReactElement | null = (
+    link: LinkAtCaret,
+  ): ReactElement | null => {
+    const address: string | null = getOpenableLinkAddress(link.href);
+
+    if (address) {
+      const openLabel: string =
+        translator.translateText(OPEN_LINK) || OPEN_LINK;
+
+      return (
+        <a
+          href={address}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={`${openLabel} (${KeyboardKeyUtil.getDisplayLabel([
+            KeyboardKey.Alt,
+            KeyboardKey.Enter,
+          ])})`}
+          dir="ltr"
+          onMouseDown={keepEditorFocus}
+          data-testid="collaborative-editor-link-card-open"
+          className="inline-flex h-8 min-w-0 max-w-xs items-center gap-1.5 rounded-md px-2 text-sm font-medium text-indigo-700 transition-colors duration-150 hover:bg-indigo-50 hover:text-indigo-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:h-11"
+        >
+          <Icon icon={IconProp.ExternalLink} className="h-4 w-4 shrink-0" />
+          <span className="truncate">{address}</span>
+        </a>
+      );
+    }
+
+    if (!link.href.trim()) {
+      return null;
+    }
+
+    return (
+      <span
+        dir="ltr"
+        className="max-w-xs truncate px-2 text-sm text-gray-600"
+        data-testid="collaborative-editor-link-card-address"
+      >
+        {link.href}
+      </span>
+    );
+  };
+
+  /*
    * The card under the link the caret is in: drawn with nothing in front
    * of the postmortem, while the link can be seen.
    */
@@ -568,9 +640,7 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
       return <></>;
     }
 
-    const address: string | null = getOpenableLinkAddress(link.href);
-    const openLabel: string =
-      translator.translateText(OPEN_LINK) || OPEN_LINK;
+    const addressElement: ReactElement | null = renderLinkAddress(link);
 
     return (
       <>
@@ -599,39 +669,17 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
             className="flex max-w-[calc(100vw-1rem)] items-center gap-0.5 rounded-lg border border-gray-200 bg-white p-1 shadow-lg"
             data-testid="collaborative-editor-link-card"
           >
-            {address ? (
-              <a
-                href={address}
-                target="_blank"
-                rel="noopener noreferrer"
-                title={`${openLabel} (${KeyboardKeyUtil.getDisplayLabel([
-                  KeyboardKey.Alt,
-                  KeyboardKey.Enter,
-                ])})`}
-                dir="ltr"
-                onMouseDown={keepEditorFocus}
-                data-testid="collaborative-editor-link-card-open"
-                className="inline-flex h-8 min-w-0 max-w-xs items-center gap-1.5 rounded-md px-2 text-sm font-medium text-indigo-700 transition-colors duration-150 hover:bg-indigo-50 hover:text-indigo-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:h-11"
-              >
-                <Icon
-                  icon={IconProp.ExternalLink}
-                  className="h-4 w-4 shrink-0"
+            {addressElement ? (
+              <>
+                {addressElement}
+                <div
+                  aria-hidden="true"
+                  className="mx-1 h-5 w-px shrink-0 bg-gray-200"
                 />
-                <span className="truncate">{address}</span>
-              </a>
+              </>
             ) : (
-              <span
-                dir="ltr"
-                className="max-w-xs truncate px-2 text-sm text-gray-600"
-                data-testid="collaborative-editor-link-card-address"
-              >
-                {link.href}
-              </span>
+              <></>
             )}
-            <div
-              aria-hidden="true"
-              className="mx-1 h-5 w-px shrink-0 bg-gray-200"
-            />
             <MenuButton
               label={EDIT_LINK}
               icon={IconProp.Pencil}
@@ -648,7 +696,8 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
               label={REMOVE_LINK}
               icon={IconProp.LinkSlash}
               onClick={(): void => {
-                editor.chain().focus().extendMarkRange("link").unsetLink().run();
+                // The whole link round the caret, which stays where it was.
+                editor.chain().focus().unsetLink().run();
               }}
               dataTestId="collaborative-editor-link-card-remove"
             />
@@ -699,11 +748,21 @@ const SelectionMenu: FunctionComponent<ComponentProps> = (
     /*
      * Read as the Markdown editor reads it: "example.com" is
      * https://example.com, and javascript:, vbscript: and data: are refused,
-     * with why under the field, which stays open.
+     * with why under the field, which stays open - as is an address the
+     * editor would not make a link of (C:\share, slack://...), which Apply
+     * dropped without a word.
      */
     const address: string | null = normalizeLinkUrl(typed);
 
-    if (!address) {
+    if (
+      !address ||
+      !editor
+        .can()
+        .chain()
+        .extendMarkRange("link")
+        .setLink({ href: address })
+        .run()
+    ) {
       setLinkError(INVALID_LINK_ADDRESS);
       return;
     }
