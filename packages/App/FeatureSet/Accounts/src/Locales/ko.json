@@ -865,7 +865,6 @@
     "tryAgain": "다시 시도",
     "overviewTitle": "라이선스",
     "active": "활성",
-    "activeSentence": "{{date}}까지 유효합니다.",
     "expiresInDays": "{{count}}일 후 만료",
     "expiresInDays_one": "{{count}}일 후 만료",
     "expiringSoonSentence": "{{date}}에 만료됩니다. 엔터프라이즈 기능을 계속 사용하려면 그 전에 갱신하세요.",

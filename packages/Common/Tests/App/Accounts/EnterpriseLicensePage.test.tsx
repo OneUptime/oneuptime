@@ -266,6 +266,10 @@ describe("opened from the link in the email", () => {
       "Acme Inc",
     );
     expect(screen.getByText(say("active"))).toBeInTheDocument();
+    // Its date is said once, under Valid until: an active license needs nothing done.
+    expect(
+      screen.queryByTestId("enterprise-license-standing"),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId("enterprise-license-users")).toHaveTextContent(
       "12 of 100 in use",
     );

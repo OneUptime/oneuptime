@@ -865,7 +865,6 @@
     "tryAgain": "حاول مرة أخرى",
     "overviewTitle": "الترخيص",
     "active": "نشط",
-    "activeSentence": "صالح حتى {{date}}.",
     "expiresInDays": "الأيام المتبقية: {{count}}",
     "expiresInDays_one": "تبقّى {{count}} يوم",
     "expiringSoonSentence": "ينتهي في {{date}}. جدّده قبل ذلك لتبقى ميزات المؤسسات تعمل.",

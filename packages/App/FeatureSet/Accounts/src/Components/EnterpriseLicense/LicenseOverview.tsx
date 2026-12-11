@@ -160,7 +160,8 @@ const LicenseOverview: FunctionComponent<ComponentProps> = (
   };
 
   let standingPill: ReactElement;
-  let standingSentence: string;
+  // What to do about it. An active license has nothing: its date is under Valid until.
+  let standingSentence: string | null = null;
 
   switch (standing.standing) {
     case LicenseStanding.ExpiringSoon:
@@ -210,9 +211,6 @@ const LicenseOverview: FunctionComponent<ComponentProps> = (
           tone={PillTone.Success}
         />
       );
-      standingSentence = t("enterpriseLicense.activeSentence", {
-        date: expiresOn,
-      });
   }
 
   let users: string;
@@ -279,12 +277,16 @@ const LicenseOverview: FunctionComponent<ComponentProps> = (
           <></>
         )}
       </div>
-      <p
-        className="mt-2 text-sm text-gray-600"
-        data-testid="enterprise-license-standing"
-      >
-        {standingSentence}
-      </p>
+      {standingSentence ? (
+        <p
+          className="mt-2 text-sm text-gray-600"
+          data-testid="enterprise-license-standing"
+        >
+          {standingSentence}
+        </p>
+      ) : (
+        <></>
+      )}
       {details.isEvaluation ? (
         <p
           className="mt-1 text-sm text-gray-600"

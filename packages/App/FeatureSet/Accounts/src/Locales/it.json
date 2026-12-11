@@ -865,7 +865,6 @@
     "tryAgain": "Riprova",
     "overviewTitle": "Licenza",
     "active": "Attiva",
-    "activeSentence": "Valida fino al {{date}}.",
     "expiresInDays": "Scade tra {{count}} giorni",
     "expiresInDays_one": "Scade tra {{count}} giorno",
     "expiringSoonSentence": "Scade il {{date}}. Rinnovala prima di allora per mantenere attive le funzionalità Enterprise.",

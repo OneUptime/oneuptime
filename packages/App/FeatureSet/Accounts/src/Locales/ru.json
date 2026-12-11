@@ -865,7 +865,6 @@
     "tryAgain": "Попробовать снова",
     "overviewTitle": "Лицензия",
     "active": "Активна",
-    "activeSentence": "Действует до {{date}}.",
     "expiresInDays": "Истекает через {{count}} дн.",
     "expiresInDays_one": "Истекает через {{count}} день",
     "expiringSoonSentence": "Истекает {{date}}. Продлите её до этой даты, чтобы корпоративные функции продолжали работать.",

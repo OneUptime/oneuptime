@@ -865,7 +865,6 @@
     "tryAgain": "Erneut versuchen",
     "overviewTitle": "Lizenz",
     "active": "Aktiv",
-    "activeSentence": "Gültig bis {{date}}.",
     "expiresInDays": "Läuft in {{count}} Tagen ab",
     "expiresInDays_one": "Läuft in {{count}} Tag ab",
     "expiringSoonSentence": "Läuft am {{date}} ab. Verlängern Sie sie vorher, damit die Enterprise-Funktionen weiterlaufen.",

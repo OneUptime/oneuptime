@@ -865,7 +865,6 @@
     "tryAgain": "फिर से कोशिश करें",
     "overviewTitle": "लाइसेंस",
     "active": "सक्रिय",
-    "activeSentence": "{{date}} तक मान्य।",
     "expiresInDays": "{{count}} दिनों में समाप्त",
     "expiresInDays_one": "{{count}} दिन में समाप्त",
     "expiringSoonSentence": "{{date}} को समाप्त होगा। एंटरप्राइज़ सुविधाएँ चालू रखने के लिए उससे पहले इसे रिन्यू करें।",

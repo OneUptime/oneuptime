@@ -865,7 +865,6 @@
     "tryAgain": "重試",
     "overviewTitle": "授權",
     "active": "有效",
-    "activeSentence": "有效期限至 {{date}}。",
     "expiresInDays": "{{count}} 天後到期",
     "expiresInDays_one": "{{count}} 天後到期",
     "expiringSoonSentence": "將於 {{date}} 到期。請在此之前續約，讓企業功能持續運作。",

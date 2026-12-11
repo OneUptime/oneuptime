@@ -865,7 +865,6 @@
     "tryAgain": "Réessayer",
     "overviewTitle": "Licence",
     "active": "Active",
-    "activeSentence": "Valable jusqu'au {{date}}.",
     "expiresInDays": "Expire dans {{count}} jours",
     "expiresInDays_one": "Expire dans {{count}} jour",
     "expiringSoonSentence": "Expire le {{date}}. Renouvelez-la avant cette date pour que les fonctionnalités Enterprise continuent de fonctionner.",

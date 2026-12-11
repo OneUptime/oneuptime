@@ -865,7 +865,6 @@
     "tryAgain": "重试",
     "overviewTitle": "许可证",
     "active": "有效",
-    "activeSentence": "有效期至 {{date}}。",
     "expiresInDays": "{{count}} 天后过期",
     "expiresInDays_one": "{{count}} 天后过期",
     "expiringSoonSentence": "将于 {{date}} 过期。请在此之前续订，以保持企业功能正常运行。",

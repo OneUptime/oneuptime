@@ -865,7 +865,6 @@
     "tryAgain": "Opnieuw proberen",
     "overviewTitle": "Licentie",
     "active": "Actief",
-    "activeSentence": "Geldig tot {{date}}.",
     "expiresInDays": "Verloopt over {{count}} dagen",
     "expiresInDays_one": "Verloopt over {{count}} dag",
     "expiringSoonSentence": "Verloopt op {{date}}. Verleng haar vóór die tijd, zodat de Enterprise-functies blijven werken.",

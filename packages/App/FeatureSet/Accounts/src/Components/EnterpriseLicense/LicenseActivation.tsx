@@ -207,7 +207,7 @@ const LicenseActivation: FunctionComponent<ComponentProps> = (
       name: "Docker Compose",
       isName: true,
       children: (
-        <div className="pt-3">
+        <div>
           <p>{t("enterpriseLicense.composeImageStep")}</p>
           <CodeSnippet
             code={ActivationSnippets.composeImage}
@@ -225,7 +225,7 @@ const LicenseActivation: FunctionComponent<ComponentProps> = (
       name: "Kubernetes",
       isName: true,
       children: (
-        <div className="pt-3">
+        <div>
           <p>{t("enterpriseLicense.helmImageStep")}</p>
           <CodeSnippet
             code={ActivationSnippets.helmImage}
@@ -350,7 +350,7 @@ const LicenseActivation: FunctionComponent<ComponentProps> = (
       name: t("enterpriseLicense.online"),
       isName: true,
       children: (
-        <div className="pt-3" data-testid="enterprise-license-online">
+        <div data-testid="enterprise-license-online">
           <p>{t("enterpriseLicense.onlineStep")}</p>
           <p className="mt-2 text-xs text-gray-500">
             {t("enterpriseLicense.onlineNeeds")}
@@ -362,7 +362,7 @@ const LicenseActivation: FunctionComponent<ComponentProps> = (
       name: t("enterpriseLicense.offline"),
       isName: true,
       children: (
-        <div className="pt-3" data-testid="enterprise-license-offline">
+        <div data-testid="enterprise-license-offline">
           <ol className="list-decimal space-y-2 ps-5">
             <li>{t("enterpriseLicense.offlineInstanceIdStep")}</li>
             <li>

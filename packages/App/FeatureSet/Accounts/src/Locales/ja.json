@@ -865,7 +865,6 @@
     "tryAgain": "もう一度試す",
     "overviewTitle": "ライセンス",
     "active": "有効",
-    "activeSentence": "{{date}} まで有効です。",
     "expiresInDays": "あと {{count}} 日で期限切れ",
     "expiresInDays_one": "あと {{count}} 日で期限切れ",
     "expiringSoonSentence": "{{date}} に期限切れになります。エンタープライズ機能を使い続けるには、それまでに更新してください。",

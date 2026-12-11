@@ -865,7 +865,6 @@
     "tryAgain": "تلاش دوباره",
     "overviewTitle": "پروانه",
     "active": "فعال",
-    "activeSentence": "معتبر تا {{date}}.",
     "expiresInDays": "{{count}} روز تا انقضا",
     "expiresInDays_one": "{{count}} روز تا انقضا",
     "expiringSoonSentence": "در {{date}} منقضی می‌شود. پیش از آن تمدیدش کنید تا قابلیت‌های سازمانی همچنان کار کنند.",

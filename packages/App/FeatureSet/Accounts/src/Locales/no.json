@@ -865,7 +865,6 @@
     "tryAgain": "Prøv igjen",
     "overviewTitle": "Lisens",
     "active": "Aktiv",
-    "activeSentence": "Gyldig til {{date}}.",
     "expiresInDays": "Utløper om {{count}} dager",
     "expiresInDays_one": "Utløper om {{count}} dag",
     "expiringSoonSentence": "Utløper {{date}}. Forny den før da, så Enterprise-funksjonene fortsetter å kjøre.",

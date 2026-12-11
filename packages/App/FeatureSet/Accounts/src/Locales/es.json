@@ -865,7 +865,6 @@
     "tryAgain": "Volver a intentar",
     "overviewTitle": "Licencia",
     "active": "Activa",
-    "activeSentence": "Válida hasta el {{date}}.",
     "expiresInDays": "Caduca en {{count}} días",
     "expiresInDays_one": "Caduca en {{count}} día",
     "expiringSoonSentence": "Caduca el {{date}}. Renuévala antes para que las funciones Enterprise sigan funcionando.",
