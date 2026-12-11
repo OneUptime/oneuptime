@@ -87,23 +87,23 @@ const UNSPACED_LANGUAGES: ReadonlyArray<string> = [
  * and this list say the new one.
  */
 const TEMPLATE_COUNT_WORDS: Record<string, Record<number, string>> = {
-  en: { 6: "six" },
-  da: { 6: "seks" },
-  de: { 6: "sechs" },
-  es: { 6: "seis" },
-  fa: { 6: "شش" },
-  fr: { 6: "six" },
-  hi: { 6: "छह" },
-  it: { 6: "sei" },
-  ja: { 6: "6 つ" },
-  ko: { 6: "여섯 개" },
-  nl: { 6: "zes" },
-  no: { 6: "seks" },
-  pt: { 6: "seis" },
-  ru: { 6: "шесть" },
-  sv: { 6: "sex" },
-  "zh-CN": { 6: "六条" },
-  "zh-TW": { 6: "六條" },
+  en: { 6: "six", 7: "seven" },
+  da: { 6: "seks", 7: "syv" },
+  de: { 6: "sechs", 7: "sieben" },
+  es: { 6: "seis", 7: "siete" },
+  fa: { 6: "شش", 7: "هفت" },
+  fr: { 6: "six", 7: "sept" },
+  hi: { 6: "छह", 7: "सात" },
+  it: { 6: "sei", 7: "sette" },
+  ja: { 6: "6 つ", 7: "7 つ" },
+  ko: { 6: "여섯 개", 7: "일곱 개" },
+  nl: { 6: "zes", 7: "zeven" },
+  no: { 6: "seks", 7: "sju" },
+  pt: { 6: "seis", 7: "sete" },
+  ru: { 6: "шесть", 7: "семь" },
+  sv: { 6: "sex", 7: "sju" },
+  "zh-CN": { 6: "六条", 7: "七条" },
+  "zh-TW": { 6: "六條", 7: "七條" },
 };
 
 const SWITCH_COUNT_WORDS: Record<string, Record<number, string>> = {
@@ -375,17 +375,22 @@ const LINKED_ALERT_SWITCH_PAGES: Array<string> = [
 ];
 
 describe("the incident grouping rule form, as the source has it", () => {
-  it("offers six ready-made rules, seven answers and a Group By step of seven switches", () => {
-    // #13428 added a rule, an answer and a switch for the affected resource.
+  it("offers seven ready-made rules, seven answers and a Group By step of seven switches", () => {
+    // #13428 added a rule, an answer and a switch for the affected resource; #13248 added a flapping-protection template.
     expect(
       TEMPLATES.map((template: GroupingRuleTemplate): string => {
         return template.name[KIND];
       }),
     ).toContain("Group incidents on the same affected resource");
+    expect(
+      TEMPLATES.map((template: GroupingRuleTemplate): string => {
+        return template.name[KIND];
+      }),
+    ).toContain("Consolidate flapping incidents");
     expect(ANSWERS).toContain("Affected Resource");
     expect(SWITCHES).toContain("Group By Affected Resource");
 
-    expect(TEMPLATES).toHaveLength(6);
+    expect(TEMPLATES).toHaveLength(7);
     expect(ANSWERS).toHaveLength(7);
     expect(SWITCHES).toHaveLength(7);
 

@@ -20,7 +20,8 @@ React Flow nodes, network drawing, and details panels are the production
 implementations. The fixture includes sixty Kubernetes pods, multiple clusters,
 isolated resources, an unresolved relationship endpoint, eight services
 (including two without dependencies), a fleet of 1,250 IoT devices, three sites,
-and network devices with different health states. The data is entirely
+and network devices with different health states, some of whose links report
+the speed each port negotiated (issue #13659). The data is entirely
 synthetic. `Datasets.js` adds more estates, selected with `?dataset=`:
 `selfHostedLegacy` and `selfHostedDiscovered` (a self-hosted estate before and
 after service dependencies were discovered), `aksNodeTraffic` (issue #3972) and
@@ -65,8 +66,9 @@ script (see the busy-server test).
 The tests cover infrastructure drilldown, search/reset, the IoT collection
 (paging, server-side search, details), details panel paging ("Show more") and
 undiscovered endpoints, service directory/focus, refresh (`fresh` requests), a
-busy server (429) with retry, network map options/reset, keyboard tabs, and
-phone-width overflow. The `largeServiceMap` tests keep a large Service Map
+busy server (429) with retry, network map options/reset, the speed each end of
+a network link negotiated in the link's and the devices' drawers, keyboard
+tabs, and phone-width overflow. The `largeServiceMap` tests keep a large Service Map
 drawn and on its canvas (#4117): the wheel scrolls the page instead of zooming
 the map, hovering lines or opening cards never hides a drawn card, double
 clicks, long drags, cards held past the edge and Ctrl + scroll cannot push the

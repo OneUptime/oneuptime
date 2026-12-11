@@ -4,6 +4,7 @@ import {
   Browser,
   BrowserContext,
   Download,
+  ElementHandle,
   FrameLocator,
   Locator,
   Page,
@@ -43,7 +44,10 @@ const artifacts: string = path.resolve(
 const applicationRoute: string =
   "/dashboard/10000000-0000-4000-8000-000000000001/rum/20000000-0000-4000-8000-000000000001";
 const playerRoute: string = `${applicationRoute}/session-replay/${"a".repeat(32)}`;
-const fixtureOrigin: string = "http://127.0.0.1:4212";
+// The fixture server's origin (playwright.session-replay-ui.config.ts).
+const fixturePort: string =
+  process.env["SESSION_REPLAY_FIXTURE_PORT"] || "4212";
+const fixtureOrigin: string = `http://127.0.0.1:${fixturePort}`;
 const stageIframeSelector: string = '[data-testid="replay-stage"] iframe';
 /*
  * The recorded viewports, from the manifest header and the Meta event in
@@ -762,6 +766,57 @@ const liveElement: (
 };
 
 /*
+ * Elements of the replayed page compared with each other, read in one frame
+ * of it: two read apart come from two moments. They are inside the replay
+ * iframe, where boxesInOneFrame (which reads in the page's own frame) cannot
+ * reach, so this reads them there in one evaluate, as liveElement reads one.
+ */
+const liveElements: (
+  page: Page,
+  selectors: Array<string>,
+) => Promise<Array<LiveElement>> = async (
+  page: Page,
+  selectors: Array<string>,
+): Promise<Array<LiveElement>> => {
+  const elements: Array<ElementHandle<Element>> = [];
+
+  try {
+    for (const selector of selectors) {
+      elements.push(
+        (await replayFrame(page)
+          .locator(selector)
+          .first()
+          .elementHandle()) as ElementHandle<Element>,
+      );
+    }
+
+    return await replayFrame(page)
+      .locator("html")
+      .evaluate((_root: Element, nodes: Array<Element>): Array<LiveElement> => {
+        return nodes.map((element: Element): LiveElement => {
+          const rect: DOMRect = element.getBoundingClientRect();
+          const style: CSSStyleDeclaration = getComputedStyle(element);
+
+          return {
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height,
+            background: style.backgroundColor,
+            color: style.color,
+          };
+        });
+      }, elements);
+  } finally {
+    await Promise.all(
+      elements.map((element: ElementHandle<Element>): Promise<void> => {
+        return element.dispose();
+      }),
+    );
+  }
+};
+
+/*
  * The colour the paused page paints at a recorded point: the first painted
  * background from the element there up to the root.
  */
@@ -1388,12 +1443,64 @@ test("the downloaded picture is the paused page, pixel for pixel on flat colour"
   const points: Array<PixelPoint> = [];
   const expected: Array<{ label: string; colour: Rgb }> = [];
 
-  for (const target of targets) {
-    const onStage: ElementBox = toRecordedBox(
-      projection,
-      await boxOf(replayFrame(page).locator(target.selector).first()),
-    );
-    const live: LiveElement = await liveElement(page, target.selector);
+  const measuredTargets: Array<{
+    stageBox: ElementBox;
+    live: LiveElement;
+  }> = await page.evaluate(
+    ([iframeSelector, selectors]: [string, Array<string>]): Array<{
+      stageBox: ElementBox;
+      live: LiveElement;
+    }> => {
+      const iframe: HTMLIFrameElement = document.querySelector(
+        iframeSelector,
+      ) as HTMLIFrameElement;
+      const iframeRect: DOMRect = iframe.getBoundingClientRect();
+      const recordedWidthAttr: number = Number(iframe.getAttribute("width"));
+      const scale: number = iframeRect.width / recordedWidthAttr;
+      const doc: Document = iframe.contentDocument!;
+
+      return selectors.map(
+        (selector: string): { stageBox: ElementBox; live: LiveElement } => {
+          const element: Element = doc.querySelector(selector)!;
+          const rect: DOMRect = element.getBoundingClientRect();
+          const style: CSSStyleDeclaration =
+            doc.defaultView!.getComputedStyle(element);
+
+          return {
+            stageBox: {
+              x: iframeRect.left + rect.left * scale,
+              y: iframeRect.top + rect.top * scale,
+              width: rect.width * scale,
+              height: rect.height * scale,
+            },
+            live: {
+              left: rect.left,
+              top: rect.top,
+              width: rect.width,
+              height: rect.height,
+              background: style.backgroundColor,
+              color: style.color,
+            },
+          };
+        },
+      );
+    },
+    [
+      stageIframeSelector,
+      targets.map((target: { selector: string }): string => {
+        return target.selector;
+      }),
+    ] as [string, Array<string>],
+  );
+
+  for (let index: number = 0; index < targets.length; index++) {
+    const target: {
+      label: string;
+      selector: string;
+      at: (box: ElementBox) => PixelPoint;
+    } = targets[index]!;
+    const { stageBox, live } = measuredTargets[index]!;
+    const onStage: ElementBox = toRecordedBox(projection, stageBox);
 
     /* The stage draws the document where its own layout puts it. */
     expect(Math.abs(onStage.x - live.left)).toBeLessThanOrEqual(1.5);
@@ -1414,8 +1521,10 @@ test("the downloaded picture is the paused page, pixel for pixel on flat colour"
    * the BODY's background, which the viewport takes over - the capture has
    * to move it onto the frame for it to show there at all.
    */
-  const header: LiveElement = await liveElement(page, "header");
-  const main: LiveElement = await liveElement(page, "main");
+  const [header, main] = (await liveElements(page, ["header", "main"])) as [
+    LiveElement,
+    LiveElement,
+  ];
   const gap: PixelPoint = {
     x: main.left / 2,
     y: (header.top + header.height + main.top) / 2,
@@ -1439,8 +1548,10 @@ test("the downloaded picture is the paused page, pixel for pixel on flat colour"
     ).size,
   ).toBeGreaterThanOrEqual(4);
 
-  const heading: LiveElement = await liveElement(page, "h1");
-  const link: LiveElement = await liveElement(page, "#fixture-account-link");
+  const [heading, link] = (await liveElements(page, [
+    "h1",
+    "#fixture-account-link",
+  ])) as [LiveElement, LiveElement];
   const linkColour: Rgb = parseCssColour(link.color);
   const chromeRegions: Array<PixelRegion> = chrome.map(
     (item: { centre: PixelPoint }): PixelRegion => {
@@ -2831,16 +2942,14 @@ test("a card closed from the keyboard hands the focus back to its dock button", 
         element.scrollIntoView({ block: "start" });
       });
 
-    const [stage, urlBar] = (await boxesInOneFrame([
+    const play: Locator = page.getByTestId("replay-overlay-paused");
+    const [stage, urlBar, playBox, dockBox, pillBox] = (await boxesInOneFrame([
       page.getByTestId("replay-stage-container"),
       page.getByTestId("replay-url-bar"),
-    ])) as [FrameBox, FrameBox];
-    const play: Locator = page.getByTestId("replay-overlay-paused");
-    const [playBox, dockBox, pillBox] = (await boxesInOneFrame([
       play,
       dock(page),
       pill,
-    ])) as [FrameBox, FrameBox, FrameBox];
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox, FrameBox];
 
     /* On the stage, on every side, with the dock. */
     expectWithin(pillBox, stage, "the pill on the stage");
@@ -2915,11 +3024,17 @@ test("a card closed from the keyboard hands the focus back to its dock button", 
       `Copied to clipboard: ${sizeDetail(await devicePixelRatio(page))}`,
     );
 
-    const copyPillBox: ElementBox = await boxOf(pill);
+    const [copyPillBox, copyStage, copyPlayBox, copyDockBox] =
+      (await boxesInOneFrame([
+        pill,
+        page.getByTestId("replay-stage-container"),
+        play,
+        dock(page),
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
-    expectWithin(copyPillBox, stage, "the copy pill on the stage");
-    expect(overlaps(copyPillBox, playBox)).toBe(false);
-    expect(overlaps(copyPillBox, await boxOf(dock(page)))).toBe(false);
+    expectWithin(copyPillBox, copyStage, "the copy pill on the stage");
+    expect(overlaps(copyPillBox, copyPlayBox)).toBe(false);
+    expect(overlaps(copyPillBox, copyDockBox)).toBe(false);
 
     /* Its Dismiss closes it and hands the focus back to Copy. */
     await page.getByTestId("replay-screenshot-preview-dismiss").click();
@@ -3026,23 +3141,48 @@ test("the picture does not depend on how the stage is fitted or scrolled", async
     })
     .toBeGreaterThan(0);
 
-  const dockAfter: ElementBox = await boxOf(dock(page));
+  const dockHandle: ElementHandle<Element> = (await dock(
+    page,
+  ).elementHandle()) as ElementHandle<Element>;
+  const stageHandle: ElementHandle<HTMLElement> =
+    (await stage.elementHandle()) as ElementHandle<HTMLElement>;
+  let afterZoom: { dockAfter: ElementBox; clientRight: number };
+  try {
+    afterZoom = await page.evaluate(
+      ([dockElement, stageElement]: [Element, HTMLElement]): {
+        dockAfter: ElementBox;
+        clientRight: number;
+      } => {
+        const dockRect: DOMRect = dockElement.getBoundingClientRect();
+
+        return {
+          dockAfter: {
+            x: dockRect.x,
+            y: dockRect.y,
+            width: dockRect.width,
+            height: dockRect.height,
+          },
+          clientRight:
+            stageElement.getBoundingClientRect().left +
+            stageElement.clientLeft +
+            stageElement.clientWidth,
+        };
+      },
+      [dockHandle, stageHandle] as [
+        ElementHandle<Element>,
+        ElementHandle<HTMLElement>,
+      ],
+    );
+  } finally {
+    await Promise.all([dockHandle.dispose(), stageHandle.dispose()]);
+  }
+  const { dockAfter, clientRight } = afterZoom;
 
   /* Drawn over the scroll box, not in it: the scroll does not move it. */
   expect(Math.abs(dockAfter.x - dockBefore.x)).toBeLessThan(0.5);
   expect(Math.abs(dockAfter.y - dockBefore.y)).toBeLessThan(0.5);
 
   /* Clear of the stage's scrollbar: inside its client box. */
-  const clientRight: number = await stage.evaluate(
-    (element: HTMLElement): number => {
-      return (
-        element.getBoundingClientRect().left +
-        element.clientLeft +
-        element.clientWidth
-      );
-    },
-  );
-
   expect(dockAfter.x + dockAfter.width).toBeLessThanOrEqual(clientRight);
 
   const widened: SavedScreenshot = await downloadFrame(page);
@@ -3504,21 +3644,17 @@ test("a frame whose page loaded its images, stylesheet and fonts from the record
    */
   expect((await liveElement(page, "header")).top).toBe(0);
 
-  const logo: LiveElement = await liveElement(page, "#fixture-asset-logo");
-  const dataImage: LiveElement = await liveElement(page, "#fixture-asset-data");
   /*
    * The same stylesheet hides the dark tooltip with visibility, so on the
    * stage it keeps its box and paints nothing - but the red mark inside it,
    * which the stylesheet shows again.
    */
-  const tooltip: LiveElement = await liveElement(
-    page,
+  const [logo, dataImage, tooltip, tooltipMark] = (await liveElements(page, [
+    "#fixture-asset-logo",
+    "#fixture-asset-data",
     "#fixture-asset-hidden-tooltip",
-  );
-  const tooltipMark: LiveElement = await liveElement(
-    page,
     "#fixture-asset-tooltip-mark",
-  );
+  ])) as [LiveElement, LiveElement, LiveElement, LiveElement];
   const underTooltip: Rgb = await liveBackgroundAt(page, {
     x: tooltip.left + 4,
     y: tooltip.top + tooltip.height / 2,

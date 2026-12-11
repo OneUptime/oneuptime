@@ -27,6 +27,17 @@ import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
 import { getPublicOrigin } from "Common/Server/Utils/Sitemap";
 import DocsSiteLinksStore from "Common/Server/Utils/HelpAndSupport/DocsSiteLinksStore";
 import { DocsSiteLinks } from "Common/Types/HelpAndSupport/HelpAndSupport";
+import crypto from "crypto";
+import zlib from "zlib";
+
+export const REFERENCE_SEARCH_INDEX_CACHE_CONTROL: string =
+  "public, max-age=600, stale-while-revalidate=86400";
+
+export interface CachedSearchIndexPayload {
+  body: Buffer;
+  gzip: Buffer;
+  hash: string;
+}
 
 export interface ReferenceRenderContext {
   lang: string;
@@ -43,10 +54,8 @@ export interface ReferenceRenderContext {
   showMasterAdminApis: boolean;
   /** Last URL segment, e.g. "introduction" or "monitor". "" when there is none. */
   currentPage: string;
-  /** The sidebar, the mobile drawer and the command palette all read this. */
+  /** The sidebar (which the mobile drawer borrows) and the pager read this. */
   navSections: Array<ReferenceNavSection>;
-  /** Flat, section-tagged list the command palette filters over. */
-  searchIndex: Array<ReferenceSearchEntry>;
   /** Previous/next links for the pager. Both null on pages outside the nav. */
   pager: ReferenceNavAdjacent;
   /** Where the current page sits in the tree; null for pages outside it. */
@@ -65,6 +74,7 @@ export interface ReferenceRenderContext {
  */
 const navigationCache: Dictionary<Array<ReferenceNavSection>> = {};
 const searchIndexCache: Dictionary<Array<ReferenceSearchEntry>> = {};
+const searchIndexPayloadCache: Dictionary<CachedSearchIndexPayload> = {};
 
 export function getNavigationForLanguage(
   lang: string,
@@ -117,6 +127,55 @@ export function getSearchIndexForLanguage(
   return index;
 }
 
+/*
+ * Serialised and pre-gzipped search index payload for /reference/search-index/:lang.json,
+ * built once per language and held for the life of the process. Both the API
+ * Reference's own command palette (loaded lazily on first open) and the Docs
+ * site's cross-site search read it.
+ */
+export function getSearchIndexPayloadForLanguage(
+  lang: string,
+): CachedSearchIndexPayload {
+  const cached: CachedSearchIndexPayload | undefined =
+    searchIndexPayloadCache[lang];
+
+  if (cached) {
+    return cached;
+  }
+
+  const entries: Array<ReferenceSearchEntry> = getSearchIndexForLanguage(lang);
+  const body: Buffer = Buffer.from(
+    JSON.stringify({
+      lang: lang,
+      entries: entries.map((entry: ReferenceSearchEntry) => {
+        return {
+          name: entry.name,
+          slug: entry.slug,
+          section: entry.section,
+          sectionId: entry.sectionId,
+          description: entry.description,
+          apiPath: entry.apiPath || "",
+          url: `/reference/${lang}/${entry.slug}`,
+        };
+      }),
+    }),
+    "utf8",
+  );
+  const payload: CachedSearchIndexPayload = {
+    body: body,
+    gzip: zlib.gzipSync(body),
+    hash: crypto
+      .createHash("sha256")
+      .update(body)
+      .digest("base64url")
+      .slice(0, 32),
+  };
+
+  searchIndexPayloadCache[lang] = payload;
+
+  return payload;
+}
+
 /** Only used by tests, which build navigation for several languages in one process. */
 export function clearNavigationCaches(): void {
   for (const key of Object.keys(navigationCache)) {
@@ -125,6 +184,10 @@ export function clearNavigationCaches(): void {
 
   for (const key of Object.keys(searchIndexCache)) {
     delete searchIndexCache[key];
+  }
+
+  for (const key of Object.keys(searchIndexPayloadCache)) {
+    delete searchIndexPayloadCache[key];
   }
 }
 
@@ -177,7 +240,6 @@ export function buildRenderContext(
     showMasterAdminApis: !IsBillingEnabled,
     currentPage: currentPage,
     navSections: navSections,
-    searchIndex: getSearchIndexForLanguage(lang),
     pager: findAdjacentPages(navSections, currentPage),
     currentLocation: findNavLocation(navSections, currentPage),
     seo: currentPage

@@ -428,6 +428,68 @@ describe("ClosedLoopOverviewAPI routes", () => {
       expect(read?.degradedSources).toEqual(["project-ai"]);
     });
 
+    /*
+     * The AI rules and the Runners its reader could not read (#13507):
+     * sent as null with the reads marked degraded, so the page says they
+     * are unknown - never 0, which the page showed as "0 rules", or a
+     * sandbox Not configured.
+     */
+    test("sends AI rules and Runners its reader could not read as null, with the reads marked degraded", async () => {
+      jest
+        .spyOn(CommonAPI, "getDatabaseCommonInteractionProps")
+        .mockResolvedValue(buildPrincipalProps());
+
+      const overview: ClosedLoopOverviewData = sampleOverview();
+      const unread: ClosedLoopOverviewData = {
+        ...overview,
+        advancedSettings: {
+          ...overview.advancedSettings,
+          activePolicyRuleCount: null,
+          autoRemediationRuleCount: null,
+          sandboxMode: null,
+          sandboxRuntimeLabel: null,
+        },
+        degradedSources: ["auto-remediation-rules", "runners"],
+      };
+
+      jest
+        .spyOn(ClosedLoopOverviewReader, "readSummary")
+        .mockResolvedValue(unread);
+
+      const req: ExpressRequest = createReq();
+      const res: ExpressResponse = {} as ExpressResponse;
+      const next: Mock<(err?: unknown) => void> = jest.fn();
+
+      await getSummaryHandler()(req, res, next as unknown as NextFunction);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(sendJsonMock).toHaveBeenCalledTimes(1);
+
+      // As the page reads it, once it is JSON: null stays null.
+      const sent: JSONObject = JSON.parse(
+        JSON.stringify(sendJsonMock.mock.calls[0]![2]),
+      ) as JSONObject;
+      const read: ClosedLoopOverviewData | null =
+        parseClosedLoopOverviewData(sent);
+
+      expect(sent["advancedSettings"]).toMatchObject({
+        activePolicyRuleCount: null,
+        autoRemediationRuleCount: null,
+        sandboxMode: null,
+        sandboxRuntimeLabel: null,
+      });
+      expect(read?.advancedSettings).toMatchObject({
+        activePolicyRuleCount: null,
+        autoRemediationRuleCount: null,
+        sandboxMode: null,
+        sandboxRuntimeLabel: null,
+      });
+      expect(read?.degradedSources).toEqual([
+        "auto-remediation-rules",
+        "runners",
+      ]);
+    });
+
     test("admits authenticated project API keys", async () => {
       jest
         .spyOn(CommonAPI, "getDatabaseCommonInteractionProps")

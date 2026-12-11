@@ -1539,7 +1539,7 @@ Bakom en proxy använder collectorn standardvariablerna `HTTPS_PROXY`, `HTTP_PRO
 
 ## AI-agent
 
-Collectorn skickar det som en värd rapporterar; **Värd-AI-agenten** låter OneUptime AI fråga värden själv medan den undersöker en incident eller ett larm där. Den kör skrivskyddade kommandon — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — och, bara om du tillåter det, genomför åtgärder som att starta om en namngiven systemd-enhet. Den är en Linux-container (imagen `oneuptime/resource-ai-agent:release`) med ett eget installationsprogram, som behöver Docker (systemmotorn, inte rootless Docker) och insticksprogrammet Docker Compose:
+Collectorn skickar det som en värd rapporterar; **Värd-AI-agenten** låter OneUptime AI fråga värden själv medan den undersöker en incident eller ett larm där. Den kör skrivskyddade kommandon — `systemctl status nginx --no-pager -n 50`, `journalctl -u nginx -n 200 --no-pager`, `df -h`, `free -m`, `ps aux --sort=-%cpu`, `ss -tulpn` — och, bara om du tillåter det, genomför åtgärder som att starta om en namngiven systemd-enhet. Den är en Linux-container (imagen `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) med ett eget installationsprogram, som behöver Docker (systemmotorn, inte rootless Docker) och insticksprogrammet Docker Compose:
 
 ```bash
 curl -fsSL https://oneuptime.com/install/host-ai-agent -o install.sh
@@ -1602,6 +1602,7 @@ Se [Minska mängden data som samlas in](#minska-mängden-data-som-samlas-in): be
 ## Nästa steg
 
 :::cards
+- [Värdar utan agent](/docs/telemetry/hosts-agentless): Samla in data från Linux-, Windows-, SNMP- eller bare-metal BMC-värdar från en sond utan installerad agent.
 - [Värdövervakning](/docs/monitor/host-monitor): Larma på CPU, minne, disk och processer.
 - [Loggövervakning](/docs/monitor/logs-monitor): Larma på loggmönster, som misslyckade inloggningar inom ett 5-minutersfönster.
 - [Exportera till en CMDB](/docs/inventory/cmdb-sync): Skicka inventarieattributen vidare till din CMDB.

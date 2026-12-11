@@ -104,7 +104,7 @@ function reportBody(everyMinutes: number | null = 15): JSONObject {
           source: "host",
           component: "app",
           title: "app restarted 6 times in the last hour.",
-          fix: "Run npm run logs --services=app to see why it stops.",
+          fix: "Run npm run logs -- app to see why it stops.",
           details: ["Error: connect ECONNREFUSED 10.0.0.4:5432"],
         },
       ],

@@ -41,7 +41,7 @@ Andate in **Avvisi → Regole → Regole di raggruppamento**. La sezione **Regol
 
 ### Partire da un modello
 
-Un progetto senza regole di raggruppamento vede sei regole pronte invece di un elenco vuoto; quando avete già delle regole, **Crea da modello** sulla scheda le apre. **Aggiungi regola** ne salva una con un solo clic, abilitata, in fondo all'elenco e valida per ogni nuovo avviso. Modificatela poi come qualsiasi altra regola.
+Un progetto senza regole di raggruppamento vede sette regole pronte invece di un elenco vuoto; quando avete già delle regole, **Crea da modello** sulla scheda le apre. **Aggiungi regola** ne salva una con un solo clic, abilitata, in fondo all'elenco e valida per ogni nuovo avviso. Modificatela poi come qualsiasi altra regola.
 
 | Modello                                             | Raggruppa                                                                 | Finestra temporale |
 | --------------------------------------------------- | ------------------------------------------------------------------------- | ------------------ |
@@ -51,6 +51,7 @@ Un progetto senza regole di raggruppamento vede sei regole pronte invece di un e
 | **Raggruppa gli avvisi dei servizi collegati** | Un episodio per i servizi che si chiamano a vicenda nella mappa dei servizi | 30 minuti          |
 | **Raggruppa gli avvisi per gravità**                | Un episodio per gravità                                                   | 30 minuti          |
 | **Raggruppa le ripetizioni dello stesso avviso**    | Un episodio per titolo dell'avviso, ignorando numeri e maiuscole          | 1 ora              |
+| **Consolida gli avvisi oscillanti** | Un episodio per monitor con rilevamento dell'oscillazione, raffreddamento e soppressione delle notifiche per singolo avviso | 30 minuti |
 
 ### Creare la vostra
 
@@ -65,7 +66,7 @@ Fate clic su **Crea regola personalizzata** sotto i modelli, o su **Crea regola 
 
 #### Combinare i campi, per Personalizzato
 
-**Personalizzato** aggiunge un passaggio **Raggruppa per** con sette interruttori: **Raggruppa per monitor**, **Raggruppa per gravità avviso**, **Raggruppa per titolo avviso**, **Raggruppa per etichette avviso**, **Raggruppa per etichette monitor**, **Raggruppa per servizi collegati** e **Raggruppa per risorsa interessata**. Le etichette raggruppano in base al loro insieme esatto.
+**Personalizzato** aggiunge un passaggio **Raggruppa per** con otto interruttori: **Raggruppa per monitor**, **Raggruppa per gravità avviso**, **Raggruppa per titolo avviso**, **Raggruppa per etichette avviso**, **Raggruppa per etichette monitor**, **Raggruppa per servizi collegati**, **Raggruppa per risorsa interessata** e **Raggruppa per serie di avvisi**. Le etichette raggruppano in base al loro insieme esatto.
 
 #### Restringere il campo
 
@@ -76,8 +77,8 @@ Tutto il resto che una regola può fare è compresso sotto **Altri campi**, alla
 
 | Gruppo                             | Impostazioni                                                                                               |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Reperibilità e proprietà**       | **Policy di reperibilità** da eseguire quando la regola apre un episodio, e **Proprietari dell'episodio**. |
-| **Ciclo di vita dell'episodio**    | **Attendi altri avvisi**, un interruttore con un numero, poi **Riapri gli episodi risolti di recente**, **Attendi prima di risolvere un episodio** e **Risolvi gli episodi inattivi**, ciascuno un interruttore con i suoi minuti. |
+| **Reperibilità e proprietà**       | **Policy di reperibilità** da eseguire quando la regola apre un episodio, e **Proprietari dell'episodio**, **Notifica sull'episodio invece di ogni avviso**. |
+| **Ciclo di vita dell'episodio**    | **Attendi altri avvisi**, un interruttore con un numero, poi **Riapri gli episodi risolti di recente**, **Attendi prima di risolvere un episodio** e **Risolvi gli episodi inattivi**, **Rileva e attenua l'oscillazione**, ciascuno un interruttore con i suoi minuti. |
 | **Dettagli**                       | La **Descrizione** della regola, il **Template di titolo episodio**, il **Template di descrizione episodio** e le **Etichette episodio**. |
 
 Le regole vengono controllate dall'alto verso il basso dell'elenco, e vince la prima corrispondenza: trascinate una regola per cambiarne la posizione. Mettete le regole specifiche sopra quelle generiche. La colonna **Raggruppamento** dell'elenco dice in una frase che cosa fa ogni regola, ad esempio «Un episodio per monitor».
@@ -124,7 +125,7 @@ Un episodio attraversa i vostri stati di avviso, lo stesso elenco usato dagli av
 
 - **La sua gravità sale con i suoi avvisi.** Parte con la gravità del suo primo avviso, e prende quella di qualsiasi avviso più grave che vi entra, dove «più grave» significa più in alto in **Avvisi → Impostazioni → Gravità avviso**.
 - **Il suo stato sposta i suoi avvisi.** Riconoscete o risolvete un episodio, o portatelo in uno stato vostro, e ogni avviso al suo interno si sposta con lui, tranne un avviso già in quello stato o oltre. Lo spostamento di ogni avviso resta nella sua cronologia e nel suo feed. In Slack e Microsoft Teams, il cambio di stato dell'episodio stesso dice quanti dei suoi avvisi si sono spostati con lui: un messaggio, non uno per avviso. Un avviso con un canale tutto suo viene informato del suo spostamento anche lì, come quando si sposta da solo. Un canale in cui pubblicano le vostre regole degli avvisi e che non viene informato dell'episodio viene informato una volta degli avvisi che ha spostato, in un solo messaggio che li nomina.
-- **Si risolve da solo** quando ogni avviso al suo interno è risolto. **Attendi prima di risolvere un episodio** lo tiene prima aperto per quei minuti, nel caso un avviso ritorni.
+- **Si risolve da solo** quando ogni avviso al suo interno è risolto. **Attendi prima di risolvere un episodio** lo tiene prima aperto per quei minuti, nel caso un avviso ritorni. Si riconosce anche da solo quando ogni avviso al suo interno è riconosciuto o risolto, fermando le sue policy di reperibilità.
 - **Può riaprirsi.** Con **Riapri gli episodi risolti di recente** attivo, un avviso corrispondente che arriva nei minuti successivi alla risoluzione dell'episodio lo riapre, invece di aprirne un altro. È l'unico passo indietro lungo l'elenco degli stati, e non riapre gli avvisi dell'episodio.
 - **Gli avvisi che si aggiungono vengono annunciati insieme.** Gli avvisi che una regola di raggruppamento aggiunge all'episodio nei 10 secondi dopo l'arrivo di uno di essi sono nominati in un'unica voce del suo feed, datata al momento in cui è arrivato il primo, e quella voce viene pubblicata una sola volta nel canale Slack o Microsoft Teams dell'episodio. Una tempesta di mille avvisi è un messaggio, non mille. Gli avvisi che aggiungete voi, o tramite l'API o un flusso di lavoro, vengono pubblicati man mano che li aggiungete.
 - **Le sue chiamate vengono prima.** Le regole e le chiamate di reperibilità di un nuovo episodio vengono eseguite subito, sul server che lo ha aperto. I suoi canali Slack e Microsoft Teams e il suo messaggio **Episodio creato** vengono eseguiti dopo, in un job in background, e ogni worker esegue un numero fisso di questi job alla volta (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 per impostazione predefinita): in una tempesta di avvisi aspettano il loro turno in coda, e le chiamate di reperibilità non vi aspettano mai. Un episodio risolto prima che il suo job venga eseguito non riceve un canale proprio; il suo messaggio **Episodio creato** arriva comunque ai canali indicati dalle vostre regole. Se quel server si ferma a metà (un deploy o un crash), il job subentra circa un minuto dopo. Esegue ogni passo non terminato, e una policy che ha già chiamato non chiama di nuovo.

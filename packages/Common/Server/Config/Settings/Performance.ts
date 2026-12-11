@@ -106,7 +106,11 @@ const PerformanceSettings: SettingGroupDefinition = {
       type: SettingType.Integer,
       defaultValue: "2000",
       min: 1,
-      helm: null,
+      helm: [
+        "app.telemetryFanInMaxBatchRowsSessionReplay",
+        "worker.telemetryFanInMaxBatchRowsSessionReplay",
+        "telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay",
+      ],
       template: {
         value: "2000",
         comment: [
@@ -894,14 +898,28 @@ const PerformanceSettings: SettingGroupDefinition = {
     {
       name: "TELEMETRY_FANIN_MAX_BATCH_BYTES",
       type: SettingType.Integer,
+      description:
+        "Estimated byte ceiling per ClickHouse fan-in batch, paired with TELEMETRY_FANIN_MAX_BATCH_ROWS.",
       defaultValue: "33554432",
       min: 1,
+      helm: [
+        "app.telemetryFanInMaxBatchBytes",
+        "worker.telemetryFanInMaxBatchBytes",
+        "telemetryWriter.telemetryFanInMaxBatchBytes",
+      ],
     },
     {
       name: "TELEMETRY_FANIN_MAX_PENDING_BYTES",
       type: SettingType.Integer,
+      description:
+        "Estimated byte cap for buffered and in-flight fan-in rows per container, paired with TELEMETRY_FANIN_MAX_PENDING_ROWS.",
       defaultValue: "134217728",
       min: 1,
+      helm: [
+        "app.telemetryFanInMaxPendingBytes",
+        "worker.telemetryFanInMaxPendingBytes",
+        "telemetryWriter.telemetryFanInMaxPendingBytes",
+      ],
     },
     {
       name: "TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED",

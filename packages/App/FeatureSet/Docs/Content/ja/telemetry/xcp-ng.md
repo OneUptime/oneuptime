@@ -110,6 +110,7 @@ XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` は Xen Orchestra の `host` または `host:port` で、`https://` は付けません。プラグインのシークレットは一重引用符で囲み、その中の `$` はすべて `$$` と書きます。コレクターは値をもう一度読み取るため、`$` を変数の始まりと見なしてしまいます。`'` を含むシークレットは一重引用符で囲めません。インストールスクリプトに書かせるか、Xen Orchestra で別のシークレットを選んでください。
@@ -207,6 +208,7 @@ key = '/etc/ssl/xo/key.pem'
 | `ONEUPTIME_AI_ALLOW_WRITES` | いいえ | `true` にすると、AI エージェントは変更用のトークンで修正を適用できます。それ以外の値では読み取り専用のままです。 |
 | `ONEUPTIME_AI_WRITE_TARGETS` | いいえ | 修正が触れてよい `vm/<uuid>`、`host/<uuid>`、`pbd/<uuid>`、`schedule/<uuid>` をカンマ区切りで指定。`*` は任意の文字列に一致します。空の場合はすべて。 |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | いいえ | 同様に、誰が承認しても OneUptime AI が決して変更してはならないもの: AI エージェントが動作する VM と、Xen Orchestra 自身の VM。 |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | いいえ | AI エージェントのイメージタグ。報告先の OneUptime のリリースで、インストールスクリプトが書き込むため、AI エージェントが OneUptime より先に進むことはありません。空の場合は `release` (最新のリリース)。 |
 | `LOG_LEVEL` | いいえ | AI エージェントのログレベル: `debug`、`info` (既定)、`warn`、`error`。 |
 | `COMPOSE_PROFILES` | いいえ | `xcp-ng-ai-agent` で AI エージェントが起動します。インストールスクリプトは、読み取りトークンが設定されているとこれを書き込み、設定されていないと取り除きます。 |
 | `XCP_NG_AGENT_CONTAINER_NAME` | いいえ | エージェントのコンテナ名。既定は `oneuptime-xcp-ng-agent` です。同じマシン上で別の Xen Orchestra を読み取るエージェントには専用の名前が必要です ([複数の Xen Orchestra を読み取る](#複数の-xen-orchestra-を読み取る) を参照)。設定しない場合、インストールスクリプトは新しいエージェントにそのフォルダーにちなんだ名前を付け、スクリプトを再実行してもその名前を維持します。 |
@@ -313,7 +315,7 @@ processors:
 
 ## AI エージェント
 
-エージェントの `docker-compose.yml` には **XCP-ng AI エージェント** `oneuptime-xcp-ng-ai-agent` (イメージは `oneuptime/resource-ai-agent:release`) もあり、`xcp-ng-ai-agent` プロファイルの下に置かれています。OneUptime AI がプールのインシデントやアラートを調査している間、これを通じて読み取り専用の `xo-cli` REST コマンド (`xo-cli rest get vms fields=name_label,power_state filter=power_state:Halted` や `xo-cli rest get pbds fields=attached,host,SR filter=!attached?` など) を実行し、許可した場合に限り、VM の起動やストレージリポジトリの PBD の接続などの修正を適用します。中に `xo-cli` のバイナリはありません。各コマンドは、コレクターが使うのと同じアドレスと `xo-ca.pem` を使った、Xen Orchestra の REST API へのちょうど 1 回の呼び出しになります。OneUptime ではプールの **AI エージェント** ページに表示されます。
+エージェントの `docker-compose.yml` には **XCP-ng AI エージェント** `oneuptime-xcp-ng-ai-agent` (イメージは `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) もあり、`xcp-ng-ai-agent` プロファイルの下に置かれています。OneUptime AI がプールのインシデントやアラートを調査している間、これを通じて読み取り専用の `xo-cli` REST コマンド (`xo-cli rest get vms fields=name_label,power_state filter=power_state:Halted` や `xo-cli rest get pbds fields=attached,host,SR filter=!attached?` など) を実行し、許可した場合に限り、VM の起動やストレージリポジトリの PBD の接続などの修正を適用します。中に `xo-cli` のバイナリはありません。各コマンドは、コレクターが使うのと同じアドレスと `xo-ca.pem` を使った、Xen Orchestra の REST API へのちょうど 1 回の呼び出しになります。OneUptime ではプールの **AI エージェント** ページに表示されます。
 
 - **専用の読み取り専用トークンが必要です**。OpenMetrics シークレットはメトリクスしか読まないため、AI エージェントは Xen Orchestra の REST API (Xen Orchestra 6.9 以降) を `ONEUPTIME_AI_XO_READ_TOKEN` で読み取ります。これは、組み込みの **Read only** ロールのコピーだけを持つ Xen Orchestra ユーザーのトークンです。これを設定して `install.sh` を実行するか、初回インストールで尋ねられたときに入力してください。スクリプトは Xen Orchestra にそのトークンを知っているか問い合わせ、モード 600 の `.env` に保存して、AI エージェントを起動します。エージェントは何かを実行する前と 5 分ごとに、トークンが読み取りしかできないことを確認します。管理者のトークンや、ロールが変更を許可するトークンでは、何も実行しません。
 - **AI エージェント 1 つにつき 1 プール**。`XCP_NG_POOL_ID` は担当するプールで、プールの **設定** に表示される XAPI UUID です。空のままにすると、トークンから見える唯一のプールを担当します。複数のプールを持つ Xen Orchestra では、プールごとにもう 1 つ実行する方法がエージェントの README に記載されています。プローブが読み取るプールには XCP-ng エージェントは不要です。そのプール用に同じ `docker-compose.yml` から AI エージェントだけを実行する方法も README に記載されています。

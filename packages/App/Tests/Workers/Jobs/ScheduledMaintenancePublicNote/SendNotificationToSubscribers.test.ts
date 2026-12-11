@@ -1175,6 +1175,12 @@ describe("ScheduledMaintenancePublicNote:SendUpdateNotificationToSubscribers", (
     expect(feedItems()[0]!["feedInfoInMarkdown"]).toContain(
       "for the updated public note on [Scheduled Maintenance 12]",
     );
+    expect(statusWrites()[statusWrites().length - 1]).toEqual({
+      subscriberNotificationStatusOnNoteUpdated:
+        StatusPageSubscriberNotificationStatus.Skipped,
+      subscriberNotificationStatusMessageOnNoteUpdated:
+        "Not sent to any subscriber. All associated status pages either do not send notifications to their subscribers, hide maintenance events, or had no matching subscribers.",
+    });
   });
 
   test("sends nothing from a status page that sends its subscribers nothing", async () => {
@@ -1191,6 +1197,12 @@ describe("ScheduledMaintenancePublicNote:SendUpdateNotificationToSubscribers", (
     expect(
       StatusPageSubscriberService.getSubscribersByStatusPage,
     ).not.toHaveBeenCalled();
+    expect(statusWrites()[statusWrites().length - 1]).toEqual({
+      subscriberNotificationStatusOnNoteUpdated:
+        StatusPageSubscriberNotificationStatus.Skipped,
+      subscriberNotificationStatusMessageOnNoteUpdated:
+        "Not sent to any subscriber. All associated status pages either do not send notifications to their subscribers, hide maintenance events, or had no matching subscribers.",
+    });
   });
 
   test("marks the update Failed with the reason when sending breaks", async () => {

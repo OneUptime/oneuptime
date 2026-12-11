@@ -777,8 +777,21 @@ interface WorkflowStep {
   with?: Record<string, string>;
 }
 
+interface WorkflowMatrixEntry {
+  "config-file"?: string;
+}
+
+interface WorkflowJob {
+  steps?: Array<WorkflowStep>;
+  strategy?: {
+    matrix?: {
+      include?: Array<WorkflowMatrixEntry>;
+    };
+  };
+}
+
 interface Workflow {
-  jobs: Record<string, { steps?: Array<WorkflowStep> }>;
+  jobs: Record<string, WorkflowJob>;
 }
 
 // Where code scanning's open alerts in vendored code were.
@@ -801,13 +814,25 @@ describe("CodeScanning - the directories code scanning leaves out", () => {
         "utf8",
       ),
     ) as Workflow;
-    const initSteps: Array<WorkflowStep> = Object.values(workflow.jobs)
-      .flatMap((job: { steps?: Array<WorkflowStep> }): Array<WorkflowStep> => {
+    const jobs: Array<WorkflowJob> = Object.values(workflow.jobs);
+    const initSteps: Array<WorkflowStep> = jobs
+      .flatMap((job: WorkflowJob): Array<WorkflowStep> => {
         return job.steps || [];
       })
       .filter((step: WorkflowStep): boolean => {
         return (step.uses || "").startsWith("github/codeql-action/init@");
       });
+    const matrixConfigFiles: Array<string> = [
+      ...new Set(
+        jobs
+          .flatMap((job: WorkflowJob): Array<WorkflowMatrixEntry> => {
+            return job.strategy?.matrix?.include || [];
+          })
+          .map((entry: WorkflowMatrixEntry): string => {
+            return entry["config-file"] || "";
+          }),
+      ),
+    ];
 
     expect(CODE_SCANNING_IGNORED_PATHS).toEqual(config["paths-ignore"]);
     expect(CODE_SCANNING_IGNORED_PATHS).toEqual([
@@ -817,7 +842,26 @@ describe("CodeScanning - the directories code scanning leaves out", () => {
       initSteps.map((step: WorkflowStep): string | undefined => {
         return step.with?.["config-file"];
       }),
-    ).toEqual([`./${CODE_SCANNING_CONFIG_FILE}`]);
+    ).toEqual(["${{ matrix.config-file }}"]);
+    expect(matrixConfigFiles).toContain(`./${CODE_SCANNING_CONFIG_FILE}`);
+
+    /*
+     * Every configuration file the workflow's matrix hands to CodeQL - both the
+     * base file and each JavaScript/TypeScript shard file - skips every
+     * globally ignored vendored directory.
+     */
+    for (const configFile of matrixConfigFiles) {
+      const shardConfig: Record<string, unknown> = yaml.load(
+        fs.readFileSync(path.join(REPOSITORY_DIRECTORY, configFile), "utf8"),
+      ) as Record<string, unknown>;
+      const shardIgnored: unknown = shardConfig["paths-ignore"];
+
+      expect(Array.isArray(shardIgnored)).toBe(true);
+
+      for (const ignored of CODE_SCANNING_IGNORED_PATHS) {
+        expect(shardIgnored).toContain(ignored);
+      }
+    }
   });
 
   test("hold what is in one of them, and nothing that only begins the same way", () => {

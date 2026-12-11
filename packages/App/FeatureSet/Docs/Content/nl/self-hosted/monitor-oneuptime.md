@@ -35,7 +35,7 @@ OneUptime stuurt zijn traces, metrics en logs via OTLP naar het endpoint dat u i
 
 ## Naar deze OneUptime sturen
 
-Op een zelf gehoste OneUptime stuurt één schakelaar de eigen telemetrie naar een eigen project, zonder wijziging in `config.env` of de Helm-waarden, en zonder herstart. Een hoofdbeheerder opent **Admin Dashboard → Instellingen → Server → Deze OneUptime bewaken**, dat de kaart **OneUptime bewaken** van **OneUptime-gezondheid** ook opent, en zet **Eigen telemetrie van OneUptime versturen** aan. Dat maakt het volgende aan, of vindt terug wat het eerder maakte:
+Op een zelf gehoste OneUptime stuurt één schakelaar de eigen telemetrie naar een eigen project, zonder wijziging in `config.env` of de Helm-waarden, en zonder herstart. Een hoofdbeheerder opent **Admin Dashboard → Instellingen → Server → Deze OneUptime bewaken**, dat de regel **OneUptime bewaken** onderaan **OneUptime-gezondheid** ook opent, en zet **Eigen telemetrie van OneUptime versturen** aan. Dat maakt het volgende aan, of vindt terug wat het eerder maakte:
 
 - Een project, **OneUptime (this instance)**, met als eigenaar de hoofdbeheerder die het aanzette.
 - Een Server-[ingestiesleutel](/docs/telemetry/ingestion-keys) daarin, waarmee de services van OneUptime versturen.

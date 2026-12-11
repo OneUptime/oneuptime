@@ -202,14 +202,15 @@ const LABEL_ID: ObjectID = new ObjectID("77777777-7777-4777-8777-777777777777");
 // What the mocked Semaphore.lock hands back and release must get back.
 const FAKE_MUTEX: { id: string } = { id: "fake-device-mutex" };
 
-const monitorCreateMock: jest.Mock =
-  MonitorService.create as unknown as jest.Mock;
-const monitorFindByMock: jest.Mock =
-  MonitorService.findBy as unknown as jest.Mock;
-const monitorFindOneByMock: jest.Mock =
-  MonitorService.findOneBy as unknown as jest.Mock;
-const monitorCountByMock: jest.Mock =
-  MonitorService.countBy as unknown as jest.Mock;
+const monitorCreateMock: jest.MockedFunction<typeof MonitorService.create> =
+  jest.mocked(MonitorService.create);
+const monitorFindByMock: jest.MockedFunction<typeof MonitorService.findBy> =
+  jest.mocked(MonitorService.findBy);
+const monitorFindOneByMock: jest.MockedFunction<
+  typeof MonitorService.findOneBy
+> = jest.mocked(MonitorService.findOneBy);
+const monitorCountByMock: jest.MockedFunction<typeof MonitorService.countBy> =
+  jest.mocked(MonitorService.countBy);
 /*
  * The project's active monitors, as the plan's limit counts them
  * (ActiveMonitorLimit) - the one count every monitor create is held to.
@@ -217,29 +218,44 @@ const monitorCountByMock: jest.Mock =
 const countActiveMonitorsMock: SpyInstance<
   typeof ActiveMonitorLimit.countActiveMonitors
 > = jest.spyOn(ActiveMonitorLimit, "countActiveMonitors");
-const monitorDeleteByMock: jest.Mock =
-  MonitorService.deleteBy as unknown as jest.Mock;
-const monitorUpdateByMock: jest.Mock =
-  MonitorService.updateBy as unknown as jest.Mock;
-const monitorStampMock: jest.Mock =
-  MonitorService.updateColumnsByIdWithoutHooks as unknown as jest.Mock;
-const templateFindOneByMock: jest.Mock =
-  MonitorTemplateService.findOneBy as unknown as jest.Mock;
-const policyFindByMock: jest.Mock =
-  NetworkAlertPolicyService.findBy as unknown as jest.Mock;
-const policyFindOneByMock: jest.Mock =
-  NetworkAlertPolicyService.findOneBy as unknown as jest.Mock;
-const policyStampMock: jest.Mock =
-  NetworkAlertPolicyService.updateColumnsByIdWithoutHooks as unknown as jest.Mock;
-const deviceFindByMock: jest.Mock =
-  NetworkDeviceService.findBy as unknown as jest.Mock;
-const deviceFindOneByMock: jest.Mock =
-  NetworkDeviceService.findOneBy as unknown as jest.Mock;
-const currentPlanMock: jest.Mock =
-  ProjectService.getCurrentPlan as unknown as jest.Mock;
-const semaphoreLockMock: jest.Mock = Semaphore.lock as unknown as jest.Mock;
-const semaphoreReleaseMock: jest.Mock =
-  Semaphore.release as unknown as jest.Mock;
+const monitorDeleteByMock: jest.MockedFunction<typeof MonitorService.deleteBy> =
+  jest.mocked(MonitorService.deleteBy);
+const monitorUpdateByMock: jest.MockedFunction<typeof MonitorService.updateBy> =
+  jest.mocked(MonitorService.updateBy);
+const monitorStampMock: jest.MockedFunction<
+  typeof MonitorService.updateColumnsByIdWithoutHooks
+> = jest.mocked(MonitorService.updateColumnsByIdWithoutHooks);
+const templateFindOneByMock: jest.MockedFunction<
+  typeof MonitorTemplateService.findOneBy
+> = jest.mocked(MonitorTemplateService.findOneBy);
+const policyFindByMock: jest.MockedFunction<
+  typeof NetworkAlertPolicyService.findBy
+> = jest.mocked(NetworkAlertPolicyService.findBy);
+const policyFindOneByMock: jest.MockedFunction<
+  typeof NetworkAlertPolicyService.findOneBy
+> = jest.mocked(NetworkAlertPolicyService.findOneBy);
+const policyStampMock: jest.MockedFunction<
+  typeof NetworkAlertPolicyService.updateColumnsByIdWithoutHooks
+> = jest.mocked(NetworkAlertPolicyService.updateColumnsByIdWithoutHooks);
+const deviceFindByMock: jest.MockedFunction<
+  typeof NetworkDeviceService.findBy
+> = jest.mocked(NetworkDeviceService.findBy);
+const deviceFindOneByMock: jest.MockedFunction<
+  typeof NetworkDeviceService.findOneBy
+> = jest.mocked(NetworkDeviceService.findOneBy);
+const currentPlanMock: jest.MockedFunction<
+  typeof ProjectService.getCurrentPlan
+> = jest.mocked(ProjectService.getCurrentPlan);
+// The semaphore as these tests stand it in, with FAKE_MUTEX for Redis's mutex.
+type FakeLock = (
+  data: Parameters<typeof Semaphore.lock>[0],
+) => Promise<typeof FAKE_MUTEX>;
+type FakeRelease = (mutex: typeof FAKE_MUTEX) => Promise<void>;
+
+const semaphoreLockMock: jest.Mock<FakeLock> =
+  Semaphore.lock as unknown as jest.Mock<FakeLock>;
+const semaphoreReleaseMock: jest.Mock<FakeRelease> =
+  Semaphore.release as unknown as jest.Mock<FakeRelease>;
 
 /*
  * A query value the engine could have written. Understanding the raw

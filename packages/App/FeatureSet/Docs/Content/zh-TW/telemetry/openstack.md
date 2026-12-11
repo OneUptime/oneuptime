@@ -1547,7 +1547,7 @@ openstack volume list --name 'oneuptime-check-'
 
 ## AI 代理程式
 
-代理程式的 `docker-compose.yml` 也會執行 **OpenStack AI 代理程式**，`oneuptime-openstack-ai-agent`（映像檔 `oneuptime/resource-ai-agent:release`）。當 OneUptime AI 調查這個雲端上的事件或警示時，它會透過它執行唯讀的 `openstack` 命令 —— `openstack compute service list --host compute-01`、`openstack server list --all-projects --limit 50 --host compute-01`、`openstack server event list ID`、`openstack network agent list`、`openstack volume service list` —— 並引用它執行過的內容。代理程式中沒有 `openstack` 執行檔，也沒有 shell：每個命令都會變成對能回答它的服務的一次 `GET`，使用代理程式自己的憑證。代理程式會以收集器所回報的同一個 `OPENSTACK_CLOUD_NAME` 註冊，所以它服務的就是這個雲端。
+代理程式的 `docker-compose.yml` 也會執行 **OpenStack AI 代理程式**，`oneuptime-openstack-ai-agent`（映像檔 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`）。當 OneUptime AI 調查這個雲端上的事件或警示時，它會透過它執行唯讀的 `openstack` 命令 —— `openstack compute service list --host compute-01`、`openstack server list --all-projects --limit 50 --host compute-01`、`openstack server event list ID`、`openstack network agent list`、`openstack volume service list` —— 並引用它執行過的內容。代理程式中沒有 `openstack` 執行檔，也沒有 shell：每個命令都會變成對能回答它的服務的一次 `GET`，使用代理程式自己的憑證。代理程式會以收集器所回報的同一個 `OPENSTACK_CLOUD_NAME` 註冊，所以它服務的就是這個雲端。
 
 - **AI 調查預設為開啟。** 代理程式一連線，OneUptime AI 就會用它調查這個雲端上的事件和警示，而雲端的**概覽**會顯示代理程式的狀態。若要停止，請在代理程式執行的地方設定 `ONEUPTIME_AI_INVESTIGATION=false`。**人工智慧 → AI 代理程式**有代理程式的狀態、**測試連線**、**重設代理程式**和安裝說明，**人工智慧 → 洞察**有它做過的事，而 **人工智慧 → 日誌**有它執行過的命令。
 - **在你另行指示之前，它只讀取。** 修正在你選擇加入兩次之前是關閉的，並使用它專屬的憑證：請見[修正](#修正)。Keystone 的使用者、憑證和角色指派、主控台、客體印出的內容以及 Barbican 的機密，都禁止它存取，無論是讀取或變更。
@@ -1743,7 +1743,7 @@ sudo userdel oneuptime-openstack
 | --- | --- | --- |
 | `otel/opentelemetry-collector-contrib:0.166.0` | Docker Hub | 收集器。永遠需要，而[日誌](#服務日誌)與[追蹤](#透過控制平面追蹤請求)設定檔執行的是同一個 |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | 內附的匯出器，以及讀取專案配額的那一個。如果你[執行自己的匯出器](#安裝並啟動代理程式)則不需要 |
-| `oneuptime/resource-ai-agent:release` | Docker Hub | [AI 代理程式](#ai-代理程式)。如果你把它的服務從 `docker-compose.yml` 移除則不需要。`release` 標籤會隨每個 OneUptime 版本移動，所以升級時請再複製一次 |
+| `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | [AI 代理程式](#ai-代理程式)。如果你把它的服務從 `docker-compose.yml` 移除則不需要。此標籤對應你的 OneUptime 版本，所以升級時請複製新版本的標籤 |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | 僅用於[資料庫路徑](/docs/telemetry/openstack-very-large-clouds#資料庫路徑) |
 
 指名了摘要的那兩個是以摘要複製的，所以保留摘要的鏡像持有的是相同的位元組。在能連到網際網路和你的登錄庫的機器上，`crane copy` 會保留它（`skopeo copy --all --preserve-digests` 也一樣）。或者用 `docker save` 把它們儲存成檔案，帶過去，再在代理程式的機器上 `docker load`。
@@ -1751,7 +1751,7 @@ sudo userdel oneuptime-openstack
 ```bash
 crane copy otel/opentelemetry-collector-contrib:0.166.0 registry.example.com/otel/opentelemetry-collector-contrib:0.166.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
-crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
+crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 然後，在代理程式的機器上，照常從你自己的 OneUptime 執行[安裝指令碼](#安裝並啟動代理程式)。它會嘗試拉取映像檔，無法拉取時會這麼說，並以機器上已有的映像檔啟動。有登錄庫時，請把 `docker-compose.yml` 中的每個 `image:` 改成你的副本，並執行 `docker compose up -d`。`install.sh` 每次執行都會取代 `docker-compose.yml`，並把你編輯過的保留為 `docker-compose.yml.bak.<timestamp>`，所以在[升級](#升級代理程式)之後請再做一次編輯。

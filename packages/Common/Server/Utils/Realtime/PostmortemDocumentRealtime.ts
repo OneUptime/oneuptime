@@ -143,7 +143,7 @@ export interface PostmortemDocumentRealtimeHandler {
     socketId: string;
     membership: PostmortemDocumentMembership;
     update: Uint8Array;
-  }): boolean;
+  }): Promise<boolean>;
   queueEvent(data: {
     tenantId: string;
     incidentId: string;

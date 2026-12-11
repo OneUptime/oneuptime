@@ -55,6 +55,15 @@ import { QUEUE_JOB_READY_AT_KEY } from "../../../Types/Queue/QueueJobReadyAt";
  * server stopped is therefore still paged, given its owners and its SLA,
  * and grouped, about a lease later.
  *
+ * A first step that fails here - the paging step, whose feed entries a
+ * failed write now fails (#13540, #13554, #13595) - was only logged: the
+ * job, handed the rest, never ran it again, and on a server that kept
+ * running it was lost. Now it is left to the job (leaveToJob): the
+ * hand-over names it, with what the job needs to run it, and the job runs
+ * it again before the rest, as its take-over runs it, and again on its own
+ * backoff until it is done. Only that step: what only this server can do
+ * is still done here (#13595).
+ *
  * Without Valkey, or when the job cannot be added in time, the job is not
  * used: every step runs here, as it always did, and an add that lands late
  * is taken back. Setting RECORD_CREATED_FOLLOW_UP_IN_QUEUE to false does
@@ -119,6 +128,13 @@ export interface RecordCreatedFollowUpJobData extends JSONObject {
    * reads how long it has waited from this (#13072).
    */
   readyAt?: number | undefined;
+  /*
+   * The first steps that failed where the record was made, left to the job
+   * (RecordCreatedFollowUpHandle.leaveToJob, #13595): by step name, what
+   * the job needs to run each again. Written with the hand-over; the job
+   * runs each before the rest (CreatedFollowUpSteps.runLeft).
+   */
+  firstStepsLeft?: JSONObject | undefined;
 }
 
 export enum HandOverResult {
@@ -149,6 +165,8 @@ export class RecordCreatedFollowUpHandle {
   // The first steps done here, as the job is told (saveFirstStepsProgress).
   private readonly firstStepsDone: Set<string> = new Set<string>();
   private readonly firstStepsValues: JSONObject = {};
+  // The first steps that failed here, left to the job (leaveToJob).
+  private readonly firstStepsLeft: JSONObject = {};
 
   public constructor(
     adding: Promise<QueueJob> | null,
@@ -212,10 +230,34 @@ export class RecordCreatedFollowUpHandle {
   }
 
   /*
+   * Leaves a first step that failed here to the job (#13595), with what the
+   * job needs to run it again (`values`): the hand-over names it, and the
+   * job runs it before the rest, as its take-over runs it - again from it,
+   * on the job's own backoff, until it is done. The step must not be told
+   * done (saveFirstStepsProgress), so a job that takes over instead - the
+   * hand-over failed, or came too late - runs it too. Waits on nothing.
+   * Without a job, or once the rest is handed over, there is nobody to
+   * leave it to: the hand-over says so.
+   */
+  public leaveToJob(name: string, values: JSONObject = {}): void {
+    if (this.handedOver) {
+      logger.warn(
+        `A first step of a new record failed after the rest of its steps were handed over, and is not run again: ${name}.`,
+        this.logAttributes,
+      );
+      return;
+    }
+
+    this.firstStepsLeft[name] = values;
+  }
+
+  /*
    * Hands the rest of the steps over to the job, once the first steps are
-   * done or have stopped short. Never throws, and answers the same however
-   * often it is asked. When Valkey fails part-way through, the job keeps its
-   * delay, so it runs the steps once its lease runs out.
+   * done or have stopped short, with the first steps that failed here
+   * (leaveToJob). Never throws, and answers the same however often it is
+   * asked. When Valkey fails part-way through, the job keeps its delay, so
+   * it runs the steps once its lease runs out - every one not done, those
+   * left to it among them.
    */
   public handOver(): Promise<HandOverResult> {
     if (!this.handedOver) {
@@ -343,7 +385,17 @@ export class RecordCreatedFollowUpHandle {
 
     this.stopHeartbeat();
 
+    const firstStepsLeft: JSONObject = { ...this.firstStepsLeft };
+    const leftNames: Array<string> = Object.keys(firstStepsLeft);
+
     if (!job) {
+      if (leftNames.length > 0) {
+        logger.warn(
+          `A new record's first steps that failed where it was made are not run again: it has no follow-up job to leave them to (${leftNames.join(", ")}).`,
+          this.logAttributes,
+        );
+      }
+
       return HandOverResult.RunHere;
     }
 
@@ -352,6 +404,8 @@ export class RecordCreatedFollowUpHandle {
         ...(job.data as JSONObject),
         stage: RecordCreatedFollowUpStage.Rest,
         [QUEUE_JOB_READY_AT_KEY]: Date.now(),
+        // Run again by the job, before the rest (#13595).
+        ...(leftNames.length > 0 ? { firstStepsLeft: firstStepsLeft } : {}),
       });
       await job.promote();
 

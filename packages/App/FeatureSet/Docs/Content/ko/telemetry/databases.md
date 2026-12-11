@@ -178,7 +178,7 @@ OneUptime이 읽는 것은 Pod 메타데이터, 레이블, 이미지, 선언된 
 
 5분마다 연결된 각 Docker 또는 Podman 호스트의 컨테이너를 같은 방식으로 이미지에 따라 분류한 다음, 이름과 Compose, Swarm, Testcontainers 레이블로 묶고 걸러 냅니다. 실행하는 명령으로는 판단하지 않습니다(아래 참조). 하나의 Compose 서비스(Compose 프로젝트 및 서비스 레이블 기준)나 하나의 Swarm 서비스에 속한 컨테이너는 멤버가 여러 개인 하나의 데이터베이스이며, 그 워크로드는 해당 서비스입니다(`Compose service/<project>-<service>`, `Swarm service/<service>`). 그 밖의 컨테이너는 정확한 이름(`Container/<name>`)으로 각각 별도의 데이터베이스가 되므로 `redis-6379`와 `redis-6380`은 두 개로 유지됩니다. Testcontainers, `docker compose run` 일회성 실행, kubelet이 Docker 노드에서 실행하는 컨테이너(Kubernetes 감지가 Pod로 찾아냅니다), 10분 미만으로 실행된 컨테이너는 데이터베이스가 되지 않습니다. 컨테이너의 나이는 가동 시간이므로, 이미 그만큼 실행된 컨테이너는 에이전트를 설치한 뒤 첫 실행에서 데이터베이스가 됩니다. **인스턴스**는 실행 중인 컨테이너를 세며, 각 컨테이너의 페이지는 해당 데이터베이스로 다시 연결됩니다(**Open database**). 같은 이름으로 두 번 등록된 호스트는 가장 최근에 확인된 등록을 통해 한 번만 읽습니다.
 
-에이전트는 `otel-collector-config.yaml`이 레이블을 복사하게 되면(`container_labels_to_metric_labels`) 각 컨테이너의 메트릭과 함께 그 레이블을 보냅니다. 이전 Docker 또는 Podman 에이전트는 그렇게 하지 않으니 업데이트하세요. 그렇지 않으면 Testcontainers 실행과 일회성 실행을 포함해 모든 컨테이너가 각각 별도의 데이터베이스가 됩니다.
+에이전트는 `otel-collector-config.yaml`이 레이블을 복사하게 되면(`container_labels_to_resource_attributes`) 각 컨테이너의 메트릭과 함께 그 레이블을 보냅니다. 이전 Docker 또는 Podman 에이전트는 그렇게 하지 않으니 업데이트하세요. 그렇지 않으면 Testcontainers 실행과 일회성 실행을 포함해 모든 컨테이너가 각각 별도의 데이터베이스가 됩니다.
 
 Kubernetes와 달리 컨테이너의 명령줄은 읽지 않습니다(시크릿이 들어 있을 수 있으므로 에이전트가 보내지 않습니다). 따라서 데이터베이스 이미지로 오래 실행되는 클라이언트나 디버그 컨테이너(`sleep infinity`, `psql`이나 `redis-cli` 루프)는 10분 동안 실행되면 데이터베이스가 됩니다. 정리하려면 보관하세요. 사람이 보관한 데이터베이스는 보관된 상태로 유지됩니다. 그대로 두면 컨테이너가 멈추고 7일 후에 [자동으로 보관](#수명-주기-보관-보존)됩니다.
 
@@ -431,7 +431,7 @@ sudo systemctl enable --now oneuptime-database-agent
 
 ## AI 에이전트
 
-Database Agent의 `docker-compose.yml`은 **데이터베이스 AI 에이전트**(`oneuptime-database-ai-agent` 서비스, 이미지 `oneuptime/resource-ai-agent:release`)도 실행합니다. OneUptime AI는 이 데이터베이스의 인시던트나 경고를 조사하는 동안 에이전트에 진단(`db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem`)을 요청하고, 허용한 경우에만 수정을 적용합니다. 수정은 실행 중인 쿼리 하나를 취소하거나 세션 하나를 종료하는 것입니다. `db`는 SQL이 아닙니다. 각 명령은 고정된 카탈로그의 작업 하나이며, 에이전트가 엔진 자체의 드라이버를 통해 모든 문에 시간 제한이 있는 읽기 전용 세션에서 실행합니다. OneUptime AI는 SQL, Redis 명령, MongoDB 셸 코드를 절대 작성하지 않으며, 쿼리 텍스트는 모든 리터럴이 `?`로 바뀐 상태로 돌아옵니다.
+Database Agent의 `docker-compose.yml`은 **데이터베이스 AI 에이전트**(`oneuptime-database-ai-agent` 서비스, 이미지 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`)도 실행합니다. OneUptime AI는 이 데이터베이스의 인시던트나 경고를 조사하는 동안 에이전트에 진단(`db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem`)을 요청하고, 허용한 경우에만 수정을 적용합니다. 수정은 실행 중인 쿼리 하나를 취소하거나 세션 하나를 종료하는 것입니다. `db`는 SQL이 아닙니다. 각 명령은 고정된 카탈로그의 작업 하나이며, 에이전트가 엔진 자체의 드라이버를 통해 모든 문에 시간 제한이 있는 읽기 전용 세션에서 실행합니다. OneUptime AI는 SQL, Redis 명령, MongoDB 셸 코드를 절대 작성하지 않으며, 쿼리 텍스트는 모든 리터럴이 `?`로 바뀐 상태로 돌아옵니다.
 
 - **AI 조사는 기본적으로 켜져 있습니다.** 에이전트가 연결되면 OneUptime AI가 에이전트로 이 데이터베이스의 인시던트와 경고를 조사하며, 데이터베이스의 **개요**에 에이전트 상태가 표시됩니다. 중지하려면 에이전트가 실행되는 곳에서 `ONEUPTIME_AI_INVESTIGATION=false`를 설정하거나(AI 에이전트 페이지의 **AI가 할 수 있는 작업** 아래 **변경**에서 방법을 볼 수 있습니다) 에이전트를 빼세요.
 - PostgreSQL, MySQL(과 MariaDB, Percona Server), Redis(와 Valkey, KeyDB, Dragonfly), MongoDB를 지원합니다. SQL Server, Oracle, Elasticsearch / OpenSearch, Memcached에서는 아무것도 실행하지 않으며, 데이터베이스의 **AI → AI 에이전트** 페이지에 그렇게 표시합니다.

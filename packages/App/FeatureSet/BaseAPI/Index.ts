@@ -1161,6 +1161,12 @@ import XcpNgConnectionService, {
 import XcpNgConnectionTestService, {
   Service as XcpNgConnectionTestServiceType,
 } from "Common/Server/Services/XcpNgConnectionTestService";
+import HostCredentialProfileService, {
+  Service as HostCredentialProfileServiceType,
+} from "Common/Server/Services/HostCredentialProfileService";
+import HostConnectionTestService, {
+  Service as HostConnectionTestServiceType,
+} from "Common/Server/Services/HostConnectionTestService";
 import ProxmoxClusterOwnerTeamService, {
   Service as ProxmoxClusterOwnerTeamServiceType,
 } from "Common/Server/Services/ProxmoxClusterOwnerTeamService";
@@ -1910,6 +1916,8 @@ import StorageArrayOwnerUser from "Common/Models/DatabaseModels/StorageArrayOwne
 import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
 import XcpNgConnection from "Common/Models/DatabaseModels/XcpNgConnection";
 import XcpNgConnectionTest from "Common/Models/DatabaseModels/XcpNgConnectionTest";
+import HostCredentialProfile from "Common/Models/DatabaseModels/HostCredentialProfile";
+import HostConnectionTest from "Common/Models/DatabaseModels/HostConnectionTest";
 import XcpNgPoolOwnerTeam from "Common/Models/DatabaseModels/XcpNgPoolOwnerTeam";
 import XcpNgPoolOwnerUser from "Common/Models/DatabaseModels/XcpNgPoolOwnerUser";
 import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
@@ -7011,6 +7019,22 @@ const BaseAPIFeatureSet: FeatureSet = {
       new BaseAPI<XcpNgConnectionTest, XcpNgConnectionTestServiceType>(
         XcpNgConnectionTest,
         XcpNgConnectionTestService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<HostCredentialProfile, HostCredentialProfileServiceType>(
+        HostCredentialProfile,
+        HostCredentialProfileService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<HostConnectionTest, HostConnectionTestServiceType>(
+        HostConnectionTest,
+        HostConnectionTestService,
       ).getRouter(),
     );
 

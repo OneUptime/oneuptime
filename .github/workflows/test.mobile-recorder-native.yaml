@@ -84,6 +84,8 @@ jobs:
           cache-dependency-path: packages/MobileApp/package-lock.json
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-strict-match: true
 
       - name: Download customer package
         uses: actions/download-artifact@v4
@@ -136,6 +138,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.3"
+          gradle-home-cache-strict-match: true
 
       - name: Download customer package
         uses: actions/download-artifact@v4

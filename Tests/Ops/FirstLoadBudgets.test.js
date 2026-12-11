@@ -21,6 +21,7 @@ const zlib = require("zlib");
 const yaml = require("js-yaml");
 
 const {
+  ENTERPRISE_FRONTENDS,
   FRONTENDS,
   INGRESS_GZIP_LEVEL,
   INGRESS_GZIP_MIN_BYTES,
@@ -970,6 +971,57 @@ describe("compile.yml's compile-frontends job", () => {
       expect.arrayContaining([
         "packages/Common",
         ...FRONTENDS.map((frontend) => {
+          return `packages/App/FeatureSet/${frontend}`;
+        }),
+      ]),
+    );
+  });
+
+  test("runs it unless the run was cancelled, under a limit of its own", () => {
+    expect(steps[budget].if).toBe("${{ !cancelled() }}");
+    expect(steps[budget]["timeout-minutes"]).toBeGreaterThan(0);
+  });
+});
+
+/*
+ * compile-frontends removes ee/, so it measures every page as the Community
+ * Edition. The Enterprise image builds the Dashboard and the Admin
+ * Dashboard with ee/'s UI, and compile-ee, which keeps ee/, holds their
+ * pages to their Enterprise ceilings (#13475).
+ */
+describe("compile.yml's compile-ee job", () => {
+  const job = yaml.load(fs.readFileSync(COMPILE_WORKFLOW, "utf8")).jobs[
+    "compile-ee"
+  ];
+  const steps = job.steps;
+  const budget = steps.findIndex((step) => {
+    return String(step.run || "").includes(SCRIPT);
+  });
+
+  test("runs the budget, as the Enterprise Edition", () => {
+    expect(budget).toBeGreaterThan(-1);
+    expect((steps[budget].env || {}).ONEUPTIME_EDITION).toBe("enterprise");
+    // ee/ is there: this job compiles it.
+    expect(
+      steps.some((step) => {
+        return String(step.run || "").includes("rm -rf ee");
+      }),
+    ).toBe(false);
+  });
+
+  test("runs it once Common and every frontend with an Enterprise Edition are installed", () => {
+    const installed = steps
+      .slice(0, budget)
+      .map((step) => {
+        return (step.with || {})["working-directory"];
+      })
+      .filter(Boolean);
+
+    expect(ENTERPRISE_FRONTENDS).toEqual(["Dashboard", "AdminDashboard"]);
+    expect(installed).toEqual(
+      expect.arrayContaining([
+        "packages/Common",
+        ...ENTERPRISE_FRONTENDS.map((frontend) => {
           return `packages/App/FeatureSet/${frontend}`;
         }),
       ]),

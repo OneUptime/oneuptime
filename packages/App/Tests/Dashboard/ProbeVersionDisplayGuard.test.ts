@@ -68,22 +68,18 @@ const READERS: Record<string, string> = {
   "packages/App/FeatureSet/Dashboard/src/Components/Monitor/ProbesTooOld.ts":
     "reads it to name, in the monitor forms, the probes too old for what the monitor's steps need; the probe's name is drawn, not its release",
   "packages/App/FeatureSet/Dashboard/src/Components/Monitor/ProbesTooOldWarning.tsx":
-    "asks for it with the project's probes, for ProbesTooOld to read",
+    "asks for it with the project's and global probes, for ProbesTooOld to read",
   "packages/App/FeatureSet/Dashboard/src/Components/Fleet/FleetDataLoader.ts":
     "reads reportedVersion from custom Probes to feed FleetConsoleView, which draws every probe release through ProbeVersionElement",
 };
 
 /*
- * Admin Dashboard pages that list global probes only (never custom probes).
- * Global probes are updated with OneUptime itself and are never flagged as
- * outdated by ProbeVersionElement, and AdminDashboard cannot import
- * Dashboard's ProbeVersionElement directly. Each entry is verified to stay
- * scoped to isGlobalProbe: true.
+ * The Admin Dashboard reads no reportedVersion of its own: OneUptime
+ * Health > Global Probes marks each global probe's release on its row of
+ * the fleet (#13563), which the server reads from reportedVersion
+ * (App/API/AdminHealth's readGlobalProbeFleet, #13123; FleetHealthRoute
+ * and HealthFleet test it).
  */
-const GLOBAL_PROBE_DISPLAYS: Record<string, string> = {
-  "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/Probes.tsx":
-    "lists global probes only (isGlobalProbe: true) in AdminDashboard and displays reportedVersion with probeVersion fallback (#12026)",
-};
 
 const BLOCK_COMMENT: RegExp = /\/\*[\s\S]*?\*\//g;
 const LINE_COMMENT: RegExp = /(^|[^:])\/\/[^\n]*/g;
@@ -163,12 +159,7 @@ describe("a probe's release is drawn by ProbeVersionElement", () => {
   test("every file that mentions it is a page that draws it, or reads it with a reason", () => {
     const unlisted: Array<string> = [...mentions.keys()].filter(
       (file: string): boolean => {
-        return (
-          file !== COMPONENT &&
-          !DISPLAYS[file] &&
-          !READERS[file] &&
-          !GLOBAL_PROBE_DISPLAYS[file]
-        );
+        return file !== COMPONENT && !DISPLAYS[file] && !READERS[file];
       },
     );
 
@@ -200,16 +191,6 @@ describe("a probe's release is drawn by ProbeVersionElement", () => {
       // Still a reader: a stale entry would let a new page through.
       expect([file, Boolean(source)]).toEqual([file, true]);
       expect([file, fieldsOf(source!).length]).toEqual([file, 0]);
-    }
-  });
-
-  test("every global-probe Admin display stays scoped to global probes only", () => {
-    for (const file of Object.keys(GLOBAL_PROBE_DISPLAYS)) {
-      const source: string | undefined = mentions.get(file);
-
-      expect([file, Boolean(source)]).toEqual([file, true]);
-      expect(source).toContain("isGlobalProbe: true");
-      expect(fieldsOf(source!).length).toBeGreaterThan(0);
     }
   });
 });

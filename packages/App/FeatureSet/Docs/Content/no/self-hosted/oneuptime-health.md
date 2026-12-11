@@ -29,7 +29,7 @@ npm run doctor
 
 # The containers, and the last lines of one's log
 npm run ps
-npm run logs --services=app
+npm run logs -- app
 ```
 @tab Frittstående hurtigstart
 ```bash
@@ -69,7 +69,7 @@ Se om den kjører, og les hvorfor den stoppet:
 
 ```bash
 npm run ps
-npm run logs --services=postgres
+npm run logs -- postgres
 df -h
 ```
 
@@ -95,7 +95,7 @@ ClickHouse lagrer logger, målinger, traces og monitorresultater. Så lenge den 
 @tab Docker Compose
 ```bash
 npm run ps
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 df -h
 ```
 
@@ -118,7 +118,7 @@ Valkey har køene for bakgrunnsjobbene og direkteoppdateringene. Så lenge den i
 @tab Docker Compose
 ```bash
 npm run ps
-npm run logs --services=valkey
+npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
@@ -389,7 +389,7 @@ OneUptime sender spørringer som bare leser, til en lesereplika, og replikaen sv
 
 ```bash
 grep -E '^DATABASE_READ_REPLICA_(HOST|PORT)=' config.env
-npm run logs --services=app | grep -i replica
+npm run logs -- app | grep -i replica
 ```
 
 Start replikaen, eller rett adressen dens, og kjør deretter `npm start`. For å slutte å bruke den tømmer du `DATABASE_READ_REPLICA_HOST` og kjører `npm start`.
@@ -442,7 +442,7 @@ grep -E '^DATABASE_SSL_(ENABLED|REJECT_UNAUTHORIZED|CA)=' config.env
 Sett `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, legg CA-en som signerte sertifikatet til PostgreSQL, i `DATABASE_SSL_CA` med mindre en offentlig CA gjorde det, og kjør `npm start`. Når sertifikatet ikke godkjennes, kobler ikke OneUptime til, og loggen til appen sier hvorfor:
 
 ```bash
-npm run logs --services=app | grep "TLS verification of PostgreSQL"
+npm run logs -- app | grep "TLS verification of PostgreSQL"
 ```
 @tab Kubernetes
 Se hva appen får fra verdiene dine:
@@ -548,7 +548,7 @@ Valkey kunne ikke skrive til disken sin. Til den kan det, kan den avvise all skr
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep -E 'status|last_bgsave|aof_last'
-npm run logs --services=valkey
+npm run logs -- valkey
 df -h
 ```
 
@@ -577,7 +577,7 @@ Med køene på en egen Valkey (`VALKEY_QUEUE_HOST`, eller `valkey.queue.enabled`
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO server' | grep uptime_in_seconds
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep aof_enabled
-npm run logs --services=valkey
+npm run logs -- valkey
 ```
 
 For å beholde jobbene i køen gjennom en omstart setter du `VALKEY_APPEND_ONLY=yes` i `config.env`, og kjører deretter `npm start`. Valkey starter på nytt én gang for å slå det på, og den omstarten beholder ikke det den holdt.
@@ -607,7 +607,7 @@ ClickHouse avviser innsettinger, så OneUptime holder telemetri tilbake, og work
 @tab Docker Compose
 ```bash
 echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10; SELECT count() AS merges FROM system.merges;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 ```
 
 Frigjør diskplass, senk deretter `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` i `config.env` slik at færre innsettinger kjører samtidig, og kjør `npm start`.
@@ -706,7 +706,7 @@ Hver oppgradering synkroniserer tabellene i ClickHouse med modellene i utgivelse
 OneUptime synkroniserer skjemaet når den starter. Les hva synkroniseringen logget, og typen til kolonnen i ClickHouse:
 
 ```bash
-npm run logs --services=app | grep "ClickHouse schema sync"
+npm run logs -- app | grep "ClickHouse schema sync"
 echo "SELECT database, table, name, type FROM system.columns WHERE table = '<table>' AND name = '<column>';" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 @tab Kubernetes
@@ -749,7 +749,7 @@ OneUptime avviser telemetri den ikke holder tritt med, og ber avsenderne prøve 
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
-npm run logs --services=app
+npm run logs -- app
 ```
 
 For alle prosjekter: Gi Valkey mer minne med `VALKEY_MAX_MEMORY` i `config.env`, og finn deretter ut hvorfor køen holder så mye: workere som henger etter, eller ClickHouse som avviser det de lagrer. For ett prosjekt: Sett budsjettene på siden **Inntaksbudsjetter** for prosjektet, eller øk `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` i `config.env`. Kjør deretter `npm start`.
@@ -809,7 +809,7 @@ Sonden kan ikke sende native ICMP-ping, så ping-monitorer faller tilbake eller 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 
 OneUptimes sonder `probe-1` og `probe-2` får `NET_RAW`. For en sonde du kjører selv, legger du til `--cap-add NET_RAW` i `docker run`-kommandoen dens, eller `cap_add: [NET_RAW]` i Compose-tjenesten dens.
@@ -828,7 +828,7 @@ Sonden kan ikke kjøre syntetiske nettlesersjekker pålitelig: Chromium mangler,
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
 ```
 
@@ -853,7 +853,7 @@ Noen av kopiene av en sonde har problemer, så monitorene deres sjekkes sent ell
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 docker stats --no-stream
 ```
 
@@ -905,12 +905,14 @@ Slå på tidssynkronisering på noden der klokken går feil.
 
 En global sonde nådde internett og mistet så tilgangen. Når den starter, og hvert tiende minutt, spør den velkjente nettsteder over HTTPS, gjennom sine egne proxyinnstillinger, og siden tidspunktet funnet nevner, har den ikke nådd noen av dem. Til den når dem igjen, holder den tilbake resultatene av de mislykkede sjekkene sine av offentlige adresser, så monitorene beholder statusen sin i stedet for at hver av dem åpner en hendelse, og den rapporterer fortsatt sjekkene sine av private adresser. En kjøring av **Test monitor** holdes aldri tilbake. Gjenopprett sondens vei ut til internett: brannmurreglene, proxyen (`HTTP_PROXY`, `HTTPS_PROXY`), DNS-resolveren og NAT-gatewayen. En sonde som ikke har nådd nettstedene siden den startet, regnes som luftisolert og rapporterer de mislykkede sjekkene sine som før. En sonde du kjører selv, rapporterer alle med `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
 
+To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+
 Loggen til sonden sier når den mistet tilgangen, hvorfor, og når den nådde internett igjen:
 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1 | grep -i internet
+npm run logs -- probe-1 | grep -i internet
 ```
 @tab Kubernetes
 ```bash
@@ -925,7 +927,7 @@ En global sonde feilet de fleste av sjekkene sine av monitorer som andre sonder 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 @tab Kubernetes
 ```bash
@@ -943,7 +945,7 @@ Se om den kjører, og les hvorfor den stoppet:
 
 ```bash
 npm run ps
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 
 Kjør deretter `npm start` for å starte den igjen. For den andre sonden bruker du `probe-2`.
@@ -1118,7 +1120,7 @@ Hver gang OneUptime starter, og i hver migrate-Job på Kubernetes, tar oppstarts
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -A 5 "Startup Migration Failed"
+npm run logs -- app | grep -A 5 "Startup Migration Failed"
 ```
 
 Rett innstillingen i `config.env`, og kjør deretter `npm start`: OneUptime kjører oppstartsmigreringene sine når den starter.
@@ -1157,7 +1159,7 @@ Enterprise-lisensen har utløpt eller er ugyldig, så funksjonene i Enterprise E
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i license
+npm run logs -- app | grep -i license
 ```
 @tab Kubernetes
 ```bash
@@ -1172,7 +1174,7 @@ Varslinger gjennom en av serverens meldingskanaler, for eksempel WhatsApp eller 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i -E 'whatsapp|telegram'
+npm run logs -- app | grep -i -E 'whatsapp|telegram'
 ```
 @tab Kubernetes
 ```bash
@@ -1275,10 +1277,10 @@ Kjøringer av vaktpolicyer kunne ikke startes den siste timen, så de tilkalte i
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep "could not be started"
+npm run logs -- app | grep "could not be started"
 ```
 
-Les også `npm run logs --services=worker` når `worker`-containerne kjører.
+Les også `npm run logs -- worker` når `worker`-containerne kjører.
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
@@ -1299,7 +1301,7 @@ Andelene teller bare hendelsene serveren tok imot. En POST-forespørsel den avvi
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i "email event"
+npm run logs -- app | grep -i "email event"
 ```
 @tab Kubernetes
 ```bash
@@ -1367,7 +1369,7 @@ OneUptime sier fra når den ikke kunne lese det den sjekker, i stedet for å si 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep AdminHealth
+npm run logs -- app | grep AdminHealth
 ```
 @tab Kubernetes
 ```bash

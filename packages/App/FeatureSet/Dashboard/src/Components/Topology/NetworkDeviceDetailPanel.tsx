@@ -600,6 +600,12 @@ const NetworkDeviceDetailPanel: FunctionComponent<ComponentProps> = (
                 const state: NetworkLinkState = linkStateForEdge(edge);
                 const localEnd: NetworkTopologyEdgeEndpoint | undefined =
                   isFromEnd ? edge.fromInterface : edge.toInterface;
+                /*
+                 * Read for its speed alone, when this end reports none: the
+                 * cable runs at the speed its two ends negotiated.
+                 */
+                const farEnd: NetworkTopologyEdgeEndpoint | undefined =
+                  isFromEnd ? edge.toInterface : edge.fromInterface;
                 const localPort: string | undefined = isFromEnd
                   ? edge.fromPort
                   : edge.toPort;
@@ -624,8 +630,9 @@ const NetworkDeviceDetailPanel: FunctionComponent<ComponentProps> = (
                     ? describeEndpoint(
                         learnedEnds.learnerInterface,
                         learnedEnds.learnerPort,
+                        learnedEnds.learnedInterface,
                       )
-                    : describeEndpoint(localEnd, localPort);
+                    : describeEndpoint(localEnd, localPort, farEnd);
                 return (
                   <li key={edgeKeyForEdge(edge)} className="py-2">
                     <button

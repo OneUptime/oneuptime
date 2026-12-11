@@ -463,7 +463,7 @@ describe("helm-chart-deploy, for a version OneUptime/helm-chart lacks", () => {
    * HelmChart/Public lost it (#12869). The step takes it down by name, and
    * keeps the scripts HelmChart/Public still has.
    */
-  test("takes down install.sh, the retired VM installer, and keeps diagnose.sh", () => {
+  test("takes down install.sh, the retired VM installer, and stamps diagnose.sh with the release (#13126)", () => {
     const world = makeWorld();
     world.publishByHand({
       "install.sh": "sudo rm /etc/apt/sources.list\n",
@@ -474,13 +474,32 @@ describe("helm-chart-deploy, for a version OneUptime/helm-chart lacks", () => {
 
     expect(result.status).toBe(0);
     const published = world.checkout();
+    const publishedDiagnose = fs.readFileSync(
+      path.join(published, "diagnose.sh"),
+      "utf8",
+    );
+    const repoDiagnose = fs.readFileSync(
+      path.join(REPO_ROOT, "HelmChart", "Public", "diagnose.sh"),
+      "utf8",
+    );
+
     expect(fs.existsSync(path.join(published, "install.sh"))).toBe(false);
-    expect(fs.readFileSync(path.join(published, "diagnose.sh"), "utf8")).toBe(
-      fs.readFileSync(
-        path.join(REPO_ROOT, "HelmChart", "Public", "diagnose.sh"),
-        "utf8",
+    expect(publishedDiagnose).toContain(`\nSCRIPT_RELEASE="${VERSION}"\n`);
+    expect(publishedDiagnose).toBe(
+      repoDiagnose.replace(
+        /^SCRIPT_RELEASE=""$/m,
+        () => `SCRIPT_RELEASE="${VERSION}"`,
       ),
     );
+    const syntax = spawnSync(
+      "bash",
+      ["-n", path.join(published, "diagnose.sh")],
+      { encoding: "utf8" },
+    );
+    expect({ status: syntax.status, stderr: syntax.stderr }).toEqual({
+      status: 0,
+      stderr: "",
+    });
   });
 
   const realHelmTest = REAL_HELM ? test : test.skip;

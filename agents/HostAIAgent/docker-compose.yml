@@ -9,7 +9,7 @@
 # and the telemetry ingestion key (install.sh writes both).
 services:
   oneuptime-host-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}
     container_name: oneuptime-host-ai-agent
     # The agent runs the HOST's own programs, not the container's: every
     # command is `nsenter --target 1 --mount --uts --ipc --net --pid --

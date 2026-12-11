@@ -373,7 +373,7 @@ describe("Prometheus remote write - POST /prometheus/api/v1/write", () => {
     expect(response.status).toBe(400);
   });
 
-  test("when the queue cannot take it, a 503 a sender retries", async () => {
+  test("when the queue cannot take it, a 503 with Retry-After a sender retries", async () => {
     queue.addMetricIngestJob.mockRejectedValue(
       new Error("redis down") as never,
     );
@@ -387,6 +387,7 @@ describe("Prometheus remote write - POST /prometheus/api/v1/write", () => {
     );
 
     expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("5");
   });
 
   test("a write with nothing to keep (only staleness markers) is still a 204", async () => {

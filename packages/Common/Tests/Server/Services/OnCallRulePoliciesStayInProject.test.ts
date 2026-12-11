@@ -64,8 +64,9 @@ interface EngineCase {
   label: string;
   newRule: () => BaseModel;
   newRecord: () => BaseModel;
-  ruleService: { findBy: unknown };
-  recordService: { getRepository: unknown };
+  // The services as the suite stands their reads in: rules found, a repository handed out.
+  ruleService: { findBy: (...args: Array<never>) => Promise<Array<BaseModel>> };
+  recordService: { getRepository: () => unknown };
   // Stubs the feed and returns the spy, to read what the feed item says.
   stubFeed: () => ReturnType<typeof jest.spyOn>;
   // The holds of the policies it added that wait to page (OnCallRulePagingHold).
@@ -229,29 +230,27 @@ describe.each(ENGINES)("$label", (engine: EngineCase) => {
     persisted = [];
     warnings = [];
 
-    jest
-      .spyOn(engine.recordService as never, "getRepository" as never)
-      .mockReturnValue({
-        createQueryBuilder: () => {
-          return {
-            relation: () => {
-              return {
-                of: () => {
-                  return {
-                    /*
-                     * One id at a time (the incident engine claims each
-                     * policy as it attaches it), or a list.
-                     */
-                    add: async (ids: unknown): Promise<void> => {
-                      persisted.push(...(Array.isArray(ids) ? ids : [ids]));
-                    },
-                  };
-                },
-              };
-            },
-          };
-        },
-      } as never);
+    jest.spyOn(engine.recordService, "getRepository").mockReturnValue({
+      createQueryBuilder: () => {
+        return {
+          relation: () => {
+            return {
+              of: () => {
+                return {
+                  /*
+                   * One id at a time (the incident engine claims each
+                   * policy as it attaches it), or a list.
+                   */
+                  add: async (ids: unknown): Promise<void> => {
+                    persisted.push(...(Array.isArray(ids) ? ids : [ids]));
+                  },
+                };
+              },
+            };
+          },
+        };
+      },
+    } as never);
 
     jest
       .spyOn(OnCallDutyPolicyService, "findBy")
@@ -269,7 +268,7 @@ describe.each(ENGINES)("$label", (engine: EngineCase) => {
 
   test("merges only the project's own policies, pinned to the project, and says which it left out", async () => {
     jest
-      .spyOn(engine.ruleService as never, "findBy" as never)
+      .spyOn(engine.ruleService, "findBy")
       .mockResolvedValue([
         ruleNaming([OWN_POLICY, FOREIGN_POLICY]),
         ruleNaming([SECOND_OWN_POLICY]),
@@ -298,7 +297,7 @@ describe.each(ENGINES)("$label", (engine: EngineCase) => {
 
   test("the feed credits only the rules whose policies were attached", async () => {
     jest
-      .spyOn(engine.ruleService as never, "findBy" as never)
+      .spyOn(engine.ruleService, "findBy")
       .mockResolvedValue([
         ruleNaming([FOREIGN_POLICY], "Rule naming another project's rota"),
         ruleNaming([OWN_POLICY], "Rule naming the platform rota"),
@@ -318,7 +317,7 @@ describe.each(ENGINES)("$label", (engine: EngineCase) => {
 
   test("pages nothing when every policy the rules name is another project's", async () => {
     jest
-      .spyOn(engine.ruleService as never, "findBy" as never)
+      .spyOn(engine.ruleService, "findBy")
       .mockResolvedValue([ruleNaming([FOREIGN_POLICY])] as never);
 
     const record: BaseModel = engine.newRecord();
@@ -332,10 +331,10 @@ describe.each(ENGINES)("$label", (engine: EngineCase) => {
   test("a failed policy read merges nothing rather than page what it could not check", async () => {
     jest.restoreAllMocks();
     jest
-      .spyOn(engine.ruleService as never, "findBy" as never)
+      .spyOn(engine.ruleService, "findBy")
       .mockResolvedValue([ruleNaming([OWN_POLICY])] as never);
     jest
-      .spyOn(engine.recordService as never, "getRepository" as never)
+      .spyOn(engine.recordService, "getRepository")
       .mockReturnValue({} as never);
     jest.spyOn(logger, "error").mockImplementation((() => {
       return undefined;

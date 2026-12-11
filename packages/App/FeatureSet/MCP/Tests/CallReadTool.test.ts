@@ -108,8 +108,12 @@ function parseResult(result: unknown): {
 describe("oneuptime_call_read_tool", () => {
   const allTools: McpToolInfo[] = generateAllTools();
 
-  let executeOperationSpy: jest.SpyInstance;
-  let apiCallSpy: jest.SpyInstance;
+  let executeOperationSpy: jest.Spied<
+    typeof OneUptimeApiService.executeOperation
+  >;
+  let apiCallSpy: jest.Spied<
+    typeof OneUptimeApiService.makeAuthenticatedApiCall
+  >;
   let mcpServer: McpServer | undefined;
   let client: Client | undefined;
 
@@ -149,13 +153,13 @@ describe("oneuptime_call_read_tool", () => {
       .mockResolvedValue({
         data: [{ _id: VALID_UUID }],
         count: 1,
-      } as never) as unknown as jest.SpyInstance;
+      } as never);
     apiCallSpy = jest
       .spyOn(OneUptimeApiService, "makeAuthenticatedApiCall")
       .mockResolvedValue({
         table: "orders_daily",
         freshness: "late",
-      } as never) as unknown as jest.SpyInstance;
+      } as never);
   });
 
   afterEach(async () => {

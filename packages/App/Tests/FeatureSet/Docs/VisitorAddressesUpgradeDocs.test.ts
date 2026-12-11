@@ -226,12 +226,13 @@ describe("the note and the guide are true to the install", () => {
     expect(source("packages/App/API/AdminHealth.ts")).toContain(
       '  "/visitor-addresses",\n  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,\n',
     );
+    // In the shared visitor address's finding, on What needs attention (#13558).
     expect(
       source(
-        "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview.tsx",
+        "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/InstallationHealthSummary.tsx",
       ),
-    ).toContain("<VisitorAddressesSummary />");
-    // The card links the guide the shared visitor address's finding links (#12792).
+    ).toContain("<VisitorAddressesInFinding>");
+    // The finding's row links the guide its own guide link opens (#12792).
     expect(
       source(
         "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/VisitorAddressesSummary.tsx",

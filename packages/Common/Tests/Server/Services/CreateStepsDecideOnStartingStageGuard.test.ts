@@ -94,6 +94,10 @@ const SERVICES: Array<ServiceSteps> = [
       "followUp.handOver": "hands the rest of its steps to its follow-up job",
       "this.followUpCreated": "the rest of its steps, each decided on its own",
       "steps.run": "runs each step of its follow-up job once",
+      "OnCallRulesPagingOfCreate.getForTakeOver":
+        "which on-call policies it lists, as its rules paged where it was made - worked out once, kept for its follow-up job (#13626)",
+      "steps.runLeft":
+        "runs its paging step in its follow-up job, when the server that made it left it there as it failed - the fan-out decides on the stage (#13595)",
       "this.readCreatedIncidentForFollowUp":
         "reads the incident its follow-up job's steps run on",
       "this.readCreatedIncidentForFeed":
@@ -167,8 +171,14 @@ const SERVICES: Array<ServiceSteps> = [
       "followUp.handOver": "hands the rest of its steps to its follow-up job",
       "this.followUpCreated": "the rest of its steps, each decided on its own",
       "steps.run": "runs each step of its follow-up job once",
+      "OnCallRulesPagingOfCreate.getForTakeOver":
+        "which on-call policies it lists, as its rules paged where it was made - worked out once, kept for its follow-up job (#13626)",
+      "steps.runLeft":
+        "runs its paging step in its follow-up job, when the server that made it left it there as it failed - the fan-out decides on the stage (#13595)",
       "this.readCreatedAlertForFollowUp":
         "reads the alert its follow-up job's steps run on",
+      "this.readSuppressingGroupingRule":
+        "whether a grouping rule that notifies on the episode instead of each alert grouped it - not a person, an API key or a workflow - which skips its own notifications (#13540)",
       "this.takeOverCreated":
         "every step of an alert whose server stopped before handing them over",
       "AlertStateTimelineService.countBy":
@@ -233,6 +243,10 @@ const SERVICES: Array<ServiceSteps> = [
       "followUp.handOver": "hands the rest of its steps to its follow-up job",
       "this.followUpCreated": "the rest of its steps, each decided on its own",
       "steps.run": "runs each step of its follow-up job once",
+      "OnCallRulesPagingOfCreate.getForTakeOver":
+        "which on-call policies it lists, as its rules paged where it was made - worked out once, kept for its follow-up job (#13626)",
+      "steps.runLeft":
+        "runs its paging step in its follow-up job, when the server that made it left it there as it failed - the fan-out decides on the stage (#13595)",
       "this.readCreatedEpisodeForFollowUp":
         "reads the episode its follow-up job's steps run on",
       "this.takeOverCreated":
@@ -241,6 +255,8 @@ const SERVICES: Array<ServiceSteps> = [
         "whether its first state is in already, when its steps are taken over",
       "AlertEpisodeMemberService.findBy":
         "which of the alerts it was created with are in it, when its steps are taken over",
+      "ruleInputs.ensureReady":
+        "reads a grouping-rule episode's rule inputs back under its membership lock before its rules match (#13653)",
       "AlertEpisodePrivacyRuleEngineService.applyRulesToEpisode":
         "who may see the episode",
       "this.changeEpisodeState": "its first state",
@@ -286,6 +302,10 @@ const SERVICES: Array<ServiceSteps> = [
       "followUp.handOver": "hands the rest of its steps to its follow-up job",
       "this.followUpCreated": "the rest of its steps, each decided on its own",
       "steps.run": "runs each step of its follow-up job once",
+      "OnCallRulesPagingOfCreate.getForTakeOver":
+        "which on-call policies it lists, as its rules paged where it was made - worked out once, kept for its follow-up job (#13626)",
+      "steps.runLeft":
+        "runs its paging step in its follow-up job, when the server that made it left it there as it failed - the fan-out decides on the stage (#13595)",
       "this.readCreatedEpisodeForFollowUp":
         "reads the episode its follow-up job's steps run on",
       "this.takeOverCreated":
@@ -294,6 +314,8 @@ const SERVICES: Array<ServiceSteps> = [
         "whether its first state is in already, when its steps are taken over",
       "IncidentEpisodeMemberService.findBy":
         "which of the incidents it was created with are in it, when its steps are taken over",
+      "ruleInputs.ensureReady":
+        "reads a grouping-rule episode's rule inputs back under its membership lock before its rules match (#13653)",
       "IncidentEpisodePrivacyRuleEngineService.applyRulesToEpisode":
         "who may see the episode",
       "this.changeEpisodeState": "its first state",

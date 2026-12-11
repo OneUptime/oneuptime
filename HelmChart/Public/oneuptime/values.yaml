@@ -456,10 +456,12 @@ disableSignup: false
 
 # Rotating encryptionSecret on an install that holds data (#12875). A new
 # encryptionSecret alone cannot read what the old one encrypted. Instead, set
-# encryptionSecret (or externalSecrets.encryptionSecret) to the new key and
-# previousSecret to a Secret you made holding the key it replaces: every pod
-# then reads what either key encrypted, and writes with the new one. Once
-# every pod runs with both, set runJob: true and upgrade again: a Job
+# encryptionSecret (or externalSecrets.encryptionSecret, or the file
+# ENCRYPTION_SECRET_FILE names) to the new key and previousSecret to a Secret
+# you made holding the key it replaces (existingSecret) or the path to a
+# mounted file holding it (file, #13039): every pod then reads what either key
+# encrypted, and writes with the new one. Once every pod runs with both, set
+# runJob: true and upgrade again: a Job
 # (<release>-rotate-encryption-secret-<revision>) encrypts every stored value
 # again with the new key, and its log lists the API keys and SCIM tokens not
 # hashed again yet. Take previousSecret out once it lists none.
@@ -470,6 +472,11 @@ encryptionSecretRotation:
       name:
       # Defaults to encryption-secret.
       passwordKey:
+    # Path inside the pods to a file holding the previous key (for example,
+    # mounted from a Secrets Store CSI volume via extraVolumes and
+    # extraVolumeMounts). Sets ENCRYPTION_SECRET_PREVIOUS_FILE instead of
+    # reading from a Kubernetes Secret. Leave empty when using existingSecret.
+    file:
   runJob: false
 
 # Comma-separated list of egress IP addresses that probes use for monitoring checks.
@@ -3255,6 +3262,19 @@ probes:
     # log, when billing.enabled is true: global probes of a billing-enabled
     # instance stay public-only, so deploy a private probe for internal targets.
     allowPrivateNetworkMonitors: false
+    # Whether this probe holds the results of failed checks of public addresses
+    # while it has lost the internet access it had, so their monitors keep
+    # their status instead of all reading down at once. Checks of private
+    # addresses and Test Monitor runs are reported either way, and an
+    # air-gapped probe that never reached the internet reports every check.
+    # Unset uses the probe's own default (true). Set to false to report every
+    # failed check as it is.
+    holdResultsWhenOffline:
+    # Whether this probe sends its recent warnings, errors, connection failures
+    # and startup settings with its check-ins, for OneUptime Health > Global
+    # Probes to show. Unset uses the probe's own default (true). Set to false
+    # to keep them in the probe's own log.
+    sendRecentLogs:
     syntheticMonitorScriptTimeoutInMs: 60000
     # How many synthetic checks this probe runs at once, each in its own
     # browser worker; more wait in a bounded FIFO queue. Unset, the probe
@@ -3411,6 +3431,8 @@ probes:
 #   replicaCount: 1
 #   automountServiceAccountToken: false
 #   allowPrivateNetworkMonitors: false
+#   holdResultsWhenOffline:
+#   sendRecentLogs:
 #   ports:
 #     http: 3874
 #   syntheticMonitorScriptTimeoutInMs: 60000
@@ -4210,6 +4232,10 @@ app:
   # (Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts).
   # Rows buffered per table before a flush is forced.
   telemetryFanInMaxBatchRows: 100000
+  # Per-table row cap for session replay chunks (RumSessionChunkV1). Each row
+  # carries a decompressed rrweb payload, so this stays two orders of magnitude
+  # below telemetryFanInMaxBatchRows.
+  telemetryFanInMaxBatchRowsSessionReplay: 2000
   # Longest a buffered row waits (in ms) before its table is flushed anyway.
   telemetryFanInMaxWaitMs: 5000
   # Max simultaneous ClickHouse INSERTs per pod. Fleet-wide insert concurrency
@@ -4218,6 +4244,10 @@ app:
   telemetryFanInMaxConcurrentInserts: 4
   # Backpressure cap: ingestion jobs block once this many rows are queued.
   telemetryFanInMaxPendingRows: 200000
+  # Byte caps paired with the row caps above (32 MiB per batch, 128 MiB pending)
+  # to bound pod memory under wide log, span or replay rows.
+  telemetryFanInMaxBatchBytes: 33554432
+  telemetryFanInMaxPendingBytes: 134217728
   # Retry budget for failed inserts: attempts + exponential backoff bounds (ms).
   telemetryFanInRetryMaxAttempts: 6
   telemetryFanInRetryBaseDelayMs: 250
@@ -4376,6 +4406,10 @@ worker:
   # (Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts).
   # Rows buffered per table before a flush is forced.
   telemetryFanInMaxBatchRows: 100000
+  # Per-table row cap for session replay chunks (RumSessionChunkV1). Each row
+  # carries a decompressed rrweb payload, so this stays two orders of magnitude
+  # below telemetryFanInMaxBatchRows.
+  telemetryFanInMaxBatchRowsSessionReplay: 2000
   # Longest a buffered row waits (in ms) before its table is flushed anyway.
   telemetryFanInMaxWaitMs: 5000
   # Max simultaneous ClickHouse INSERTs per pod. Fleet-wide insert concurrency
@@ -4384,6 +4418,10 @@ worker:
   telemetryFanInMaxConcurrentInserts: 4
   # Backpressure cap: ingestion jobs block once this many rows are queued.
   telemetryFanInMaxPendingRows: 200000
+  # Byte caps paired with the row caps above (32 MiB per batch, 128 MiB pending)
+  # to bound pod memory under wide log, span or replay rows.
+  telemetryFanInMaxBatchBytes: 33554432
+  telemetryFanInMaxPendingBytes: 134217728
   # Retry budget for failed inserts: attempts + exponential backoff bounds (ms).
   telemetryFanInRetryMaxAttempts: 6
   telemetryFanInRetryBaseDelayMs: 250
@@ -4620,12 +4658,15 @@ telemetryWriter:
   # define CLUSTER-WIDE ClickHouse insert behavior. Defaults match the code
   # (Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts).
   telemetryFanInMaxBatchRows: 100000
+  telemetryFanInMaxBatchRowsSessionReplay: 2000
   telemetryFanInMaxWaitMs: 5000
   # Max simultaneous ClickHouse INSERTs per pod. Total telemetry insert
   # concurrency = replicaCount x this value — keep it under ~60% of ClickHouse
   # max_concurrent_queries.
   telemetryFanInMaxConcurrentInserts: 4
   telemetryFanInMaxPendingRows: 200000
+  telemetryFanInMaxBatchBytes: 33554432
+  telemetryFanInMaxPendingBytes: 134217728
   telemetryFanInRetryMaxAttempts: 6
   telemetryFanInRetryBaseDelayMs: 250
   telemetryFanInRetryMaxDelayMs: 10000

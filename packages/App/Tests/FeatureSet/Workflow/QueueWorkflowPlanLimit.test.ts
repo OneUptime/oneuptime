@@ -91,33 +91,31 @@ const prepare: (plan: PlanType | null, runs: number) => Spies = (
   workflowRow.projectId = PROJECT_ID;
 
   jest
-    .spyOn(WorkflowService as never, "findOneById")
+    .spyOn(WorkflowService, "findOneById")
     .mockResolvedValue(workflowRow as never);
 
   const runLog: WorkflowLog = new WorkflowLog();
   runLog._id = "88888888-8888-4888-8888-888888888888";
 
   const createLog: RecordedSpy = jest
-    .spyOn(WorkflowLogService as never, "create")
+    .spyOn(WorkflowLogService, "create")
     .mockResolvedValue(runLog as never) as unknown as RecordedSpy;
 
   const addJob: RecordedSpy = jest
-    .spyOn(Queue as never, "addJob")
+    .spyOn(Queue, "addJob")
     .mockResolvedValue({} as never) as unknown as RecordedSpy;
 
   jest
-    .spyOn(ProjectService as never, "getCurrentPlan")
+    .spyOn(ProjectService, "getCurrentPlan")
     .mockResolvedValue({ plan: plan, isSubscriptionUnpaid: false } as never);
 
   const countRuns: RecordedSpy = jest
-    .spyOn(WorkflowLogService as never, "countBy")
+    .spyOn(WorkflowLogService, "countBy")
     .mockResolvedValue(
       new PositiveNumber(runs) as never,
     ) as unknown as RecordedSpy;
 
-  jest
-    .spyOn(WorkflowVariableService as never, "findBy")
-    .mockResolvedValue([] as never);
+  jest.spyOn(WorkflowVariableService, "findBy").mockResolvedValue([] as never);
 
   return { createLog, addJob, countRuns };
 };

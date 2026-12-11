@@ -29,7 +29,7 @@ npm run doctor
 
 # The containers, and the last lines of one's log
 npm run ps
-npm run logs --services=app
+npm run logs -- app
 ```
 @tab 独立快速开始
 ```bash
@@ -69,7 +69,7 @@ PostgreSQL 保存项目、监视器、事件、状态页面和用户。它没有
 
 ```bash
 npm run ps
-npm run logs --services=postgres
+npm run logs -- postgres
 df -h
 ```
 
@@ -95,7 +95,7 @@ ClickHouse 保存日志、指标、追踪和监视器结果。它没有响应时
 @tab Docker Compose
 ```bash
 npm run ps
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 df -h
 ```
 
@@ -118,7 +118,7 @@ Valkey 保存后台任务队列和实时更新。它没有响应时，后台任�
 @tab Docker Compose
 ```bash
 npm run ps
-npm run logs --services=valkey
+npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
@@ -389,7 +389,7 @@ OneUptime 把只读查询发送到只读副本，但该副本没有响应，因�
 
 ```bash
 grep -E '^DATABASE_READ_REPLICA_(HOST|PORT)=' config.env
-npm run logs --services=app | grep -i replica
+npm run logs -- app | grep -i replica
 ```
 
 启动该副本或修正其地址，然后运行 `npm start`。要停止使用它，请清空 `DATABASE_READ_REPLICA_HOST` 并运行 `npm start`。
@@ -442,7 +442,7 @@ grep -E '^DATABASE_SSL_(ENABLED|REJECT_UNAUTHORIZED|CA)=' config.env
 设置 `DATABASE_SSL_REJECT_UNAUTHORIZED=true`；除非 PostgreSQL 的证书由公共 CA 签发，否则把签发它的 CA 写入 `DATABASE_SSL_CA`；然后运行 `npm start`。证书未通过校验时，OneUptime 不会连接，app 的日志会说明原因：
 
 ```bash
-npm run logs --services=app | grep "TLS verification of PostgreSQL"
+npm run logs -- app | grep "TLS verification of PostgreSQL"
 ```
 @tab Kubernetes
 查看 app 从你的 values 中得到的设置：
@@ -548,7 +548,7 @@ Valkey 无法写入其磁盘。在能够写入之前，它可能会以 `MISCONF`
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep -E 'status|last_bgsave|aof_last'
-npm run logs --services=valkey
+npm run logs -- valkey
 df -h
 ```
 
@@ -577,7 +577,7 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO server' | grep uptime_in_seconds
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO persistence' | grep aof_enabled
-npm run logs --services=valkey
+npm run logs -- valkey
 ```
 
 要在重启后保留排队的任务，请在 `config.env` 中设置 `VALKEY_APPEND_ONLY=yes`，然后运行 `npm start`。Valkey 会为开启它重启一次，而这次重启不会保留其中的内容。
@@ -607,7 +607,7 @@ ClickHouse 正在拒绝插入，因此 OneUptime 会暂缓遥测数据，它的 
 @tab Docker Compose
 ```bash
 echo "SELECT name, value, last_error_time, last_error_message FROM system.errors WHERE last_error_time > now() - INTERVAL 1 HOUR ORDER BY value DESC LIMIT 10; SELECT count() AS merges FROM system.merges;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 ```
 
 释放磁盘空间，然后调低 `config.env` 中的 `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` 以减少同时运行的插入，并运行 `npm start`。
@@ -706,7 +706,7 @@ kubectl get pvc
 OneUptime 在启动时同步架构。查看同步记录的日志，以及该列在 ClickHouse 中的类型：
 
 ```bash
-npm run logs --services=app | grep "ClickHouse schema sync"
+npm run logs -- app | grep "ClickHouse schema sync"
 echo "SELECT database, table, name, type FROM system.columns WHERE table = '<table>' AND name = '<column>';" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 @tab Kubernetes
@@ -749,7 +749,7 @@ OneUptime 会拒绝它跟不上的遥测数据，并让发送方稍后重试。�
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
-npm run logs --services=app
+npm run logs -- app
 ```
 
 针对所有项目：通过 `config.env` 中的 `VALKEY_MAX_MEMORY` 为 Valkey 提供更多内存，然后找出队列积压这么多的原因：worker 落后，或者 ClickHouse 拒绝它们存储的数据。针对单个项目：在它的 **摄取预算** 页面上设置预算，或者调高 `config.env` 中的 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT`。然后运行 `npm start`。
@@ -809,7 +809,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 
 OneUptime 的探测器 `probe-1` 和 `probe-2` 已被授予 `NET_RAW`。你自己运行的探测器：在它的 `docker run` 中添加 `--cap-add NET_RAW`，或在它的 Compose 服务中添加 `cap_add: [NET_RAW]`。
@@ -828,7 +828,7 @@ chart 会为它的探测器授予 `NET_RAW`。去掉该能力的 Pod Security �
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
 ```
 
@@ -853,7 +853,7 @@ chart 会挂载一个由内存支持的 `/dev/shm`，大小为 `probes.<name>.sy
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 docker stats --no-stream
 ```
 
@@ -905,12 +905,14 @@ kubectl exec deploy/my-oneuptime-app -- date -u
 
 某个全局探测器曾经能访问互联网，后来失去了访问。它在启动时以及每十分钟会通过自己的代理设置，以 HTTPS 访问一些知名站点，而自该发现指出的时间起，它一个站点都没有访问到。在它再次访问到这些站点之前，它会保留对公网地址的失败检查结果，这样这些监视器会保持原有状态，而不会各自打开一个事件；它对私有地址的检查仍会照常报告。**测试监视器** 的运行从不会被保留。请恢复探测器通往互联网的出口：它的防火墙规则、它的代理（`HTTP_PROXY`、`HTTPS_PROXY`）、它的 DNS 解析器和它的 NAT 网关。自启动以来从未访问到这些站点的探测器会被视为位于隔离网络中，并像以往一样报告失败的检查。你自己运行的探测器在设置 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` 后会报告所有检查。
 
+To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+
 探测器的日志会说明它何时失去访问、原因是什么，以及它何时再次访问到互联网：
 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1 | grep -i internet
+npm run logs -- probe-1 | grep -i internet
 ```
 @tab Kubernetes
 ```bash
@@ -925,7 +927,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=500 | grep -i internet
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 @tab Kubernetes
 ```bash
@@ -943,7 +945,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ```bash
 npm run ps
-npm run logs --services=probe-1
+npm run logs -- probe-1
 ```
 
 然后运行 `npm start` 重新启动它。对于第二个探测器，请使用 `probe-2`。
@@ -1118,7 +1120,7 @@ kubectl get deploy my-oneuptime-app -o yaml | grep -A 1 '<SETTING>'
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -A 5 "Startup Migration Failed"
+npm run logs -- app | grep -A 5 "Startup Migration Failed"
 ```
 
 在 `config.env` 中修正该设置，然后运行 `npm start`：OneUptime 会在启动时运行它的启动迁移。
@@ -1157,7 +1159,7 @@ helm test my-oneuptime --logs
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i license
+npm run logs -- app | grep -i license
 ```
 @tab Kubernetes
 ```bash
@@ -1172,7 +1174,7 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -i license
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i -E 'whatsapp|telegram'
+npm run logs -- app | grep -i -E 'whatsapp|telegram'
 ```
 @tab Kubernetes
 ```bash
@@ -1275,10 +1277,10 @@ helm test my-oneuptime --logs
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep "could not be started"
+npm run logs -- app | grep "could not be started"
 ```
 
-当 `worker` 容器在运行时，也请查看 `npm run logs --services=worker`。
+当 `worker` 容器在运行时，也请查看 `npm run logs -- worker`。
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
@@ -1299,7 +1301,7 @@ kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep -i "email event"
+npm run logs -- app | grep -i "email event"
 ```
 @tab Kubernetes
 ```bash
@@ -1367,7 +1369,7 @@ kubectl logs job/<job>
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs --services=app | grep AdminHealth
+npm run logs -- app | grep AdminHealth
 ```
 @tab Kubernetes
 ```bash

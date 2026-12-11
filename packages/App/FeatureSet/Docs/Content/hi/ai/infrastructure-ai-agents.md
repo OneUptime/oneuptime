@@ -93,7 +93,7 @@ Docker Swarm वर्कर पर `docker node ls` विफल होती �
 
 ## AI एजेंट इंस्टॉल करना
 
-हर संसाधन AI एजेंट एक ही इमेज है, `oneuptime/resource-ai-agent:release`। किसी कलेक्टर के बगल में या किसी होस्ट पर इसे डैशबोर्ड में कुछ नहीं चाहिए: चलते ही यह OneUptime के साथ रजिस्टर होता है और एक मिनट के भीतर संसाधन के AI एजेंट पेज पर दिखाई देता है। किसी क्लाउड खाते का एजेंट खाते में ही चलता है, उस एक कमांड से जो खाते का पेज उसके लिए लिखता है (देखें [किसी क्लाउड खाते में](#किसी-क्लाउड-खाते-में))।
+हर संसाधन AI एजेंट एक ही इमेज है, `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`। किसी कलेक्टर के बगल में या किसी होस्ट पर इसे डैशबोर्ड में कुछ नहीं चाहिए: चलते ही यह OneUptime के साथ रजिस्टर होता है और एक मिनट के भीतर संसाधन के AI एजेंट पेज पर दिखाई देता है। किसी क्लाउड खाते का एजेंट खाते में ही चलता है, उस एक कमांड से जो खाते का पेज उसके लिए लिखता है (देखें [किसी क्लाउड खाते में](#किसी-क्लाउड-खाते-में))।
 
 ### किसी कलेक्टर के बगल में
 
@@ -126,7 +126,7 @@ docker run -d \
   -e ONEUPTIME_INGESTION_KEY="YOUR_INGESTION_KEY" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `DOCKER_HOST_NAME` वही नाम होना चाहिए जो Docker एजेंट रिपोर्ट करता है। AI एजेंट को छोड़ने के लिए Docker और Podman इंस्टॉलर `--no-ai-agent` (या `ONEUPTIME_INSTALL_AI_AGENT=false`) लेते हैं, और Docker Swarm इंस्टॉलर भी। बाद में किसी कलेक्टर को इसके बिना चलाने के लिए, उसकी AI एजेंट सेवा `docker-compose.yml` से हटाएँ, या `docker rm -f` से उसका कंटेनर हटाएँ।

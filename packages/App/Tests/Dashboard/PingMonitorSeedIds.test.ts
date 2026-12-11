@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 import ObjectID from "Common/Types/ObjectID";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import ListResult from "Common/Types/BaseDatabase/ListResult";
+import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
+import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
+import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 
 /*
  * PingMonitorSeedIds resolves the four project-scoped ids a Ping monitor's
@@ -26,18 +31,33 @@ import PingMonitorSeedIds, {
   PingMonitorSeedIdsUnavailableError,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkDevice/PingMonitorSeedIds";
 
-const getListMock: jest.Mock = ModelAPI.getList as unknown as jest.Mock;
+const getListMock: jest.MockedFunction<typeof ModelAPI.getList> = jest.mocked(
+  ModelAPI.getList,
+);
 
 const ONLINE_ID: string = "aaaa1111-0000-4000-8000-000000000001";
 const OFFLINE_ID: string = "aaaa1111-0000-4000-8000-000000000002";
 const INCIDENT_SEVERITY_ID: string = "bbbb2222-0000-4000-8000-000000000001";
 const ALERT_SEVERITY_ID: string = "cccc3333-0000-4000-8000-000000000001";
 
-function row(id: string, extra: Record<string, unknown> = {}): unknown {
-  return { _id: id, id: new ObjectID(id), ...extra };
+function row<TModel extends DatabaseBaseModel>(
+  model: TModel,
+  id: string,
+): TModel {
+  model.id = new ObjectID(id);
+  return model;
 }
 
-function listOf(data: Array<unknown>): unknown {
+function statusRow(
+  id: string,
+  state: { isOperationalState?: boolean; isOfflineState?: boolean } = {},
+): MonitorStatus {
+  return Object.assign(row(new MonitorStatus(), id), state);
+}
+
+function listOf<TModel extends DatabaseBaseModel>(
+  data: Array<TModel>,
+): ListResult<TModel> {
   return { data, count: data.length, skip: 0, limit: 100 };
 }
 
@@ -46,24 +66,30 @@ function listOf(data: Array<unknown>): unknown {
  * monitor statuses, incident severities, alert severities.
  */
 function mockProject(data: {
-  statuses?: Array<unknown>;
-  incidentSeverities?: Array<unknown>;
-  alertSeverities?: Array<unknown>;
+  statuses?: Array<MonitorStatus>;
+  incidentSeverities?: Array<IncidentSeverity>;
+  alertSeverities?: Array<AlertSeverity>;
 }): void {
   getListMock
     .mockResolvedValueOnce(
       listOf(
         data.statuses ?? [
-          row(ONLINE_ID, { isOperationalState: true }),
-          row(OFFLINE_ID, { isOfflineState: true }),
+          statusRow(ONLINE_ID, { isOperationalState: true }),
+          statusRow(OFFLINE_ID, { isOfflineState: true }),
         ],
       ),
     )
     .mockResolvedValueOnce(
-      listOf(data.incidentSeverities ?? [row(INCIDENT_SEVERITY_ID)]),
+      listOf(
+        data.incidentSeverities ?? [
+          row(new IncidentSeverity(), INCIDENT_SEVERITY_ID),
+        ],
+      ),
     )
     .mockResolvedValueOnce(
-      listOf(data.alertSeverities ?? [row(ALERT_SEVERITY_ID)]),
+      listOf(
+        data.alertSeverities ?? [row(new AlertSeverity(), ALERT_SEVERITY_ID)],
+      ),
     );
 }
 
@@ -113,9 +139,9 @@ describe("PingMonitorSeedIds.resolve", () => {
   test("picks the operational status even when it is not first in the list", async () => {
     mockProject({
       statuses: [
-        row("dddd4444-0000-4000-8000-000000000009", {}),
-        row(OFFLINE_ID, { isOfflineState: true }),
-        row(ONLINE_ID, { isOperationalState: true }),
+        statusRow("dddd4444-0000-4000-8000-000000000009", {}),
+        statusRow(OFFLINE_ID, { isOfflineState: true }),
+        statusRow(ONLINE_ID, { isOperationalState: true }),
       ],
     });
 
@@ -137,7 +163,9 @@ describe("PingMonitorSeedIds.resolve", () => {
   });
 
   test("a project with no operational status is refused with an actionable message", async () => {
-    mockProject({ statuses: [row(OFFLINE_ID, { isOfflineState: true })] });
+    mockProject({
+      statuses: [statusRow(OFFLINE_ID, { isOfflineState: true })],
+    });
 
     await expect(PingMonitorSeedIds.resolve()).rejects.toBeInstanceOf(
       PingMonitorSeedIdsUnavailableError,
@@ -145,7 +173,9 @@ describe("PingMonitorSeedIds.resolve", () => {
   });
 
   test("a project with no offline status is refused too", async () => {
-    mockProject({ statuses: [row(ONLINE_ID, { isOperationalState: true })] });
+    mockProject({
+      statuses: [statusRow(ONLINE_ID, { isOperationalState: true })],
+    });
 
     await expect(PingMonitorSeedIds.resolve()).rejects.toBeInstanceOf(
       PingMonitorSeedIdsUnavailableError,

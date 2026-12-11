@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * The shared side menu, in a browser, around the real status page and SLO
@@ -154,6 +155,22 @@ async function boxOf(target: Locator): Promise<Box> {
 }
 
 /*
+ * Boxes compared with each other, read in one frame: two read apart come
+ * from two moments, and the menu may move in between.
+ */
+async function boxesOf(targets: Array<Locator>): Promise<Array<Box>> {
+  return (await boxesInOneFrame(targets)).map((drawn: FrameBox): Box => {
+    return {
+      top: drawn.y,
+      bottom: drawn.y + drawn.height,
+      left: drawn.x,
+      right: drawn.x + drawn.width,
+      height: drawn.height,
+    };
+  });
+}
+
+/*
  * Whether an entry is in sight: inside its list's box, and inside the
  * window - the menu's card runs on below the window on a page not yet
  * scrolled.
@@ -163,8 +180,7 @@ async function isInSight(
   list: Locator,
   target: Locator,
 ): Promise<boolean> {
-  const listBox: Box = await boxOf(list);
-  const targetBox: Box = await boxOf(target);
+  const [listBox, targetBox] = (await boxesOf([list, target])) as [Box, Box];
   const windowHeight: number = await page.evaluate((): number => {
     return window.innerHeight;
   });
@@ -326,10 +342,12 @@ test.describe("long titles are drawn whole", () => {
         };
       },
     );
-    const titleBox: Box = await boxOf(title);
-    const menuBox: Box = await boxOf(menu);
-    const iconBox: Box = await boxOf(row.locator("svg").first());
-    const railBox: Box = await boxOf(row.locator("div.absolute").first());
+    const [titleBox, menuBox, iconBox, railBox] = (await boxesOf([
+      title,
+      menu,
+      row.locator("svg").first(),
+      row.locator("div.absolute").first(),
+    ])) as [Box, Box, Box, Box];
 
     expect(layout.textOverflow).not.toBe("ellipsis");
     expect(layout.scrollWidth).toBeLessThanOrEqual(layout.clientWidth + 1);
@@ -509,8 +527,7 @@ test.describe("the lit entry is in sight in a menu taller than the window", () =
     expect(await isInSight(page, list, next)).toBe(true);
 
     // Clear of the foot's 1.5rem fade, with a row's room to spare.
-    const listBox: Box = await boxOf(list);
-    const litBox: Box = await boxOf(lit);
+    const [listBox, litBox] = (await boxesOf([list, lit])) as [Box, Box];
     expect(litBox.bottom).toBeLessThanOrEqual(listBox.bottom - 24);
 
     await expect
@@ -713,8 +730,10 @@ test.describe("on a phone", () => {
     expect(layout.cut).toBe(false);
     expect(layout.lines).toBe(2);
     // Each part keeps together: the page's name starts the second line.
-    const pageName: Box = await boxOf(summary.locator("span").last());
-    const sectionName: Box = await boxOf(summary.locator("span").first());
+    const [pageName, sectionName] = (await boxesOf([
+      summary.locator("span").last(),
+      summary.locator("span").first(),
+    ])) as [Box, Box];
     expect(pageName.top).toBeGreaterThan(sectionName.top);
 
     await screenshot(page, "phone-german-summary-two-lines");

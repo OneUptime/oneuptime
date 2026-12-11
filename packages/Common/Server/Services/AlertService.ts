@@ -29,6 +29,7 @@ import AlertStateTimelineService from "./AlertStateTimelineService";
 import AlertEpisodeService from "./AlertEpisodeService";
 import AlertEpisodeMemberService from "./AlertEpisodeMemberService";
 import AlertEpisodeMember from "../../Models/DatabaseModels/AlertEpisodeMember";
+import AlertGroupingRule from "../../Models/DatabaseModels/AlertGroupingRule";
 import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
 import TeamMemberService from "./TeamMemberService";
 import URL from "../../Types/API/URL";
@@ -119,7 +120,9 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import MetricType from "../../Models/DatabaseModels/MetricType";
 import Dictionary from "../../Types/Dictionary";
 import OnCallDutyPolicy from "../../Models/DatabaseModels/OnCallDutyPolicy";
-import AlertGroupingEngineService from "./AlertGroupingEngineService";
+import AlertGroupingEngineService, {
+  GroupingResult,
+} from "./AlertGroupingEngineService";
 import AlertLabelRuleEngineService from "./AlertLabelRuleEngineService";
 import AlertOnCallRuleEngineService from "./AlertOnCallRuleEngineService";
 import AlertIncidentRuleEngineService from "./AlertIncidentRuleEngineService";
@@ -158,7 +161,9 @@ import CreatedNotificationHold, {
 } from "../Utils/Notification/CreatedNotificationHold";
 import AlertPrivacyRuleEngineService from "./AlertPrivacyRuleEngineService";
 import ProjectService from "./ProjectService";
-import OnCallNotRunOnCreate from "../Utils/OnCall/OnCallNotRunOnCreate";
+import OnCallNotRunOnCreate, {
+  OnCallNotRunRecord,
+} from "../Utils/OnCall/OnCallNotRunOnCreate";
 import OnCallPoliciesStart, {
   OnCallPoliciesStarted,
 } from "../Utils/OnCall/OnCallPoliciesStart";
@@ -170,6 +175,10 @@ import RecordCreatedFollowUp, {
 import CreatedFollowUpSteps, {
   CreatedFollowUpProgress,
 } from "../Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
+import PagingLeftToJob, {
+  PAGING_STEP,
+} from "../Utils/RecordCreatedFollowUp/PagingLeftToJob";
+import OnCallRulesPagingOfCreate from "../Utils/RecordCreatedFollowUp/OnCallRulesPagingOfCreate";
 import MonitorCreateAdditionsUtil, {
   MONITOR_ADDITIONS_STEP,
   MonitorCreateAdditions,
@@ -212,6 +221,15 @@ const ALERT_STATE_KEYS: Array<string> = [
   "currentAlertState",
 ];
 const ALERT_SEVERITY_KEYS: Array<string> = ["alertSeverityId", "alertSeverity"];
+
+/*
+ * The title of the entry an alert's feed gets when a grouping rule set to
+ * notify on the episode instead of each alert skipped its pages (#13248):
+ * written by its paging, and what a later run of its paging looks for, so
+ * the entry is written once however often that runs (#13540).
+ */
+const NOTIFICATIONS_SUPPRESSED_FEED_TITLE: string =
+  "Alert notifications suppressed";
 
 /*
  * What an update does to one alert's monitor: sets it, moves it or clears
@@ -1409,10 +1427,14 @@ export class Service extends ProjectReferencesService<Model> {
     const createdNotificationHeldAt: Date | undefined =
       createdItem.createdNotificationHeldAt;
 
+    let suppressAlertNotifications: boolean = false;
+    let suppressedByRuleName: string | undefined = undefined;
+
     CreatedNotificationHold.chainAddsOwners(onCreate.createBy, async () => {
       await this.releaseCreatedNotificationHeldForOwners({
         alert: createdItem,
         heldAt: createdNotificationHeldAt,
+        suppressNotification: suppressAlertNotifications,
       });
     });
 
@@ -1588,17 +1610,6 @@ export class Service extends ProjectReferencesService<Model> {
             } as LogAttributes,
           );
         }
-
-        /*
-         * Every owner this chain adds is in - or could not be added, and it
-         * will not try again: the "Alert Created" notification may go out
-         * once the others' are. Not waited for: paging the on-call below
-         * never waits on it.
-         */
-        CreatedNotificationHold.ownersAreIn(
-          onCreate.createBy,
-          OwnersAddedBy.Chain,
-        );
       })
       .then(async () => {
         // Apply label rules: attach matched (and inherited monitor) labels.
@@ -1662,6 +1673,18 @@ export class Service extends ProjectReferencesService<Model> {
         }
 
         /*
+         * What they page, told to the alert's follow-up job at once: a job
+         * that takes its steps over from this server pages with it, rather
+         * than working the rules out again once the policies they added are
+         * on the alert - which would page a held one right away, and write
+         * their entry twice (OnCallRulesPagingOfCreate, #13626).
+         */
+        OnCallRulesPagingOfCreate.tellJob({
+          followUp: followUp,
+          paging: onCallRulesPaging,
+        });
+
+        /*
          * Many records opening at once look like an outage: people take
          * every page OneUptime AI holds in the project (AiFirstResponder).
          * One created resolved was over before it was recorded.
@@ -1692,10 +1715,66 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         /*
+         * Process alert for grouping into episodes before individual alert
+         * paging so a rule with "Notify on episode instead of each alert"
+         * (suppressAlertNotifications) can suppress duplicate per-alert pages,
+         * owner emails, and workspace chat posts (issue #13248). One created
+         * resolved is over and not grouped; one created already acknowledged
+         * may join an open episode but never opens or reopens one.
+         */
+        if (!isOngoing) {
+          return;
+        }
+
+        try {
+          const groupingResult: GroupingResult =
+            await AlertGroupingEngineService.processAlert(createdItem, {
+              mayOpenEpisode: StartingStageUtil.pagesOnCall(startingStage),
+            });
+
+          if (
+            groupingResult.grouped &&
+            groupingResult.suppressAlertNotifications
+          ) {
+            suppressAlertNotifications = true;
+            suppressedByRuleName = groupingResult.matchedRuleName;
+          }
+        } catch (error) {
+          logger.error(
+            `Alert grouping failed in AlertService.onCreateSuccess: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              alertId: createdItem.id?.toString(),
+            } as LogAttributes,
+          );
+        }
+      })
+      .then(() => {
+        /*
+         * Owners are in and grouping has decided whether individual alert
+         * notifications are suppressed: release or suppress the held
+         * "Alert Created" owner notification.
+         */
+        CreatedNotificationHold.ownersAreIn(
+          onCreate.createBy,
+          OwnersAddedBy.Chain,
+        );
+      })
+      .then(async () => {
+        /*
          * The alert's on-call policies, and those its on-call rules page as
          * observers (OnCallObserverPage): the fan-out pages them when the
-         * alert starts open, and its feed says otherwise. Their pages start
-         * at the alert's creation, its trigger (OnCallPageTiming).
+         * alert starts open, and its feed says otherwise. Skipped when the
+         * matching grouping rule suppresses individual alert notifications.
+         * Their pages start at the alert's creation, its trigger
+         * (OnCallPageTiming).
+         *
+         * Pages that fail here - an entry its feed must have that could not
+         * be written, say - are left to the alert's follow-up job, with what
+         * its on-call rules paged (PagingLeftToJob, #13595). The job runs
+         * them again before the rest, paging only what has not run, and
+         * writing only the entries its feed lacks. Only logged before, they
+         * were lost on a server that kept running.
          */
         try {
           return await OnCallPageTiming.runAsRecordIsCreated(
@@ -1705,16 +1784,27 @@ export class Service extends ProjectReferencesService<Model> {
                 createdItem,
                 startingStage,
                 onCallRulesPaging,
+                suppressAlertNotifications
+                  ? {
+                      suppress: true,
+                      ruleName: suppressedByRuleName,
+                    }
+                  : undefined,
               );
             },
           );
         } catch (error) {
           logger.error(
-            `On-call policy execution failed in AlertService.onCreateSuccess: ${error}`,
+            `On-call policy execution failed in AlertService.onCreateSuccess, and is left to its follow-up job: ${error}`,
             {
               projectId: createdItem.projectId?.toString(),
               alertId: createdItem.id?.toString(),
             } as LogAttributes,
+          );
+
+          followUp.leaveToJob(
+            PAGING_STEP,
+            PagingLeftToJob.toJSON(onCallRulesPaging),
           );
           return Promise.resolve();
         }
@@ -1752,36 +1842,6 @@ export class Service extends ProjectReferencesService<Model> {
               alertId: createdItem.id?.toString(),
             } as LogAttributes,
           );
-        }
-      })
-      .then(async () => {
-        /*
-         * Process alert for grouping into episodes - unless it was created
-         * resolved: it is over. One created already acknowledged may join an
-         * episode that is open, but never opens or reopens one
-         * (GroupingOptions): a new episode runs its own on-call policies, and
-         * would page for the alert after all. So it runs with paging, ahead
-         * of the channels below, as the incident rules above do: what they
-         * open pages without waiting for this alert's Slack or Microsoft
-         * Teams (#12324).
-         */
-        if (!isOngoing) {
-          return;
-        }
-
-        try {
-          await AlertGroupingEngineService.processAlert(createdItem, {
-            mayOpenEpisode: StartingStageUtil.pagesOnCall(startingStage),
-          });
-        } catch (error) {
-          logger.error(
-            `Alert grouping failed in AlertService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              alertId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-          return Promise.resolve();
         }
       })
       .then(async () => {
@@ -1826,6 +1886,7 @@ export class Service extends ProjectReferencesService<Model> {
           startingStage: startingStage,
           feedStartsAt: feedStartsAt,
           steps: CreatedFollowUpSteps.here(),
+          suppressNotifications: suppressAlertNotifications,
         });
       })
       .catch((error: Error) => {
@@ -1906,10 +1967,19 @@ export class Service extends ProjectReferencesService<Model> {
      * (runCreatedFollowUpJob): it opens no channel then.
      */
     opensChannels?: boolean | undefined;
+    /*
+     * True when a grouping rule set to notify on the episode instead of each
+     * alert grouped it (issue #13248): skips workspace channels, chat
+     * broadcasts, video calls, and reminder schedules, as its pages were
+     * skipped. Not when it joined such a rule's episode another way - by a
+     * person, an API key or a workflow (#13540).
+     */
+    suppressNotifications: boolean;
   }): Promise<void> {
     const createdItem: Model = data.createdItem;
     const isOngoing: boolean = StartingStageUtil.isOngoing(data.startingStage);
     const steps: CreatedFollowUpSteps = data.steps;
+    const suppressNotifications: boolean = data.suppressNotifications;
 
     /*
      * Who could not be added to the alert's new Slack channels: set by the
@@ -1921,14 +1991,15 @@ export class Service extends ProjectReferencesService<Model> {
     await steps.run("channels", async () => {
       /*
        * No channel is opened for an alert created resolved, nor by a job
-       * that found it resolved already. Its created feed entry still goes
-       * to the channels the workspace rules name.
+       * that found it resolved already, nor when its grouping rule suppresses
+       * individual alert notifications.
        */
       if (
         createdItem.projectId &&
         createdItem.id &&
         isOngoing &&
-        data.opensChannels !== false
+        data.opensChannels !== false &&
+        !suppressNotifications
       ) {
         try {
           membersNotAddedToNewChannels =
@@ -1947,7 +2018,15 @@ export class Service extends ProjectReferencesService<Model> {
 
     await steps.run("created feed", async () => {
       try {
-        await this.createAlertFeedAsync(createdItem.id!, data.feedStartsAt);
+        if (suppressNotifications) {
+          await this.createAlertFeedAsync(
+            createdItem.id!,
+            data.feedStartsAt,
+            true,
+          );
+        } else {
+          await this.createAlertFeedAsync(createdItem.id!, data.feedStartsAt);
+        }
       } catch (error) {
         logger.error(
           `Create alert feed failed in AlertService.followUpCreated: ${error}`,
@@ -1984,28 +2063,31 @@ export class Service extends ProjectReferencesService<Model> {
        * The video calls the workspace rules ask for, posted after "Alert
        * Created" in the channels the rules just created. Not waited on: a
        * meeting provider that is slow to answer must never hold up the steps
-       * below. No call for an alert created resolved.
+       * below. No call for an alert created resolved or with suppressed alert
+       * notifications.
        */
       if (createdItem.projectId && createdItem.id && isOngoing) {
-        VideoCallRuleExecutor.startCallsForAlert({
-          projectId: createdItem.projectId,
-          alertId: createdItem.id,
-        }).catch((error: unknown) => {
-          logger.error(
-            `Starting video calls failed in AlertService.followUpCreated: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              alertId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-        });
+        if (!suppressNotifications) {
+          VideoCallRuleExecutor.startCallsForAlert({
+            projectId: createdItem.projectId,
+            alertId: createdItem.id,
+          }).catch((error: unknown) => {
+            logger.error(
+              `Starting video calls failed in AlertService.followUpCreated: ${error}`,
+              {
+                projectId: createdItem.projectId?.toString(),
+                alertId: createdItem.id?.toString(),
+              } as LogAttributes,
+            );
+          });
+        }
       }
     });
 
     await steps.run("reminders", async () => {
       // Schedule reminder notifications for alert if a matching reminder rule exists
       try {
-        if (createdItem.projectId && createdItem.id) {
+        if (createdItem.projectId && createdItem.id && !suppressNotifications) {
           await this.refreshReminderSchedule({
             alertId: createdItem.id,
             projectId: createdItem.projectId,
@@ -2278,6 +2360,11 @@ export class Service extends ProjectReferencesService<Model> {
         createdStateLog: true,
         createdNotificationHeldAt: true,
         isCreatedAutomatically: true,
+        /*
+         * Its episode, if it is in one: grouping groups it into no other,
+         * and the job reads how it joined (runCreatedFollowUpJob, #13540).
+         */
+        alertEpisodeId: true,
       },
       props: {
         isRoot: true,
@@ -2286,14 +2373,39 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * The grouping rule that put the alert in its episode and notifies on the
+   * episode instead of each alert, as the alert's follow-up job reads it
+   * (AlertEpisodeMemberService.findSuppressingGroupingRule): the alert's own
+   * pages and notifications are skipped then, and its feed names the rule
+   * (#13248, #13529). Read from how it joined its episode, never from the
+   * episode alone: one a person, an API key or a workflow put in such a
+   * rule's episode was not grouped by the rule, and the server that made it
+   * paged it (#13540). An alert in no episode was put in none.
+   */
+  private async readSuppressingGroupingRule(
+    createdItem: Model,
+  ): Promise<AlertGroupingRule | null> {
+    if (!createdItem.alertEpisodeId) {
+      return null;
+    }
+
+    return await AlertEpisodeMemberService.findSuppressingGroupingRule({
+      projectId: createdItem.projectId!,
+      alertId: createdItem.id!,
+    });
+  }
+
+  /*
    * THE ALERT'S FOLLOW-UP JOB (RecordCreatedFollowUp, #12323), handed its
    * create's context.
    *
    * Normally the server that made the alert ran its first steps and handed
-   * the rest over: the job runs the rest (followUpCreated). When that server
-   * stopped first, the job takes over every step (takeOverCreated). Throws
-   * when the alert cannot be read, so the job runs again later. One that is
-   * gone needs nothing more.
+   * the rest over: the job runs the rest (followUpCreated) - first its
+   * pages, when that server left them to the job: they failed there
+   * (PagingLeftToJob, #13595). When that server stopped first, the job takes
+   * over every step (takeOverCreated). Throws when the alert, or how it
+   * joined its episode, cannot be read, so the job runs again later. One
+   * that is gone needs nothing more.
    */
   @CaptureSpan()
   public async runCreatedFollowUpJob(data: {
@@ -2323,25 +2435,74 @@ export class Service extends ProjectReferencesService<Model> {
       alertId: data.alertId,
     }));
 
+    /*
+     * Whether a grouping rule set to notify on the episode instead of each
+     * alert grouped it before this run - where it was made, or in an earlier
+     * run of this job - and skipped its own pages and notifications. Not
+     * when it joined such a rule's episode another way: the server that
+     * made it paged it then, and the job pages it too (#13540).
+     */
+    const suppressingGroupingRule: AlertGroupingRule | null =
+      await this.readSuppressingGroupingRule(createdItem);
+
     if (data.isTakeOver) {
       await this.takeOverCreated({
         createdItem: createdItem,
         context: data.context,
         steps: data.steps,
         opensChannels: opensChannels,
+        suppressingGroupingRule: suppressingGroupingRule,
       });
       return;
     }
 
     const context: AlertCreatedFollowUpContext =
       this.readCreatedFollowUpContext(data.context);
+    const startingStage: StartingStage = context.startingStage;
+    const steps: CreatedFollowUpSteps = data.steps;
+
+    /*
+     * Its pages, when the server that made it left them to the job: they
+     * failed there (PagingLeftToJob, #13595). Run first, as a take-over runs
+     * them, with what its on-call rules paged there, skipped as grouping
+     * decided: only what has not run is paged, and only the entries its feed
+     * lacks are written. A run of them that fails throws, and the job runs
+     * again from them - but on its last attempt, when the rest goes on
+     * without them (runLeft).
+     */
+    const pagingLeft: JSONObject | null = steps.getLeft(PAGING_STEP);
+
+    if (pagingLeft) {
+      const onCallRulesPaging: OnCallRulesPaging =
+        PagingLeftToJob.fromJSON(pagingLeft);
+
+      await steps.runLeft(PAGING_STEP, async () => {
+        await OnCallPageTiming.runAsRecordIsCreated(
+          { recordCreatedAt: createdItem.createdAt },
+          (): Promise<void> => {
+            return this.executeAlertOnCallDutyPoliciesAsync(
+              createdItem,
+              startingStage,
+              onCallRulesPaging,
+              suppressingGroupingRule
+                ? {
+                    suppress: true,
+                    ruleName: suppressingGroupingRule.name || undefined,
+                  }
+                : undefined,
+            );
+          },
+        );
+      });
+    }
 
     await this.followUpCreated({
       createdItem: createdItem,
-      startingStage: context.startingStage,
+      startingStage: startingStage,
       feedStartsAt: context.feedStartsAt,
-      steps: data.steps,
+      steps: steps,
       opensChannels: opensChannels,
+      suppressNotifications: Boolean(suppressingGroupingRule),
     });
   }
 
@@ -2360,12 +2521,24 @@ export class Service extends ProjectReferencesService<Model> {
    *     upstream cause it has (MonitorCreateAdditions, #12533), and is
    *     skipped when that server told the job it was in;
    *   - runbooks start only when no rule started one for it;
+   *   - its on-call rules page what they paged where it was made, when
+   *     that server told the job (OnCallRulesPagingOfCreate, #13626):
+   *     worked out again, they would find the policies they added on the
+   *     alert already, page one they held right away, and write their
+   *     entry twice. They are worked out only when nothing was kept, and
+   *     what they page is kept for a later run;
    *   - its on-call policies were claimed before any was paged, so only
    *     those that have not run for it are paged (OnCallPoliciesStart). A
    *     failed paging step is not done: it throws, and the job runs again
-   *     from it;
+   *     from it. The entry that says a grouping rule skipped its pages is
+   *     written unless its feed has it, as one that failed throws too
+   *     (#13540) - and so is the one that says nobody was paged, for an
+   *     alert created already acknowledged or resolved (#13554);
    *   - its incident rules leave an alert linked to an incident alone, and
-   *     grouping one that has an episode.
+   *     grouping one that has an episode. Whether the rule that grouped it
+   *     skips the alert's own pages, and the rule's name its feed gives
+   *     then, are read with the alert (#13529) - from how it joined its
+   *     episode, which grouping alone names the rule of (#13540).
    *
    * Then the rest of its steps, as the job always runs them.
    */
@@ -2376,6 +2549,13 @@ export class Service extends ProjectReferencesService<Model> {
     steps: CreatedFollowUpSteps;
     // False when it was resolved by the time the job ran: no channel then.
     opensChannels?: boolean | undefined;
+    /*
+     * The grouping rule that grouped it before this run and notifies on the
+     * episode instead of each alert (readSuppressingGroupingRule): null when
+     * none did, though a person, an API key or a workflow may have put it
+     * in such a rule's episode (#13540).
+     */
+    suppressingGroupingRule: AlertGroupingRule | null;
   }): Promise<void> {
     const createdItem: Model = data.createdItem;
     const steps: CreatedFollowUpSteps = data.steps;
@@ -2472,12 +2652,6 @@ export class Service extends ProjectReferencesService<Model> {
           logAttributes,
         );
       }
-
-      // Its owners are in: their "Alert Created" notification may go out.
-      await this.releaseCreatedNotificationHeldForOwners({
-        alert: createdItem,
-        heldAt: createdItem.createdNotificationHeldAt,
-      });
     });
 
     await steps.run("label rules", async () => {
@@ -2518,24 +2692,90 @@ export class Service extends ProjectReferencesService<Model> {
     });
 
     /*
-     * Its on-call rules first, which say what it pages, then the pages, as
-     * where it was made: one step, so a later run of the job works out the
-     * rules' paging again. Not caught: a paging step that fails throws, and
-     * the job runs again from it, paging only what has not run.
+     * Grouped before this run - by the server that made it, which stopped
+     * before its pages, or by an earlier run of this job - the alert gets no
+     * answer from grouping now: the step below is done, or finds it in its
+     * episode. What grouping kept says what it decided: the membership it
+     * made names the rule it matched, so whether that rule notifies on the
+     * episode instead of each alert, and its name for the feed entry that
+     * says why the alert's pages were skipped, are read from it (#13529).
+     * An alert a person, an API key or a workflow put in such a rule's
+     * episode before grouping got to it was not grouped by the rule: grouping
+     * finds it in its episode and skips nothing, where it was made as here
+     * (#13540).
      */
-    await steps.run("paging", async () => {
-      let onCallRulesPaging: OnCallRulesPaging = getNoOnCallRulesPaging();
+    let suppressAlertNotifications: boolean = Boolean(
+      data.suppressingGroupingRule,
+    );
+    let suppressedByRuleName: string | undefined =
+      data.suppressingGroupingRule?.name || undefined;
 
-      try {
-        onCallRulesPaging =
-          (await AlertOnCallRuleEngineService.applyRulesToAlert(createdItem)) ||
-          onCallRulesPaging;
-      } catch (error) {
-        logger.error(
-          `Apply alert on-call rules failed in AlertService.takeOverCreated: ${error}`,
-          logAttributes,
-        );
+    await steps.run("grouping", async () => {
+      if (isOngoing) {
+        try {
+          const groupingResult: GroupingResult =
+            await AlertGroupingEngineService.processAlert(createdItem, {
+              mayOpenEpisode: StartingStageUtil.pagesOnCall(startingStage),
+            });
+
+          if (
+            groupingResult.grouped &&
+            groupingResult.suppressAlertNotifications
+          ) {
+            suppressAlertNotifications = true;
+            suppressedByRuleName = groupingResult.matchedRuleName;
+          }
+        } catch (error) {
+          logger.error(
+            `Alert grouping failed in AlertService.takeOverCreated: ${error}`,
+            logAttributes,
+          );
+        }
       }
+
+      // Its owners are in and grouping has decided suppression.
+      await this.releaseCreatedNotificationHeldForOwners({
+        alert: createdItem,
+        heldAt: createdItem.createdNotificationHeldAt,
+        suppressNotification: suppressAlertNotifications,
+      });
+    });
+
+    /*
+     * Its on-call rules first, which say what it pages, then the pages, as
+     * where it was made, in one step. Not caught: a paging step that fails
+     * throws, and the job runs again from it, paging only what has not run.
+     *
+     * What the rules page is what they paged where it was made, when that
+     * server got as far as them and told the job - or as an earlier run of
+     * this job worked it out. Worked out again, they would find the policies
+     * they added on the alert already: one they held until working hours, or
+     * for OneUptime AI, would page right away, and their entries would be
+     * written twice. So they are worked out only when nothing was kept, and
+     * what they page is kept (OnCallRulesPagingOfCreate, #13626).
+     */
+    await steps.run(PAGING_STEP, async () => {
+      const onCallRulesPaging: OnCallRulesPaging =
+        await OnCallRulesPagingOfCreate.getForTakeOver({
+          steps: steps,
+          record: createdItem,
+          workOut: async (): Promise<OnCallRulesPaging> => {
+            try {
+              return (
+                (await AlertOnCallRuleEngineService.applyRulesToAlert(
+                  createdItem,
+                )) || getNoOnCallRulesPaging()
+              );
+            } catch (error) {
+              logger.error(
+                `Apply alert on-call rules failed in AlertService.takeOverCreated: ${error}`,
+                logAttributes,
+              );
+
+              return getNoOnCallRulesPaging();
+            }
+          },
+        });
 
       // Many records opening at once look like an outage (AiFirstResponder).
       if (createdItem.projectId && isOngoing) {
@@ -2551,6 +2791,12 @@ export class Service extends ProjectReferencesService<Model> {
             createdItem,
             startingStage,
             onCallRulesPaging,
+            suppressAlertNotifications
+              ? {
+                  suppress: true,
+                  ruleName: suppressedByRuleName,
+                }
+              : undefined,
           );
         },
       );
@@ -2572,29 +2818,13 @@ export class Service extends ProjectReferencesService<Model> {
       }
     });
 
-    await steps.run("grouping", async () => {
-      if (!isOngoing) {
-        return;
-      }
-
-      try {
-        await AlertGroupingEngineService.processAlert(createdItem, {
-          mayOpenEpisode: StartingStageUtil.pagesOnCall(startingStage),
-        });
-      } catch (error) {
-        logger.error(
-          `Alert grouping failed in AlertService.takeOverCreated: ${error}`,
-          logAttributes,
-        );
-      }
-    });
-
     await this.followUpCreated({
       createdItem: createdItem,
       startingStage: startingStage,
       feedStartsAt: context.feedStartsAt,
       steps: steps,
       opensChannels: data.opensChannels,
+      suppressNotifications: suppressAlertNotifications,
     });
   }
 
@@ -2655,6 +2885,7 @@ export class Service extends ProjectReferencesService<Model> {
   private async releaseCreatedNotificationHeldForOwners(data: {
     alert: Model;
     heldAt: Date | undefined;
+    suppressNotification?: boolean | undefined;
   }): Promise<void> {
     // Without the hold's time the write could match an alert the job took.
     if (!data.heldAt) {
@@ -2665,7 +2896,7 @@ export class Service extends ProjectReferencesService<Model> {
       await this.compareAndSetColumnsByIdWithoutHooks({
         id: data.alert.id!,
         data: {
-          isOwnerNotifiedOfAlertCreation: false,
+          isOwnerNotifiedOfAlertCreation: Boolean(data.suppressNotification),
           createdNotificationHeldAt: null as unknown as Date,
         },
         expectedData: {
@@ -2796,6 +3027,37 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * Whether the alert's feed says already that a grouping rule skipped its
+   * pages: asked by a run of its paging that finds its on-call start
+   * claimed by an earlier one, which may have stopped - or failed to write
+   * the entry - between the two (#13540). Its own on-call entries are read,
+   * by the entry's title. Throws on a failed read: the follow-up job runs
+   * the step again.
+   */
+  private async hasNotificationsSuppressedFeedItem(
+    alert: Model,
+  ): Promise<boolean> {
+    return Boolean(
+      await AlertFeedService.findOneBy({
+        query: {
+          alertId: alert.id!,
+          projectId: alert.projectId!,
+          alertFeedEventType: AlertFeedEventType.OnCallPolicy,
+          feedInfoInMarkdown: QueryHelper.search(
+            NOTIFICATIONS_SUPPRESSED_FEED_TITLE,
+          ),
+        },
+        select: {
+          _id: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      }),
+    );
+  }
+
+  /*
    * Creates the alert's own channels and adds its people to them. Hands back
    * who could not be added, for the channels to be told after "Alert
    * Created".
@@ -2853,12 +3115,17 @@ export class Service extends ProjectReferencesService<Model> {
    * and Mattermost channels as the message that announces it - ahead of the
    * messages its create held back until it (WorkspaceCreatedMessageFirst).
    * Filed at `postedAt` when given - when the alert's feed starts - so it is
-   * the first line of the feed whenever it is written.
+   * the first line of the feed whenever it is written. Posted to none when
+   * `suppressWorkspaceNotification` says a grouping rule set to notify on
+   * the episode instead of each alert grouped it (followUpCreated): not
+   * whenever its episode's rule is set so, as a person, an API key or a
+   * workflow may have put it there (#13540).
    */
   @CaptureSpan()
   private async createAlertFeedAsync(
     alertId: ObjectID,
     postedAt?: Date | undefined,
+    suppressWorkspaceNotification?: boolean | undefined,
   ): Promise<void> {
     try {
       // Get alert data for feed creation
@@ -2983,11 +3250,16 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
      `;
       }
 
+      const shouldSuppressWorkspaceNotification: boolean =
+        suppressWorkspaceNotification === true;
+
       const alertCreateMessageBlocks: Array<MessageBlocksByWorkspaceType> =
-        await AlertWorkspaceMessages.getAlertCreateMessageBlocks({
-          alertId: alert.id!,
-          projectId: alert.projectId!,
-        });
+        shouldSuppressWorkspaceNotification
+          ? []
+          : await AlertWorkspaceMessages.getAlertCreateMessageBlocks({
+              alertId: alert.id!,
+              projectId: alert.projectId!,
+            });
 
       await AlertFeedService.createAlertFeedItem({
         alertId: alert.id!,
@@ -2997,15 +3269,19 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
         feedInfoInMarkdown: feedInfoInMarkdown,
         userId: createdByUserId || undefined,
         ...(postedAt ? { postedAt: postedAt } : {}),
-        workspaceNotification: {
-          appendMessageBlocks: alertCreateMessageBlocks,
-          sendWorkspaceNotification: true,
-          announcesRecord: true,
-          keepPostsAs: WorkspaceLiveMessageKey.forRecordAnnouncement(
-            WorkspaceLiveMessageAnnouncementRecordType.Alert,
-            alert.id!,
-          ),
-        },
+        ...(shouldSuppressWorkspaceNotification
+          ? {}
+          : {
+              workspaceNotification: {
+                appendMessageBlocks: alertCreateMessageBlocks,
+                sendWorkspaceNotification: true,
+                announcesRecord: true,
+                keepPostsAs: WorkspaceLiveMessageKey.forRecordAnnouncement(
+                  WorkspaceLiveMessageAnnouncementRecordType.Alert,
+                  alert.id!,
+                ),
+              },
+            }),
       });
     } catch (error) {
       logger.error(`Error in createAlertFeedAsync: ${error}`, {
@@ -3064,6 +3340,10 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
     createdItem: Model,
     startingStage: StartingStage,
     paging: OnCallRulesPaging = getNoOnCallRulesPaging(),
+    suppression?: {
+      suppress: boolean;
+      ruleName?: string | undefined;
+    },
   ): Promise<void> {
     const pagingHolds: Map<string, OnCallRulePagingHold> = paging.holds;
 
@@ -3090,20 +3370,60 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
       });
 
       if (!StartingStageUtil.pagesOnCall(startingStage)) {
-        // Its feed said so when they were first started.
-        if (started.startedBefore) {
-          return;
-        }
+        const notRunRecord: OnCallNotRunRecord = { alertId: createdItem.id! };
 
-        await OnCallNotRunOnCreate.createFeedItem({
-          record: { alertId: createdItem.id! },
-          projectId: createdItem.projectId!,
-          stage: startingStage,
-          policies: [
-            ...responderPolicies,
-            ...OnCallObserverPaging.toPolicies(paging.observerPolicyIds),
-          ],
-        });
+        /*
+         * Its feed says so, once (#13554). The start is claimed before the
+         * line is written, so a run that finds it claimed comes after one
+         * that may have stopped - or failed to write the line - in
+         * between: it writes the line unless the feed has it. A write that
+         * fails throws, and the follow-up job runs this step again.
+         */
+        if (
+          !started.startedBefore ||
+          !(await OnCallNotRunOnCreate.hasFeedItem({
+            record: notRunRecord,
+            projectId: createdItem.projectId!,
+          }))
+        ) {
+          await OnCallNotRunOnCreate.createFeedItem({
+            record: notRunRecord,
+            projectId: createdItem.projectId!,
+            stage: startingStage,
+            policies: [
+              ...responderPolicies,
+              ...OnCallObserverPaging.toPolicies(paging.observerPolicyIds),
+            ],
+          });
+        }
+        return;
+      }
+
+      if (suppression?.suppress) {
+        /*
+         * Its feed says why nobody was paged, once (#13540). The start is
+         * claimed before the entry is written, so a run that finds it
+         * claimed comes after one that may have stopped - or failed to
+         * write the entry - in between: it writes the entry unless the feed
+         * has it. A write that fails throws, and the follow-up job runs this
+         * step again.
+         */
+        if (
+          !started.startedBefore ||
+          !(await this.hasNotificationsSuppressedFeedItem(createdItem))
+        ) {
+          const ruleLabel: string =
+            suppression.ruleName || "Alert Grouping Rule";
+          await AlertFeedService.createAlertFeedItem({
+            alertId: createdItem.id!,
+            projectId: createdItem.projectId!,
+            alertFeedEventType: AlertFeedEventType.OnCallPolicy,
+            displayColor: Gray500,
+            feedInfoInMarkdown:
+              mdText`🔕 **${NOTIFICATIONS_SUPPRESSED_FEED_TITLE}** — On-call paging and individual alert notifications were skipped because grouping rule **${ruleLabel}** grouped this alert into an episode.`.toString(),
+            throwIfNotWritten: true,
+          });
+        }
         return;
       }
 
@@ -3994,12 +4314,14 @@ ${alertSeverity.name}
   ): Promise<boolean> {
     const alertCount: PositiveNumber = await this.countBy({
       query: {
+        projectId: proojectId,
         monitorId: monitorId,
         currentAlertStateId: QueryHelper.any(
           await AlertStateService.getUnresolvedAlertStateIds(proojectId),
         ),
         isCreatedAutomatically: false,
       },
+      upTo: 1,
       props: {
         isRoot: true,
       },

@@ -1,5 +1,6 @@
 import ProjectAPI from "../../../Server/API/ProjectAPI";
 import MasterAdminAuthorization from "../../../Server/Middleware/MasterAdminAuthorization";
+import * as MasterAdminUser from "../../../Server/Middleware/MasterAdminUser";
 import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import ProjectService from "../../../Server/Services/ProjectService";
@@ -494,6 +495,24 @@ describe("PUT /project/:id/admin-change-plan", () => {
 
       await callRoute();
 
+      expect(info).toHaveBeenCalledWith(
+        `Plan for project ${projectId.toString()} changed from price_free_month to price_growth_year by master admin ${adminUserId.toString()}`,
+      );
+    });
+
+    it("resolves the acting master admin through the shared MasterAdminUser helper", async () => {
+      const adminUserId: ObjectID = ObjectID.generate();
+      const info: jest.SpyInstance = jest
+        .spyOn(logger, "info")
+        .mockImplementation(() => {});
+      const readSpy: jest.SpyInstance = jest
+        .spyOn(MasterAdminUser, "readMasterAdminUserId")
+        .mockReturnValue(adminUserId);
+
+      await callRoute();
+
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(readSpy).toHaveBeenCalledWith(mockRequest);
       expect(info).toHaveBeenCalledWith(
         `Plan for project ${projectId.toString()} changed from price_free_month to price_growth_year by master admin ${adminUserId.toString()}`,
       );

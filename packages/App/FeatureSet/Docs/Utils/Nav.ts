@@ -842,6 +842,10 @@ const DocsNav: NavGroup[] = [
         url: "/docs/telemetry/hosts",
       },
       {
+        title: "Hosts Without an Agent",
+        url: "/docs/telemetry/hosts-agentless",
+      },
+      {
         title: "Host OpenTelemetry Collector",
         url: "/docs/telemetry/host-otel-collector",
       },

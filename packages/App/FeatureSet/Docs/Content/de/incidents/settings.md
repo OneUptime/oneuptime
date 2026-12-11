@@ -680,7 +680,7 @@ Auch eine Eigentümerregel für Vorfälle kann Teams gehören: **Zuständige Tea
 
 **Vorfälle → Regeln → Gruppierungsregeln** (`/dashboard/{projectId}/incidents/settings/grouping-rules`) fasst zusammengehörige Vorfälle zu einer Episode zusammen. Fällt eine Datenbank aus und öffnen 20 Monitore binnen fünf Minuten Vorfälle, kann eine Regel alle 20 in eine Episode legen, die Ihr Team gemeinsam bestätigt und behebt. **Warnungen → Regeln → Gruppierungsregeln** tut dasselbe für Warnungen.
 
-**Mit einer Vorlage beginnen.** Ein Projekt ohne Gruppierungsregeln sieht anstelle der leeren Liste sechs vorgefertigte Regeln; sobald es Regeln gibt, öffnet **Aus Vorlage erstellen** auf der Karte dieselben sechs. **Regel hinzufügen** speichert eine mit einem Klick – aktiviert, am Ende der Liste und für jeden neuen Vorfall geltend. Bearbeiten Sie sie danach wie jede andere Regel.
+**Mit einer Vorlage beginnen.** Ein Projekt ohne Gruppierungsregeln sieht anstelle der leeren Liste sieben vorgefertigte Regeln; sobald es Regeln gibt, öffnet **Aus Vorlage erstellen** auf der Karte dieselben sieben. **Regel hinzufügen** speichert eine mit einem Klick – aktiviert, am Ende der Liste und für jeden neuen Vorfall geltend. Bearbeiten Sie sie danach wie jede andere Regel.
 
 | Vorlage                                         | Gruppiert                                                    | Zeitfenster |
 | ----------------------------------------------- | ------------------------------------------------------------ | ----------- |
@@ -690,6 +690,7 @@ Auch eine Eigentümerregel für Vorfälle kann Teams gehören: **Zuständige Tea
 | **Vorfälle verbundener Dienste gruppieren** | Eine Episode für Dienste, die sich auf der Dienstkarte gegenseitig aufrufen | 30 Minuten  |
 | **Vorfälle nach Schweregrad gruppieren**        | Eine Episode pro Schweregrad                                 | 30 Minuten  |
 | **Wiederholungen desselben Vorfalls gruppieren** | Eine Episode pro Vorfalltitel, Zahlen und Groß-/Kleinschreibung ignoriert | 1 Stunde |
+| **Flappende Vorfälle zusammenführen** | Eine Episode pro Monitor mit 10 Minuten Behebungsverzögerung und 30 Minuten Wiederöffnungsfenster | 30 Minuten |
 
 **Oder zwei Fragen beantworten.** **Eigene Regel erstellen** oder die Erstellen-Schaltfläche der Karte öffnet ein Formular, das als funktionierende Regel beginnt:
 

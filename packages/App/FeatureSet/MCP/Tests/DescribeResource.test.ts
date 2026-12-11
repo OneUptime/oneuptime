@@ -78,8 +78,15 @@ interface Description {
   fields: Record<string, DescribedField>;
 }
 
-// What a resource's largest answer may cost an agent: 6,000 tokens.
-const MAX_DESCRIPTION_BYTES: number = 24_000;
+/*
+ * What a resource's largest answer may cost an agent: 7,000 tokens. Host
+ * answers with the most fields (110). The fields its agentless collection
+ * added (#13586) cost about 4,300 bytes and took it to 26,509, over the
+ * 24,000 this was. Saying less would mean leaving out fields the API reads
+ * and filters on, so the budget went up instead, which leaves Host room for
+ * about seven more fields.
+ */
+const MAX_DESCRIPTION_BYTES: number = 28_000;
 
 const A_UUID: string = "5f0e8e3a-1f24-4a2f-9e4c-2b1d3c4e5f60";
 const A_TIME: string = "2026-07-01T00:00:00.000Z";

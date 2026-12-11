@@ -173,6 +173,8 @@ import XcpNgPoolOwnerTeamService from "./XcpNgPoolOwnerTeamService";
 import XcpNgPoolOwnerUserService from "./XcpNgPoolOwnerUserService";
 import XcpNgConnectionService from "./XcpNgConnectionService";
 import XcpNgConnectionTestService from "./XcpNgConnectionTestService";
+import HostCredentialProfileService from "./HostCredentialProfileService";
+import HostConnectionTestService from "./HostConnectionTestService";
 import DatabaseServerService from "./DatabaseServerService";
 import DatabaseServerEndpointService from "./DatabaseServerEndpointService";
 import DatabaseServerLabelRuleService from "./DatabaseServerLabelRuleService";
@@ -901,6 +903,8 @@ const services: Array<BaseService> = [
   XcpNgPoolOwnerUserService,
   XcpNgConnectionService,
   XcpNgConnectionTestService,
+  HostCredentialProfileService,
+  HostConnectionTestService,
   VMwareVCenterService,
   VMwareResourceService,
   VMwareVCenterLabelRuleService,

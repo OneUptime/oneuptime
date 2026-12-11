@@ -21,7 +21,7 @@ host: oneuptime.example.com
 scale: small
 ```
 
-`scale` はすべての Pod とボリュームの大きさを決めます。`small` は各サービスの Pod を一つずつ動かし、一つのチームや試用向けです。`medium` は各サービスを二つずつ、オートスケーリング付きで動かし、本番向けです。`scale: auto` では、チャートがクラスターのノードを見て二つのうちどちらかを選びます。それぞれが保持できるテレメトリの量は [サイジング](/docs/installation/sizing) にあります。`scale` がない場合、各サービスは CPU とメモリの少ない Pod を一つ動かし、インストール時のメモに、それで足りないものが表示されます。
+`scale` はすべての Pod とボリュームの大きさを決めます。`small` は各サービスの Pod を一つずつ動かし、一つのチームや試用向けです。`medium` は各サービスを二つずつ、オートスケーリング付きで動かし、本番向けです。`scale: auto` では、チャートがクラスターのノードを見て二つのうちどちらかを選びます。それぞれが保持できるテレメトリの量は [サイジング](/docs/installation/sizing) にあります。`scale` がない場合、各サービスは CPU とメモリの少ない Pod を一つ動かし、インストール時のメモに、それで足りないものが表示されます。あるいは、スクリプトにクラスターを読み取らせて `values.yaml` を書かせることもできます。[または configure.sh に書かせる](#または-configuresh-に書かせる)を参照してください。
 
 次にチャートをインストールします:
 
@@ -33,6 +33,38 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 **うまくいったかどうか:** `kubectl get pods` がすべての Pod を `Running` と表示し、そのアドレスで OneUptime が開けば完了です。その先は [セルフホスティングガイド](/docs/installation/self-hosting-guide) に続きます: HTTPS、管理者アカウント、そしてメール、SMS、電話。
 
 クラスターの中から確かめるには、`helm test my-oneuptime --logs` を実行します。OneUptime に自身のどこが悪いかを尋ね、たとえば接続できないデータベースや失敗したマイグレーションなど、各問題をその直し方とともに表示します。新しいサーバーでまだ済んでいないセットアップ手順 (メールや HTTPS など) は一覧に出ますが、それでテストが失敗することはありません。
+
+### または configure.sh に書かせる
+
+`configure.sh` はクラスターを読み取り、Docker Compose インストーラーと同じ質問をして、チャート用のコメント付き `values.yaml` を書き出します:
+
+```bash
+curl -fsSLO https://helm-chart.oneuptime.com/configure.sh
+bash configure.sh
+```
+
+尋ねるのは、利用者が開くアドレス、OneUptime への到達方法（チャート自身のロードバランサー、既存の ingress コントローラー、Gateway、または各ノードのポート）、HTTPS の終端場所（Let's Encrypt の証明書を使うチャートのゲートウェイ、ingress コントローラー・Gateway・プロキシ、または終端なし）、規模、自前のデータベースの有無、そして GitOps ツールでチャートをインストールするかどうかです。各質問には、読み取ったクラスターに合った回答が既定値として示されます。
+
+`kubectl` の現在のコンテキストにあるクラスターを `kubectl get` で読み取るだけで、クラスターには何も変更を加えません:
+
+- ノード: どのクラウドで動いているか、`scale: auto` がどれを選ぶかを確認するため;
+- `LoadBalancer` Service がアドレスを取得できるかどうか: クラウドのロードバランサー、MetalLB、または Cilium;
+- ingress クラス、Gateway、cert-manager の ClusterIssuer;
+- StorageClass: デフォルトがない場合はその旨を伝え、存在するものを提示します;
+- 名前空間の Pod Security レベル、およびクラスターが OpenShift か GKE Autopilot か;
+- KEDA または CloudNativePG がすでに動いているかどうか;
+- アドレスが何に名前解決されるか。
+
+書き出す値では、OneUptime への到達方法と TLS の終端場所をそれぞれ一語の `exposure` と `tls` で表し、各設定にコメントを付けます。`helm template` でチャートと照合したうえで、その値で OneUptime をインストールする `helm upgrade --install` コマンドを表示します。パスワードは一切尋ねず、ファイルにも書き出しません。自前のデータベースや、`helm template` でチャートをレンダリングする GitOps ツールには Secret が必要なため、初回インストール前に一度実行する `kubectl create secret` コマンドをまとめた `oneuptime-secrets.sh` を書き出します。
+
+CI など質問なしで実行するには、`ONEUPTIME_HOST` とその他の回答を環境変数で指定します。一覧は `bash configure.sh --help` で確認できます:
+
+```bash
+ONEUPTIME_HOST=oneuptime.example.com ONEUPTIME_EXPOSURE=ingress \
+  ONEUPTIME_TLS=external ONEUPTIME_SCALE=medium bash configure.sh
+```
+
+`kubectl` と `helm`、および macOS の `/bin/bash` である bash 3.2 以降が必要です。到達できるクラスターがない場合は、回答のみから値を書き出します。
 
 ### 管理者アカウントを作成する
 

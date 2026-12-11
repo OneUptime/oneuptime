@@ -26,3 +26,14 @@ Usage: {{- $version := include "oneuptime.imageVersion" "docker.io/oneuptime/app
 {{- end -}}
 {{- dict "tag" $tag "major" $major | toJson -}}
 {{- end -}}
+
+{{/*
+The release version an image reference names, "18.4.0", or "" when its tag
+names none ("release", a digest, no tag): "18.4.0", "v18.4.0" and
+"enterprise-18.4.0" are 18.4.0, as oneuptime.imageVersion reads them.
+Usage: {{- $version := include "oneuptime.imageReleaseVersion" "oneuptime/app:18.4.0" }}
+*/}}
+{{- define "oneuptime.imageReleaseVersion" -}}
+{{- $tag := (include "oneuptime.imageVersion" (toString .) | fromJson).tag -}}
+{{- regexFind `^[0-9]+\.[0-9]+\.[0-9]+$` (regexReplaceAll `^[vV]` (trimPrefix "enterprise-" (toString $tag)) "") -}}
+{{- end -}}

@@ -15,7 +15,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { DataSource } from "typeorm";
+import { DataSource, QueryRunner } from "typeorm";
 
 /*
  * A CHANGE TO A SCHEDULE'S LAYERS MADE THROUGH THE API IS HELD ON THE
@@ -191,10 +191,18 @@ describePostgres("a schedule's change held in Postgres", () => {
 
     expect(partial).toHaveLength(1);
 
-    await database.query("SET enable_seqscan = off");
+    /*
+     * enable_seqscan is a setting of the session: it is turned off, planned
+     * under and reset on one connection, not on whichever one the pool
+     * hands each statement (#13524).
+     */
+    const queryRunner: QueryRunner = database.createQueryRunner();
+    await queryRunner.connect();
 
     try {
-      const plan: Array<{ "QUERY PLAN": string }> = await database.query(
+      await queryRunner.query("SET enable_seqscan = off");
+
+      const plan: Array<{ "QUERY PLAN": string }> = await queryRunner.query(
         `EXPLAIN SELECT "_id" FROM "${schema}"."OnCallDutyPolicySchedule" WHERE "rosterRefreshDueAt" <= $1 AND "deletedAt" IS NULL ORDER BY "rosterRefreshDueAt" ASC LIMIT 100`,
         [T0],
       );
@@ -209,7 +217,8 @@ describePostgres("a schedule's change held in Postgres", () => {
         new RegExp(`Index Scan (?:using|on) "?${partial[0]!.indexname}"?`),
       );
     } finally {
-      await database.query("SET enable_seqscan = on");
+      await queryRunner.query("RESET enable_seqscan");
+      await queryRunner.release();
     }
   });
 

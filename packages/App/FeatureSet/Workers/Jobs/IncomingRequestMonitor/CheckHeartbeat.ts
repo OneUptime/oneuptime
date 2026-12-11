@@ -24,6 +24,7 @@ import {
   isNonActionableIngestError,
   logMonitorEvaluationError,
 } from "Common/Server/Utils/Monitor/NonActionableIngestError";
+import IncomingRequestKnownKeyStore from "Common/Server/Utils/Monitor/IncomingRequestKnownKeyStore";
 import IncomingRequestReceivedAtStore from "Common/Server/Utils/Monitor/IncomingRequestReceivedAtStore";
 import MonitorHeartbeatState, {
   HeartbeatKind,
@@ -58,7 +59,8 @@ RunCron(
        * the sweep's ID cursor visits each monitor once. Monitors used to be
        * stamped as they were visited, and queried by that stamp so none was
        * visited twice; the stamp is now written only every few minutes
-       * (stampStatusCheckedAt), so it no longer says who was visited.
+       * (MonitorHeartbeatState.CHECK_STAMP_WRITE_EVERY_SECONDS), so it no
+       * longer says who was visited.
        */
       queries: [
         {
@@ -87,7 +89,6 @@ RunCron(
         // What its last evaluation found (MonitorHeartbeatState).
         currentMonitorStatusId: true,
       },
-      processMonitor: checkHeartBeat,
       onPage: checkHeartbeatPage,
     });
   },
@@ -100,6 +101,20 @@ const checkHeartbeatPage: (
   monitors: Array<Monitor>,
   context: MonitorSweepPageContext,
 ): Promise<void> => {
+  if (monitors.length > 0 && context.isAcquired()) {
+    /*
+     * Keep every enabled Incoming Request monitor's URL key registered as
+     * known at the ingest edge in one pipelined Redis round trip — including
+     * monitors with no Incoming Request time-window criteria (which are
+     * skipped below and never enter IncomingRequestReceivedAtStore).
+     */
+    await IncomingRequestKnownKeyStore.rememberBatch(
+      monitors.map((monitor: Monitor): ObjectID | undefined => {
+        return monitor.incomingRequestSecretKey;
+      }),
+    );
+  }
+
   const monitorsWithSteps: Array<Monitor> = monitors.filter(
     (monitor: Monitor): boolean => {
       if (!monitor.monitorSteps || !monitor.id) {
@@ -115,8 +130,10 @@ const checkHeartbeatPage: (
   }
 
   /*
-   * Pipelined write-fence check across the whole page (1 Redis MGET instead
-   * of N GETs, #11746).
+   * "Monitor Status Check At", as the Dashboard shows it: written at most
+   * every few minutes (MonitorHeartbeatState.CHECK_STAMP_WRITE_EVERY_SECONDS),
+   * single statement without hooks, with a pipelined write-fence check across
+   * the whole page (1 Redis MGET instead of N GETs, #11746).
    */
   const writesDue: Set<string> = await MonitorHeartbeatState.getWritesDueBatch({
     monitorIds: monitorsWithSteps.map((monitor: Monitor): ObjectID => {
@@ -137,6 +154,9 @@ const checkHeartbeatPage: (
     await forEachWithConcurrency<Monitor>({
       items: monitorsToStamp,
       concurrency: MONITOR_SWEEP_CONCURRENCY,
+      shouldStop: (): boolean => {
+        return !context.isAcquired();
+      },
       /*
        * A monitor whose stamp could not be written is not evaluated this
        * sweep, and fails the run (#13052).
@@ -145,9 +165,6 @@ const checkHeartbeatPage: (
       what: "status check time writes",
       isExpected: isNonActionableIngestError,
       work: async (monitor: Monitor): Promise<void> => {
-        if (!context.isAcquired()) {
-          return;
-        }
         await MonitorService.updateColumnsByIdWithoutHooks({
           id: monitor.id!,
           data: {
@@ -199,9 +216,11 @@ const checkHeartbeatPage: (
   }
 
   /*
-   * Pipelined arrival tracking across the page (1 Redis pipeline instead of N
-   * EVAL round trips, #11746). Falls back to per-monitor `track` when mocked
-   * without `trackBatch` in unit tests.
+   * Judge the latest ARRIVAL from IncomingRequestReceivedAtStore, read after
+   * the bookkeeping stamp write above (which can wait on a busy database).
+   * Pipelined across the page (1 Redis pipeline instead of N EVAL round trips,
+   * #11746), falling back to per-monitor `track` when mocked without
+   * `trackBatch` in unit tests.
    */
   const trackInputs: Array<{
     secretKey: ObjectID | undefined;
@@ -267,7 +286,9 @@ const checkHeartbeatPage: (
   });
 
   /*
-   * Pipelined skip check across the page (1 Redis MGET instead of N GETs, #11746).
+   * Evaluated only once a heartbeat window can have turned
+   * (MonitorHeartbeatState.canSkipEvaluationBatch): pipelined skip check
+   * across the page (1 Redis MGET instead of N GETs, #11746).
    */
   const skippableIds: Set<string> =
     await MonitorHeartbeatState.canSkipEvaluationBatch({
@@ -384,6 +405,9 @@ const checkHeartbeatPage: (
   }>({
     items: dueCandidates,
     concurrency: MONITOR_SWEEP_CONCURRENCY,
+    shouldStop: (): boolean => {
+      return !context.isAcquired();
+    },
     /*
      * A monitor whose evaluation failed fails the run, once the others were
      * evaluated (#13052); one refused because it stopped being monitored
@@ -396,9 +420,6 @@ const checkHeartbeatPage: (
       monitor: Monitor;
       request: IncomingMonitorRequest;
     }): Promise<void> => {
-      if (!context.isAcquired()) {
-        return;
-      }
       logger.debug(
         `Processing incoming request monitor: ${candidate.monitor.id?.toString()}`,
       );
@@ -417,186 +438,6 @@ const checkHeartbeatPage: (
         attributes: { projectId: candidate.monitor.projectId?.toString() },
       });
     },
-  });
-};
-
-const checkHeartBeat: (monitor: Monitor) => Promise<void> = async (
-  monitor: Monitor,
-): Promise<void> => {
-  try {
-    logger.debug(
-      `Processing incoming request monitor: ${monitor.id?.toString()}`,
-    );
-
-    if (!monitor.monitorSteps) {
-      logger.debug("Monitor has no steps. Skipping...");
-      return;
-    }
-
-    await stampStatusCheckedAt(monitor);
-
-    const processRequest: boolean = shouldProcessRequest(monitor);
-
-    logger.debug(
-      `Monitor: ${monitor.id} should process request: ${processRequest}`,
-    );
-
-    if (!processRequest) {
-      return;
-    }
-
-    /*
-     * The request as the sender sent it, never the copy people read: that
-     * one is cut, and a filter on the body or on a header needs what came.
-     * A monitor no request has reached has none, and is judged on when it
-     * was made and on the arrivals the store has (below).
-     */
-    const latestRequest: IncomingMonitorRequest | undefined =
-      monitor.incomingMonitorRequestAsReceived || undefined;
-
-    /*
-     * Judge the latest ARRIVAL, not the last heartbeat a Telemetry worker
-     * happened to persist. The persisted time trails arrivals by however far
-     * behind the queue is, and coalescing can drop a monitor's newer requests
-     * altogether, so judging it alone flipped every heartbeat monitor Offline
-     * whenever the queue fell more than the window behind - while every
-     * sender was still getting 2xx. The store has every arrival the endpoint
-     * saw; the persisted time is only the floor (and the fallback when Redis
-     * is unavailable).
-     *
-     * Read here, after the bookkeeping write above: that write can wait on a
-     * busy database (behind a migration's lock, say) for minutes, and the
-     * arrivals recorded during the wait are in the store, not in the page
-     * this monitor was loaded with before it. This call also registers the
-     * monitor's secret key, which is what lets the endpoint record arrivals
-     * for it.
-     */
-    const latestReceivedAt: Date = await IncomingRequestReceivedAtStore.track({
-      secretKey: monitor.incomingRequestSecretKey,
-      receivedAt:
-        latestRequest?.incomingRequestReceivedAt || monitor.createdAt!,
-    });
-
-    const checkedAt: Date = OneUptimeDate.getCurrentDate();
-
-    const incomingRequest: IncomingMonitorRequest = {
-      ...(latestRequest || {}),
-      incomingRequestReceivedAt:
-        IncomingRequestReceivedAtStore.getReceivedAtAsOf(
-          latestReceivedAt,
-          checkedAt,
-        ),
-      onlyCheckForIncomingRequestReceivedAt: true,
-      monitorId: monitor.id!,
-      projectId: monitor.projectId!,
-      checkedAt: checkedAt,
-    };
-
-    /*
-     * Evaluated only once a heartbeat window can have turned: a monitor
-     * whose latest request was already evaluated - against these criteria,
-     * at this status - and whose shortest "received in N minutes" window
-     * has not passed since would be judged exactly as it was
-     * (MonitorHeartbeatState.canSkipEvaluation). Every sweep after the
-     * window has passed evaluates it, as before, and so does a new request.
-     */
-    if (
-      await MonitorHeartbeatState.canSkipEvaluation({
-        kind: HeartbeatKind.IncomingRequest,
-        monitorId: monitor.id!,
-        receivedAt: incomingRequest.incomingRequestReceivedAt,
-        monitorSteps: monitor.monitorSteps,
-        monitorStatusId: monitor.currentMonitorStatusId,
-        now: checkedAt,
-      })
-    ) {
-      logger.debug(
-        `Incoming request monitor ${monitor.id?.toString()}: its latest request was evaluated and no heartbeat window has passed since. Skipping.`,
-      );
-      return;
-    }
-
-    if (
-      isWithinArrivalStoreGrace({
-        monitorSteps: monitor.monitorSteps,
-        receivedAt: incomingRequest.incomingRequestReceivedAt,
-        checkedAt: checkedAt,
-        keepingSince:
-          await IncomingRequestReceivedAtStore.getKeepingSince(checkedAt),
-      })
-    ) {
-      logger.debug(
-        `Incoming request monitor ${monitor.id?.toString()}: the arrival store has kept arrivals for less than its heartbeat window, and none from it. Skipping.`,
-      );
-      return;
-    }
-
-    if (
-      await isWithinReceivingOutageGrace({
-        monitorSteps: monitor.monitorSteps,
-        receivedAt: incomingRequest.incomingRequestReceivedAt,
-        checkedAt: checkedAt,
-      })
-    ) {
-      logger.debug(
-        `Incoming request monitor ${monitor.id?.toString()}: within OneUptime receiving-outage grace window. Skipping.`,
-      );
-      return;
-    }
-
-    logger.debug(
-      `Processing incoming request monitor: ${monitor.id?.toString()}`,
-    );
-
-    await MonitorResourceUtil.monitorResource(incomingRequest);
-
-    logger.debug(
-      `Processed incoming request monitor: ${monitor.id?.toString()}`,
-    );
-  } catch (error) {
-    /*
-     * A monitor paused, archived or disabled since the sweep read it is
-     * refused, as expected: logged at debug, and the sweep goes on
-     * (logMonitorEvaluationError, issue #8069).
-     */
-    logMonitorEvaluationError({
-      error: error,
-      message: `Error while processing incoming request monitor: ${monitor.id?.toString()}`,
-      attributes: { projectId: monitor.projectId?.toString() },
-    });
-  }
-};
-
-/*
- * "Monitor Status Check At", as the Dashboard shows it: written for every
- * monitor every 30 seconds, it was a Monitor row write per monitor per
- * sweep (single statement, no hooks). Now at most every few minutes
- * (MonitorHeartbeatState.CHECK_STAMP_WRITE_EVERY_SECONDS) - a request the
- * monitor receives also writes it, with the request.
- */
-const stampStatusCheckedAt: (monitor: Monitor) => Promise<void> = async (
-  monitor: Monitor,
-): Promise<void> => {
-  if (
-    !(await MonitorHeartbeatState.isWriteDue({
-      monitorId: monitor.id!,
-      write: HeartbeatWrite.IncomingRequestCheck,
-    }))
-  ) {
-    return;
-  }
-
-  await MonitorService.updateColumnsByIdWithoutHooks({
-    id: monitor.id!,
-    data: {
-      incomingRequestMonitorHeartbeatCheckedAt: OneUptimeDate.getCurrentDate(),
-    },
-  });
-
-  await MonitorHeartbeatState.markWritten({
-    monitorId: monitor.id!,
-    write: HeartbeatWrite.IncomingRequestCheck,
-    everySeconds: MonitorHeartbeatState.CHECK_STAMP_WRITE_EVERY_SECONDS,
   });
 };
 
@@ -706,7 +547,7 @@ async function isWithinReceivingOutageGrace(data: {
   monitorSteps: MonitorSteps | undefined;
   receivedAt: Date | undefined;
   checkedAt: Date;
-  getSilenceCutoff?: (silenceInMinutes: number) => Promise<Date>;
+  getSilenceCutoff: (silenceInMinutes: number) => Promise<Date>;
 }): Promise<boolean> {
   if (!data.receivedAt) {
     return false;
@@ -715,12 +556,7 @@ async function isWithinReceivingOutageGrace(data: {
   const windowMinutes: number = getShortestHeartbeatWindowMinutes(
     data.monitorSteps,
   );
-  const cutoff: Date = data.getSilenceCutoff
-    ? await data.getSilenceCutoff(windowMinutes)
-    : await ReceivingCoverage.getSilenceCutoff({
-        silenceInMinutes: windowMinutes,
-        now: data.checkedAt,
-      });
+  const cutoff: Date = await data.getSilenceCutoff(windowMinutes);
 
   const wallCutoffMs: number =
     data.checkedAt.getTime() - windowMinutes * 60_000;

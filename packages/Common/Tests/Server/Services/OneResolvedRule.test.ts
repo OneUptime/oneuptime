@@ -136,30 +136,41 @@ function idOf(query: unknown): string {
  * list (findBy), one by id (findOneById, findOneBy({_id})) or the resolved
  * state (findOneBy({ isResolvedState: true })).
  */
+// A service's state reads, as serveStates stands them in.
+interface StateReads<T> {
+  findBy: (findBy: { query?: Record<string, unknown> }) => Promise<Array<T>>;
+  findOneBy: (findOneBy: {
+    query: Record<string, unknown>;
+  }) => Promise<T | null>;
+  findOneById: (findOneById: { id: ObjectID | string }) => Promise<T | null>;
+}
+
 function serveStates<T extends IncidentState | AlertState>(
   service: unknown,
   modelType: { new (): T },
 ): void {
-  const target: Record<string, unknown> = service as Record<string, unknown>;
+  const target: StateReads<T> = service as StateReads<T>;
 
   jest
-    .spyOn(target as never, "findBy" as never)
-    .mockImplementation((async (findBy: {
-      query?: Record<string, unknown>;
-    }): Promise<Array<T>> => {
-      const query: Record<string, unknown> = findBy?.query || {};
-      return STATES.filter((row: StateRow): boolean => {
-        if (query["isResolvedState"] === true) {
-          return Boolean(row.isResolvedState);
-        }
-        if (query["isResolvedState"] === false) {
-          return !row.isResolvedState;
-        }
-        return true;
-      }).map((row: StateRow): T => {
-        return toModel(modelType, row);
-      });
-    }) as never);
+    .spyOn(target, "findBy")
+    .mockImplementation(
+      async (findBy: {
+        query?: Record<string, unknown>;
+      }): Promise<Array<T>> => {
+        const query: Record<string, unknown> = findBy?.query || {};
+        return STATES.filter((row: StateRow): boolean => {
+          if (query["isResolvedState"] === true) {
+            return Boolean(row.isResolvedState);
+          }
+          if (query["isResolvedState"] === false) {
+            return !row.isResolvedState;
+          }
+          return true;
+        }).map((row: StateRow): T => {
+          return toModel(modelType, row);
+        });
+      },
+    );
 
   const findOne: (query: Record<string, unknown>) => T | null = (
     query: Record<string, unknown>,
@@ -189,20 +200,22 @@ function serveStates<T extends IncidentState | AlertState>(
   };
 
   jest
-    .spyOn(target as never, "findOneBy" as never)
-    .mockImplementation((async (findOneBy: {
-      query: Record<string, unknown>;
-    }): Promise<T | null> => {
-      return findOne(findOneBy.query);
-    }) as never);
+    .spyOn(target, "findOneBy")
+    .mockImplementation(
+      async (findOneBy: {
+        query: Record<string, unknown>;
+      }): Promise<T | null> => {
+        return findOne(findOneBy.query);
+      },
+    );
 
   jest
-    .spyOn(target as never, "findOneById" as never)
-    .mockImplementation((async (findOneById: {
-      id: ObjectID | string;
-    }): Promise<T | null> => {
-      return findOne({ _id: findOneById.id.toString() });
-    }) as never);
+    .spyOn(target, "findOneById")
+    .mockImplementation(
+      async (findOneById: { id: ObjectID | string }): Promise<T | null> => {
+        return findOne({ _id: findOneById.id.toString() });
+      },
+    );
 }
 
 // Lets the fire-and-forget steps of a success hook (the SLA) settle.
@@ -584,16 +597,16 @@ describe("an episode's resolvedAt follows the one rule", () => {
 
     for (const service of [IncidentEpisodeService, AlertEpisodeService]) {
       jest
-        .spyOn(service as never, "updateOneBy" as never)
+        .spyOn(service, "updateOneBy")
         .mockImplementation(recordUpdate as never);
       jest
-        .spyOn(service as never, "updateOneById" as never)
+        .spyOn(service, "updateOneById")
         .mockImplementation(recordUpdateById as never);
       jest
-        .spyOn(service as never, "findOneById" as never)
+        .spyOn(service, "findOneById")
         .mockImplementation(storedEpisode as never);
       jest
-        .spyOn(service as never, "findOneBy" as never)
+        .spyOn(service, "findOneBy")
         .mockImplementation(storedEpisode as never);
     }
 

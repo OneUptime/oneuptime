@@ -5,6 +5,7 @@ import StatusPagePrivateUserService from "../../../Server/Services/StatusPagePri
 import StatusPageService from "../../../Server/Services/StatusPageService";
 import StatusPageSubscriberService from "../../../Server/Services/StatusPageSubscriberService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
+import FindBy from "../../../Server/Types/Database/FindBy";
 import { OnCreate, OnUpdate } from "../../../Server/Types/Database/Hooks";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import ProjectReferenceCheck from "../../../Server/Utils/Database/ProjectReferenceCheck";
@@ -131,9 +132,13 @@ function subscriber(contact: Contact): StatusPageSubscriber {
 
 // The private users of PAGE_ID, as the database has them.
 let privateUsers: Array<string> = [];
-let privateUserLookup: jest.SpyInstance;
-let pagesForCreate: jest.SpyInstance;
-let pagesForUpdate: jest.SpyInstance;
+let privateUserLookup: jest.Spied<
+  typeof StatusPagePrivateUserService.isPrivateUserEmail
+>;
+let pagesForCreate: jest.Spied<
+  typeof StatusPageSubscriberService.getStatusPagesToSendNotification
+>;
+let pagesForUpdate: jest.Spied<typeof StatusPageService.findBy>;
 let subscriberRows: Array<StatusPageSubscriber> = [];
 let pageSettings: PageSettings = {};
 
@@ -153,20 +158,19 @@ beforeEach(() => {
   pageSettings = {};
   stubProjectDirectory({});
 
-  privateUserLookup = getJestSpyOn(
-    StatusPagePrivateUserService,
-    "isPrivateUserEmail",
-  ).mockImplementation(
-    async (data: {
-      statusPageId: ObjectID;
-      email: string;
-    }): Promise<boolean> => {
-      return (
-        data.statusPageId.toString() === PAGE_ID.toString() &&
-        privateUsers.includes(data.email.trim().toLowerCase())
-      );
-    },
-  );
+  privateUserLookup = jest
+    .spyOn(StatusPagePrivateUserService, "isPrivateUserEmail")
+    .mockImplementation(
+      async (data: {
+        statusPageId: ObjectID;
+        email: string;
+      }): Promise<boolean> => {
+        return (
+          data.statusPageId.toString() === PAGE_ID.toString() &&
+          privateUsers.includes(data.email.trim().toLowerCase())
+        );
+      },
+    );
 
   // The contact's subscriptions on the page, and the rows an update writes.
   getJestSpyOn(StatusPageSubscriberService, "findBy").mockImplementation(
@@ -181,18 +185,17 @@ beforeEach(() => {
     },
   );
 
-  pagesForCreate = getJestSpyOn(
-    StatusPageSubscriberService,
-    "getStatusPagesToSendNotification",
-  ).mockImplementation(async (): Promise<Array<StatusPage>> => {
-    return [page(pageSettings)];
-  });
+  pagesForCreate = jest
+    .spyOn(StatusPageSubscriberService, "getStatusPagesToSendNotification")
+    .mockImplementation(async (): Promise<Array<StatusPage>> => {
+      return [page(pageSettings)];
+    });
 
-  pagesForUpdate = getJestSpyOn(StatusPageService, "findBy").mockImplementation(
-    async (): Promise<Array<StatusPage>> => {
+  pagesForUpdate = jest
+    .spyOn(StatusPageService, "findBy")
+    .mockImplementation(async (): Promise<Array<StatusPage>> => {
       return [page(pageSettings), page({}, OTHER_PAGE_ID)];
-    },
-  );
+    });
 
   getJestSpyOn(ProjectService, "getCurrentPlan").mockResolvedValue({
     plan: null,
@@ -620,8 +623,7 @@ describe("a change of a subscriber", () => {
     await hooks.onBeforeUpdate(change({ subscriberEmail: "b@acme.com" }));
 
     expect(pagesForUpdate).toHaveBeenCalledTimes(1);
-    const read: { select: JSONObject; props: JSONObject } = pagesForUpdate.mock
-      .calls[0]![0] as { select: JSONObject; props: JSONObject };
+    const read: FindBy<StatusPage> = pagesForUpdate.mock.calls[0]![0];
     expect(read.select).toEqual({
       _id: true,
       limitSubscribersToPrivateUsers: true,
@@ -715,10 +717,9 @@ describe("whom a send reads", () => {
   });
 
   test("the subscriber loader asks it in the same read, beside the _id cursor", async () => {
-    const findBy: jest.SpyInstance = getJestSpyOn(
-      StatusPageSubscriberService,
-      "findBy",
-    ).mockResolvedValue([]);
+    const findBy: jest.Spied<typeof StatusPageSubscriberService.findBy> = jest
+      .spyOn(StatusPageSubscriberService, "findBy")
+      .mockResolvedValue([]);
     getJestSpyOn(
       StatusPageSubscriberService,
       "ensureUnsubscribeTokens",

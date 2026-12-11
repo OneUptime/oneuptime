@@ -2,7 +2,7 @@ import { expect, Locator, Page, test, TestInfo } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import {
   listDropdownOptions,
   shownDropdownPlaceholderOf,
@@ -355,17 +355,15 @@ test.describe("Logs → AI tab", () => {
       });
       await expect(scroller).toHaveAttribute("data-hidden-right", "false");
 
-      const settings: { left: number; right: number } = await tabs
-        .getByRole("link", { name: "Settings", exact: true })
-        .evaluate((link: Element): { left: number; right: number } => {
-          const box: DOMRect = link.getBoundingClientRect();
+      const [settings, bar] = (await boxesInOneFrame([
+        tabs.getByRole("link", { name: "Settings", exact: true }),
+        scroller,
+      ])) as [FrameBox, FrameBox];
 
-          return { left: box.left, right: box.right };
-        });
-      const atEnd: Awaited<ReturnType<typeof measure>> = await measure();
-
-      expect(settings.right).toBeLessThanOrEqual(atEnd.barRight + 1);
-      expect(settings.left).toBeGreaterThanOrEqual(atEnd.barLeft);
+      expect(settings.x + settings.width).toBeLessThanOrEqual(
+        bar.x + bar.width + 1,
+      );
+      expect(settings.x).toBeGreaterThanOrEqual(bar.x);
 
       // Back at the start, the first tab is whole and that edge is sharp.
       await scroller.evaluate((element: Element): void => {

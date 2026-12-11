@@ -120,6 +120,10 @@ import {
 } from "Common/Types/CloudConnection/CloudAiAgentSetupCommands";
 import { buildCloudAiAgentKey } from "Common/Types/CloudConnection/CloudAiAgentKey";
 import { describe, expect, it } from "@jest/globals";
+import DocsPlaceholders, {
+  KUBERNETES_AGENT_CHART_VERSION_FLAG_PLACEHOLDER,
+  RESOURCE_AI_AGENT_IMAGE_TAG_PLACEHOLDER,
+} from "../../../FeatureSet/Docs/Utils/Placeholders";
 import fs from "fs";
 import path from "path";
 
@@ -300,12 +304,25 @@ describe("the Docker agent page, against the setup guide and the agent", () => {
   };
 
   it("starts the agent and the AI agent with the commands the setup guide prints", () => {
-    expect(codesOf(DOCKER_PAGE)).toContain(getDockerRunCommand(values));
-    expect(codesOf(DOCKER_PAGE)).toContain(getDockerAiAgentRunCommand(values));
+    const renderedCodes: Array<string> = codesOf(DOCKER_PAGE).map(
+      (code: string): string => {
+        return DocsPlaceholders.render(code, "en");
+      },
+    );
+    expect(renderedCodes).toContain(getDockerRunCommand(values));
+    expect(renderedCodes).toContain(getDockerAiAgentRunCommand(values));
+    expect(codesOf(DOCKER_PAGE).join("\n")).toContain(
+      `oneuptime/resource-ai-agent:${RESOURCE_AI_AGENT_IMAGE_TAG_PLACEHOLDER}`,
+    );
   });
 
   it("hands out the setup guide's docker-compose.yml", () => {
-    expect(codesOf(DOCKER_PAGE)).toContain(getDockerComposeFile(values).trim());
+    const renderedCodes: Array<string> = codesOf(DOCKER_PAGE).map(
+      (code: string): string => {
+        return DocsPlaceholders.render(code, "en");
+      },
+    );
+    expect(renderedCodes).toContain(getDockerComposeFile(values).trim());
   });
 
   it("states the host name and API version defaults the image sets", () => {
@@ -366,12 +383,25 @@ describe("the Podman agent page, against the setup guide and the agent", () => {
   };
 
   it("starts the agent and the AI agent with the commands the setup guide prints", () => {
-    expect(codesOf(PODMAN_PAGE)).toContain(getPodmanRunCommand(values));
-    expect(codesOf(PODMAN_PAGE)).toContain(getPodmanAiAgentRunCommand(values));
+    const renderedCodes: Array<string> = codesOf(PODMAN_PAGE).map(
+      (code: string): string => {
+        return DocsPlaceholders.render(code, "en");
+      },
+    );
+    expect(renderedCodes).toContain(getPodmanRunCommand(values));
+    expect(renderedCodes).toContain(getPodmanAiAgentRunCommand(values));
+    expect(codesOf(PODMAN_PAGE).join("\n")).toContain(
+      `oneuptime/resource-ai-agent:${RESOURCE_AI_AGENT_IMAGE_TAG_PLACEHOLDER}`,
+    );
   });
 
   it("hands out the setup guide's docker-compose.yml", () => {
-    expect(codesOf(PODMAN_PAGE)).toContain(getPodmanComposeFile(values).trim());
+    const renderedCodes: Array<string> = codesOf(PODMAN_PAGE).map(
+      (code: string): string => {
+        return DocsPlaceholders.render(code, "en");
+      },
+    );
+    expect(renderedCodes).toContain(getPodmanComposeFile(values).trim());
   });
 
   it("states the host name and API version defaults the image sets", () => {
@@ -1045,7 +1075,12 @@ describe("the Kubernetes agent page, against the setup guide and the chart", () 
             platform: platform,
           }),
         ).join("\n");
-        expect(guide).toContain(installs[index] as string);
+        expect(installs[index]).toContain(
+          `oneuptime/kubernetes-agent${KUBERNETES_AGENT_CHART_VERSION_FLAG_PLACEHOLDER}`,
+        );
+        expect(guide).toContain(
+          DocsPlaceholders.render(installs[index] as string, "en"),
+        );
         expect(installs[index]?.includes("--set preset=")).toBe(
           presetFlag !== "",
         );
@@ -1214,10 +1249,14 @@ describe("the Kubernetes agent page, against the setup guide and the chart", () 
       "`oneuptime/kubernetes-ai-agent`",
     );
 
-    // An empty tag renders as release, pulled Always; a pinned one IfNotPresent.
+    // An empty tag defaults to the chart's appVersion on published releases, or release on dev builds.
     expect(at(chartValues, "aiAgent.image.tag")).toBe("");
-    expect(template).toContain('$image.tag | default "release"');
-    expect(rowOf(KUBERNETES_PAGE, "`aiAgent.image.tag`")[1]).toBe("`release`");
+    expect(template).toContain(
+      '$image.tag | default ($chartReleaseTag | default "release")',
+    );
+    expect(rowOf(KUBERNETES_PAGE, "`aiAgent.image.tag`")[1]).toBe(
+      "chart `appVersion` (`release` on dev builds)",
+    );
     expect(template).toContain('ternary "Always" "IfNotPresent" $movingTag');
     expect(rowOf(KUBERNETES_PAGE, "`aiAgent.image.pullPolicy`")[1]).toBe(
       "`Always` for `release`, `IfNotPresent` for a pinned tag",
@@ -2276,11 +2315,16 @@ describe("the Docker Swarm agent page, against the agent and its setup guide", (
       DOCKER_SWARM_PAGE,
       "Each task's metrics carry",
     );
+    expect(config).not.toContain("container_labels_to_metric_labels");
+    expect(config).toContain("container_labels_to_resource_attributes:");
     for (const [label, attribute] of [
       ["com.docker.swarm.service.name", "docker.swarm.service.name"],
       ["com.docker.swarm.node.id", "docker.swarm.node.id"],
     ]) {
-      expect(config).toContain(`${label}: ${attribute}`);
+      expect(config).toContain(`- strict: ${label}`);
+      expect(config).toContain(
+        `set(resource.attributes["${attribute}"], resource.attributes["container.label.${label}"])`,
+      );
       expect(line).toContain(`\`${attribute}\``);
     }
     expect(config).toContain('set(attributes["docker.swarm.node.name"]');

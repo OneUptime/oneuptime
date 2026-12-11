@@ -23,6 +23,7 @@ import GroupingRuleEpisodeOwners, {
 } from "../Utils/Rules/GroupingRuleEpisodeOwners";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../Types/Date";
+import QueryDeepPartialEntity from "../../Types/Database/PartialEntity";
 import QueryHelper from "../Types/Database/QueryHelper";
 import IncidentGroupingRuleService from "./IncidentGroupingRuleService";
 import IncidentService from "./IncidentService";
@@ -78,6 +79,17 @@ import ConnectedServices, {
 import { EPISODE_REOPENED_BY_NEW_INCIDENT } from "../../Utils/Monitor/StatusChangeNotes";
 
 export interface GroupingResult {
+  /*
+   * Whether the incident is in the episode named (episodeId) as grouping
+   * leaves it: put there by its rule now, or found in one before the rule
+   * looked for any - an incident that names an episode is not grouped
+   * again, and one an episode holds, in a project that allows an incident
+   * in only one episode, stays there (findHoldingEpisodeId). False when the
+   * rule put it in none: no rule matched it, it waits for more, it may not
+   * open an episode, the episode could not be opened - or its add was
+   * refused (addIncidentToEpisode). The episode the rule found is left as
+   * it was then (#13596).
+   */
   grouped: boolean;
   episodeId?: ObjectID;
   isNewEpisode?: boolean;
@@ -87,6 +99,42 @@ export interface GroupingResult {
    * opens an episode, and this one waits with them (GroupingRuleEpisodeWait).
    */
   isWaitingForMore?: boolean;
+}
+
+/*
+ * A recently resolved episode a rule found for an incident: the state it
+ * was read in under its membership lock - still resolved, and reopened for
+ * the incident once the rule put it in it; reopened another way since; or
+ * gone, and not joined - and whether the rule put the incident in it.
+ */
+interface ReopenedEpisode {
+  state: EpisodeOpenState;
+  isPlacedByRule: boolean;
+}
+
+// What a rule's adds put in the episode it opened (#13596).
+interface NewEpisodeAdds {
+  // The incident being grouped is in it by the rule.
+  isIncidentAdded: boolean;
+  // Any incident is in it by the rule: that one, or one that waited for it.
+  isAnyIncidentAdded: boolean;
+  /*
+   * The incidents the rule put in it, in the order it added them: the ones
+   * that waited, oldest first, then the incident being grouped. The episode
+   * is named after the first of them (nameEpisodeAfterIncidentsThatJoined,
+   * #13624).
+   */
+  incidentsAdded: Array<Incident>;
+}
+
+/*
+ * The episode a rule opened for an incident, and what its adds left in it:
+ * one no incident joined is taken out again
+ * (takeOutEpisodeNoIncidentJoined).
+ */
+interface OpenedEpisode extends NewEpisodeAdds {
+  episode: IncidentEpisode;
+  isTakenOut: boolean;
 }
 
 /*
@@ -123,6 +171,20 @@ interface EpisodeTemplateValues {
   incidentDescription: string | undefined;
   monitorName: string | undefined;
   incidentSeverity: string | undefined;
+}
+
+/*
+ * What an episode takes from the incident it is named after
+ * (getEpisodeTexts): its title and description, and the templates it keeps
+ * to write them again as incidents join. A template is undefined where the
+ * rule has none, and so is the description, where the rule has no
+ * description template or it comes out empty.
+ */
+interface EpisodeTexts {
+  title: string;
+  description: string | undefined;
+  titleTemplate: string | undefined;
+  descriptionTemplate: string | undefined;
 }
 
 // What grouping an incident needs of each of the project's grouping rules.
@@ -721,7 +783,9 @@ class IncidentGroupingEngineServiceClass {
        * (EpisodeSingleMembership): no rule may put it in another. Read
        * before an episode is found, reopened or opened, so none is reopened
        * or opened - and nobody paged - for an incident that could not join
-       * it.
+       * it. One that another episode takes after this read is refused as it
+       * is added, and the rule changes nothing for it (addIncidentToEpisode,
+       * #13596).
        */
       const holdingEpisodeId: ObjectID | null =
         await IncidentEpisodeMemberService.findHoldingEpisodeId({
@@ -764,41 +828,57 @@ class IncidentGroupingEngineServiceClass {
        * resolved since it was found is not joined, to sit open in a
        * resolved episode. The incident then goes on as if there were no open
        * episode: it reopens it, if the rule reopens episodes, or opens a
-       * new one.
+       * new one. Null when it was not joined; else whether the rule put the
+       * incident in it, or its add was refused (addIncidentToEpisode).
        */
-      const joinedExistingEpisode: boolean =
-        Boolean(existingEpisode && existingEpisode.id) &&
-        (await EpisodeMembershipLock.run({
-          kind: EpisodeMembershipLockKind.Incident,
-          episodeId: existingEpisode!.id!,
-          work: async (): Promise<boolean> => {
-            const episodeState: EpisodeOpenState =
-              await this.readEpisodeOpenState(
-                incident.projectId!,
-                existingEpisode!.id!,
-              );
+      const isPlacedInExistingEpisode: boolean | null =
+        existingEpisode && existingEpisode.id
+          ? await EpisodeMembershipLock.run({
+              kind: EpisodeMembershipLockKind.Incident,
+              episodeId: existingEpisode.id,
+              work: async (): Promise<boolean | null> => {
+                const episodeState: EpisodeOpenState =
+                  await this.readEpisodeOpenState(
+                    incident.projectId!,
+                    existingEpisode.id!,
+                  );
 
-            if (episodeState !== EpisodeOpenState.Open) {
-              logger.debug(
-                `Episode ${existingEpisode!.id} is ${episodeState} since incident ${incident.id} found it open: not joined`,
-                { projectId: incident.projectId?.toString() } as LogAttributes,
-              );
-              return false;
-            }
+                if (episodeState !== EpisodeOpenState.Open) {
+                  logger.debug(
+                    `Episode ${existingEpisode.id} is ${episodeState} since incident ${incident.id} found it open: not joined`,
+                    {
+                      projectId: incident.projectId?.toString(),
+                    } as LogAttributes,
+                  );
+                  return null;
+                }
 
-            await this.addIncidentToEpisode(
-              incident,
-              existingEpisode!.id!,
-              IncidentEpisodeMemberAddedBy.Rule,
-              rule.id!,
-              postAfterRelease,
-            );
+                return await this.addIncidentToEpisode(
+                  incident,
+                  existingEpisode.id!,
+                  IncidentEpisodeMemberAddedBy.Rule,
+                  rule.id!,
+                  postAfterRelease,
+                );
+              },
+            })
+          : null;
 
-            return true;
-          },
-        }));
+      if (
+        existingEpisode &&
+        existingEpisode.id &&
+        isPlacedInExistingEpisode !== null
+      ) {
+        /*
+         * Its add was refused (addIncidentToEpisode): the rule grouped it
+         * into none, and the episode is left as it was - not raised to the
+         * incident's severity for an incident the rule did not put in it
+         * (#13596).
+         */
+        if (!isPlacedInExistingEpisode) {
+          return { grouped: false };
+        }
 
-      if (existingEpisode && existingEpisode.id && joinedExistingEpisode) {
         // Update episode severity if incident has higher severity
         if (incident.incidentSeverityId) {
           await IncidentEpisodeService.updateEpisodeSeverity(
@@ -863,19 +943,22 @@ class IncidentGroupingEngineServiceClass {
             );
 
           /*
-           * Reopened and joined under the episode's membership lock, as one
+           * Joined and reopened under the episode's membership lock, as one
            * step: IncidentEpisode:AutoResolve, which resolves an open episode whose
            * incidents are all resolved, never finds it reopened without this
            * incident in it - so it never resolves it again, and the incident with
            * it, seconds after the incident was created (EpisodeMembershipLock,
-           * #13294).
+           * #13294). The incident goes in first, and the episode is reopened
+           * only once it is in: an add that is refused
+           * (addIncidentToEpisode) reopens nothing, so no episode is left
+           * open without the incident that reopened it (#13596).
            */
-          const reopenedEpisodeState: EpisodeOpenState | null =
+          const reopenedEpisode: ReopenedEpisode | null =
             recentlyResolvedEpisode && recentlyResolvedEpisode.id
               ? await EpisodeMembershipLock.run({
                   kind: EpisodeMembershipLockKind.Incident,
                   episodeId: recentlyResolvedEpisode.id,
-                  work: async (): Promise<EpisodeOpenState> => {
+                  work: async (): Promise<ReopenedEpisode> => {
                     const episodeState: EpisodeOpenState =
                       await this.readEpisodeOpenState(
                         incident.projectId!,
@@ -883,14 +966,26 @@ class IncidentGroupingEngineServiceClass {
                       );
 
                     if (episodeState === EpisodeOpenState.Missing) {
-                      return episodeState;
+                      return { state: episodeState, isPlacedByRule: false };
                     }
 
+                    const isPlacedByRule: boolean =
+                      await this.addIncidentToEpisode(
+                        incident,
+                        recentlyResolvedEpisode.id!,
+                        IncidentEpisodeMemberAddedBy.Rule,
+                        rule.id!,
+                        postAfterRelease,
+                      );
+
                     /*
-                     * Still resolved: reopened for it. Reopened another way
-                     * since it was found: just joined.
+                     * Still resolved: reopened for it, now that it is in it.
+                     * Reopened another way since it was found: just joined.
                      */
-                    if (episodeState === EpisodeOpenState.Resolved) {
+                    if (
+                      isPlacedByRule &&
+                      episodeState === EpisodeOpenState.Resolved
+                    ) {
                       await IncidentEpisodeService.reopenEpisode(
                         recentlyResolvedEpisode.id!,
                         undefined,
@@ -899,15 +994,10 @@ class IncidentGroupingEngineServiceClass {
                       );
                     }
 
-                    await this.addIncidentToEpisode(
-                      incident,
-                      recentlyResolvedEpisode.id!,
-                      IncidentEpisodeMemberAddedBy.Rule,
-                      rule.id!,
-                      postAfterRelease,
-                    );
-
-                    return episodeState;
+                    return {
+                      state: episodeState,
+                      isPlacedByRule: isPlacedByRule,
+                    };
                   },
                 })
               : null;
@@ -915,9 +1005,18 @@ class IncidentGroupingEngineServiceClass {
           if (
             recentlyResolvedEpisode &&
             recentlyResolvedEpisode.id &&
-            reopenedEpisodeState &&
-            reopenedEpisodeState !== EpisodeOpenState.Missing
+            reopenedEpisode &&
+            reopenedEpisode.state !== EpisodeOpenState.Missing
           ) {
+            /*
+             * Its add was refused: the rule grouped it into none, and the
+             * episode is left as it was - not reopened, nor raised
+             * (#13596).
+             */
+            if (!reopenedEpisode.isPlacedByRule) {
+              return { grouped: false };
+            }
+
             // Update episode severity if incident has higher severity
             if (incident.incidentSeverityId) {
               await IncidentEpisodeService.updateEpisodeSeverity(
@@ -931,7 +1030,7 @@ class IncidentGroupingEngineServiceClass {
               grouped: true,
               episodeId: recentlyResolvedEpisode.id,
               isNewEpisode: false,
-              wasReopened: reopenedEpisodeState === EpisodeOpenState.Resolved,
+              wasReopened: reopenedEpisode.state === EpisodeOpenState.Resolved,
             };
           }
         }
@@ -962,40 +1061,142 @@ class IncidentGroupingEngineServiceClass {
       /*
        * An episode opens with its group's first incident: the oldest one
        * that waited - its title, monitor and severity are the episode's -
-       * or this one, when none did.
+       * or this one, when none did. In a project that allows an incident in
+       * only one episode, it can be put in another between this read and
+       * its add, which then skips it: the episode is named after, and as
+       * severe as, the incidents that did join it
+       * (nameEpisodeAfterIncidentsThatJoined, #13624). It stays open with
+       * them, even when fewer joined than the rule waits for. The rule's
+       * count was met when it looked, by incidents that are all still
+       * ongoing - the ones put elsewhere are in another episode, not over.
+       * Taking it out again would delete an episode that holds incidents,
+       * as only one that holds none is taken out (#13596): its delete runs
+       * its workflows and uses up its number, and the incidents in it would
+       * have to leave it and wait again.
        */
       const openingIncident: Incident =
         incidentsWaiting[incidentsWaiting.length - 1] || incident;
 
-      // Create new episode
-      const newEpisode: IncidentEpisode | null = await this.createNewEpisode(
-        openingIncident,
-        rule,
-        groupingKey,
-      );
+      /*
+       * Opened, and the incidents it opens with put in it, holding the
+       * episode's membership lock (EpisodeMembershipLock) from before it
+       * exists: its id is picked first. Its create's paging reads it under
+       * the same lock (IncidentEpisodeService), so it never pages before
+       * they are in it; nor do auto-acknowledge and auto-resolve inspect it
+       * half populated. Should none of them join it - each put in another
+       * episode meanwhile, in a project that allows an incident in only
+       * one, or its add failing - it is taken out again before the lock is
+       * given back: no empty episode is left, and none pages its on-call
+       * policies for incidents it does not hold (#13596).
+       */
+      const newEpisodeId: ObjectID = ObjectID.generate();
 
-      if (newEpisode && newEpisode.id) {
-        if (incidentsWaiting.length > 0) {
-          // Every incident that waited, then this one.
-          await this.addWaitingIncidentsToNewEpisode({
-            incident: incident,
-            incidentsWaiting: incidentsWaiting,
-            episodeId: newEpisode.id,
-            rule: rule,
-            postWorkspaceNotificationLater: postAfterRelease,
-          });
-        } else {
-          // Add incident to new episode
-          await this.addIncidentToEpisode(
-            incident,
-            newEpisode.id,
-            IncidentEpisodeMemberAddedBy.Rule,
-            rule.id!,
-            postAfterRelease,
-          );
+      const openedEpisode: OpenedEpisode | null =
+        await EpisodeMembershipLock.run({
+          kind: EpisodeMembershipLockKind.Incident,
+          episodeId: newEpisodeId,
+          work: async (): Promise<OpenedEpisode | null> => {
+            // Create new episode
+            const newEpisode: IncidentEpisode | null =
+              await this.createNewEpisode(
+                openingIncident,
+                rule,
+                groupingKey,
+                newEpisodeId,
+              );
+
+            if (!newEpisode || !newEpisode.id) {
+              return null;
+            }
+
+            let added: NewEpisodeAdds;
+
+            try {
+              if (incidentsWaiting.length > 0) {
+                // Every incident that waited, then this one.
+                added = await this.addWaitingIncidentsToNewEpisode({
+                  incident: incident,
+                  incidentsWaiting: incidentsWaiting,
+                  episodeId: newEpisode.id,
+                  rule: rule,
+                  postWorkspaceNotificationLater: postAfterRelease,
+                });
+              } else {
+                // Add incident to new episode
+                const isIncidentAdded: boolean =
+                  await this.addIncidentToEpisode(
+                    incident,
+                    newEpisode.id,
+                    IncidentEpisodeMemberAddedBy.Rule,
+                    rule.id!,
+                    postAfterRelease,
+                  );
+
+                added = {
+                  isIncidentAdded: isIncidentAdded,
+                  isAnyIncidentAdded: isIncidentAdded,
+                  incidentsAdded: isIncidentAdded ? [incident] : [],
+                };
+              }
+            } catch (error) {
+              /*
+               * The add failed, rather than being refused: the database,
+               * say. The episode is taken out again all the same when no
+               * incident is in it, before the lock is given back, so it
+               * neither sits open empty nor pages its on-call policies.
+               * Then the error goes on, and the incident's grouping logs it
+               * (processIncident); a take-out that fails too is logged
+               * where it is tried (takeOutEpisodeNoIncidentJoined).
+               */
+              await this.takeOutEpisodeNoIncidentJoined({
+                projectId: incident.projectId!,
+                episodeId: newEpisode.id,
+              });
+
+              throw error;
+            }
+
+            /*
+             * Named after, and as severe as, the incidents that joined it,
+             * before the lock is given back - so before its paging reads
+             * it (#13624).
+             */
+            await this.nameEpisodeAfterIncidentsThatJoined({
+              episodeId: newEpisode.id,
+              rule: rule,
+              openingIncident: openingIncident,
+              incidentsAdded: added.incidentsAdded,
+            });
+
+            return {
+              ...added,
+              episode: newEpisode,
+              isTakenOut:
+                !added.isAnyIncidentAdded &&
+                (await this.takeOutEpisodeNoIncidentJoined({
+                  projectId: incident.projectId!,
+                  episodeId: newEpisode.id,
+                })),
+            };
+          },
+        });
+
+      if (openedEpisode && openedEpisode.episode.id) {
+        /*
+         * No incident joined it, and it was taken out again; or this one's
+         * add was refused, and the episode was kept: it holds the incidents
+         * that waited, or this one, put in it by hand meanwhile. Either way
+         * this one stays where it is, grouped into none (#13596).
+         */
+        if (openedEpisode.isTakenOut || !openedEpisode.isIncidentAdded) {
+          return { grouped: false };
         }
 
-        return { grouped: true, episodeId: newEpisode.id, isNewEpisode: true };
+        return {
+          grouped: true,
+          episodeId: openedEpisode.episode.id,
+          isNewEpisode: true,
+        };
       }
 
       /*
@@ -1569,7 +1770,12 @@ class IncidentGroupingEngineServiceClass {
    * arrived last - added together, so the episode is counted, raised to its
    * most severe incident and told what joined it once
    * (IncidentEpisodeMemberService.addIncidentsGroupedByRule). The ones added
-   * wait no more.
+   * wait no more. Says whether the incident that arrived last was added -
+   * not when it could not be: in the episode already, or in another one in
+   * a project that allows an incident in only one, and the rule did not
+   * group it - whether any incident was, so that an episode none joined is
+   * taken out again (#13596), and which were, in the order they were added,
+   * so that it is named after the first of them (#13624).
    */
   @CaptureSpan()
   private async addWaitingIncidentsToNewEpisode(data: {
@@ -1579,7 +1785,7 @@ class IncidentGroupingEngineServiceClass {
     rule: IncidentGroupingRule;
     // The feed entry's post, sent once the group's lock is given back.
     postWorkspaceNotificationLater?: FeedPostLater | undefined;
-  }): Promise<void> {
+  }): Promise<NewEpisodeAdds> {
     const incidentsWaitingOldestFirst: Array<Incident> = [
       ...data.incidentsWaiting,
     ].reverse();
@@ -1618,6 +1824,397 @@ class IncidentGroupingEngineServiceClass {
         );
       }
     }
+
+    return {
+      isIncidentAdded: added.has(data.incident.id!.toString()),
+      isAnyIncidentAdded: added.size > 0,
+      incidentsAdded: [...incidentsWaitingOldestFirst, data.incident].filter(
+        (candidate: Incident): boolean => {
+          return Boolean(candidate.id) && added.has(candidate.id!.toString());
+        },
+      ),
+    };
+  }
+
+  /*
+   * AN EPISODE THE RULE OPENED THAT NO INCIDENT JOINED IS TAKEN OUT AGAIN
+   * (#13596). Each incident it was opened with was refused
+   * (addIncidentToEpisode) - put in another episode between grouping's
+   * check for one that holds it and its add, in a project that allows an
+   * incident in only one - or its add failed. Left, the episode would sit
+   * open with no incident in it, and its on-call policies would page for
+   * incidents it does not hold. Called holding its membership lock, which
+   * its create's paging reads it under (IncidentEpisodeService), so it is
+   * gone before it can page. One that holds an incident after all - put in
+   * it by a person, an API key or a workflow meanwhile - is kept. True when
+   * it was taken out. One that cannot be is logged, and stays. Never throws.
+   */
+  @CaptureSpan()
+  private async takeOutEpisodeNoIncidentJoined(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+  }): Promise<boolean> {
+    const logAttributes: LogAttributes = {
+      projectId: data.projectId.toString(),
+      incidentEpisodeId: data.episodeId.toString(),
+    };
+
+    try {
+      const member: IncidentEpisodeMember | null =
+        await IncidentEpisodeMemberService.findOneBy({
+          query: {
+            projectId: data.projectId,
+            incidentEpisodeId: data.episodeId,
+          },
+          select: {
+            _id: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+      if (member) {
+        return false;
+      }
+
+      await IncidentEpisodeService.deleteOneById({
+        id: data.episodeId,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      logger.debug(
+        `Episode ${data.episodeId.toString()} was opened for incidents that each went into another episode meanwhile: no incident joined it, so it was taken out again`,
+        logAttributes,
+      );
+
+      return true;
+    } catch (error) {
+      logger.error(
+        `Error taking out episode ${data.episodeId.toString()}, which no incident joined: ${error}`,
+        logAttributes,
+      );
+
+      return false;
+    }
+  }
+
+  /*
+   * AN EPISODE A RULE OPENED IS NAMED AFTER, AND AS SEVERE AS, THE INCIDENTS
+   * THAT JOINED IT (#13624). It is opened with the oldest incident that
+   * waited for it: its title and description, the templates they are
+   * written again from as incidents join, and its severity are that
+   * incident's (createNewEpisode). In a project that allows an incident in
+   * only one episode, that incident can be put in another between the
+   * rule's read of the incidents that waited and its add, which then skips
+   * it (IncidentEpisodeMemberService.addIncidentsGroupedByRule). Left so,
+   * the episode would be named after an incident it does not hold, and stay
+   * as severe as it: the adds only ever raise its severity. So it is written
+   * again as if the first incident that joined had opened it - its title
+   * and description at the count its adds left it at, as
+   * countIncidentsAdded writes them - and its severity is the most severe of
+   * the incidents it holds: those the rule added, raised to once by their
+   * add (addIncidentsGroupedByRule), and any added on its own meanwhile,
+   * which its own create raised it to (#13623). It is set as the severity
+   * the episode starts at, not announced as a change. Only what differs is
+   * written, so an episode
+   * the first that joined names the same (a rule that groups by title, say)
+   * keeps its name. Once templated texts are written, they are rendered again
+   * at the count the episode holds then (refreshEpisodeTextsForCount,
+   * #13665). Once a severity is written, the episode is raised again
+   * to the incidents it holds (raiseEpisodeToIncidentsItHolds, #13647).
+   * Called holding its membership lock, which its create's paging reads it
+   * under (IncidentEpisodeService), so it never pages as the incident it
+   * does not hold. Nothing changes when the incident it was opened with
+   * joined it, nor when none did (takeOutEpisodeNoIncidentJoined). Never
+   * throws: one that cannot be written again is logged, and keeps the name
+   * and severity it was opened with.
+   */
+  @CaptureSpan()
+  private async nameEpisodeAfterIncidentsThatJoined(data: {
+    episodeId: ObjectID;
+    rule: IncidentGroupingRule;
+    openingIncident: Incident;
+    // As they were added: the first is the oldest that joined.
+    incidentsAdded: Array<Incident>;
+  }): Promise<void> {
+    const firstIncidentAdded: Incident | undefined = data.incidentsAdded[0];
+
+    if (
+      !firstIncidentAdded ||
+      firstIncidentAdded.id?.toString() === data.openingIncident.id?.toString()
+    ) {
+      return;
+    }
+
+    const logAttributes: LogAttributes = {
+      projectId: firstIncidentAdded.projectId?.toString(),
+      incidentEpisodeId: data.episodeId.toString(),
+    };
+
+    // Whether templated texts were written (refreshEpisodeTextsForCount).
+    let isTemplatedTextWritten: boolean = false;
+    // Whether its severity was written (raiseEpisodeToIncidentsItHolds).
+    let isSeverityWritten: boolean = false;
+
+    try {
+      const episode: IncidentEpisode | null =
+        await IncidentEpisodeService.findOneById({
+          id: data.episodeId,
+          select: {
+            title: true,
+            description: true,
+            titleTemplate: true,
+            descriptionTemplate: true,
+            incidentSeverityId: true,
+            incidentCount: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+      // Deleted meanwhile: nothing is left to name.
+      if (!episode) {
+        return;
+      }
+
+      /*
+       * At its count as its adds left it - as many as joined, should their
+       * count not have been written.
+       */
+      const texts: EpisodeTexts = this.getEpisodeTexts({
+        incident: firstIncidentAdded,
+        rule: data.rule,
+        incidentCount: episode.incidentCount || data.incidentsAdded.length,
+      });
+
+      /*
+       * As severe as the incidents it holds: the ones the rule added, and
+       * any put in it on its own meanwhile - by a person or a workflow -
+       * whose own add raised it to theirs (#13623). Not the incident it was
+       * opened with, which is not in it.
+       */
+      const incidentSeverityId: ObjectID | null =
+        await this.getMostSevereSeverityOfIncidentsIn({
+          projectId: firstIncidentAdded.projectId!,
+          episodeId: data.episodeId,
+        });
+
+      const changes: QueryDeepPartialEntity<IncidentEpisode> = {};
+
+      if (episode.title !== texts.title) {
+        changes.title = texts.title;
+      }
+
+      // The rule writes a description only from a template of its own.
+      if (
+        data.rule.episodeDescriptionTemplate &&
+        (episode.description || undefined) !== texts.description
+      ) {
+        changes.description = texts.description || null;
+      }
+
+      if (
+        texts.titleTemplate !== undefined &&
+        episode.titleTemplate !== texts.titleTemplate
+      ) {
+        changes.titleTemplate = texts.titleTemplate;
+      }
+
+      if (
+        texts.descriptionTemplate !== undefined &&
+        episode.descriptionTemplate !== texts.descriptionTemplate
+      ) {
+        changes.descriptionTemplate = texts.descriptionTemplate;
+      }
+
+      if (
+        incidentSeverityId &&
+        episode.incidentSeverityId?.toString() !== incidentSeverityId.toString()
+      ) {
+        changes.incidentSeverityId = incidentSeverityId;
+      }
+
+      if (Object.keys(changes).length === 0) {
+        return;
+      }
+
+      await IncidentEpisodeService.updateOneById({
+        id: data.episodeId,
+        data: changes,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      isTemplatedTextWritten = Boolean(
+        (texts.titleTemplate !== undefined &&
+          (changes.title !== undefined ||
+            changes.titleTemplate !== undefined)) ||
+          (texts.descriptionTemplate !== undefined &&
+            (changes.description !== undefined ||
+              changes.descriptionTemplate !== undefined)),
+      );
+      isSeverityWritten = Boolean(changes.incidentSeverityId);
+
+      logger.debug(
+        `Episode ${data.episodeId.toString()} was opened with incident ${data.openingIncident.id?.toString()}, which went into another episode meanwhile: named after incident ${firstIncidentAdded.id?.toString()}, and as severe as the incidents that joined it`,
+        logAttributes,
+      );
+    } catch (error) {
+      logger.error(
+        `Error naming episode ${data.episodeId.toString()} after the incidents that joined it, rather than incident ${data.openingIncident.id?.toString()}, which went into another episode: ${error}`,
+        logAttributes,
+      );
+    }
+
+    if (isTemplatedTextWritten) {
+      await this.refreshEpisodeTextsForCount({
+        projectId: firstIncidentAdded.projectId!,
+        episodeId: data.episodeId,
+      });
+    }
+
+    if (isSeverityWritten) {
+      await this.raiseEpisodeToIncidentsItHolds({
+        projectId: firstIncidentAdded.projectId!,
+        episodeId: data.episodeId,
+      });
+    }
+  }
+
+  /*
+   * A NEW EPISODE WHOSE TEMPLATED TITLE OR DESCRIPTION ITS RENAME WROTE IS
+   * RENDERED AGAIN AT THE COUNT IT HOLDS THEN (#13665). The rename reads the
+   * episode's count, renders the title and description from the first joined
+   * incident's templates at that count, and writes them through
+   * updateOneById. An incident put in the episode on its own in between -
+   * through the API or a workflow - incremented the count and wrote the title
+   * from the opening incident's template, which the rename then overwrote
+   * with the stale count it had read. Once the rename's write is in,
+   * syncTextsToIncidentCount re-renders any stale title or description from
+   * the new templates at whatever count the episode holds then,
+   * compare-and-set on the count and templates so concurrent joins settle
+   * accurately. Still holding the membership lock, so before the episode's
+   * paging reads it. Never throws: one that fails is logged.
+   */
+  @CaptureSpan()
+  private async refreshEpisodeTextsForCount(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+  }): Promise<void> {
+    try {
+      await IncidentEpisodeService.syncTextsToIncidentCount(data.episodeId);
+    } catch (error) {
+      logger.error(
+        `Error refreshing title and description of episode ${data.episodeId.toString()} for its incident count, once it was named after the incidents that joined it: ${error}`,
+        {
+          projectId: data.projectId.toString(),
+          incidentEpisodeId: data.episodeId.toString(),
+        } as LogAttributes,
+      );
+    }
+  }
+
+  /*
+   * A NEW EPISODE WHOSE SEVERITY ITS RENAME WROTE IS RAISED AGAIN TO THE
+   * INCIDENTS IT HOLDS (#13647). The rename reads the incidents the episode
+   * holds, then writes the most severe of their severities
+   * (nameEpisodeAfterIncidentsThatJoined), often lower than the one it was
+   * opened with. An incident put in it on its own once they were read - by a
+   * person or a workflow - is not among them, and its own raise compared
+   * with the severity the rename then replaced: it found the episode as
+   * severe as itself and wrote nothing, or was written over. Holding the
+   * rename's write to what it read would not help: an incident's raise that
+   * wrote nothing leaves nothing to compare. So once the rename's write is
+   * in, the episode is raised to the most severe of the incidents it holds
+   * then: every incident whose raise compared with the severity replaced is
+   * in it by that read. Only where that is the more severe, and held to what
+   * it compared with (IncidentEpisodeService.updateEpisodeSeverity), so an
+   * incident's own raise at the same moment writes it once - with its
+   * "Episode severity changed" entry, as any raise. Still holding the
+   * membership lock, so before the episode's paging reads it. Never throws:
+   * one that fails is logged.
+   */
+  @CaptureSpan()
+  private async raiseEpisodeToIncidentsItHolds(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+  }): Promise<void> {
+    try {
+      const incidentSeverityId: ObjectID | null =
+        await this.getMostSevereSeverityOfIncidentsIn({
+          projectId: data.projectId,
+          episodeId: data.episodeId,
+        });
+
+      if (!incidentSeverityId) {
+        return;
+      }
+
+      await IncidentEpisodeService.updateEpisodeSeverity(
+        data.episodeId,
+        incidentSeverityId,
+        true, // onlyIfHigher
+      );
+    } catch (error) {
+      logger.error(
+        `Error raising episode ${data.episodeId.toString()} to the incidents it holds, once it was named after the incidents that joined it: ${error}`,
+        {
+          projectId: data.projectId.toString(),
+          incidentEpisodeId: data.episodeId.toString(),
+        } as LogAttributes,
+      );
+    }
+  }
+
+  /*
+   * The most severe of the severities of the incidents an episode holds, as
+   * its member rows say: every add raises an episode's severity to its
+   * incident's when that is the more severe - a grouping rule's, Add
+   * Incidents', and a member created on its own (IncidentEpisodeMemberService,
+   * #13623) - so this is the severity an episode holding them has. Null when
+   * none is known.
+   */
+  @CaptureSpan()
+  private async getMostSevereSeverityOfIncidentsIn(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+  }): Promise<ObjectID | null> {
+    const incidentIds: Array<ObjectID> =
+      await IncidentEpisodeMemberService.getIncidentsInEpisode(data.episodeId);
+
+    if (incidentIds.length === 0) {
+      return null;
+    }
+
+    const incidents: Array<Incident> = await IncidentService.findBy({
+      query: {
+        _id: QueryHelper.any(incidentIds),
+        projectId: data.projectId,
+      },
+      select: {
+        incidentSeverityId: true,
+      },
+      limit: incidentIds.length,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return await IncidentEpisodeMemberService.getMostSevereSeverityId(
+      incidents
+        .map((incident: Incident): ObjectID | undefined => {
+          return incident.incidentSeverityId;
+        })
+        .filter((id: ObjectID | undefined): id is ObjectID => {
+          return Boolean(id);
+        }),
+    );
   }
 
   /*
@@ -1635,30 +2232,18 @@ class IncidentGroupingEngineServiceClass {
     incident: Incident;
     rule: IncidentGroupingRule;
   }): IncidentEpisode {
-    const templateValues: EpisodeTemplateValues = this.getEpisodeTemplateValues(
-      data.incident,
-    );
+    const texts: EpisodeTexts = this.getEpisodeTexts({
+      incident: data.incident,
+      rule: data.rule,
+      incidentCount: 1, // Initial incident count
+    });
 
     const episode: IncidentEpisode = new IncidentEpisode();
     episode.projectId = data.incident.projectId!;
-    // Held to the length a title holds (fitEpisodeTitle).
-    episode.title = fitEpisodeTitle(
-      this.generateEpisodeTitle(
-        data.incident,
-        data.rule,
-        templateValues,
-        1, // Initial incident count
-      ),
-    );
+    episode.title = texts.title;
 
-    const description: string | undefined = this.generateEpisodeDescription(
-      templateValues,
-      data.rule.episodeDescriptionTemplate,
-      1, // Initial incident count
-    );
-
-    if (description) {
-      episode.description = description;
+    if (texts.description) {
+      episode.description = texts.description;
     }
 
     // Its severity is the incident's.
@@ -1674,31 +2259,39 @@ class IncidentGroupingEngineServiceClass {
     incident: Incident,
     rule: IncidentGroupingRule,
     groupingKey: string,
+    /*
+     * Its id, picked before it exists, so the rule holds its membership
+     * lock as it is opened and filled (groupIncidentWithRule, #13596).
+     */
+    episodeId?: ObjectID | undefined,
   ): Promise<IncidentEpisode | null> {
-    const templateValues: EpisodeTemplateValues =
-      this.getEpisodeTemplateValues(incident);
-
     // Its title, description and severity, as planNewEpisode works them out.
     const newEpisode: IncidentEpisode = this.planNewEpisode({
       incident: incident,
       rule: rule,
     });
 
-    /*
-     * Store preprocessed templates for dynamic variable updates
-     * Static variables are replaced, dynamic ones (like {{incidentCount}}) remain as placeholders
-     */
-    if (rule.episodeTitleTemplate) {
-      newEpisode.titleTemplate = this.preprocessTemplate(
-        templateValues,
-        rule.episodeTitleTemplate,
-      );
+    if (episodeId) {
+      newEpisode.id = episodeId;
     }
-    if (rule.episodeDescriptionTemplate) {
-      newEpisode.descriptionTemplate = this.preprocessTemplate(
-        templateValues,
-        rule.episodeDescriptionTemplate,
-      );
+
+    /*
+     * The templates it keeps, to write its title and description again as
+     * incidents join (IncidentEpisodeService.countIncidentsAdded): the
+     * rule's, with the incident's values filled in and {{incidentCount}}
+     * left to fill.
+     */
+    const texts: EpisodeTexts = this.getEpisodeTexts({
+      incident: incident,
+      rule: rule,
+      incidentCount: 1, // Initial incident count
+    });
+
+    if (texts.titleTemplate !== undefined) {
+      newEpisode.titleTemplate = texts.titleTemplate;
+    }
+    if (texts.descriptionTemplate !== undefined) {
+      newEpisode.descriptionTemplate = texts.descriptionTemplate;
     }
     newEpisode.incidentGroupingRuleId = rule.id!;
     newEpisode.groupingKey = this.getGroupingKeyToStore(
@@ -1971,6 +2564,49 @@ class IncidentGroupingEngineServiceClass {
   }
 
   /*
+   * What an episode of the rule takes from the incident it is named after:
+   * its title - held to the length a title holds (fitEpisodeTitle) - and its
+   * description at a count of its incidents, and the templates it keeps to
+   * write them again as incidents join. The templates are the rule's,
+   * preprocessed: the incident's values filled in, {{incidentCount}} left
+   * to fill. Written once as the episode is created, with the count of 1
+   * (createNewEpisode), and again for the incidents that joined it when the
+   * one it was opened with did not (nameEpisodeAfterIncidentsThatJoined,
+   * #13624).
+   */
+  private getEpisodeTexts(data: {
+    incident: Incident;
+    rule: IncidentGroupingRule;
+    incidentCount: number;
+  }): EpisodeTexts {
+    const values: EpisodeTemplateValues = this.getEpisodeTemplateValues(
+      data.incident,
+    );
+
+    return {
+      title: fitEpisodeTitle(
+        this.generateEpisodeTitle(
+          data.incident,
+          data.rule,
+          values,
+          data.incidentCount,
+        ),
+      ),
+      description: this.generateEpisodeDescription(
+        values,
+        data.rule.episodeDescriptionTemplate,
+        data.incidentCount,
+      ),
+      titleTemplate: data.rule.episodeTitleTemplate
+        ? this.preprocessTemplate(values, data.rule.episodeTitleTemplate)
+        : undefined,
+      descriptionTemplate: data.rule.episodeDescriptionTemplate
+        ? this.preprocessTemplate(values, data.rule.episodeDescriptionTemplate)
+        : undefined,
+    };
+  }
+
+  /*
    * The grouping key as the new episode's feed shows it. A rule that groups
    * by title puts the incident's title in the key
    * (EpisodeGroupingKey.getTitlePart); a private incident's is shown as
@@ -2202,6 +2838,22 @@ class IncidentGroupingEngineServiceClass {
     return clearPlaceholdersExcept(result, "{{incidentCount}}");
   }
 
+  /*
+   * Puts the incident in the episode, as its rule groups it. True when this
+   * add put it there: false when the add was refused - the incident is in
+   * the episode already, put there by a person, an API key or a workflow,
+   * or, in a project that allows an incident in only one episode, it is in
+   * another (RecordInAnotherEpisodeException). It stays where it is then,
+   * the rule grouped it into no episode, and the episode is left as it was
+   * - not raised to the incident's severity, a resolved one not reopened,
+   * and a new one no incident joined taken out again
+   * (groupIncidentWithRule, #13596). One put in the very episode by a
+   * person, an API key or a workflow counts toward it as their add counts
+   * it: their add raised the episode's severity to the incident's - Add
+   * Incidents and a member created on its own alike
+   * (IncidentEpisodeMemberService, #13623) - and the rule adds nothing to
+   * it.
+   */
   @CaptureSpan()
   private async addIncidentToEpisode(
     incident: Incident,
@@ -2209,7 +2861,7 @@ class IncidentGroupingEngineServiceClass {
     addedBy: IncidentEpisodeMemberAddedBy,
     ruleId?: ObjectID,
     postWorkspaceNotificationLater?: FeedPostLater | undefined,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const member: IncidentEpisodeMember = new IncidentEpisodeMember();
     member.projectId = incident.projectId!;
     member.incidentEpisodeId = episodeId;
@@ -2243,7 +2895,7 @@ class IncidentGroupingEngineServiceClass {
           `Incident ${incident.id} is already in episode ${episodeId}`,
           { projectId: incident.projectId?.toString() } as LogAttributes,
         );
-        return;
+        return false;
       }
 
       /*
@@ -2255,7 +2907,7 @@ class IncidentGroupingEngineServiceClass {
           `Incident ${incident.id} is in another episode, and its project allows an incident in only one episode: not added to episode ${episodeId}`,
           { projectId: incident.projectId?.toString() } as LogAttributes,
         );
-        return;
+        return false;
       }
 
       throw error;
@@ -2291,8 +2943,17 @@ class IncidentGroupingEngineServiceClass {
       writeFeedItem: !isNamedLater,
       postWorkspaceNotificationLater: postWorkspaceNotificationLater,
     });
+
+    return true;
   }
 
+  /*
+   * Puts the incident in the episode by hand. Its member is one added on
+   * its own: the member's own create writes the episode's side - its count,
+   * its "incident added" entry, and its severity raised to the incident's
+   * when that is the more severe (IncidentEpisodeMemberService
+   * .onCreateSuccess, #13623) - so nothing here raises it a second time.
+   */
   @CaptureSpan()
   public async addIncidentToEpisodeManually(
     incident: Incident,
@@ -2315,17 +2976,6 @@ class IncidentGroupingEngineServiceClass {
         isRoot: true,
       },
     });
-
-    // Feed entries are created by IncidentEpisodeMemberService.onCreateSuccess
-
-    // Update episode severity if needed
-    if (incident.incidentSeverityId) {
-      await IncidentEpisodeService.updateEpisodeSeverity(
-        episodeId,
-        incident.incidentSeverityId,
-        true, // onlyIfHigher
-      );
-    }
   }
 }
 

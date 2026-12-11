@@ -41,7 +41,7 @@ Ve a **Alertas → Reglas → Reglas de agrupación**. La sección **Reglas** de
 
 ### Empezar desde una plantilla
 
-Un proyecto sin reglas de agrupación ve seis reglas ya preparadas en lugar de una lista vacía; cuando ya tienes reglas, **Crear desde plantilla** en la tarjeta las abre. **Añadir regla** guarda una con un solo clic, habilitada, al final de la lista y aplicada a todas las alertas nuevas. Edítala después como cualquier otra regla.
+Un proyecto sin reglas de agrupación ve siete reglas ya preparadas en lugar de una lista vacía; cuando ya tienes reglas, **Crear desde plantilla** en la tarjeta las abre. **Añadir regla** guarda una con un solo clic, habilitada, al final de la lista y aplicada a todas las alertas nuevas. Edítala después como cualquier otra regla.
 
 | Plantilla                                      | Agrupa                                                                    | Ventana de tiempo |
 | ---------------------------------------------- | ------------------------------------------------------------------------- | ----------------- |
@@ -51,6 +51,7 @@ Un proyecto sin reglas de agrupación ve seis reglas ya preparadas en lugar de u
 | **Agrupar alertas de servicios conectados** | Un episodio para los servicios que se llaman entre sí en el mapa de servicios | 30 minutos        |
 | **Agrupar alertas por gravedad**               | Un episodio por gravedad                                                  | 30 minutos        |
 | **Agrupar repeticiones de la misma alerta**    | Un episodio por título de alerta, sin tener en cuenta números ni mayúsculas | 1 hora          |
+| **Consolidar alertas oscilantes** | Un episodio por monitor con detección de oscilación, enfriamiento y supresión de notificaciones por alerta | 30 minutos |
 
 ### Crear la tuya
 
@@ -65,7 +66,7 @@ Haz clic en **Crear regla personalizada** debajo de las plantillas, o en **Crear
 
 #### Combinar campos, para Personalizado
 
-**Personalizado** añade un paso **Agrupar por** con siete interruptores: **Agrupar por monitor**, **Agrupar por gravedad de alerta**, **Agrupar por título de alerta**, **Agrupar por etiquetas de alerta**, **Agrupar por etiquetas de monitor**, **Agrupar por servicios conectados** y **Agrupar por recurso afectado**. Las etiquetas agrupan por su conjunto exacto.
+**Personalizado** añade un paso **Agrupar por** con ocho interruptores: **Agrupar por monitor**, **Agrupar por gravedad de alerta**, **Agrupar por título de alerta**, **Agrupar por etiquetas de alerta**, **Agrupar por etiquetas de monitor**, **Agrupar por servicios conectados**, **Agrupar por recurso afectado** y **Agrupar por serie de alertas**. Las etiquetas agrupan por su conjunto exacto.
 
 #### Acotarla
 
@@ -76,8 +77,8 @@ Todo lo demás que puede hacer una regla está plegado en **Más campos**, al fi
 
 | Grupo                            | Ajustes                                                                                                    |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Guardia y propiedad**          | **Políticas de guardia** que se ejecutan cuando la regla abre un episodio, y **Propietarios del episodio**. |
-| **Ciclo de vida del episodio**   | **Esperar más alertas**, un interruptor con un número, después **Reabrir episodios resueltos recientemente**, **Esperar antes de resolver un episodio** y **Resolver episodios inactivos**, cada uno un interruptor con sus minutos. |
+| **Guardia y propiedad**          | **Políticas de guardia** que se ejecutan cuando la regla abre un episodio, y **Propietarios del episodio**, **Notificar sobre el episodio en lugar de cada alerta**. |
+| **Ciclo de vida del episodio**   | **Esperar más alertas**, un interruptor con un número, después **Reabrir episodios resueltos recientemente**, **Esperar antes de resolver un episodio** y **Resolver episodios inactivos**, **Detectar y amortiguar oscilaciones**, cada uno un interruptor con sus minutos. |
 | **Detalles**                     | La **Descripción** de la regla, la **Plantilla del título del episodio**, la **Plantilla de descripción del episodio** y las **Etiquetas del episodio**. |
 
 Las reglas se comprueban de arriba abajo en la lista, y gana la primera que coincide: arrastra una regla para cambiar su posición. Pon las reglas específicas por encima de las generales. La columna **Agrupación** de la lista dice en una frase lo que hace cada regla, por ejemplo "Un episodio por monitor".
@@ -124,7 +125,7 @@ Un episodio recorre tus estados de alerta, la misma lista que usan las alertas, 
 
 - **Su gravedad sube con sus alertas.** Empieza con la gravedad de su primera alerta y toma la de cualquier alerta más grave que se le una, entendiendo por "más grave" la que está más arriba en **Alertas → Ajustes → Gravedad de la alerta**.
 - **Su estado mueve sus alertas.** Reconoce o resuelve un episodio, o llévalo a un estado propio, y cada alerta que contiene se mueve también, salvo una alerta que ya esté en ese estado o después. El movimiento de cada alerta queda en su propia cronología y su feed. En Slack y Microsoft Teams, el cambio de estado del propio episodio dice cuántas de sus alertas se movieron con él: un mensaje, no uno por alerta. Una alerta con un canal propio también recibe allí el aviso de su movimiento, como cuando se mueve por sí sola. Un canal en el que publican tus reglas de alertas y que no se entera del episodio recibe una sola vez las alertas que movió, en un mensaje que las nombra.
-- **Se resuelve solo** cuando todas sus alertas están resueltas. **Esperar antes de resolver un episodio** lo mantiene abierto antes durante esos minutos, por si vuelve una alerta.
+- **Se resuelve solo** cuando todas sus alertas están resueltas. **Esperar antes de resolver un episodio** lo mantiene abierto antes durante esos minutos, por si vuelve una alerta. También se reconoce automáticamente cuando todas sus alertas están reconocidas o resueltas, deteniendo sus políticas de guardia.
 - **Puede reabrirse.** Con **Reabrir episodios resueltos recientemente** activado, una alerta que coincide y llega dentro de los minutos posteriores a la resolución del episodio lo reabre, en lugar de abrir otro. Es el único paso de vuelta hacia arriba en la lista de estados, y no reabre las alertas del episodio.
 - **Las alertas que se suman se anuncian juntas.** Las alertas que una regla de agrupación añade al episodio en los 10 segundos posteriores a que se sume una se nombran en una sola entrada de su feed, fechada cuando se sumó la primera de ellas, y esa entrada se publica una sola vez en el canal de Slack o Microsoft Teams del episodio. Una tormenta de mil alertas es un mensaje, no mil. Las alertas que añades tú, o mediante la API o un flujo de trabajo, se publican a medida que las añades.
 - **Sus avisos van primero.** Las reglas y los avisos de guardia de un episodio nuevo se ejecutan enseguida, en el servidor que lo abrió. Sus canales de Slack y Microsoft Teams y su mensaje **Episodio creado** se ejecutan después, en un trabajo en segundo plano, y cada worker ejecuta un número fijo de estos trabajos a la vez (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 por defecto): en una avalancha de alertas, esperan su turno en la cola, y los avisos de guardia nunca esperan en ella. Un episodio resuelto antes de que se ejecute su trabajo no recibe un canal propio; su mensaje **Episodio creado** sigue llegando a los canales que nombran tus reglas. Si ese servidor se detiene a mitad de camino (un despliegue o una caída), el trabajo toma el relevo alrededor de un minuto después. Ejecuta cada paso que no terminó, y una política que ya avisó no vuelve a avisar.

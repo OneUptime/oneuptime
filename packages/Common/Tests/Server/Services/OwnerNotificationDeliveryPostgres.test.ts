@@ -686,6 +686,7 @@ describePostgres("who each owner notification tells, against Postgres", () => {
       expect(indexes).toHaveLength(1);
       expect(text).toContain(indexes[0]!.indexname);
     } finally {
+      await queryRunner.query("RESET enable_seqscan");
       await queryRunner.release();
     }
   });
@@ -1005,6 +1006,7 @@ describePostgres("who each owner notification tells, against Postgres", () => {
       expect(feedIndex).toBeDefined();
       expect(text).toContain(feedIndex!.indexname);
     } finally {
+      await queryRunner.query("RESET enable_seqscan");
       await queryRunner.release();
     }
   });

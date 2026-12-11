@@ -4,6 +4,8 @@ import MonitorProbeService from "Common/Server/Services/MonitorProbeService";
 import CommonAPI from "Common/Server/API/CommonAPI";
 import Response from "Common/Server/Utils/Response";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import FindBy from "Common/Server/Types/Database/FindBy";
+import Query from "Common/Server/Types/Database/Query";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorProbe, {
   MonitorStepProbeResponse,
@@ -91,13 +93,11 @@ const PROPS: DatabaseCommonInteractionProps = {
   userId: ObjectID.generate(),
 };
 
-const commonAPI: { getDatabaseCommonInteractionProps: jest.Mock } =
-  CommonAPI as unknown as { getDatabaseCommonInteractionProps: jest.Mock };
-const probeService: { findBy: jest.Mock } = ProbeService as unknown as {
-  findBy: jest.Mock;
-};
-const monitorProbeService: { findBy: jest.Mock } =
-  MonitorProbeService as unknown as { findBy: jest.Mock };
+const commonAPI: jest.Mocked<typeof CommonAPI> = jest.mocked(CommonAPI);
+const probeService: jest.Mocked<typeof ProbeService> =
+  jest.mocked(ProbeService);
+const monitorProbeService: jest.Mocked<typeof MonitorProbeService> =
+  jest.mocked(MonitorProbeService);
 const responseUtil: { sendJsonObjectResponse: jest.Mock } =
   Response as unknown as { sendJsonObjectResponse: jest.Mock };
 
@@ -144,8 +144,8 @@ async function requestGrid(): Promise<NextFunction> {
   return next;
 }
 
-function readOf(index: number): JSONObject {
-  return monitorProbeService.findBy.mock.calls[index]![0] as JSONObject;
+function readOf(index: number): FindBy<MonitorProbe> {
+  return monitorProbeService.findBy.mock.calls[index]![0];
 }
 
 /*
@@ -203,13 +203,11 @@ describe("the latency grid's reads of each pair's latest check", () => {
 
     expect(next).not.toHaveBeenCalled();
 
-    const scoped: JSONObject = readOf(0);
+    const scoped: FindBy<MonitorProbe> = readOf(0);
 
-    expect(scoped["props"]).toBe(PROPS);
-    expect(scoped["query"]).toEqual({ projectId: PROJECT_ID });
-    expect(Object.keys(scoped["select"] as JSONObject)).not.toContain(
-      "lastMonitoringLog",
-    );
+    expect(scoped.props).toBe(PROPS);
+    expect(scoped.query).toEqual({ projectId: PROJECT_ID });
+    expect(Object.keys(scoped.select!)).not.toContain("lastMonitoringLog");
   });
 
   test("the latest checks of exactly those pairs are read as OneUptime reads them", async () => {
@@ -217,17 +215,17 @@ describe("the latency grid's reads of each pair's latest check", () => {
 
     expect(monitorProbeService.findBy).toHaveBeenCalledTimes(2);
 
-    const checks: JSONObject = readOf(1);
+    const checks: FindBy<MonitorProbe> = readOf(1);
 
-    expect(checks["props"]).toEqual({ isRoot: true });
+    expect(checks.props).toEqual({ isRoot: true });
 
-    const query: JSONObject = checks["query"] as JSONObject;
+    const query: Query<MonitorProbe> = checks.query;
 
     expect(Object.keys(query).sort()).toEqual(["_id", "projectId"]);
-    expect(query["projectId"]).toBe(PROJECT_ID);
-    expect(idsIn(query["_id"])).toEqual([pairId.toString()]);
-    expect(checks["select"]).toEqual({ _id: true, lastMonitoringLog: true });
-    expect(checks["limit"]).toBe(1);
+    expect(query.projectId).toBe(PROJECT_ID);
+    expect(idsIn(query._id)).toEqual([pairId.toString()]);
+    expect(checks.select).toEqual({ _id: true, lastMonitoringLog: true });
+    expect(checks.limit).toBe(1);
   });
 
   test("only the latency, the state and the time of a check leave the endpoint", async () => {

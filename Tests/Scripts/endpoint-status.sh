@@ -95,7 +95,7 @@ if [ "$http_status" = "000" ]; then
         tls_name="${endpoint_url#*://}"
         tls_name="${tls_name%%/*}"
         tls_name="${tls_name%:*}"
-        echo "   Something answers at $connected_to, where $setting in config.env publishes OneUptime's ingress, but it completed no TLS handshake for $tls_name. The ingress's log says why: npm run logs --services=ingress"
+        echo "   Something answers at $connected_to, where $setting in config.env publishes OneUptime's ingress, but it completed no TLS handshake for $tls_name. The ingress's log says why: npm run logs -- ingress"
     elif [ -n "$connected_to" ]; then
         echo "   Nothing answered at $connected_to, where $setting in config.env publishes OneUptime's ingress."
     else

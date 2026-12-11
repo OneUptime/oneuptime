@@ -9,7 +9,13 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
+import {
+  boxesInOneFrame,
+  firstLineOf,
+  FrameBox,
+  wordBoxesInOneFrame,
+  wordsOf,
+} from "../SuiteHelpers/Frames";
 import {
   NO_BREAK_SPACE,
   withSpacesShown,
@@ -319,8 +325,13 @@ const ALERT_PAGE: EventPage = {
   readyTexts: [
     "Alert #311 Created:",
     "Payments on-call",
-    // Its monitor and its one service.
-    "2 resources",
+    /*
+     * Affected Resources' one section, its one service: the monitor that
+     * raised the alert is named in its header, and the card lists it only
+     * when nothing else is linked (#13644). One section counts its own
+     * items, so the card adds up no total.
+     */
+    "Services 1",
     // The Measurements card, which reads its own rows.
     "Time to resolve",
   ],
@@ -829,8 +840,7 @@ async function screenshotBetween(
 ): Promise<void> {
   await fs.mkdir(SCREENSHOTS, { recursive: true });
   await from.scrollIntoViewIfNeeded();
-  const top: Box = await documentBox(from);
-  const bottom: Box = await documentBox(to);
+  const [top, bottom] = (await documentBoxes(page, [from, to])) as [Box, Box];
   const x: number = Math.max(0, Math.min(top.x, bottom.x) - padding);
   const right: number = Math.max(top.x + top.width, bottom.x + bottom.width);
   await page.screenshot({
@@ -867,37 +877,33 @@ async function documentBox(locator: Locator): Promise<Box> {
 }
 
 /*
- * The document boxes of several elements, read from one layout, for checks
- * of where they sit against each other. documentBox() is a round trip of its
- * own, and a card still filling in above them moves them all between two of
- * those: on a busy runner the AI card draws its investigation after its
- * conversation has loaded, and the composer below moves down by hundreds of
- * pixels while its parts are read one by one.
+ * The document boxes of several elements, read in one frame
+ * (boxesInOneFrame), for checks of where they sit against each other.
+ * documentBox() is a round trip of its own, and a card still filling in
+ * above them moves them all between two of those: on a busy runner the AI
+ * card draws its investigation after its conversation has loaded, and the
+ * composer below moves down by hundreds of pixels while its parts are read
+ * one by one. The page's own box (<html>) is read in the same frame: it sits
+ * at minus the scroll, so each box less it is where that box is in the
+ * document, as documentBox() says.
  */
 async function documentBoxes(
   page: Page,
   locators: Array<Locator>,
 ): Promise<Array<Box>> {
-  const elements: Array<ElementHandle<Element>> = [];
+  const [pageBox, ...boxes] = (await boxesInOneFrame([
+    page.locator("html"),
+    ...locators,
+  ])) as [FrameBox, ...Array<FrameBox>];
 
-  for (const locator of locators) {
-    const element: ElementHandle<Element> | null =
-      await locator.elementHandle();
-    expect(element).not.toBeNull();
-    elements.push(element!);
-  }
-
-  return page.evaluate((nodes: Array<Element>): Array<Box> => {
-    return nodes.map((node: Element): Box => {
-      const rect: DOMRect = node.getBoundingClientRect();
-      return {
-        x: rect.left + window.scrollX,
-        y: rect.top + window.scrollY,
-        width: rect.width,
-        height: rect.height,
-      };
-    });
-  }, elements);
+  return boxes.map((box: FrameBox): Box => {
+    return {
+      x: box.x - pageBox.x,
+      y: box.y - pageBox.y,
+      width: box.width,
+      height: box.height,
+    };
+  });
 }
 
 async function expectAbove(
@@ -905,8 +911,10 @@ async function expectAbove(
   lower: Locator,
   message: string,
 ): Promise<void> {
-  const upperBox: Box = await documentBox(upper);
-  const lowerBox: Box = await documentBox(lower);
+  const [upperBox, lowerBox] = (await documentBoxes(upper.page(), [
+    upper,
+    lower,
+  ])) as [Box, Box];
   expect(upperBox.y + upperBox.height, message).toBeLessThanOrEqual(
     lowerBox.y + 1,
   );
@@ -927,13 +935,19 @@ async function expectHeaderActionsOnTheRight(
   options?: { onTitleLine?: boolean | undefined } | undefined,
 ): Promise<void> {
   const header: Locator = cardLocator.getByTestId("card-header").first();
-  const title: Box = await documentBox(
-    header.getByTestId("card-details-heading"),
-  );
-  const actions: Box = await documentBox(
-    header.getByTestId("card-header-actions"),
-  );
-  const headerBox: Box = await documentBox(header);
+  const description: Locator = header.getByTestId("card-description");
+  const hasDescription: boolean =
+    (await description.count()) > 0 && (await description.isVisible());
+  // The description too, when there is one: it is held to the title below.
+  const [title, actions, headerBox, descriptionBox] = (await documentBoxes(
+    header.page(),
+    [
+      header.getByTestId("card-details-heading"),
+      header.getByTestId("card-header-actions"),
+      header,
+      ...(hasDescription ? [description] : []),
+    ],
+  )) as [Box, Box, Box, Box | undefined];
   const isOnTitleLine: boolean =
     actions.y < title.y + title.height && actions.y + actions.height > title.y;
 
@@ -964,10 +978,7 @@ async function expectHeaderActionsOnTheRight(
    * actions come before it (it runs under both, or beside them in the
    * default header); on a line of their own they follow it.
    */
-  const description: Locator = header.getByTestId("card-description");
-  if ((await description.count()) > 0 && (await description.isVisible())) {
-    const descriptionBox: Box = await documentBox(description);
-
+  if (descriptionBox) {
     if (isOnTitleLine) {
       expect(actions.y, `${label} is not under the description`).toBeLessThan(
         descriptionBox.y + 1,
@@ -1914,8 +1925,10 @@ test.describe("AI investigation report", () => {
     const tldr: Locator = header.getByText(INCIDENT_TLDR, { exact: true });
     await expect(tldr).toBeVisible();
 
-    const headingBox: Box = await documentBox(heading);
-    const buttonBox: Box = await documentBox(viewReport);
+    const [headingBox, buttonBox] = (await documentBoxes(page, [
+      heading,
+      viewReport,
+    ])) as [Box, Box];
     expect(
       Math.abs(
         buttonBox.y +
@@ -1971,8 +1984,10 @@ test.describe("AI investigation report", () => {
       viewReport,
       "View full report is under the summary",
     );
-    const toggleBox: Box = await documentBox(showMore);
-    const buttonBox: Box = await documentBox(viewReport);
+    const [toggleBox, buttonBox] = (await documentBoxes(page, [
+      showMore,
+      viewReport,
+    ])) as [Box, Box];
     expect(
       Math.abs(
         buttonBox.y +
@@ -2150,11 +2165,11 @@ test.describe("AI investigation report", () => {
     );
 
     // One row: icon and heading, the badge, then View full report.
-    const headingBox: Box = await documentBox(heading);
-    const badgeBox: Box = await documentBox(badge);
-    const buttonBox: Box = await documentBox(
+    const [headingBox, badgeBox, buttonBox] = (await documentBoxes(page, [
+      heading,
+      badge,
       header.getByRole("button", { name: "View full report" }),
-    );
+    ])) as [Box, Box, Box];
     const middle: (box: Box) => number = (box: Box): number => {
       return box.y + box.height / 2;
     };
@@ -2213,8 +2228,10 @@ test.describe("AI investigation report", () => {
 
     expect(await isOverflowing(heading), "heading is truncated").toBe(false);
     expect(await isOverflowing(badge), "badge is cut off").toBe(false);
-    const headingBox: Box = await documentBox(heading);
-    const badgeBox: Box = await documentBox(badge);
+    const [headingBox, badgeBox] = (await documentBoxes(page, [
+      heading,
+      badge,
+    ])) as [Box, Box];
     expect(badgeBox.y).toBeGreaterThanOrEqual(headingBox.y + headingBox.height);
     await expectAbove(badge, tldr, "the badge is above the summary");
     await expect(tldr).toHaveCSS("color", REJECTED_SUMMARY_COLOR);
@@ -4179,8 +4196,10 @@ test.describe("an investigation rule's wait (issue #5074)", () => {
     });
 
     await button.scrollIntoViewIfNeeded();
-    const body: Box = await documentBox(waiting);
-    const buttonBox: Box = await documentBox(button);
+    const [body, buttonBox] = (await documentBoxes(page, [
+      waiting,
+      button,
+    ])) as [Box, Box];
 
     expect(buttonBox.x).toBeGreaterThanOrEqual(body.x - 0.5);
     expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(
@@ -4466,9 +4485,11 @@ test.describe("a page OneUptime AI holds (#5351)", () => {
     const button: Locator = notice.getByRole("button", { name: PAGE_NOW });
     await button.scrollIntoViewIfNeeded();
 
-    const cardBox: Box = await documentBox(investigationCard(page));
-    const noticeBox: Box = await documentBox(notice);
-    const buttonBox: Box = await documentBox(button);
+    const [cardBox, noticeBox, buttonBox] = (await documentBoxes(page, [
+      investigationCard(page),
+      notice,
+      button,
+    ])) as [Box, Box, Box];
 
     expect(noticeBox.x).toBeGreaterThanOrEqual(cardBox.x - 0.5);
     expect(noticeBox.x + noticeBox.width).toBeLessThanOrEqual(
@@ -5195,8 +5216,10 @@ test.describe("one flat AI investigation card", () => {
     const highlightedBox: Box = await documentBox(row);
     expect(highlightedBox.x).toBeCloseTo(restingBox.x, 0);
     expect(highlightedBox.width).toBeCloseTo(restingBox.width, 0);
-    const listBox: Box = await documentBox(list);
-    const tabsBox: Box = await documentBox(tabs);
+    const [listBox, tabsBox] = (await documentBoxes(page, [list, tabs])) as [
+      Box,
+      Box,
+    ];
     expect(highlightedBox.width).toBeCloseTo(listBox.width, 0);
     expect(listBox.x).toBeCloseTo(tabsBox.x, 0);
     expect(listBox.width).toBeCloseTo(tabsBox.width, 0);
@@ -5445,12 +5468,10 @@ test.describe("one AI card: the investigation and the conversation", () => {
       ).toBe("investigation-conversation");
 
       // And the card ends with its composer: nothing follows it but padding.
-      const cardBox: Box = await documentBox(
+      const [cardBox, composer] = (await documentBoxes(page, [
         investigation.locator(":scope > div").first(),
-      );
-      const composer: Box = await documentBox(
         conversation(page).getByTestId("investigation-conversation-composer"),
-      );
+      ])) as [Box, Box];
       const gap: number =
         cardBox.y + cardBox.height - (composer.y + composer.height);
       expect(gap).toBeGreaterThanOrEqual(20);
@@ -5518,11 +5539,11 @@ test.describe("one AI card: the investigation and the conversation", () => {
      * the conversation follows both steps rather than sitting in one, and
      * there is no icon tile in front of it.
      */
-    const headingBox: Box = await documentBox(heading);
-    const sectionBox: Box = await documentBox(section);
-    const markBox: Box = await documentBox(
+    const [headingBox, sectionBox, markBox] = (await documentBoxes(page, [
+      heading,
+      section,
       page.getByTestId("ai-card-step-investigation-mark"),
-    );
+    ])) as [Box, Box, Box];
     expect(headingBox.x).toBeCloseTo(sectionBox.x, 0);
     expect(headingBox.x).toBeCloseTo(markBox.x, 0);
     await expect(heading.locator("xpath=..").locator("svg")).toHaveCount(0);
@@ -5549,10 +5570,10 @@ test.describe("one AI card: the investigation and the conversation", () => {
     ).toHaveCount(0);
 
     for (const step of STEP_TITLES_AND_PILLS) {
-      const pill: Box = await documentBox(
+      const [pill, title] = (await documentBoxes(page, [
         page.getByTestId(`${step.testId}-pill`),
-      );
-      const title: Box = await documentBox(stepTitle(page, step));
+        stepTitle(page, step),
+      ])) as [Box, Box];
       // Beside the step's title, on its line.
       expect(pill.y, step.title).toBeLessThan(title.y + title.height);
       expect(pill.x, step.title).toBeGreaterThan(title.x + title.width);
@@ -5673,8 +5694,10 @@ test.describe("one AI card: the investigation and the conversation", () => {
       // The sentence that only said the thread was empty is gone.
       await expect(section).not.toContainText("Nobody has asked anything yet");
       await expectAbove(group, composerFrame(page), "chips above the box");
-      const groupBox: Box = await documentBox(group);
-      const frameBox: Box = await documentBox(composerFrame(page));
+      const [groupBox, frameBox] = (await documentBoxes(page, [
+        group,
+        composerFrame(page),
+      ])) as [Box, Box];
       expect(frameBox.y - (groupBox.y + groupBox.height)).toBeLessThanOrEqual(
         20,
       );
@@ -6339,14 +6362,13 @@ test.describe("one AI card: the investigation and the conversation", () => {
       page: Page;
     }) => {
       const section: Locator = await openConversation(page, "thread=crowded");
-      const marks: Array<Box> = [];
-
-      for (const mark of await section
-        .getByLabel("6 people have asked in this conversation")
-        .locator(":scope > div > div")
-        .all()) {
-        marks.push(await documentBox(mark));
-      }
+      const marks: Array<Box> = await documentBoxes(
+        page,
+        await section
+          .getByLabel("6 people have asked in this conversation")
+          .locator(":scope > div > div")
+          .all(),
+      );
 
       expect(marks).toHaveLength(4);
       for (let index: number = 1; index < marks.length; index++) {
@@ -6612,8 +6634,10 @@ test.describe("one AI card: the investigation and the conversation", () => {
         await expect(modePicker(page)).toHaveAttribute("aria-expanded", "true");
 
         // It used to open some 150px past the card's left edge.
-        const menuBox: Box = await documentBox(menu);
-        const picker: Box = await documentBox(modePicker(page));
+        const [menuBox, picker] = (await documentBoxes(page, [
+          menu,
+          modePicker(page),
+        ])) as [Box, Box];
         expect(menuBox.x).toBeGreaterThanOrEqual(cardBox.x);
         expect(menuBox.x).toBeCloseTo(picker.x, 0);
         expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(width);
@@ -6686,9 +6710,11 @@ test.describe("one AI card: the investigation and the conversation", () => {
       await openConversation(page, "");
       await waitForProductionFont(page);
 
-      const picker: Box = await documentBox(modePicker(page));
-      const caption: Box = await documentBox(modeCaption(page));
-      const send: Box = await documentBox(sendButton(page));
+      const [picker, caption, send] = (await documentBoxes(page, [
+        modePicker(page),
+        modeCaption(page),
+        sendButton(page),
+      ])) as [Box, Box, Box];
 
       for (const mode of ["Ask to act", "Read-only", "Auto-run"]) {
         await modePicker(page).click();
@@ -6815,16 +6841,12 @@ test.describe("one AI card: the investigation and the conversation", () => {
       await expectNoSidewaysScroll(page, { tolerance: 1 });
 
       const answer: Locator = answers(page).first();
-      const mark: Box = await documentBox(
+      const [mark, byline, body, sectionBox] = (await documentBoxes(page, [
         answer.locator(":scope > div").nth(0),
-      );
-      const byline: Box = await documentBox(
         answer.locator(":scope > div").nth(1),
-      );
-      const body: Box = await documentBox(
         answer.locator(":scope > div").nth(2),
-      );
-      const sectionBox: Box = await documentBox(section);
+        section,
+      ])) as [Box, Box, Box, Box];
 
       // Who and when sit beside the mark; what was said starts under it.
       expect(byline.x).toBeGreaterThan(mark.x + mark.width);
@@ -6840,10 +6862,12 @@ test.describe("one AI card: the investigation and the conversation", () => {
     }) => {
       await openConversation(page, "ai=none");
 
-      const picker: Box = await documentBox(modePicker(page));
-      const send: Box = await documentBox(sendButton(page));
-      const caption: Box = await documentBox(modeCaption(page));
-      const frame: Box = await documentBox(composerFrame(page));
+      const [picker, send, caption, frame] = (await documentBoxes(page, [
+        modePicker(page),
+        sendButton(page),
+        modeCaption(page),
+        composerFrame(page),
+      ])) as [Box, Box, Box, Box];
 
       expect(send.x).toBeGreaterThan(picker.x + picker.width);
       expect(
@@ -6867,13 +6891,11 @@ test.describe("one AI card: the investigation and the conversation", () => {
     }) => {
       // "Completed" fits beside the Investigation step's title.
       let investigation: Locator = await openCardState(page, CARD_STATES[0]!);
-      let title: Box = await documentBox(
+      let [title, pill, section] = (await documentBoxes(page, [
         stepTitle(page, STEP_TITLES_AND_PILLS[0]!),
-      );
-      let pill: Box = await documentBox(
         stepPill(investigation, "investigation"),
-      );
-      let section: Box = await documentBox(conversation(page));
+        conversation(page),
+      ])) as [Box, Box, Box];
 
       // One line: the title's 28px line, level with the step's mark.
       expect(title.height).toBeLessThanOrEqual(28);
@@ -6888,9 +6910,11 @@ test.describe("one AI card: the investigation and the conversation", () => {
        * to the left or the middle.
        */
       investigation = await openCardState(page, CARD_STATES[7]!);
-      title = await documentBox(stepTitle(page, STEP_TITLES_AND_PILLS[0]!));
-      pill = await documentBox(stepPill(investigation, "investigation"));
-      section = await documentBox(conversation(page));
+      [title, pill, section] = (await documentBoxes(page, [
+        stepTitle(page, STEP_TITLES_AND_PILLS[0]!),
+        stepPill(investigation, "investigation"),
+        conversation(page),
+      ])) as [Box, Box, Box];
 
       // The title is never the one that gives way.
       expect(title.height).toBeLessThanOrEqual(28);
@@ -6911,11 +6935,11 @@ test.describe("one AI card: the investigation and the conversation", () => {
   }) => {
     await openConversation(page, "thread=answered");
     const answer: Locator = answers(page).first();
-    const mark: Box = await documentBox(answer.locator(":scope > div").nth(0));
-    const byline: Box = await documentBox(
+    const [mark, byline, body] = (await documentBoxes(page, [
+      answer.locator(":scope > div").nth(0),
       answer.locator(":scope > div").nth(1),
-    );
-    const body: Box = await documentBox(answer.locator(":scope > div").nth(2));
+      answer.locator(":scope > div").nth(2),
+    ])) as [Box, Box, Box];
 
     expect(mark.width).toBeCloseTo(32, 0);
     expect(byline.x).toBeCloseTo(mark.x + mark.width + 12, 0);
@@ -7556,17 +7580,14 @@ test.describe("the AI card as one line when AI was off for the record (?ai=off-*
         );
       };
 
-      const enableAi: Box = await documentBox(stepWords("enable-ai"));
-      const aiFeatures: Box = await documentBox(
-        groups.nth(0).getByRole("link", { name: "AI Features" }),
-      );
-      const investigate: Box = await documentBox(
-        stepWords("investigate-switch"),
-      );
-      const fix: Box = await documentBox(stepWords("fix-switch"));
-      const settings: Box = await documentBox(
-        groups.nth(1).getByRole("link", { name: "Incident AI settings" }),
-      );
+      const [enableAi, aiFeatures, investigate, fix, settings] =
+        (await documentBoxes(page, [
+          stepWords("enable-ai"),
+          groups.nth(0).getByRole("link", { name: "AI Features" }),
+          stepWords("investigate-switch"),
+          stepWords("fix-switch"),
+          groups.nth(1).getByRole("link", { name: "Incident AI settings" }),
+        ])) as [Box, Box, Box, Box, Box];
 
       // In reading order: Enable AI, its page, the two switches, theirs.
       expect(aiFeatures.y).toBeGreaterThanOrEqual(
@@ -8016,11 +8037,13 @@ test.describe("the AI card as one line when AI was off for the record (?ai=off-*
     await page.setViewportSize({ width: 1280, height: 900 });
     await openAiOffLine(page, INCIDENT_PATH, "ai=off-switch");
 
-    const title: Box = await documentBox(aiOffTitle(page));
-    const ask: Box = await documentBox(aiOffAsk(page));
-    const toggle: Box = await documentBox(aiOffToggle(page));
-    const reason: Box = await documentBox(aiOffReason(page));
-    const line: Box = await documentBox(aiOffLine(page));
+    const [title, ask, toggle, reason, line] = (await documentBoxes(page, [
+      aiOffTitle(page),
+      aiOffAsk(page),
+      aiOffToggle(page),
+      aiOffReason(page),
+      aiOffLine(page),
+    ])) as [Box, Box, Box, Box, Box];
 
     expect(Math.abs(centreOf(toggle) - centreOf(title))).toBeLessThanOrEqual(2);
     expect(toggle.x).toBeGreaterThan(title.x);
@@ -8048,11 +8071,13 @@ test.describe("the AI card as one line when AI was off for the record (?ai=off-*
     await page.setViewportSize({ width: 390, height: 844 });
     await openAiOffLine(page, INCIDENT_PATH, "ai=off-switch");
 
-    const title: Box = await documentBox(aiOffTitle(page));
-    const ask: Box = await documentBox(aiOffAsk(page));
-    const toggle: Box = await documentBox(aiOffToggle(page));
-    const reason: Box = await documentBox(aiOffReason(page));
-    const cardBox: Box = await documentBox(aiOffCard(page));
+    const [title, ask, toggle, reason, cardBox] = (await documentBoxes(page, [
+      aiOffTitle(page),
+      aiOffAsk(page),
+      aiOffToggle(page),
+      aiOffReason(page),
+      aiOffCard(page),
+    ])) as [Box, Box, Box, Box, Box];
 
     expect(Math.abs(centreOf(toggle) - centreOf(title))).toBeLessThanOrEqual(2);
     expect(toggle.x).toBeGreaterThan(title.x);
@@ -8198,10 +8223,10 @@ test.describe("the AI card as one line when AI was off for the record (?ai=off-*
       name: "Was Sie tun können",
       exact: true,
     });
-    const chevron: Box = await documentBox(toggle);
-    const mark: Box = await documentBox(
+    const [chevron, mark] = (await documentBoxes(page, [
+      toggle,
       aiOffLine(page).getByTestId("ai-off-summary-mark"),
-    );
+    ])) as [Box, Box];
     const lineHeight: string = await aiOffTitle(page).evaluate(
       (element: Element): string => {
         return window.getComputedStyle(element).lineHeight;
@@ -8395,9 +8420,11 @@ async function expectRightColumn(
       eventPage.recordCreatedBy ? "detail-created-at" : "detail-created-by",
     ),
   ).toHaveCount(0);
-  const lineBox: Box = await documentBox(recordLine);
-  const idBox: Box = await documentBox(idLine);
-  const createdBox: Box = await documentBox(created);
+  const [lineBox, idBox, createdBox] = (await documentBoxes(page, [
+    recordLine,
+    idLine,
+    created,
+  ])) as [Box, Box, Box];
   if (idBox.width + createdBox.width + 16 <= lineBox.width) {
     expect(
       Math.abs(
@@ -8498,8 +8525,10 @@ test.describe("incident and alert overview", () => {
         card(page, eventPage.feed),
         "What happened before the feed",
       );
-      const whatHappened: Box = await documentBox(whatHappenedCard(page));
-      const feed: Box = await documentBox(card(page, eventPage.feed));
+      const [whatHappened, feed] = (await documentBoxes(page, [
+        whatHappenedCard(page),
+        card(page, eventPage.feed),
+      ])) as [Box, Box];
       expect(Math.abs(whatHappened.x - feed.x)).toBeLessThanOrEqual(1);
       await expectRightColumn(page, eventPage);
 
@@ -9437,12 +9466,13 @@ interface HeroTopRowBoxes {
 }
 
 async function heroTopRowBoxes(page: Page): Promise<HeroTopRowBoxes> {
-  return {
-    row: await documentBox(heroTopRow(page)),
-    chips: await documentBox(heroChips(page)),
-    title: await documentBox(heroTitle(page)),
-    actions: await documentBox(heroActionsGroup(page)),
-  };
+  const [row, chips, title, actions] = (await documentBoxes(page, [
+    heroTopRow(page),
+    heroChips(page),
+    heroTitle(page),
+    heroActionsGroup(page),
+  ])) as [Box, Box, Box, Box];
+  return { row, chips, title, actions };
 }
 
 // The width the header's container queries read: the card's, inside its border.
@@ -9569,28 +9599,69 @@ interface HeroButtonLook {
   isCut: boolean;
 }
 
-async function heroButtonLooks(page: Page): Promise<Array<HeroButtonLook>> {
-  return heroActionsGroup(page)
-    .getByRole("button")
-    .evaluateAll((buttons: Array<Element>): Array<HeroButtonLook> => {
-      return buttons.map((button: Element): HeroButtonLook => {
-        const rect: DOMRect = button.getBoundingClientRect();
-        const label: Element | null = button.querySelector("span.truncate");
+async function heroHeaderAndButtons(page: Page): Promise<{
+  header: Box;
+  looks: Array<HeroButtonLook>;
+}> {
+  const heroHandle: ElementHandle<Element> = (await hero(
+    page,
+  ).elementHandle()) as ElementHandle<Element>;
+  const buttonHandles: Array<ElementHandle<Element>> = [];
+
+  try {
+    for (const button of await heroActionsGroup(page)
+      .getByRole("button")
+      .all()) {
+      buttonHandles.push(
+        (await button.elementHandle()) as ElementHandle<Element>,
+      );
+    }
+
+    return await page.evaluate(
+      ([headerElement, buttons]: [Element, Array<Element>]): {
+        header: Box;
+        looks: Array<HeroButtonLook>;
+      } => {
+        const headerRect: DOMRect = headerElement.getBoundingClientRect();
         return {
-          label:
-            (button.textContent || "").trim() ||
-            button.getAttribute("aria-label") ||
-            "",
-          box: {
-            x: rect.left + window.scrollX,
-            y: rect.top + window.scrollY,
-            width: rect.width,
-            height: rect.height,
+          header: {
+            x: headerRect.left + window.scrollX,
+            y: headerRect.top + window.scrollY,
+            width: headerRect.width,
+            height: headerRect.height,
           },
-          isCut: label ? label.scrollWidth > label.clientWidth + 1 : false,
+          looks: buttons.map((button: Element): HeroButtonLook => {
+            const rect: DOMRect = button.getBoundingClientRect();
+            const label: Element | null = button.querySelector("span.truncate");
+            return {
+              label:
+                (button.textContent || "").trim() ||
+                button.getAttribute("aria-label") ||
+                "",
+              box: {
+                x: rect.left + window.scrollX,
+                y: rect.top + window.scrollY,
+                width: rect.width,
+                height: rect.height,
+              },
+              isCut: label ? label.scrollWidth > label.clientWidth + 1 : false,
+            };
+          }),
         };
-      });
-    });
+      },
+      [heroHandle, buttonHandles] as [
+        ElementHandle<Element>,
+        Array<ElementHandle<Element>>,
+      ],
+    );
+  } finally {
+    await Promise.all([
+      heroHandle.dispose(),
+      ...buttonHandles.map((handle: ElementHandle<Element>): Promise<void> => {
+        return handle.dispose();
+      }),
+    ]);
+  }
 }
 
 /*
@@ -9598,8 +9669,7 @@ async function heroButtonLooks(page: Page): Promise<Array<HeroButtonLook>> {
  * the others, its words whole.
  */
 async function expectHeroButtonsWhole(page: Page, at: string): Promise<void> {
-  const header: Box = await documentBox(hero(page));
-  const looks: Array<HeroButtonLook> = await heroButtonLooks(page);
+  const { header, looks } = await heroHeaderAndButtons(page);
 
   expect(looks.length, `${at}: buttons`).toBeGreaterThan(0);
   for (const look of looks) {
@@ -9639,8 +9709,10 @@ async function expectMoreInTheCorner(page: Page, at: string): Promise<void> {
     return;
   }
 
-  const row: Box = await documentBox(heroTopRow(page));
-  const more: Box = await documentBox(place);
+  const [row, more] = (await documentBoxes(page, [
+    heroTopRow(page),
+    place,
+  ])) as [Box, Box];
   expect(
     Math.abs(more.y - row.y),
     `${at}: the ⋯ is level with the top row`,
@@ -9706,22 +9778,34 @@ async function expectNoticeTidy(page: Page, at: string): Promise<void> {
     return;
   }
 
-  const bandBox: Box = await documentBox(band);
-  const controls: Array<NoticeControlLook> = await band
-    .locator("button, a")
-    .evaluateAll((elements: Array<Element>): Array<NoticeControlLook> => {
-      return elements.map((element: Element): NoticeControlLook => {
-        const rect: DOMRect = element.getBoundingClientRect();
-        return {
-          label: (element.textContent || "").trim(),
-          left: rect.left + window.scrollX,
-          right: rect.right + window.scrollX,
-          top: rect.top + window.scrollY,
-          bottom: rect.bottom + window.scrollY,
-          isCut: element.scrollWidth > element.clientWidth + 1,
-        };
-      });
-    });
+  const { bandBox, controls } = await band.evaluate(
+    (
+      bandElement: Element,
+    ): { bandBox: Box; controls: Array<NoticeControlLook> } => {
+      const bandRect: DOMRect = bandElement.getBoundingClientRect();
+      return {
+        bandBox: {
+          x: bandRect.left + window.scrollX,
+          y: bandRect.top + window.scrollY,
+          width: bandRect.width,
+          height: bandRect.height,
+        },
+        controls: Array.from(bandElement.querySelectorAll("button, a")).map(
+          (element: Element): NoticeControlLook => {
+            const rect: DOMRect = element.getBoundingClientRect();
+            return {
+              label: (element.textContent || "").trim(),
+              left: rect.left + window.scrollX,
+              right: rect.right + window.scrollX,
+              top: rect.top + window.scrollY,
+              bottom: rect.bottom + window.scrollY,
+              isCut: element.scrollWidth > element.clientWidth + 1,
+            };
+          },
+        ),
+      };
+    },
+  );
 
   for (const control of controls) {
     expect({ at, control: control.label, cut: control.isCut }).toEqual({
@@ -9836,14 +9920,11 @@ async function expectHeaderAtItsWidth(page: Page, at: string): Promise<void> {
     await expectHeroButtonsWhole(page, at);
     await expectMoreInTheCorner(page, at);
   } else {
-    await expectTitleWhole(
-      page,
-      {
-        row: await documentBox(heroTopRow(page)),
-        title: await documentBox(heroTitle(page)),
-      },
-      at,
-    );
+    const [row, title] = (await documentBoxes(page, [
+      heroTopRow(page),
+      heroTitle(page),
+    ])) as [Box, Box];
+    await expectTitleWhole(page, { row, title }, at);
   }
   await expectCurrentStateWhole(page, at);
   await expectFactsOnTheirGrid(page, at);
@@ -10003,24 +10084,26 @@ test.describe("the header's top row, by its own width", () => {
         ).toEqual(labels);
 
         // Every row ends at the end of the actions.
-        const actions: Box = await documentBox(heroActions(page));
-        for (const row of rows) {
-          const last: Box = await documentBox(
-            heroActionButton(page, row[row.length - 1]!),
-          );
+        const [actions, ...rowLastBoxes] = await documentBoxes(page, [
+          heroActions(page),
+          ...rows.map((row: Array<string>): Locator => {
+            return heroActionButton(page, row[row.length - 1]!);
+          }),
+        ]);
+        for (let rowIndex: number = 0; rowIndex < rows.length; rowIndex++) {
+          const row: Array<string> = rows[rowIndex]!;
+          const last: Box = rowLastBoxes[rowIndex]!;
           expect(
-            Math.abs(last.x + last.width - (actions.x + actions.width)),
+            Math.abs(last.x + last.width - (actions!.x + actions!.width)),
             `row "${row.join(", ")}" is right-aligned`,
           ).toBeLessThanOrEqual(1);
         }
 
         if (width === 390 && rows[rows.length - 1]!.length === 1) {
           // On a phone a button alone on its row fills it.
-          const lastBox: Box = await documentBox(
-            heroActionButton(page, rows[rows.length - 1]![0]!),
-          );
-          expect(Math.abs(lastBox.x - actions.x)).toBeLessThanOrEqual(1);
-          expect(Math.abs(lastBox.width - actions.width)).toBeLessThanOrEqual(
+          const lastBox: Box = rowLastBoxes[rows.length - 1]!;
+          expect(Math.abs(lastBox.x - actions!.x)).toBeLessThanOrEqual(1);
+          expect(Math.abs(lastBox.width - actions!.width)).toBeLessThanOrEqual(
             1,
           );
         }
@@ -10523,8 +10606,10 @@ test.describe("the header, by its own width", () => {
       ).toBeVisible();
 
       // The card's last piece, inside its 1px border, from edge to edge.
-      const header: Box = await documentBox(hero(page));
-      const box: Box = await documentBox(band);
+      const [header, box] = (await documentBoxes(page, [hero(page), band])) as [
+        Box,
+        Box,
+      ];
       expect(
         Math.abs(box.x - (header.x + 1)),
         "band start",
@@ -10999,30 +11084,32 @@ test.describe("the header, by its own width", () => {
       ).toBeVisible();
       await waitForProductionFont(page);
 
-      const duration: { label: number; value: number; height: number } =
-        await factTextTops(hero(page).getByTestId("event-header-duration"));
       const commander: Locator = commanderFact(page);
-      const tops: { label: number; value: number; height: number } =
-        await factTextTops(commander);
-      const labels: Array<{ height: number; bottom: number }> = await hero(page)
-        .getByTestId("event-status-facts")
-        .locator("dt")
-        .evaluateAll(
-          (
-            elements: Array<Element>,
-          ): Array<{ height: number; bottom: number }> => {
-            return elements.slice(0, 2).map((element: Element) => {
-              const box: DOMRect = element.getBoundingClientRect();
-              return { height: box.height, bottom: box.bottom };
-            });
-          },
-        );
+      const [duration, tops] = (await factTextTopsInOneFrame([
+        hero(page).getByTestId("event-header-duration"),
+        commander,
+      ])) as [
+        {
+          label: number;
+          value: number;
+          height: number;
+          labelHeight: number;
+          labelBottom: number;
+        },
+        {
+          label: number;
+          value: number;
+          height: number;
+          labelHeight: number;
+          labelBottom: number;
+        },
+      ];
 
       // The commander's label takes two lines; how long's, one.
-      expect(labels[1]!.height).toBeGreaterThan(labels[0]!.height + 8);
+      expect(tops.labelHeight).toBeGreaterThan(duration.labelHeight + 8);
       // Each label right above its value, at the foot of the shared row.
       expect(
-        Math.abs(labels[0]!.bottom - labels[1]!.bottom),
+        Math.abs(duration.labelBottom - tops.labelBottom),
       ).toBeLessThanOrEqual(0.5);
       // And the values on one line.
       expect(
@@ -11092,16 +11179,14 @@ test.describe("the header, by its own width", () => {
           );
         }),
       ).toBe(true);
-      const avatar: Box = await documentBox(
+      const [avatar, place] = (await documentBoxes(page, [
         owners
           .getByTestId("event-owner")
           .first()
           .locator(":scope > span")
           .first(),
-      );
-      const place: Box = await documentBox(
         add.getByTestId("event-empty-place"),
-      );
+      ])) as [Box, Box];
       expect(Math.abs(place.x - avatar.x)).toBeLessThanOrEqual(1);
 
       await page.mouse.move(0, 0);
@@ -11269,8 +11354,12 @@ test.describe("alert affected resources", () => {
    * An alert names its monitor under Resources Affected in its "created"
    * feed item. The Affected Resources card used to hide monitors, so an
    * alert raised on one read "No resources affected." beside that feed item.
+   * Since #13644 the card lists that monitor only when nothing else is
+   * linked (EventOverviewPages' unit tests hold an alert on a monitor alone
+   * to listing it): an alert about a service lists the service, and its
+   * header names the monitor, so the page never names it twice.
    */
-  test("the card lists the monitor the alert was raised on beside its service", async ({
+  test("the card lists the service the alert is about, and the header the monitor it was raised on", async ({
     page,
   }: {
     page: Page;
@@ -11279,16 +11368,23 @@ test.describe("alert affected resources", () => {
 
     const resources: Locator = card(page, "Affected Resources");
     await expect(
-      resources.getByText("Monitors", { exact: true }),
-    ).toBeVisible();
-    await expect(
-      resources.getByText("Payment webhook error rate", { exact: true }),
+      resources.getByText("Services", { exact: true }),
     ).toBeVisible();
     await expect(
       resources.getByText("payments-webhooks", { exact: true }),
     ).toBeVisible();
-    await expect(resources.getByText("across 2 categories")).toBeVisible();
+    await expect(resources.getByText("Monitors", { exact: true })).toHaveCount(
+      0,
+    );
+    await expect(
+      resources.getByText("Payment webhook error rate", { exact: true }),
+    ).toHaveCount(0);
     await expect(resources.getByText("No resources affected.")).toHaveCount(0);
+
+    expect(await heroFacts(hero(page))).toContainEqual({
+      label: "Monitor",
+      value: "Payment webhook error rate",
+    });
   });
 });
 
@@ -11308,7 +11404,8 @@ test.describe("alert affected resources", () => {
 interface ResourcesCase {
   eventPage: EventPage;
   headings: ReadonlyArray<string>;
-  summary: string;
+  // Null where one section counts its own items: the card adds up no total.
+  summary: string | null;
   rows: number;
 }
 
@@ -11320,10 +11417,15 @@ const RESOURCES_CASES: ReadonlyArray<ResourcesCase> = [
     rows: 4,
   },
   {
+    /*
+     * Its service alone: the monitor that raised the alert is listed only
+     * when nothing else is linked, so an alert about one service does not
+     * name it twice (#13644).
+     */
     eventPage: ALERT_PAGE,
-    headings: ["Monitors 1", "Services 1"],
-    summary: "2 resources across 2 categories",
-    rows: 2,
+    headings: ["Services 1"],
+    summary: null,
+    rows: 1,
   },
   {
     eventPage: SCHEDULED_MAINTENANCE_PAGE,
@@ -11428,33 +11530,6 @@ async function nestedCardChrome(root: Locator): Promise<Array<string>> {
   });
 }
 
-// Where the text of an element ends, not the (block-wide) element itself.
-async function textRight(locator: Locator): Promise<number> {
-  return locator.evaluate((element: Element): number => {
-    const walker: TreeWalker = document.createTreeWalker(
-      element,
-      NodeFilter.SHOW_TEXT,
-    );
-    let right: number = 0;
-
-    for (
-      let node: Node | null = walker.nextNode();
-      node;
-      node = walker.nextNode()
-    ) {
-      if (!(node.textContent || "").trim()) {
-        continue;
-      }
-
-      const range: Range = document.createRange();
-      range.selectNodeContents(node);
-      right = Math.max(right, range.getBoundingClientRect().right);
-    }
-
-    return right + window.scrollX;
-  });
-}
-
 async function computed(
   locator: Locator,
   property: string,
@@ -11497,10 +11572,15 @@ test.describe("affected resources card", () => {
       await page.mouse.move(0, 0);
 
       const resources: Locator = resourcesCard(page);
+      const summary: Locator = resources.getByTestId(
+        "affected-resources-summary",
+      );
       expect(await resourceHeadings(page)).toEqual(resourcesCase.headings);
-      await expect(
-        resources.getByTestId("affected-resources-summary"),
-      ).toHaveText(resourcesCase.summary);
+      if (resourcesCase.summary === null) {
+        await expect(summary).toHaveCount(0);
+      } else {
+        await expect(summary).toHaveText(resourcesCase.summary);
+      }
       await expect(resourceRows(page)).toHaveCount(resourcesCase.rows);
 
       // Nothing inside the card is boxed: no shadow, border or white fill.
@@ -11516,17 +11596,24 @@ test.describe("affected resources card", () => {
        * used the default detail style, whose -mx-3 row at full width ended
        * the display 24px short of the card's right edge.
        */
-      const surfaceBox: Box = await documentBox(cardSurface);
-      const gridBox: Box = await documentBox(
+      const [surfaceBox, gridBox] = (await documentBoxes(page, [
+        cardSurface,
         resources.getByTestId("affected-resources-grid"),
-      );
+      ])) as [Box, Box];
       const leftInset: number = gridBox.x - surfaceBox.x;
       const rightInset: number =
         surfaceBox.x + surfaceBox.width - (gridBox.x + gridBox.width);
       expect(Math.abs(leftInset - rightInset)).toBeLessThanOrEqual(1);
 
-      // Hovering the body washes nothing between it and the card in grey.
-      await resources.getByTestId("affected-resources-summary").hover();
+      /*
+       * Hovering the body washes nothing between it and the card in grey:
+       * over its total, or the one section's heading where it has none.
+       */
+      await (
+        resourcesCase.summary === null
+          ? resources.getByRole("heading", { level: 3 }).first()
+          : summary
+      ).hover();
       expect(
         await resourcesBody(page).evaluate(
           (element: Element): Array<string> => {
@@ -11552,12 +11639,13 @@ test.describe("affected resources card", () => {
       const sections: Locator = resourceSections(page);
       await expect(sections).toHaveCount(resourcesCase.headings.length);
       expect(await computed(sections.nth(0), "border-top-width")).toBe("0px");
-      expect(await computed(sections.nth(1), "border-top-width")).toBe("1px");
-      expect(await computed(sections.nth(1), "border-top-color")).toBe(
-        "rgb(243, 244, 246)",
-      );
-      for (const index of [0, 1]) {
-        const section: Locator = sections.nth(index);
+      if (resourcesCase.headings.length > 1) {
+        expect(await computed(sections.nth(1), "border-top-width")).toBe("1px");
+        expect(await computed(sections.nth(1), "border-top-color")).toBe(
+          "rgb(243, 244, 246)",
+        );
+      }
+      for (const section of await sections.all()) {
         expect(await computed(section, "background-color")).toBe(
           "rgba(0, 0, 0, 0)",
         );
@@ -11589,11 +11677,14 @@ test.describe("affected resources card", () => {
       .getByTestId("affected-resource-item")
       .first();
 
-    const labelBox: Box = await documentBox(label);
-    const countBox: Box = await documentBox(count);
-    const tileBox: Box = await documentBox(tile);
-    const itemBox: Box = await documentBox(firstItem);
-    const sectionBox: Box = await documentBox(section);
+    const [labelBox, countBox, tileBox, itemBox, sectionBox] =
+      (await documentBoxes(page, [label, count, tile, firstItem, section])) as [
+        Box,
+        Box,
+        Box,
+        Box,
+        Box,
+      ];
 
     // A 24px tinted tile at the section's left edge.
     expect(tileBox.width).toBeCloseTo(24, 0);
@@ -11628,12 +11719,14 @@ test.describe("affected resources card", () => {
       row: Locator,
     ): Promise<void> => {
       await row.scrollIntoViewIfNeeded();
-      const rowBox: Box = await documentBox(row);
-      const nameEnds: number = await textRight(row);
+      const [rowBox, nameBox] = (await wordBoxesInOneFrame([
+        row,
+        wordsOf(row),
+      ])) as [FrameBox, FrameBox];
       const x: number = rowBox.width - 4;
 
       // The point clicked is past the end of the name.
-      expect(rowBox.x + x).toBeGreaterThan(nameEnds + 8);
+      expect(rowBox.x + x).toBeGreaterThan(nameBox.x + nameBox.width + 8);
       await row.click({ position: { x, y: rowBox.height / 2 } });
     };
 
@@ -11880,11 +11973,14 @@ test.describe("affected resources card", () => {
     await expect(resourceRows(page)).toHaveCount(13);
     await expectNoSidewaysScroll(page, { tolerance: 1 });
 
-    const cardBox: Box = await documentBox(resources);
-    for (const row of await resourceRows(page).all()) {
-      const rowBox: Box = await documentBox(row);
+    const rows: Array<Locator> = await resourceRows(page).all();
+    const [cardBox, ...rowBoxes] = await documentBoxes(page, [
+      resources,
+      ...rows,
+    ]);
+    for (const rowBox of rowBoxes) {
       expect(rowBox.x + rowBox.width).toBeLessThanOrEqual(
-        cardBox.x + cardBox.width,
+        cardBox!.x + cardBox!.width,
       );
     }
     // The long name is cut with an ellipsis rather than widening the card.
@@ -13065,8 +13161,10 @@ test.describe("responsive", () => {
       const cells: Locator = page
         .getByRole("group", { name: eventPage.statBar })
         .locator(":scope > div");
-      const first: Box = await documentBox(cells.nth(0));
-      const second: Box = await documentBox(cells.nth(1));
+      const [first, second] = (await documentBoxes(page, [
+        cells.nth(0),
+        cells.nth(1),
+      ])) as [Box, Box];
       expect(second.y).toBeGreaterThanOrEqual(first.y + first.height);
       await screenshot(page, `${eventPage.name}-mobile`, { fullPage: false });
     });
@@ -13103,19 +13201,20 @@ test.describe("responsive", () => {
       }),
       "the tab draws the short label",
     ).toBe('"Evidence"');
-    const shortLabelBox: Box = await documentBox(shortLabel);
+    const [shortLabelBox, fullLabelBox, evidenceBox, activityBox] =
+      (await documentBoxes(page, [
+        shortLabel,
+        evidenceTab.getByText("Evidence checked", { exact: true }),
+        evidenceTab,
+        activityTab,
+      ])) as [Box, Box, Box, Box];
     expect(shortLabelBox.width, "the short label takes room").toBeGreaterThan(
       0,
-    );
-    const fullLabelBox: Box = await documentBox(
-      evidenceTab.getByText("Evidence checked", { exact: true }),
     );
     expect(
       Math.max(fullLabelBox.width, fullLabelBox.height),
       "the whole name is for screen readers only",
     ).toBeLessThanOrEqual(1);
-    const evidenceBox: Box = await documentBox(evidenceTab);
-    const activityBox: Box = await documentBox(activityTab);
     expect(
       Math.abs(evidenceBox.y - activityBox.y),
       "tabs share a row",
@@ -13209,17 +13308,14 @@ test.describe("responsive", () => {
 
       const left: Locator = whatHappenedCard(page);
       const right: Locator = card(page, rightTitle).first();
-      const leftBox: Box = await documentBox(left);
-      const rightBox: Box = await documentBox(right);
-      const leftTitleBox: Box = await documentBox(
-        left.getByTestId("card-details-heading").first(),
-      );
-      const rightTitleBox: Box = await documentBox(
-        right.getByTestId("card-details-heading").first(),
-      );
-      const edit: Box = await documentBox(
-        right.getByTestId("card-header-actions").first(),
-      );
+      const [leftBox, rightBox, leftTitleBox, rightTitleBox, edit] =
+        (await documentBoxes(page, [
+          left,
+          right,
+          left.getByTestId("card-details-heading").first(),
+          right.getByTestId("card-details-heading").first(),
+          right.getByTestId("card-header-actions").first(),
+        ])) as [Box, Box, Box, Box, Box];
 
       expect(rightBox.x, `${rightTitle} is beside it`).toBeGreaterThan(
         leftBox.x + leftBox.width,
@@ -13254,15 +13350,31 @@ test.describe("responsive", () => {
     }) => {
       await page.setViewportSize({ width: 1280, height: 900 });
       await openReady(page, eventPage);
-      const feed: Box = await documentBox(card(page, eventPage.feed));
-      for (const heading of eventPage.rightColumn) {
-        const rightCard: Locator = card(page, heading);
-        const box: Box = await documentBox(rightCard);
+      const rightCards: Array<Locator> = eventPage.rightColumn.map(
+        (heading: string): Locator => {
+          return card(page, heading);
+        },
+      );
+      const rightTitles: Array<Locator> = rightCards.map(
+        (rightCard: Locator): Locator => {
+          return rightCard.getByRole("heading", { level: 2 });
+        },
+      );
+      const [feed, ...rightBoxes] = await documentBoxes(page, [
+        card(page, eventPage.feed),
+        ...rightCards,
+        ...rightTitles,
+      ]);
+      for (
+        let index: number = 0;
+        index < eventPage.rightColumn.length;
+        index++
+      ) {
+        const heading: string = eventPage.rightColumn[index]!;
+        const box: Box = rightBoxes[index]!;
+        const title: Box = rightBoxes[eventPage.rightColumn.length + index]!;
         expect(box.x, `${heading} is a column`).toBeGreaterThanOrEqual(
-          feed.x + feed.width,
-        );
-        const title: Box = await documentBox(
-          rightCard.getByRole("heading", { level: 2 }),
+          feed!.x + feed!.width,
         );
         expect(title.width, `${heading} title width`).toBeGreaterThan(120);
       }
@@ -13377,10 +13489,10 @@ test.describe("measurements", () => {
     expect(await measurementRows(page)).toEqual(INCIDENT_MEASUREMENTS);
 
     // In the right-hand column, straight under the details card.
-    const details: Box = await documentBox(
+    const [details, measurements] = (await documentBoxes(page, [
       card(page, INCIDENT_PAGE.detailsCard),
-    );
-    const measurements: Box = await documentBox(measurementsCard(page));
+      measurementsCard(page),
+    ])) as [Box, Box];
     expect(Math.abs(measurements.x - details.x)).toBeLessThanOrEqual(1);
     expect(measurements.y).toBeGreaterThan(details.y + details.height - 1);
     await expectAbove(
@@ -13942,8 +14054,10 @@ test.describe("the feed, as a timeline", () => {
 
     const feed: Locator = card(page, "Incident Feed");
     const note: Locator = feedEntry(feed, "Rolling checkout-api back");
-    const time: Box = await documentBox(note.getByTestId("feed-entry-time"));
-    const body: Box = await documentBox(note.getByTestId("feed-entry-author"));
+    const [time, body] = (await documentBoxes(page, [
+      note.getByTestId("feed-entry-time"),
+      note.getByTestId("feed-entry-author"),
+    ])) as [Box, Box];
 
     expect(time.y + time.height).toBeLessThanOrEqual(body.y + 1);
     await expectNoSidewaysScroll(page, { tolerance: 1 });
@@ -13974,11 +14088,12 @@ test.describe("the feed, as a timeline", () => {
     await expect(noteCard).toHaveCSS("border-top-width", "1px");
     await expect(noteCard).toHaveCSS("border-top-left-radius", "8px");
     await expect(noteCard).toHaveCSS("background-color", "rgb(255, 255, 255)");
-    expect(
-      (await documentBox(noteCard)).y,
-      "the card is under her name",
-    ).toBeGreaterThan(
-      (await documentBox(note.getByTestId("feed-entry-author"))).y,
+    const [noteCardBox, authorBox] = (await documentBoxes(page, [
+      noteCard,
+      note.getByTestId("feed-entry-author"),
+    ])) as [Box, Box];
+    expect(noteCardBox.y, "the card is under her name").toBeGreaterThan(
+      authorBox.y,
     );
 
     // What the AI wrote is in a card too, the sentence that says so above it.
@@ -16847,42 +16962,27 @@ async function stepTexts(page: Page): Promise<Array<string>> {
 }
 
 /*
- * Where the first line of an element's text sits, in document coordinates:
- * the box of its first character.
+ * Where the first line of an element's text sits, in document coordinates
+ * - the box of its first character - and the document boxes of the
+ * elements it is held to, read in one frame: [the line's, ...theirs]. Read
+ * apart, the line and a box beside it come from two moments.
  */
-async function firstLineBox(locator: Locator): Promise<Box> {
-  return locator.evaluate((element: Element): Box => {
-    const walker: TreeWalker = document.createTreeWalker(
-      element,
-      NodeFilter.SHOW_TEXT,
-    );
-    let node: Node | null = walker.nextNode();
+async function firstLineAndBoxes(
+  locator: Locator,
+  others: Array<Locator>,
+): Promise<Array<Box>> {
+  const [documentRoot, ...drawn] = await wordBoxesInOneFrame([
+    locator.page().locator("html"),
+    firstLineOf(locator),
+    ...others,
+  ]);
 
-    while (
-      node &&
-      ((node.parentElement && node.parentElement.closest(".sr-only")) ||
-        !(node.textContent || "").trim())
-    ) {
-      node = walker.nextNode();
-    }
-
-    const text: string = node!.textContent || "";
-    let offset: number = 0;
-
-    while (offset < text.length && text.charAt(offset).trim() === "") {
-      offset++;
-    }
-
-    const range: Range = document.createRange();
-    range.setStart(node!, offset);
-    range.setEnd(node!, offset + 1);
-    const rect: DOMRect = range.getBoundingClientRect();
-
+  return drawn.map((box: FrameBox): Box => {
     return {
-      x: rect.left + window.scrollX,
-      y: rect.top + window.scrollY,
-      width: rect.width,
-      height: rect.height,
+      x: box.x - documentRoot!.x,
+      y: box.y - documentRoot!.y,
+      width: box.width,
+      height: box.height,
     };
   });
 }
@@ -16917,9 +17017,10 @@ test.describe("the linked infrastructure, and the follow-up check (?linked=)", (
     const mark: Locator = step.locator(
       "xpath=preceding-sibling::*[@data-testid='activity-step-mark']",
     );
-    const stepBox: Box = await documentBox(step);
-    const markBox: Box = await documentBox(mark);
-    const line: Box = await firstLineBox(step);
+    const [line, stepBox, markBox] = (await firstLineAndBoxes(step, [
+      step,
+      mark,
+    ])) as [Box, Box, Box];
 
     // It wraps on a phone, and its mark stays level with its first line.
     expect(stepBox.height, "the line wraps").toBeGreaterThan(
@@ -16956,12 +17057,13 @@ test.describe("the linked infrastructure, and the follow-up check (?linked=)", (
     const detail: Locator = step.getByText("· 80 rows · 1.2s");
 
     // On the words' own line, right after them.
-    expect(
-      Math.abs(
-        centreOf(await documentBox(detail)) -
-          centreOf(await firstLineBox(step)),
-      ),
-    ).toBeLessThanOrEqual(2);
+    const [line, detailBox] = (await firstLineAndBoxes(step, [detail])) as [
+      Box,
+      Box,
+    ];
+    expect(Math.abs(centreOf(detailBox) - centreOf(line))).toBeLessThanOrEqual(
+      2,
+    );
   });
 
   test("more alerts than it lists: the newest were read", async ({
@@ -17069,10 +17171,10 @@ test.describe("the linked infrastructure, and the follow-up check (?linked=)", (
     );
 
     // The mark sits level with the line's first words.
-    const mark: Box = await documentBox(lead.locator("svg"));
-    expect(
-      Math.abs(centreOf(mark) - centreOf(await firstLineBox(lead))),
-    ).toBeLessThanOrEqual(2);
+    const [line, mark] = (await firstLineAndBoxes(lead, [
+      lead.locator("svg"),
+    ])) as [Box, Box];
+    expect(Math.abs(centreOf(mark) - centreOf(line))).toBeLessThanOrEqual(2);
     expect(await panelsInsideTheCard(page)).toEqual([]);
   });
 
@@ -17459,13 +17561,11 @@ test.describe("a private incident or episode (?private=1)", () => {
     await expect(tooltip).toBeVisible();
 
     // The Actions button, its menu and the tooltip beside it, in one shot.
-    const boxes: Array<Box> = [
-      await documentBox(
-        card(page, INCIDENT_PAGE.feed).getByTestId("feed-actions-button"),
-      ),
-      await documentBox(menu),
-      await documentBox(tooltip),
-    ];
+    const boxes: Array<Box> = await documentBoxes(page, [
+      card(page, INCIDENT_PAGE.feed).getByTestId("feed-actions-button"),
+      menu,
+      tooltip,
+    ]);
     const left: number = Math.min(
       ...boxes.map((box: Box): number => {
         return box.x;
@@ -17887,7 +17987,8 @@ test.describe("an incident call's transcript (?calls=)", () => {
       }),
     ).toEqual([".vtt", ".srt", ".txt"]);
     expect(inHint).toHaveLength(1);
-    expectDotsFirst([...inDropZone, ...inHint]);
+    expectDotsFirst(inDropZone);
+    expectDotsFirst(inHint);
     // The limit, a value of the sentence, in Persian digits.
     await expect(dropZone).toContainText("۵ MB");
 
@@ -18524,30 +18625,22 @@ test.describe("an incident call's transcript (?calls=)", () => {
      * transcript has a row of its own under the reading, as wide as the
      * card on a phone; Copy link and Remove go under Join call together.
      */
-    const heading: Box = await documentBox(
+    const [heading, menu, read, view] = (await documentBoxes(page, [
       callsCard(page).getByTestId("call-transcript-heading"),
-    );
-    const menu: Box = await documentBox(
       callsCard(page).getByTestId("call-transcript-menu-button"),
-    );
-    const read: Box = await documentBox(
       callsCard(page).getByTestId("call-transcript-read"),
-    );
-    const view: Box = await documentBox(
       callsCard(page).getByTestId("call-transcript-view"),
-    );
+    ])) as [Box, Box, Box, Box];
     expect(
       Math.abs(menu.y + menu.height / 2 - (heading.y + heading.height / 2)),
     ).toBeLessThanOrEqual(2);
     expect(view.y).toBeGreaterThanOrEqual(read.y + read.height);
     expect(view.width).toBeGreaterThan(menu.x - heading.x);
 
-    const join: Box = await documentBox(
+    const [join, secondary] = (await documentBoxes(page, [
       callsCard(page).getByTestId("event-video-call-join"),
-    );
-    const secondary: Box = await documentBox(
       callsCard(page).getByTestId("event-video-call-secondary-actions"),
-    );
+    ])) as [Box, Box];
     expect(secondary.y).toBeGreaterThanOrEqual(join.y + join.height);
 
     await selectOverviewTab(page, "Telemetry & AI");
@@ -18833,37 +18926,85 @@ async function expectEmptyPlace(action: Locator): Promise<void> {
  * Where a fact's label and its first name sit: the tops of their text, and
  * the fact's own height.
  */
-async function factTextTops(
-  fact: Locator,
-): Promise<{ label: number; value: number; height: number }> {
-  return fact.evaluate(
-    (
-      valueElement: Element,
-    ): { label: number; value: number; height: number } => {
-      const item: Element = valueElement.closest("dd")!.parentElement!;
-      const textTop: (root: Element) => number = (root: Element): number => {
-        const walker: TreeWalker = document.createTreeWalker(
-          root,
-          NodeFilter.SHOW_TEXT,
+async function factTextTopsInOneFrame(facts: Array<Locator>): Promise<
+  Array<{
+    label: number;
+    value: number;
+    height: number;
+    labelHeight: number;
+    labelBottom: number;
+  }>
+> {
+  if (facts.length === 0) {
+    return [];
+  }
+
+  const handles: Array<ElementHandle<Element>> = [];
+
+  try {
+    for (const fact of facts) {
+      handles.push((await fact.elementHandle()) as ElementHandle<Element>);
+    }
+
+    return await facts[0]!.page().evaluate(
+      (
+        valueElements: Array<Element>,
+      ): Array<{
+        label: number;
+        value: number;
+        height: number;
+        labelHeight: number;
+        labelBottom: number;
+      }> => {
+        const textTop: (root: Element) => number = (root: Element): number => {
+          const walker: TreeWalker = document.createTreeWalker(
+            root,
+            NodeFilter.SHOW_TEXT,
+          );
+          let node: Node | null = walker.nextNode();
+          while (node && !(node.textContent || "").trim()) {
+            node = walker.nextNode();
+          }
+          const range: Range = document.createRange();
+          range.selectNodeContents(node!);
+          return range.getBoundingClientRect().top;
+        };
+
+        return valueElements.map(
+          (
+            valueElement: Element,
+          ): {
+            label: number;
+            value: number;
+            height: number;
+            labelHeight: number;
+            labelBottom: number;
+          } => {
+            const item: Element = valueElement.closest("dd")!.parentElement!;
+            const dt: Element = item.querySelector("dt")!;
+            const dtRect: DOMRect = dt.getBoundingClientRect();
+            const name: Element =
+              valueElement.querySelector("[data-testid='event-person-name']") ||
+              valueElement;
+            return {
+              label: textTop(dt),
+              value: textTop(name),
+              height: item.getBoundingClientRect().height,
+              labelHeight: dtRect.height,
+              labelBottom: dtRect.bottom,
+            };
+          },
         );
-        let node: Node | null = walker.nextNode();
-        while (node && !(node.textContent || "").trim()) {
-          node = walker.nextNode();
-        }
-        const range: Range = document.createRange();
-        range.selectNodeContents(node!);
-        return range.getBoundingClientRect().top;
-      };
-      const name: Element =
-        valueElement.querySelector("[data-testid='event-person-name']") ||
-        valueElement;
-      return {
-        label: textTop(item.querySelector("dt")!),
-        value: textTop(name),
-        height: item.getBoundingClientRect().height,
-      };
-    },
-  );
+      },
+      handles,
+    );
+  } finally {
+    await Promise.all(
+      handles.map((handle: ElementHandle<Element>): Promise<void> => {
+        return handle.dispose();
+      }),
+    );
+  }
 }
 
 function commanderFact(page: Page): Locator {
@@ -19351,18 +19492,19 @@ test.describe("at a glance: who is on it", () => {
       await waitForProductionFont(page);
 
       // How long: a fact of words, first in the same row.
-      const words: { label: number; value: number; height: number } =
-        await factTextTops(hero(page).getByTestId("event-header-duration"));
+      const [words, ...otherFactTops] = await factTextTopsInOneFrame([
+        hero(page).getByTestId("event-header-duration"),
+        commanderFact(page),
+        ownersFact(page),
+      ]);
 
-      for (const fact of [commanderFact(page), ownersFact(page)]) {
-        const tops: { label: number; value: number; height: number } =
-          await factTextTops(fact);
+      for (const tops of otherFactTops) {
         expect(
-          Math.abs(tops.label - words.label),
+          Math.abs(tops.label - words!.label),
           `${query}: the labels share a line`,
         ).toBeLessThanOrEqual(0.5);
         expect(
-          Math.abs(tops.value - words.value),
+          Math.abs(tops.value - words!.value),
           `${query}: the name is level with the words beside it`,
         ).toBeLessThanOrEqual(0.5);
       }
@@ -20075,8 +20217,10 @@ test.describe("at a glance: what happened", () => {
       card(page, INCIDENT_PAGE.feed),
       "What happened before Incident Feed",
     );
-    const left: Box = await documentBox(whatHappened);
-    const feedBox: Box = await documentBox(card(page, INCIDENT_PAGE.feed));
+    const [left, feedBox] = (await documentBoxes(page, [
+      whatHappened,
+      card(page, INCIDENT_PAGE.feed),
+    ])) as [Box, Box];
     expect(Math.abs(left.x - feedBox.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(left.width - feedBox.width)).toBeLessThanOrEqual(1);
 
@@ -20276,8 +20420,10 @@ test.describe("at a glance: what happened", () => {
         .click();
       await expect(dialog).toHaveCount(0);
       // Nothing else in the left column comes first.
-      const left: Box = await documentBox(whatHappened);
-      const feed: Box = await documentBox(card(page, eventPage.feed));
+      const [left, feed] = (await documentBoxes(page, [
+        whatHappened,
+        card(page, eventPage.feed),
+      ])) as [Box, Box];
       expect(Math.abs(left.x - feed.x)).toBeLessThanOrEqual(1);
       expect(left.y).toBeLessThan(feed.y);
     });
@@ -20454,11 +20600,21 @@ test.describe("at a glance: layout", () => {
       const whatHappened: Locator = whatHappenedCard(page);
       await expectAbove(hero(page), statBar, "header before stat bar");
       await expectAbove(statBar, whatHappened, "stat bar before What happened");
-      const top: Box = await documentBox(whatHappened);
-      for (const heading of [eventPage.feed, ...eventPage.rightColumn]) {
-        const box: Box = await documentBox(card(page, heading));
+      const headings: Array<string> = [
+        eventPage.feed,
+        ...eventPage.rightColumn,
+      ];
+      const [top, ...cardBoxes] = await documentBoxes(page, [
+        whatHappened,
+        ...headings.map((heading: string): Locator => {
+          return card(page, heading);
+        }),
+      ]);
+      for (let index: number = 0; index < headings.length; index++) {
+        const heading: string = headings[index]!;
+        const box: Box = cardBoxes[index]!;
         expect(box.y, `${heading} is not above What happened`).toBeGreaterThan(
-          top.y - 1,
+          top!.y - 1,
         );
       }
 
@@ -20626,8 +20782,10 @@ test.describe("the Remediation step of a record linked to nothing (issue #5293)"
     );
 
     // Side by side in reading order: the button first.
-    const goBox: Box = await documentBox(go);
-    const linkBox: Box = await documentBox(monitorLink);
+    const [goBox, linkBox] = (await documentBoxes(page, [go, monitorLink])) as [
+      Box,
+      Box,
+    ];
     expect(goBox.y <= linkBox.y).toBe(true);
     if (goBox.y === linkBox.y) {
       expect(goBox.x).toBeLessThan(linkBox.x);
@@ -21726,8 +21884,10 @@ test.describe("a cloud fix's dry run on the Remediation step", () => {
     await expect(note).toHaveAttribute("data-status", "WouldBeRefused");
     await expectNoSidewaysScroll(page, { tolerance: 1 });
 
-    const cardBox: Box = await documentBox(remediationCard(page));
-    const noteBox: Box = await documentBox(note);
+    const [cardBox, noteBox] = (await documentBoxes(page, [
+      remediationCard(page),
+      note,
+    ])) as [Box, Box];
     expect(noteBox.x).toBeGreaterThanOrEqual(cardBox.x);
     expect(noteBox.x + noteBox.width).toBeLessThanOrEqual(
       cardBox.x + cardBox.width + 1,
@@ -22525,8 +22685,10 @@ test.describe("the AI card in two steps: Investigation, then Remediation (block 
           expect(await isOverflowing(pill), `${step.pill} is cut off`).toBe(
             false,
           );
-          const title: Box = await documentBox(stepTitle(page, step));
-          const pillBox: Box = await documentBox(pill);
+          const [title, pillBox] = (await documentBoxes(page, [
+            stepTitle(page, step),
+            pill,
+          ])) as [Box, Box];
           // Beside its title while they fit, under it otherwise - never over it.
           expect(
             pillBox.y >= title.y - 8,
@@ -22542,15 +22704,11 @@ test.describe("the AI card in two steps: Investigation, then Remediation (block 
          * a phone it takes the card's width, under the mark, and the rail is
          * left out.
          */
-        const mark: Box = await documentBox(
+        const [mark, body, title] = (await documentBoxes(page, [
           page.getByTestId("ai-card-step-investigation-mark"),
-        );
-        const body: Box = await documentBox(
           page.getByTestId("ai-card-step-investigation-body"),
-        );
-        const title: Box = await documentBox(
           stepTitle(page, STEP_TITLES_AND_PILLS[0]!),
-        );
+        ])) as [Box, Box, Box];
         if (width < 640) {
           expect(body.x).toBeCloseTo(mark.x, 0);
           expect(body.y).toBeGreaterThanOrEqual(mark.y + mark.height);
@@ -22659,10 +22817,10 @@ test.describe("the AI card in two steps: Investigation, then Remediation (block 
         [investigation, "ai-card-step-investigation"],
         [remediation, "ai-card-step-remediation"],
       ] as Array<[Locator, string]>) {
-        const mark: Box = await documentBox(page.getByTestId(`${testId}-mark`));
-        const title: Box = await documentBox(
+        const [mark, title] = (await documentBoxes(page, [
+          page.getByTestId(`${testId}-mark`),
           step.getByRole("heading", { level: 3 }).first(),
-        );
+        ])) as [Box, Box];
         expect(
           mark.x,
           "the mark is at the start, on the right",
@@ -22889,24 +23047,27 @@ test.describe("a busy incident's fixes on the Remediation step read as lines (?f
       await openManyFixes(page, theme === "dark" ? "theme=dark" : "");
 
       const body: Locator = page.getByTestId("ai-card-step-remediation-body");
-      const bodyBox: Box = await documentBox(body);
       const approve: Locator = fixOnStep(page, CLUSTER_FIX_TITLE).getByTestId(
         "remediation-approve-button",
       );
-      const approveBox: Box = await documentBox(approve);
+      const facts: Array<Locator> = await body
+        .locator("[data-testid^='remediation-'][data-alarming]")
+        .all();
+      const [bodyBox, approveBox, ...factBoxes] = await documentBoxes(page, [
+        body,
+        approve,
+        ...facts,
+      ]);
       // Below md a Button fills its row; on the step it keeps its words' width.
-      expect(approveBox.width).toBeLessThan(bodyBox.width * 0.6);
-      expect(approveBox.x + approveBox.width).toBeLessThanOrEqual(
-        bodyBox.x + bodyBox.width + 1,
+      expect(approveBox!.width).toBeLessThan(bodyBox!.width * 0.6);
+      expect(approveBox!.x + approveBox!.width).toBeLessThanOrEqual(
+        bodyBox!.x + bodyBox!.width + 1,
       );
 
-      for (const fact of await body
-        .locator("[data-testid^='remediation-'][data-alarming]")
-        .all()) {
-        const box: Box = await documentBox(fact);
-        expect(box.x).toBeGreaterThanOrEqual(bodyBox.x - 1);
+      for (const box of factBoxes) {
+        expect(box.x).toBeGreaterThanOrEqual(bodyBox!.x - 1);
         expect(box.x + box.width).toBeLessThanOrEqual(
-          bodyBox.x + bodyBox.width + 1,
+          bodyBox!.x + bodyBox!.width + 1,
         );
       }
 
@@ -23019,10 +23180,10 @@ test.describe("a busy incident's fixes on the Remediation step read as lines (?f
     );
     await expect(refusal).toHaveAttribute("role", "alert");
     // Right under the buttons that were pressed, where the reader is looking.
-    const actions: Box = await documentBox(
+    const [actions, notice] = (await documentBoxes(page, [
       kubectl.getByTestId("remediation-fix-actions"),
-    );
-    const notice: Box = await documentBox(refusal);
+      refusal,
+    ])) as [Box, Box];
     expect(notice.y).toBeGreaterThanOrEqual(actions.y + actions.height - 1);
     expect(notice.y - (actions.y + actions.height)).toBeLessThan(40);
     await expect(refusal).toBeInViewport();
@@ -23159,18 +23320,12 @@ test.describe("a busy incident's fixes, step by step (?fixes=many)", () => {
       "The pool exhaustion follows the 17:52 restart. Restarting the deployment brings the configured pool back.",
     );
     await expect(kubectl.getByText("Show reasoning")).toHaveCount(0);
-    const details: Box = await documentBox(
+    const [details, note, approve, dismiss] = (await documentBoxes(page, [
       plan.getByTestId("remediation-fix-step-details"),
-    );
-    const note: Box = await documentBox(
       kubectl.getByTestId("remediation-approval-note"),
-    );
-    const approve: Box = await documentBox(
       kubectl.getByTestId("remediation-approve-button"),
-    );
-    const dismiss: Box = await documentBox(
       kubectl.getByRole("button", { name: "Dismiss fix" }),
-    );
+    ])) as [Box, Box, Box, Box];
     // Under the commands: what approving does, then Approve & Run and Dismiss.
     expect(note.y).toBeGreaterThan(details.y + details.height - 1);
     expect(approve.y).toBeGreaterThan(note.y + note.height - 1);
@@ -23212,15 +23367,18 @@ test.describe("a busy incident's fixes, step by step (?fixes=many)", () => {
       });
       const remediation: Locator = remediationStep(page);
 
-      const body: Box = await documentBox(
-        page.getByTestId("ai-card-step-remediation-body"),
-      );
-      for (const title of await remediation
+      const titleLocators: Array<Locator> = await remediation
         .getByTestId("remediation-fix-step-title")
-        .all()) {
-        const box: Box = await documentBox(title);
-        expect(box.x).toBeGreaterThanOrEqual(body.x - 1);
-        expect(box.x + box.width).toBeLessThanOrEqual(body.x + body.width + 1);
+        .all();
+      const [body, ...titleBoxes] = await documentBoxes(page, [
+        page.getByTestId("ai-card-step-remediation-body"),
+        ...titleLocators,
+      ]);
+      for (const box of titleBoxes) {
+        expect(box.x).toBeGreaterThanOrEqual(body!.x - 1);
+        expect(box.x + box.width).toBeLessThanOrEqual(
+          body!.x + body!.width + 1,
+        );
       }
       // Each fix, closed, is a third of a phone's screen at most.
       for (const fix of await remediation
@@ -23838,16 +23996,19 @@ test.describe("a fix that did not work, step by step (?fixes=rolled-back)", () =
       await page.setViewportSize({ width, height: 1000 });
       await openRolledBackFixes(page, theme === "dark" ? "theme=dark" : "");
       await openEveryFix(page);
-      const body: Box = await documentBox(
-        page.getByTestId("ai-card-step-remediation-body"),
-      );
-
-      for (const transcript of await remediationStep(page)
+      const transcriptLocators: Array<Locator> = await remediationStep(page)
         .getByTestId("remediation-command-transcript")
-        .all()) {
-        const box: Box = await documentBox(transcript);
-        expect(box.x).toBeGreaterThanOrEqual(body.x - 1);
-        expect(box.x + box.width).toBeLessThanOrEqual(body.x + body.width + 1);
+        .all();
+      const [body, ...transcriptBoxes] = await documentBoxes(page, [
+        page.getByTestId("ai-card-step-remediation-body"),
+        ...transcriptLocators,
+      ]);
+
+      for (const box of transcriptBoxes) {
+        expect(box.x).toBeGreaterThanOrEqual(body!.x - 1);
+        expect(box.x + box.width).toBeLessThanOrEqual(
+          body!.x + body!.width + 1,
+        );
       }
       expect(
         await pillsIn(page.getByTestId("ai-card-step-remediation-body")),
@@ -24445,18 +24606,21 @@ test.describe("a round of an AI fix, said as it went (?fixes=unfinished | no-fix
         fixStep(fix, "plan").getByTestId("remediation-fix-step-summary"),
       ).toHaveText(NO_FIX_REASON, { timeout: 30000 });
       const details: Locator = await openRoundPlan(fix);
-      const body: Box = await documentBox(
-        page.getByTestId("ai-card-step-remediation-body"),
-      );
-
-      for (const line of await details
+      const lineLocators: Array<Locator> = await details
         .locator(
           "[data-testid='remediation-round-ruled-out-command'], [data-testid='remediation-round-check-command'], [data-testid='remediation-round-check-error']",
         )
-        .all()) {
-        const box: Box = await documentBox(line);
-        expect(box.x).toBeGreaterThanOrEqual(body.x - 1);
-        expect(box.x + box.width).toBeLessThanOrEqual(body.x + body.width + 1);
+        .all();
+      const [body, ...lineBoxes] = await documentBoxes(page, [
+        page.getByTestId("ai-card-step-remediation-body"),
+        ...lineLocators,
+      ]);
+
+      for (const box of lineBoxes) {
+        expect(box.x).toBeGreaterThanOrEqual(body!.x - 1);
+        expect(box.x + box.width).toBeLessThanOrEqual(
+          body!.x + body!.width + 1,
+        );
       }
       await expectNoSidewaysScroll(page, { tolerance: 1 });
       await page.mouse.move(0, 0);
@@ -24489,9 +24653,6 @@ test.describe("a round of an AI fix, said as it went (?fixes=unfinished | no-fix
         fixStep(fix, "plan").getByTestId("remediation-fix-step-summary"),
       ).toHaveText(MCP_NO_FIX_REASON, { timeout: 30000 });
       const details: Locator = await openRoundPlan(fix);
-      const body: Box = await documentBox(
-        page.getByTestId("ai-card-step-remediation-body"),
-      );
       const lines: Array<Locator> = await details
         .locator(
           "[data-testid='remediation-round-check-mcp'], [data-testid='remediation-round-check-why'], [data-testid='remediation-round-check-error']",
@@ -24500,10 +24661,16 @@ test.describe("a round of an AI fix, said as it went (?fixes=unfinished | no-fix
 
       expect(lines.length).toBe(7);
 
-      for (const line of lines) {
-        const box: Box = await documentBox(line);
-        expect(box.x).toBeGreaterThanOrEqual(body.x - 1);
-        expect(box.x + box.width).toBeLessThanOrEqual(body.x + body.width + 1);
+      const [body, ...lineBoxes] = await documentBoxes(page, [
+        page.getByTestId("ai-card-step-remediation-body"),
+        ...lines,
+      ]);
+
+      for (const box of lineBoxes) {
+        expect(box.x).toBeGreaterThanOrEqual(body!.x - 1);
+        expect(box.x + box.width).toBeLessThanOrEqual(
+          body!.x + body!.width + 1,
+        );
       }
       await expectNoSidewaysScroll(page, { tolerance: 1 });
       await page.mouse.move(0, 0);
@@ -24579,8 +24746,10 @@ test("the report's verdict fits a 320px phone: its two answers share the row, in
     name: VERDICT_QUESTION,
   });
   await expect(group).toBeVisible();
-  const groupBox: Box = await documentBox(group);
-  const cardBox: Box = await documentBox(investigationCard(page));
+  const [groupBox, cardBox] = (await documentBoxes(page, [
+    group,
+    investigationCard(page),
+  ])) as [Box, Box];
   expect(groupBox.x).toBeGreaterThanOrEqual(cardBox.x);
   expect(groupBox.x + groupBox.width).toBeLessThanOrEqual(
     cardBox.x + cardBox.width - 8,

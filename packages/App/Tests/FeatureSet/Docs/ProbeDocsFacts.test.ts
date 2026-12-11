@@ -2234,3 +2234,44 @@ describe("the Custom Probes page: a probe a major release behind", () => {
     expect(page).toContain("\n## Update a probe\n");
   });
 });
+
+/*
+ * #13081: self-hosted global probes can configure PROBE_HOLD_RESULTS_WHEN_OFFLINE
+ * and PROBE_SEND_RECENT_LOGS via config.env and Helm values, and both
+ * custom-probe.md and self-hosted/oneuptime-health.md name those settings.
+ */
+describe("self-hosted global probe settings for offline holding and recent logs (#13081)", () => {
+  const customProbe: string = englishPage(CUSTOM_PROBE);
+  const healthGuide: string = englishPage("self-hosted/oneuptime-health");
+
+  it("names the Docker Compose and Helm settings for PROBE_HOLD_RESULTS_WHEN_OFFLINE in custom-probe.md and oneuptime-health.md", () => {
+    const offlineSection: string = section(
+      customProbe,
+      "### When a probe loses its internet access",
+    );
+    const healthSection: string = section(
+      healthGuide,
+      "### Probe internet access",
+    );
+
+    for (const text of [offlineSection, healthSection]) {
+      expect(text).toContain(
+        "`GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`",
+      );
+      expect(text).toContain("`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`");
+      expect(text).toContain("`probes.<name>.holdResultsWhenOffline: false`");
+    }
+  });
+
+  it("names the Docker Compose and Helm settings for PROBE_SEND_RECENT_LOGS in custom-probe.md", () => {
+    const talkingSection: string = section(
+      customProbe,
+      "### Talking to OneUptime",
+    );
+
+    expect(talkingSection).toContain("`PROBE_SEND_RECENT_LOGS`");
+    expect(talkingSection).toContain("`GLOBAL_PROBE_1_SEND_RECENT_LOGS`");
+    expect(talkingSection).toContain("`GLOBAL_PROBE_2_SEND_RECENT_LOGS`");
+    expect(talkingSection).toContain("`probes.<name>.sendRecentLogs`");
+  });
+});

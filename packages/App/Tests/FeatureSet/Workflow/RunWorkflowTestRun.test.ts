@@ -78,16 +78,14 @@ beforeEach(() => {
   });
 
   updateLog = jest
-    .spyOn(WorkflowLogService as never, "updateColumnsByIdWithoutHooks")
+    .spyOn(WorkflowLogService, "updateColumnsByIdWithoutHooks")
     .mockResolvedValue(undefined as never) as unknown as RecordedSpy;
 
   jest
-    .spyOn(WorkflowLogService as never, "create")
+    .spyOn(WorkflowLogService, "create")
     .mockResolvedValue(new WorkflowLog() as never);
 
-  jest
-    .spyOn(WorkflowVariableService as never, "findBy")
-    .mockResolvedValue([] as never);
+  jest.spyOn(WorkflowVariableService, "findBy").mockResolvedValue([] as never);
 
   jest
     .spyOn(QueueWorkflow, "removeWorkflow")
@@ -121,7 +119,7 @@ const savedLines: SavedLinesFunction = (): Array<string> => {
 describe("a fresh test run", () => {
   test("opens its log with the line that says it is a test run, and who started it", async () => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(workflowRow({ isEnabled: false }) as never);
 
     await new RunWorkflow().runWorkflow({
@@ -150,7 +148,7 @@ describe("a fresh test run", () => {
 
   test("runs while the workflow is off: the switch is not read as a reason to stop", async () => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(workflowRow({ isEnabled: false }) as never);
 
     const runner: RunWorkflow = new RunWorkflow();
@@ -183,7 +181,7 @@ describe("a fresh test run", () => {
 
   test("names nobody when it does not know who started it", async () => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(workflowRow({ isEnabled: false }) as never);
 
     await new RunWorkflow().runWorkflow({
@@ -201,7 +199,7 @@ describe("a fresh test run", () => {
 
   test("a run that is no test run says nothing of the kind", async () => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(workflowRow({ isEnabled: true }) as never);
 
     await new RunWorkflow().runWorkflow({
@@ -251,11 +249,11 @@ describe("a run that wakes from a Sleep step while the workflow is off", () => {
     sleeping: WorkflowLog,
   ): Promise<{ makeRunStack: RecordedSpy; findLog: RecordedSpy }> => {
     jest
-      .spyOn(WorkflowService as never, "findOneById")
+      .spyOn(WorkflowService, "findOneById")
       .mockResolvedValue(workflowRow({ isEnabled: false }) as never);
 
     const findLog: RecordedSpy = jest
-      .spyOn(WorkflowLogService as never, "findOneById")
+      .spyOn(WorkflowLogService, "findOneById")
       .mockResolvedValue(sleeping as never) as unknown as RecordedSpy;
 
     const runner: RunWorkflow = new RunWorkflow();

@@ -130,6 +130,8 @@ npm run rotate-encryption-secret -- --apply
 
 시작하기 전에 확인을 묻습니다. 그런 다음 `config.env`의 복사본을 같은 폴더에 만들고, `ENCRYPTION_SECRET`에 새 임의의 값을, `ENCRYPTION_SECRET_PREVIOUS`에 이전 값을 넣은 뒤, 두 키로 OneUptime을 다시 시작하고 저장된 모든 값을 새 키로 다시 암호화합니다.
 
+When `ENCRYPTION_SECRET` is read from a file (`ENCRYPTION_SECRET_FILE`), `npm run rotate-encryption-secret -- --apply` changes nothing and prints the steps to rotate it without putting either key in `config.env`: copy the current key into a second secret file, mount it for the app, set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path, put a new key (`openssl rand -hex 32`) in the file `ENCRYPTION_SECRET_FILE` names, then run `npm run rotate-encryption-secret -- --apply` again. When the rotation has no API keys or SCIM tokens left to hash again, remove `ENCRYPTION_SECRET_PREVIOUS_FILE` from `config.env`, remove the old key file, and run `npm start`.
+
 ### config.env에서 이전 키 빼기
 
 가끔 `npm run rotate-encryption-secret`을 다시 실행하세요. 다시 해시할 API 키나 SCIM 토큰이 더 이상 나열되지 않거나 나열된 것을 새로 만들었다면, `config.env`에서 `ENCRYPTION_SECRET_PREVIOUS`를 빼고 `npm start`를 실행하세요. 그때까지 로그인하지 않은 사용자는 비밀번호를 재설정한 뒤 로그인합니다. 교체가 끝날 때까지 OneUptime은 이전 키 없이는 시작하지 않습니다. 이전 키를 다시 넣고 교체를 다시 실행하세요.
@@ -145,7 +147,7 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
-키가 `ENCRYPTION_SECRET_FILE`이 지정하는 파일에 있다면, 대신 그 파일의 시크릿 저장소에서 값을 가져오세요.
+With the key in a file that `ENCRYPTION_SECRET_FILE` names (for example, mounted from a Secrets Store CSI volume), you do not need to copy the old key into a Kubernetes Secret: store the old key in a second file in the same secret store (such as `/mnt/secrets/encryption-secret-previous`) and point `encryptionSecretRotation.previousSecret.file` at it in the next step.
 
 ### 두 키로 파드 실행하기
 
@@ -162,7 +164,13 @@ encryptionSecretRotation:
 
 모든 파드가 새 릴리스를 실행할 때까지 기다리세요. 아직 이전 키만으로 실행되는 파드가 쓰는 값은 교체가 다시 찾아야 합니다.
 
-키가 `encryptionSecret`보다 우선하는 파일에 있다면 `encryptionSecret`은 그대로 두세요. 이전 키를 지정하고 업그레이드한 다음, 모든 파드가 새 릴리스를 실행할 때까지 기다리세요. 그런 다음 새 키를 파일의 시크릿 저장소에 넣고 파드를 다시 시작하세요(`kubectl rollout restart deployment -n <namespace>`). 파드는 시작할 때만 파일을 읽기 때문입니다. 교체 Job도 같은 파일을 읽습니다.
+With the key in a file, which wins over `encryptionSecret`, leave `encryptionSecret` as it is: point `encryptionSecretRotation.previousSecret.file` at the mounted file holding the old key (which sets `ENCRYPTION_SECRET_PREVIOUS_FILE`, keeping the old key out of Kubernetes Secrets), upgrade, and wait for every pod to run the new release. Then put the new key in the file's secret store, and restart the pods, which read the file only as they start: `kubectl rollout restart deployment -n <namespace>`. The rotation Job mounts the same chart-wide volumes and reads both files:
+
+```yaml title="values.yaml"
+encryptionSecretRotation:
+  previousSecret:
+    file: /mnt/secrets/encryption-secret-previous
+```
 
 ### 교체 Job 실행하기
 

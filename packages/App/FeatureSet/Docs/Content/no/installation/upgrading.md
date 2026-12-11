@@ -87,7 +87,7 @@ En ny versjon oppdaterer databasen din med migreringer. Når en av dem feiler, e
 @tab Docker Compose
 Appen kjører migreringene når den starter. Les loggen dens, og start deretter OneUptime på nytt:
 ```bash
-npm run logs --services=app
+npm run logs -- app
 npm stop
 npm start
 ```
@@ -145,10 +145,9 @@ Også en mindre versjon kan ha endringer som ikke er bakoverkompatible, ikke bar
 | Hvor | Når | Leses fra |
 | --- | --- | --- |
 | `npm run update` | Før den tar sikkerhetskopi av noe, henter et image eller flytter filene i denne mappen. I en terminal spør den om den skal fortsette, og `n` stopper den uten at noe er endret. Når ingen sitter ved terminalen, fortsetter den. | Listen som utgivelsen den oppdaterer til, har med seg |
-| `helm upgrade` | I notatene Helm skriver ut på slutten av oppgraderingen. `helm upgrade --dry-run=server` med de samme verdiene skriver dem ut før noe endres. | Listen chartet har med seg, fra utgivelsen appen kjørte |
 | Utgavemerket og OneUptime-tilstand, i Admin-dashbordet | Så lenge en nyere utgivelse er ute | Notatene til hver utgivelse på GitHub, slik den daglige [oppdateringssjekken](/docs/self-hosted/update-checks) leser dem |
 
-`npm run update` og `helm upgrade` trenger ingen vei til GitHub. Disse listene er nye: Når du oppdaterer fra en utgivelse som ikke skriver dem ut, leser du notatene til hver utgivelse imellom på [GitHub](https://github.com/OneUptime/oneuptime/releases).
+`npm run update` trenger ingen vei til GitHub. Når du oppgraderer med Helm, eller oppdaterer fra en utgivelse som ikke skriver ut denne listen, leser du notatene til hver utgivelse imellom på [GitHub](https://github.com/OneUptime/oneuptime/releases).
 
 ### Innstillinger der standardverdien er endret
 
@@ -716,7 +715,7 @@ Chartet `kubernetes-agent` kjører nå som standard **Kubernetes-AI-agenten**: �
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true
 ```

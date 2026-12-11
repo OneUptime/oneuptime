@@ -62,7 +62,7 @@ To write with nothing else on the screen, click **Full Screen**, the square butt
 
 Discuss the postmortem where it is written. **Comments**, beside the postmortem on a wide screen and under it otherwise, lists the open threads: those on the postmortem's words in the order the words come, then those on the whole postmortem. It is shown while threads are open, and the button in the card's header that counts them, **Show comments** or **Hide comments**, shows and hides it.
 
-- To comment on some words, select them and click **Comment** in the menu over them. The words stay highlighted while the thread is open: click them to open the thread, or click the thread's quote of them to find them.
+- To comment on some words, select them and click **Comment** in the menu over them. The words stay highlighted while the thread is open: click them to open the thread, or click the thread to find them: they come into view and light up for a moment.
 - To comment on the whole postmortem, click **Comment on the Postmortem**, the + at the top of **Comments**. On a postmortem nobody has commented on yet, **Show comments** opens **Comments** with the box for the first comment.
 - **Reply**, under a thread, answers it, and **Resolve**, the check on its first comment, closes it. **Show resolved threads** lists the closed ones, each with who resolved it, and **Reopen**, where **Resolve** was, opens one again.
 - In a comment's **⋯** menu, its writer can **Edit** it, and its writer, a Project Owner or a Project Admin can **Delete** it. Deleting the comment that starts a thread deletes its replies too.
@@ -85,7 +85,7 @@ Commenting takes the Project Owner, Project Admin, Project Member, Incident Admi
 
 Click a version to read it: **Changes since then** shows the lines added and removed since, and **As it read** shows the version as it was. **Restore This Version** makes the postmortem read as it did, for everyone writing it. What it said just before is kept as a version first, so a restore can be undone too.
 
-To take the postmortem elsewhere, open the same **⋯** menu: **Copy as Markdown** copies it as it reads now, and **Download Markdown** saves it as a file named after the incident, such as `incident-42-postmortem.md`. Anyone who can read the postmortem can do both.
+To take the postmortem elsewhere, open the same **⋯** menu: **Copy as Markdown** copies it as it reads now, **Download Markdown** saves it as a file named after the incident, such as `incident-42-postmortem.md`, and **Print or Save as PDF** opens your browser's print dialog, where you can print it or save it as a PDF. Only the postmortem is printed: the incident's name and the facts it is written from, then what it says, without its comments. Printing the page from your browser, with Ctrl+P (⌘P on a Mac), prints the same. Anyone who can read the postmortem can do all three.
 
 Saving a version takes the Project Owner, Project Admin, Project Member, Incident Admin or Incident Member role, or a custom role with the Create Postmortem Version permission, and restoring one takes writing the postmortem too. Reading versions takes what reading the incident takes. A version never changes, and only Project Owners and Project Admins can delete one, through the API.
 

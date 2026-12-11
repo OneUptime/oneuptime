@@ -302,11 +302,11 @@ const prepareRun: PrepareFunction = (
   workflowRow.isEnabled = true;
 
   jest
-    .spyOn(WorkflowService as never, "findOneById")
+    .spyOn(WorkflowService, "findOneById")
     .mockResolvedValue(workflowRow as never);
 
   const updateLogSpy: RecordedSpy = jest
-    .spyOn(WorkflowLogService as never, "updateColumnsByIdWithoutHooks")
+    .spyOn(WorkflowLogService, "updateColumnsByIdWithoutHooks")
     .mockResolvedValue(undefined as never) as unknown as RecordedSpy;
 
   jest.spyOn(runner, "makeRunStack").mockResolvedValue(params.stack as never);
@@ -1049,7 +1049,7 @@ describe("RunWorkflow step trace, as the Steps view reads it", () => {
       } as JSONObject;
 
       jest
-        .spyOn(WorkflowLogService as never, "findOneById")
+        .spyOn(WorkflowLogService, "findOneById")
         .mockResolvedValue(storedLog as never);
 
       const runner: RunWorkflow = new RunWorkflow();

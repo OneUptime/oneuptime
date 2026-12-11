@@ -2518,14 +2518,23 @@ Each `locator.boundingBox()` is a round trip of its own, so boxes read one
 after the other come from two moments, and while the page moves (a panel
 sliding in, a dialog growing in, a table fitting its columns a frame after it
 paints) a gap or an alignment between them is off by however far things moved.
-`packages/E2E/SuiteHelpers/Frames.ts`'s `boxesInOneFrame` reads every box in one
-evaluate. The suite fails any spec under packages/E2E that reads two or more
-boxes apart: statements in a row that each await one box, one statement that
-awaits two or more, or a `Promise.all` over two or more `boundingBox()` calls.
-A box is a locator's `boundingBox()`, or a call of a spec's own function that
-returns the box it reads (a `boxOf` that fails on a null box, #10880); a
-function that returns something else of a box, such as its top, is not one. A
-box read alone, or after an action, is left alone.
+`packages/E2E/SuiteHelpers/Frames.ts`'s `boxesInOneFrame` and
+`wordBoxesInOneFrame` read every element or word box in one evaluate. The suite
+fails any spec under packages/E2E that compares boxes or edges read across
+frames: consecutive declarations/assignments (or a declaration followed by
+another box read in a following statement or `if` branch), one statement that
+awaits two or more reads, a `Promise.all` over two or more reads, two box,
+edge or compound-layout reads without an action in between whose values are
+compared, or a loop without actions that compares each iteration's read with a
+pre-loop read or carries geometry out of the loop (#10880, #13566, #13636). A
+box read is `boundingBox()`, an `evaluate`/`evaluateAll` returning a rect, a
+box object, a compound object/array holding boxes (accessing a non-geometry
+property on it is ignored), or an absolute position edge number/array, or a
+spec's own non-action helper returning one. Every spec is read. A box or edge
+read alone or compared only with a constant, two reads separated by an action,
+independent compound/edge reads never compared with each other, a boolean, a
+string, a translation-invariant gap (`pos - pos`), or a style holding a height
+beside colours is left alone.
 
 ### `E2EConfigsPinTheirZone.test.js`
 
@@ -2537,6 +2546,37 @@ a string: Europe/London where a suite reads GMT, UTC elsewhere. A project that
 sets its own must name a zone that exists too. The configs whose suites open no
 browser through `use` are listed with why: Sharding opens none, and Lighthouse
 launches its own (#8724).
+
+### `E2EConfigsReadTheirFixturePorts.test.js`
+
+A focused UI suite's fixture server takes its port from a variable
+(`MONITOR_OVERVIEW_FIXTURE_PORT`, with a default), so a second checkout can run
+the suite beside the first, but only if the suite's config waits on and browses
+the same port. Eight configs wrote the default into `use.baseURL` and
+`webServer.url` instead: with the variable set, Playwright waited on the old
+port until its webServer timed out (#13637). For each webServer of each
+`packages/E2E/playwright*.config.ts` that runs a fixture server
+(`node <file>.js`), every port variable the server reads is read by the config
+too, with the server's default, or handed to the server in the webServer's
+`env`; and neither that webServer's `url` or `port` nor the config's `baseURL`
+writes its port as a number. Nor does a spec under the suite's `testDir`: the
+specs of four suites wrote it into the routes that let only the fixture's
+requests through, or into the origin a clipboard permission is granted to, and
+failed with the variable set. A spec reads the port as its config does, or from
+`baseURL`; a default beside a read of the environment or of `baseURL`, or the
+base a relative URL is read against, is left alone, and a spec that only quotes
+a port as data is listed with why (Lighthouse's `Results.spec.ts`). It reads the
+configs, servers and specs with TypeScript's parser. Any config whose fixture
+server listens on a port written into it, and reads no variable, must be listed
+with why (none today, after Alerts and Pencil Button moved to port variables in
+#13645). And no two fixture servers listen on one port by
+default, counting each port a server takes from a variable as well as the one
+its webServer waits on: a suite run beside another on one machine fails to start
+or, outside CI, quietly tests the other's fixture, and `Scripts/RunUiSuites.js`
+keeps App Test's suites apart only by the ports their configs wait on, not by a
+second one such as Session Replay's recorded site. That site was on 4213, SLO
+burn rate's port, and four pairs of suites shared 4223, 4341, 4371 and 4397.
+Suites that run one fixture server share its port (Security Operations).
 
 ### `E2ENoBreakSpacesFromHelper.test.js`
 
@@ -2603,34 +2643,51 @@ with the generator's unit tests still running when it fails.
 `.github/workflows/codeql.yml` is CodeQL's advanced setup, to replace the
 default setup configured in the repository settings. The suite pins that it
 scans pull requests, nightly and on demand but never a push, analyses the same
-languages with the same build modes and default query suite under the same
-categories (so the alerts carry over), and runs nothing until the
-`CODEQL_ADVANCED_SETUP` repository variable is `true` - GitHub refuses an
-advanced setup's results while default setup is on.
+languages with the same build modes and default query suite (keeping default
+setup's `/language:<lang>` categories for unsharded languages and distinct
+`/language:javascript-typescript/shard:<shard>` categories for the parallel
+JS/TS shards), is never cancelled on its nightly run by
+`Scripts/Release/PrioritizeReleaseRuns.sh` (`KEPT_SCHEDULED_SCANS`), and runs
+nothing until the `CODEQL_ADVANCED_SETUP` repository variable is `true` -
+GitHub refuses an advanced setup's results while default setup is on.
 
-Those languages are actions, go, javascript-typescript and python, each
-uploaded under default setup's category for it (`/language:python` for
-python). When the repository gains a language, default setup starts scanning
-it by itself and this setup does not, so the suite reads git's index for the
-files CodeQL reads as code, by the extensions its documentation lists: default
-setup keeps a language only when its analysis succeeds, and an analysis needs
-such files. Each language with code must be in the matrix or in the suite's
+Those languages are actions, go, javascript-typescript and python. When the
+repository gains a language, default setup starts scanning it by itself and
+this setup does not, so the suite reads git's index for the files CodeQL reads
+as code, by the extensions its documentation lists: default setup keeps a
+language only when its analysis succeeds, and an analysis needs such files.
+Each language with code must be in the matrix or in the suite's
 `LEFT_OUT_LANGUAGES` with the reason: C/C++, C#, Java/Kotlin and Swift, none of
 which default setup scanned on 12 October 2026. Each language in the matrix
 must have code outside `paths-ignore`, because an analysis that finds none
 fails, and a left-out language whose code is gone comes off the list.
 
-It also pins the configuration the setup reads,
-`.github/codeql/codeql-config.yml`: a `paths-ignore` and nothing else (queries,
-packs or threat models would change what default setup analysed), naming only
-`packages/Common/Server/Static/Vendor`, the third-party browser assets vendored
-for offline installs. So that list cannot grow to hide OneUptime's own code,
-every directory on it must be a plain path with a README that says it holds
-vendored third-party files, names the configuration, and lists every file in
-it with its source under `## Contents` - a file added there without its row
-fails, as does a row whose file is gone. The suite also checks that the
-product code guard (`packages/Common/Tests/Helpers/CodeScanning.ts`) reads the
-same list rather than keeping its own.
+JavaScript/TypeScript is split into five disjoint path shards
+(`codeql-config-js-*.yml` in `.github/codeql/`) so full-repository scans finish
+well inside GitHub-hosted runner limits (#13000): `common` (`packages/Common`
+outside `Tests`), `common-tests-server` (`packages/Common/Tests/Server`),
+`common-tests` (`packages/Common/Tests` outside `Server`), `app`
+(`packages/App`), and the catch-all `other` (omitting `paths` and excluding
+only `packages/Common`, `packages/App` and vendored directories, so new
+packages and top-level directories are covered automatically). The suite checks
+that every shard config sets only `paths` and `paths-ignore` (preserving the
+default query suite, threat model and overlay analysis), uses plain existing
+paths, skips every globally ignored vendored directory, leaves no orphan config
+files in `.github/codeql/`, partitions every non-vendored file in the
+repository with zero gaps and zero overlaps, and keeps every shard non-empty
+and within 35% of JS/TS files and lines of code.
+
+It also pins the base configuration `.github/codeql/codeql-config.yml`: a
+`paths-ignore` and nothing else (queries, packs or threat models would change
+what default setup analysed), naming only `packages/Common/Server/Static/Vendor`,
+the third-party browser assets vendored for offline installs. So that list
+cannot grow to hide OneUptime's own code, every directory on it must be a plain
+path with a README that says it holds vendored third-party files, names the
+configuration, and lists every file in it with its source under `## Contents` -
+a file added there without its row fails, as does a row whose file is gone. The
+suite also checks that the product code guard
+(`packages/Common/Tests/Helpers/CodeScanning.ts`) reads the same list rather
+than keeping its own.
 
 ### `JestIgnorePatterns.test.js`
 

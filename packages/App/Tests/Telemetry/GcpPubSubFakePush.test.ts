@@ -670,7 +670,9 @@ describe("a push pushed again", () => {
     const messageId: string = nextMessageId();
 
     queueFails = true;
-    expectPubSubAnswer(await push({ messageId }), 503);
+    const refused: PushReply = await push({ messageId });
+    expectPubSubAnswer(refused, 503);
+    expect(refused.headers["retry-after"]).toBe("5");
     expect(logJobs).toEqual([]);
 
     queueFails = false;

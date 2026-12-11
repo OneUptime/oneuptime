@@ -16,7 +16,7 @@ import { AddressInfo } from "net";
  * GET /api/admin/health/job-failures (#12932): the background jobs that
  * failed in the last hour, by queue and name - the jobs that remove
  * themselves when done too - with when each first and last failed and why
- * it last did, for the Health overview on every edition. And each queue's
+ * it last did, for Background Queues on every edition. And each queue's
  * failures in the queue stats, which the doctor and the Enterprise queue
  * pages judge a queue by.
  *
@@ -545,7 +545,7 @@ describe("the doctor", () => {
     },
   };
 
-  test("names a queue failing now, its job and reason, linked on the Community Edition to the overview that lists them", async () => {
+  test("names a queue failing now, its job and reason, linked on the Community Edition to Background Queues, which lists them", async () => {
     const facts: InstallationHealthFacts = await getInstallationHealthFacts(
       readers([FAILING_ROW], false),
     );
@@ -565,7 +565,8 @@ describe("the doctor", () => {
     expect(failing?.sentence).toBe(
       "14 jobs failed in the WorkerNotifications queue in the last 15 minutes. The latest, Incident:SendNotificationToSubscribers, failed with: SMTP connection refused",
     );
-    expect(failing?.adminPath).toBe("/admin/health");
+    // The page that lists the jobs that failed on every edition (#13558).
+    expect(failing?.adminPath).toBe("/admin/health/queues");
   });
 
   test("links to Background Queues on the Enterprise Edition", async () => {

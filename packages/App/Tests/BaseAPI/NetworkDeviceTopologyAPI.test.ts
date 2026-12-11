@@ -366,6 +366,98 @@ describe("POST /network-device/topology", () => {
     expect(body["isTruncated"]).toBe(false);
     expect(body["interfacesTruncated"]).toBe(false);
   });
+
+  /*
+   * Issue #13659: the link drawer shows the speed each end's port
+   * negotiated, which only reaches it if the interface query asks for the
+   * column and the handler hands it to the builder. A row with none - the
+   * NULL the database hands back for a port never walked - sends no speed
+   * at all, not a null the drawer would have to read around.
+   */
+  test("carries each port's negotiated speed to its end of the link", async () => {
+    const core: NetworkDevice = makeDevice("core-sw1");
+    const access: NetworkDevice = makeDevice("access-sw1");
+    access.lldpNeighbors = [
+      {
+        localInterfaceIndex: 1,
+        remoteSysName: "core-sw1",
+        remotePortId: "Gi0/24",
+      },
+      {
+        localInterfaceIndex: 2,
+        remoteSysName: "lobby-ap",
+        remotePortId: "eth0",
+      },
+    ] as never;
+    deviceService.findBy.mockResolvedValue([access, core] as never);
+
+    const accessUplink: NetworkInterface = makeInterface(access.id!, 1);
+    accessUplink.speedInMbps = 100;
+    const coreDownlink: NetworkInterface = makeInterface(core.id!, 24);
+    coreDownlink.speedInMbps = 1000;
+    const apPort: NetworkInterface = makeInterface(access.id!, 2);
+    apPort.speedInMbps = null as unknown as number;
+    interfaceService.findBy.mockResolvedValue([
+      accessUplink,
+      coreDownlink,
+      apPort,
+    ] as never);
+
+    await callTopology({});
+
+    expect((lastInterfaceQuery()["select"] as JSONObject)["speedInMbps"]).toBe(
+      true,
+    );
+
+    // As the browser receives it.
+    const edges: Array<JSONObject> = JSON.parse(
+      JSON.stringify(lastResponseBody()["edges"]),
+    ) as Array<JSONObject>;
+    const endAt: (
+      edge: JSONObject | undefined,
+      nodeId: string,
+    ) => JSONObject | undefined = (
+      edge: JSONObject | undefined,
+      nodeId: string,
+    ): JSONObject | undefined => {
+      return (
+        edge?.["fromNodeId"] === nodeId
+          ? edge["fromInterface"]
+          : edge?.["toInterface"]
+      ) as JSONObject | undefined;
+    };
+
+    const uplink: JSONObject | undefined = edges.find(
+      (edge: JSONObject): boolean => {
+        return [edge["fromNodeId"], edge["toNodeId"]].includes(
+          core.id!.toString(),
+        );
+      },
+    );
+    expect(endAt(uplink, access.id!.toString())).toMatchObject({
+      interfaceName: "Gi0/1",
+      speedInMbps: 100,
+    });
+    expect(endAt(uplink, core.id!.toString())).toMatchObject({
+      interfaceName: "Gi0/24",
+      speedInMbps: 1000,
+    });
+
+    const toAccessPoint: JSONObject | undefined = edges.find(
+      (edge: JSONObject): boolean => {
+        return edge["toPort"] === "eth0";
+      },
+    );
+    const apPortEnd: JSONObject | undefined = endAt(
+      toAccessPoint,
+      access.id!.toString(),
+    );
+    expect(apPortEnd).toMatchObject({
+      interfaceName: "Gi0/2",
+      isOperationallyUp: true,
+    });
+    expect(apPortEnd).not.toHaveProperty("speedInMbps");
+  });
 });
 
 /*

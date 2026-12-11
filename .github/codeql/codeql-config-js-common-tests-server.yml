@@ -1,0 +1,15 @@
+# CodeQL JavaScript/TypeScript shard: packages/Common/Tests/Server.
+#
+# packages/Common/Tests holds nearly half of the repository's JS/TS lines of
+# code, so it is split into two balanced shards (Server tests here and the
+# remaining Common tests in codeql-config-js-common-tests.yml) so every shard
+# finishes well inside GitHub-hosted runner limits (#13000).
+#
+# Sets only paths and paths-ignore so the default query suite, threat model
+# and overlay analysis stay unchanged.
+
+paths:
+  - packages/Common/Tests/Server
+
+paths-ignore:
+  - packages/Common/Server/Static/Vendor

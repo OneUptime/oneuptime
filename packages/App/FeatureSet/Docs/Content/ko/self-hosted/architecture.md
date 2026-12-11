@@ -83,7 +83,7 @@ Enterprise Edition에서는 **Admin Dashboard > OneUptime 상태 > 백그라운�
 
 서버가 다시 큐를 처리하게 하려면:
 
-- **Docker Compose:** `config.env`에 `DISABLE_QUEUE_WORKERS=false`를 설정해 `app` 컨테이너가 처리하게 하세요. 또는 `worker` 컨테이너를 유지하세요. `config.env`에 `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`과 `COMPOSE_PROFILES=worker`를 넣으면 `npm start`와 `npm run update`가 이 컨테이너를 유지합니다. 그런 다음 `npm start`를 실행하세요. `worker` 컨테이너가 실행 중이면 `npm run logs --services=worker`로 로그를 읽으세요.
+- **Docker Compose:** `config.env`에 `DISABLE_QUEUE_WORKERS=false`를 설정해 `app` 컨테이너가 처리하게 하세요. 또는 `worker` 컨테이너를 유지하세요. `config.env`에 `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`과 `COMPOSE_PROFILES=worker`를 넣으면 `npm start`와 `npm run update`가 이 컨테이너를 유지합니다. 그런 다음 `npm start`를 실행하세요. `worker` 컨테이너가 실행 중이면 `npm run logs -- worker`로 로그를 읽으세요.
 - **Kubernetes:** worker 파드가 작업을 가져가지 않는 이유를 확인하세요:
 
   ```bash
@@ -93,7 +93,7 @@ Enterprise Edition에서는 **Admin Dashboard > OneUptime 상태 > 백그라운�
 
   계속 다시 시작되는 파드는 대개 메모리가 부족합니다. `worker.resources`를 늘린 다음 `helm upgrade`를 실행하세요.
 
-그 큐가 `WORKER_QUEUES=-critical`이 critical worker에 맡기는 큐(`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation`, `RecordCreatedFollowUp`)라면, 해결 방법은 대신 critical worker를 가리킵니다. Docker Compose에서는 `COMPOSE_PROFILES`에 `critical-worker`가 있는지 확인하고, `npm start`를 실행한 다음, `npm run logs --services=critical-worker`로 로그를 읽으세요. 그 큐의 작업이 실패하는 이유가 거기에 나옵니다. Kubernetes에서는 같은 방법으로 `<release>-critical-worker` 파드가 작업을 가져가지 않는 이유를 확인하고, 로그에서 그 큐의 작업이 실패하는 이유를 확인하세요. 계속 다시 시작되는 파드에는 `criticalWorker.resources`를 늘리세요. critical worker가 뒤처지면 OneUptime 상태는 Docker Compose에서는 `CRITICAL_WORKER_REPLICAS`를, Kubernetes에서는 `criticalWorker.keda.maxReplicas` 또는 `criticalWorker.replicaCount`를 알려 줍니다.
+그 큐가 `WORKER_QUEUES=-critical`이 critical worker에 맡기는 큐(`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation`, `RecordCreatedFollowUp`)라면, 해결 방법은 대신 critical worker를 가리킵니다. Docker Compose에서는 `COMPOSE_PROFILES`에 `critical-worker`가 있는지 확인하고, `npm start`를 실행한 다음, `npm run logs -- critical-worker`로 로그를 읽으세요. 그 큐의 작업이 실패하는 이유가 거기에 나옵니다. Kubernetes에서는 같은 방법으로 `<release>-critical-worker` 파드가 작업을 가져가지 않는 이유를 확인하고, 로그에서 그 큐의 작업이 실패하는 이유를 확인하세요. 계속 다시 시작되는 파드에는 `criticalWorker.resources`를 늘리세요. critical worker가 뒤처지면 OneUptime 상태는 Docker Compose에서는 `CRITICAL_WORKER_REPLICAS`를, Kubernetes에서는 `criticalWorker.keda.maxReplicas` 또는 `criticalWorker.replicaCount`를 알려 줍니다.
 
 일부 관리형 Valkey와 Redis 서비스는 `CLIENT LIST`에 응답하지 않습니다. 그런 곳에서는 OneUptime이 워커 수를 셀 수 없으므로, 큐가 정상이라고 하는 대신 셀 수 없다고 알립니다. **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`는 **큐 워커**를 실행할 수 없었던 검사로 알려 주고, 백그라운드 큐 페이지는 그 워커를 알 수 없음으로 표시합니다. 예약 작업이 늦어지는 큐는 여전히 알려 줍니다.
 
@@ -111,14 +111,14 @@ OneUptime은 이 큐에서 280개 정도의 예약 작업을 실행합니다. �
 
 멈춘 작업은 일정이 돌아오면 다시 실행됩니다. 큐를 처리하는 각 서버는 시작할 때와 Valkey 연결이 돌아올 때 일정을 되돌려 놓고, 실행 중에 Valkey가 `FLUSHALL`, `maxmemory-policy`가 `noeviction`이 아닐 때의 축출, 또는 큐 대시보드에서의 삭제로 일정을 잃으면 2분 안에 되돌려 놓습니다. 되돌려 놓은 일정마다 `was missing from Valkey and was added again`과 함께 오류로 기록합니다. 작업이 실패하는 이유를 보려면 그 서버들의 로그에서 작업 이름을 찾아 읽으세요:
 
-- **Docker Compose:** `npm run logs --services=app`, 또는 `worker` 컨테이너가 큐를 처리할 때는 `npm run logs --services=worker`.
+- **Docker Compose:** `npm run logs -- app`, 또는 `worker` 컨테이너가 큐를 처리할 때는 `npm run logs -- worker`.
 - **Kubernetes:** `kubectl logs deploy/<release>-app`, 또는 `worker.enabled`를 설정했을 때는 `kubectl logs deploy/<release>-worker`.
 
 ### 백그라운드 작업이 계속 실패할 때
 
 마지막 시도 뒤에 완전히 실패한 백그라운드 작업은 큐와 이름별로 Valkey에 집계되며, 비밀 정보를 뺀 마지막 오류의 첫 줄도 함께 기록됩니다. 모니터 상태 변경의 후속 작업처럼 끝나면 스스로 지워지는 작업은 실패한 작업을 남기지 않지만, 역시 집계됩니다. 작업의 데이터는 보관되지 않습니다. 시간 제한에 걸려 멈췄다가 유예 시간 안에 돌아온 실행은 실패가 아닙니다.
 
-모든 에디션에서 **OneUptime 상태**의 첫 페이지에는 지난 1시간 동안 실패한 백그라운드 작업이 나열됩니다. 각 작업이 지난 15분과 1시간 동안 몇 번 실패했는지, 처음과 마지막으로 언제 실패했는지, 마지막에 왜 실패했는지가 표시됩니다. 한 큐에서 작업이 지난 15분 동안 10개 이상 실패하면 **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`가 그 큐와 마지막으로 실패한 작업, 그 오류를 살펴볼 만한 것으로 알려 줍니다. Enterprise Edition에서는 **Admin Dashboard > OneUptime 상태 > 백그라운드 큐**에 그 큐가 실패 중으로 표시되고, 지난 1시간 동안 실패가 그보다 적은 큐는 실패 횟수와 함께 표시됩니다. 큐가 보관하는 실패한 작업은 아무리 오래되었더라도 더 이상 큐를 빨간색으로 만들지 않습니다.
+모든 에디션에서 **Admin Dashboard > OneUptime 상태 > 백그라운드 큐**에는 지난 1시간 동안 실패한 백그라운드 작업이 나열됩니다. 각 작업이 지난 15분과 1시간 동안 몇 번 실패했는지, 처음과 마지막으로 언제 실패했는지, 마지막에 왜 실패했는지가 표시됩니다. 한 큐에서 작업이 지난 15분 동안 10개 이상 실패하면 **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`가 그 큐와 마지막으로 실패한 작업, 그 오류를 살펴볼 만한 것으로 알려 줍니다. Enterprise Edition에서는 **Admin Dashboard > OneUptime 상태 > 백그라운드 큐**에 그 큐가 실패 중으로 표시되고, 지난 1시간 동안 실패가 그보다 적은 큐는 실패 횟수와 함께 표시됩니다. 큐가 보관하는 실패한 작업은 아무리 오래되었더라도 더 이상 큐를 빨간색으로 만들지 않습니다.
 
 작업이 실패하는 이유를 보려면 목록에 표시된 오류를 읽은 다음, 위의 명령으로 큐를 처리하는 서버의 로그를 읽으세요. 각 실패는 작업 이름과 함께 `Queue job failed`로 기록됩니다. 오류가 가리키는 것을 고치세요. 대개 OneUptime을 거부하는 메일 서버, 웹훅 또는 다른 서비스입니다. 작업이 더 이상 실패하지 않으면 1시간이 지나면서 횟수가 줄어듭니다.
 
@@ -152,7 +152,7 @@ Valkey가 다운되면 페이지가 프로세스를 나열할 수 없으며, One
 
 업그레이드 뒤에 따라오지 않은 OneUptime의 부분은 이전 릴리스를 계속 실행합니다. 이미지를 받지 못해 이전 파드가 계속 서비스하게 두는 새 파드, 이전 태그에 고정된 워커, 다시 만들어지지 않은 컨테이너, 직접 시작한 글로벌 프로브나 Runner가 그렇습니다. 모든 에디션에서 **Admin Dashboard > OneUptime 상태 > 버전**에 이 서버의 릴리스, 빌드, 에디션, 모든 서버 프로세스, 모든 글로벌 프로브와 그 레플리카, 모든 글로벌 Runner, 그리고 PostgreSQL, ClickHouse, Valkey가 각각 보고하는 버전이 나열됩니다. 서버와 다른 릴리스의 부분은 업데이트 방법과 함께 표시됩니다.
 
-모든 에디션에서 **Admin Dashboard > OneUptime 상태 > 플릿**에 글로벌 프로브와 글로벌 Runner가 함께 나열됩니다. 각각이 연결되어 있는지, 서버와 비교한 릴리스, 마지막으로 확인된 시각이 나옵니다. 글로벌 프로브의 행에는 지연되었는지, 레플리카 몇 개가 보고하는지, 그중 몇 개에 문제가 있는지, 얼마나 바쁜지, 결과를 몇 개 버렸는지, 그리고 레플리카를 실행하는 오토스케일러도 나옵니다. 프로브나 Runner를 가리키는 OneUptime 상태의 발견 사항은 그 행에 있으며, 각각 해결 방법이 있는 개요를 엽니다. 런북과 코드가 모두 꺼져 있으면 Runner에서 실행되는 작업이 없으므로 아무것도 나열되지 않습니다.
+모든 에디션에서 **Admin Dashboard > OneUptime 상태 > 글로벌 프로브**에 글로벌 프로브와 글로벌 Runner가 함께 나열됩니다. 각각이 연결되어 있는지, 서버와 비교한 릴리스, 마지막으로 확인된 시각이 나옵니다. 글로벌 프로브의 행에는 지연되었는지, 레플리카 몇 개가 보고하는지, 그중 몇 개에 문제가 있는지, 얼마나 바쁜지, 결과를 몇 개 버렸는지, 그리고 레플리카를 실행하는 오토스케일러도 나옵니다. 프로브나 Runner를 가리키는 OneUptime 상태의 발견 사항은 그 행에 있으며, 각각 해결 방법이 있는 개요를 엽니다. 런북과 코드가 모두 꺼져 있으면 Runner에서 실행되는 작업이 없으므로 아무것도 나열되지 않습니다.
 
 모든 에디션에서 **Admin Dashboard > OneUptime 상태 > 글로벌 프로브**의 **프로브 레플리카**에는 지난 5분 동안 보고한, 연결된 각 프로브의 레플리카가 보고한 내용과 함께 나열됩니다. 릴리스, 마지막 보고 시각, 무엇이 잘못되었는지와 언제부터 실행 중인지, 한 번에 실행할 수 있는 수 중 실제로 함께 실행하는 검사, 신세틱 브라우저 검사, 네트워크 디바이스 폴링의 수, 전송 대기 중인 결과와 시작 이후 버린 결과, 가장 긴 멈춤, 메모리, 그리고 핑을 보내고 브라우저를 실행할 수 있는지가 나옵니다. OneUptime 상태의 발견 사항이 가리키는 숫자에는 표시가 붙습니다. 결과나 검사를 잃은 곳은 빨간색, 그 밖에는 주황색입니다. OneUptime 상태는 연결된 모든 글로벌 프로브의 레플리카를 먼저 읽고, 그다음 마지막으로 보고한 사용자 지정 프로브의 레플리카를 읽어 모두 200개 프로브까지 읽으므로, 사용자 지정 프로브가 많이 연결되어 있어도 글로벌 프로브의 발견 사항은 빠지지 않습니다.
 

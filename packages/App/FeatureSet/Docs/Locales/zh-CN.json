@@ -352,6 +352,7 @@
     "Fluentd": "Fluentd",
     "Syslog": "Syslog",
     "Hosts": "主机",
+    "Hosts Without an Agent": "无需代理的主机",
     "Host OpenTelemetry Collector": "主机 OpenTelemetry Collector",
     "Kubernetes Agent": "Kubernetes 代理",
     "Docker Agent": "Docker 代理",

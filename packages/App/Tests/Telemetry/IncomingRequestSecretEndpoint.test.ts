@@ -61,6 +61,8 @@ jest.mock("Common/Server/Utils/Logger", () => {
 
 import IncomingRequestAPI from "../../FeatureSet/Telemetry/API/IncomingRequestIngest/IncomingRequest";
 import TelemetryQueueService from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
+import MonitorService from "Common/Server/Services/MonitorService";
+import IncomingRequestKnownKeyStore from "Common/Server/Utils/Monitor/IncomingRequestKnownKeyStore";
 import IncomingRequestReceivedAtStore from "Common/Server/Utils/Monitor/IncomingRequestReceivedAtStore";
 import IncomingRequestSecretActivity from "Common/Server/Utils/Monitor/IncomingRequestSecretActivity";
 import IncomingRequestSecretPolicy, {
@@ -92,6 +94,7 @@ import {
   IncomingRequestSignatureScheme,
 } from "Common/Types/Monitor/IncomingMonitor/IncomingRequestSecret";
 import MonitorSecretAccess from "Common/Types/Monitor/MonitorSecretAccess";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ObjectID from "Common/Types/ObjectID";
 import {
   afterEach,
@@ -227,6 +230,16 @@ beforeEach(() => {
     .mockImplementation(async () => {
       return keptMonitor;
     });
+
+  jest.spyOn(IncomingRequestKnownKeyStore, "isKnown").mockResolvedValue(false);
+
+  jest
+    .spyOn(IncomingRequestKnownKeyStore, "remember")
+    .mockResolvedValue(undefined);
+
+  jest
+    .spyOn(IncomingRequestKnownKeyStore, "forget")
+    .mockResolvedValue(undefined);
 
   jest
     .spyOn(IncomingRequestReceivedAtStore, "isTracked")
@@ -418,6 +431,47 @@ describe("a request the endpoint cannot place in a project", () => {
     expect(addIncomingRequestIngestJob).toHaveBeenCalledTimes(1);
     expect(IncomingRequestSecretPolicy.getPolicy).not.toHaveBeenCalled();
     expect(recordActivity).not.toHaveBeenCalled();
+  });
+
+  test("a newly created or untracked monitor whose key is in IncomingRequestKnownKeyStore refuses a wrong Bearer secret with 401 immediately", async () => {
+    jest.spyOn(IncomingRequestKnownKeyStore, "isKnown").mockResolvedValue(true);
+
+    const monitor: Monitor = new Monitor();
+    monitor._id = MONITOR.monitorId.toString();
+    monitor.projectId = MONITOR.projectId;
+    monitor.isArchived = false;
+    monitor.disableActiveMonitoring = false;
+    monitor.disableActiveMonitoringBecauseOfManualIncident = false;
+    monitor.disableActiveMonitoringBecauseOfScheduledMaintenanceEvent = false;
+
+    jest
+      .spyOn(MonitorService, "findOneByPresentedKey")
+      .mockResolvedValue(monitor);
+    jest
+      .spyOn(MonitorSecretKeyCache, "setMonitor")
+      .mockResolvedValue(undefined);
+
+    const next: jest.Mock = await send({
+      headers: {
+        authorization: "Bearer incorrect-platform-secret",
+      },
+    });
+
+    const refusal: Exception | null = refusalOf(next);
+
+    expect(refusal).toBeInstanceOf(NotAuthenticatedException);
+    expect(refusal?.code).toBe(401);
+    expect(refusal?.message).toBe(
+      INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE,
+    );
+    expect(sendEmptySuccessResponse).not.toHaveBeenCalled();
+    expect(advanceIfTracked).not.toHaveBeenCalled();
+    expect(addIncomingRequestIngestJob).not.toHaveBeenCalled();
+    expect(recordActivity).toHaveBeenCalledWith({
+      monitorId: MONITOR.monitorId,
+      sentValidSecret: false,
+      problem: IncomingRequestSecretProblem.WrongSecret,
+    });
   });
 });
 

@@ -680,7 +680,7 @@ Anche una regola dei proprietari degli incidenti può appartenere a dei team: **
 
 **Incidenti → Regole → Regole di raggruppamento** (`/dashboard/{projectId}/incidents/settings/grouping-rules`) riunisce gli incidenti correlati in un episodio. Quando un database cade e 20 monitor aprono incidenti nel giro di cinque minuti, una regola può mettere tutti e 20 in un episodio che il vostro team riconosce e risolve insieme. **Avvisi → Regole → Regole di raggruppamento** fa lo stesso per gli avvisi.
 
-**Partite da un modello.** Un progetto senza regole di raggruppamento vede sei regole pronte al posto dell'elenco vuoto; una volta che ci sono regole, **Crea da modello** sulla scheda apre le stesse sei. **Aggiungi regola** ne salva una con un solo clic — abilitata, in fondo all'elenco, e applicata a ogni nuovo incidente. Modificatela poi come qualsiasi altra regola.
+**Partite da un modello.** Un progetto senza regole di raggruppamento vede sette regole pronte al posto dell'elenco vuoto; una volta che ci sono regole, **Crea da modello** sulla scheda apre le stesse sette. **Aggiungi regola** ne salva una con un solo clic — abilitata, in fondo all'elenco, e applicata a ogni nuovo incidente. Modificatela poi come qualsiasi altra regola.
 
 | Modello                                              | Raggruppa                                                    | Finestra temporale |
 | ---------------------------------------------------- | ------------------------------------------------------------ | ------------------ |
@@ -690,6 +690,7 @@ Anche una regola dei proprietari degli incidenti può appartenere a dei team: **
 | **Raggruppa gli incidenti dei servizi collegati** | Un episodio per i servizi che si chiamano a vicenda nella mappa dei servizi | 30 minuti          |
 | **Raggruppa gli incidenti per gravità**              | Un episodio per gravità                                      | 30 minuti          |
 | **Raggruppa le ripetizioni dello stesso incidente**  | Un episodio per titolo di incidente, ignorando numeri e maiuscole | 1 ora         |
+| **Consolida gli incidenti oscillanti** | Un episodio per monitor con ritardo di risoluzione di 10 minuti e finestra di riapertura di 30 minuti | 30 minuti |
 
 **Oppure rispondete a due domande.** **Crea regola personalizzata**, o il pulsante di creazione della scheda, apre un modulo che parte come una regola funzionante:
 

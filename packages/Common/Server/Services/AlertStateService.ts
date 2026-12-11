@@ -407,6 +407,31 @@ export class Service extends DatabaseService<AlertState> {
   }
 
   /*
+   * The project's created state IDs (isCreatedState = true), read from the
+   * cached project state list so callers like DashboardHeaderCountsAPI can
+   * filter by currentAlertStateId = ANY(...) without joining AlertState.
+   */
+  @CaptureSpan()
+  public async getCreatedAlertStateIds(
+    projectId: ObjectID,
+  ): Promise<Array<ObjectID>> {
+    const states: Array<AlertState> = await this.getAllAlertStates({
+      projectId: projectId,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return states
+      .filter((state: AlertState): boolean => {
+        return Boolean(state.isCreatedState && state.id);
+      })
+      .map((state: AlertState): ObjectID => {
+        return state.id!;
+      });
+  }
+
+  /*
    * Whether an alert (or an alert episode) in `alertStateId` is resolved
    * (Common/Utils/ResolvedState). False for a state that is not the
    * project's.

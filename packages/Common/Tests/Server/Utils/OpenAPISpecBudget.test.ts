@@ -127,8 +127,19 @@ const MAX_SPEC_BYTES: number = 25_000_000;
  * the fields 23,003; the empty group by schemas they replaced had taken
  * about 13,000, and a resource's fields sit beside its sort schema, which
  * names them too. This leaves room for about 2.2% more.
+ *
+ * Raised on 2026-12-11, from 1,200,000, in release 18.7.0: 18.6.0's spec
+ * was 1,190,953 bytes gzipped, and agentless host monitoring (#13586,
+ * #13605, #13649) took this one to 1,200,519 - a resource of its own,
+ * credential profiles, and on Host the address, protocol, port, probe and
+ * profile it is polled with and where its polling stands (most of the
+ * 9,566 bytes), with an alert grouping rule's flapping settings and
+ * monitor type. Each is a column people set or read, described as every
+ * other column is, and Host says no more of its polling than a vCenter or
+ * an OpenStack cloud says of theirs; nothing in it is said twice to take
+ * out. This leaves room for about 4% more.
  */
-const MAX_SPEC_GZIP_BYTES: number = 1_200_000;
+const MAX_SPEC_GZIP_BYTES: number = 1_250_000;
 
 /*
  * How far above the spec a budget may sit. A budget much bigger than what it

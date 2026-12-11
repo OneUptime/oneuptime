@@ -111,8 +111,8 @@ function makeModelRow(data: {
   return row;
 }
 
-function spyOnFindBy(): jest.SpyInstance {
-  return getJestSpyOn(ApiKeyPermissionService, "findBy");
+function spyOnFindBy(): jest.Spied<typeof ApiKeyPermissionService.findBy> {
+  return jest.spyOn(ApiKeyPermissionService, "findBy");
 }
 
 describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
@@ -134,17 +134,18 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
 
   test("runs the tenant-bound query and maps rows onto DTOs", async () => {
     const labelId: ObjectID = ObjectID.generate();
-    const findBy: jest.SpyInstance = spyOnFindBy().mockResolvedValue([
-      makeModelRow({
-        permission: Permission.CreateProjectIncident,
-        labelIds: [labelId],
-        isBlockPermission: true,
-      }),
-      makeModelRow({
-        // labels intentionally left undefined; isBlockPermission too.
-        permission: Permission.ReadProjectMonitor,
-      }),
-    ] as never);
+    const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+      spyOnFindBy().mockResolvedValue([
+        makeModelRow({
+          permission: Permission.CreateProjectIncident,
+          labelIds: [labelId],
+          isBlockPermission: true,
+        }),
+        makeModelRow({
+          // labels intentionally left undefined; isBlockPermission too.
+          permission: Permission.ReadProjectMonitor,
+        }),
+      ] as never);
 
     const rows: Array<ApiKeyPermissionRow> =
       await ApiKeyPermissionService.findPermissionsByApiKeyId(
@@ -185,12 +186,13 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
   });
 
   test("serves the second call for the same key from cache", async () => {
-    const findBy: jest.SpyInstance = spyOnFindBy().mockResolvedValue([
-      makeModelRow({
-        permission: Permission.ProjectMember,
-        isBlockPermission: false,
-      }),
-    ] as never);
+    const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+      spyOnFindBy().mockResolvedValue([
+        makeModelRow({
+          permission: Permission.ProjectMember,
+          isBlockPermission: false,
+        }),
+      ] as never);
 
     const first: Array<ApiKeyPermissionRow> =
       await ApiKeyPermissionService.findPermissionsByApiKeyId(
@@ -249,20 +251,21 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
 
   test("caches distinct api keys independently", async () => {
     const otherApiKeyId: ObjectID = ObjectID.generate();
-    const findBy: jest.SpyInstance = spyOnFindBy().mockImplementation(((
-      options: Record<string, any>,
-    ): Promise<Array<ApiKeyPermission>> => {
-      const queriedId: string = options["query"]["apiKeyId"].toString();
-      return Promise.resolve([
-        makeModelRow({
-          permission:
-            queriedId === apiKeyId.toString()
-              ? Permission.ProjectMember
-              : Permission.ReadProjectMonitor,
-          isBlockPermission: false,
-        }),
-      ]);
-    }) as never);
+    const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+      spyOnFindBy().mockImplementation(((
+        options: Record<string, any>,
+      ): Promise<Array<ApiKeyPermission>> => {
+        const queriedId: string = options["query"]["apiKeyId"].toString();
+        return Promise.resolve([
+          makeModelRow({
+            permission:
+              queriedId === apiKeyId.toString()
+                ? Permission.ProjectMember
+                : Permission.ReadProjectMonitor,
+            isBlockPermission: false,
+          }),
+        ]);
+      }) as never);
 
     const first: Array<ApiKeyPermissionRow> =
       await ApiKeyPermissionService.findPermissionsByApiKeyId(
@@ -293,21 +296,22 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
 
   test("never reuses one project's permission rows in another project", async () => {
     const otherProjectId: ObjectID = ObjectID.generate();
-    const findBy: jest.SpyInstance = spyOnFindBy().mockImplementation(
-      (options: Record<string, any>): Promise<Array<ApiKeyPermission>> => {
-        const queriedProjectId: string =
-          options["query"]["projectId"].toString();
-        return Promise.resolve([
-          makeModelRow({
-            permission:
-              queriedProjectId === projectId.toString()
-                ? Permission.ProjectMember
-                : Permission.ProjectOwner,
-            isBlockPermission: false,
-          }),
-        ]);
-      },
-    );
+    const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+      spyOnFindBy().mockImplementation(
+        (options: Record<string, any>): Promise<Array<ApiKeyPermission>> => {
+          const queriedProjectId: string =
+            options["query"]["projectId"].toString();
+          return Promise.resolve([
+            makeModelRow({
+              permission:
+                queriedProjectId === projectId.toString()
+                  ? Permission.ProjectMember
+                  : Permission.ProjectOwner,
+              isBlockPermission: false,
+            }),
+          ]);
+        },
+      );
 
     const currentProjectRows: Array<ApiKeyPermissionRow> =
       await ApiKeyPermissionService.findPermissionsByApiKeyId(
@@ -336,9 +340,8 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
   });
 
   test("a key with zero permission rows still short-circuits the second call", async () => {
-    const findBy: jest.SpyInstance = spyOnFindBy().mockResolvedValue(
-      [] as never,
-    );
+    const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+      spyOnFindBy().mockResolvedValue([] as never);
 
     await expect(
       ApiKeyPermissionService.findPermissionsByApiKeyId(apiKeyId, projectId),
@@ -357,9 +360,8 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
       return nowMs;
     });
 
-    const findBy: jest.SpyInstance = spyOnFindBy().mockResolvedValue(
-      [] as never,
-    );
+    const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+      spyOnFindBy().mockResolvedValue([] as never);
 
     await ApiKeyPermissionService.findPermissionsByApiKeyId(
       apiKeyId,
@@ -385,23 +387,26 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
   });
 
   describe("invalidation", () => {
-    type PrimeCacheFunction = () => Promise<jest.SpyInstance>;
+    type PrimeCacheFunction = () => Promise<
+      jest.Spied<typeof ApiKeyPermissionService.findBy>
+    >;
 
-    const primeCache: PrimeCacheFunction =
-      async (): Promise<jest.SpyInstance> => {
-        const findBy: jest.SpyInstance = spyOnFindBy().mockResolvedValue(
-          [] as never,
-        );
-        await ApiKeyPermissionService.findPermissionsByApiKeyId(
-          apiKeyId,
-          projectId,
-        );
-        expect(findBy).toHaveBeenCalledTimes(1);
-        return findBy;
-      };
+    const primeCache: PrimeCacheFunction = async (): Promise<
+      jest.Spied<typeof ApiKeyPermissionService.findBy>
+    > => {
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        spyOnFindBy().mockResolvedValue([] as never);
+      await ApiKeyPermissionService.findPermissionsByApiKeyId(
+        apiKeyId,
+        projectId,
+      );
+      expect(findBy).toHaveBeenCalledTimes(1);
+      return findBy;
+    };
 
     test("clearCache() drops every cached entry", async () => {
-      const findBy: jest.SpyInstance = await primeCache();
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        await primeCache();
 
       ApiKeyPermissionService.clearCache();
 
@@ -413,7 +418,8 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
     });
 
     test("creating a permission clears the cache", async () => {
-      const findBy: jest.SpyInstance = await primeCache();
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        await primeCache();
 
       // The duplicate-permission check inside the hook must find nothing.
       getJestSpyOn(ApiKeyPermissionService, "findOneBy").mockResolvedValue(
@@ -441,7 +447,8 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
     });
 
     test("updating a permission clears the cache", async () => {
-      const findBy: jest.SpyInstance = await primeCache();
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        await primeCache();
 
       await asHooks(ApiKeyPermissionService).onBeforeUpdate({
         query: {},
@@ -463,7 +470,8 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
     });
 
     test("deleting a permission clears the cache", async () => {
-      const findBy: jest.SpyInstance = await primeCache();
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        await primeCache();
 
       await asHooks(ApiKeyPermissionService).onBeforeDelete({
         query: {},
@@ -488,7 +496,8 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
     });
 
     test("a successful create clears entries populated while the write was in flight", async () => {
-      const findBy: jest.SpyInstance = await primeCache();
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        await primeCache();
 
       await asHooks(ApiKeyPermissionService).onCreateSuccess(
         { createBy: {}, carryForward: null },
@@ -503,7 +512,8 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
     });
 
     test("a successful update clears entries populated while the write was in flight", async () => {
-      const findBy: jest.SpyInstance = await primeCache();
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        await primeCache();
 
       await asHooks(ApiKeyPermissionService).onUpdateSuccess(
         { updateBy: {}, carryForward: null },
@@ -518,7 +528,8 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
     });
 
     test("a successful delete clears entries populated while the write was in flight", async () => {
-      const findBy: jest.SpyInstance = await primeCache();
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        await primeCache();
 
       await asHooks(ApiKeyPermissionService).onDeleteSuccess(
         { deleteBy: {}, carryForward: null },
@@ -535,7 +546,8 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
     test.each(["onCreateError", "onUpdateError", "onDeleteError"] as const)(
       "%s also clears after a write-path failure that may follow a partial commit",
       async (hookName: "onCreateError" | "onUpdateError" | "onDeleteError") => {
-        const findBy: jest.SpyInstance = await primeCache();
+        const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+          await primeCache();
         const error: Error = new Error("write failed");
 
         await expect(
@@ -563,12 +575,15 @@ describe("ApiKeyPermissionService.findPermissionsByApiKeyId", () => {
       const committedRow: ApiKeyPermission = makeModelRow({
         permission: Permission.ProjectMember,
       });
-      const findBy: jest.SpyInstance = spyOnFindBy()
-        .mockImplementationOnce(async (): Promise<Array<ApiKeyPermission>> => {
-          await staleReadGate;
-          return [staleRow];
-        })
-        .mockResolvedValue([committedRow] as never);
+      const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+        spyOnFindBy()
+          .mockImplementationOnce(
+            async (): Promise<Array<ApiKeyPermission>> => {
+              await staleReadGate;
+              return [staleRow];
+            },
+          )
+          .mockResolvedValue([committedRow] as never);
 
       await asHooks(ApiKeyPermissionService).onBeforeDelete({
         query: {},

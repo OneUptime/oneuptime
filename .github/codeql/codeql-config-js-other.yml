@@ -1,0 +1,18 @@
+# CodeQL JavaScript/TypeScript catch-all shard: every JS/TS file outside
+# packages/Common and packages/App (ee/, packages/Probe, packages/Home,
+# packages/Runner, packages/MobileApp, packages/E2E, packages/CLI,
+# packages/Nginx, packages/SipVoiceGateway, agents/, Scripts/, Tests/, and
+# any new package or directory added in the future).
+#
+# Because this shard omits `paths` and excludes only the directories owned by
+# the other shards plus the globally ignored vendored paths from
+# .github/codeql/codeql-config.yml, the union of the JS/TS shards always
+# covers 100% of the repository (#13000).
+#
+# Sets only paths-ignore so the default query suite, threat model and overlay
+# analysis stay unchanged.
+
+paths-ignore:
+  - packages/Common/Server/Static/Vendor
+  - packages/Common
+  - packages/App

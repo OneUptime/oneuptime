@@ -1177,7 +1177,7 @@ describe("Announcement:SendUpdateNotificationToSubscribers", () => {
     nothingSent();
     expect(statusWrites()[1]).toEqual({
       subscriberNotificationStatusOnAnnouncementUpdated:
-        StatusPageSubscriberNotificationStatus.Success,
+        StatusPageSubscriberNotificationStatus.Skipped,
       subscriberNotificationStatusMessageOnAnnouncementUpdated:
         "No matching subscribers found. All associated status pages either do not send notifications to their subscribers, hide announcements, or had no matching subscribers.",
     });
@@ -1220,7 +1220,7 @@ describe("Announcement:SendUpdateNotificationToSubscribers", () => {
     ).not.toHaveBeenCalled();
     expect(statusWrites()[1]).toEqual({
       subscriberNotificationStatusOnAnnouncementUpdated:
-        StatusPageSubscriberNotificationStatus.Success,
+        StatusPageSubscriberNotificationStatus.Skipped,
       subscriberNotificationStatusMessageOnAnnouncementUpdated:
         "No matching subscribers found. All associated status pages either do not send notifications to their subscribers, hide announcements, or had no matching subscribers.",
     });
@@ -2698,7 +2698,7 @@ describe("Announcements of a blocked project", () => {
     nothingSent();
     expect(statusWrites()[statusWrites().length - 1]).toEqual({
       subscriberNotificationStatusOnAnnouncementUpdated:
-        StatusPageSubscriberNotificationStatus.Success,
+        StatusPageSubscriberNotificationStatus.Skipped,
       subscriberNotificationStatusMessageOnAnnouncementUpdated:
         "No matching subscribers found. All associated status pages either do not send notifications to their subscribers, hide announcements, or had no matching subscribers.",
     });

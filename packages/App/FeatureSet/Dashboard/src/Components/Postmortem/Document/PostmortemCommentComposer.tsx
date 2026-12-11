@@ -22,6 +22,11 @@ import React, {
  * and some of a name lists the project's people who match, and picking one
  * writes "@Name". The people still named in the text when it is posted are
  * the ones the comment mentions, and so the ones told. Mod-Enter posts.
+ *
+ * The list is the box's, shown while it is being written in: a press
+ * elsewhere, or the focus going anywhere else - a dialog that opens takes
+ * it - puts the list away, and coming back to the box brings it back
+ * (#13598). It stayed up, over the Version History dialog among others.
  */
 
 export const WRITE_A_COMMENT: string = translationKey(
@@ -116,10 +121,13 @@ const PostmortemCommentComposer: FunctionComponent<ComponentProps> = (
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [isPosting, setIsPosting] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
+  // Whether the box has the focus: the list of people is shown only then.
+  const [isWriting, setIsWriting] = useState<boolean>(Boolean(props.autoFocus));
   const boxRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
 
   const query: string | null = getMentionQuery(note);
-  const isSuggesting: boolean = query !== null && candidates.length > 0;
+  const isSuggesting: boolean =
+    isWriting && query !== null && candidates.length > 0;
 
   useEffect(() => {
     if (query === null) {
@@ -211,7 +219,19 @@ const PostmortemCommentComposer: FunctionComponent<ComponentProps> = (
 
   return (
     <div className="space-y-2" data-testid={props.dataTestId}>
-      <div ref={boxRef}>
+      <div
+        ref={boxRef}
+        onFocus={(): void => {
+          setIsWriting(true);
+        }}
+        onBlur={(event: React.FocusEvent<HTMLDivElement>): void => {
+          const next: EventTarget | null = event.relatedTarget;
+
+          if (!(next instanceof Node) || !event.currentTarget.contains(next)) {
+            setIsWriting(false);
+          }
+        }}
+      >
         <TextArea
           value={note}
           placeholder={props.placeholder}

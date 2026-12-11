@@ -93,6 +93,8 @@ import VMwareVCenterOwnerUser from "./VMwareVCenterOwnerUser";
 import VMwareVCenterConnectionTest from "./VMwareVCenterConnectionTest";
 import VMwareResource from "./VMwareResource";
 import Host from "./Host";
+import HostCredentialProfile from "./HostCredentialProfile";
+import HostConnectionTest from "./HostConnectionTest";
 import HostOwnerTeam from "./HostOwnerTeam";
 import HostOwnerUser from "./HostOwnerUser";
 import HostLogSession from "./HostLogSession";
@@ -1448,6 +1450,8 @@ const AllModelTypes: Array<{
   VMwareVCenterConnectionTest,
   VMwareResource,
   Host,
+  HostCredentialProfile,
+  HostConnectionTest,
   HostOwnerTeam,
   HostOwnerUser,
   HostLogSession,

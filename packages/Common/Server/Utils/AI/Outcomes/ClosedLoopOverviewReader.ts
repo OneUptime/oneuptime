@@ -25,7 +25,6 @@ import {
   ClosedLoopFunnelData,
   ClosedLoopOverviewData,
   ClosedLoopPendingApprovalItem,
-  ClosedLoopSandboxMode,
   clampClosedLoopWindowDays,
   getClosedLoopLaneLabel,
   isValidAutonomyTrustLevel,
@@ -266,10 +265,20 @@ export function canManageProjectAutonomy(
   );
 }
 
-export function deriveSandboxSummary(runners: ReadonlyArray<Runner>): {
-  sandboxMode: ClosedLoopSandboxMode;
-  sandboxRuntimeLabel: string;
-} {
+export function deriveSandboxSummary(
+  runners: ReadonlyArray<Runner> | null,
+): Pick<
+  ClosedLoopAdvancedSettingsSummary,
+  "sandboxMode" | "sandboxRuntimeLabel"
+> {
+  // Runners that could not be read: unknown, never Not configured (#13507).
+  if (runners === null) {
+    return {
+      sandboxMode: null,
+      sandboxRuntimeLabel: null,
+    };
+  }
+
   if (runners.length === 0) {
     return {
       sandboxMode: "unconfigured",
@@ -629,8 +638,8 @@ export default class ClosedLoopOverviewReader {
       AutonomyRepositoryOptInConfig | null | undefined,
       boolean | null,
       SloErrorBudgetEvaluation,
-      number,
-      Array<Runner>,
+      number | null,
+      Array<Runner> | null,
     ] = await Promise.all([
       this.readPendingApprovals({
         projectId: options.projectId,
@@ -813,10 +822,10 @@ export default class ClosedLoopOverviewReader {
         return repo.isProductionReviewEnabled === true;
       }).length;
 
-    const sandboxSummary: {
-      sandboxMode: ClosedLoopSandboxMode;
-      sandboxRuntimeLabel: string;
-    } = deriveSandboxSummary(runners);
+    const sandboxSummary: Pick<
+      ClosedLoopAdvancedSettingsSummary,
+      "sandboxMode" | "sandboxRuntimeLabel"
+    > = deriveSandboxSummary(runners);
 
     const advancedSettings: ClosedLoopAdvancedSettingsSummary = {
       projectAiEnabled,
@@ -825,7 +834,11 @@ export default class ClosedLoopOverviewReader {
       sloDeploymentsAllowed: sloSummary.deploymentsAllowed,
       frozenSloCount: sloSummary.frozenSlos.length,
       evaluatedSloCount: sloSummary.evaluatedSloCount,
-      activePolicyRuleCount: gatewayPolicyRuleCount + autoRemediationRuleCount,
+      // Without the AI rules' count, the total is not known either (#13507).
+      activePolicyRuleCount:
+        autoRemediationRuleCount === null
+          ? null
+          : gatewayPolicyRuleCount + autoRemediationRuleCount,
       autoRemediationRuleCount,
       connectedRepositoryCount: repositoriesForScan.length,
       productionReviewEnabledRepositoryCount,
@@ -1746,16 +1759,17 @@ export default class ClosedLoopOverviewReader {
   }
 
   /*
-   * The project's enabled AI rules, as its caller may count them. As the
-   * overview's other reads, a refusal is the caller's to hold, and any
-   * other failure is marked degraded (#13500): it was swallowed, and the
-   * overview said the project had no rules.
+   * The project's enabled AI rules, as its caller may count them - or null,
+   * shown as unknown and never as no rules (#13507), when they cannot be
+   * counted. As the overview's other reads, a refusal is the caller's to
+   * hold, and any other failure is marked degraded (#13500): it was
+   * swallowed, and the overview said the project had no rules.
    */
   private static async readAutoRemediationRuleCountSafe(
     projectId: ObjectID,
     props: DatabaseCommonInteractionProps,
     degradedSources: Array<string>,
-  ): Promise<number> {
+  ): Promise<number | null> {
     try {
       const count: PositiveNumber = await AutoRemediationRuleService.countBy({
         query: {
@@ -1774,21 +1788,23 @@ export default class ClosedLoopOverviewReader {
         degradedSources.push("auto-remediation-rules");
       }
 
-      return 0;
+      return null;
     }
   }
 
   /*
    * The project's Runners, whose sandboxes the overview sums up, as its
-   * caller may read them. As the overview's other reads, a refusal is the
-   * caller's to hold, and any other failure is marked degraded (#13500):
-   * it was swallowed, and the overview said no Runner was set up.
+   * caller may read them - or null, a sandbox shown as unknown and never
+   * as Not configured (#13507), when they cannot be read. As the
+   * overview's other reads, a refusal is the caller's to hold, and any
+   * other failure is marked degraded (#13500): it was swallowed, and the
+   * overview said no Runner was set up.
    */
   private static async readRunnersSafe(
     projectId: ObjectID,
     props: DatabaseCommonInteractionProps,
     degradedSources: Array<string>,
-  ): Promise<Array<Runner>> {
+  ): Promise<Array<Runner> | null> {
     try {
       return await RunnerService.findBy({
         query: {
@@ -1811,7 +1827,7 @@ export default class ClosedLoopOverviewReader {
         degradedSources.push("runners");
       }
 
-      return [];
+      return null;
     }
   }
 }

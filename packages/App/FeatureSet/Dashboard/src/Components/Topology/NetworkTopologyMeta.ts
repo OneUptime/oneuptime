@@ -8,6 +8,7 @@ import {
   NetworkTopologyNodeDiagnostics,
   NetworkTopologyNodePlacementDiagnostics,
   NetworkTopologyNodeStatus,
+  getKnownSpeedInMbps,
 } from "Common/Types/Monitor/SnmpMonitor/NetworkTopology";
 import { isMonitorNotCheckedReason } from "Common/Types/Monitor/MonitorNotCheckedReason";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
@@ -309,6 +310,69 @@ export function formatUtilization(value: number | undefined): string {
     return EMPTY_VALUE_MARK;
   }
   return `${Math.round(value)}%`;
+}
+
+/*
+ * The units a port's speed is written in, smallest first. The row holds
+ * ifSpeed's bits per second over a million, unrounded, so bps is the floor:
+ * an agent's 1 bps reads "1 bps", never "0 kbps". Tbps is the ceiling, for a
+ * 1.6 Tbps port or port channel.
+ */
+const LINK_SPEED_UNITS: ReadonlyArray<{ unit: string; mbps: number }> = [
+  { unit: "bps", mbps: 0.000001 },
+  { unit: "kbps", mbps: 0.001 },
+  { unit: "Mbps", mbps: 1 },
+  { unit: "Gbps", mbps: 1000 },
+  { unit: "Tbps", mbps: 1000000 },
+];
+
+// One decimal at most, and none on a whole figure: 2.5, 10, 155.5.
+function roundToTenths(figure: number): number {
+  return Math.round(figure * 10) / 10;
+}
+
+/**
+ * A port's negotiated speed as it is spoken of: "10 Mbps", "100 Mbps",
+ * "1 Gbps", "2.5 Gbps", "400 Gbps"; "1.2 Gbps" for 1200 and "155 Mbps" for
+ * 155. Unlike a rate (formatMbps' "1.00 Gbps") a speed keeps no trailing
+ * zeros. A figure that rounds up to a thousand moves to the next unit
+ * (999.96 Mbps is "1 Gbps"), and below 1 Mbps it is kbps, so a 64 kbps
+ * serial line is not "0.1 Mbps". Undefined when the speed is unknown -
+ * absent, 0, negative or not a number - so a caller writes nothing at all.
+ */
+export function formatLinkSpeed(
+  mbps: number | null | undefined,
+): string | undefined {
+  const known: number | undefined = getKnownSpeedInMbps(mbps);
+  if (known === undefined) {
+    return undefined;
+  }
+
+  // Up a unit while the figure, rounded, is a thousand or more of this one.
+  let unitIndex: number = 0;
+  let figure: number = roundToTenths(known / LINK_SPEED_UNITS[0]!.mbps);
+  while (unitIndex < LINK_SPEED_UNITS.length - 1 && figure >= 1000) {
+    unitIndex++;
+    figure = roundToTenths(known / LINK_SPEED_UNITS[unitIndex]!.mbps);
+  }
+
+  return `${figure}\u00A0${LINK_SPEED_UNITS[unitIndex]!.unit}`;
+}
+
+/**
+ * The speed a link runs at, as seen from one of its ends: that end's own,
+ * or - when it reports none - the far end's. A cable runs at the one speed
+ * its two ends negotiated, so an access point nothing polls still shows the
+ * speed its switch port reports. Undefined when neither end knows.
+ */
+export function linkSpeedInMbps(
+  endpoint: NetworkTopologyEdgeEndpoint | undefined,
+  farEndpoint: NetworkTopologyEdgeEndpoint | undefined,
+): number | undefined {
+  return (
+    getKnownSpeedInMbps(endpoint?.speedInMbps) ??
+    getKnownSpeedInMbps(farEndpoint?.speedInMbps)
+  );
 }
 
 /*
@@ -674,10 +738,15 @@ export function linkSourceLabelsForEdge(
   return labels;
 }
 
-/** One-line summary of an edge end for tooltips: "Gi0/1 · 84% · ↓12 ↑3 Mbps". */
+/**
+ * One-line summary of an edge end, for a device drawer's list of links:
+ * "Gi0/1 · 1 Gbps · 84% · ↓12 Mbps ↑3.0 Mbps". The speed follows the port's
+ * name, and is the far end's when this end reports none (linkSpeedInMbps).
+ */
 export function describeEndpoint(
   endpoint: NetworkTopologyEdgeEndpoint | undefined,
   portLabel: string | undefined,
+  farEndpoint?: NetworkTopologyEdgeEndpoint | undefined,
 ): string {
   const name: string =
     endpoint?.interfaceName ||
@@ -686,6 +755,12 @@ export function describeEndpoint(
       ? `if${endpoint.interfaceIndex}`
       : "?");
   const parts: Array<string> = [name];
+  const speed: string | undefined = formatLinkSpeed(
+    linkSpeedInMbps(endpoint, farEndpoint),
+  );
+  if (speed) {
+    parts.push(speed);
+  }
   if (endpoint?.isOperationallyUp === false) {
     parts.push("down");
   }

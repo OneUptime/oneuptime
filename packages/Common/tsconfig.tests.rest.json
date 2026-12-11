@@ -4,9 +4,10 @@
    * (Scripts/compile-tests.js) type-checks on its own: the whole program
    * minus the directories the other parts hold (tsconfig.tests.app.json,
    * tsconfig.tests.ui.json, tsconfig.tests.server.json,
-   * tsconfig.tests.types.json). Its "include" is
-   * inherited, so a test in a new directory lands here without anyone
-   * listing it. A new part's directory goes into "exclude" below.
+   * tsconfig.tests.types.json, and tsconfig.tests.utils.json since
+   * 2026-12-10, when this part used 82% to 84% of its heap, #13529). Its
+   * "include" is inherited, so a test in a new directory lands here without
+   * anyone listing it. A new part's directory goes into "exclude" below.
    *
    * Everything else is inherited too, so these tests are held to exactly the
    * rules of the whole program. Why the program is checked in parts:
@@ -19,6 +20,7 @@
     "Tests/App",
     "Tests/UI",
     "Tests/Server",
-    "Tests/Types"
+    "Tests/Types",
+    "Tests/Utils"
   ]
 }

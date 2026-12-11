@@ -47,7 +47,7 @@ OneUptime 預設設定在任何系統上都會讀取 CPU、記憶體、磁碟、
 :::steps
 ### 開啟新增主機
 
-開啟 **產品 → 基礎設施 → 主機**，然後選擇 **新增主機**。選擇主機執行的系統：Linux、Windows 或 macOS。Kubernetes 叢集的節點則改由 [Kubernetes Agent](/docs/telemetry/kubernetes-agent) 監控。
+開啟 **產品 → 基礎設施 → 主機**，然後選擇 **新增主機**。選擇主機執行的系統：Linux、Windows 或 macOS。Kubernetes 叢集的節點則改由 [Kubernetes Agent](/docs/telemetry/kubernetes-agent) 監控。Android 自助終端機、POS 機與手持裝置使用 [Android 代理程式](/docs/telemetry/android-agent)。
 
 ### 選擇擷取金鑰
 
@@ -276,8 +276,10 @@ OneUptime 寧可不顯示數字，也不顯示舊數字：主機已 15 分鐘沒
 ## 後續步驟
 
 :::cards
+- [免代理程式的主機](/docs/telemetry/hosts-agentless): 無需安裝代理程式，透過探測器監控 Linux、Windows、SNMP 或裸機 BMC 主機。
 - [主機 OpenTelemetry Collector](/docs/telemetry/host-otel-collector): 改為自行安裝收集器並撰寫其設定。
 - [主機監測器](/docs/monitor/host-monitor): 根據主機回報的內容發出警示。
 - [擷取金鑰](/docs/telemetry/ingestion-keys): 建立、限定與輪替主機傳送時使用的金鑰。
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): 監控叢集的節點與工作負載。
+- [Android 代理程式](/docs/telemetry/android-agent): 透過裝置管理員監控 Android 自助終端機、POS 機與手持裝置。
 :::

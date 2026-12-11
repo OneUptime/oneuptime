@@ -707,14 +707,14 @@ describe("GroupingRuleTemplates", () => {
     );
   }
 
-  test("shows the six ready-made rules, each with what it does", () => {
+  test("shows the seven ready-made rules, each with what it does", () => {
     renderTemplates();
 
     const cards: Array<HTMLElement> = within(
       screen.getByTestId("grouping-rule-templates"),
     ).getAllByRole("listitem");
 
-    expect(cards).toHaveLength(6);
+    expect(cards).toHaveLength(7);
     expect(
       cards.map((card: HTMLElement): string => {
         return within(card).getByRole("heading").textContent || "";
@@ -726,6 +726,7 @@ describe("GroupingRuleTemplates", () => {
       "Group incidents on connected services",
       "Group incidents by severity",
       "Group repeats of the same incident",
+      "Consolidate flapping incidents",
     ]);
     expect(cards[2]).toHaveTextContent(
       "Catches an outage that trips many monitors at once.",
@@ -735,16 +736,17 @@ describe("GroupingRuleTemplates", () => {
     );
   });
 
-  test("two to a row: with an even number of templates every card fills one column", () => {
+  test("two to a row: with an odd number of templates the last card spans both columns", () => {
     renderTemplates();
 
     const cards: Array<HTMLElement> = within(
       screen.getByTestId("grouping-rule-templates"),
     ).getAllByRole("listitem");
 
-    for (const card of cards) {
+    for (const card of cards.slice(0, -1)) {
       expect(card.className).not.toContain("col-span");
     }
+    expect(cards[cards.length - 1]!.className).toContain("sm:col-span-2");
   });
 
   test("an empty list introduces grouping with a worked example", () => {
@@ -979,7 +981,7 @@ describe("GroupingRuleTemplates", () => {
     userPermissions = [];
     renderTemplates({ onCreateCustomRule: (): void => {} });
 
-    expect(screen.getAllByRole("listitem")).toHaveLength(6);
+    expect(screen.getAllByRole("listitem")).toHaveLength(7);
     expect(
       screen.queryByTestId("grouping-rule-template-same-monitor-add"),
     ).not.toBeInTheDocument();

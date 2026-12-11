@@ -47,7 +47,7 @@ OneUptime का डिफ़ॉल्ट हर सिस्टम पर CPU, 
 :::steps
 ### होस्ट जोड़ें खोलें
 
-**उत्पाद → बुनियादी ढांचा → होस्ट** खोलें और **होस्ट जोड़ें** चुनें। चुनें कि होस्ट पर क्या चलता है: Linux, Windows या macOS। Kubernetes क्लस्टर के नोड की निगरानी इसके बजाय [Kubernetes Agent](/docs/telemetry/kubernetes-agent) करता है।
+**उत्पाद → बुनियादी ढांचा → होस्ट** खोलें और **होस्ट जोड़ें** चुनें। चुनें कि होस्ट पर क्या चलता है: Linux, Windows या macOS। Kubernetes क्लस्टर के नोड की निगरानी इसके बजाय [Kubernetes Agent](/docs/telemetry/kubernetes-agent) करता है। Android कियोस्क, POS टर्मिनल और हैंडहेल्ड डिवाइस [Android एजेंट](/docs/telemetry/android-agent) का उपयोग करते हैं।
 
 ### इंजेशन कुंजी चुनें
 
@@ -276,8 +276,10 @@ OneUptime पुरानी संख्या दिखाने के बज
 ## अगले चरण
 
 :::cards
+- [एजेंट के बिना होस्ट](/docs/telemetry/hosts-agentless): एजेंट इंस्टॉल किए बिना प्रोब से Linux, Windows, SNMP या बेयर-मेटल BMC होस्ट की निगरानी करें।
 - [होस्ट OpenTelemetry Collector](/docs/telemetry/host-otel-collector): इसके बजाय कलेक्टर ख़ुद इंस्टॉल करें और उसका कॉन्फ़िग ख़ुद लिखें।
 - [होस्ट मॉनिटर](/docs/monitor/host-monitor): आपके होस्ट जो रिपोर्ट करते हैं उस पर अलर्ट पाएँ।
 - [इंजेशन कुंजियाँ](/docs/telemetry/ingestion-keys): वे कुंजियाँ बनाएँ, सीमित करें और बदलें जिनसे होस्ट भेजते हैं।
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): किसी क्लस्टर के नोड और वर्कलोड की निगरानी करें।
+- [Android एजेंट](/docs/telemetry/android-agent): अपने डिवाइस मैनेजर के ज़रिए Android कियोस्क, POS टर्मिनल और हैंडहेल्ड डिवाइस की निगरानी करें।
 :::

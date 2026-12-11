@@ -1,9 +1,13 @@
 {
   /*
-   * A part of tsconfig.tests.json that `npm run compile-tests`
-   * (Scripts/compile-tests.js) type-checks on its own: Tests/UI, the tests of
-   * Common's components. Why the program is checked in parts:
-   * Scripts/compile-tests.js.
+   * Tests/UI as one program: the tests of Common's components, and the
+   * sources they import. Editors and ESLint's typed linting use it for these
+   * tests (Tests/UI/tsconfig.json extends it), and `npm run compile-tests`
+   * (Scripts/compile-tests.js) type-checks it in three parts: its Components
+   * folder by name, tsconfig.tests.ui-components-a-s.json and
+   * tsconfig.tests.ui-components-t-z.json, and the rest of it,
+   * tsconfig.tests.ui-rest.json. It was one part until 2026-12-10 (#13529),
+   * when it used 93% of its 8 GiB heap.
    *
    * Everything but "include" is inherited, so these tests are held to exactly
    * the rules of the whole program.

@@ -12,6 +12,7 @@ import { MongoClient, ObjectId } from "mongodb";
 import * as mssql from "mssql";
 import { createConnection as createMySqlConnection } from "mysql2/promise";
 import oracledb from "oracledb";
+import os from "os";
 import { Client as PostgresClient } from "pg";
 import {
   DataCheckTarget,
@@ -971,8 +972,10 @@ describe("every engine against a real server", () => {
       connection: `mongodb://oneuptime_reader:${READER_PASSWORD}@${HOST}:27117/?authSource=admin`,
     };
     const admin: () => MongoClient = () => {
+      // Node's os, as the collector hands it: the driver's own import() of it fails under Jest.
       return new MongoClient(
         `mongodb://root:${PASSWORD}@${HOST}:27117/?authSource=admin`,
+        { runtimeAdapters: { os } },
       );
     };
 

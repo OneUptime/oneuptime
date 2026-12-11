@@ -1,0 +1,18 @@
+# CodeQL JavaScript/TypeScript shard: packages/Common production code
+# (everything in packages/Common outside packages/Common/Tests).
+#
+# Split from the single full-repository JS/TS analysis (#13000) because
+# analysing all 45,000+ JS/TS files in one database exceeded GitHub-hosted
+# runners' 360-minute limit. Keeps all of packages/Common's runtime code
+# together in one database while leaving out the globally ignored vendored
+# directories from .github/codeql/codeql-config.yml.
+#
+# Sets only paths and paths-ignore so the default query suite, threat model
+# and overlay analysis stay unchanged.
+
+paths:
+  - packages/Common
+
+paths-ignore:
+  - packages/Common/Server/Static/Vendor
+  - packages/Common/Tests

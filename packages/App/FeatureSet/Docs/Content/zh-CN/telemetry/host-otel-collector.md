@@ -1539,7 +1539,7 @@ exporters:
 
 ## AI 代理
 
-Collector 发送主机报告的内容；**主机 AI 代理** 则让 OneUptime AI 在调查该主机上的事件或警报时直接询问主机本身。它运行只读命令（`systemctl status nginx --no-pager -n 50`、`journalctl -u nginx -n 200 --no-pager`、`df -h`、`free -m`、`ps aux --sort=-%cpu`、`ss -tulpn`），并且只有在你允许时才会应用修复，例如重启指定的 systemd 单元。它是一个 Linux 容器（镜像 `oneuptime/resource-ai-agent:release`），有自己的安装程序，需要 Docker（系统引擎，而不是 rootless Docker）和 Docker Compose 插件：
+Collector 发送主机报告的内容；**主机 AI 代理** 则让 OneUptime AI 在调查该主机上的事件或警报时直接询问主机本身。它运行只读命令（`systemctl status nginx --no-pager -n 50`、`journalctl -u nginx -n 200 --no-pager`、`df -h`、`free -m`、`ps aux --sort=-%cpu`、`ss -tulpn`），并且只有在你允许时才会应用修复，例如重启指定的 systemd 单元。它是一个 Linux 容器（镜像 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`），有自己的安装程序，需要 Docker（系统引擎，而不是 rootless Docker）和 Docker Compose 插件：
 
 ```bash
 curl -fsSL https://oneuptime.com/install/host-ai-agent -o install.sh
@@ -1602,6 +1602,7 @@ sudo bash install.sh
 ## 后续步骤
 
 :::cards
+- [无需代理的主机](/docs/telemetry/hosts-agentless): 无需安装代理，通过探测器轮询 Linux、Windows、SNMP 或裸金属 BMC 主机。
 - [主机监控](/docs/monitor/host-monitor): 针对 CPU、内存、磁盘和进程发出警报。
 - [日志监控](/docs/monitor/logs-monitor): 针对日志模式发出警报，例如 5 分钟窗口内的登录失败。
 - [导出到 CMDB](/docs/inventory/cmdb-sync): 把清单属性发送到你的 CMDB。

@@ -72,6 +72,7 @@ import { processIncomingRequestFromQueue } from "../../FeatureSet/Telemetry/Jobs
 import { IncomingRequestIngestJobData } from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
 import MonitorService from "Common/Server/Services/MonitorService";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
+import IncomingRequestKnownKeyStore from "Common/Server/Utils/Monitor/IncomingRequestKnownKeyStore";
 import IncomingRequestReceivedAtStore from "Common/Server/Utils/Monitor/IncomingRequestReceivedAtStore";
 import IncomingRequestSecretActivity from "Common/Server/Utils/Monitor/IncomingRequestSecretActivity";
 import IncomingRequestSecretPolicy, {
@@ -116,6 +117,8 @@ const findOneBy: jest.Mock = MonitorService.findOneBy as unknown as jest.Mock;
 
 let policy: IncomingRequestSecretPolicyValue;
 let track: jest.Mock;
+let rememberKnown: jest.Mock;
+let forgetKnown: jest.Mock;
 let recordUse: jest.Mock;
 let recordActivity: jest.Mock;
 
@@ -160,6 +163,14 @@ beforeEach(() => {
 
   jest.spyOn(MonitorSecretKeyCache, "getMonitor").mockResolvedValue(null);
   jest.spyOn(MonitorSecretKeyCache, "setMonitor").mockResolvedValue(undefined);
+
+  rememberKnown = jest
+    .spyOn(IncomingRequestKnownKeyStore, "remember")
+    .mockResolvedValue(undefined) as unknown as jest.Mock;
+
+  forgetKnown = jest
+    .spyOn(IncomingRequestKnownKeyStore, "forget")
+    .mockResolvedValue(undefined) as unknown as jest.Mock;
 
   track = jest
     .spyOn(IncomingRequestReceivedAtStore, "track")
@@ -222,6 +233,19 @@ describe("a project that requires an incoming request secret", () => {
     expect(track).not.toHaveBeenCalled();
     expect(monitorResource).not.toHaveBeenCalled();
     expect(recordUse).not.toHaveBeenCalled();
+    // Even on refusal, the real monitor's key is remembered so future calls get 401 at the edge.
+    expect(rememberKnown).toHaveBeenCalledWith(SECRET_KEY);
+  });
+
+  test("an unknown monitor key is forgotten from IncomingRequestKnownKeyStore", async () => {
+    findOneBy.mockResolvedValueOnce(null as never);
+
+    await expect(
+      processIncomingRequestFromQueue(job({ presentedSecretHashes: [] })),
+    ).rejects.toThrow();
+
+    expect(forgetKnown).toHaveBeenCalledWith(SECRET_KEY);
+    expect(rememberKnown).not.toHaveBeenCalled();
   });
 
   test("its monitor is told it had no secret", async () => {

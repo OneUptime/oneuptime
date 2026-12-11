@@ -90,6 +90,10 @@ const CODES_PROBE_ID: string = "c0c0c0c0-0000-4000-8000-00000000000c";
 const CURRENT_PROBE_ID: string = "b0b0b0b0-0000-4000-8000-00000000000b";
 const NEW_PROBE_ID: string = "e0e0e0e0-0000-4000-8000-00000000000e";
 const GLOBAL_PROBE_ID: string = "9a9a9a9a-0000-4000-8000-00000000009a";
+const OLD_GLOBAL_PROBE_ID: string = "9b9b9b9b-0000-4000-8000-00000000009b";
+const CODES_GLOBAL_PROBE_ID: string = "9c9c9c9c-0000-4000-8000-00000000009c";
+const UNREPORTED_GLOBAL_PROBE_ID: string =
+  "9d9d9d9d-0000-4000-8000-00000000009d";
 
 const CONNECTED_AT: Date = new Date("2026-11-19T10:00:00.000Z");
 
@@ -110,10 +114,12 @@ interface ListRead {
   modelType: { new (): unknown };
   query: Record<string, unknown>;
   select: Record<string, unknown>;
+  requestOptions?: { overrideRequestUrl?: URL | undefined } | undefined;
 }
 
 const listCalls: Array<ListRead> = [];
 let projectProbes: Array<Probe> = [];
+let globalProbes: Array<Probe> = [];
 let totpSecrets: Array<MonitorSecret> = [];
 let monitorProbes: Array<MonitorProbe> = [];
 
@@ -132,7 +138,13 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
         /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
 
         if (read.modelType === ProbeModel) {
-          return { data: projectProbes };
+          return {
+            data: read.requestOptions?.overrideRequestUrl
+              ?.toString()
+              .includes("/probe/global-probes")
+              ? globalProbes
+              : projectProbes,
+          };
         }
 
         if (read.modelType === SecretModel) {
@@ -150,6 +162,7 @@ function probe(data: {
   name: string;
   reportedVersion?: string | null;
   lastAlive?: Date | null;
+  isGlobalProbe?: boolean | undefined;
 }): Probe {
   const item: Probe = new Probe(new ObjectID(data.id));
   item.name = data.name;
@@ -161,6 +174,10 @@ function probe(data: {
 
   if (data.lastAlive) {
     item.lastAlive = data.lastAlive;
+  }
+
+  if (data.isGlobalProbe !== undefined) {
+    item.isGlobalProbe = data.isGlobalProbe;
   }
 
   return item;
@@ -261,6 +278,31 @@ beforeEach(() => {
       lastAlive: CONNECTED_AT,
     }),
     probe({ id: NEW_PROBE_ID, name: "Probe never started" }),
+  ];
+  globalProbes = [
+    probe({
+      id: GLOBAL_PROBE_ID,
+      name: "Global EU probe",
+      reportedVersion: FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+      lastAlive: CONNECTED_AT,
+    }),
+    probe({
+      id: OLD_GLOBAL_PROBE_ID,
+      name: "Stale global probe",
+      reportedVersion: "16.0.0",
+      lastAlive: CONNECTED_AT,
+    }),
+    probe({
+      id: CODES_GLOBAL_PROBE_ID,
+      name: "Global 17.2 probe",
+      reportedVersion: "17.2.0",
+      lastAlive: CONNECTED_AT,
+    }),
+    probe({
+      id: UNREPORTED_GLOBAL_PROBE_ID,
+      name: "Unreported global probe",
+      lastAlive: CONNECTED_AT,
+    }),
   ];
   totpSecrets = [secret("LoginCode")];
   monitorProbes = [];
@@ -397,6 +439,39 @@ describe("the monitor forms: one-time codes (#9759)", () => {
       }),
     ).toBe(false);
   });
+
+  test("flag a global probe that reports an older release, never a current one or one that reports none (#13123)", async () => {
+    await draw(
+      <ProbesTooOldWarning
+        monitorSteps={apiSteps({ header: "{{monitorSecrets.LoginCode}}" })}
+        monitorType={MonitorType.API}
+        probeIds={[
+          OLD_GLOBAL_PROBE_ID,
+          CODES_GLOBAL_PROBE_ID,
+          GLOBAL_PROBE_ID,
+          UNREPORTED_GLOBAL_PROBE_ID,
+        ]}
+      />,
+    );
+
+    expect(warning()).toBeInTheDocument();
+    expect(listedProbes(ProbeFeature.OneTimeCodes)).toEqual([
+      "Stale global probe",
+    ]);
+    expect(hasList(ProbeFeature.AnyRequestBody)).toBe(false);
+  });
+
+  test("say nothing when a global probe reports no release: Unknown, not TooOld (#13123)", async () => {
+    await draw(
+      <ProbesTooOldWarning
+        monitorSteps={apiSteps({ header: "{{monitorSecrets.LoginCode}}" })}
+        monitorType={MonitorType.API}
+        probeIds={[UNREPORTED_GLOBAL_PROBE_ID]}
+      />,
+    );
+
+    expect(warning()).not.toBeInTheDocument();
+  });
 });
 
 describe("the monitor forms: a request body only a newer probe sends (#10788)", () => {
@@ -528,11 +603,39 @@ describe("the monitor forms: a request body only a newer probe sends (#10788)", 
       <ProbesTooOldWarning
         monitorSteps={apiSteps({ body: "[1, 2]" })}
         monitorType={MonitorType.API}
-        probeIds={[CURRENT_PROBE_ID, GLOBAL_PROBE_ID, NEW_PROBE_ID]}
+        probeIds={[
+          CURRENT_PROBE_ID,
+          GLOBAL_PROBE_ID,
+          NEW_PROBE_ID,
+          UNREPORTED_GLOBAL_PROBE_ID,
+        ]}
       />,
     );
 
     expect(warning()).not.toBeInTheDocument();
+  });
+
+  test("flag global probes reporting releases too old for a JSON array or text body alongside custom probes (#13123)", async () => {
+    await draw(
+      <ProbesTooOldWarning
+        monitorSteps={apiSteps({ body: "[1, 2]" })}
+        monitorType={MonitorType.API}
+        probeIds={[
+          OLD_PROBE_ID,
+          OLD_GLOBAL_PROBE_ID,
+          CODES_GLOBAL_PROBE_ID,
+          GLOBAL_PROBE_ID,
+          UNREPORTED_GLOBAL_PROBE_ID,
+        ]}
+      />,
+    );
+
+    expect(listedProbes(ProbeFeature.AnyRequestBody)).toEqual([
+      "Office probe",
+      "Stale global probe",
+      "Global 17.2 probe",
+    ]);
+    expect(hasList(ProbeFeature.OneTimeCodes)).toBe(false);
   });
 });
 
@@ -758,10 +861,10 @@ describe("what the steps need, read from the steps alone", () => {
 });
 
 describe("getProbesTooOldFor", () => {
-  test("keeps the order the ids give, each probe once, and only the project's own", () => {
+  test("keeps the order the ids give, each probe once, for custom and global probes alike (#13123)", () => {
     expect(
       getProbesTooOldFor({
-        projectProbes: [
+        probes: [
           probe({ id: OLD_PROBE_ID, name: "B", lastAlive: CONNECTED_AT }),
           probe({
             id: CODES_PROBE_ID,
@@ -769,12 +872,40 @@ describe("getProbesTooOldFor", () => {
             reportedVersion: "16.0.0",
             lastAlive: CONNECTED_AT,
           }),
+          probe({
+            id: OLD_GLOBAL_PROBE_ID,
+            name: "G-Old",
+            reportedVersion: "16.0.0",
+            lastAlive: CONNECTED_AT,
+            isGlobalProbe: true,
+          }),
+          probe({
+            id: UNREPORTED_GLOBAL_PROBE_ID,
+            name: "G-Unknown",
+            lastAlive: CONNECTED_AT,
+            isGlobalProbe: true,
+          }),
+          probe({
+            id: GLOBAL_PROBE_ID,
+            name: "G-Current",
+            reportedVersion: FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+            lastAlive: CONNECTED_AT,
+            isGlobalProbe: true,
+          }),
         ],
-        probeIds: [CODES_PROBE_ID, GLOBAL_PROBE_ID, OLD_PROBE_ID, OLD_PROBE_ID],
+        probeIds: [
+          CODES_PROBE_ID,
+          GLOBAL_PROBE_ID,
+          UNREPORTED_GLOBAL_PROBE_ID,
+          OLD_GLOBAL_PROBE_ID,
+          OLD_PROBE_ID,
+          OLD_PROBE_ID,
+        ],
         feature: ProbeFeature.OneTimeCodes,
       }),
     ).toEqual([
       { id: CODES_PROBE_ID, name: "A" },
+      { id: OLD_GLOBAL_PROBE_ID, name: "G-Old" },
       { id: OLD_PROBE_ID, name: "B" },
     ]);
   });
@@ -808,7 +939,7 @@ describe("getProbesTooOldFor", () => {
       ): boolean => {
         return (
           getProbesTooOldFor({
-            projectProbes: probes,
+            probes: probes,
             probeIds: [CODES_PROBE_ID],
             feature: feature,
           }).length > 0
@@ -953,16 +1084,63 @@ describe("the probe's page", () => {
     ).not.toBeInTheDocument();
   });
 
-  test("never flags a global probe", async () => {
-    const global: Probe = probe({
-      id: GLOBAL_PROBE_ID,
-      name: "Global probe",
+  test("flags a global probe that reports an older release, and never flags one that reports none or a current release (#13123)", async () => {
+    const unreportedGlobal: Probe = probe({
+      id: UNREPORTED_GLOBAL_PROBE_ID,
+      name: "Global probe without version",
       lastAlive: CONNECTED_AT,
+      isGlobalProbe: true,
     });
-    global.isGlobalProbe = true;
 
-    await draw(<ProbeVersionElement probe={global} />);
+    await draw(<ProbeVersionElement probe={unreportedGlobal} />);
 
+    expect(
+      screen.queryByTestId(PROBE_TOO_OLD_FOR_ONE_TIME_CODES_TEST_ID),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId(PROBE_TOO_OLD_FOR_ANY_REQUEST_BODY_TEST_ID),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId(PROBE_VERSION_TEST_ID)).not.toHaveTextContent(
+      "Older than",
+    );
+
+    cleanup();
+
+    const oldGlobal: Probe = probe({
+      id: OLD_GLOBAL_PROBE_ID,
+      name: "Stale global probe",
+      reportedVersion: "16.0.0",
+      lastAlive: CONNECTED_AT,
+      isGlobalProbe: true,
+    });
+
+    await draw(<ProbeVersionElement probe={oldGlobal} />);
+
+    expect(screen.getByTestId(PROBE_VERSION_TEST_ID)).toHaveTextContent(
+      "16.0.0",
+    );
+    expect(
+      screen.getByTestId(PROBE_TOO_OLD_FOR_ONE_TIME_CODES_TEST_ID),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId(PROBE_TOO_OLD_FOR_ANY_REQUEST_BODY_TEST_ID),
+    ).toBeInTheDocument();
+
+    cleanup();
+
+    const currentGlobal: Probe = probe({
+      id: GLOBAL_PROBE_ID,
+      name: "Current global probe",
+      reportedVersion: FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+      lastAlive: CONNECTED_AT,
+      isGlobalProbe: true,
+    });
+
+    await draw(<ProbeVersionElement probe={currentGlobal} />);
+
+    expect(screen.getByTestId(PROBE_VERSION_TEST_ID)).toHaveTextContent(
+      FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+    );
     expect(
       screen.queryByTestId(PROBE_TOO_OLD_FOR_ONE_TIME_CODES_TEST_ID),
     ).not.toBeInTheDocument();

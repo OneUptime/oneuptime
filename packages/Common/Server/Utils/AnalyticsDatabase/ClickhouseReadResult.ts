@@ -1,4 +1,5 @@
 import { ClickHouseError, ClickHouseSettings } from "@clickhouse/client";
+import zlib from "zlib";
 import QueryTimeoutException from "../../../Types/Exception/QueryTimeoutException";
 import QueryTooLargeException, {
   QueryReadLimit,
@@ -163,9 +164,23 @@ export const ROWS_FORMAT: string = "JSONCompactEachRowWithNames";
 
 const NEWLINE_BYTE: number = 0x0a;
 
+/*
+ * How much of a response's tail to keep after the raw stream fails while a
+ * gzipped body is still flushing out its buffered chunks: ClickHouse's
+ * __exception__ block sits at the very end and is at most a few KiB.
+ */
+const MAX_TRAILING_ERROR_BYTES: number = 256 * BYTES_IN_A_KIBIBYTE;
+
 export interface ClickhouseRowsReadOptions extends ClickhouseReadOptions {
   // The X-ClickHouse-Exception-Tag header, which frames a 26.x error block.
   exceptionTag?: string | undefined;
+  /*
+   * The response's Content-Encoding header when the caller asked the client
+   * not to decompress the stream itself (decompress_response_stream: false).
+   * Only "gzip" is decompressed here; omitted or "identity" reads `body` as
+   * it is.
+   */
+  contentEncoding?: string | undefined;
   /*
    * The budget the read hands the event loop back by: the caller's, so a
    * read and the work around it keep one clock. A new one when left out.
@@ -651,6 +666,19 @@ export default class ClickhouseReadResult {
     onRow: (row: JSONObject) => void,
     options: ClickhouseRowsReadOptions = {},
   ): Promise<ClickhouseRowsRead> {
+    const encoding: string = (options.contentEncoding || "")
+      .trim()
+      .toLowerCase();
+
+    if (encoding === "gzip") {
+      return await ClickhouseReadResult.readGzippedRows(body, onRow, options);
+    }
+
+    if (encoding && encoding !== "identity") {
+      await ClickhouseReadResult.releaseBody(body);
+      throw new Error(`Unexpected encoding: ${options.contentEncoding}`);
+    }
+
     const budget: EventLoopBudget = options.budget || new EventLoopBudget();
     const state: RowsReadState = {
       columns: null,
@@ -669,7 +697,12 @@ export default class ClickhouseReadResult {
           next = await chunks.next();
         } catch (error) {
           isBodyOver = true;
-          throw ClickhouseReadResult.toBodyError(error, state, options);
+          throw ClickhouseReadResult.toBodyError(
+            error,
+            state,
+            options,
+            ClickhouseReadResult.drainReadableBuffer(body),
+          );
         }
 
         if (next.done) {
@@ -677,29 +710,13 @@ export default class ClickhouseReadResult {
           break;
         }
 
-        const chunk: Buffer = ClickhouseReadResult.toBuffer(next.value);
-        let start: number = 0;
-        let newline: number = chunk.indexOf(NEWLINE_BYTE);
-
-        while (newline !== -1) {
-          ClickhouseReadResult.readLine(
-            ClickhouseReadResult.takeLine(state, chunk, start, newline),
-            state,
-            onRow,
-            options,
-          );
-          start = newline + 1;
-
-          if (budget.isSpent()) {
-            await budget.handBack();
-          }
-
-          newline = chunk.indexOf(NEWLINE_BYTE, start);
-        }
-
-        if (start < chunk.length) {
-          state.partial.push(chunk.subarray(start));
-        }
+        await ClickhouseReadResult.consumeChunk(
+          ClickhouseReadResult.toBuffer(next.value),
+          state,
+          onRow,
+          options,
+          budget,
+        );
       }
 
       return ClickhouseReadResult.finishRows(state, options);
@@ -716,6 +733,383 @@ export default class ClickhouseReadResult {
         }
       }
     }
+  }
+
+  /*
+   * Reads a gzip-compressed ROWS_FORMAT body while keeping ClickHouse 26.x's
+   * trailing __exception__ block intact (#11983). @clickhouse/client's own
+   * stream.pipeline(response, zlib.createGunzip()) destroys gunzip the moment
+   * ClickHouse drops the TCP connection without the HTTP chunked terminator,
+   * discarding compressed chunks still sitting in the HTTP response buffer or
+   * inside gunzip. Here we pump the raw stream into gunzip ourselves: on a
+   * raw stream error we drain any buffered compressed bytes from the HTTP
+   * stream into gunzip and end() gunzip (never destroy it) so the trailing
+   * __exception__ block flushes out cleanly before we report the failure.
+   */
+  private static async readGzippedRows(
+    rawBody: AsyncIterable<unknown>,
+    onRow: (row: JSONObject) => void,
+    options: ClickhouseRowsReadOptions,
+  ): Promise<ClickhouseRowsRead> {
+    const budget: EventLoopBudget = options.budget || new EventLoopBudget();
+    const state: RowsReadState = {
+      columns: null,
+      rowCount: 0,
+      errorBlock: null,
+      partial: [],
+    };
+    const gunzip: zlib.Gunzip = zlib.createGunzip();
+    const rawChunks: AsyncIterator<unknown> = rawBody[Symbol.asyncIterator]();
+    const gunzipChunks: AsyncIterator<unknown> = gunzip[Symbol.asyncIterator]();
+
+    let rawError: unknown = undefined;
+    let hasRawError: boolean = false;
+    let isRawOver: boolean = false;
+    let isWaitingOnRawNext: boolean = false;
+    let isStopped: boolean = false;
+
+    const pump: Promise<void> = (async (): Promise<void> => {
+      try {
+        for (;;) {
+          if (isStopped) {
+            break;
+          }
+
+          let next: IteratorResult<unknown>;
+
+          try {
+            isWaitingOnRawNext = true;
+            next = await rawChunks.next();
+          } catch (error) {
+            isRawOver = true;
+
+            if (isStopped) {
+              return;
+            }
+
+            hasRawError = true;
+            rawError = error;
+
+            for (const buffered of ClickhouseReadResult.drainReadableBuffer(
+              rawBody,
+            )) {
+              if (
+                gunzip.destroyed ||
+                gunzip.writableEnded ||
+                gunzip.errored !== null
+              ) {
+                break;
+              }
+
+              gunzip.write(buffered);
+            }
+
+            if (
+              !gunzip.destroyed &&
+              !gunzip.writableEnded &&
+              gunzip.errored === null
+            ) {
+              gunzip.end();
+            }
+
+            return;
+          } finally {
+            isWaitingOnRawNext = false;
+          }
+
+          if (next.done) {
+            isRawOver = true;
+
+            if (
+              !isStopped &&
+              !gunzip.destroyed &&
+              !gunzip.writableEnded &&
+              gunzip.errored === null
+            ) {
+              gunzip.end();
+            }
+
+            return;
+          }
+
+          if (
+            isStopped ||
+            gunzip.destroyed ||
+            gunzip.writableEnded ||
+            gunzip.errored !== null
+          ) {
+            return;
+          }
+
+          const chunk: Buffer = ClickhouseReadResult.toBuffer(next.value);
+
+          if (!gunzip.write(chunk)) {
+            await ClickhouseReadResult.waitForWritableDrain(gunzip);
+          }
+        }
+      } finally {
+        if (!isRawOver) {
+          try {
+            await rawChunks.return?.();
+          } catch {
+            // What the read stopped for is what is thrown.
+          }
+        }
+      }
+    })();
+
+    const trailingTail: Array<Buffer> = [];
+    let trailingBytes: number = 0;
+
+    const appendTrailingChunk: (chunk: Buffer) => void = (
+      chunk: Buffer,
+    ): void => {
+      trailingTail.push(chunk);
+      trailingBytes += chunk.length;
+
+      let dropped: boolean = false;
+
+      // Keep the whole block once started, else cap to the trailing window.
+      while (
+        state.errorBlock === null &&
+        trailingTail.length > 1 &&
+        trailingBytes - trailingTail[0]!.length >= MAX_TRAILING_ERROR_BYTES
+      ) {
+        trailingBytes -= trailingTail.shift()!.length;
+        dropped = true;
+      }
+
+      if (dropped) {
+        state.partial = [];
+      }
+    };
+
+    let isGunzipOver: boolean = false;
+
+    try {
+      for (;;) {
+        let next: IteratorResult<unknown>;
+
+        try {
+          next = await gunzipChunks.next();
+        } catch (gunzipError) {
+          isGunzipOver = true;
+          isStopped = true;
+
+          if (
+            isWaitingOnRawNext &&
+            !isRawOver &&
+            ClickhouseReadResult.hasDestroy(rawBody)
+          ) {
+            rawBody.destroy();
+          }
+
+          await pump;
+
+          for (const buffered of ClickhouseReadResult.drainReadableBuffer(
+            gunzip,
+          )) {
+            appendTrailingChunk(buffered);
+          }
+
+          if (hasRawError) {
+            throw ClickhouseReadResult.toBodyError(
+              rawError,
+              state,
+              options,
+              trailingTail,
+            );
+          }
+
+          throw ClickhouseReadResult.toGzipBodyError(
+            gunzipError,
+            state,
+            options,
+            trailingTail,
+          );
+        }
+
+        if (next.done) {
+          isGunzipOver = true;
+          break;
+        }
+
+        const chunk: Buffer = ClickhouseReadResult.toBuffer(next.value);
+
+        if (hasRawError) {
+          appendTrailingChunk(chunk);
+          continue;
+        }
+
+        await ClickhouseReadResult.consumeChunk(
+          chunk,
+          state,
+          onRow,
+          options,
+          budget,
+        );
+      }
+
+      await pump;
+
+      if (hasRawError) {
+        throw ClickhouseReadResult.toBodyError(
+          rawError,
+          state,
+          options,
+          trailingTail,
+        );
+      }
+
+      return ClickhouseReadResult.finishRows(state, options);
+    } finally {
+      isStopped = true;
+
+      if (!isGunzipOver) {
+        gunzip.destroy();
+      }
+
+      if (
+        isWaitingOnRawNext &&
+        !isRawOver &&
+        ClickhouseReadResult.hasDestroy(rawBody)
+      ) {
+        rawBody.destroy();
+      }
+
+      await pump;
+    }
+  }
+
+  private static async consumeChunk(
+    chunk: Buffer,
+    state: RowsReadState,
+    onRow: (row: JSONObject) => void,
+    options: ClickhouseRowsReadOptions,
+    budget: EventLoopBudget,
+  ): Promise<void> {
+    let start: number = 0;
+    let newline: number = chunk.indexOf(NEWLINE_BYTE);
+
+    while (newline !== -1) {
+      ClickhouseReadResult.readLine(
+        ClickhouseReadResult.takeLine(state, chunk, start, newline),
+        state,
+        onRow,
+        options,
+      );
+      start = newline + 1;
+
+      if (budget.isSpent()) {
+        await budget.handBack();
+      }
+
+      newline = chunk.indexOf(NEWLINE_BYTE, start);
+    }
+
+    if (start < chunk.length) {
+      state.partial.push(chunk.subarray(start));
+    }
+  }
+
+  private static waitForWritableDrain(stream: zlib.Gunzip): Promise<void> {
+    return new Promise<void>((resolve: () => void) => {
+      if (
+        stream.destroyed ||
+        stream.closed ||
+        stream.writableEnded ||
+        stream.errored !== null
+      ) {
+        resolve();
+        return;
+      }
+
+      const done: () => void = (): void => {
+        stream.removeListener("drain", done);
+        stream.removeListener("close", done);
+        stream.removeListener("error", done);
+        resolve();
+      };
+
+      stream.once("drain", done);
+      stream.once("close", done);
+      stream.once("error", done);
+    });
+  }
+
+  private static hasDestroy(
+    body: unknown,
+  ): body is { destroy: (error?: Error) => unknown } {
+    return (
+      Boolean(body) &&
+      typeof body === "object" &&
+      typeof (body as { destroy?: unknown }).destroy === "function"
+    );
+  }
+
+  private static async releaseBody(
+    body: AsyncIterable<unknown>,
+  ): Promise<void> {
+    if (ClickhouseReadResult.hasDestroy(body)) {
+      try {
+        body.destroy();
+        return;
+      } catch {
+        // Fall through to iterator cleanup.
+      }
+    }
+
+    try {
+      await body[Symbol.asyncIterator]().return?.();
+    } catch {
+      // Best effort cleanup.
+    }
+  }
+
+  /*
+   * Pulls any unread chunks already buffered inside a Node Readable after its
+   * async iterator threw (#11983). When ClickHouse 26.x writes its trailing
+   * __exception__ block and closes TCP without the HTTP chunked terminator,
+   * Node's HTTP parser pushes the remaining bytes (including the block) into
+   * IncomingMessage's readable buffer and immediately destroys the stream
+   * with ECONNRESET ("aborted"). Readable[Symbol.asyncIterator]() then
+   * rejects the next next() call without delivering those buffered chunks,
+   * even though stream.read() still yields them.
+   */
+  private static drainReadableBuffer(body: unknown): Array<Buffer> {
+    if (
+      !body ||
+      typeof body !== "object" ||
+      typeof (body as { read?: unknown }).read !== "function"
+    ) {
+      return [];
+    }
+
+    const readable: {
+      read: () => unknown;
+      readableLength?: unknown;
+    } = body as {
+      read: () => unknown;
+      readableLength?: unknown;
+    };
+    const hasLength: boolean = typeof readable.readableLength === "number";
+    const drained: Array<Buffer> = [];
+
+    try {
+      while (!hasLength || (readable.readableLength as number) > 0) {
+        const chunk: unknown = readable.read();
+
+        if (chunk === null) {
+          break;
+        }
+
+        drained.push(ClickhouseReadResult.toBuffer(chunk));
+      }
+    } catch {
+      // Best effort: never mask the error that ended the read.
+    }
+
+    return drained;
   }
 
   // A chunk of a response body as bytes.
@@ -913,33 +1307,87 @@ export default class ClickhouseReadResult {
   /*
    * What a body that failed part way is reported as: the error ClickHouse
    * wrote before it let the connection go, when the whole of its block came
-   * (26.x drops the connection right after it), else the failure itself.
+   * (26.x drops the connection right after it — including bytes that were
+   * already buffered on the stream when Node aborted it, #11983), else the
+   * failure itself.
    */
   private static toBodyError(
     error: unknown,
     state: RowsReadState,
     options: ClickhouseRowsReadOptions,
+    trailingChunks: Array<Buffer> = [],
   ): unknown {
-    if (state.errorBlock !== null) {
-      const rest: string =
-        state.partial.length > 0
-          ? Buffer.concat(state.partial).toString("utf8")
-          : "";
-      const details: ClickhouseErrorDetails | null =
-        ClickhouseReadResult.readTrailingError(
-          state.errorBlock + rest,
-          options.exceptionTag,
-        );
+    const trailingError: ClickhouseErrorDetails | null =
+      ClickhouseReadResult.readBodyTrailingError(
+        state,
+        options,
+        trailingChunks,
+      );
 
-      if (details) {
-        return ClickhouseReadResult.toReadError(
-          ClickhouseReadResult.toClickhouseError(details),
-          options,
-        );
-      }
+    if (trailingError) {
+      return ClickhouseReadResult.toReadError(
+        ClickhouseReadResult.toClickhouseError(trailingError),
+        options,
+      );
     }
 
     return ClickhouseReadResult.toReadError(error, options);
+  }
+
+  /*
+   * A gzip stream that failed while the raw HTTP body itself ended cleanly:
+   * still check for a trailing ClickHouse block first; otherwise a truncated
+   * or empty gzip stream (Z_BUF_ERROR) is an incomplete answer, as it is
+   * uncompressed.
+   */
+  private static toGzipBodyError(
+    gunzipError: unknown,
+    state: RowsReadState,
+    options: ClickhouseRowsReadOptions,
+    trailingChunks: Array<Buffer>,
+  ): unknown {
+    const trailingError: ClickhouseErrorDetails | null =
+      ClickhouseReadResult.readBodyTrailingError(
+        state,
+        options,
+        trailingChunks,
+      );
+
+    if (trailingError) {
+      return ClickhouseReadResult.toReadError(
+        ClickhouseReadResult.toClickhouseError(trailingError),
+        options,
+      );
+    }
+
+    if (
+      gunzipError &&
+      typeof gunzipError === "object" &&
+      (gunzipError as { code?: unknown }).code === "Z_BUF_ERROR"
+    ) {
+      return ClickhouseReadResult.toIncompleteAnswerError(options);
+    }
+
+    return ClickhouseReadResult.toReadError(gunzipError, options);
+  }
+
+  private static readBodyTrailingError(
+    state: RowsReadState,
+    options: ClickhouseRowsReadOptions,
+    trailingChunks: Array<Buffer>,
+  ): ClickhouseErrorDetails | null {
+    const buffered: Array<Buffer> = [...state.partial, ...trailingChunks];
+    state.partial = [];
+
+    if (state.errorBlock === null && buffered.length === 0) {
+      return null;
+    }
+
+    const tail: string =
+      (state.errorBlock ?? "") +
+      (buffered.length > 0 ? Buffer.concat(buffered).toString("utf8") : "");
+
+    return ClickhouseReadResult.readTrailingError(tail, options.exceptionTag);
   }
 
   // 24.x writes an error that came after the rows into the document itself.
@@ -1153,14 +1601,14 @@ export default class ClickhouseReadResult {
     return digits && seconds > 0 ? seconds : undefined;
   }
 
-  private static readHeader(
+  public static readHeader(
     headers: ResponseHeaderValues | undefined,
     name: string,
   ): string | undefined {
     const value: string | Array<string> | undefined = headers?.[name];
 
     if (Array.isArray(value)) {
-      return value[0];
+      return value[0] || undefined;
     }
 
     return value || undefined;

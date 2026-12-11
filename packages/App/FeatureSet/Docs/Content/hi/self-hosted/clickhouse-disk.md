@@ -116,7 +116,7 @@ OneUptime जिन ClickHouse टेबल में टेलीमेट्�
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 ```
 @tab Kubernetes
 ```bash
@@ -170,7 +170,7 @@ ClickHouse प्रतिधारण अवधि पार कर चुक�
 @tab Docker Compose
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
-npm run logs --services=clickhouse
+npm run logs -- clickhouse
 ```
 @tab Kubernetes
 ```bash

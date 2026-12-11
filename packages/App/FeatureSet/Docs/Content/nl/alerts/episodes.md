@@ -41,7 +41,7 @@ Ga naar **Waarschuwingen → Regels → Groeperingsregels**. De sectie **Regels*
 
 ### Beginnen vanuit een sjabloon
 
-Een project zonder groeperingsregels ziet zes kant-en-klare regels in plaats van een lege lijst; zodra je regels hebt, opent **Maken op basis van sjabloon** op de kaart ze. **Regel toevoegen** slaat er een op met één klik, ingeschakeld, aan het einde van de lijst en geldend voor elke nieuwe waarschuwing. Bewerk haar daarna zoals elke andere regel.
+Een project zonder groeperingsregels ziet zeven kant-en-klare regels in plaats van een lege lijst; zodra je regels hebt, opent **Maken op basis van sjabloon** op de kaart ze. **Regel toevoegen** slaat er een op met één klik, ingeschakeld, aan het einde van de lijst en geldend voor elke nieuwe waarschuwing. Bewerk haar daarna zoals elke andere regel.
 
 | Sjabloon                                             | Groepeert                                                                 | Tijdvenster |
 | ---------------------------------------------------- | ------------------------------------------------------------------------- | ----------- |
@@ -51,6 +51,7 @@ Een project zonder groeperingsregels ziet zes kant-en-klare regels in plaats van
 | **Waarschuwingen van verbonden services groeperen** | Eén episode voor services die elkaar aanroepen op de servicekaart | 30 minuten  |
 | **Waarschuwingen groeperen op ernst**                | Eén episode per ernstniveau                                               | 30 minuten  |
 | **Herhalingen van dezelfde waarschuwing groeperen**  | Eén episode per waarschuwingstitel, zonder te letten op cijfers en hoofdletters | 1 uur  |
+| **Flapperende waarschuwingen samenvoegen** | Eén episode per monitor met flapperdetectie, afkoeltijd en onderdrukking van losse waarschuwingsmeldingen | 30 minuten |
 
 ### Je eigen regel maken
 
@@ -65,7 +66,7 @@ Klik op **Aangepaste regel maken** onder de sjablonen, of op **Groeperingsregel 
 
 #### Velden combineren, voor Aangepast
 
-**Aangepast** voegt een stap **Groeperen op** toe met zeven schakelaars: **Groeperen op monitor**, **Groeperen op ernst van waarschuwing**, **Groeperen op titel van waarschuwing**, **Groeperen op waarschuwingslabels**, **Groeperen op monitorlabels**, **Groeperen op verbonden services** en **Groeperen op getroffen bron**. Labels groeperen op hun exacte set.
+**Aangepast** voegt een stap **Groeperen op** toe met acht schakelaars: **Groeperen op monitor**, **Groeperen op ernst van waarschuwing**, **Groeperen op titel van waarschuwing**, **Groeperen op waarschuwingslabels**, **Groeperen op monitorlabels**, **Groeperen op verbonden services**, **Groeperen op getroffen bron** en **Groeperen op waarschuwingsreeks**. Labels groeperen op hun exacte set.
 
 #### Afbakenen
 
@@ -76,8 +77,8 @@ Al het andere wat een regel kan doen, staat ingeklapt onder **Meer velden** aan 
 
 | Groep                                | Instellingen                                                                                               |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| **Bereikbaarheid en eigenaarschap**  | **Bereikbaarheidsbeleid** dat draait wanneer de regel een episode opent, en **Episode-eigenaren**.         |
-| **Episodelevenscyclus**              | **Wachten op meer waarschuwingen**, een schakelaar met een aantal, dan **Recent opgeloste episodes heropenen**, **Wachten voordat een episode wordt opgelost** en **Stille episodes oplossen**, elk een schakelaar met zijn minuten. |
+| **Bereikbaarheid en eigenaarschap**  | **Bereikbaarheidsbeleid** dat draait wanneer de regel een episode opent, en **Episode-eigenaren**, **Meld op de episode in plaats van elke waarschuwing**.         |
+| **Episodelevenscyclus**              | **Wachten op meer waarschuwingen**, een schakelaar met een aantal, dan **Recent opgeloste episodes heropenen**, **Wachten voordat een episode wordt opgelost** en **Stille episodes oplossen**, **Flapperen detecteren en dempen**, elk een schakelaar met zijn minuten. |
 | **Details**                          | De **Beschrijving** van de regel, het **Episodetitelsjabloon**, het **Episodebeschrijvingssjabloon** en **Episodelabels**. |
 
 Regels worden van boven naar beneden in de lijst gecontroleerd, en de eerste overeenkomst wint: sleep een regel om haar plek te wijzigen. Zet specifieke regels boven brede. De kolom **Groepering** in de lijst zegt in één zin wat elke regel doet, zoals "Eén episode per monitor".
@@ -124,7 +125,7 @@ Een episode doorloopt je waarschuwingsstatussen, dezelfde lijst die waarschuwing
 
 - **Haar ernst stijgt met haar waarschuwingen.** Ze begint met de ernst van haar eerste waarschuwing, en neemt de ernst over van elke ernstigere waarschuwing die zich erbij voegt, waarbij "ernstiger" betekent: hoger in **Waarschuwingen → Instellingen → Ernst van waarschuwing**.
 - **Haar status beweegt haar waarschuwingen.** Bevestig of los een episode op, of zet haar in een eigen status, en elke waarschuwing erin beweegt mee, behalve een waarschuwing die al in die status of erna staat. De verplaatsing van elke waarschuwing staat in haar eigen tijdlijn en feed. In Slack en Microsoft Teams zegt de statuswijziging van de episode zelf hoeveel van haar waarschuwingen meebewogen: één bericht, niet één per waarschuwing. Een waarschuwing met een eigen kanaal hoort daar ook van haar verplaatsing, zoals wanneer ze op zichzelf beweegt. Een kanaal waarin je waarschuwingsregels plaatsen en dat niets van de episode hoort, hoort één keer van de waarschuwingen die ze verplaatste, in één bericht dat ze noemt.
-- **Ze lost zichzelf op** zodra elke waarschuwing erin is opgelost. **Wachten voordat een episode wordt opgelost** houdt haar eerst zoveel minuten open, voor het geval een waarschuwing terugkomt.
+- **Ze lost zichzelf op** zodra elke waarschuwing erin is opgelost. **Wachten voordat een episode wordt opgelost** houdt haar eerst zoveel minuten open, voor het geval een waarschuwing terugkomt. Ze bevestigt zichzelf ook zodra elke waarschuwing erin is bevestigd of opgelost, waardoor het oproepbeleid stopt.
 - **Ze kan heropenen.** Met **Recent opgeloste episodes heropenen** aan heropent een overeenkomende waarschuwing die binnen de minuten na het oplossen van de episode binnenkomt die episode, in plaats van een nieuwe te openen. Dit is de enige stap terug omhoog in de lijst van statussen, en de waarschuwingen van de episode worden niet heropend.
 - **Waarschuwingen die erbij komen, worden samen gemeld.** De waarschuwingen die een groeperingsregel in de 10 seconden nadat er een bij is gekomen aan de episode toevoegt, worden genoemd in één item in haar feed, gedateerd op het moment dat de eerste ervan erbij kwam, en dat item wordt één keer in het Slack- of Microsoft Teams-kanaal van de episode geplaatst. Een storm van duizend waarschuwingen is één bericht, geen duizend. Waarschuwingen die je zelf toevoegt, of via de API of een workflow, worden geplaatst zodra je ze toevoegt.
 - **Haar oproepen gaan voor.** De regels en oproepen van een nieuwe episode worden meteen uitgevoerd, op de server die haar opende. Haar Slack- en Microsoft Teams-kanalen en haar bericht **Episode aangemaakt** worden daarna uitgevoerd in een achtergrondtaak, en elke worker voert een vast aantal van deze taken tegelijk uit (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, standaard 20): in een storm van waarschuwingen wachten ze op hun beurt in de wachtrij, en oproepen wachten daar nooit. Een episode die is opgelost voordat haar taak wordt uitgevoerd, krijgt geen eigen kanaal; haar bericht **Episode aangemaakt** gaat nog steeds naar de kanalen die je regels noemen. Stopt die server halverwege (een deploy of een crash), dan neemt de taak het ongeveer een minuut later over. Die voert elke stap uit die niet af was, en een beleid dat al heeft opgeroepen, roept niet opnieuw op.

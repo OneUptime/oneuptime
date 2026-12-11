@@ -978,9 +978,12 @@ test.describe("Workflow builder: a record trigger's field lists", () => {
     const belowTheList: BelowTheListFunction = async (
       locator: Locator,
     ): Promise<number> => {
-      const list: Box = await boxOf(listBox);
+      const [list, target] = (await boxesInOneFrame([listBox, locator])) as [
+        FrameBox,
+        FrameBox,
+      ];
 
-      return (await boxOf(locator)).y - (list.y + list.height);
+      return target.y - (list.y + list.height);
     };
 
     const editJsonBefore: number = await belowTheList(editJson);

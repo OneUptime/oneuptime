@@ -149,6 +149,64 @@ describe("readSecretsFromFiles", () => {
     );
   });
 
+  it("reads ENCRYPTION_SECRET_PREVIOUS from ENCRYPTION_SECRET_PREVIOUS_FILE, trimmed, and lets the file win over ENCRYPTION_SECRET_PREVIOUS (#13039)", () => {
+    const currentFile: string = secretFile(
+      "encryption_secret_current",
+      "new-key\n",
+    );
+    const previousFile: string = secretFile(
+      "encryption_secret_previous",
+      "  old-key\r\n",
+    );
+    const env: NodeJS.ProcessEnv = {
+      ENCRYPTION_SECRET_FILE: currentFile,
+      ENCRYPTION_SECRET_PREVIOUS: "stale-key-from-var",
+      ENCRYPTION_SECRET_PREVIOUS_FILE: ` ${previousFile} `,
+    };
+    const reads: Array<SecretFileRead> = readSecretsFromFiles(env);
+
+    expect(reads).toEqual([
+      {
+        setting: "ENCRYPTION_SECRET",
+        fileSetting: "ENCRYPTION_SECRET_FILE",
+        path: currentFile,
+        replacedSetting: false,
+      },
+      {
+        setting: "ENCRYPTION_SECRET_PREVIOUS",
+        fileSetting: "ENCRYPTION_SECRET_PREVIOUS_FILE",
+        path: previousFile,
+        replacedSetting: true,
+      },
+    ]);
+    expect(env["ENCRYPTION_SECRET"]).toBe("new-key");
+    expect(env["ENCRYPTION_SECRET_PREVIOUS"]).toBe("old-key");
+    expect(describeSecretFileRead(reads[1]!)).toBe(
+      `ENCRYPTION_SECRET_PREVIOUS is read from ${previousFile}, the file ENCRYPTION_SECRET_PREVIOUS_FILE names. ENCRYPTION_SECRET_PREVIOUS is set too, and is not used: the file wins.`,
+    );
+  });
+
+  it("stops when ENCRYPTION_SECRET_PREVIOUS_FILE cannot be read or is empty (#13039)", () => {
+    const missing: string = path.join(DIRECTORY, "missing-previous");
+    const empty: string = secretFile("empty-previous", "  \n");
+
+    expect(() => {
+      return readSecretsFromFiles({
+        ENCRYPTION_SECRET_PREVIOUS_FILE: missing,
+      });
+    }).toThrow(
+      `ENCRYPTION_SECRET_PREVIOUS_FILE is ${missing}, but OneUptime cannot read that file (ENOENT`,
+    );
+
+    expect(() => {
+      return readSecretsFromFiles({
+        ENCRYPTION_SECRET_PREVIOUS_FILE: empty,
+      });
+    }).toThrow(
+      `ENCRYPTION_SECRET_PREVIOUS_FILE is ${empty}, but that file is empty. Put ENCRYPTION_SECRET_PREVIOUS in it, or remove ENCRYPTION_SECRET_PREVIOUS_FILE to have OneUptime use ENCRYPTION_SECRET_PREVIOUS.`,
+    );
+  });
+
   it("never says what a file it cannot use holds", () => {
     let said: string = "";
 
@@ -171,6 +229,7 @@ describe("SECRETS_READ_FROM_FILES", () => {
     expect([...SECRETS_READ_FROM_FILES].sort()).toEqual(
       [
         "ENCRYPTION_SECRET",
+        "ENCRYPTION_SECRET_PREVIOUS",
         "ONEUPTIME_SECRET",
         "REGISTER_PROBE_KEY",
         "CLICKHOUSE_PASSWORD",

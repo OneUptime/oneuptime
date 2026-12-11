@@ -130,6 +130,8 @@ npm run rotate-encryption-secret -- --apply
 
 Der Befehl fragt nach, bevor er beginnt. Dann kopiert er `config.env` daneben, gibt `ENCRYPTION_SECRET` einen neuen zufälligen Wert und `ENCRYPTION_SECRET_PREVIOUS` den alten, startet OneUptime mit beiden neu und verschlüsselt jeden gespeicherten Wert mit dem neuen Schlüssel neu.
 
+When `ENCRYPTION_SECRET` is read from a file (`ENCRYPTION_SECRET_FILE`), `npm run rotate-encryption-secret -- --apply` changes nothing and prints the steps to rotate it without putting either key in `config.env`: copy the current key into a second secret file, mount it for the app, set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path, put a new key (`openssl rand -hex 32`) in the file `ENCRYPTION_SECRET_FILE` names, then run `npm run rotate-encryption-secret -- --apply` again. When the rotation has no API keys or SCIM tokens left to hash again, remove `ENCRYPTION_SECRET_PREVIOUS_FILE` from `config.env`, remove the old key file, and run `npm start`.
+
 ### Den alten Schlüssel aus config.env entfernen
 
 Führen Sie `npm run rotate-encryption-secret` von Zeit zu Zeit erneut aus. Sobald der Befehl keinen API-Schlüssel und kein SCIM-Token mehr auflistet, das noch neu gehasht werden muss, oder Sie für die aufgelisteten neue erstellt haben, entfernen Sie `ENCRYPTION_SECRET_PREVIOUS` aus `config.env` und führen `npm start` aus. Ein Benutzer, der sich bis dahin nicht angemeldet hat, meldet sich an, nachdem er sein Passwort zurückgesetzt hat. Solange die Rotation nicht abgeschlossen ist, startet OneUptime nicht ohne den alten Schlüssel: Tragen Sie ihn wieder ein und führen Sie die Rotation erneut aus.
@@ -145,7 +147,7 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
-Liegt der Schlüssel in einer Datei, die `ENCRYPTION_SECRET_FILE` nennt, nehmen Sie den Wert stattdessen aus dem Secret Manager dieser Datei.
+With the key in a file that `ENCRYPTION_SECRET_FILE` names (for example, mounted from a Secrets Store CSI volume), you do not need to copy the old key into a Kubernetes Secret: store the old key in a second file in the same secret store (such as `/mnt/secrets/encryption-secret-previous`) and point `encryptionSecretRotation.previousSecret.file` at it in the next step.
 
 ### Die Pods mit beiden Schlüsseln ausführen
 
@@ -162,7 +164,13 @@ encryptionSecretRotation:
 
 Warten Sie, bis jeder Pod das neue Release ausführt: Ein Pod, der noch nur mit dem alten Schlüssel läuft, schreibt Werte, die die Rotation erneut finden muss.
 
-Liegt der Schlüssel in einer Datei, die Vorrang vor `encryptionSecret` hat, lassen Sie `encryptionSecret`, wie es ist: Nennen Sie den alten Schlüssel, führen Sie das Upgrade aus und warten Sie, bis jeder Pod das neue Release ausführt. Tragen Sie dann den neuen Schlüssel in den Secret Manager der Datei ein und starten Sie die Pods neu, denn sie lesen die Datei nur beim Start: `kubectl rollout restart deployment -n <namespace>`. Der Rotations-Job liest dieselbe Datei.
+With the key in a file, which wins over `encryptionSecret`, leave `encryptionSecret` as it is: point `encryptionSecretRotation.previousSecret.file` at the mounted file holding the old key (which sets `ENCRYPTION_SECRET_PREVIOUS_FILE`, keeping the old key out of Kubernetes Secrets), upgrade, and wait for every pod to run the new release. Then put the new key in the file's secret store, and restart the pods, which read the file only as they start: `kubectl rollout restart deployment -n <namespace>`. The rotation Job mounts the same chart-wide volumes and reads both files:
+
+```yaml title="values.yaml"
+encryptionSecretRotation:
+  previousSecret:
+    file: /mnt/secrets/encryption-secret-previous
+```
 
 ### Den Rotations-Job ausführen
 

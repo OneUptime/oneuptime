@@ -705,8 +705,8 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
     const readme: string = chartFile("README.md");
 
     for (const block of [
-      "helm repo update\nhelm upgrade kubernetes-agent oneuptime/kubernetes-agent \\\n  --namespace oneuptime-agent \\\n  --reset-then-reuse-values",
-      "helm repo update\nhelm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.yaml && \\\n  helm upgrade kubernetes-agent oneuptime/kubernetes-agent \\\n  --namespace oneuptime-agent -f values.yaml",
+      "helm repo update\nhelm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \\\n  --namespace oneuptime-agent \\\n  --reset-then-reuse-values",
+      "helm repo update\nhelm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.yaml && \\\n  helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \\\n  --namespace oneuptime-agent -f values.yaml",
     ]) {
       expect(bashBlocks()).toContain(block);
     }

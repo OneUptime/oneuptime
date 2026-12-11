@@ -36,7 +36,7 @@ import { createHash } from "crypto";
  *   (recordServerReport), so a check of the monitor judges the latest
  *   arrival, not the last one written.
  * - A sweep skips evaluating a heartbeat monitor while nothing it would judge
- *   can have changed (canSkipEvaluation): its latest arrival was already
+ *   can have changed (canSkipEvaluationBatch): its latest arrival was already
  *   evaluated, against the same criteria and the same status, and less time
  *   has passed since that arrival than the shortest heartbeat window its
  *   criteria name. No "received in N minutes" filter can have turned in that
@@ -457,57 +457,13 @@ export default class MonitorHeartbeatState {
   }
 
   /*
-   * Whether evaluating the monitor now would judge exactly what its last
-   * evaluation judged: the same arrival, criteria and status, and too little
-   * time since the arrival for any heartbeat window to have turned. False
-   * when it cannot be told.
-   */
-  public static async canSkipEvaluation(
-    evaluation: HeartbeatEvaluation & { now: Date },
-  ): Promise<boolean> {
-    const windowInMs: number | null = this.getShortestWindowInMs({
-      kind: evaluation.kind,
-      monitorSteps: evaluation.monitorSteps,
-    });
-
-    const receivedAtInMs: number | null = this.toEpochMs(evaluation.receivedAt);
-
-    if (windowInMs === null || receivedAtInMs === null) {
-      return false;
-    }
-
-    if (evaluation.now.getTime() - receivedAtInMs >= windowInMs) {
-      return false;
-    }
-
-    const value: string | null = this.toEvaluationValue(evaluation);
-
-    if (!value) {
-      return false;
-    }
-
-    try {
-      const evaluated: string | null = await GlobalCache.getString(
-        this.NAMESPACE,
-        this.getKey([
-          "evaluated",
-          evaluation.kind,
-          evaluation.monitorId.toString(),
-        ]),
-      );
-
-      return evaluated === value;
-    } catch (err) {
-      logger.debug("Could not read a heartbeat evaluation.");
-      logger.debug(err);
-      return false;
-    }
-  }
-
-  /*
    * Pipelined batch check for which heartbeat monitors on a sweep page can
-   * skip evaluation (1 Redis MGET instead of N individual GETs, #11746).
-   * Returns the set of lower-cased monitor IDs that can be skipped.
+   * skip evaluation (1 Redis MGET instead of N individual GETs, #11746):
+   * evaluating a monitor now would judge exactly what its last evaluation
+   * judged — the same arrival, criteria and status, and too little time since
+   * the arrival for any heartbeat window to have turned. Returns the set of
+   * lower-cased monitor IDs that can be skipped (empty when it cannot be
+   * told).
    */
   public static async canSkipEvaluationBatch(input: {
     kind: HeartbeatKind;

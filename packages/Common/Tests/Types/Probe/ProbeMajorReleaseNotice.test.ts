@@ -176,7 +176,7 @@ describe("how many major releases a custom probe is behind", () => {
     ).toBeNull();
   });
 
-  test("a global probe is never behind: OneUptime updates its own probes", () => {
+  test("a global probe has no project owners to email: OneUptime Health tracks its release instead", () => {
     expect(
       ProbeReportedVersionUtil.getMajorReleaseLag({
         isGlobalProbe: true,

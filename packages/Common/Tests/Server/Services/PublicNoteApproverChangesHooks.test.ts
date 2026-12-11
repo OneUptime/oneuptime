@@ -352,9 +352,16 @@ describe("TeamMemberService", () => {
       "removePersonalNotificationSettingsIfUserLeftProject",
       "endOnCallTimeLogsOfRemovedMembers",
     ]) {
+      // Some of these steps are private: the spies go through a view of the service as its steps.
       jest
-        .spyOn(TeamMemberService as never, method as never)
-        .mockResolvedValue(0 as never);
+        .spyOn(
+          TeamMemberService as unknown as Record<
+            string,
+            (...args: Array<never>) => Promise<unknown>
+          >,
+          method,
+        )
+        .mockResolvedValue(0);
     }
 
     jest

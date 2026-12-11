@@ -250,11 +250,14 @@ export class MonitorTypeHelper {
           MonitorType.StorageArray,
           MonitorType.IoTDevice,
           /*
-           * Legacy lightweight server monitor (Infrastructure Agent). Kept in
-           * Infrastructure so existing setups and monitor templates can still
-           * locate it instead of leaving MonitorType.Server uncategorized.
+           * MonitorType.Server (Infrastructure Agent) is deliberately omitted
+           * from the picker categories: Create Monitor no longer offers
+           * Server / VM for new servers (use MonitorType.Host + Hosts instead).
+           * Existing Server / VM monitors remain editable/viewable and
+           * API/Terraform creation stays backward-compatible via
+           * MonitorType.Server, getAllMonitorTypeProps, and
+           * getActiveMonitorTypes.
            */
-          MonitorType.Server,
         ],
       },
       {

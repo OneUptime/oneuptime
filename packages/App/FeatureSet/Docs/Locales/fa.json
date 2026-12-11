@@ -352,6 +352,7 @@
     "Fluentd": "Fluentd",
     "Syslog": "Syslog",
     "Hosts": "میزبان‌ها",
+    "Hosts Without an Agent": "میزبان‌ها بدون عامل",
     "Host OpenTelemetry Collector": "کالکتور OpenTelemetry روی میزبان",
     "Kubernetes Agent": "عامل Kubernetes",
     "Docker Agent": "عامل Docker",

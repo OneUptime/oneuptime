@@ -19,7 +19,7 @@ reading-direction script right after the runtime (left and right utilities mirro
 Arabic page, as in the Dashboard) and draws every element in Inter with the Dashboard's own
 `index.ejs` font rule (the machine's fallback font is wider, so a check of what fits on a line
 would measure a page the product does not draw). It listens on
-`127.0.0.1:4223` (`EVENT_NOTES_FIXTURE_PORT`). No Docker, no database, no sign-in. Only the
+`127.0.0.1:4229` (`EVENT_NOTES_FIXTURE_PORT`). No Docker, no database, no sign-in. Only the
 `ModelAPI` / `API` data boundary and the signed-in user are replaced. Pass `--watch` to
 rebuild on every change while working on the pages.
 
@@ -76,7 +76,7 @@ fails a test whose page made a request the fixture does not model.
 cd packages/E2E && npm run test-event-notes-ui
 ```
 
-Another checkout's server on 4223 is reused outside CI; a run of your own picks another port:
+Another checkout's server on 4229 is reused outside CI; a run of your own picks another port:
 `EVENT_NOTES_FIXTURE_PORT=4719 CI=1 npm run test-event-notes-ui`.
 
 Screenshots of every page land in `output/playwright/event-notes-ui/` under `-synthetic`

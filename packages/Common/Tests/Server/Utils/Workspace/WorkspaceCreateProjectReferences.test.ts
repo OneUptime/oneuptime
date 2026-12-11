@@ -661,9 +661,7 @@ describe("Slack: SubmitNewIncident", (): void => {
   );
 
   test("a requester the authorization refuses creates nothing (told by the authorization itself)", async (): Promise<void> => {
-    (
-      SlackActionAuthorization.authorize as unknown as jest.Mock
-    ).mockResolvedValue(null);
+    jest.mocked(SlackActionAuthorization.authorize).mockResolvedValue(null);
     const createSpy: SpyInstance<typeof IncidentService.create> = jest
       .spyOn(IncidentService, "create")
       .mockResolvedValue(createdIncident());

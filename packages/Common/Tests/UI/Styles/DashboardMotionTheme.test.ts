@@ -233,6 +233,11 @@ describe("LayeredPopover and Tooltip motion in Tooltip.css", () => {
     expect(motionBlocks).not.toMatch(
       /\.layered-popover\[data-popper-placement[^\]]*\]\s*\{/,
     );
+
+    // Once entered, subsequent scroll-driven placement flips do not replay the entrance.
+    expect(motionBlocks).toContain(
+      '.layered-popover[data-popper-placement][data-layered-popover-entered="true"] > :first-child { animation: none; }',
+    );
   });
 
   test("popover entrance keyframes keep horizontal width and aligned edges invariant from frame 0", () => {

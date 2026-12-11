@@ -35,7 +35,7 @@ OneUptime sender tracene, målingene og loggene sine over OTLP til endepunktet d
 
 ## Send den til denne OneUptime
 
-På en selvhostet OneUptime sender én bryter telemetrien til et eget prosjekt, uten endringer i `config.env` eller Helm-verdiene, og uten omstart. En hovedadministrator åpner **Admin-dashbord → Innstillinger → Server → Overvåk denne OneUptime**, som kortet **Overvåk OneUptime** på **OneUptime-tilstand** også åpner, og slår på **Send OneUptimes egen telemetri**. Bryteren oppretter disse, eller finner igjen dem den opprettet før:
+På en selvhostet OneUptime sender én bryter telemetrien til et eget prosjekt, uten endringer i `config.env` eller Helm-verdiene, og uten omstart. En hovedadministrator åpner **Admin-dashbord → Innstillinger → Server → Overvåk denne OneUptime**, som linjen **Overvåk OneUptime** nederst på **OneUptime-tilstand** også åpner, og slår på **Send OneUptimes egen telemetri**. Bryteren oppretter disse, eller finner igjen dem den opprettet før:
 
 - Et prosjekt, **OneUptime (this instance)**, som eies av hovedadministratoren som slo den på.
 - En Server-[inntaksnøkkel](/docs/telemetry/ingestion-keys) i det, som OneUptimes tjenester sender med.

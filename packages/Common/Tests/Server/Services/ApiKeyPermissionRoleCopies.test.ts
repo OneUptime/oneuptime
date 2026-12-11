@@ -282,10 +282,9 @@ describe("a key's own permissions, beside its roles' copies", () => {
     getJestSpyOn(ApiKeyService, "findOneBy").mockResolvedValue({
       _id: KEY.toString(),
     } as never);
-    const findOne: jest.SpyInstance = getJestSpyOn(
-      ApiKeyPermissionService,
-      "findOneBy",
-    ).mockResolvedValue(null);
+    const findOne: jest.Spied<typeof ApiKeyPermissionService.findOneBy> = jest
+      .spyOn(ApiKeyPermissionService, "findOneBy")
+      .mockResolvedValue(null);
 
     const data: ApiKeyPermission = new ApiKeyPermission();
     data.apiKeyId = KEY;
@@ -313,10 +312,9 @@ describe("a key's own permissions, beside its roles' copies", () => {
       ApiKeyPermissionService,
       "findRowsAndHoldUpdateToThem",
     ).mockResolvedValue([ownRow()] as never);
-    const findOne: jest.SpyInstance = getJestSpyOn(
-      ApiKeyPermissionService,
-      "findOneBy",
-    ).mockResolvedValue(null);
+    const findOne: jest.Spied<typeof ApiKeyPermissionService.findOneBy> = jest
+      .spyOn(ApiKeyPermissionService, "findOneBy")
+      .mockResolvedValue(null);
 
     await hooks()["onBeforeUpdate"]!({
       query: { _id: ownRow().id },
@@ -334,17 +332,18 @@ describe("a key's own permissions, beside its roles' copies", () => {
 });
 
 describe("a key's cached permissions follow its project's generation", () => {
-  const spyOnFindBy: () => jest.SpyInstance = (): jest.SpyInstance => {
-    return getJestSpyOn(ApiKeyPermissionService, "findBy").mockResolvedValue(
-      [] as never,
-    );
+  const spyOnFindBy: () => jest.Spied<
+    typeof ApiKeyPermissionService.findBy
+  > = (): jest.Spied<typeof ApiKeyPermissionService.findBy> => {
+    return jest
+      .spyOn(ApiKeyPermissionService, "findBy")
+      .mockResolvedValue([] as never);
   };
 
   test("forgetting a project's permissions starts a new generation of it, by its id in lower case, everywhere", async () => {
-    const bump: jest.SpyInstance = getJestSpyOn(
-      CacheGenerations.prototype,
-      "bump",
-    ).mockResolvedValue(undefined as never);
+    const bump: jest.Spied<typeof CacheGenerations.prototype.bump> = jest
+      .spyOn(CacheGenerations.prototype, "bump")
+      .mockResolvedValue(undefined as never);
 
     await ApiKeyPermissionService.forgetPermissionsOfProjects([
       PROJECT,
@@ -362,11 +361,11 @@ describe("a key's cached permissions follow its project's generation", () => {
   });
 
   test("forgetting no project asks nothing of Redis, and still drops what this process keeps", async () => {
-    const findBy: jest.SpyInstance = spyOnFindBy();
-    const bump: jest.SpyInstance = getJestSpyOn(
-      CacheGenerations.prototype,
-      "bump",
-    ).mockResolvedValue(undefined as never);
+    const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+      spyOnFindBy();
+    const bump: jest.Spied<typeof CacheGenerations.prototype.bump> = jest
+      .spyOn(CacheGenerations.prototype, "bump")
+      .mockResolvedValue(undefined as never);
 
     await ApiKeyPermissionService.findPermissionsByApiKeyId(KEY, PROJECT);
     await ApiKeyPermissionService.forgetPermissionsOfProjects([]);
@@ -384,7 +383,8 @@ describe("a key's cached permissions follow its project's generation", () => {
         return generation;
       },
     );
-    const findBy: jest.SpyInstance = spyOnFindBy();
+    const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+      spyOnFindBy();
 
     await ApiKeyPermissionService.findPermissionsByApiKeyId(KEY, PROJECT);
     await ApiKeyPermissionService.findPermissionsByApiKeyId(KEY, PROJECT);
@@ -401,7 +401,8 @@ describe("a key's cached permissions follow its project's generation", () => {
   });
 
   test("a change made here is read afresh at once, even while Redis cannot be reached", async () => {
-    const findBy: jest.SpyInstance = spyOnFindBy();
+    const findBy: jest.Spied<typeof ApiKeyPermissionService.findBy> =
+      spyOnFindBy();
 
     await ApiKeyPermissionService.findPermissionsByApiKeyId(KEY, PROJECT);
     await ApiKeyPermissionService.forgetPermissionsOfProjects([PROJECT]);
@@ -411,10 +412,9 @@ describe("a key's cached permissions follow its project's generation", () => {
   });
 
   test("a created permission starts a new generation of its project", async () => {
-    const bump: jest.SpyInstance = getJestSpyOn(
-      CacheGenerations.prototype,
-      "bump",
-    ).mockResolvedValue(undefined as never);
+    const bump: jest.Spied<typeof CacheGenerations.prototype.bump> = jest
+      .spyOn(CacheGenerations.prototype, "bump")
+      .mockResolvedValue(undefined as never);
 
     const created: ApiKeyPermission = ownRow();
 
@@ -435,10 +435,9 @@ describe("a key's cached permissions follow its project's generation", () => {
       ApiKeyPermissionService,
       "findRowsAndHoldUpdateToThem",
     ).mockResolvedValue([ownRow()] as never);
-    const bump: jest.SpyInstance = getJestSpyOn(
-      CacheGenerations.prototype,
-      "bump",
-    ).mockResolvedValue(undefined as never);
+    const bump: jest.Spied<typeof CacheGenerations.prototype.bump> = jest
+      .spyOn(CacheGenerations.prototype, "bump")
+      .mockResolvedValue(undefined as never);
 
     const onUpdate: unknown = await hooks()["onBeforeUpdate"]!({
       query: { _id: ownRow().id },
@@ -456,10 +455,9 @@ describe("a key's cached permissions follow its project's generation", () => {
       ApiKeyPermissionService,
       "findRowsAndHoldDeleteToThem",
     ).mockResolvedValue([ownRow()] as never);
-    const bump: jest.SpyInstance = getJestSpyOn(
-      CacheGenerations.prototype,
-      "bump",
-    ).mockResolvedValue(undefined as never);
+    const bump: jest.Spied<typeof CacheGenerations.prototype.bump> = jest
+      .spyOn(CacheGenerations.prototype, "bump")
+      .mockResolvedValue(undefined as never);
 
     const deleteBy: Record<string, unknown> = {
       query: { _id: ownRow().id },

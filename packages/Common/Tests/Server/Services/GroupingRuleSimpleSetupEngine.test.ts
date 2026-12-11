@@ -92,7 +92,8 @@ interface IncidentEngineInternals {
     groupingKeys: Array<string>,
     timeWindowCutoff: Date | null,
   ) => Promise<IncidentEpisode | null>;
-  addIncidentToEpisode: (...args: Array<unknown>) => Promise<void>;
+  // Whether the rule put the incident in the episode (#13596).
+  addIncidentToEpisode: (...args: Array<unknown>) => Promise<boolean>;
 }
 
 interface AlertEngineInternals {
@@ -115,7 +116,8 @@ interface AlertEngineInternals {
     groupingKeys: Array<string>,
     timeWindowCutoff: Date | null,
   ) => Promise<AlertEpisode | null>;
-  addAlertToEpisode: (...args: Array<unknown>) => Promise<void>;
+  // Whether the rule put the alert in the episode (#13596).
+  addAlertToEpisode: (...args: Array<unknown>) => Promise<boolean>;
 }
 
 const incidentEngine: IncidentEngineInternals =
@@ -567,9 +569,7 @@ describe("the time window an episode is looked for in", () => {
     jest
       .spyOn(IncidentEpisodeMemberService, "findHoldingEpisodeId")
       .mockResolvedValue(null);
-    jest
-      .spyOn(incidentEngine, "addIncidentToEpisode")
-      .mockResolvedValue(undefined);
+    jest.spyOn(incidentEngine, "addIncidentToEpisode").mockResolvedValue(true);
     jest
       .spyOn(IncidentEpisodeService, "updateEpisodeSeverity")
       .mockResolvedValue(undefined);
@@ -598,7 +598,7 @@ describe("the time window an episode is looked for in", () => {
     jest
       .spyOn(AlertEpisodeMemberService, "findHoldingEpisodeId")
       .mockResolvedValue(null);
-    jest.spyOn(alertEngine, "addAlertToEpisode").mockResolvedValue(undefined);
+    jest.spyOn(alertEngine, "addAlertToEpisode").mockResolvedValue(true);
     jest
       .spyOn(AlertEpisodeService, "updateEpisodeSeverity")
       .mockResolvedValue(undefined);

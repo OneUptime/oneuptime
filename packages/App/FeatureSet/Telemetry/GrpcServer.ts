@@ -21,7 +21,9 @@ import IngestRequestMetrics, {
 import ObjectID from "Common/Types/ObjectID";
 import PaymentRequiredException from "Common/Types/Exception/PaymentRequiredException";
 import ProjectBlockedException from "Common/Types/Exception/ProjectBlockedException";
+import ServiceUnavailableException from "Common/Types/Exception/ServiceUnavailableException";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
+import { QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS } from "Common/Server/Infrastructure/QueueUnavailable";
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
 import TelemetryIngestionKeyGuard, {
   TELEMETRY_INGEST_REFUSAL_REASON_FOR_KEY_REFUSAL,
@@ -79,6 +81,8 @@ const RATE_COUNTER_UNAVAILABLE_LOG_INTERVAL_MS: number = 60 * 1000;
 
 export const GRPC_INGEST_UNAVAILABLE_MESSAGE: string =
   "Telemetry ingest temporarily unavailable. Please retry.";
+export const QUEUE_UNAVAILABLE_GRPC_MESSAGE: string =
+  "Telemetry queue unavailable. Please retry.";
 export const GRPC_SHUTDOWN_GRACE_MS: number = 5_000;
 
 const PROTO_DIR: string = path.resolve(__dirname, "ProtoFiles", "OTel", "v1");
@@ -503,6 +507,37 @@ export function buildIngestionBudgetServiceError(
 }
 
 /*
+ * Status returned when queue admission fails on gRPC. Uses UNAVAILABLE with
+ * Google RPC RetryInfo metadata carrying QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS
+ * (matching the Retry-After header on HTTP ingest 503s, #12923 / #13079) so
+ * OTLP/gRPC exporters wait the asked delay before retrying. Fixed details and
+ * sanitized status metadata keep backend errors, payloads, and tokens out of
+ * the response. Exported for tests.
+ */
+export function buildQueueUnavailableServiceError(
+  retryAfterSeconds: number = QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS,
+): grpc.ServiceError {
+  const metadata: grpc.Metadata = new grpc.Metadata();
+
+  if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
+    metadata.set(
+      "grpc-status-details-bin",
+      encodeGoogleRpcStatus({
+        code: grpc.status.UNAVAILABLE,
+        message: QUEUE_UNAVAILABLE_GRPC_MESSAGE,
+        retryDelaySeconds: Math.ceil(retryAfterSeconds),
+      }),
+    );
+  }
+
+  return Object.assign(new Error(QUEUE_UNAVAILABLE_GRPC_MESSAGE), {
+    code: grpc.status.UNAVAILABLE,
+    details: QUEUE_UNAVAILABLE_GRPC_MESSAGE,
+    metadata: metadata,
+  });
+}
+
+/*
  * Status returned when an ingestion key exceeds its configured per-minute
  * request limit on gRPC. Uses RESOURCE_EXHAUSTED with Google RPC RetryInfo
  * metadata so OTLP/gRPC exporters back off and retry after the jittered
@@ -880,24 +915,29 @@ export async function handleExport(
         spanErrorMessage =
           queueErr instanceof Error ? queueErr.message : String(queueErr);
         /*
-         * Logged in full here because the exporter is told nothing: the
-         * ServiceError below carries a fixed string and empty metadata, so the
-         * backend error, the request payload and the ingestion token never
-         * leave the process. The server log is not part of that exposure
-         * surface, and it is the only diagnostic an operator has.
+         * Logged in full here because the exporter is told nothing of the
+         * backend failure: the ServiceError below carries a fixed string and
+         * only a sanitized google.rpc.RetryInfo delay in
+         * grpc-status-details-bin (#13079), so the backend error, the request
+         * payload and the ingestion token never leave the process. The server
+         * log is not part of that exposure surface, and it is the only
+         * diagnostic an operator has.
          */
         logger.error(`gRPC ${productType} queue admission failed:`, {
           service: "telemetry",
         });
         logger.error(queueErr, { service: "telemetry" });
 
-        // UNAVAILABLE is the retryable status in the OTLP gRPC status mapping.
-        callback(
-          buildServiceError(
-            grpc.status.UNAVAILABLE,
-            "Telemetry queue unavailable. Please retry.",
-          ),
-        );
+        const retryAfterSeconds: number =
+          queueErr instanceof ServiceUnavailableException &&
+          typeof queueErr.retryAfterSeconds === "number" &&
+          Number.isFinite(queueErr.retryAfterSeconds) &&
+          queueErr.retryAfterSeconds > 0
+            ? queueErr.retryAfterSeconds
+            : QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS;
+
+        // UNAVAILABLE with RetryInfo is the retryable status in the OTLP gRPC status mapping.
+        callback(buildQueueUnavailableServiceError(retryAfterSeconds));
         return;
       }
 

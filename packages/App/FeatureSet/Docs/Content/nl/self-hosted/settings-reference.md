@@ -91,6 +91,7 @@ Op Kubernetes wordt een instelling die voor verschillende delen van OneUptime an
 | `DATABASE_PASSWORD_FILE` | A file that holds DATABASE_PASSWORD, read in its place. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#wijzig-het-databasewachtwoord) |
 | `ENCRYPTION_SECRET_FILE` | A file that holds ENCRYPTION_SECRET, read in its place. | text |  |  | more than a restart: see [its guide](/docs/self-hosted/secrets#encryption_secret-roteren) |
 | `ENCRYPTION_SECRET_PREVIOUS` | The ENCRYPTION_SECRET before a rotation, read while the rotation runs. | a secret |  |  | npm start / helm upgrade |
+| `ENCRYPTION_SECRET_PREVIOUS_FILE` | A file that holds ENCRYPTION_SECRET_PREVIOUS, read in its place. | text |  | `encryptionSecretRotation.previousSecret.file` | npm start / helm upgrade |
 | `ONEUPTIME_SECRET_FILE` | A file that holds ONEUPTIME_SECRET, read in its place. | text |  |  | npm start / helm upgrade |
 | `REGISTER_PROBE_KEY_FILE` | A file that holds REGISTER_PROBE_KEY, read in its place. | text |  |  | npm start / helm upgrade |
 | `VALKEY_PASSWORD_FILE` | A file that holds VALKEY_PASSWORD, read in its place. | text |  |  | npm start / helm upgrade |
@@ -459,6 +460,8 @@ Op Kubernetes wordt een instelling die voor verschillende delen van OneUptime an
 | `GLOBAL_PROBE_1_HTTPS_PROXY_URL` |  | text |  | `probes.one.proxy.httpsProxyUrl` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_NO_PROXY` |  | text |  | `probes.one.proxy.noProxy` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_PROXY_URL` |  | text |  | `probes.one.proxy.httpProxyUrl`, `probes.one.proxy.httpsProxyUrl` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE` | Whether this probe holds the results of failed checks of public addresses while it has lost the internet access it had. | true or false | `true` | `probes.one.holdResultsWhenOffline` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SEND_RECENT_LOGS` | Whether this probe sends its recent warnings, errors, connection failures and startup settings with its check-ins, for the Admin Dashboard to show. | true or false | `true` | `probes.one.sendRecentLogs` | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_NAME` | A second global probe. | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_DESCRIPTION` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_MONITORING_WORKERS` |  | text |  |  | npm start / helm upgrade |
@@ -485,6 +488,8 @@ Op Kubernetes wordt een instelling die voor verschillende delen van OneUptime an
 | `GLOBAL_PROBE_2_HTTPS_PROXY_URL` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_NO_PROXY` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_PROXY_URL` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` | Whether probe-2 holds the results of failed checks of public addresses while it has lost the internet access it had. | true or false | `true` |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_SEND_RECENT_LOGS` | Whether probe-2 sends its recent warnings, errors, connection failures and startup settings with its check-ins. | true or false | `true` |  | npm start / helm upgrade |
 | `GLOBAL_RUNNER_KEY` | The bundled global Runner (the global-runner service). | a secret |  | `globalRunner.key` | npm start / helm upgrade |
 | `GLOBAL_RUNNER_REPLICAS` |  | a whole number |  | `globalRunner.replicaCount` | npm start / helm upgrade |
 | `GLOBAL_RUNNER_CONCURRENCY` |  | a whole number |  | `globalRunner.concurrency` | npm start / helm upgrade |
@@ -818,7 +823,7 @@ Op Kubernetes wordt een instelling die voor verschillende delen van OneUptime an
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` |  | a whole number |  | `incomingRequests.maxRequestsPerJob` | npm start / helm upgrade |
 | `NETWORK_DEVICE_POLL_FETCH_LIMIT` | The most NetworkDevices one probe is handed per fetch. | a whole number |  | `app.networkDevicePollFetchLimit` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_BATCH_ROWS` | Fan-in telemetry writer (per container). | a whole number, 1 or more | `100000` | `app.telemetryFanInMaxBatchRows`, `worker.telemetryFanInMaxBatchRows`, `telemetryWriter.telemetryFanInMaxBatchRows` | npm start / helm upgrade |
-| `TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY` | Per-table override for session replay chunks. | a whole number, 1 or more | `2000` | extraEnv | npm start / helm upgrade |
+| `TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY` | Per-table override for session replay chunks. | a whole number, 1 or more | `2000` | `app.telemetryFanInMaxBatchRowsSessionReplay`, `worker.telemetryFanInMaxBatchRowsSessionReplay`, `telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_WAIT_MS` | Longest a buffered row waits (in ms) before its table is flushed anyway. | a whole number of milliseconds, 1 or more | `5000` | `app.telemetryFanInMaxWaitMs`, `worker.telemetryFanInMaxWaitMs`, `telemetryWriter.telemetryFanInMaxWaitMs` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` | Max simultaneous ClickHouse INSERTs per container. | a whole number, 1 or more | `4` | `app.telemetryFanInMaxConcurrentInserts`, `worker.telemetryFanInMaxConcurrentInserts`, `telemetryWriter.telemetryFanInMaxConcurrentInserts` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_PENDING_ROWS` | Backpressure cap. | a whole number, 1 or more | `200000` | `app.telemetryFanInMaxPendingRows`, `worker.telemetryFanInMaxPendingRows`, `telemetryWriter.telemetryFanInMaxPendingRows` | npm start / helm upgrade |
@@ -892,8 +897,8 @@ Op Kubernetes wordt een instelling die voor verschillende delen van OneUptime an
 | `TELEMETRY_EXCEPTION_UPSERT_MAX_PENDING` |  | text |  |  | npm start / helm upgrade |
 | `TELEMETRY_FANIN_HOLD_MAX_MS` |  | a whole number of milliseconds, 0 or more | `3600000` |  | npm start / helm upgrade |
 | `TELEMETRY_FANIN_HOLD_RETRY_MAX_DELAY_MS` |  | a whole number of milliseconds, 1 or more | `60000` |  | npm start / helm upgrade |
-| `TELEMETRY_FANIN_MAX_BATCH_BYTES` |  | a whole number, 1 or more | `33554432` |  | npm start / helm upgrade |
-| `TELEMETRY_FANIN_MAX_PENDING_BYTES` |  | a whole number, 1 or more | `134217728` |  | npm start / helm upgrade |
+| `TELEMETRY_FANIN_MAX_BATCH_BYTES` | Estimated byte ceiling per ClickHouse fan-in batch, paired with TELEMETRY_FANIN_MAX_BATCH_ROWS. | a whole number, 1 or more | `33554432` | `app.telemetryFanInMaxBatchBytes`, `worker.telemetryFanInMaxBatchBytes`, `telemetryWriter.telemetryFanInMaxBatchBytes` | npm start / helm upgrade |
+| `TELEMETRY_FANIN_MAX_PENDING_BYTES` | Estimated byte cap for buffered and in-flight fan-in rows per container, paired with TELEMETRY_FANIN_MAX_PENDING_ROWS. | a whole number, 1 or more | `134217728` | `app.telemetryFanInMaxPendingBytes`, `worker.telemetryFanInMaxPendingBytes`, `telemetryWriter.telemetryFanInMaxPendingBytes` | npm start / helm upgrade |
 | `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
 | `TELEMETRY_LOG_FLUSH_BATCH_SIZE` |  | a whole number, 1 or more | `1000` |  | npm start / helm upgrade |
 | `TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT` |  | true or false | `false` |  | npm start / helm upgrade |

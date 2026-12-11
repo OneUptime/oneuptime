@@ -178,7 +178,7 @@ OneUptime 讀取 Pod 中繼資料、標籤、映像檔、宣告的連接埠，�
 
 每 5 分鐘，每個已連線的 Docker 或 Podman 主機上的容器會以同樣的方式依映像檔分類，然後依其名稱以及 Compose、Swarm 和 Testcontainers 標籤分組和篩選，從不依它們執行的命令（請參閱下文）。同一個 Compose 服務（依 Compose 的專案和服務標籤）或同一個 Swarm 服務的容器是一個有多個成員的資料庫，其工作負載就是該服務（`Compose service/<project>-<service>`、`Swarm service/<service>`）。其他任何容器都以其確切名稱（`Container/<name>`）成為單獨的資料庫，因此 `redis-6379` 和 `redis-6380` 仍是兩個。Testcontainers、`docker compose run` 一次性執行、kubelet 在 Docker 節點上執行的容器（Kubernetes 偵測會把它們當作 Pod 找到）以及執行不到 10 分鐘的容器，永遠不會成為資料庫。容器的存在時間就是它的執行時間，因此已經執行了這麼久的容器會在安裝代理程式後的第一次執行中成為資料庫。**執行個體** 計算正在執行的容器，每個容器的頁面都會連結回它的資料庫（**Open database**）。以同一名稱註冊了兩次的主機只讀取一次，使用最近看到的那次註冊。
 
-一旦代理程式的 `otel-collector-config.yaml` 複製了這些標籤（`container_labels_to_metric_labels`），代理程式就會隨每個容器的指標一起傳送它們。舊版 Docker 或 Podman 代理程式不會這樣做：請更新它，否則每個容器都會成為單獨的資料庫，包括 Testcontainers 執行和一次性執行。
+一旦代理程式的 `otel-collector-config.yaml` 複製了這些標籤（`container_labels_to_resource_attributes`），代理程式就會隨每個容器的指標一起傳送它們。舊版 Docker 或 Podman 代理程式不會這樣做：請更新它，否則每個容器都會成為單獨的資料庫，包括 Testcontainers 執行和一次性執行。
 
 與 Kubernetes 不同，容器的命令列從不讀取（代理程式不會傳送它，因為其中可能含有祕密），因此以資料庫映像檔長時間執行的用戶端或偵錯容器（`sleep infinity`、`psql` 或 `redis-cli` 迴圈）在執行 10 分鐘後就會成為資料庫。封存它即可將其移除：由人員封存的資料庫會保持封存狀態。如果不管它，它會在容器停止 7 天後被 [自動封存](#生命週期封存和保留)。
 
@@ -431,7 +431,7 @@ sudo systemctl enable --now oneuptime-database-agent
 
 ## AI 代理程式
 
-Database Agent 的 `docker-compose.yml` 也會執行 **資料庫 AI 代理程式**，也就是 `oneuptime-database-ai-agent` 服務（映像檔 `oneuptime/resource-ai-agent:release`）。當 OneUptime AI 調查此資料庫上的事件或警示時，它會向代理程式要求診斷資訊（`db sessions --limit 20`、`db long-queries --min-seconds 30`、`db locks`、`db replication`、`db settings work_mem`），並且只在你允許時套用修正：取消一個正在執行的查詢或結束一個工作階段。`db` 不是 SQL：每個命令都是固定目錄中的一個作業，由代理程式透過引擎自己的驅動程式在唯讀工作階段中執行，每個陳述式都有時間限制。OneUptime AI 從不撰寫 SQL、Redis 命令或 MongoDB shell 程式碼，傳回的查詢文字中每個常值都會被取代為 `?`。
+Database Agent 的 `docker-compose.yml` 也會執行 **資料庫 AI 代理程式**，也就是 `oneuptime-database-ai-agent` 服務（映像檔 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`）。當 OneUptime AI 調查此資料庫上的事件或警示時，它會向代理程式要求診斷資訊（`db sessions --limit 20`、`db long-queries --min-seconds 30`、`db locks`、`db replication`、`db settings work_mem`），並且只在你允許時套用修正：取消一個正在執行的查詢或結束一個工作階段。`db` 不是 SQL：每個命令都是固定目錄中的一個作業，由代理程式透過引擎自己的驅動程式在唯讀工作階段中執行，每個陳述式都有時間限制。OneUptime AI 從不撰寫 SQL、Redis 命令或 MongoDB shell 程式碼，傳回的查詢文字中每個常值都會被取代為 `?`。
 
 - **AI 調查預設為開啟。** 代理程式連線後，OneUptime AI 會用它來調查此資料庫上的事件和警示，資料庫的 **概覽** 會顯示代理程式的狀態。若要停止，請在代理程式執行的位置設定 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理程式頁面上 **AI 可以執行的操作** 下的 **變更** 會顯示方法），或不安裝代理程式。
 - 它支援 PostgreSQL、MySQL（以及 MariaDB 和 Percona Server）、Redis（以及 Valkey、KeyDB 和 Dragonfly）和 MongoDB。對於 SQL Server、Oracle、Elasticsearch / OpenSearch 和 Memcached，它不執行任何東西，並在資料庫的 **人工智慧 → AI 代理程式** 頁面上說明這一點。

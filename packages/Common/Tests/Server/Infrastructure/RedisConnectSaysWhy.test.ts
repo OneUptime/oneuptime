@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import { Mock } from "jest-mock";
+import type GracefulShutdown from "../../../Server/Utils/GracefulShutdown";
+import type logger from "../../../Server/Utils/Logger";
+import type Sleep from "../../../Types/Sleep";
 
 /*
  * #12920: with a wrong VALKEY_PASSWORD the App logged "Connection is
@@ -105,7 +108,7 @@ interface Loaded {
     reset: () => void;
   };
   lines: { error: Array<string>; warn: Array<string>; info: Array<string> };
-  sleep: jest.Mock;
+  sleep: jest.Spied<typeof Sleep.sleep>;
 }
 
 const originalEnv: NodeJS.ProcessEnv = { ...process.env };
@@ -131,48 +134,42 @@ async function load(): Promise<Loaded> {
   const waitModule: { default: Loaded["DatastoreWait"] } = (await import(
     "../../../Server/Infrastructure/DatastoreWait"
   )) as unknown as { default: Loaded["DatastoreWait"] };
-  const loggerModule: {
-    default: Record<"debug" | "info" | "warn" | "error", unknown>;
-  } = (await import("../../../Server/Utils/Logger")) as unknown as {
-    default: Record<"debug" | "info" | "warn" | "error", unknown>;
-  };
-  const sleepModule: { default: { sleep: unknown } } = (await import(
+  const loggerModule: { default: typeof logger } = await import(
+    "../../../Server/Utils/Logger"
+  );
+  const sleepModule: { default: typeof Sleep } = await import(
     "../../../Types/Sleep"
-  )) as unknown as { default: { sleep: unknown } };
-  const gracefulShutdownModule: { default: { registerHandler: unknown } } =
-    (await import("../../../Server/Utils/GracefulShutdown")) as unknown as {
-      default: { registerHandler: unknown };
-    };
+  );
+  const gracefulShutdownModule: { default: typeof GracefulShutdown } =
+    await import("../../../Server/Utils/GracefulShutdown");
 
   const lines: Loaded["lines"] = { error: [], warn: [], info: [] };
 
-  jest
-    .spyOn(loggerModule.default as never, "debug" as never)
-    .mockImplementation((() => {
-      return undefined;
-    }) as never);
+  jest.spyOn(loggerModule.default, "debug").mockImplementation(() => {
+    return undefined;
+  });
 
   for (const level of ["error", "warn", "info"] as const) {
     jest
-      .spyOn(loggerModule.default as never, level as never)
-      .mockImplementation(((message: unknown) => {
+      .spyOn(loggerModule.default, level)
+      .mockImplementation((message: unknown) => {
         lines[level].push(
           message instanceof Error ? `Error: ${message.message}` : `${message}`,
         );
-      }) as never);
+      });
   }
 
   jest
-    .spyOn(gracefulShutdownModule.default as never, "registerHandler" as never)
-    .mockImplementation((() => {
+    .spyOn(gracefulShutdownModule.default, "registerHandler")
+    .mockImplementation(() => {
       return undefined;
-    }) as never);
+    });
 
-  const sleep: jest.Mock = jest
-    .spyOn(sleepModule.default as never, "sleep" as never)
-    .mockImplementation((async () => {
+  const sleep: jest.Spied<typeof Sleep.sleep> = jest
+    .spyOn(sleepModule.default, "sleep")
+    .mockImplementation(async () => {
       return undefined;
-    }) as never) as unknown as jest.Mock;
+    });
 
   return {
     Redis: redisModule.default,

@@ -6,7 +6,7 @@ import { FindingRow } from "./InstallationHealthSummary";
 import {
   NETWORK_CHECK_API_ROUTE,
   NETWORK_CHECK_COPY,
-} from "./NetworkCheckCard";
+} from "./NetworkCheckWords";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
@@ -327,7 +327,11 @@ export const NetworkRow: FunctionComponent<{
           className="rounded-md border border-gray-200"
           data-testid="network-row-finding"
         >
-          <FindingRow finding={row.finding} />
+          {/*
+           * Under the check it is about, whose fix is what the row is read
+           * for: open from the start (#13560).
+           */}
+          <FindingRow finding={row.finding} isFoldOpen={true} />
         </ul>
       ) : (
         <></>

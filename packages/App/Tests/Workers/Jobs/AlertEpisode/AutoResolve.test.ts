@@ -72,6 +72,7 @@ jest.mock("Common/Server/Services/AlertEpisodeService", () => {
       findBy: jest.fn(),
       updateOneById: jest.fn(),
       resolveEpisode: jest.fn(),
+      acknowledgeEpisode: jest.fn(),
     },
   };
 });
@@ -111,7 +112,10 @@ import EpisodeMembershipLock, {
   EpisodeMembershipLockKind,
 } from "Common/Server/Utils/Episode/EpisodeMembershipLock";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
-import { EPISODE_RESOLVED_ALL_ALERTS_RESOLVED } from "Common/Utils/Monitor/StatusChangeNotes";
+import {
+  EPISODE_ACKNOWLEDGED_ALL_ALERTS_ACKNOWLEDGED,
+  EPISODE_RESOLVED_ALL_ALERTS_RESOLVED,
+} from "Common/Utils/Monitor/StatusChangeNotes";
 import { ALERT_EPISODE_AUTO_RESOLVE } from "../../../../FeatureSet/Workers/Jobs/AlertEpisode/AutoResolve";
 import {
   AutoResolveEpisode,
@@ -127,10 +131,12 @@ const episodeService: {
   findBy: jest.Mock;
   updateOneById: jest.Mock;
   resolveEpisode: jest.Mock;
+  acknowledgeEpisode: jest.Mock;
 } = AlertEpisodeService as unknown as {
   findBy: jest.Mock;
   updateOneById: jest.Mock;
   resolveEpisode: jest.Mock;
+  acknowledgeEpisode: jest.Mock;
 };
 const memberService: { getAlertsInEpisode: jest.Mock } =
   AlertEpisodeMemberService as unknown as { getAlertsInEpisode: jest.Mock };
@@ -219,6 +225,8 @@ describe("AlertEpisode:AutoResolve", () => {
         "_id",
         "alertGroupingRuleId",
         "allAlertsResolvedAt",
+        "currentAlertStateId",
+        "isFlapping",
         "projectId",
       ]);
     }
@@ -246,6 +254,8 @@ describe("AlertEpisode:AutoResolve", () => {
         projectId: PROJECT_ID,
         groupingRuleId: RULE_ID,
         allMembersResolvedAt: new Date("2026-11-14T09:00:00.000Z"),
+        currentStateId: null,
+        isFlapping: false,
       },
     ]);
   });
@@ -254,6 +264,8 @@ describe("AlertEpisode:AutoResolve", () => {
     const rule: AlertGroupingRule = new AlertGroupingRule(RULE_ID);
     rule.enableResolveDelay = true;
     rule.resolveDelayMinutes = 15;
+    rule.enableFlappingDetection = true;
+    rule.flappingCooldownMinutes = 20;
     ruleService.findBy.mockResolvedValue([rule]);
 
     const rules: Map<string, AutoResolveRule> =
@@ -261,6 +273,8 @@ describe("AlertEpisode:AutoResolve", () => {
     expect(rules.get(RULE_ID.toString())).toEqual({
       enableResolveDelay: true,
       resolveDelayMinutes: 15,
+      enableFlappingDetection: true,
+      flappingCooldownMinutes: 20,
     });
     expect(ruleService.findBy).toHaveBeenCalledTimes(1);
 
@@ -281,7 +295,13 @@ describe("AlertEpisode:AutoResolve", () => {
           }
         ).select,
       ).sort(),
-    ).toEqual(["_id", "isResolvedState", "order", "projectId"]);
+    ).toEqual([
+      "_id",
+      "isAcknowledgedState",
+      "isResolvedState",
+      "order",
+      "projectId",
+    ]);
   });
 
   test("counts members with one aggregate query over the alert tables", async () => {
@@ -317,6 +337,7 @@ describe("AlertEpisode:AutoResolve", () => {
       at: null,
     });
     await ALERT_EPISODE_AUTO_RESOLVE.resolveEpisode(EPISODE_ID);
+    await ALERT_EPISODE_AUTO_RESOLVE.acknowledgeEpisode!(EPISODE_ID);
 
     expect(episodeService.updateOneById.mock.calls).toEqual([
       [
@@ -340,6 +361,12 @@ describe("AlertEpisode:AutoResolve", () => {
       undefined,
       false,
       EPISODE_RESOLVED_ALL_ALERTS_RESOLVED,
+    );
+    expect(episodeService.acknowledgeEpisode).toHaveBeenCalledWith(
+      EPISODE_ID,
+      undefined,
+      false,
+      EPISODE_ACKNOWLEDGED_ALL_ALERTS_ACKNOWLEDGED,
     );
   });
 
@@ -366,6 +393,7 @@ describe("AlertEpisode:AutoResolve", () => {
       false,
       EPISODE_RESOLVED_ALL_ALERTS_RESOLVED,
     );
+    expect(episodeService.acknowledgeEpisode).not.toHaveBeenCalled();
     /*
      * The page's count, then the episode's own, again, holding its
      * membership lock just before its resolve (#13294).
@@ -374,6 +402,7 @@ describe("AlertEpisode:AutoResolve", () => {
     expect(mockMemberQuery.mock.calls[1]![1]).toEqual([
       [EPISODE_ID.toString()],
       [3],
+      [0],
     ]);
     // THE regressions removed: a member read and an alert read per episode.
     expect(memberService.getAlertsInEpisode).not.toHaveBeenCalled();
@@ -397,6 +426,7 @@ describe("AlertEpisode:AutoResolve", () => {
         EPISODE_ID,
         async (): Promise<string> => {
           await ALERT_EPISODE_AUTO_RESOLVE.resolveEpisode(EPISODE_ID);
+          await ALERT_EPISODE_AUTO_RESOLVE.acknowledgeEpisode!(EPISODE_ID);
           return "resolved";
         },
       );
@@ -410,6 +440,48 @@ describe("AlertEpisode:AutoResolve", () => {
     } finally {
       run.mockRestore();
     }
+  });
+
+  test("holds a flapping episode open until its rule's flapping cooldown elapses", async () => {
+    const episode: AlertEpisode = new AlertEpisode(EPISODE_ID);
+    episode.projectId = PROJECT_ID;
+    episode.alertGroupingRuleId = RULE_ID;
+    episode.isFlapping = true;
+    // Resolved 5 minutes ago: past resolveDelayMinutes (2), but still inside flappingCooldownMinutes (20)
+    episode.allAlertsResolvedAt = new Date(Date.now() - 5 * 60 * 1000);
+    episodeService.findBy.mockResolvedValue([episode]);
+
+    const rule: AlertGroupingRule = new AlertGroupingRule(RULE_ID);
+    rule.enableResolveDelay = true;
+    rule.resolveDelayMinutes = 2;
+    rule.enableFlappingDetection = true;
+    rule.flappingCooldownMinutes = 20;
+    ruleService.findBy.mockResolvedValue([rule]);
+
+    const resolved: AlertState = new AlertState();
+    resolved.projectId = PROJECT_ID;
+    resolved.order = 3;
+    resolved.isResolvedState = true;
+    stateService.findBy.mockResolvedValue([resolved]);
+
+    mockMemberQuery.mockResolvedValue([
+      { episodeId: EPISODE_ID.toString(), memberCount: 3, unresolvedCount: 0 },
+    ]);
+
+    await mockCapturedJobs[JOB_NAME]!.run();
+
+    expect(episodeService.resolveEpisode).not.toHaveBeenCalled();
+
+    // Once past the 20-minute flapping cooldown, it resolves cleanly
+    episode.allAlertsResolvedAt = new Date(Date.now() - 25 * 60 * 1000);
+    await mockCapturedJobs[JOB_NAME]!.run();
+
+    expect(episodeService.resolveEpisode).toHaveBeenCalledWith(
+      EPISODE_ID,
+      undefined,
+      false,
+      EPISODE_RESOLVED_ALL_ALERTS_RESOLVED,
+    );
   });
 
   test("a run that fails is logged, and fails the job: the next minute tries again", async () => {

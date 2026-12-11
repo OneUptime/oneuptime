@@ -42,7 +42,7 @@ El monitoreo de costos está desactivado por defecto. Actívalo con una actualiz
 ### Actualiza el agente
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.enabled=true
@@ -72,7 +72,7 @@ El agente de costos detecta tu motor y lo lee en lugar del OpenCost incluido, as
 La vista general del clúster nombra entonces tu motor y dice que el OpenCost incluido no hace falta. Deja de ejecutarlo:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.engine.url=auto

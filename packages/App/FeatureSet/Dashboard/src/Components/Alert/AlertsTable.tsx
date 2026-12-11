@@ -31,6 +31,7 @@ import useBulkIncidentLinkActions from "./BulkIncidentLinkActions";
 import useBulkAddToEpisodeActions from "../EpisodeMembers/BulkAddToEpisodeActions";
 import { ALERT_EPISODE_MEMBER_KIND } from "../EpisodeMembers/EpisodeMemberKinds";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Query from "Common/Types/BaseDatabase/Query";
@@ -44,7 +45,11 @@ import AlertState from "Common/Models/DatabaseModels/AlertState";
 import AlertStateUtil from "../../Utils/AlertState";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import buildAffectedResourcesFacet from "../AffectedResources/buildAffectedResourcesFacet";
-import { getAffectedResourcesExportValue } from "../AffectedResources/AffectedResourceNames";
+import {
+  getAffectedResourcesExportValue,
+  getPreferredAffectedResourceKeys,
+  hasConcreteAffectedResources,
+} from "../AffectedResources/AffectedResourceNames";
 import OwnersCell from "../ResourceOwners/OwnersCell";
 import useResourceOwners, {
   ResourceFacet,
@@ -55,6 +60,8 @@ import {
   FilterOperator,
 } from "../ResourceOwners/FilterChipDropdown";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import IsNull from "Common/Types/BaseDatabase/IsNull";
+import NotNull from "Common/Types/BaseDatabase/NotNull";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -89,6 +96,8 @@ import {
 } from "../CreateFromRecord/CreateFromRecord";
 import { getRouteWithComposerOpen } from "../EventNotes/EventNotesUtil";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import TableDate from "Common/UI/Components/Table/TableDate";
+import { getResolvedAtShown } from "../../Utils/EventDuration";
 import { ACTIVE_QUEUE_POLL_INTERVAL_IN_MS } from "Common/UI/Components/ModelTable/LiveRows";
 import { ALERTS_LIST_URL_STATE_KEY } from "../../Utils/ListUrlStateKeys";
 
@@ -132,20 +141,41 @@ export interface ComponentProps {
  */
 export const ALERTS_AFFECTED_RESOURCES_COLUMN_ID: string = "affected-resources";
 
+/*
+ * The Episode chip's two choices (#13515): an alert in an episode, or in
+ * none. They are OneUptime's words, not a record's name, so the chip draws
+ * them in the reader's language wherever it shows them (translatesLabel) and
+ * they follow a change of language.
+ */
+const ALERT_EPISODE_FACET_OPTIONS: Array<FilterChipDropdownOption> = [
+  {
+    value: "grouped",
+    label: translationKey("In an episode"),
+    translatesLabel: true,
+  },
+  {
+    value: "ungrouped",
+    label: translationKey("Not in an episode"),
+    translatesLabel: true,
+  },
+];
+
 type GetAlertAffectedResourcesFunction = (
   alert: Alert,
 ) => AffectedResourcesCellProps;
 
 /*
  * What an alert's Affected Resources names, for its cell and its CSV alike:
- * the monitor the alert is about first, as on the overview's Affected
- * Resources card, then everything else linked to it.
+ * concrete affected resources (hosts, network devices, clusters, databases,
+ * cloud resources, services, SLOs) when any are linked — omitting the
+ * triggering monitor so single-CI alerts don't look duplicated beside their
+ * monitor — and falling back to the alert's monitor when no concrete resource
+ * is linked (standalone Website, API, Ping or Synthetic monitors).
  */
 export const getAlertAffectedResources: GetAlertAffectedResourcesFunction = (
   alert: Alert,
 ): AffectedResourcesCellProps => {
   return {
-    monitors: alert.monitor ? [alert.monitor] : [],
     hosts: alert.hosts || [],
     networkDevices: alert.networkDevices || [],
     kubernetesClusters: alert.kubernetesClusters || [],
@@ -163,6 +193,10 @@ export const getAlertAffectedResources: GetAlertAffectedResourcesFunction = (
     cloudResources: alert.cloudResources || [],
     services: alert.services || [],
     serviceLevelObjectives: alert.serviceLevelObjectives || [],
+    monitors:
+      !hasConcreteAffectedResources(alert) && alert.monitor
+        ? [alert.monitor]
+        : [],
   };
 };
 
@@ -526,6 +560,43 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
       includeCloudResource: true,
       includeNetworkDevice: true,
     }),
+    {
+      key: "alertEpisodeMembership",
+      queryField: "alertEpisodeId",
+      label: "Episode",
+      icon: IconProp.Layers,
+      isMultiSelect: false,
+      // In an episode or in none: there is no "is not" or "is empty" to ask.
+      supportedOperators: ["is"],
+      loadOptions: async (): Promise<Array<FilterChipDropdownOption>> => {
+        return ALERT_EPISODE_FACET_OPTIONS;
+      },
+      resolveOptions: async (
+        _projectId: ObjectID,
+        values: Array<string>,
+      ): Promise<Array<FilterChipDropdownOption>> => {
+        return ALERT_EPISODE_FACET_OPTIONS.filter(
+          (option: FilterChipDropdownOption): boolean => {
+            return values.includes(option.value);
+          },
+        );
+      },
+      toQueryValue: (
+        values: Array<string>,
+        operator: FilterOperator,
+      ): unknown => {
+        if (operator !== "is" || values.length !== 1) {
+          return undefined;
+        }
+        if (values[0] === "grouped") {
+          return new NotNull();
+        }
+        if (values[0] === "ungrouped") {
+          return new IsNull();
+        }
+        return undefined;
+      },
+    },
   ];
 
   /*
@@ -562,6 +633,9 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
     extraFacets: [...alertExtraFacets, ...customFieldFacets],
     areFacetsLoading: areCustomFieldFacetsLoading,
   });
+
+  const preferredAffectedResourceKeys: Array<string> =
+    getPreferredAffectedResourceKeys(facetSaveState);
 
   /*
    * Assign to Me and Add Owner in each row's ⋯ menu, and Assign to Me in
@@ -745,6 +819,14 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
         selectMoreFields={{
           alertNumberWithPrefix: true,
           isPrivate: true,
+          alertEpisodeId: true,
+          alertEpisode: {
+            _id: true,
+            episodeNumber: true,
+            episodeNumberWithPrefix: true,
+            title: true,
+            isFlapping: true,
+          },
           /*
            * The Affected Resources column lists several M2M relations under one
            * `field` block, but BaseModelTable only auto-selects the FIRST key
@@ -1059,10 +1141,10 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
                 projectId: true,
               },
               /*
-               * The monitor the alert is about, listed first, as on the
-               * overview's Affected Resources card. The list has no Monitor
-               * column: this is where a row names its monitor. A secondary
-               * key, so hosts stays the column's primary field; the table's
+               * The monitor the alert is about, used as fallback in Affected
+               * Resources when no concrete infrastructure, service or SLO is
+               * linked. The list has no Monitor column. Declared as a secondary
+               * key so hosts stays the column's primary field; the table's
                * relation select asks for it on every read
                * (getRelationSelectFromColumns).
                */
@@ -1077,7 +1159,10 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
 
             getElement: (item: Alert): ReactElement => {
               return (
-                <AffectedResourcesCell {...getAlertAffectedResources(item)} />
+                <AffectedResourcesCell
+                  {...getAlertAffectedResources(item)}
+                  preferredResourceKeys={preferredAffectedResourceKeys}
+                />
               );
             },
             /*
@@ -1097,6 +1182,48 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
             title: "Created",
             type: FieldType.DateTime,
             hideOnMobile: true,
+          },
+          {
+            /*
+             * When it was resolved (#13650): the start of its run of resolved
+             * states, read with its Duration's, so it costs no request of its
+             * own. Off until someone switches it on under Columns, so the
+             * list is as wide as it was; then under when it was created
+             * where the list folds. Not a field of the alert, so not sorted
+             * by, and not exported: an export can hold every page's rows, and
+             * these times are read for this page's alone. A date, kept whole
+             * as Created's is: never cut short in a column of its own, and
+             * on one line under Created's - "Resolved" before it, or above it
+             * where the two do not fit on one.
+             */
+            id: "resolvedAt",
+            field: {
+              createdAt: true,
+            },
+            title: "Resolved",
+            type: FieldType.DateTime,
+            isHiddenByDefault: true,
+            disableSort: true,
+            disableCsvExport: true,
+            hideBelowLargeScreen: true,
+            foldInto: "createdAt",
+            showTitleWhenFolded: true,
+            getElement: (item: Alert): ReactElement => {
+              const alertId: string = item.id?.toString() || "";
+              const resolvedAt: Date | undefined = getResolvedAtShown({
+                isResolved: isAlertResolved(item),
+                isLoading: isLoadingAlertDurations,
+                resolvedAt: alertId ? resolvedAtByAlertId[alertId] : undefined,
+              });
+
+              return resolvedAt ? (
+                <span className="whitespace-nowrap">
+                  <TableDate value={resolvedAt} />
+                </span>
+              ) : (
+                <TableEmptyValue />
+              );
+            },
           },
           {
             field: {
@@ -1129,6 +1256,69 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
                   endDate={isResolved ? resolvedAt : undefined}
                   isCompact={true}
                 />
+              );
+            },
+          },
+          {
+            field: {
+              alertEpisode: {
+                _id: true,
+                episodeNumber: true,
+                episodeNumberWithPrefix: true,
+                title: true,
+                isFlapping: true,
+              },
+            },
+            title: "Episode",
+            type: FieldType.Entity,
+            hideOnMobile: true,
+            hideBelowLargeScreen: true,
+            foldInto: "title",
+            getElement: (item: Alert): ReactElement => {
+              if (!item.alertEpisode || !item.alertEpisode._id) {
+                return <TableEmptyValue />;
+              }
+
+              const episodeLabel: string =
+                item.alertEpisode.episodeNumberWithPrefix ||
+                (item.alertEpisode.episodeNumber
+                  ? `#${item.alertEpisode.episodeNumber}`
+                  : item.alertEpisode.title || "Episode");
+
+              return (
+                <span className="inline-flex flex-wrap items-center gap-1.5">
+                  <AppLink
+                    className="text-indigo-600 hover:underline font-medium"
+                    to={RouteUtil.populateRouteParams(
+                      RouteMap[PageMap.ALERT_EPISODE_VIEW] as Route,
+                      {
+                        modelId: new ObjectID(item.alertEpisode._id as string),
+                      },
+                    )}
+                  >
+                    <span>{episodeLabel}</span>
+                  </AppLink>
+                  {item.alertEpisode.isFlapping === true ? (
+                    <Pill
+                      isMinimal={true}
+                      tone={PillTone.Warning}
+                      text="Flapping"
+                    />
+                  ) : (
+                    <></>
+                  )}
+                </span>
+              );
+            },
+            getExportValue: (item: Alert): string => {
+              if (!item.alertEpisode) {
+                return "";
+              }
+              return (
+                item.alertEpisode.episodeNumberWithPrefix ||
+                (item.alertEpisode.episodeNumber
+                  ? `#${item.alertEpisode.episodeNumber}`
+                  : item.alertEpisode.title || "")
               );
             },
           },

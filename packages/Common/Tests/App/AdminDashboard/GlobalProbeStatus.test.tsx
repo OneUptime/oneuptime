@@ -14,9 +14,8 @@ import GlobalProbeStatusElement, {
   getGlobalProbeBehindBy,
   getGlobalProbeStatus,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Components/Probe/GlobalProbeStatus";
-import { getGlobalProbeDisplayVersion } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Probes";
+import { toProbe } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Fleet";
 import Probe from "../../../Models/DatabaseModels/Probe";
-import Version from "../../../Types/Version";
 import {
   BEHIND_AFTER_MS,
   ProbeBehindBy,
@@ -219,57 +218,77 @@ describe("a global probe's status", () => {
   });
 });
 
-describe("OneUptime Health > Global Probes and Settings > Global Probes", () => {
-  const pages: Array<string> = [
-    "Pages/Health/Probes.tsx",
-    "Pages/Settings/Probes/Index.tsx",
-  ];
-
-  test.each(pages)(
-    "%s draws the shared status and reads what it needs to say Behind",
-    (page: string) => {
-      const source: string = fs.readFileSync(path.join(ADMIN, page), "utf8");
-
-      expect(source).toContain("<GlobalProbeStatusElement probe={item} />");
-      expect(source).toMatch(/selectMoreFields=\{\{[^}]*checksLateSince: true/);
-      expect(source).toMatch(
-        /selectMoreFields=\{\{[^}]*checksLastLateAt: true/,
-      );
-      // Connected is no longer worked out on the page itself.
-      expect(source).not.toContain("getNumberOfMinutesBetweenDates");
-    },
-  );
-
-  test("Pages/Health/Probes.tsx displays reportedVersion instead of static probeVersion 1.0.0 (#12026)", () => {
+/*
+ * Settings > Global Probes draws the shared status in its table of the
+ * probes; OneUptime Health > Global Probes, in the fleet's (#13563), from
+ * what each row of it holds.
+ */
+describe("Settings > Global Probes, and the fleet on OneUptime Health > Global Probes", () => {
+  test("Settings > Global Probes draws the shared status and reads what it needs to say Behind", () => {
     const source: string = fs.readFileSync(
-      path.join(ADMIN, "Pages/Health/Probes.tsx"),
+      path.join(ADMIN, "Pages/Settings/Probes/Index.tsx"),
       "utf8",
     );
 
-    expect(source).toMatch(/field:\s*\{\s*reportedVersion:\s*true/);
-    expect(source).toMatch(/selectMoreFields=\{\{[^}]*probeVersion: true/);
+    expect(source).toContain("<GlobalProbeStatusElement probe={item} />");
+    expect(source).toMatch(/selectMoreFields=\{\{[^}]*checksLateSince: true/);
+    expect(source).toMatch(/selectMoreFields=\{\{[^}]*checksLastLateAt: true/);
+    // Connected is no longer worked out on the page itself.
+    expect(source).not.toContain("getNumberOfMinutesBetweenDates");
+  });
 
-    // Reported version wins over default 1.0.0 probeVersion.
-    const reported: Probe = new Probe();
-    reported.probeVersion = new Version("1.0.0");
-    reported.reportedVersion = "v18.2.1";
-    expect(getGlobalProbeDisplayVersion(reported)).toBe("18.2.1");
+  test("the fleet draws the shared status from its row, which holds every time the status is read from", () => {
+    const source: string = fs.readFileSync(
+      path.join(ADMIN, "Pages/Health/Fleet.tsx"),
+      "utf8",
+    );
 
-    // Non-semver reported build (e.g. "unknown") is shown as reported.
-    const devBuild: Probe = new Probe();
-    devBuild.probeVersion = new Version("1.0.0");
-    devBuild.reportedVersion = "unknown";
-    expect(getGlobalProbeDisplayVersion(devBuild)).toBe("unknown");
+    expect(source).toContain(
+      "<GlobalProbeStatusElement probe={toProbe(probe)} />",
+    );
+    expect(source).not.toContain("getNumberOfMinutesBetweenDates");
 
-    // Empty/whitespace reportedVersion falls back to probeVersion.
-    const legacy: Probe = new Probe();
-    legacy.probeVersion = new Version("1.0.0");
-    legacy.reportedVersion = "   ";
-    expect(getGlobalProbeDisplayVersion(legacy)).toBe("1.0.0");
+    // Behind on its monitors and on its devices, each with how far.
+    const times: Record<string, Date> = {
+      lastAlive: new Date(NOW.getTime() - 30 * 1000),
+      checksLateSince: new Date(NOW.getTime() - 20 * MINUTE),
+      checksLastLateAt: new Date(NOW.getTime() - 30 * 1000),
+      checksLastLateDueAt: new Date(NOW.getTime() - 15 * MINUTE),
+      devicePollsLateSince: new Date(NOW.getTime() - 4 * MINUTE),
+      devicePollsLastLateAt: new Date(NOW.getTime() - 20 * 1000),
+      devicePollsLastLateDueAt: new Date(NOW.getTime() - 3 * MINUTE),
+    };
+    const drawn: Probe = toProbe({
+      id: "aaaaaaaa-0000-4000-8000-0000000000aa",
+      name: "Frankfurt",
+      lastAlive: times["lastAlive"]!.toISOString(),
+      checksLateSince: times["checksLateSince"]!.toISOString(),
+      checksLastLateAt: times["checksLastLateAt"]!.toISOString(),
+      checksLastLateDueAt: times["checksLastLateDueAt"]!.toISOString(),
+      devicePollsLateSince: times["devicePollsLateSince"]!.toISOString(),
+      devicePollsLastLateAt: times["devicePollsLastLateAt"]!.toISOString(),
+      devicePollsLastLateDueAt:
+        times["devicePollsLastLateDueAt"]!.toISOString(),
+      version: null,
+      replicaCount: 0,
+      unhealthyReplicaCount: 0,
+      load: null,
+      autoscaler: null,
+      maxReplicas: null,
+    });
 
-    // Neither set returns null (renders TableEmptyValue).
-    const empty: Probe = new Probe();
-    expect(getGlobalProbeDisplayVersion(empty)).toBeNull();
+    for (const [field, time] of Object.entries(times)) {
+      const value: unknown = (drawn as unknown as Record<string, unknown>)[
+        field
+      ];
+
+      expect([field, value instanceof Date ? value.getTime() : value]).toEqual([
+        field,
+        time.getTime(),
+      ]);
+    }
+
+    expect(getGlobalProbeStatus(drawn, NOW)).toBe(GlobalProbeStatus.Behind);
   });
 });
 
@@ -294,7 +313,7 @@ describe("a global probe behind on its network devices", () => {
     expect(getGlobalProbeStatus(once, NOW)).toBe(GlobalProbeStatus.Connected);
   });
 
-  test.each(["Pages/Health/Probes.tsx", "Pages/Settings/Probes/Index.tsx"])(
+  test.each(["Pages/Settings/Probes/Index.tsx"])(
     "%s reads what says it is behind on its devices",
     (page: string) => {
       const source: string = fs.readFileSync(path.join(ADMIN, page), "utf8");
@@ -308,7 +327,7 @@ describe("a global probe behind on its network devices", () => {
     },
   );
 
-  test.each(["Pages/Health/Probes.tsx", "Pages/Settings/Probes/Index.tsx"])(
+  test.each(["Pages/Settings/Probes/Index.tsx"])(
     "%s reads when the longest-waiting check and device poll were due: how far behind",
     (page: string) => {
       const source: string = fs.readFileSync(path.join(ADMIN, page), "utf8");

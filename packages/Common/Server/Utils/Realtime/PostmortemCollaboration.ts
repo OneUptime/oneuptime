@@ -25,6 +25,7 @@ import {
   writeAwarenessLeft,
   writeAwarenessUpdate,
 } from "./PostmortemAwareness";
+import PostmortemAwarenessOwnershipStore from "./PostmortemAwarenessOwnership";
 import ModelPermission from "../../Types/Database/Permissions/Index";
 import Query from "../../Types/Database/Query";
 import IncidentService from "../../Services/IncidentService";
@@ -135,15 +136,24 @@ export default class PostmortemCollaboration {
   >();
 
   /*
-   * The page that speaks for each awareness client, by room, on this App
-   * server: the first to speak for a client keeps it until it says it left
-   * or leaves the room. Another page naming the same client is not heard
-   * for it - it could otherwise move someone else's cursor, or say they
-   * left when its own page closes.
+   * Who speaks for each awareness client, by room, shared across App servers
+   * through Valkey (PostmortemAwarenessOwnershipStore, #12109) with local
+   * fallback when Valkey is unavailable: the first page to speak for a
+   * client keeps it until it says it left, leaves the room, or its claim
+   * expires. Another page naming the same client - on this server or
+   * another - is not heard for it.
    */
-  private static awarenessSpeakers: Map<string, Map<number, string>> = new Map<
+  private static awarenessOwnership: PostmortemAwarenessOwnershipStore | null =
+    null;
+
+  // Memberships already removed from their room, for in-flight awareness claims.
+  private static removedMemberships: WeakSet<PostmortemDocumentMembership> =
+    new WeakSet<PostmortemDocumentMembership>();
+
+  // Serializes awareness claim/release work per (roomId, socketId).
+  private static awarenessWorkQueue: Map<string, Promise<void>> = new Map<
     string,
-    Map<number, string>
+    Promise<void>
   >();
 
   private static roomDeliveries: Map<string, RoomDeliveries> = new Map<
@@ -342,11 +352,27 @@ export default class PostmortemCollaboration {
     }
 
     rooms.delete(roomId);
-    this.releaseAwarenessClients(
-      roomId,
-      socket.id,
-      Array.from(membership.awarenessClients.keys()),
+    this.removedMemberships.add(membership);
+
+    const clientIds: Array<number> = Array.from(
+      membership.awarenessClients.keys(),
     );
+    const ownership: PostmortemAwarenessOwnershipStore =
+      this.getAwarenessOwnership();
+
+    ownership.releaseLocal(roomId, socket.id, clientIds);
+
+    if (clientIds.length > 0) {
+      void this.enqueueAwarenessWork(
+        roomId,
+        socket.id,
+        async (): Promise<void> => {
+          await ownership.releaseRemote(roomId, socket.id, clientIds);
+        },
+      ).catch((error: unknown): void => {
+        logger.error(error);
+      });
+    }
 
     if (membership.awarenessClients.size > 0) {
       this.queueEvent({
@@ -468,108 +494,151 @@ export default class PostmortemCollaboration {
    * person on each set to who the page is, and sent to the others in the
    * room. Returns false for an update that is not an awareness update.
    */
-  public static applyAwareness(data: {
+  public static async applyAwareness(data: {
     socketId: string;
     membership: PostmortemDocumentMembership;
     update: Uint8Array;
-  }): boolean {
+  }): Promise<boolean> {
     const read: Array<AwarenessEntry> | null = readAwarenessUpdate(data.update);
 
     if (!read) {
       return false;
     }
 
-    // Only the clients this page speaks for: never another page's.
-    const entries: Array<AwarenessEntry> = this.claimAwarenessClients(
-      data.membership.roomId,
-      data.socketId,
-      read,
-    );
-
-    if (entries.length === 0) {
+    if (read.length === 0 || this.removedMemberships.has(data.membership)) {
       return true;
     }
 
-    for (const entry of entries) {
-      if (entry.state === null) {
-        data.membership.awarenessClients.delete(entry.clientId);
-      } else {
-        data.membership.awarenessClients.set(entry.clientId, entry.clock);
-      }
-    }
+    const ownership: PostmortemAwarenessOwnershipStore =
+      this.getAwarenessOwnership();
 
-    this.queueEvent({
-      tenantId: data.membership.tenantId,
-      incidentId: data.membership.incidentId,
-      event: {
-        kind: PostmortemDocumentEventKind.Awareness,
-        update: writeAwarenessUpdate(
-          withAwarenessPerson(entries, data.membership.person),
-        ),
-        exceptSocketId: data.socketId,
-      },
-    });
-
-    return true;
-  }
-
-  // The entries of the clients this page may speak for, claimed for it.
-  private static claimAwarenessClients(
-    roomId: string,
-    socketId: string,
-    entries: Array<AwarenessEntry>,
-  ): Array<AwarenessEntry> {
-    const speakers: Map<number, string> =
-      this.awarenessSpeakers.get(roomId) || new Map<number, string>();
-
-    const kept: Array<AwarenessEntry> = entries.filter(
-      (entry: AwarenessEntry): boolean => {
-        const speaker: string | undefined = speakers.get(entry.clientId);
-
-        if (speaker !== undefined && speaker !== socketId) {
-          return false;
+    return await this.enqueueAwarenessWork(
+      data.membership.roomId,
+      data.socketId,
+      async (): Promise<boolean> => {
+        if (this.removedMemberships.has(data.membership)) {
+          return true;
         }
 
-        if (entry.state === null) {
-          speakers.delete(entry.clientId);
-        } else {
-          speakers.set(entry.clientId, socketId);
+        // Only the clients this page speaks for: never another page's.
+        const entries: Array<AwarenessEntry> = await ownership.claim(
+          data.membership.roomId,
+          data.socketId,
+          read,
+        );
+
+        // The page left the room while its claim was on its way to Valkey.
+        if (this.removedMemberships.has(data.membership)) {
+          const claimedWhileLeaving: Array<number> = entries
+            .filter((entry: AwarenessEntry): boolean => {
+              return entry.state !== null;
+            })
+            .map((entry: AwarenessEntry): number => {
+              return entry.clientId;
+            });
+
+          if (claimedWhileLeaving.length > 0) {
+            await ownership.release(
+              data.membership.roomId,
+              data.socketId,
+              claimedWhileLeaving,
+            );
+          }
+
+          return true;
         }
+
+        const keptIds: Set<number> = new Set<number>(
+          entries.map((entry: AwarenessEntry): number => {
+            return entry.clientId;
+          }),
+        );
+
+        // Forget any client this page no longer owns so leaving does not drop the new owner's cursor.
+        for (const entry of read) {
+          if (!keptIds.has(entry.clientId)) {
+            data.membership.awarenessClients.delete(entry.clientId);
+          }
+        }
+
+        if (entries.length === 0) {
+          return true;
+        }
+
+        for (const entry of entries) {
+          if (entry.state === null) {
+            data.membership.awarenessClients.delete(entry.clientId);
+          } else {
+            data.membership.awarenessClients.set(entry.clientId, entry.clock);
+          }
+        }
+
+        this.queueEvent({
+          tenantId: data.membership.tenantId,
+          incidentId: data.membership.incidentId,
+          event: {
+            kind: PostmortemDocumentEventKind.Awareness,
+            update: writeAwarenessUpdate(
+              withAwarenessPerson(entries, data.membership.person),
+            ),
+            exceptSocketId: data.socketId,
+          },
+        });
 
         return true;
       },
     );
-
-    if (speakers.size > 0) {
-      this.awarenessSpeakers.set(roomId, speakers);
-    } else {
-      this.awarenessSpeakers.delete(roomId);
-    }
-
-    return kept;
   }
 
-  // A page that left the room speaks for none of its clients any more.
-  private static releaseAwarenessClients(
+  private static getAwarenessOwnership(): PostmortemAwarenessOwnershipStore {
+    if (!this.awarenessOwnership) {
+      this.awarenessOwnership = new PostmortemAwarenessOwnershipStore();
+    }
+
+    return this.awarenessOwnership;
+  }
+
+  private static enqueueAwarenessWork<T>(
     roomId: string,
     socketId: string,
-    clientIds: Array<number>,
-  ): void {
-    const speakers: Map<number, string> | undefined =
-      this.awarenessSpeakers.get(roomId);
+    task: () => Promise<T>,
+  ): Promise<T> {
+    const key: string = `${roomId}|${socketId}`;
+    const previous: Promise<void> | undefined =
+      this.awarenessWorkQueue.get(key);
 
-    if (!speakers) {
-      return;
-    }
+    const run: Promise<T> = previous
+      ? previous
+          .catch((): void => {
+            // Prior awareness errors are already logged and never block later updates.
+          })
+          .then(task)
+      : task();
 
-    for (const clientId of clientIds) {
-      if (speakers.get(clientId) === socketId) {
-        speakers.delete(clientId);
-      }
-    }
+    const tracked: Promise<void> = run
+      .then(
+        (): void => {
+          return undefined;
+        },
+        (error: unknown): void => {
+          logger.error(error);
+        },
+      )
+      .finally((): void => {
+        if (this.awarenessWorkQueue.get(key) === tracked) {
+          this.awarenessWorkQueue.delete(key);
+        }
+      });
 
-    if (speakers.size === 0) {
-      this.awarenessSpeakers.delete(roomId);
+    this.awarenessWorkQueue.set(key, tracked);
+
+    return run;
+  }
+
+  // Waits until every queued awareness claim or release finishes.
+  public static async waitForAwarenessOperations(): Promise<void> {
+    while (this.awarenessWorkQueue.size > 0) {
+      await Promise.allSettled(Array.from(this.awarenessWorkQueue.values()));
     }
   }
 
@@ -689,6 +758,8 @@ export default class PostmortemCollaboration {
 
   // Sends what every room is holding: for the tests, and a server stopping.
   public static async flushAll(): Promise<void> {
+    await this.waitForAwarenessOperations();
+
     await Promise.all(
       Array.from(this.roomDeliveries.keys()).map(
         (roomId: string): Promise<void> => {
@@ -948,6 +1019,14 @@ export default class PostmortemCollaboration {
     }
   }
 
+  // Swaps the awareness ownership store: for the tests.
+  public static setAwarenessOwnershipStoreForTests(
+    store: PostmortemAwarenessOwnershipStore | null,
+  ): void {
+    this.awarenessOwnership?.reset();
+    this.awarenessOwnership = store;
+  }
+
   // Forgets every timer and held event: for the tests.
   public static resetForTests(): void {
     for (const room of this.roomDeliveries.values()) {
@@ -968,7 +1047,10 @@ export default class PostmortemCollaboration {
     this.writeBackTimers.clear();
     this.sessionTimers.clear();
     this.folding.clear();
-    this.awarenessSpeakers.clear();
+    this.awarenessOwnership?.reset();
+    this.awarenessOwnership = null;
+    this.awarenessWorkQueue.clear();
+    this.removedMemberships = new WeakSet<PostmortemDocumentMembership>();
     this.memberships = new WeakMap<
       PostmortemDocumentSocket,
       Map<string, PostmortemDocumentMembership>

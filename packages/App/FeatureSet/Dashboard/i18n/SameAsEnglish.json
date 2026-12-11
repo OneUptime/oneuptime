@@ -59,6 +59,7 @@
   "C++",
   "CEF",
   "CLI",
+  "CORP",
   "CPG",
   "CPU",
   "CPU %",
@@ -150,6 +151,7 @@
   "LEEF",
   "LLM",
   "Linux",
+  "Linux / BSD (SSH)",
   "Loki",
   "MQTT",
   "MR !{{number}}",
@@ -224,6 +226,7 @@
   "SMSEagle",
   "SMTP",
   "SNMP",
+  "SNMP (v2c / v3)",
   "SNMP v{{version}}",
   "SOTI MobiControl",
   "SQL",
@@ -256,6 +259,7 @@
   "WhatsApp",
   "Wi-Fi",
   "Windows",
+  "Windows (WinRM / WMI)",
   "Workspace ONE UEM",
   "XCP-ng",
   "XOSTOR",
@@ -330,5 +334,6 @@
   "{{amount}} USD",
   "{{size}} GB",
   "{{size}} KB",
-  "{{size}} MB"
+  "{{size}} MB",
+  "°C"
 ]

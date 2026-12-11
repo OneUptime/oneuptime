@@ -85,7 +85,7 @@ app:
 
 以下每个设置都可以改为从文件读取。把 `NAME_FILE` 设为文件的路径，例如 `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`，OneUptime 就会从该文件读取 `NAME`，并去掉其前后的空格和换行：
 
-- `ENCRYPTION_SECRET`、`ONEUPTIME_SECRET` 和 `REGISTER_PROBE_KEY`
+- `ENCRYPTION_SECRET`、`ENCRYPTION_SECRET_PREVIOUS`、`ONEUPTIME_SECRET` 和 `REGISTER_PROBE_KEY`
 - `CLICKHOUSE_PASSWORD`，以及 Valkey 的密码：`VALKEY_PASSWORD`、`VALKEY_SENTINEL_PASSWORD`、`VALKEY_QUEUE_PASSWORD` 和 `VALKEY_QUEUE_SENTINEL_PASSWORD`
 - 服务器的电子邮件密钥：`GLOBAL_EMAIL_SMTP_PASSWORD`、`GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`、`GLOBAL_EMAIL_SENDGRID_API_KEY`、`GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`、`GLOBAL_EMAIL_MAILGUN_API_KEY`、`GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` 和 `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`、`VAPID_PRIVATE_KEY` 和 `LETS_ENCRYPT_ACCOUNT_KEY`
@@ -168,6 +168,8 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep ENCRYPTION_SECRE
 
 请把密钥的副本和你的备份放在一起：`npm run backup` 保存的是数据库，而恢复后的数据库需要同一个 `ENCRYPTION_SECRET`。
 
+To rotate a key kept in a file without putting the old key back in `config.env`, copy the old key into a second secret file, mount it for the app, and set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path while the rotation runs.
+
 `VAPID_PRIVATE_KEY`、`LETS_ENCRYPT_ACCOUNT_KEY`、`GLOBAL_TWILIO_AUTH_TOKEN` 和以 `GLOBAL_EMAIL_` 开头的密钥也可以用同样的方式迁移，只是不需要 ingress：只有应用会读取它们。请把 `ONEUPTIME_SECRET`、`REGISTER_PROBE_KEY`、`CLICKHOUSE_PASSWORD` 和 `VALKEY_PASSWORD` 留在 `config.env` 中：ingress、探测器，以及 Docker Compose 运行的 ClickHouse 和 Valkey 也从那里读取它们。
 
 ### Kubernetes
@@ -194,6 +196,8 @@ extraEnv:
 ```
 
 顶层的 `extraVolumes`、`extraVolumeMounts` 和 `extraEnv` 会作用于读取这些密钥的每个服务，因此每个服务读取的都是同一个密钥。chart 仍会从它的 Secret 设置 `ENCRYPTION_SECRET`：以文件为准，每个 Pod 启动时，其日志都会指出该文件。
+
+To rotate a key mounted from your secret store without copying the old key into a Kubernetes Secret, mount the old key as a second file (such as `/mnt/secrets/encryption-secret-previous`) and set `encryptionSecretRotation.previousSecret.file` to its path. The chart sets `ENCRYPTION_SECRET_PREVIOUS_FILE` on every pod and on the rotation Job.
 
 使用 `ONEUPTIME_SECRET_FILE` 时，`helm test`、doctor CronJob 和 CloudNativePG 备份报告也从同一个文件读取集群密钥，因此 chart 也会把存放该文件的卷挂载到它们的 Pod 中。这两个 CronJob 以各自的服务账号运行：`<release>-doctor` 和 `<release>-postgresql-cnpg-backup-report`。按名称放行服务账号的存储也必须放行它们。
 

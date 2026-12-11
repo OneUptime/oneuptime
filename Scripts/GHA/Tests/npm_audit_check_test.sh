@@ -22,6 +22,14 @@ count_lines() {
 	wc -l < "$file" | tr -d ' '
 }
 
+# The directory of each npm call in a log, one per call, sorted.
+called_directories() {
+	local file="$1"
+	if [[ -f "$file" ]]; then
+		cut -f1 "$file" | LC_ALL=C sort
+	fi
+}
+
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
@@ -218,6 +226,29 @@ assert_not_contains "$output" "coverage/hidden" "does not scan coverage output"
 assert_not_contains "$output" ".cache/hidden" "does not scan cache output"
 assert_contains "$output" "Audited 3 npm project(s); skipped 1" "prints complete scan totals"
 assert_contains "$(cat "$CALL_LOG")" "audit --json --audit-level=low" "defaults to the strict low threshold"
+
+# The exclusions are for directories inside the audit root, never for the path
+# the root itself is at. A Claude Code worktree is a checkout at
+# <repo>/.claude/worktrees/<name>, and the gate run in one excluded every
+# project and failed with "No npm lockfiles were audited", as it did under any
+# directory named build. A root under one has its projects audited, and every
+# excluded directory inside it is still skipped.
+for parent in ".claude/worktrees" "build"; do
+	CASE_ROOT="${WORK_DIR}/under/${parent}/checkout"
+	make_package "$CASE_ROOT" "." true
+	make_package "$CASE_ROOT" "packages/api" true
+	for excluded in node_modules .git .claude .codex build dist coverage .cache; do
+		make_package "$CASE_ROOT" "${excluded}/hidden" true
+	done
+	CALL_LOG="${WORK_DIR}/under-${parent//\//-}.calls"
+	status=0
+	output="$(run_audit "$CASE_ROOT" env)" || status=$?
+	assert_eq 0 "$status" "passes for a root under ${parent}/"
+	assert_eq "${CASE_ROOT}"$'\n'"${CASE_ROOT}/packages/api" "$(called_directories "$CALL_LOG")" "audits each project of a root under ${parent}/ once, and nothing excluded inside it"
+	assert_contains "$output" "Auditing ./packages/api" "names a project of a root under ${parent}/ from that root"
+	assert_contains "$output" "Audited 2 npm project(s); skipped 0" "prints the totals of a root under ${parent}/"
+	assert_not_contains "$output" "hidden" "does not scan the excluded directories inside a root under ${parent}/"
+done
 
 # A failure in one project makes the aggregate fail, but does not prevent later
 # projects from being checked or hide npm's diagnostic output.

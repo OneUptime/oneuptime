@@ -248,6 +248,54 @@ VALIDATE_IMAGE="${COLLECTOR_IMAGE}"
 # (kubernetes-agent.componentType, #9930).
 DEPRECATED_ALIAS_LOG='alias is deprecated'
 
+# Collector 0.166.0 deprecates docker_stats' `container_labels_to_metric_labels`
+# in favour of `container_labels_to_resource_attributes` (#13272). The warning
+# is logged when the receiver is constructed (before Start fails on the absent
+# Docker/Podman socket), so starting the collector catches any regression.
+DEPRECATED_DOCKER_STATS_LABELS_LOG='container_labels_to_metric_labels'
+
+check_no_docker_stats_deprecation() {
+  local label="$1"
+  local config="$2"
+  shift 2
+  local container="validate-docker-stats-$$-${RANDOM}"
+
+  echo "==> ${label}: docker_stats emits no container_labels_to_metric_labels deprecation"
+  chmod 0644 "${config}"
+  docker run -d --name "${container}" \
+    "${ENV_ARGS[@]}" \
+    "$@" \
+    "${STUB_MOUNTS[@]}" \
+    -v "$(dirname "${config}")":/validate:ro \
+    "${VALIDATE_IMAGE}" \
+    --config "/validate/$(basename "${config}")" >/dev/null
+
+  local logs=""
+  for _ in $(seq 1 60); do
+    logs="$(docker logs "${container}" 2>&1 || true)"
+    case "${logs}" in
+      *'Everything is ready'* | *'cannot start pipelines'* | *'collector server run finished with error'*) break ;;
+    esac
+    if [ "$(docker inspect -f '{{.State.Running}}' "${container}" 2>/dev/null)" != "true" ]; then
+      logs="$(docker logs "${container}" 2>&1 || true)"
+      break
+    fi
+    sleep 0.5
+  done
+  docker rm -f "${container}" >/dev/null 2>&1 || true
+
+  if ! grep -qE 'Everything is ready|cannot start pipelines' <<<"${logs}"; then
+    echo "    FAILED: ${label}: the collector built no component"
+    printf '%s\n' "${logs}" | tail -10
+    failures=$((failures + 1))
+  elif printf '%s\n' "${logs}" | grep -F "${DEPRECATED_DOCKER_STATS_LABELS_LOG}"; then
+    echo "    FAILED: ${label}: docker_stats logged deprecated container_labels_to_metric_labels warning"
+    failures=$((failures + 1))
+  else
+    echo "    ok"
+  fi
+}
+
 # check_no_deprecated_alias <label> <config> [-e NAME=value ...]
 #
 # `validate` builds every component but logs nothing it warns about, so the
@@ -326,6 +374,10 @@ for agent in DockerAgent PodmanAgent DockerSwarmAgent VMwareAgent ProxmoxAgent C
   # bind mount cannot pick up anything else from the agent directory.
   cp "${REPO_ROOT}/agents/${agent}/otel-collector-config.yaml" "${WORK_DIR}/${agent}.yaml"
   validate "${agent}" "${WORK_DIR}/${agent}.yaml"
+done
+
+for agent in DockerAgent PodmanAgent DockerSwarmAgent; do
+  check_no_docker_stats_deprecation "${agent}" "${WORK_DIR}/${agent}.yaml"
 done
 
 # The agent's config as each deployment tool's guide leaves it. A list that reads as nothing

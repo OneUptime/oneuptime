@@ -83,7 +83,7 @@ OneUptime 自行完成的大部分工作都作为后台任务，通过 Valkey �
 
 要让服务器重新处理队列：
 
-- **Docker Compose：** 在 `config.env` 中设置 `DISABLE_QUEUE_WORKERS=false`，让 `app` 容器处理队列。或者保留 `worker` 容器：在 `config.env` 中写入 `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` 和 `COMPOSE_PROFILES=worker`，这样 `npm start` 和 `npm run update` 会保留它们。然后运行 `npm start`。如果 `worker` 容器在运行，请用 `npm run logs --services=worker` 读取它们的日志。
+- **Docker Compose：** 在 `config.env` 中设置 `DISABLE_QUEUE_WORKERS=false`，让 `app` 容器处理队列。或者保留 `worker` 容器：在 `config.env` 中写入 `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` 和 `COMPOSE_PROFILES=worker`，这样 `npm start` 和 `npm run update` 会保留它们。然后运行 `npm start`。如果 `worker` 容器在运行，请用 `npm run logs -- worker` 读取它们的日志。
 - **Kubernetes：** 查看 worker Pod 为什么不获取任务：
 
   ```bash
@@ -93,7 +93,7 @@ OneUptime 自行完成的大部分工作都作为后台任务，通过 Valkey �
 
   反复重启的 Pod 通常是内存不足：调高 `worker.resources`，然后运行 `helm upgrade`。
 
-当这些队列是 `WORKER_QUEUES=-critical` 留给 critical worker 的那些队列（`WorkerCritical`、`MonitorIngest`、`TelemetryMonitorEvaluation` 和 `RecordCreatedFollowUp`）时，修复方法会改为指向 critical worker。在 Docker Compose 上，检查 `COMPOSE_PROFILES` 是否包含 `critical-worker`，运行 `npm start`，并用 `npm run logs --services=critical-worker` 读取它们的日志：这些队列的任务会在其中说明失败的原因。在 Kubernetes 上，用同样的方法查看 `<release>-critical-worker` Pod 为什么不获取任务，并在它们的日志中查看这些队列的任务为什么失败；对于反复重启的 Pod，请调高 `criticalWorker.resources`。当 critical worker 处理不过来时，OneUptime 健康状况会在 Docker Compose 上指出 `CRITICAL_WORKER_REPLICAS`，在 Kubernetes 上指出 `criticalWorker.keda.maxReplicas` 或 `criticalWorker.replicaCount`。
+当这些队列是 `WORKER_QUEUES=-critical` 留给 critical worker 的那些队列（`WorkerCritical`、`MonitorIngest`、`TelemetryMonitorEvaluation` 和 `RecordCreatedFollowUp`）时，修复方法会改为指向 critical worker。在 Docker Compose 上，检查 `COMPOSE_PROFILES` 是否包含 `critical-worker`，运行 `npm start`，并用 `npm run logs -- critical-worker` 读取它们的日志：这些队列的任务会在其中说明失败的原因。在 Kubernetes 上，用同样的方法查看 `<release>-critical-worker` Pod 为什么不获取任务，并在它们的日志中查看这些队列的任务为什么失败；对于反复重启的 Pod，请调高 `criticalWorker.resources`。当 critical worker 处理不过来时，OneUptime 健康状况会在 Docker Compose 上指出 `CRITICAL_WORKER_REPLICAS`，在 Kubernetes 上指出 `criticalWorker.keda.maxReplicas` 或 `criticalWorker.replicaCount`。
 
 有些托管的 Valkey 和 Redis 服务不响应 `CLIENT LIST`。在这些服务上，OneUptime 无法统计 worker 的数量，它会如实说明，而不是把队列报告为正常：**OneUptime 健康状况** 的顶部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 会把 **队列工作进程** 列为一项无法运行的检查，后台队列页面会把它们的 worker 显示为未知。计划任务延迟的队列仍会被指出。
 
@@ -111,14 +111,14 @@ OneUptime 在这些队列上运行约 280 个计划任务：值班升级、心�
 
 停止的任务在其计划恢复后会再次运行：每个处理队列的服务器都会在启动时、在它与 Valkey 的连接恢复时，以及在 Valkey 运行期间丢失某个计划后的两分钟内把计划放回去，丢失的原因可能是 `FLUSHALL`、在 `maxmemory-policy` 不是 `noeviction` 时被驱逐，或在队列面板中被删除。它会把放回的每个计划记录为一条错误，带有 `was missing from Valkey and was added again`。要查看任务为什么失败，请在这些服务器的日志中查找该任务的名称：
 
-- **Docker Compose：** `npm run logs --services=app`，或在由 `worker` 容器处理队列时使用 `npm run logs --services=worker`。
+- **Docker Compose：** `npm run logs -- app`，或在由 `worker` 容器处理队列时使用 `npm run logs -- worker`。
 - **Kubernetes：** `kubectl logs deploy/<release>-app`，或在设置了 `worker.enabled` 时使用 `kubectl logs deploy/<release>-worker`。
 
 ### 后台任务持续失败时
 
 每个在最后一次尝试后最终失败的后台任务，都会按其队列和名称在 Valkey 中计数，并附上其最后一个错误的第一行（已隐去密钥）。完成后会自行删除的任务（例如监视器状态变化的后续处理）不会留下失败的任务，它也会被计数。任务的数据从不保留。在时间限制处停止并在宽限期内返回的运行不算失败。
 
-无论社区版还是企业版，**OneUptime 健康状况** 的第一页都会列出最近一小时内失败的后台任务：每个任务在最近 15 分钟和最近一小时内失败了多少次、首次和最后一次失败的时间，以及最后一次失败的原因。当某个队列在最近 15 分钟内有 10 个或更多任务失败时，**OneUptime 健康状况** 的顶部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 会指出该队列、最后失败的任务及其错误，并将其列为值得查看。在企业版上，**Admin Dashboard > OneUptime 健康状况 > 后台队列** 会把该队列显示为失败，并为最近一小时内失败较少的队列显示失败次数。队列保留的失败任务无论多旧，都不再让它显示为红色。
+无论社区版还是企业版，**Admin Dashboard > OneUptime 健康状况 > 后台队列** 都会列出最近一小时内失败的后台任务：每个任务在最近 15 分钟和最近一小时内失败了多少次、首次和最后一次失败的时间，以及最后一次失败的原因。当某个队列在最近 15 分钟内有 10 个或更多任务失败时，**OneUptime 健康状况** 的顶部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 会指出该队列、最后失败的任务及其错误，并将其列为值得查看。在企业版上，**Admin Dashboard > OneUptime 健康状况 > 后台队列** 会把该队列显示为失败，并为最近一小时内失败较少的队列显示失败次数。队列保留的失败任务无论多旧，都不再让它显示为红色。
 
 要查看任务为什么失败，请先阅读列表显示的错误，再用上面的命令读取处理队列的服务器的日志：每次失败都会记录为 `Queue job failed`，并带有任务的名称。修复错误指出的问题，通常是拒绝 OneUptime 的邮件服务器、Webhook 或其他服务。任务不再失败后，随着这一小时过去，计数会逐渐下降。
 
@@ -152,7 +152,7 @@ Valkey 宕机时，该页面无法列出进程，OneUptime 健康状况会把它
 
 升级后，没有跟上升级的 OneUptime 部分会继续运行旧版本：无法拉取镜像的新 Pod 会让旧 Pod 继续提供服务，被固定在旧标签上的 worker、没有重新创建的容器、你自己启动的全局探测器或 Runner，都是如此。无论社区版还是企业版，**Admin Dashboard > OneUptime 健康状况 > 版本** 都会列出此服务器运行的发布版本、构建以及它是社区版还是企业版，每个服务器进程、每个全局探测器及其副本、每个全局 Runner，以及 PostgreSQL、ClickHouse 和 Valkey 各自报告的版本。与服务器版本不同的部分会被标记出来，并说明如何更新它。
 
-无论社区版还是企业版，**Admin Dashboard > OneUptime 健康状况 > 机群** 都会把全局探测器和全局 Runner 放在一起列出：每个是否已连接、它的版本与服务器版本的对比，以及最后一次出现的时间。全局探测器的行还会指出它是否落后、有多少个副本在报告、其中有多少个有问题、它们有多忙、它们丢弃了多少结果，以及运行它们的自动伸缩器。OneUptime 健康状况中指出某个探测器或 Runner 的发现会显示在它的行上，每一项都会打开概览页，修复方法就在那里。运行手册和代码都已关闭时，没有任何工作在 Runner 上运行，因此不会列出任何 Runner。
+无论社区版还是企业版，**Admin Dashboard > OneUptime 健康状况 > 全局探测器** 都会把全局探测器和全局 Runner 放在一起列出：每个是否已连接、它的版本与服务器版本的对比，以及最后一次出现的时间。全局探测器的行还会指出它是否落后、有多少个副本在报告、其中有多少个有问题、它们有多忙、它们丢弃了多少结果，以及运行它们的自动伸缩器。OneUptime 健康状况中指出某个探测器或 Runner 的发现会显示在它的行上，每一项都会打开概览页，修复方法就在那里。运行手册和代码都已关闭时，没有任何工作在 Runner 上运行，因此不会列出任何 Runner。
 
 无论社区版还是企业版，**Admin Dashboard > OneUptime 健康状况 > 全局探测器** 都会在 **探测器副本** 下列出最近 5 分钟内报告过的每个已连接探测器的每个副本，以及它报告的内容：它的版本、最后一次报告的时间、它出了什么问题以及从何时开始运行、它同时运行多少项检查、合成浏览器检查和网络设备轮询（以及最多允许多少）、等待发送的结果和自启动以来丢弃的结果、它最长的停顿、它的内存，以及它能否 ping 和运行浏览器。OneUptime 健康状况的某项发现所涉及的数字会被标记出来：丢失了结果或检查时标为红色，否则标为琥珀色。OneUptime 健康状况会先读取每个已连接全局探测器的副本，然后读取最近报告的自定义探测器的副本，总共最多 200 个探测器，因此在连接了许多自定义探测器时，也不会遗漏全局探测器的发现。
 

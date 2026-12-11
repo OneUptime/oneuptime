@@ -36,40 +36,65 @@ const MAX_FILES_PER_PROGRAM: number = 6000;
  * Each lint project, and the compile parts it is the program of. Mostly one
  * part each; Tests/App is one directory, so one lint project (its
  * tsconfig.json extends tsconfig.tests.app.json), while compile-tests checks
- * it in twelve parts: Tests/App/Dashboard in eleven divided by name, and
- * the rest.
+ * it in twenty-three parts: Tests/App/Dashboard in twenty-two divided by
+ * name, and the rest. Tests/UI, Tests/Types and the Tests/Server folders
+ * are each one lint project too, checked in parts by name.
  */
 const PARTS_OF_LINT_PROJECT: Record<string, Array<string>> = {
   "Tests/App/tsconfig.json": [
-    "tsconfig.tests.app-dashboard-a.json",
-    "tsconfig.tests.app-dashboard-b-c.json",
-    "tsconfig.tests.app-dashboard-d.json",
-    "tsconfig.tests.app-dashboard-e-h.json",
-    "tsconfig.tests.app-dashboard-i-l.json",
-    "tsconfig.tests.app-dashboard-m.json",
-    "tsconfig.tests.app-dashboard-n-o.json",
-    "tsconfig.tests.app-dashboard-p.json",
-    "tsconfig.tests.app-dashboard-q-r.json",
-    "tsconfig.tests.app-dashboard-s.json",
-    "tsconfig.tests.app-dashboard-t-z.json",
+    "tsconfig.tests.app-dashboard-a-aq.json",
+    "tsconfig.tests.app-dashboard-ar-b.json",
+    "tsconfig.tests.app-dashboard-c-cn.json",
+    "tsconfig.tests.app-dashboard-co-cq.json",
+    "tsconfig.tests.app-dashboard-cr-das.json",
+    "tsconfig.tests.app-dashboard-dat-dz.json",
+    "tsconfig.tests.app-dashboard-e.json",
+    "tsconfig.tests.app-dashboard-f-h.json",
+    "tsconfig.tests.app-dashboard-i-in.json",
+    "tsconfig.tests.app-dashboard-io-md.json",
+    "tsconfig.tests.app-dashboard-me-mn.json",
+    "tsconfig.tests.app-dashboard-mo-mt.json",
+    "tsconfig.tests.app-dashboard-mu-n.json",
+    "tsconfig.tests.app-dashboard-o-ph.json",
+    "tsconfig.tests.app-dashboard-pi-pz.json",
+    "tsconfig.tests.app-dashboard-q-rn.json",
+    "tsconfig.tests.app-dashboard-ro-seb.json",
+    "tsconfig.tests.app-dashboard-sec-ses.json",
+    "tsconfig.tests.app-dashboard-set-st.json",
+    "tsconfig.tests.app-dashboard-su-tg.json",
+    "tsconfig.tests.app-dashboard-th-tz.json",
+    "tsconfig.tests.app-dashboard-u-z.json",
     "tsconfig.tests.app-rest.json",
   ],
-  "Tests/UI/tsconfig.json": ["tsconfig.tests.ui.json"],
+  "Tests/UI/tsconfig.json": [
+    "tsconfig.tests.ui-components-a-s.json",
+    "tsconfig.tests.ui-components-t-z.json",
+    "tsconfig.tests.ui-rest.json",
+  ],
   "Tests/Server/tsconfig.json": ["tsconfig.tests.server.json"],
   "Tests/Server/API/tsconfig.json": [
     "tsconfig.tests.server-api-a-o.json",
     "tsconfig.tests.server-api-p-z.json",
   ],
   "Tests/Server/Services/tsconfig.json": [
-    "tsconfig.tests.server-services-a-m.json",
-    "tsconfig.tests.server-services-n-z.json",
+    "tsconfig.tests.server-services-a-l.json",
+    "tsconfig.tests.server-services-m-q.json",
+    "tsconfig.tests.server-services-r-z.json",
   ],
   "Tests/Server/Utils/tsconfig.json": [
-    "tsconfig.tests.server-utils-a-o.json",
-    "tsconfig.tests.server-utils-p-z.json",
+    "tsconfig.tests.server-utils-a-g.json",
+    "tsconfig.tests.server-utils-h-m.json",
+    "tsconfig.tests.server-utils-n-o.json",
+    "tsconfig.tests.server-utils-p-s.json",
+    "tsconfig.tests.server-utils-t.json",
+    "tsconfig.tests.server-utils-u-z.json",
     "tsconfig.tests.server-utils-ai.json",
   ],
-  "Tests/Types/tsconfig.json": ["tsconfig.tests.types.json"],
+  "Tests/Types/tsconfig.json": [
+    "tsconfig.tests.types-a-m.json",
+    "tsconfig.tests.types-n-z.json",
+  ],
+  "Tests/Utils/tsconfig.json": ["tsconfig.tests.utils.json"],
   "Tests/tsconfig.json": ["tsconfig.tests.rest.json"],
 };
 

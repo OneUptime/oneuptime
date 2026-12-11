@@ -12,6 +12,7 @@ import {
   getInstallScriptRunCommand,
 } from "../SetupGuide/AgentInstallCommands";
 import { InstallScriptName } from "Common/Types/InstallScripts/InstallScripts";
+import { getResourceAiAgentImageTagEnvAssignment } from "Common/Types/AI/ResourceAiAgentImage";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
   HOST_COLLECTOR_OPAMP_PATH,
@@ -29,14 +30,13 @@ import {
 
 /*
  * Adding a host, the way OneUptime does it by default: one command on the
- * host. The command installs the OpenTelemetry Collector and the OpAMP
- * supervisor that keeps it on the config OneUptime sends, so there is no
- * config.yaml to write - the host shows up under Hosts and reports.
+ * host for Linux, Windows and macOS (OpenTelemetry Collector + OpAMP
+ * supervisor, so there is no config.yaml to write), or the OneUptime Android
+ * agent APK and managed configuration for Android kiosks, POS terminals and
+ * handhelds managed through Esper, Intune, Workspace ONE or SOTI.
  *
- * The guide asks what the host runs (Linux, Windows or macOS), takes the
- * ingestion key from the guide's first step, and shows that system's
- * command. A Kubernetes cluster's nodes are not added here: the Kubernetes
- * agent monitors them, and the guide says so in one line under the choices
+ * A Kubernetes cluster's nodes are not added here: the Kubernetes agent
+ * monitors them, and the guide says so in one line under the choices
  * (AddHostGuide). The manual way - installing the collector and writing its
  * config.yaml yourself - stays on the Documentation page, one click away.
  *
@@ -44,7 +44,10 @@ import {
  * it, and tests read it without rendering anything.
  */
 
-export type HostAddOption = "linux" | "windows" | "darwin";
+export type HostAddOption = "linux" | "windows" | "darwin" | "android";
+
+export const ANDROID_AGENT_APK_DOWNLOAD_URL: string =
+  "https://github.com/OneUptime/oneuptime/releases/latest/download/oneuptime-android-agent.apk";
 
 export const HOST_ADD_OPTIONS: Array<SetupGuideOption<HostAddOption>> = [
   {
@@ -62,6 +65,12 @@ export const HOST_ADD_OPTIONS: Array<SetupGuideOption<HostAddOption>> = [
     key: "darwin",
     label: "macOS",
     description: "Apple silicon and Intel Macs.",
+  },
+  {
+    key: "android",
+    label: "Android",
+    description:
+      "Android kiosks, POS terminals and handhelds deployed through a device manager.",
   },
 ];
 
@@ -92,13 +101,24 @@ export function getHostAddOptionForOsType(
  * The systems the guide offers for a host. One whose system OneUptime
  * already knows - a host's own page, installing again or handing over its
  * collector - gets only that system's command: asking what it runs would
- * offer two commands that cannot work there.
+ * offer commands that cannot work there. When handing over an existing
+ * host's collector (includeAndroid = false), Android is left out because
+ * Android devices do not run an OpenTelemetry Collector.
  */
 export function getHostAddOptions(
   osType?: HostCollectorOsType | null | undefined,
+  options?: { includeAndroid?: boolean | undefined },
 ): Array<SetupGuideOption<HostAddOption>> {
+  const includeAndroid: boolean = options?.includeAndroid ?? true;
+
   if (!osType || osType === HostCollectorOsType.Any) {
-    return HOST_ADD_OPTIONS;
+    return includeAndroid
+      ? HOST_ADD_OPTIONS
+      : HOST_ADD_OPTIONS.filter(
+          (item: SetupGuideOption<HostAddOption>): boolean => {
+            return item.key !== "android";
+          },
+        );
   }
 
   const option: HostAddOption = getHostAddOptionForOsType(osType);
@@ -145,6 +165,8 @@ export interface HostAddGuideOptions {
    * ingestion key.
    */
   includeAiAgent?: boolean | undefined;
+  // The release this OneUptime runs (APP_VERSION): pins the Host AI agent image tag (#13276).
+  serverVersion?: unknown;
 }
 
 // The one command for this guide's system, filled in.
@@ -174,18 +196,28 @@ export const HOST_ADD_AI_AGENT_STEP_DESCRIPTION: string = translationKey(
 export function getHostAddAiAgentCommand(data: {
   oneuptimeUrl: string;
   apiKey: string;
+  serverVersion?: unknown;
 }): string {
   const baseUrl: string = trimHostCollectorUrl(data.oneuptimeUrl);
   const download: string = getInstallScriptDownloadCommand(
     baseUrl,
     InstallScriptName.HostAiAgent,
   );
+  const imageTagEnv: string | null = getResourceAiAgentImageTagEnvAssignment(
+    data.serverVersion,
+  );
+  const envVars: Array<string> = [
+    `ONEUPTIME_URL=${shellQuote(baseUrl)}`,
+    `ONEUPTIME_INGESTION_KEY=${shellQuote(data.apiKey)}`,
+    'HOST_NAME=""',
+  ];
+
+  if (imageTagEnv) {
+    envVars.push(imageTagEnv);
+  }
+
   const run: string = `sudo ${getInstallScriptRunCommand(
-    [
-      `ONEUPTIME_URL=${shellQuote(baseUrl)}`,
-      `ONEUPTIME_INGESTION_KEY=${shellQuote(data.apiKey)}`,
-      'HOST_NAME=""',
-    ],
+    envVars,
     "bash install.sh",
   )}`;
 
@@ -343,6 +375,176 @@ ${logs}`,
   ];
 }
 
+export function getAndroidManagedConfigJson(data: {
+  oneuptimeUrl: string;
+  apiKey: string;
+  deviceNamePlaceholder: string;
+  deviceSerialPlaceholder: string;
+}): string {
+  const baseUrl: string = trimHostCollectorUrl(data.oneuptimeUrl);
+  return JSON.stringify(
+    {
+      oneuptime_url: baseUrl,
+      oneuptime_token: data.apiKey,
+      device_name: data.deviceNamePlaceholder,
+      device_serial: data.deviceSerialPlaceholder,
+      device_type: "kiosk",
+    },
+    null,
+    2,
+  );
+}
+
+function getAndroidHostAddGuide(
+  options: HostAddGuideOptions,
+): SetupGuideContent {
+  const baseUrl: string = trimHostCollectorUrl(options.oneuptimeUrl);
+  const esperConfig: string = getAndroidManagedConfigJson({
+    oneuptimeUrl: baseUrl,
+    apiKey: options.apiKey,
+    deviceNamePlaceholder: "${esper.deviceName}",
+    deviceSerialPlaceholder: "${esper.serialNumber}",
+  });
+  const intuneConfig: string = getAndroidManagedConfigJson({
+    oneuptimeUrl: baseUrl,
+    apiKey: options.apiKey,
+    deviceNamePlaceholder: "{{devicename}}",
+    deviceSerialPlaceholder: "{{serialnumber}}",
+  });
+  const workspaceOneConfig: string = getAndroidManagedConfigJson({
+    oneuptimeUrl: baseUrl,
+    apiKey: options.apiKey,
+    deviceNamePlaceholder: "{DeviceFriendlyName}",
+    deviceSerialPlaceholder: "{DeviceSerialNumber}",
+  });
+  const sotiConfig: string = getAndroidManagedConfigJson({
+    oneuptimeUrl: baseUrl,
+    apiKey: options.apiKey,
+    deviceNamePlaceholder: "%DEVICENAME%",
+    deviceSerialPlaceholder: "%SERIALNUM%",
+  });
+
+  return {
+    keyStep: {
+      description:
+        "The Android agent sends device metrics, restarts, apps and logs with this key. Pick an existing Server key or create a new one: the configuration below updates to use it.",
+      hideValues: true,
+    },
+    wrapLongLines: true,
+    steps: [
+      {
+        title: "Install the Android agent",
+        description:
+          "Upload the signed APK to your device manager and add it to the blueprint or profile of the devices to monitor.",
+        markdown: `Download \`oneuptime-android-agent.apk\` from the latest [OneUptime release](${ANDROID_AGENT_APK_DOWNLOAD_URL}) and upload it to your device manager's app library (Esper **App Library**, or as a line-of-business app in Microsoft Intune, Workspace ONE UEM or SOTI MobiControl).`,
+      },
+      {
+        title: "Push its managed configuration",
+        description:
+          "Paste these settings into the app's Managed Configuration in your device manager, then open the agent once on each device (or enable Launch on Start).",
+        variants: [
+          {
+            label: "Esper",
+            markdown: `In your Esper blueprint, open the agent's **Managed Configuration**, paste this JSON, and turn on **Launch on Start** (in Multi-App mode) so the agent starts on boot:
+
+${codeBlock("json", esperConfig)}
+
+Esper fills in \`\${esper.deviceName}\` and \`\${esper.serialNumber}\` per device (Esper Agent 8.00.0764 or later), so every kiosk registers automatically and joins the same Inventory item.`,
+          },
+          {
+            label: "Microsoft Intune",
+            markdown: `Add an App configuration policy for the agent with these settings:
+
+${codeBlock("json", intuneConfig)}`,
+          },
+          {
+            label: "Workspace ONE UEM",
+            markdown: `In the app assignment's **Application Configuration**, set these values:
+
+${codeBlock("json", workspaceOneConfig)}`,
+          },
+          {
+            label: "SOTI MobiControl",
+            markdown: `In the package or app policy's **Managed App Config**, set these values:
+
+${codeBlock("json", sotiConfig)}`,
+          },
+          {
+            label: "Single device (ADB)",
+            markdown: `Install the APK on one device over USB or remote ADB, then open the app once and enter \`${baseUrl}\` and your ingestion key on its screen:
+
+${codeBlock("bash", "adb install -r oneuptime-android-agent.apk")}`,
+          },
+        ],
+        note:
+          options.apiKey === SETUP_GUIDE_API_KEY_PLACEHOLDER
+            ? HOST_ADD_PLACEHOLDER_NOTE
+            : undefined,
+      },
+    ],
+    advanced: [
+      {
+        title: "Connect Esper for full fleet inventory",
+        summary: "See every enrolled device, even before the agent starts.",
+        markdown:
+          "Open **Inventory → Managed Devices → Connect device manager** and connect Esper (or Intune, Workspace ONE or SOTI). OneUptime imports every enrolled device, its group, apps, security patch level and last check-in, and joins each device with its Android agent host automatically by `${esper.deviceName}` and `${esper.serialNumber}`.",
+      },
+      {
+        title: "Read other apps' logs and crash stacks",
+        summary: "Grant READ_LOGS and DropBox access once with adb.",
+        markdown: `Android restricts other apps' logs and DropBox crash stacks to permissions granted once over adb (during device staging or via Esper Secure Remote ADB):
+
+${codeBlock(
+  "bash",
+  `adb shell pm grant com.oneuptime.androidagent android.permission.READ_LOGS
+adb shell pm grant com.oneuptime.androidagent android.permission.READ_DROPBOX_DATA
+adb shell appops set com.oneuptime.androidagent GET_USAGE_STATS allow`,
+)}
+
+On Android 13 and later, Android requires foreground approval to stream other apps' live log lines: use **Request Log Session** on the device's **Logs** page when troubleshooting.`,
+      },
+      {
+        title: "CPU utilization on Android 8 and later",
+        summary: "Why CPU may be blank on MDM-managed devices.",
+        markdown:
+          "Android 8 and later hide `/proc/stat` from apps and restrict device-wide CPU usage to the device owner app. Because Android allows only one device owner and Esper (or another MDM) already holds it, CPU utilization is not available on MDM-managed Android 8+ devices. Memory, storage, network, battery, thermal status, uptime, reboots, installed apps and crashes all report normally.",
+      },
+      {
+        title: "Instrument your kiosk app",
+        summary: "Add RUM sessions, order-funnel traces and app logs.",
+        markdown:
+          "The Android agent monitors the device. To capture user sessions, UI freezes, custom workflow spans and HTTP traces inside your own kiosk app, add [OpenTelemetry Android](/docs/rum/android-setup) and set the same `host.name` (`${esper.deviceName}`) so device and app telemetry land on one Inventory item.",
+      },
+    ],
+    troubleshooting: [
+      {
+        title: "The device does not appear",
+        markdown: `Open **OneUptime Android Agent** on the device: its screen shows whether it is reporting or what is blocking it. Make sure the agent was opened once after install (or **Launch on Start** is enabled in Esper) and that the device can reach \`${baseUrl}\` over HTTPS.`,
+      },
+      {
+        title: "The agent says OneUptime refused the key",
+        markdown:
+          "Use an enabled, non-expired **Server** ingestion key. Browser keys are refused by the Android agent.",
+      },
+      {
+        title: "Two devices show up as one host",
+        markdown:
+          "Both devices sent the same `device_name`. Use a per-device placeholder such as `${esper.deviceName}` or `${esper.serialNumber}` in the managed configuration.",
+      },
+    ],
+    links: [
+      {
+        title: "Android Agent documentation",
+        url: "/docs/telemetry/android-agent",
+      },
+      {
+        title: "Hosts documentation",
+        url: "/docs/telemetry/hosts",
+      },
+    ],
+  };
+}
+
 /*
  * The guide for one option, filled in with the reader's OneUptime URL and
  * ingestion key. The guide's last step - waiting for the host to connect -
@@ -351,6 +553,10 @@ ${logs}`,
 export function getHostAddGuide(
   options: HostAddGuideOptions,
 ): SetupGuideContent {
+  if (options.option === "android") {
+    return getAndroidHostAddGuide(options);
+  }
+
   const command: string = getHostAddCommand(options);
 
   return {
@@ -387,6 +593,7 @@ export function getHostAddGuide(
                 getHostAddAiAgentCommand({
                   oneuptimeUrl: options.oneuptimeUrl,
                   apiKey: options.apiKey,
+                  serverVersion: options.serverVersion,
                 }),
               ),
               note:

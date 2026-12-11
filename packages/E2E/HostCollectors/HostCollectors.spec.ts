@@ -37,7 +37,7 @@ import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
  * fixture does not model and on any request the fence had to abort.
  */
 
-const PORT: string = process.env["HOST_COLLECTORS_FIXTURE_PORT"] || "4371";
+const PORT: string = process.env["HOST_COLLECTORS_FIXTURE_PORT"] || "4372";
 const PROJECT_ID: string = "10000000-0000-4000-8000-000000000001";
 const ONEUPTIME_URL: string = "https://oneuptime.acme-infrastructure.example";
 const KEY: string = "a1b2c3d4-0000-4000-8000-00000000f00d";
@@ -410,13 +410,28 @@ test("Add Host gives the one command for the host's system, with the project's k
   ).toBeVisible();
 
   /*
-   * A cluster's nodes are not a fourth system to pick: one line under the
-   * three says the Kubernetes agent monitors them, and where to set it up.
+   * A cluster's nodes are not a system to pick: one line under the four -
+   * Linux, Windows, macOS and Android (#13663) - says the Kubernetes agent
+   * monitors them, and where to set it up.
    */
   await expect(page.getByTestId("setup-guide-option-kubernetes")).toHaveCount(
     0,
   );
-  await expect(addHost.getByRole("radio")).toHaveCount(3);
+  await expect(addHost.getByRole("radio")).toHaveCount(4);
+  expect(
+    await addHost
+      .getByRole("radio")
+      .evaluateAll((radios: Array<Element>): Array<string | null> => {
+        return radios.map((radio: Element): string | null => {
+          return radio.getAttribute("data-testid");
+        });
+      }),
+  ).toEqual([
+    "setup-guide-option-linux",
+    "setup-guide-option-windows",
+    "setup-guide-option-darwin",
+    "setup-guide-option-android",
+  ]);
   const kubernetes: Locator = page.getByTestId("add-host-kubernetes-note");
   await expect(kubernetes).toContainText(
     "Kubernetes nodes are monitored by the Kubernetes agent instead.",
@@ -426,6 +441,49 @@ test("Add Host gives the one command for the host's system, with the project's k
   ).toHaveAttribute(
     "href",
     new RegExp(`/dashboard/${PROJECT_ID}/kubernetes/documentation$`),
+  );
+
+  /*
+   * Android (#13663) has no command: a device manager installs the agent
+   * and pushes its managed configuration, which carries the address and the
+   * project's key. The line under the four offers the device managers'
+   * import instead of the Kubernetes agent.
+   */
+  const android: Locator = page.getByTestId("setup-guide-option-android");
+  await expect(android).toContainText("Android");
+  await expect(android).toContainText(
+    "Android kiosks, POS terminals and handhelds deployed through a device manager.",
+  );
+  await android.click();
+  await expect(android).toHaveAttribute("aria-checked", "true");
+  await expect(addHost.getByText("Install the Android agent")).toBeVisible();
+  const managedConfiguration: Locator = page
+    .getByTestId(/^setup-guide-step-\d+$/)
+    .filter({ hasText: "Push its managed configuration" });
+  await expect(managedConfiguration).toContainText(
+    `"oneuptime_url": "${ONEUPTIME_URL}"`,
+  );
+  await expect(managedConfiguration).toContainText(
+    `"oneuptime_token": "${KEY}"`,
+  );
+  await expect(addHost.getByText(LINUX_COMMAND, { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(
+    addHost.getByText(
+      "It shows up under Hosts and Inventory as soon as the Android agent reports.",
+    ),
+  ).toBeVisible();
+  await expect(kubernetes).toHaveCount(0);
+  const deviceManagers: Locator = page.getByTestId("add-host-android-mdm-note");
+  await expect(deviceManagers).toContainText(
+    "Managing a fleet with Esper, Intune, Workspace ONE or SOTI?",
+  );
+  await expect(
+    deviceManagers.getByRole("link", { name: "Connect your device manager" }),
+  ).toHaveAttribute(
+    "href",
+    new RegExp(`/dashboard/${PROJECT_ID}/inventory/managed-devices$`),
   );
 });
 

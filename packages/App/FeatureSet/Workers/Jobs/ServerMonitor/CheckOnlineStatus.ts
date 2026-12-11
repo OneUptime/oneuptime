@@ -191,6 +191,9 @@ RunCron(
           }>({
             items: duePayloads,
             concurrency: MONITOR_SWEEP_CONCURRENCY,
+            shouldStop: (): boolean => {
+              return !context.isAcquired();
+            },
             /*
              * A monitor whose evaluation failed fails the run, once the
              * others were evaluated (#13052); one refused because it
@@ -203,9 +206,6 @@ RunCron(
               monitor: Monitor;
               response: ServerMonitorResponse;
             }): Promise<void> => {
-              if (!context.isAcquired()) {
-                return;
-              }
               await MonitorResourceUtil.monitorResource(entry.response);
             },
             onError: (

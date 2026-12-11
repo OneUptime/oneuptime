@@ -9,7 +9,7 @@ import fs from "fs";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { withUnit } from "../SuiteHelpers/NoBreakSpaces";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
@@ -954,23 +954,20 @@ test.describe("a record's file custom fields: Edit", () => {
 
     await expectNoSidewaysScroll(page, { tolerance: 1 });
 
-    const dialogBox: { x: number; width: number } | null =
-      await dialog.boundingBox();
-
-    for (const button of await dialog
+    const buttonLocators: Array<Locator> = await dialog
       .getByRole("button", { name: /^(Replace|Remove)$/ })
-      .all()) {
-      const box: { x: number; width: number } | null =
-        await button.boundingBox();
+      .filter({ visible: true })
+      .all();
+    const [dialogBox, ...buttonBoxes] = (await boxesInOneFrame([
+      dialog,
+      ...buttonLocators,
+    ])) as [FrameBox, ...Array<FrameBox>];
 
-      if (!box) {
-        continue;
-      }
-
+    for (const box of buttonBoxes) {
       // Every button stays inside the dialog, beside its long name.
-      expect(box.x).toBeGreaterThanOrEqual(dialogBox!.x - 1);
+      expect(box.x).toBeGreaterThanOrEqual(dialogBox.x - 1);
       expect(box.x + box.width).toBeLessThanOrEqual(
-        dialogBox!.x + dialogBox!.width + 1,
+        dialogBox.x + dialogBox.width + 1,
       );
     }
 

@@ -87,7 +87,7 @@ Eine neue Version bringt Ihre Datenbank mit Migrationen auf den neuesten Stand. 
 @tab Docker Compose
 Die App führt die Migrationen beim Start aus. Lesen Sie ihr Protokoll und starten Sie OneUptime dann neu:
 ```bash
-npm run logs --services=app
+npm run logs -- app
 npm stop
 npm start
 ```
@@ -145,10 +145,9 @@ Nicht nur eine Hauptversion, auch ein Minor-Release kann inkompatible Änderunge
 | Wo | Wann | Gelesen aus |
 | --- | --- | --- |
 | `npm run update` | Bevor es etwas sichert, ein Image herunterlädt oder die Dateien dieses Ordners verschiebt. An einem Terminal fragt es, ob es weitergehen soll, und `n` hält es an, ohne dass etwas geändert wurde. Sitzt niemand am Terminal, geht es weiter. | Der Liste, die das Release mitbringt, auf das es aktualisiert |
-| `helm upgrade` | In den Hinweisen, die Helm am Ende des Upgrades ausgibt. `helm upgrade --dry-run=server` mit denselben Werten gibt sie aus, bevor sich etwas ändert. | Der Liste, die das Chart mitbringt, ab dem Release, das die App betrieb |
 | Das Editions-Label und „OneUptime-Zustand“ im Admin-Dashboard | Solange ein neueres Release erschienen ist | Den Release Notes jedes Releases auf GitHub, wie die tägliche [Update-Prüfung](/docs/self-hosted/update-checks) sie liest |
 
-`npm run update` und `helm upgrade` brauchen keine Verbindung zu GitHub. Diese Listen sind neu: Aktualisieren Sie von einem Release, das sie nicht ausgibt, lesen Sie die Release Notes jedes Releases dazwischen auf [GitHub](https://github.com/OneUptime/oneuptime/releases).
+`npm run update` braucht keine Verbindung zu GitHub. Wenn Sie mit Helm aktualisieren oder von einem Release aus, das diese Liste nicht ausgibt, lesen Sie die Release Notes jedes Releases dazwischen auf [GitHub](https://github.com/OneUptime/oneuptime/releases).
 
 ### Einstellungen mit geändertem Standardwert
 
@@ -716,7 +715,7 @@ Das Chart `kubernetes-agent` betreibt jetzt standardmäßig den **Kubernetes-KI-
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true
 ```

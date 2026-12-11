@@ -403,9 +403,25 @@ describe("search forgives the way people type", () => {
     ).toEqual([]);
   });
 
-  test("nothing is listed for words nothing holds", () => {
-    expect(rows("zzzz nothing here")).toEqual([]);
-    expect(screen.getByTestId("command-palette-empty")).toBeInTheDocument();
+  test("nothing is listed for words nothing holds", async () => {
+    const previousFetch: unknown = (globalThis as unknown as { fetch: unknown })
+      .fetch;
+    (globalThis as unknown as { fetch: unknown }).fetch =
+      (): Promise<unknown> => {
+        return Promise.reject(new Error("offline"));
+      };
+
+    try {
+      expect(rows("zzzz nothing here")).toEqual([]);
+      expect(
+        screen.getByTestId("command-palette-searching-empty"),
+      ).toBeInTheDocument();
+      expect(
+        await screen.findByTestId("command-palette-empty"),
+      ).toBeInTheDocument();
+    } finally {
+      (globalThis as unknown as { fetch: unknown }).fetch = previousFetch;
+    }
   });
 });
 

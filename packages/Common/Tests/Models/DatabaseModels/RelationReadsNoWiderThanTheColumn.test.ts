@@ -188,6 +188,13 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
         "cloudPlatform",
         "cloudProvider",
         "cloudRegion",
+        /*
+         * Agent or probe (#13586), as a vCenter's and an XCP-ng pool's
+         * collectionMethod are. Where and how a probe polls the host - its
+         * address, port, protocol, probe, credential profile and status -
+         * is read on the host only, as a vCenter's collection probe is.
+         */
+        "collectionMethod",
         "containerRuntime",
         "cpuCores",
         "deploymentEnvironment",
@@ -610,6 +617,13 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
         "smtpConfigId",
         "subscriberEmailNotificationFooterText",
       ],
+    },
+  },
+  {
+    reason:
+      "The episode an alert is in (#13515), by its number and whether it is flapping, beside its title (above): the alerts list's Episode column names and links it on every row, and marks a flapping one, for every reader of the alert - who reads the alert, not always the episode. The on-call, notification and workspace logs that name an episode read its title already, and these say no more of it. Nothing else of an episode is a relation's: its alerts, its owners and the policies it pages are read on the episode alone.",
+    columns: {
+      AlertEpisode: ["episodeNumber", "episodeNumberWithPrefix", "isFlapping"],
     },
   },
   {

@@ -41,6 +41,7 @@ import ReportPacketCaptureCapability from "./Jobs/PacketCapture/ReportCapability
 import SyncSnmpTrapReceiver from "./Jobs/SnmpTrap/SyncSnmpTrapReceiver";
 import FetchVMwareWork from "./Jobs/VMware/FetchVMwareWork";
 import FetchXcpNgWork from "./Jobs/XcpNg/FetchXcpNgWork";
+import FetchHostWork from "./Jobs/Host/FetchHostWork";
 import FetchStorageArrayWork from "./Jobs/StorageArray/FetchStorageArrayWork";
 import FetchOpenStackWork from "./Jobs/OpenStack/FetchOpenStackWork";
 import FetchOpenStackChecks from "./Jobs/OpenStack/FetchOpenStackChecks";
@@ -276,6 +277,12 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
        * run, and the connection tests people start from the dashboard.
        */
       FetchXcpNgWork();
+
+      /*
+       * Agentless hosts this probe collects over SSH, WinRM/WMI, SNMP, or
+       * Redfish without installing an agent, and dashboard connection tests.
+       */
+      FetchHostWork();
 
       /*
        * OpenStack clouds this probe collects with the credential saved in OneUptime:

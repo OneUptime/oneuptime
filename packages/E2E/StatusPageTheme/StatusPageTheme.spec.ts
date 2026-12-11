@@ -9,7 +9,7 @@ import {
   TestInfo,
 } from "@playwright/test";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A status page's theme, in a real browser, on the real status page: its own
@@ -1500,16 +1500,18 @@ test.describe("the SSO page", () => {
 
     await expect(providers).toHaveCount(3);
 
-    const boxes: Array<{
-      x: number;
-      y: number;
-      width: number;
-      height: number;
-    }> = [];
-
-    for (let index: number = 0; index < 3; index++) {
-      boxes.push((await providers.nth(index).boundingBox())!);
-    }
+    const [firstProvider, secondProvider, thirdProvider, back] =
+      (await boxesInOneFrame([
+        providers.nth(0),
+        providers.nth(1),
+        providers.nth(2),
+        page.getByRole("link", { name: "Sign in with password" }),
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
+    const boxes: Array<FrameBox> = [
+      firstProvider,
+      secondProvider,
+      thirdProvider,
+    ];
 
     // As far apart from one list to the other as within one.
     const firstGap: number = boxes[1]!.y - (boxes[0]!.y + boxes[0]!.height);
@@ -1519,10 +1521,6 @@ test.describe("the SSO page", () => {
     expect(secondGap).toBeLessThan(16);
 
     // Every card as wide as Sign in with password, in line with it.
-    const back: { x: number; width: number } = (await page
-      .getByRole("link", { name: "Sign in with password" })
-      .boundingBox())!;
-
     for (const box of boxes) {
       expect(Math.abs(box.x - back.x)).toBeLessThanOrEqual(1);
       expect(Math.abs(box.width - back.width)).toBeLessThanOrEqual(1);
@@ -1747,4 +1745,166 @@ test.describe("the browser going offline under the page", () => {
       await expect(logo).toBeVisible();
     });
   }
+});
+
+/*
+ * Straight, evenly spaced 90-day uptime bars (#13513).
+ *
+ * A fractional CSS gap (md:gap-[2.5px]) snaps to alternating 2px and 3px gaps
+ * across 91 bars in real browsers, and 3px pill corners on narrow bars turn
+ * each bar into an irregular rounded brushstroke. Verify in a real browser
+ * that every strip keeps whole-pixel gaps (all equal after pixel snapping),
+ * straight 0px corners, uniform layout width, and flush top/bottom edges.
+ */
+test.describe("the 90-day uptime bars stay straight and evenly spaced (#13513)", () => {
+  interface UptimeStripGeometry {
+    barCount: number;
+    columnGap: string;
+    borderRadii: Array<string>;
+    uniqueSnappedGaps: Array<number>;
+    minExactWidth: number;
+    maxExactWidth: number;
+    minSnappedWidth: number;
+    maxSnappedWidth: number;
+    minTop: number;
+    maxTop: number;
+    minHeight: number;
+    maxHeight: number;
+  }
+
+  const readStripGeometries: (
+    page: Page,
+  ) => Promise<Array<UptimeStripGeometry>> = async (
+    page: Page,
+  ): Promise<Array<UptimeStripGeometry>> => {
+    return page.evaluate((): Array<UptimeStripGeometry> => {
+      const graphs: Array<Element> = Array.from(
+        document.querySelectorAll('[data-testid="day-uptime-graph"]'),
+      );
+
+      return graphs.map((graph: Element): UptimeStripGeometry => {
+        const graphStyle: CSSStyleDeclaration = getComputedStyle(graph);
+        const bars: Array<Element> = Array.from(
+          graph.querySelectorAll('[data-testid="uptime-bar"]'),
+        );
+        const rects: Array<DOMRect> = bars.map((bar: Element) => {
+          return bar.getBoundingClientRect();
+        });
+        const borderRadii: Array<string> = Array.from(
+          new Set(
+            bars.map((bar: Element) => {
+              return getComputedStyle(bar).borderRadius;
+            }),
+          ),
+        );
+        const snappedGaps: Set<number> = new Set<number>();
+
+        for (let index: number = 1; index < rects.length; index++) {
+          const previous: DOMRect = rects[index - 1]!;
+          const current: DOMRect = rects[index]!;
+          snappedGaps.add(
+            Math.round(current.left) - Math.round(previous.right),
+          );
+        }
+
+        const exactWidths: Array<number> = rects.map((rect: DOMRect) => {
+          return rect.width;
+        });
+        const snappedWidths: Array<number> = rects.map((rect: DOMRect) => {
+          return Math.round(rect.right) - Math.round(rect.left);
+        });
+        const tops: Array<number> = rects.map((rect: DOMRect) => {
+          return rect.top;
+        });
+        const heights: Array<number> = rects.map((rect: DOMRect) => {
+          return rect.height;
+        });
+
+        return {
+          barCount: bars.length,
+          columnGap: graphStyle.columnGap,
+          borderRadii: borderRadii,
+          uniqueSnappedGaps: Array.from(snappedGaps).sort(
+            (first: number, second: number) => {
+              return first - second;
+            },
+          ),
+          minExactWidth: Math.min(...exactWidths),
+          maxExactWidth: Math.max(...exactWidths),
+          minSnappedWidth: Math.min(...snappedWidths),
+          maxSnappedWidth: Math.max(...snappedWidths),
+          minTop: Math.min(...tops),
+          maxTop: Math.max(...tops),
+          minHeight: Math.min(...heights),
+          maxHeight: Math.max(...heights),
+        };
+      });
+    });
+  };
+
+  for (const theme of ["Light", "Dark"]) {
+    test(`every 90-day strip on the ${theme} overview draws straight bars with uniform whole-pixel gaps`, async ({
+      page,
+    }: {
+      page: Page;
+    }, testInfo: TestInfo) => {
+      await openPage(page, PAGE, `theme=${theme}`);
+
+      const strips: Array<UptimeStripGeometry> =
+        await readStripGeometries(page);
+
+      expect(strips.length).toBeGreaterThan(0);
+
+      const expectedGapPx: number =
+        testInfo.project.name === "mobile-chromium" ? 1 : 2;
+
+      for (const strip of strips) {
+        expect(strip.barCount).toBe(91);
+        expect(strip.columnGap).toBe(`${expectedGapPx}px`);
+        expect(strip.borderRadii).toEqual(["0px"]);
+        expect(strip.uniqueSnappedGaps).toEqual([expectedGapPx]);
+        expect(strip.maxExactWidth - strip.minExactWidth).toBeLessThan(0.1);
+        expect(
+          strip.maxSnappedWidth - strip.minSnappedWidth,
+        ).toBeLessThanOrEqual(1);
+        expect(strip.maxTop - strip.minTop).toBeLessThan(0.1);
+        expect(strip.maxHeight - strip.minHeight).toBeLessThan(0.1);
+      }
+
+      await expectNoSidewaysScroll(page);
+    });
+  }
+
+  test("tablet width (768px) also keeps uniform 2px gaps and straight 0px corners", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    test.skip(
+      testInfo.project.name !== "chromium",
+      "Tablet viewport is covered once under desktop chromium.",
+    );
+
+    await page.setViewportSize({ width: 768, height: 900 });
+    await openPage(page, PAGE, "theme=Light");
+
+    const strips: Array<UptimeStripGeometry> = await readStripGeometries(page);
+
+    expect(strips.length).toBeGreaterThan(0);
+
+    for (const strip of strips) {
+      expect(strip.barCount).toBe(91);
+      expect(strip.columnGap).toBe("2px");
+      expect(strip.borderRadii).toEqual(["0px"]);
+      expect(strip.uniqueSnappedGaps).toEqual([2]);
+      expect(strip.maxExactWidth - strip.minExactWidth).toBeLessThan(0.1);
+      expect(strip.maxSnappedWidth - strip.minSnappedWidth).toBeLessThanOrEqual(
+        1,
+      );
+      expect(strip.maxTop - strip.minTop).toBeLessThan(0.1);
+      expect(strip.maxHeight - strip.minHeight).toBeLessThan(0.1);
+    }
+
+    await expectNoSidewaysScroll(page);
+  });
 });

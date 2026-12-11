@@ -27,6 +27,9 @@
  *     ServerFindings.js, as on Docker Compose;
  *   - whether the address people open reaches this OneUptime from this
  *     computer, with a certificate it trusts;
+ *   - whether the gateway Service's OTLP over gRPC port (nginx.ports.otlpGrpc)
+ *     answers with a grpc-status from inside the app pod, and from this
+ *     computer when the Service has an external address (#13104);
  *   - with --logs, the errors each component logged.
  *
  * diagnose.sh also checks the datastores from inside their pods, resource
@@ -60,7 +63,21 @@ const {
   productsFindings,
   serverFindings,
 } = require("./ServerFindings");
-const { appAnswerOf, appDoctorScript } = require("./AppDoctorAnswer");
+const {
+  appAnswerOf,
+  appDoctorScript,
+  markedAnswerOf,
+} = require("./AppDoctorAnswer");
+const {
+  ASK_TIMEOUT_MS,
+  PROXY_PROTOCOL_HEADER,
+  TRACE_EXPORT_PATH,
+  askOtlpGrpc,
+  kubernetesOtlpGrpcEnvOf,
+  kubernetesOtlpGrpcFindings,
+  kubernetesOtlpGrpcFromHereFindings,
+  kubernetesOtlpGrpcServiceOf,
+} = require("./OtlpGrpcCheck");
 const { uncheckedCountOf } = require("./UncheckedChecks");
 
 // The command that runs this doctor again, in its fixes.
@@ -77,6 +94,9 @@ const APP_ANSWER_SECONDS = 20;
 
 // How many seconds a request from this computer to the address may take.
 const ADDRESS_TIMEOUT_MS = 10 * 1000;
+
+// The line the in-pod OTLP over gRPC probe prints its JSON answer on (#13104).
+const OTLP_GRPC_ANSWER_MARK = "oneuptime-otlp-grpc-answer:";
 
 // From this many restarts, a container that restarts is worth a look.
 const RESTARTS_WORTH_A_LOOK = 5;
@@ -1467,6 +1487,117 @@ const addressFromHereFindings = (base, host, proof, response) => {
   ];
 };
 
+/*
+ * Self-contained Node.js script run inside the app pod (`kubectl exec <pod>
+ * -- node -e <script> <host> <port> <proxyProtocol>`): makes OtlpGrpcCheck's
+ * exact h2c unary TraceService/Export call (with optional PROXY UNKNOWN
+ * header) and prints one marked JSON line (#13104). Built from
+ * OtlpGrpcCheck's constants so it stays in sync with askOtlpGrpc and works
+ * inside the CLI's bundle without reading a file beside it.
+ */
+const otlpGrpcProbeScript = () => {
+  return [
+    'const http2 = require("http2");',
+    'const net = require("net");',
+    "const address = process.argv[1];",
+    "const port = Number(process.argv[2]);",
+    'const proxyProtocol = process.argv[3] === "true";',
+    `const path = ${JSON.stringify(TRACE_EXPORT_PATH)};`,
+    `const timeoutMs = ${ASK_TIMEOUT_MS};`,
+    `const proxyHeader = ${JSON.stringify(PROXY_PROTOCOL_HEADER)};`,
+    `const mark = ${JSON.stringify(OTLP_GRPC_ANSWER_MARK)};`,
+    "const emptyMessage = Buffer.from([0, 0, 0, 0, 0]);",
+    'const urlHost = address.indexOf(":") === -1 ? address : "[" + address + "]";',
+    "let settled = false;",
+    "let session = null;",
+    "let timer = null;",
+    "const finish = (answer) => {",
+    "  if (settled) { return; }",
+    "  settled = true;",
+    "  clearTimeout(timer);",
+    "  if (session) { session.destroy(); }",
+    "  console.log(mark + JSON.stringify(answer));",
+    "  process.exit(0);",
+    "};",
+    'timer = setTimeout(() => { finish({ error: "ETIMEDOUT" }); }, timeoutMs);',
+    "const connectOptions = proxyProtocol ? { createConnection: () => { const socket = net.connect({ host: address, port: port }); socket.write(proxyHeader); return socket; } } : {};",
+    "try {",
+    '  session = http2.connect("http://" + urlHost + ":" + port, connectOptions);',
+    "} catch (error) {",
+    '  finish({ error: (error && error.code) || "ERR_HTTP2_CONNECT" });',
+    "}",
+    "if (session) {",
+    '  session.on("error", (error) => { finish({ error: (error && error.code) || "ERR_HTTP2_SESSION" }); });',
+    "  let httpStatus = null;",
+    "  let grpcStatus = null;",
+    "  let stream;",
+    "  try {",
+    '    stream = session.request({ ":method": "POST", ":path": path, "content-type": "application/grpc", te: "trailers" });',
+    "  } catch (error) {",
+    '    finish({ error: (error && error.code) || "ERR_HTTP2_STREAM" });',
+    "  }",
+    "  if (stream) {",
+    '    stream.on("response", (headers) => {',
+    '      httpStatus = Number(headers[":status"]) || null;',
+    '      if (headers["grpc-status"] !== undefined) { grpcStatus = String(headers["grpc-status"]); }',
+    "    });",
+    '    stream.on("trailers", (trailers) => {',
+    '      if (trailers["grpc-status"] !== undefined) { grpcStatus = String(trailers["grpc-status"]); }',
+    "    });",
+    '    stream.on("data", () => {});',
+    '    stream.on("end", () => { finish({ httpStatus: httpStatus, grpcStatus: grpcStatus }); });',
+    '    stream.on("error", (error) => {',
+    "      const cause = error && error.cause;",
+    '      finish({ error: (cause && cause.code) || (error && error.code) || "ERR_HTTP2_STREAM" });',
+    "    });",
+    "    stream.end(emptyMessage);",
+    "  }",
+    "}",
+  ].join("\n");
+};
+
+/*
+ * Pure: what the in-pod OTLP over gRPC probe answered, from spawnSync's
+ * result: { httpStatus, grpcStatus } or { error }. Null when no marked
+ * JSON answer was printed.
+ */
+const otlpGrpcAnswerOf = (result) => {
+  if (!result || result.error) {
+    return null;
+  }
+
+  const answered = markedAnswerOf(result.stdout, OTLP_GRPC_ANSWER_MARK);
+
+  if (!answered) {
+    return null;
+  }
+
+  let answer;
+
+  try {
+    answer = JSON.parse(answered.word);
+  } catch (_error) {
+    return null;
+  }
+
+  if (!answer || typeof answer !== "object") {
+    return null;
+  }
+
+  if (typeof answer.error === "string") {
+    return { error: answer.error };
+  }
+
+  return {
+    httpStatus:
+      typeof answer.httpStatus === "number" ? answer.httpStatus : null,
+    grpcStatus:
+      answer.grpcStatus !== null && answer.grpcStatus !== undefined
+        ? String(answer.grpcStatus)
+        : null,
+  };
+};
+
 // GET a URL from this computer, trusting what it trusts: { status } or { error, message }.
 const defaultRequest = (url) => {
   return new Promise((resolve) => {
@@ -1632,6 +1763,7 @@ const run = async (options) => {
   const say = given.log || console.log;
   const kubectl = given.kubectl || defaultKubectl;
   const request = given.request || defaultRequest;
+  const askOtlpGrpcFn = given.askOtlpGrpc || askOtlpGrpc;
   const now = given.now || new Date();
   const argv = given.argv || process.argv.slice(2);
   const parsed = optionsOf(argv);
@@ -2314,6 +2446,8 @@ const run = async (options) => {
   }
 
   // With no pods read, pods-unchecked said so above.
+  let appExecFailed = false;
+
   if (succeeded(podsRead) && !appPod) {
     add([
       finding(
@@ -2353,6 +2487,7 @@ const run = async (options) => {
           asked,
         );
       } else {
+        appExecFailed = true;
         const failure = appExecFailureOf(appPod, release, namespace, asked);
 
         add([
@@ -2396,6 +2531,163 @@ const run = async (options) => {
       : `${publicUrl}/`;
 
     add(addressFromHereFindings(publicUrl, host, proof, await request(url)));
+  }
+
+  // The gateway Service's OTLP over gRPC port (nginx.ports.otlpGrpc, #13104).
+  const nginxServiceRead = kc([
+    "get",
+    "service",
+    `${release}-nginx`,
+    "-o",
+    "json",
+  ]);
+
+  if (!succeeded(nginxServiceRead)) {
+    const serviceWhy = whyOf(nginxServiceRead);
+
+    if (!/NotFound|not found/.test(serviceWhy)) {
+      if (isRefused(nginxServiceRead)) {
+        refusedOnce(
+          "access-services-refused",
+          "get Services",
+          "get services",
+          "the gateway Service's OTLP over gRPC port",
+          nginxServiceRead,
+        );
+      } else {
+        add([
+          skippedFinding(
+            "otlp-grpc-unchecked",
+            "nginx",
+            `Could not read the Service ${release}-nginx (${serviceWhy}), so its OTLP over gRPC port was not checked`,
+            `Run ${DOCTOR_COMMAND} again. If it fails the same way, kubectl's error says what stopped it.`,
+          ),
+        ]);
+      }
+    }
+  } else {
+    const otlpService = kubernetesOtlpGrpcServiceOf(jsonOf(nginxServiceRead));
+
+    if (otlpService) {
+      const nginxPod =
+        readyPodOf(pods, release, "nginx") ||
+        ours.find((pod) => {
+          return componentOf(pod, release) === "nginx";
+        }) ||
+        null;
+      let otlpEnv;
+
+      if (nginxPod) {
+        otlpEnv = kubernetesOtlpGrpcEnvOf(nginxPod);
+      } else {
+        const nginxDeployRead = kc([
+          "get",
+          "deployment",
+          `${release}-nginx`,
+          "-o",
+          "json",
+        ]);
+
+        otlpEnv = succeeded(nginxDeployRead)
+          ? kubernetesOtlpGrpcEnvOf(jsonOf(nginxDeployRead))
+          : { proxyProtocol: false, http2Off: false };
+      }
+
+      let http2OffReported = false;
+
+      if (appPod && canExec && !appExecFailed) {
+        const otlpAsked = kc(
+          [
+            "exec",
+            nameOf(appPod),
+            "--",
+            "node",
+            "-e",
+            given.otlpGrpcScript || otlpGrpcProbeScript(),
+            `${release}-nginx`,
+            String(otlpService.port),
+            otlpEnv.proxyProtocol ? "true" : "false",
+          ],
+          {
+            timeout: EXEC_TIMEOUT_MS,
+          },
+        );
+        const otlpAnswer =
+          otlpAsked && otlpAsked.error && otlpAsked.error.code === "ETIMEDOUT"
+            ? { error: "ETIMEDOUT" }
+            : otlpGrpcAnswerOf(otlpAsked);
+
+        if (otlpAnswer === null) {
+          if (isRefused(otlpAsked)) {
+            canExec = false;
+            refusedOnce(
+              "access-exec-refused",
+              "exec into pods",
+              "create pods --subresource=exec",
+              EXEC_CHECKS,
+              otlpAsked,
+            );
+          } else {
+            const failure = appExecFailureOf(
+              appPod,
+              release,
+              namespace,
+              otlpAsked,
+            );
+
+            add([
+              skippedFinding(
+                "otlp-grpc-unchecked",
+                "nginx",
+                `Could not run node in the app pod ${nameOf(appPod)}${failure.cause}, so the gateway's OTLP over gRPC port (${release}-nginx:${otlpService.port}) was not checked`,
+                failure.fix,
+              ),
+            ]);
+          }
+        } else {
+          const otlpFindings = kubernetesOtlpGrpcFindings(
+            {
+              service: `${release}-nginx`,
+              address: `${release}-nginx`,
+              port: otlpService.port,
+              namespace: namespace,
+              release: release,
+              kubectl: kubectlWords,
+              http2Off: otlpEnv.http2Off,
+              proxyProtocol: otlpEnv.proxyProtocol,
+            },
+            otlpAnswer,
+          );
+
+          http2OffReported = otlpFindings.some((entry) => {
+            return entry.id === "otlp-grpc-http2-off";
+          });
+          add(otlpFindings);
+        }
+      }
+
+      if (otlpService.externalAddress && !http2OffReported) {
+        const externalAnswer = await askOtlpGrpcFn({
+          address: otlpService.externalAddress,
+          port: otlpService.port,
+        });
+
+        add(
+          kubernetesOtlpGrpcFromHereFindings(
+            {
+              service: `${release}-nginx`,
+              address: otlpService.externalAddress,
+              port: otlpService.port,
+              namespace: namespace,
+              release: release,
+              kubectl: kubectlWords,
+              proxyProtocol: otlpEnv.proxyProtocol,
+            },
+            externalAnswer,
+          ),
+        );
+      }
+    }
   }
 
   /*
@@ -2603,6 +2895,9 @@ module.exports = {
   autoscalingFindings,
   chartFindingsOf,
   addressFromHereFindings,
+  OTLP_GRPC_ANSWER_MARK,
+  otlpGrpcProbeScript,
+  otlpGrpcAnswerOf,
   logErrorsOf,
   logReadsOf,
   defaultKubectl,

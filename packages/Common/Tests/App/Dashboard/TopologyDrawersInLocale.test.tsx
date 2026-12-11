@@ -103,6 +103,7 @@ const LINK: NetworkTopologyEdge = {
     interfaceIndex: 48,
     isOperationallyUp: true,
     isAdministrativelyUp: true,
+    speedInMbps: 1000,
     utilizationPercent: 12,
     inRateMbps: 120,
     outRateMbps: 80,
@@ -138,6 +139,8 @@ const SAME_IN: Array<string> = ["de:VLAN", "de:Hostname", "ar:VLAN"];
 const LINK_LABELS: Array<string> = [
   "Operational status",
   "Admin status",
+  // The speed the port negotiated (#13659).
+  "Speed",
   "Utilization",
   "In rate",
   "Out rate",
@@ -285,11 +288,11 @@ describe("the network device drawer in the reader's language", () => {
 });
 
 describe("the network link drawer in the reader's language", () => {
-  test("a rate and an error count keep their order on an Arabic page", async () => {
+  test("a speed, a rate and an error count keep their order on an Arabic page", async () => {
     await i18next.changeLanguage("ar");
     renderLinkPanel();
 
-    for (const value of ["120 Mbps", "80 Mbps", "0/s"]) {
+    for (const value of ["1 Gbps", "120 Mbps", "80 Mbps", "0/s"]) {
       expect(screen.getByText(value).tagName).toBe("BDI");
     }
   });

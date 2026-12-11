@@ -268,6 +268,7 @@ A consulta não tem **Agrupar por**. Cada verificação então lê só o disco m
 ## Próximos passos
 
 :::cards
+- [Hosts sem agente](/docs/telemetry/hosts-agentless): Monitorar hosts Linux, Windows, SNMP ou BMC bare-metal a partir de uma sonda sem agente.
 - [Coletor OpenTelemetry no host](/docs/telemetry/host-otel-collector): Instalar e configurar o coletor que este monitor lê.
 - [Monitor de servidor / VM](/docs/monitor/server-monitor): O monitor de máquinas para o qual um agente envia relatórios.
 - [Monitor de métricas](/docs/monitor/metrics-monitor): Alertar com base em qualquer métrica, entre hosts e serviços.

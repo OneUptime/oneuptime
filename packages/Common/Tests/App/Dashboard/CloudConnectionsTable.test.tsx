@@ -103,6 +103,7 @@ import ProjectUtil from "../../../UI/Utils/Project";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import {
   advance,
   resetTabVisibility,
@@ -142,9 +143,9 @@ const RESOURCES_ROUTE: Route = new Route(
   `/dashboard/${PROJECT_ID}/cloud/resources`,
 );
 
-let postSpy: jest.SpyInstance<any, any>;
-let updateSpy: jest.SpyInstance<any, any>;
-let getItemSpy: jest.SpyInstance<any, any>;
+let postSpy: jest.Spied<typeof API.post>;
+let updateSpy: jest.Spied<typeof ModelAPI.updateById>;
+let getItemSpy: jest.Spied<typeof ModelAPI.getItem>;
 
 const READ_AT: Date = new Date("2026-10-21T10:00:00.000Z");
 const READ_AGAIN_AT: Date = new Date("2026-10-21T10:04:00.000Z");
@@ -186,16 +187,18 @@ beforeEach(() => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  postSpy = getJestSpyOn(API, "post").mockResolvedValue({
-    data: { queued: true },
-  });
-  updateSpy = getJestSpyOn(ModelAPI, "updateById").mockResolvedValue({});
+  postSpy = jest
+    .spyOn(API, "post")
+    .mockResolvedValue(new HTTPResponse<JSONObject>(200, { queued: true }, {}));
+  updateSpy = jest
+    .spyOn(ModelAPI, "updateById")
+    .mockResolvedValue(new HTTPResponse<JSONObject>(200, {}, {}));
   // The connection as the list asks after a read it started: not read again yet.
-  getItemSpy = getJestSpyOn(ModelAPI, "getItem").mockImplementation(
-    async (): Promise<CloudConnection> => {
+  getItemSpy = jest
+    .spyOn(ModelAPI, "getItem")
+    .mockImplementation(async (): Promise<CloudConnection> => {
       return connection({ lastPulledAt: READ_AT });
-    },
-  );
+    });
 });
 
 afterEach(() => {
@@ -1238,16 +1241,20 @@ describe("its actions", () => {
   });
 
   test("Test opens a test of the saved connection, run at once", async () => {
-    postSpy.mockResolvedValue({
-      data: {
-        provider: "aws",
-        status: "pass",
-        message: "Signed in.",
-        resourceCount: 1,
-        resourceTypes: [{ type: "AWS::EC2::Instance", count: 1 }],
-        durationMs: 5,
-      },
-    });
+    postSpy.mockResolvedValue(
+      new HTTPResponse<JSONObject>(
+        200,
+        {
+          provider: "aws",
+          status: "pass",
+          message: "Signed in.",
+          resourceCount: 1,
+          resourceTypes: [{ type: "AWS::EC2::Instance", count: 1 }],
+          durationMs: 5,
+        },
+        {},
+      ),
+    );
     renderTable();
 
     await act(async () => {

@@ -2235,17 +2235,15 @@ test.describe("code repositories and pull requests", () => {
     const dialog: Locator = await openFixStep(page, card);
     await openMoreFields(dialog);
 
-    const heights: Array<number> = [];
-
-    for (const picker of [
-      runbooksPicker(dialog),
-      mcpServersPicker(dialog),
-      repositoriesPicker(dialog),
-    ]) {
-      const box: { height: number } | null = await picker.boundingBox();
-      expect(box).not.toBeNull();
-      heights.push(Math.round(box!.height));
-    }
+    const heights: Array<number> = (
+      await boxesInOneFrame([
+        runbooksPicker(dialog),
+        mcpServersPicker(dialog),
+        repositoriesPicker(dialog),
+      ])
+    ).map((box: FrameBox): number => {
+      return Math.round(box.height);
+    });
 
     expect(new Set(heights).size).toBe(1);
     await expect(

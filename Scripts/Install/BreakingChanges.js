@@ -19,13 +19,12 @@ const { warn, stop } = require("./StartOutput");
  * collected them.
  *
  * So every release ships the breaking changes of every release up to it,
- * as its notes list them, in one file: the chart's NOTES.txt prints them on
- * helm upgrade (templates/_breaking-changes.tpl), and npm run update reads
- * the file of the release it updates to - from git, before the checkout
- * moves - and prints the ones in between. Both work with no route to
- * GitHub. Scripts/Release/WriteBreakingChanges.js adds each release's own
- * when it is cut (RELEASING.md), and Tests/Ops/BreakingChanges.test.js
- * holds the file to the version and to the notes.
+ * as its notes list them, in one file: npm run update reads the file of
+ * the release it updates to - from git, before the checkout moves - and
+ * prints the ones in between, with no route to GitHub.
+ * Scripts/Release/WriteBreakingChanges.js adds each release's own when it
+ * is cut (RELEASING.md), and Tests/Ops/BreakingChanges.test.js holds the
+ * file to the version and to the notes.
  *
  * The file:
  *

@@ -41,7 +41,7 @@ Gå til **Varsler → Regler → Grupperingsregler**. Seksjonen **Regler** i sid
 
 ### Start fra en mal
 
-Et prosjekt uten grupperingsregler ser seks ferdige regler i stedet for en tom liste; når du har regler, åpner **Opprett fra mal** på kortet dem. **Legg til regel** lagrer en med ett klikk, aktivert, sist i listen og gjeldende for hvert nytt varsel. Rediger den etterpå som enhver annen regel.
+Et prosjekt uten grupperingsregler ser sju ferdige regler i stedet for en tom liste; når du har regler, åpner **Opprett fra mal** på kortet dem. **Legg til regel** lagrer en med ett klikk, aktivert, sist i listen og gjeldende for hvert nytt varsel. Rediger den etterpå som enhver annen regel.
 
 | Mal                                           | Grupperer                                                                     | Tidsvindu   |
 | --------------------------------------------- | ----------------------------------------------------------------------------- | ----------- |
@@ -51,6 +51,7 @@ Et prosjekt uten grupperingsregler ser seks ferdige regler i stedet for en tom l
 | **Grupper varsler på tilkoblede tjenester** | Én episode for tjenester som kaller hverandre på tjenestekartet | 30 minutter |
 | **Grupper varsler etter alvorlighetsgrad**    | Én episode per alvorlighetsgrad                                               | 30 minutter |
 | **Grupper gjentakelser av samme varsel**      | Én episode per varseltittel, uten hensyn til tall og store/små bokstaver      | 1 time      |
+| **Samle flappende varsler** | Én episode per monitor med flapping-deteksjon, nedkjøling og demping av enkeltvarsler | 30 minutter |
 
 ### Opprett din egen
 
@@ -65,7 +66,7 @@ Klikk på **Opprett egendefinert regel** under malene, eller på **Opprett grupp
 
 #### Kombiner felt, for Egendefinert
 
-**Egendefinert** legger til et trinn **Grupper etter** med sju brytere: **Grupper etter monitor**, **Grupper etter varselalvorlighet**, **Grupper etter varseltittel**, **Grupper etter varseletiketter**, **Grupper etter monitoretiketter**, **Grupper etter tilkoblede tjenester** og **Grupper etter berørt ressurs**. Etiketter grupperer etter det nøyaktige settet sitt.
+**Egendefinert** legger til et trinn **Grupper etter** med åtte brytere: **Grupper etter monitor**, **Grupper etter varselalvorlighet**, **Grupper etter varseltittel**, **Grupper etter varseletiketter**, **Grupper etter monitoretiketter**, **Grupper etter tilkoblede tjenester**, **Grupper etter berørt ressurs** og **Grupper etter varselserie**. Etiketter grupperer etter det nøyaktige settet sitt.
 
 #### Avgrens den
 
@@ -76,8 +77,8 @@ Alt annet en regel kan gjøre, er foldet sammen under **Flere felt** sist på tr
 
 | Gruppe                    | Innstillinger                                                                                              |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Vakt og eierskap**      | **Vaktpolicyer** som skal kjøre når regelen åpner en episode, og **Episodeeiere**.                         |
-| **Episodens livssyklus**  | **Vent på flere varsler**, en bryter med et antall, deretter **Gjenåpne nylig løste episoder**, **Vent før en episode løses** og **Løs stille episoder**, hver en bryter med sine minutter. |
+| **Vakt og eierskap**      | **Vaktpolicyer** som skal kjøre når regelen åpner en episode, og **Episodeeiere**, **Varsle på episoden i stedet for hvert varsel**.                         |
+| **Episodens livssyklus**  | **Vent på flere varsler**, en bryter med et antall, deretter **Gjenåpne nylig løste episoder**, **Vent før en episode løses** og **Løs stille episoder**, **Oppdag og demp flapping**, hver en bryter med sine minutter. |
 | **Detaljer**              | Regelens **Beskrivelse**, **Mal for episodetittel**, **Mal for episodebeskrivelse** og **Episodeetiketter**. |
 
 Regler kontrolleres ovenfra og ned i listen, og det første samsvaret vinner: Dra en regel for å endre plassen. Sett spesifikke regler over brede. Listens kolonne **Gruppering** sier i én setning hva hver regel gjør, for eksempel "Én episode per overvåking".
@@ -124,7 +125,7 @@ En episode går gjennom varseltilstandene dine, den samme listen som varsler bru
 
 - **Alvorlighetsgraden stiger med varslene.** Den starter med alvorlighetsgraden til det første varselet og tar over alvorlighetsgraden fra ethvert mer alvorlig varsel som blir med, der "mer alvorlig" betyr høyere oppe under **Varsler → Innstillinger → Varselsalvor**.
 - **Tilstanden flytter varslene.** Bekreft eller løs en episode, eller flytt den til en egen tilstand, og hvert varsel i den flyttes med, unntatt et varsel som allerede er i den tilstanden eller etter den. Hvert varsels flytting står i varselets egen tidslinje og feed. I Slack og Microsoft Teams sier episodens egen tilstandsendring hvor mange av varslene som ble flyttet med: én melding, ikke én per varsel. Et varsel med sin egen kanal får også vite om flyttingen der, som når det flyttes alene. En kanal varselreglene dine publiserer i, og som ikke hører om episoden, får vite om varslene den flyttet én gang, i én melding som nevner dem.
-- **Den løser seg selv** når hvert varsel i den er løst. **Vent før en episode løses** holder den åpen i så mange minutter først, i tilfelle et varsel kommer tilbake.
+- **Den løser seg selv** når hvert varsel i den er løst. **Vent før en episode løses** holder den åpen i så mange minutter først, i tilfelle et varsel kommer tilbake. Den bekrefter også seg selv når hvert varsel i den er bekreftet eller løst, slik at vaktpolicyene stopper.
 - **Den kan gjenåpnes.** Med **Gjenåpne nylig løste episoder** slått på gjenåpner et samsvarende varsel som kommer innenfor minuttene etter at episoden ble løst, den i stedet for å åpne en ny. Det er den eneste endringen tilbake opp i listen over tilstander, og den gjenåpner ikke episodens varsler.
 - **Varsler som kommer til, meldes samlet.** Varslene en grupperingsregel legger til i episoden i de 10 sekundene etter at ett kom til, nevnes i én oppføring i feeden dens, datert til da det første av dem kom til, og den oppføringen publiseres én gang i episodens Slack- eller Microsoft Teams-kanal. En storm av tusen varsler er én melding, ikke tusen. Varsler du legger til selv, eller via API-et eller en arbeidsflyt, publiseres etter hvert som du legger dem til.
 - **Tilkallingene dens kommer først.** Reglene og tilkallingene til en ny episode kjøres med en gang, på serveren som åpnet den. Slack- og Microsoft Teams-kanalene dens og meldingen **Episode opprettet** kjøres etter dem i en bakgrunnsjobb, og hver arbeider kjører et fast antall slike jobber om gangen (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 som standard): i en storm av varsler venter de på tur i køen, mens tilkallinger aldri venter der. En episode som er løst før jobben kjøres, får ingen egen kanal; meldingen **Episode opprettet** går likevel til kanalene reglene dine nevner. Stopper den serveren underveis (en utrulling eller et krasj), tar jobben over omtrent ett minutt senere. Den kjører hvert trinn som ikke ble ferdig, og en policy som allerede har tilkalt, tilkaller ikke igjen.

@@ -154,6 +154,11 @@ describe("the paths the App's own clients send large bodies to", () => {
       REPORT_REQUEST_BODY_LIMIT,
     ],
     [
+      "an agentless host's collection, over SSH, WinRM or SNMP (#13605)",
+      under(PROBE_INGEST_ROUTE_PREFIXES, "/probe/host/collection"),
+      REPORT_REQUEST_BODY_LIMIT,
+    ],
+    [
       "a forwarding pod's ClickHouse rows",
       [TELEMETRY_WRITER_INSERT_ROUTE],
       REPORT_REQUEST_BODY_LIMIT,
@@ -303,6 +308,10 @@ describe("the paths the App's own clients send large bodies to", () => {
       [
         "FeatureSet/Telemetry/API/ProbeIngest/StorageArrayCollection.ts",
         '"/probe/storage-array/collection"',
+      ],
+      [
+        "FeatureSet/Telemetry/API/ProbeIngest/HostCollection.ts",
+        '"/probe/host/collection"',
       ],
       [
         "FeatureSet/Telemetry/API/ProbeIngest/Probe.ts",
@@ -707,7 +716,7 @@ describe("every probe collection route is read after its probe's key is checked"
     }
   }
 
-  test("the scan reads the routers: it finds the four collections the probe posts", () => {
+  test("the scan reads the routers: it finds the five collections the probe posts", () => {
     expect(
       registered
         .map((known: { route: string }): string => {
@@ -716,6 +725,7 @@ describe("every probe collection route is read after its probe's key is checked"
         .sort(),
     ).toEqual(
       [
+        "/probe/host/collection",
         "/probe/openstack/collection",
         "/probe/storage-array/collection",
         "/probe/vmware/collection",

@@ -3846,14 +3846,24 @@ project's owners about its custom domains' certificates (#12983).
       key: encryption-secret
   {{- end }}
   {{- end }}
-{{- $previousEncryptionSecret := ((($.Values.encryptionSecretRotation).previousSecret).existingSecret) | default dict }}
-{{- if $previousEncryptionSecret.name }}
+{{- $previousEncryption := (($.Values.encryptionSecretRotation).previousSecret) | default dict }}
+{{- $previousEncryptionSecret := $previousEncryption.existingSecret | default dict }}
+{{- $previousEncryptionSecretName := trim (toString ($previousEncryptionSecret.name | default "")) }}
+{{- $previousEncryptionSecretFile := trim (toString ($previousEncryption.file | default "")) }}
+{{- if and $previousEncryptionSecretName $previousEncryptionSecretFile }}
+{{- fail "encryptionSecretRotation.previousSecret.existingSecret.name and encryptionSecretRotation.previousSecret.file are both set. Set only one: existingSecret.name for a Kubernetes Secret, or file for a mounted file path (ENCRYPTION_SECRET_PREVIOUS_FILE). See https://oneuptime.com/docs/self-hosted/secrets#rotate-encryption_secret" }}
+{{- end }}
+{{- if $previousEncryptionSecretName }}
 # The key encryptionSecret replaces, while it is rotated (#12875): read, never written with.
 - name: ENCRYPTION_SECRET_PREVIOUS
   valueFrom:
     secretKeyRef:
-      name: {{ $previousEncryptionSecret.name }}
+      name: {{ $previousEncryptionSecretName }}
       key: {{ $previousEncryptionSecret.passwordKey | default "encryption-secret" }}
+{{- else if $previousEncryptionSecretFile }}
+# The file holding the key encryptionSecret replaces, while it is rotated (#13039): read, never written with.
+- name: ENCRYPTION_SECRET_PREVIOUS_FILE
+  value: {{ include "oneuptime.envValue" $previousEncryptionSecretFile }}
 {{- end }}
 
 {{- /*
@@ -4883,6 +4893,16 @@ oneuptime.com/pod-logs: "false"
 
 
 
+{{/*
+oneuptime.service renders an internal Service for a OneUptime workload (app,
+worker, critical-worker, telemetry-writer, ingest, home, probes, global-runner
+and test-server). MetalLB annotations belong only on the gateway Service in
+templates/nginx.yaml (oneuptime.metalLb.pool, in _metallb.tpl), never here.
+
+The define below intentionally preserves the leading newline before
+"apiVersion" (no right-trim on `define`): callers place a comment line right
+above `{{- include "oneuptime.service" ... }}`.
+*/}}
 {{- define "oneuptime.service" }}
 apiVersion: v1
 kind: Service
@@ -4894,10 +4914,6 @@ metadata:
     appname: oneuptime
   name: {{ printf "%s-%s" $.Release.Name $.ServiceName  }}
   namespace: {{ $.Release.Namespace }}
-  annotations:
-  {{- if $.IsMetalLbEnabled }}
-    metallb.universe.tf/address-pool: {{ printf "%s-%s" $.Release.Name "metallb-address-pool"  }}
-  {{- end }}
 spec:
   {{- if $.LoadBalancerIP }}
   loadBalancerIP: {{ $.LoadBalancerIP }}
@@ -6337,6 +6353,38 @@ spec:
       key: oneuptime-secret
     {{- end }}
 {{- end }}
+{{- end }}
+
+{{/*
+Fan-in telemetry writer knobs for pods that insert telemetry into ClickHouse
+(app, worker, critical-worker and telemetry-writer). Defaults match
+Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts. Passed the tier's own
+values map ($.Values.app, $.Values.worker or $.Values.telemetryWriter); read
+through `dig` so a values file written before a knob existed still renders, and
+`int64` so large counts and byte caps are never written in exponent form.
+*/}}
+{{- define "oneuptime.env.telemetryFanIn" }}
+{{- $cfg := (. | default dict) -}}
+- name: TELEMETRY_FANIN_MAX_BATCH_ROWS
+  value: {{ dig "telemetryFanInMaxBatchRows" 100000 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY
+  value: {{ dig "telemetryFanInMaxBatchRowsSessionReplay" 2000 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_MAX_WAIT_MS
+  value: {{ dig "telemetryFanInMaxWaitMs" 5000 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS
+  value: {{ dig "telemetryFanInMaxConcurrentInserts" 4 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_MAX_PENDING_ROWS
+  value: {{ dig "telemetryFanInMaxPendingRows" 200000 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_MAX_BATCH_BYTES
+  value: {{ dig "telemetryFanInMaxBatchBytes" 33554432 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_MAX_PENDING_BYTES
+  value: {{ dig "telemetryFanInMaxPendingBytes" 134217728 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS
+  value: {{ dig "telemetryFanInRetryMaxAttempts" 6 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_RETRY_BASE_DELAY_MS
+  value: {{ dig "telemetryFanInRetryBaseDelayMs" 250 $cfg | int64 | squote }}
+- name: TELEMETRY_FANIN_RETRY_MAX_DELAY_MS
+  value: {{ dig "telemetryFanInRetryMaxDelayMs" 10000 $cfg | int64 | squote }}
 {{- end }}
 
 {{/*

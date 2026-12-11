@@ -3029,7 +3029,7 @@ describe("Databases docs", (): void => {
       );
 
       expect(containers).toContain(
-        "once its `otel-collector-config.yaml` copies them (`container_labels_to_metric_labels`). An older Docker or Podman agent does not: update it",
+        "once its `otel-collector-config.yaml` copies them (`container_labels_to_resource_attributes`). An older Docker or Podman agent does not: update it",
       );
       for (const agent of ["DockerAgent", "PodmanAgent"]) {
         const config: string = fs.readFileSync(
@@ -3040,8 +3040,9 @@ describe("Databases docs", (): void => {
         // The labels the page's grouping and exclusions rest on are sent …
         expect({
           agent,
-          labels: config.includes("container_labels_to_metric_labels:"),
-        }).toEqual({ agent, labels: true });
+          deprecated: config.includes("container_labels_to_metric_labels"),
+          labels: config.includes("container_labels_to_resource_attributes:"),
+        }).toEqual({ agent, deprecated: false, labels: true });
         for (const label of [
           "com.docker.compose.project",
           "com.docker.compose.service",
@@ -3051,7 +3052,7 @@ describe("Databases docs", (): void => {
           expect({
             agent,
             label,
-            sent: config.includes(`${label}: ${label}`),
+            sent: config.includes(`- strict: ${label}`),
           }).toEqual({ agent, label, sent: true });
         }
         // … and the command line is not, which is the limitation the page states.

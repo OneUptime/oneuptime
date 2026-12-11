@@ -68,8 +68,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| `ghcr.io/oneuptime/docker-agent:release` | A mesma imagem, espelhada no GHCR |",
   "Use one in place of `oneuptime/docker-agent:release` at the end of the `docker run` command.":
     "Use uma no lugar de `oneuptime/docker-agent:release` no fim do comando `docker run`.",
-  "**Upgrade** — pull the latest image and remove the running agent:":
-    "**Atualizar**: baixe a imagem mais recente e remova o agente em execução:",
+  "**Upgrade** — pull the collector's latest image and the AI agent for the release this OneUptime runs, then remove the running containers:":
+    "**Atualizar**: baixe a imagem mais recente do coletor e o agente de IA da versão que este OneUptime executa e, em seguida, remova os contêineres em execução:",
   "Then run both `docker run` commands from step 2 again.":
     "Depois execute de novo os dois comandos `docker run` da etapa 2.",
   "**Uninstall:**": "**Desinstalar:**",
@@ -131,8 +131,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **As correções são opcionais.** Adicione `- ONEUPTIME_AI_ALLOW_WRITES=true` à lista `environment:` dele para permitir que ele reinicie, inicie, pare, pause, encerre ou altere os limites de um contêiner nomeado. `ONEUPTIME_AI_FIXES`, ao lado, diz se cada correção precisa de aprovação (`ask-for-approval`, `automatic` ou `bypass-approval`), e a página **IA → Agente de IA** do host mostra isso. `ONEUPTIME_AI_WRITE_TARGETS` (globs separados por vírgula, como `web-*,api-*`) limita quais contêineres; `ONEUPTIME_AI_PROTECTED_TARGETS` adiciona contêineres que ele nunca deve alterar. Ele nunca altera a si mesmo nem o coletor.",
   "Use one in place of `oneuptime/docker-agent:release` on the agent's `image:` line.":
     "Use uma no lugar de `oneuptime/docker-agent:release` na linha `image:` do agente.",
-  "**Upgrade** — in the folder that holds docker-compose.yml, pull the latest images and recreate the containers:":
-    "**Atualizar**: na pasta que contém o docker-compose.yml, baixe as imagens mais recentes e recrie os contêineres:",
+  "**Upgrade** — in the folder that holds docker-compose.yml, update the AI agent to the release this OneUptime runs, pull the images and recreate the containers:":
+    "**Atualizar**: na pasta que contém o docker-compose.yml, atualize o agente de IA para a versão que este OneUptime executa, baixe as imagens e recrie os contêineres:",
   "**Uninstall** — stop and remove everything the file started:":
     "**Desinstalar**: pare e remova tudo o que o arquivo iniciou:",
   'The agent must run as root to read `/var/run/docker.sock`. Make sure the agent\'s service has `user: "0:0"` in docker-compose.yml.':

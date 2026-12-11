@@ -35,7 +35,7 @@ OneUptime skickar sina spår, mätvärden och loggar över OTLP till den slutpun
 
 ## Skicka telemetrin till den här OneUptime
 
-På en självhostad OneUptime skickar ett enda reglage dess telemetri till ett eget projekt, utan någon ändring i `config.env` eller Helm-värdena, och utan omstart. En huvudadministratör öppnar **Admin Dashboard → Inställningar → Server → Övervaka den här OneUptime**, som kortet **Övervaka OneUptime** på **OneUptime-hälsa** också öppnar, och slår på **Skicka OneUptimes egen telemetri**. Reglaget skapar följande, eller hittar dem som det skapade tidigare:
+På en självhostad OneUptime skickar ett enda reglage dess telemetri till ett eget projekt, utan någon ändring i `config.env` eller Helm-värdena, och utan omstart. En huvudadministratör öppnar **Admin Dashboard → Inställningar → Server → Övervaka den här OneUptime**, som raden **Övervaka OneUptime** längst ned på **OneUptime-hälsa** också öppnar, och slår på **Skicka OneUptimes egen telemetri**. Reglaget skapar följande, eller hittar dem som det skapade tidigare:
 
 - Ett projekt, **OneUptime (this instance)**, som ägs av den huvudadministratör som slog på reglaget.
 - En [intagningsnyckel](/docs/telemetry/ingestion-keys) av typen Server i projektet, som OneUptimes tjänster skickar med.

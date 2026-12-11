@@ -1052,11 +1052,11 @@ test.describe("where else a cluster's warnings show", () => {
     ).toHaveText("Reported by horizontal-pod-autoscaler");
 
     // Right after what is open on the cluster, above the Workloads card.
-    const warningsTop: number = (await card.boundingBox())!.y;
-    const workloadsTop: number = (await page
-      .getByText("Explore workload resources in this cluster.")
-      .boundingBox())!.y;
-    expect(warningsTop).toBeLessThan(workloadsTop);
+    const [warningsBox, workloadsBox] = (await boxesInOneFrame([
+      card,
+      page.getByText("Explore workload resources in this cluster."),
+    ])) as [FrameBox, FrameBox];
+    expect(warningsBox.y).toBeLessThan(workloadsBox.y);
 
     // Read from the cluster's warnings alone.
     const read: LogRequest = await lastLogRequest(page);

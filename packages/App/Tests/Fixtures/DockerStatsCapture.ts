@@ -1,12 +1,12 @@
+import { CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX } from "Common/Types/DatabaseServer/DatabaseContainerClassifier";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 
 /*
- * A REAL docker_stats capture: otel/opentelemetry-collector-contrib:0.161.0
- * running the Docker agent's own docker_stats receiver block
- * (agents/DockerAgent/otel-collector-config.yaml, container_labels_to_
- * metric_labels included) against the end-to-end run's daemon, exported
- * with the file exporter. Five postgres:16 containers, as the verification
- * left them:
+ * A REAL docker_stats capture: otel/opentelemetry-collector-contrib running
+ * the Docker agent's own docker_stats receiver block
+ * (agents/DockerAgent/otel-collector-config.yaml) against the end-to-end
+ * run's daemon, exported with the file exporter. Five postgres:16 containers,
+ * as the verification left them:
  *
  *   - e2e-docker-spans-compose-postgres-1 / -2: one Compose service
  *     (`docker compose up --scale postgres=2`);
@@ -121,11 +121,24 @@ function dataPoint(value: JSONObject): JSONObject {
   };
 }
 
-// One ResourceMetrics block exactly as the receiver emitted it for a container.
+export type CapturedLabelStyle = "resource_attributes" | "metric_labels";
+
+// One ResourceMetrics block as the receiver emits it for a container.
 export function capturedResourceMetrics(
   container: CapturedContainer,
   runtime: "docker" | "podman" = "docker",
+  labelStyle: CapturedLabelStyle = "resource_attributes",
 ): JSONObject {
+  const labelAttributes: Array<[string, string]> = container.labels.map(
+    ([key, value]: [string, string]): [string, string] => {
+      return [
+        labelStyle === "resource_attributes"
+          ? `${CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX}${key}`
+          : key,
+        value,
+      ];
+    },
+  );
   return {
     resource: {
       attributes: stringAttributes([
@@ -134,7 +147,7 @@ export function capturedResourceMetrics(
         ["container.id", container.id],
         ["container.image.name", container.image],
         ["container.name", container.name],
-        ...container.labels,
+        ...labelAttributes,
         ["host.name", CAPTURE_HOST_NAME],
         ["oneuptime.agent.version", "probe"],
       ]),

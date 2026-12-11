@@ -587,7 +587,7 @@ describe("FixRegressionFollowUp PR verdict comments (GitHub / GitLab / Forgejo)"
   });
 
   test("posts link-only comment on public or unknown-visibility repositories (fail closed)", async () => {
-    (hostMock.isRepositoryPublic as jest.Mock).mockResolvedValue(null);
+    jest.mocked(hostMock.isRepositoryPublic).mockResolvedValue(null);
 
     const fix: AIAgentTaskPullRequest = makeFix();
     const result: VerdictCommentResult =
@@ -614,7 +614,7 @@ describe("FixRegressionFollowUp PR verdict comments (GitHub / GitLab / Forgejo)"
     expect(writtenBody).not.toContain("Regressed");
 
     // ReviewEvenIfPublic overrides public repo link-only when explicitly opted in.
-    (hostMock.isRepositoryPublic as jest.Mock).mockResolvedValue(true);
+    jest.mocked(hostMock.isRepositoryPublic).mockResolvedValue(true);
     const optedInFix: AIAgentTaskPullRequest = makeFix({
       codeRepository: makeRepository({
         productionReviewPullRequestContent:
@@ -770,9 +770,9 @@ describe("FixRegressionFollowUp PR verdict comments (GitHub / GitLab / Forgejo)"
   });
 
   test("never throws on host errors and releases Valkey dedupe key", async () => {
-    (hostMock.writeComment as jest.Mock).mockRejectedValueOnce(
-      new Error("GitHub 502 Bad Gateway"),
-    );
+    jest
+      .mocked(hostMock.writeComment)
+      .mockRejectedValueOnce(new Error("GitHub 502 Bad Gateway"));
 
     const result: VerdictCommentResult =
       await FixRegressionFollowUp.postProductionVerdictComment({

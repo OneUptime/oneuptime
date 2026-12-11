@@ -12,7 +12,7 @@ import { ProbeFeature } from "Common/Types/Probe/ProbeReportedVersion";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
-import { DOCS_URL } from "Common/UI/Config";
+import { APP_API_URL, DOCS_URL } from "Common/UI/Config";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -28,6 +28,7 @@ import {
   PROBES_TOO_OLD_COPY,
   PROBES_TOO_OLD_FOR_FEATURE_COPY,
   PROBES_TOO_OLD_WARNING_TEST_ID,
+  ProbeRead,
   UPDATE_A_PROBE_DOCS_PATH,
   getFeaturesStepsMayNeed,
   getNeededFeatures,
@@ -50,13 +51,14 @@ export interface ComponentProps {
 
 /*
  * Says which probes are too old for what a monitor's steps need (OneUptime
- * issues #9759, #10788): a one-time code, or an API step's request body
- * that is a JSON array, a single value or text (ProbesTooOld). A custom
- * probe too old for one fails such a check, with a sentence saying to
- * update it. Drawn where probes are picked and where the steps are
- * written, and only when both hold: a step needs the feature, and a probe
- * that checks the monitor is too old for it - one list of probes for each
- * feature, then how to update a probe. Global probes never are.
+ * issues #9759, #10788, #13123): a one-time code, or an API step's request
+ * body that is a JSON array, a single value or text (ProbesTooOld). A probe
+ * (custom or global) too old for one fails such a check, with a sentence
+ * saying to update it. Drawn where probes are picked and where the steps
+ * are written, and only when both hold: a step needs the feature, and a
+ * probe that checks the monitor is too old for it - one list of probes for
+ * each feature, then how to update a probe. A global probe that reports no
+ * release is Unknown (never TooOld) and is not named.
  *
  * What a step needs is read as the server reads it, from the steps as the
  * form holds them: a script that asks oneuptime.getTotpCode always needs a
@@ -82,7 +84,7 @@ const ProbesTooOldWarning: FunctionComponent<ComponentProps> = (
   const [totpSecretNames, setTotpSecretNames] = useState<Array<string> | null>(
     null,
   );
-  const [projectProbes, setProjectProbes] = useState<Array<Probe> | null>(null);
+  const [probes, setProbes] = useState<Array<ProbeRead> | null>(null);
   const [monitorProbeIds, setMonitorProbeIds] = useState<Array<string>>([]);
 
   const canReadVersions: boolean = PermissionGate.canReadColumn(
@@ -90,9 +92,9 @@ const ProbesTooOldWarning: FunctionComponent<ComponentProps> = (
     "reportedVersion",
   );
 
-  // The probes are read once, and only for a monitor that may need a newer one.
+  // The project's and global probes are read once, and only for a monitor that may need a newer one.
   useEffect(() => {
-    if (!mayNeedAny || !canReadVersions || projectProbes) {
+    if (!mayNeedAny || !canReadVersions || probes) {
       return;
     }
 
@@ -104,24 +106,87 @@ const ProbesTooOldWarning: FunctionComponent<ComponentProps> = (
 
     let isCurrent: boolean = true;
 
-    ModelAPI.getList<Probe>({
-      modelType: Probe,
-      query: { projectId: projectId },
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
-      select: {
-        _id: true,
-        name: true,
-        reportedVersion: true,
-        lastAlive: true,
-      },
-      sort: {},
-    })
-      .then((list: { data: Array<Probe> }) => {
-        if (isCurrent) {
-          setProjectProbes(list.data);
-        }
+    const projectProbesRead: Promise<Array<ProbeRead>> =
+      ModelAPI.getList<Probe>({
+        modelType: Probe,
+        query: { projectId: projectId },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        select: {
+          _id: true,
+          name: true,
+          reportedVersion: true,
+          lastAlive: true,
+        },
+        sort: {},
       })
+        .then((list: { data: Array<Probe> }): Array<ProbeRead> => {
+          return list.data.map((item: Probe): ProbeRead => {
+            return {
+              _id: item.id?.toString() || item._id?.toString() || "",
+              name: item.name || "",
+              isGlobalProbe: false,
+              reportedVersion: item.reportedVersion || null,
+              lastAlive: item.lastAlive || null,
+            };
+          });
+        })
+        .catch((): Array<ProbeRead> => {
+          // Nothing to say without them: the check's result still says why.
+          return [];
+        });
+
+    /*
+     * Global probes are not project rows, so they come from their own route;
+     * every row it returns is global by definition, so a global probe that
+     * reports no release is read as Unknown rather than TooOld (#13123).
+     */
+    const globalProbesRead: Promise<Array<ProbeRead>> = ModelAPI.getList<Probe>(
+      {
+        modelType: Probe,
+        query: {},
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        select: {
+          _id: true,
+          name: true,
+          reportedVersion: true,
+          lastAlive: true,
+        },
+        sort: {},
+        requestOptions: {
+          overrideRequestUrl: URL.fromString(APP_API_URL.toString()).addRoute(
+            "/probe/global-probes",
+          ),
+        },
+      },
+    )
+      .then((list: { data: Array<Probe> }): Array<ProbeRead> => {
+        return list.data.map((item: Probe): ProbeRead => {
+          return {
+            _id: item.id?.toString() || item._id?.toString() || "",
+            name: item.name || "",
+            isGlobalProbe: true,
+            reportedVersion: item.reportedVersion || null,
+            lastAlive: item.lastAlive || null,
+          };
+        });
+      })
+      .catch((): Array<ProbeRead> => {
+        return [];
+      });
+
+    Promise.all([projectProbesRead, globalProbesRead])
+      .then(
+        ([projectList, globalList]: [
+          Array<ProbeRead>,
+          Array<ProbeRead>,
+        ]): void => {
+          if (isCurrent) {
+            setProbes([...projectList, ...globalList]);
+          }
+        },
+      )
       .catch(() => {
         // Nothing to say without them: the check's result still says why.
       });
@@ -229,7 +294,7 @@ const ProbesTooOldWarning: FunctionComponent<ComponentProps> = (
     props.refreshToggle,
   ]);
 
-  if (!mayNeedAny || !canReadVersions || !projectProbes) {
+  if (!mayNeedAny || !canReadVersions || !probes) {
     return <></>;
   }
 
@@ -249,7 +314,7 @@ const ProbesTooOldWarning: FunctionComponent<ComponentProps> = (
       return {
         feature: feature,
         probes: getProbesTooOldFor({
-          projectProbes: projectProbes,
+          probes: probes,
           probeIds: probeIds,
           feature: feature,
         }),

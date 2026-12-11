@@ -47,7 +47,7 @@ OneUptime 기본값은 모든 시스템에서 CPU, 메모리, 디스크, 파일 
 :::steps
 ### 호스트 추가 열기
 
-**제품 → 인프라 → 호스트**를 열고 **호스트 추가**를 선택합니다. 호스트에서 실행 중인 시스템으로 Linux, Windows, macOS 중 하나를 고릅니다. Kubernetes 클러스터의 노드는 대신 [Kubernetes Agent](/docs/telemetry/kubernetes-agent)로 모니터링합니다.
+**제품 → 인프라 → 호스트**를 열고 **호스트 추가**를 선택합니다. 호스트에서 실행 중인 시스템으로 Linux, Windows, macOS 중 하나를 고릅니다. Kubernetes 클러스터의 노드는 대신 [Kubernetes Agent](/docs/telemetry/kubernetes-agent)로 모니터링합니다. Android 키오스크, POS 단말기 및 핸드헬드 디바이스에는 [Android 에이전트](/docs/telemetry/android-agent)를 사용합니다.
 
 ### 수집 키 선택
 
@@ -276,8 +276,10 @@ OneUptime은 오래된 값을 보여 주기보다 값을 보여 주지 않습니
 ## 다음 단계
 
 :::cards
+- [에이전트 없는 호스트](/docs/telemetry/hosts-agentless): 에이전트를 설치하지 않고 프로브에서 Linux, Windows, SNMP 또는 베어메탈 BMC 호스트를 모니터링합니다.
 - [호스트 OpenTelemetry Collector](/docs/telemetry/host-otel-collector): 대신 컬렉터를 직접 설치하고 구성을 작성합니다.
 - [호스트 모니터](/docs/monitor/host-monitor): 호스트가 보고하는 내용으로 경고를 받습니다.
 - [수집 키](/docs/telemetry/ingestion-keys): 호스트가 보낼 때 쓰는 키를 만들고, 범위를 정하고, 교체합니다.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): 클러스터의 노드와 워크로드를 모니터링합니다.
+- [Android 에이전트](/docs/telemetry/android-agent): 디바이스 관리자를 통해 Android 키오스크, POS 단말기 및 핸드헬드 디바이스를 모니터링합니다.
 :::

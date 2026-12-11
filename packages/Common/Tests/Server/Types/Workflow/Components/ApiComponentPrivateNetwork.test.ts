@@ -70,8 +70,8 @@ function makeOptions(): RunOptions {
   };
 }
 
-function postMock(): jest.Mock {
-  return API.post as unknown as jest.Mock;
+function postMock(): jest.MockedFunction<typeof API.post> {
+  return jest.mocked(API.post);
 }
 
 describe("API workflow component — private network exception", () => {

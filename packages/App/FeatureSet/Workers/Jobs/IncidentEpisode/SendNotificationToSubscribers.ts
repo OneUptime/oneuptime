@@ -1131,7 +1131,7 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
               // Each status page with what was sent and what failed, and its subject.
               moreInformationInMarkdown: deliveryMarkdown || undefined,
             });
-          } else if (deliveryRecord.hasMatchedAnySubscriber()) {
+          } else if (deliveryRecord.hasSentAny()) {
             logger.debug(
               "Creating episode feed for subscriber notification",
               logAttributes,
@@ -1172,13 +1172,14 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
             });
           }
 
-          // Settle: Success, or Failed with what was sent and failed per page.
+          // Settle: Success, Skipped (nobody notified), or Failed with per-page counts.
+          const settledStatus: StatusPageSubscriberNotificationStatus =
+            deliveryRecord.getNotificationStatus();
+
           await IncidentEpisodeService.updateOneById({
             id: episode.id!,
             data: {
-              subscriberNotificationStatusOnEpisodeCreated: sendFellShort
-                ? StatusPageSubscriberNotificationStatus.Failed
-                : StatusPageSubscriberNotificationStatus.Success,
+              subscriberNotificationStatusOnEpisodeCreated: settledStatus,
               subscriberNotificationStatusMessage:
                 deliveryRecord.toStatusMessage({
                   sentMessage:
@@ -1192,7 +1193,7 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
             },
           });
           logger.debug(
-            `Episode ${episode.id} marked as ${sendFellShort ? "Failed" : "Success"} for subscriber notifications.`,
+            `Episode ${episode.id} marked as ${settledStatus} for subscriber notifications.`,
             logAttributes,
           );
         } catch (err) {

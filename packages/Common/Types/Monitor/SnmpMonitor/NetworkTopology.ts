@@ -257,10 +257,31 @@ export interface NetworkTopologyEdgeEndpoint {
   interfaceName?: string | undefined;
   isOperationallyUp?: boolean | undefined;
   isAdministrativelyUp?: boolean | undefined;
+  /*
+   * The speed the port negotiated, in Mbps: the interface row's speedInMbps,
+   * from IF-MIB ifHighSpeed (or ifSpeed). A port that came up at 100 Mbps
+   * where 1 Gbps was expected is the classic cabling or negotiation fault.
+   * Absent when the row has none; a 0, which agents report for a port that
+   * negotiated nothing, is no speed and is never sent
+   * (getKnownSpeedInMbps).
+   */
+  speedInMbps?: number | undefined;
   utilizationPercent?: number | undefined;
   inRateMbps?: number | undefined;
   outRateMbps?: number | undefined;
   errorsPerSecond?: number | undefined;
+}
+
+/*
+ * A port speed worth showing: a positive, finite number of Mbps. Anything
+ * else - 0, a negative, NaN, or the NULL a database hands back for a row
+ * with none - is unknown, so a reader draws nothing rather than "0 Mbps",
+ * and a merge never lets it stand in for a speed another report knew.
+ */
+export function getKnownSpeedInMbps(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : undefined;
 }
 
 export interface NetworkTopologyEdge {

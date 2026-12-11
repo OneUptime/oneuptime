@@ -13,6 +13,9 @@ import BaseModel from "../../../../../Models/DatabaseModels/DatabaseBaseModel/Da
 import CodeRepository from "../../../../../Models/DatabaseModels/CodeRepository";
 import Domain from "../../../../../Models/DatabaseModels/Domain";
 import ExternalMcpServer from "../../../../../Models/DatabaseModels/ExternalMcpServer";
+import Host from "../../../../../Models/DatabaseModels/Host";
+import HostConnectionTest from "../../../../../Models/DatabaseModels/HostConnectionTest";
+import HostCredentialProfile from "../../../../../Models/DatabaseModels/HostCredentialProfile";
 import IncidentSeverity from "../../../../../Models/DatabaseModels/IncidentSeverity";
 import IncidentVideoCall from "../../../../../Models/DatabaseModels/IncidentVideoCall";
 import IncomingCallPolicy from "../../../../../Models/DatabaseModels/IncomingCallPolicy";
@@ -50,8 +53,9 @@ afterEach(() => {
  *
  * The SMTP server a status page sends its email through, the call and SMS
  * provider a status page or an incoming call policy uses, the SNMP
- * credentials a device or site is polled with, the video call provider a
- * meeting starts through and the API key a permission is granted to are
+ * credentials a device or site is polled with, the credentials an agentless
+ * host is polled with and a connection test signs in with, the video call
+ * provider a meeting starts through and the API key a permission is granted to are
  * read as a whole table: no label or owner
  * narrows a read of them. A create or an update that names one is held to
  * its caller's permission to read that table (RelationListPermission
@@ -70,6 +74,7 @@ const SMTP_A: string = "0193c0de-cccc-4aaa-8bbb-0000000000a1";
 const SMTP_B: string = "0193c0de-cccc-4aaa-8bbb-0000000000a2";
 const CALL_A: string = "0193c0de-cccc-4aaa-8bbb-0000000000b1";
 const SNMP_A: string = "0193c0de-cccc-4aaa-8bbb-0000000000d1";
+const HOST_PROFILE_A: string = "0193c0de-cccc-4aaa-8bbb-0000000000d2";
 const VIDEO_A: string = "0193c0de-cccc-4aaa-8bbb-0000000000e1";
 const API_KEY_A: string = "0193c0de-cccc-4aaa-8bbb-0000000000f1";
 const MCP_SERVER_A: string = "0193c0de-cccc-4aaa-8bbb-000000000101";
@@ -240,6 +245,7 @@ describe("the settings that hold credentials", () => {
     [ProjectSmtpConfig],
     [ProjectCallSMSConfig],
     [NetworkSnmpCredentialProfile],
+    [HostCredentialProfile],
     [VideoCallConnection],
     [ApiKey],
     [SecurityEventConnection],
@@ -283,6 +289,18 @@ describe("the settings that hold credentials", () => {
       "snmpCredentialProfile",
       "snmpCredentialProfileId",
       NetworkSnmpCredentialProfile,
+    ],
+    [
+      Host,
+      "hostCredentialProfile",
+      "hostCredentialProfileId",
+      HostCredentialProfile,
+    ],
+    [
+      HostConnectionTest,
+      "hostCredentialProfile",
+      "hostCredentialProfileId",
+      HostCredentialProfile,
     ],
     [
       IncidentVideoCall,
@@ -601,6 +619,85 @@ describe("the SNMP credentials a device or site is polled with", () => {
       }
     },
   );
+});
+
+/*
+ * An agentless host is polled by a probe that signs in to it with the
+ * credential profile it names, and a connection test signs in to the
+ * address it is given with the profile it names (#13586). Create Host and
+ * Edit Host read no profile: had they named one, a host or a test pointed at
+ * a server of their own would have been sent its password or key.
+ */
+describe("the credentials an agentless host is polled with and a connection test signs in with", () => {
+  test.each([
+    [Host, Permission.CreateHost],
+    [Host, Permission.EditHost],
+    [HostConnectionTest, Permission.CreateHost],
+    [HostConnectionTest, Permission.EditHost],
+  ] as Array<[{ new (): BaseModel }, Permission]>)(
+    "%p: refused to a role that only creates or edits hosts (%s), and nothing is looked up",
+    async (modelType: { new (): BaseModel }, permission: Permission) => {
+      for (const data of [
+        { hostCredentialProfileId: HOST_PROFILE_A },
+        { hostCredentialProfile: { _id: HOST_PROFILE_A } },
+      ]) {
+        const found: Lookups = lookups();
+
+        const refusal: unknown = await check({
+          modelType: modelType,
+          data: data,
+          props: member([permission]),
+          lookups: found,
+        });
+
+        expect(refusal).toBeInstanceOf(UnreadableReferenceException);
+        expect((refusal as Error).message).toMatch(
+          refusedFor("Host Credential Profile", HOST_PROFILE_A),
+        );
+        expect(found.calls).toEqual([]);
+      }
+    },
+  );
+
+  test.each([[Host], [HostConnectionTest]] as Array<[{ new (): BaseModel }]>)(
+    "%p: named by the project and Settings tiers, and by a host role that reads hosts too",
+    async (modelType: { new (): BaseModel }) => {
+      for (const props of [
+        member([Permission.ProjectMember]),
+        member([Permission.SettingsMember]),
+        member([Permission.ProjectAdmin]),
+        member([Permission.CreateHost, Permission.ReadHost]),
+        member([Permission.EditHost, Permission.ReadHost]),
+      ]) {
+        expect(
+          await check({
+            modelType: modelType,
+            data: { hostCredentialProfileId: HOST_PROFILE_A },
+            props: props,
+          }),
+        ).toBeUndefined();
+      }
+    },
+  );
+
+  test("a connection test with credentials typed in names no profile, and asks nothing", async () => {
+    for (const data of [
+      { hostCredentialProfileId: null },
+      { address: "10.0.0.5", port: 22, username: "monitor" },
+    ]) {
+      const found: Lookups = lookups();
+
+      expect(
+        await check({
+          modelType: HostConnectionTest,
+          data: data,
+          props: member([Permission.CreateHost]),
+          lookups: found,
+        }),
+      ).toBeUndefined();
+      expect(found.calls).toEqual([]);
+    }
+  });
 });
 
 describe("the video call provider a meeting starts through", () => {

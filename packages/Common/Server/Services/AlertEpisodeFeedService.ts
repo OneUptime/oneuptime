@@ -123,6 +123,17 @@ export class Service extends ProjectReferencesService<Model> {
      * (FeedPostLater), instead of sending it before this returns.
      */
     postWorkspaceNotificationLater?: FeedPostLater | undefined;
+    /*
+     * Throws when the entry could not be written, after logging it as ever,
+     * instead of going on without it: for an entry its caller writes again
+     * on a later run - the one that says nobody was paged for an episode
+     * created already acknowledged or resolved (OnCallNotRunOnCreate,
+     * #13554), or that names the on-call policies its create ran
+     * (OnCallPoliciesExecutedEntry, #13595), which the episode's follow-up
+     * job writes again when its paging step fails. A post to Slack or
+     * Microsoft Teams that fails is only logged still.
+     */
+    throwIfNotWritten?: boolean | undefined;
   }): Promise<void> {
     try {
       if (!data.alertEpisodeId) {
@@ -235,6 +246,12 @@ export class Service extends ProjectReferencesService<Model> {
         projectId: data.projectId?.toString(),
         alertEpisodeId: data.alertEpisodeId?.toString(),
       } as LogAttributes);
+
+      // Its caller writes it again on a later run.
+      if (data.throwIfNotWritten) {
+        throw error;
+      }
+
       // we dont want to throw the error here, as this is a non-critical operation
     }
   }

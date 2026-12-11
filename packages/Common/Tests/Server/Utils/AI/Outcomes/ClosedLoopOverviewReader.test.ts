@@ -433,6 +433,14 @@ describe("ClosedLoopOverviewReader", () => {
       });
     });
 
+    // Runners that could not be read say nothing of a sandbox (#13507).
+    test("deriveSandboxSummary leaves the sandbox of Runners that could not be read unknown, never Not configured", () => {
+      expect(deriveSandboxSummary(null)).toEqual({
+        sandboxMode: null,
+        sandboxRuntimeLabel: null,
+      });
+    });
+
     test("buildAutonomyLaneSummary caps activeLevel below Level 3 when not opted in and respects laneCap", () => {
       const lane: ClosedLoopAutonomyLaneSummary = buildAutonomyLaneSummary({
         evaluation: {
@@ -1036,6 +1044,117 @@ describe("ClosedLoopOverviewReader", () => {
         expect(summary.degradedSources).toEqual([]);
       },
     );
+
+    /*
+     * What the overview could not read is unknown, never none (#13507):
+     * beside the notice that some signals could not be read (#13500), the
+     * AI rules a failed read could not count were still "0 rules", and the
+     * Runners it could not read a sandbox "Not configured". The rule total
+     * holds the AI rules, so it is unknown with them. The other read is
+     * what it read.
+     */
+    test("a failed count of the AI rules leaves both rule counts unknown, never none", async () => {
+      PolicyGatewayService.setProjectRules(PROJECT_ID, [
+        {
+          id: "rule-1",
+          name: "Block Friday deploys",
+          effect: PolicyDecisionEffect.RequireApproval,
+          enabled: true,
+          scope: {},
+        },
+      ]);
+      failAutoRemediationRuleCount(
+        new Error("Connection terminated unexpectedly"),
+      );
+
+      const summary: ClosedLoopOverviewData =
+        await ClosedLoopOverviewReader.readSummary({
+          projectId: PROJECT_ID,
+          props: buildProps(),
+          now: FIXED_NOW,
+        });
+
+      expect(summary.advancedSettings).toMatchObject({
+        activePolicyRuleCount: null,
+        autoRemediationRuleCount: null,
+        sandboxMode: "unconfigured",
+        sandboxRuntimeLabel: "Not configured",
+      });
+      expect(summary.degradedSources).toEqual(["auto-remediation-rules"]);
+    });
+
+    test("a failed read of the Runners leaves the sandbox unknown, never Not configured", async () => {
+      jest
+        .spyOn(AutoRemediationRuleService, "countBy")
+        .mockResolvedValue(new PositiveNumber(2));
+      failRunners(new Error("Connection terminated unexpectedly"));
+
+      const summary: ClosedLoopOverviewData =
+        await ClosedLoopOverviewReader.readSummary({
+          projectId: PROJECT_ID,
+          props: buildProps(),
+          now: FIXED_NOW,
+        });
+
+      expect(summary.advancedSettings).toMatchObject({
+        activePolicyRuleCount: 2,
+        autoRemediationRuleCount: 2,
+        sandboxMode: null,
+        sandboxRuntimeLabel: null,
+      });
+      expect(summary.degradedSources).toEqual(["runners"]);
+    });
+
+    // A refusal is the caller's, but what it hid is unknown all the same, as the AI switch's is.
+    test.each([
+      [
+        "refused",
+        new NotAuthorizedException("You do not have permissions to read this."),
+      ],
+      [
+        "refused by the project's plan",
+        new PaymentRequiredException("Upgrade your plan to read this."),
+      ],
+    ])(
+      "reads of the AI rules and the Runners %s leave them unknown, without marking the overview degraded",
+      async (_how: string, refusal: Error) => {
+        failAutoRemediationRuleCount(refusal);
+        failRunners(refusal);
+
+        const summary: ClosedLoopOverviewData =
+          await ClosedLoopOverviewReader.readSummary({
+            projectId: PROJECT_ID,
+            props: buildProps({ permissions: [Permission.Viewer] }),
+            now: FIXED_NOW,
+          });
+
+        expect(summary.advancedSettings).toMatchObject({
+          activePolicyRuleCount: null,
+          autoRemediationRuleCount: null,
+          sandboxMode: null,
+          sandboxRuntimeLabel: null,
+        });
+        expect(summary.degradedSources).toEqual([]);
+      },
+    );
+
+    // Read, and none there: no rules and no Runner are facts, and say so.
+    test("AI rules and Runners that were read and are none stay none: 0 rules, Not configured", async () => {
+      const summary: ClosedLoopOverviewData =
+        await ClosedLoopOverviewReader.readSummary({
+          projectId: PROJECT_ID,
+          props: buildProps(),
+          now: FIXED_NOW,
+        });
+
+      expect(summary.advancedSettings).toMatchObject({
+        activePolicyRuleCount: 0,
+        autoRemediationRuleCount: 0,
+        sandboxMode: "unconfigured",
+        sandboxRuntimeLabel: "Not configured",
+      });
+      expect(summary.degradedSources).toEqual([]);
+    });
 
     test("a member and an API key granted Security Admin alone read the switch, by the server's own column check", () => {
       const securityAdmin: UserPermission = {
