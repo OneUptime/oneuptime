@@ -70,7 +70,7 @@ Diskuter etteranalysen der den skrives. **Kommentarer**, ved siden av etteranaly
 For å nevne noen skriver du `@` og en del av navnet, i etteranalysen eller i en kommentar, og velger personen blant personene i prosjektet. Personen får beskjed på e-post og push, med ordene rundt omtalen og en lenke til etteranalysen, med mindre vedkommende endrer innstillingen **Nevnt i en etteranalyse** under **Brukerinnstillinger → Varslingsinnstillinger**, på fanen **Hendelser**.
 
 - En kommentar varsler personene den nevner, innen et minutt, hver av dem én gang, også når den redigeres senere.
-- Etteranalysen varsler dem når redigeringsøkten avsluttes, så et navn som skrives og slettes igjen, varsler ingen, og den som den har nevnt før, varsles ikke på nytt.
+- Etteranalysen varsler dem når redigeringsøkten avsluttes, så et navn som skrives og slettes igjen, varsler ingen, og den som den har nevnt før, varsles ikke på nytt. The message names the person who mentioned them, even when others edited the postmortem after them.
 - Bare medlemmer av prosjektet som kan lese hendelsen, får beskjed, aldri personen som nevnte dem.
 
 Å kommentere krever rollen Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator eller Hendelsesmedlem, eller en egendefinert rolle med den tilsvarende tillatelsen for kommentarer på etteranalyser: Create Postmortem Comment for å kommentere og svare, Edit Postmortem Comment for å redigere dine egne kommentarer og løse eller gjenåpne tråder, og Delete Postmortem Comment for å slette dine egne. Å lese kommentarer krever det samme som å lese hendelsen. Kommentarene til en privat hendelse er, som hendelsen selv, bare synlige for brukerne som eier den, medlemmene av teamene som eier den, Prosjektadministratorer og Prosjekteiere.

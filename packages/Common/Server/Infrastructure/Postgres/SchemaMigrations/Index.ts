@@ -1386,6 +1386,7 @@ import { AddAlertEpisodeFlappingIndex1809349010000 } from "./1809349010000-AddAl
 import { AddAgentlessHostCollection1809350000000 } from "./1809350000000-AddAgentlessHostCollection";
 import { AddAgentlessHostCollectionIndexesAndKeys1809350010000 } from "./1809350010000-AddAgentlessHostCollectionIndexesAndKeys";
 import { OptimizeAlertAndIncidentCountIndexes1809351000000 } from "./1809351000000-OptimizeAlertAndIncidentCountIndexes";
+import { AddPostmortemMentionedByUserIds1809352000000 } from "./1809352000000-AddPostmortemMentionedByUserIds";
 
 export default [
   InitialMigration,
@@ -2776,4 +2777,5 @@ export default [
   AddAgentlessHostCollection1809350000000,
   AddAgentlessHostCollectionIndexesAndKeys1809350010000,
   OptimizeAlertAndIncidentCountIndexes1809351000000,
+  AddPostmortemMentionedByUserIds1809352000000,
 ];

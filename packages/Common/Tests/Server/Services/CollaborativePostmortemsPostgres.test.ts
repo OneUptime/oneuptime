@@ -12,6 +12,7 @@ import IncidentPostmortemDocumentService, {
 } from "../../../Server/Services/IncidentPostmortemDocumentService";
 import IncidentPostmortemVersionService from "../../../Server/Services/IncidentPostmortemVersionService";
 import IncidentService from "../../../Server/Services/IncidentService";
+import PostmortemMentionNotifications from "../../../Server/Utils/Incident/PostmortemMentionNotifications";
 import logger from "../../../Server/Utils/Logger";
 import PostmortemCollaboration from "../../../Server/Utils/Realtime/PostmortemCollaboration";
 import {
@@ -26,6 +27,12 @@ import {
   PostmortemDocumentRefusal,
 } from "../../../Types/Realtime/PostmortemDocumentMessages";
 import {
+  createDocument,
+  DocumentNode,
+  DocumentNodeType,
+} from "../../../Utils/CollaborativeDocument/DocumentJson";
+import {
+  applyDocumentToYFragment,
   applyMarkdownToYDoc,
   base64ToBytes,
   createYDocFromState,
@@ -131,6 +138,46 @@ const typeParagraph: (page: Page, paragraph: string) => Uint8Array = (
   applyMarkdownToYDoc({
     document: page.document,
     markdown: `${yDocToMarkdown(page.document)}\n\n${paragraph}`,
+    origin: "editor",
+  });
+  page.document.off("update", listener);
+
+  return Y.mergeUpdates(updates);
+};
+
+/*
+ * What mentioning people at the end of the page's document sends, as the
+ * editor writes a mention: a paragraph more, a "mention" in it for each.
+ */
+const mentionPeople: (
+  page: Page,
+  people: Array<{ id: string; label: string }>,
+) => Uint8Array = (
+  page: Page,
+  people: Array<{ id: string; label: string }>,
+): Uint8Array => {
+  const updates: Array<Uint8Array> = [];
+  const listener: (update: Uint8Array) => void = (update: Uint8Array): void => {
+    updates.push(update);
+  };
+
+  page.document.on("update", listener);
+  applyDocumentToYFragment({
+    fragment: getDocumentFragment(page.document),
+    document: createDocument([
+      ...(yDocToDocument(page.document).content || []),
+      {
+        type: DocumentNodeType.Paragraph,
+        content: people.map(
+          (person: { id: string; label: string }): DocumentNode => {
+            return {
+              type: DocumentNodeType.Mention,
+              attrs: { id: person.id, label: person.label },
+            };
+          },
+        ),
+      },
+    ]),
     origin: "editor",
   });
   page.document.off("update", listener);
@@ -862,6 +909,97 @@ describePostgres("a postmortem written together, against Postgres", () => {
       ).resolves.toBeNull();
     });
 
+    /*
+     * Who mentioned whom is kept edit by edit, in the statement that keeps
+     * the edit (#13703): the first edit of the session to mention someone
+     * names them, whoever edits after; it goes with the session.
+     */
+    test("who mentioned whom: kept edit by edit, the first to mention someone naming them, and gone with the session", async () => {
+      const incidentId: ObjectID = await createIncident();
+      const opened: OpenedPostmortemDocument = await open(incidentId);
+      const bob: Page = openPage(opened.state);
+      const alice: Page = openPage(opened.state);
+
+      // Bob mentions Carol and himself; Alice, on her own page, mentions Carol too.
+      await edit(
+        incidentId,
+        mentionPeople(bob, [
+          { id: CAROL.toUpperCase(), label: "Carol" },
+          { id: BOB, label: "Bob" },
+        ]),
+        BOB,
+      );
+      await edit(
+        incidentId,
+        mentionPeople(alice, [{ id: CAROL, label: "Carol" }]),
+        ALICE,
+      );
+      // Then Alice types, last, mentioning no one.
+      await edit(incidentId, typeParagraph(alice, "Reviewed."), ALICE);
+
+      const row: Record<string, unknown> = await rowOf(incidentId);
+      expect(row["lastEditedByUserId"]).toBe(ALICE);
+      expect(row["mentionedByUserIds"]).toEqual({
+        [CAROL.toLowerCase()]: BOB,
+        [BOB]: BOB,
+      });
+
+      await IncidentPostmortemDocumentService.writeBack({
+        incidentId: incidentId,
+      });
+
+      const closed: ClosedPostmortemEditingSession | null =
+        await IncidentPostmortemDocumentService.closeEditingSession({
+          incidentId: incidentId,
+          idleBefore: new Date(Date.now() + 60_000),
+          mentionedUserIds: (state: Uint8Array): Array<string> => {
+            return getMentionedIds(
+              yDocToDocument(
+                createYDocFromState(Buffer.from(state).toString("base64")),
+              ),
+            );
+          },
+        });
+
+      expect(closed!.mentionedUserIds.sort()).toEqual(
+        [BOB, CAROL.toLowerCase()].sort(),
+      );
+      expect(closed!.mentionedByUserIds).toEqual({
+        [CAROL.toLowerCase()]: BOB,
+        [BOB]: BOB,
+      });
+      expect((await rowOf(incidentId))["mentionedByUserIds"]).toBeNull();
+
+      // The next session starts its own: Alice mentions Carol again.
+      await edit(
+        incidentId,
+        mentionPeople(alice, [{ id: CAROL, label: "Carol" }]),
+        ALICE,
+      );
+      expect((await rowOf(incidentId))["mentionedByUserIds"]).toEqual({
+        [CAROL.toLowerCase()]: ALICE,
+      });
+    });
+
+    test("the first edit of a session starts who mentioned whom afresh, whatever was left", async () => {
+      const incidentId: ObjectID = await createIncident();
+      const opened: OpenedPostmortemDocument = await open(incidentId);
+
+      // As a session closed by an App server of the release before leaves it.
+      await database.query(
+        `UPDATE "IncidentPostmortemDocument" SET "mentionedByUserIds" = $2::jsonb WHERE "incidentId" = $1`,
+        [incidentId.toString(), JSON.stringify({ [CAROL]: ALICE })],
+      );
+
+      await edit(
+        incidentId,
+        typeParagraph(openPage(opened.state), "Nobody mentioned."),
+        BOB,
+      );
+
+      expect((await rowOf(incidentId))["mentionedByUserIds"]).toBeNull();
+    });
+
     test("a session still being edited is not closed", async () => {
       const incidentId: ObjectID = await createIncident();
       const opened: OpenedPostmortemDocument = await open(incidentId);
@@ -954,6 +1092,65 @@ describePostgres("a postmortem written together, against Postgres", () => {
         // Settled: settling again says nothing more.
         await PostmortemCollaboration.settle(incidentId);
         expect(feedItems).toHaveLength(1);
+      });
+
+      /*
+       * The issue (#13703): Bob mentions Alice, Carol and himself, and
+       * Alice edits after him, last. The people he mentioned are told as
+       * Bob - who is never told of his own mention - not as Alice.
+       */
+      test("the people one editor mentioned are told as that editor, though another edited last", async () => {
+        const told: Array<{
+          userIds: Array<string>;
+          mentionedByUserId: string | null;
+        }> = [];
+        jest
+          .spyOn(PostmortemMentionNotifications, "notify")
+          .mockImplementation((async (data: {
+            userIds: Array<string>;
+            mentionedByUserId: ObjectID | null;
+          }) => {
+            told.push({
+              userIds: data.userIds,
+              mentionedByUserId: data.mentionedByUserId
+                ? data.mentionedByUserId.toString()
+                : null,
+            });
+            return [];
+          }) as never);
+
+        const incidentId: ObjectID = await createIncident();
+        const opened: OpenedPostmortemDocument = await open(incidentId);
+        const bob: Page = openPage(opened.state);
+        const alice: Page = openPage(opened.state);
+
+        await edit(
+          incidentId,
+          mentionPeople(bob, [
+            { id: ALICE, label: "Alice" },
+            { id: CAROL, label: "Carol" },
+            { id: BOB, label: "Bob" },
+          ]),
+          BOB,
+        );
+        await edit(incidentId, typeParagraph(alice, "Reviewed."), ALICE);
+        await idleSince(incidentId);
+
+        await PostmortemCollaboration.settle(incidentId);
+
+        expect(told).toEqual([
+          { userIds: [ALICE, CAROL, BOB], mentionedByUserId: BOB },
+        ]);
+        // The feed still says the session's last editor updated it.
+        expect(feedItems).toHaveLength(1);
+        expect(feedItems[0]!.userId).toEqual(new ObjectID(ALICE));
+
+        const row: Record<string, unknown> = await rowOf(incidentId);
+        expect(row["editingStartedAt"]).toBeNull();
+        expect(row["mentionedByUserIds"]).toBeNull();
+        expect((row["mentionedUserIds"] as Array<string>).sort()).toEqual(
+          [ALICE, BOB, CAROL].sort(),
+        );
       });
 
       /*
