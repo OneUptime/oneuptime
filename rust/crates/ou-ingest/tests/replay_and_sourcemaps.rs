@@ -1952,3 +1952,69 @@ fn source_paths_are_normalized_and_cleaned_as_node_does() {
         assert_eq!(clean_source_path(path), cleaned, "{path}");
     }
 }
+
+#[test]
+fn frames_resolve_through_sections_and_empty_sources_as_node_resolves_them() -> TestResult {
+    // (map, column, what Node's SourceMapResolver.resolveFrames answers:
+    // resolved, file, line, column, function), for a frame on line 1.
+    let two_sections = json!({"version": 3, "sections": [
+        {"offset": {"line": 0, "column": 0}, "map": {"version": 3, "sources": ["a.js"], "names": ["fa"], "mappings": "AAAAA"}},
+        {"offset": {"line": 0, "column": 10}, "map": {"version": 3, "sources": ["b.js"], "names": ["fb"], "mappings": "AACAA"}}
+    ]});
+    let cases = [
+        (two_sections, 12, Some(("b.js", 2, 1, Some("fb")))),
+        (
+            json!({"version": 3, "sources": [null], "names": [], "mappings": "AAAA"}),
+            1,
+            None,
+        ),
+        (
+            json!({"version": 3, "sources": [""], "names": [], "mappings": "AAAA"}),
+            1,
+            None,
+        ),
+        (
+            json!({"version": 3, "sourceRoot": "https://x/src/", "sources": [null], "names": [], "mappings": "AAAA"}),
+            1,
+            Some(("src/", 1, 1, None)),
+        ),
+        // Node's trace-mapping reads these leniently; Rust refuses the map
+        // (SourceMapIndex::parse says so), and the frame stays unresolved.
+        (
+            json!({"version": 3, "sources": ["a.js"], "names": [1], "mappings": "AAAAA"}),
+            1,
+            None,
+        ),
+        (
+            json!({"version": 3, "sources": ["a.js"], "names": [], "mappings": "A!AA"}),
+            1,
+            None,
+        ),
+    ];
+    for (map, column, expected) in cases {
+        let frame = MinifiedStackFrame {
+            function_name: "f".to_string(),
+            file_name: "https://h/app.js".to_string(),
+            line_number: 1,
+            column_number: Some(column),
+            in_app: true,
+        };
+        let bundle = SourceMapBundle {
+            bundle_path: "app.js".to_string(),
+            content: map.to_string(),
+        };
+        let resolved = resolve_frames(&[frame], &[bundle]);
+        let read = resolved.first().ok_or("no frame")?;
+        let got = read.resolved.then(|| {
+            (
+                read.original_file_name.clone().unwrap_or_default(),
+                read.original_line_number.unwrap_or_default(),
+                read.original_column_number.unwrap_or_default(),
+                read.original_function_name.clone(),
+            )
+        });
+        let expected = expected.map(|(f, l, c, n)| (f.to_string(), l, c, n.map(str::to_string)));
+        assert_eq!(got, expected, "{map}");
+    }
+    Ok(())
+}

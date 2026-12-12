@@ -206,6 +206,11 @@ pub fn validate_source_map_content(content: &str) -> Result<(), String> {
 impl SourceMapIndex {
     /// Parses a plain or indexed (`sections`) Source Map v3 JSON string into a
     /// binary-searchable `SourceMapIndex`.
+    ///
+    /// Stricter than trace-mapping, which Node uses: a map whose `sources`
+    /// or `names` hold something other than strings (or null sources), or
+    /// whose mappings hold a character that is not Base64, is refused
+    /// whole, where trace-mapping reads on and resolves what it can.
     pub fn parse(content: &str) -> Result<Self, String> {
         validate_source_map_content(content)?;
         let raw: RawSourceMapV3 = serde_json::from_str(content)
@@ -255,10 +260,10 @@ impl SourceMapIndex {
 
         for (i, src) in raw.sources.iter().enumerate() {
             self.sources.push(src.clone());
-            let resolved = match src {
-                Some(s) => join_source_root(source_root, s),
-                None => String::new(),
-            };
+            // trace-mapping resolves a null source as an empty one, against
+            // the source root; with no root it stays empty, and a frame that
+            // maps to it is not resolved.
+            let resolved = join_source_root(source_root, src.as_deref().unwrap_or(""));
             self.resolved_sources.push(resolved);
             let sc = raw.sources_content.get(i).cloned().unwrap_or(None);
             self.sources_content.push(sc);
@@ -369,8 +374,7 @@ impl SourceMapIndex {
             .resolved_sources
             .get(src_idx)
             .filter(|s| !s.is_empty())
-            .cloned()
-            .or_else(|| self.sources.get(src_idx).and_then(|s| s.clone()))?;
+            .cloned()?;
         let orig_line = seg.original_line.saturating_add(1);
         let name = seg
             .name_idx
