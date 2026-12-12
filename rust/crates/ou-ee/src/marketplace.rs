@@ -780,8 +780,8 @@ pub struct CloudMarketplaceState {
     pub project_usage: RwLock<HashMap<String, serde_json::Value>>,
     /// Vercel installations (`installation_id -> record`).
     pub vercel_installations: RwLock<HashMap<String, VercelInstallationRecord>>,
-    /// Vercel resource creation idempotency cache (`idempotency_key -> resource`).
-    pub vercel_idempotency: RwLock<HashMap<String, VercelResourceRecord>>,
+    /// Resources provisioned under an Idempotency-Key: `(installation_id, key) -> resource id`.
+    pub vercel_idempotency: RwLock<HashMap<(String, String), String>>,
 }
 
 impl fmt::Debug for CloudMarketplaceState {
@@ -1447,16 +1447,25 @@ async fn vercel_create_resource(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
-    if let Some(ref k) = idem_key {
-        if let Some(existing) = state.vercel_idempotency.read().get(k).cloned() {
-            return (StatusCode::OK, Json(existing)).into_response();
-        }
-    }
-
     let mut guard = state.vercel_installations.write();
     let Some(inst) = guard.get_mut(&installation_id) else {
         return vercel_error(StatusCode::NOT_FOUND, "not_found", "Installation not found");
     };
+    // A retry (same Idempotency-Key, same installation) answers for the resource the
+    // first provisioning made, as it is now, while it exists.
+    let earlier = idem_key
+        .as_ref()
+        .and_then(|key| {
+            state
+                .vercel_idempotency
+                .read()
+                .get(&(installation_id.clone(), key.clone()))
+                .cloned()
+        })
+        .and_then(|resource_id| inst.resources.get(&resource_id).cloned());
+    if let Some(existing) = earlier {
+        return (StatusCode::OK, Json(existing)).into_response();
+    }
     let resource = VercelResourceRecord {
         id: format!("res_{}", uuid::Uuid::new_v4()),
         product_id: body.product_id,
@@ -1465,8 +1474,11 @@ async fn vercel_create_resource(
         secret_version: 1,
     };
     inst.resources.insert(resource.id.clone(), resource.clone());
-    if let Some(k) = idem_key {
-        state.vercel_idempotency.write().insert(k, resource.clone());
+    if let Some(key) = idem_key {
+        state
+            .vercel_idempotency
+            .write()
+            .insert((installation_id, key), resource.id.clone());
     }
     (StatusCode::OK, Json(resource)).into_response()
 }

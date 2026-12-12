@@ -767,3 +767,118 @@ fn a_marketplace_license_is_the_marketplaces_word_not_a_verified_key() -> TestRe
     assert_eq!(snapshot.reason.as_deref(), Some("marketplace-refused"));
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Vercel provider API
+// ---------------------------------------------------------------------------
+
+const VERCEL_BEARER: &str = "Bearer vercel-oidc";
+
+async fn vercel(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    extra_headers: &[(&str, &str)],
+    body: &str,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let mut headers = vec![("authorization", VERCEL_BEARER)];
+    headers.extend_from_slice(extra_headers);
+    send(app, request(method, uri, &headers, body)?).await
+}
+
+const NEW_RESOURCE: &str = r#"{"productId":"oneuptime","name":"Checkout","billingPlanId":"free"}"#;
+
+#[tokio::test]
+async fn a_vercel_retry_answers_for_its_own_installations_resource() -> TestResult {
+    // VercelMarketplaceProvider.provisionResource remembers a provisioning
+    // by `${installationId}:${idempotencyKey}`, after finding the installation.
+    let state = marketplace_state(true, true);
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    for installation in ["icfg_a", "icfg_b"] {
+        let uri = format!("/marketplace/vercel/v1/installations/{installation}");
+        let (status, _) = vercel(&app, Method::PUT, &uri, &[], "{}").await?;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    let resources_of = |installation: &str| {
+        format!("/marketplace/vercel/v1/installations/{installation}/resources")
+    };
+    let key = [("idempotency-key", "provision-1")];
+    let (status, first) = vercel(
+        &app,
+        Method::POST,
+        &resources_of("icfg_a"),
+        &key,
+        NEW_RESOURCE,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let first_id = first["id"].as_str().ok_or("resource id")?.to_string();
+
+    // The same key from another installation is that installation's own
+    // provisioning, and an installation that does not exist has none.
+    let (status, other) = vercel(
+        &app,
+        Method::POST,
+        &resources_of("icfg_b"),
+        &key,
+        NEW_RESOURCE,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(other["id"], first["id"]);
+    let (status, _) = vercel(
+        &app,
+        Method::POST,
+        &resources_of("icfg_gone"),
+        &key,
+        NEW_RESOURCE,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // A retry in the same installation answers for the resource as it is now.
+    let resource_uri = format!("{}/{first_id}", resources_of("icfg_a"));
+    let (status, _) = vercel(
+        &app,
+        Method::PATCH,
+        &resource_uri,
+        &[],
+        r#"{"name":"Renamed"}"#,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, retried) = vercel(
+        &app,
+        Method::POST,
+        &resources_of("icfg_a"),
+        &key,
+        NEW_RESOURCE,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(retried["id"], first["id"]);
+    assert_eq!(retried["name"], "Renamed");
+
+    // Once that resource is deleted, the key provisions a new one.
+    let (status, _) = vercel(&app, Method::DELETE, &resource_uri, &[], "").await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, fresh) = vercel(
+        &app,
+        Method::POST,
+        &resources_of("icfg_a"),
+        &key,
+        NEW_RESOURCE,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(fresh["id"], first["id"]);
+    assert_eq!(fresh["name"], "Checkout");
+    let installations = state.vercel_installations.read();
+    let a = installations.get("icfg_a").ok_or("icfg_a")?;
+    assert_eq!(a.resources.len(), 1);
+    assert_eq!(
+        installations.get("icfg_b").ok_or("icfg_b")?.resources.len(),
+        1
+    );
+    Ok(())
+}
