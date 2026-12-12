@@ -1992,8 +1992,7 @@ impl SniCertResolver {
     ) -> OwnCertValidation {
         let validation = validate_own_cert_files(cert_path, key_path, &self.primary_host, now);
         if let Some(ref valid_key) = validation.certified_key {
-            *self.own_cert.write() = Some(Arc::clone(valid_key));
-            self.cache.invalidate(&self.primary_host);
+            self.serve_own_cert(valid_key);
         }
         validation
     }
@@ -2015,10 +2014,17 @@ impl SniCertResolver {
             now,
         );
         if let Some(ref valid_key) = validation.certified_key {
-            *self.own_cert.write() = Some(Arc::clone(valid_key));
-            self.cache.invalidate(&self.primary_host);
+            self.serve_own_cert(valid_key);
         }
         validation
+    }
+
+    /// Serves `key` as HOST's own certificate from now on, as nginx's reload does: to HOST,
+    /// localhost and ingress, and to every name without a certificate of its own, so none
+    /// of them keeps what the cache held.
+    fn serve_own_cert(&self, key: &Arc<CertifiedKey>) {
+        *self.own_cert.write() = Some(Arc::clone(key));
+        self.cache.invalidate_all();
     }
 
     /// Inserts or updates a domain certificate while respecting source precedence:
@@ -2054,6 +2060,11 @@ impl SniCertResolver {
                 key: compiled,
             },
         );
+        // localhost and ingress are served what HOST is.
+        if normalized == self.primary_host {
+            self.cache.invalidate("localhost");
+            self.cache.invalidate("ingress");
+        }
         self.cache.invalidate(&normalized);
         Ok(true)
     }

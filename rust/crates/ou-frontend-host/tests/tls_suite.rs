@@ -5,13 +5,14 @@
 use ou_frontend_host::tls::{
     generate_self_signed_with_window, parse_proxy_protocol, parse_ssl_ecdh_curve, parse_x509_der,
     validate_own_cert_files, validate_own_cert_pem, CertFindingLevel, CertificatePairPem,
-    KeyExchangeGroup, ListenerRole, ListenerTopology, OwnCertValidation, ProxyProtocolVersion,
-    TlsError, TlsPolicy, TlsProtocolPolicy,
+    CertificateSource, KeyExchangeGroup, ListenerRole, ListenerTopology, OwnCertValidation,
+    ProxyProtocolVersion, SniCertResolver, TlsError, TlsPolicy, TlsProtocolPolicy,
 };
 
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use std::net::SocketAddr;
+use std::sync::Arc;
 use tempfile::tempdir;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -923,5 +924,93 @@ fn a_key_file_with_a_begin_line_holds_a_key_that_may_be_unreadable() -> TestResu
         no_key
     );
     assert_eq!(check(&good.certificate_pem), no_key);
+    Ok(())
+}
+
+// ============================================================================
+// The certificates served, by name
+// ============================================================================
+
+/// Once HOST's own certificate is installed, nginx's reload serves it at once to every name
+/// that gets it: HOST, localhost and ingress, and names with no certificate of their own,
+/// even ones asked for before.
+#[test]
+fn an_own_certificate_is_served_at_once_to_every_name_that_gets_it() -> TestResult {
+    let now = Utc::now();
+    let resolver = SniCertResolver::new(HOST)?;
+    let names = [
+        Some(HOST),
+        None,
+        Some("localhost"),
+        Some("ingress"),
+        Some("unknown.example.org"),
+    ];
+    let placeholder = resolver.resolve_for_host(None);
+    for name in names {
+        assert!(
+            Arc::ptr_eq(&resolver.resolve_for_host(name), &placeholder),
+            "{name:?}"
+        );
+    }
+
+    let own = pair_for_days(now, 90)?;
+    let installed = resolver.install_own_cert_pem(&own.certificate_pem, &own.private_key_pem, now);
+    let own_key = installed
+        .certified_key
+        .ok_or("the own certificate is valid")?;
+    for name in names {
+        assert!(
+            Arc::ptr_eq(&resolver.resolve_for_host(name), &own_key),
+            "{name:?}"
+        );
+    }
+
+    // A reload from files, as the 60-second check makes it.
+    let dir = tempdir()?;
+    let renewed = pair_for_days(now, 80)?;
+    let certificate = dir.path().join("tls.crt");
+    let key = dir.path().join("tls.key");
+    std::fs::write(&certificate, &renewed.certificate_pem)?;
+    std::fs::write(&key, &renewed.private_key_pem)?;
+    let reloaded = resolver.reload_own_cert_from_files(&certificate, &key, now);
+    let renewed_key = reloaded
+        .certified_key
+        .ok_or("the renewed certificate is valid")?;
+    for name in names {
+        assert!(
+            Arc::ptr_eq(&resolver.resolve_for_host(name), &renewed_key),
+            "{name:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Without an own certificate, HOST's certificate from the app is served to localhost and
+/// ingress as to HOST, as soon as it arrives.
+#[test]
+fn hosts_certificate_from_the_app_is_served_at_once_to_its_other_names() -> TestResult {
+    let now = Utc::now();
+    let resolver = SniCertResolver::new(HOST)?;
+    let placeholder = resolver.resolve_for_host(Some("localhost"));
+    assert!(Arc::ptr_eq(
+        &resolver.resolve_for_host(Some("ingress")),
+        &placeholder
+    ));
+
+    let issued = pair_for_days(now, 90)?;
+    assert!(resolver.upsert_domain_cert(
+        HOST,
+        CertificateSource::AcmeCertificate,
+        &issued.certificate_pem,
+        &issued.private_key_pem
+    )?);
+    let served = resolver.resolve_for_host(Some(HOST));
+    assert!(!Arc::ptr_eq(&served, &placeholder));
+    for name in [None, Some("localhost"), Some("ingress")] {
+        assert!(
+            Arc::ptr_eq(&resolver.resolve_for_host(name), &served),
+            "{name:?}"
+        );
+    }
     Ok(())
 }
