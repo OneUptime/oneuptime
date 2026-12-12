@@ -114,13 +114,12 @@ impl IntoResponse for PlatformError {
                     None,
                     None,
                 );
-                let mut headers = HeaderMap::new();
-                if let Ok(val) = HeaderValue::from_str(&retry_after_secs.max(1).to_string()) {
-                    headers.insert(header::RETRY_AFTER, val);
-                }
                 (
                     StatusCode::TOO_MANY_REQUESTS,
-                    headers,
+                    [(
+                        header::RETRY_AFTER,
+                        HeaderValue::from(retry_after_secs.max(1)),
+                    )],
                     Json(Value::Object(envelope.body)),
                 )
                     .into_response()
@@ -137,11 +136,10 @@ impl IntoResponse for PlatformError {
                     None,
                     retry_after_secs.map(|s| s as f64),
                 );
+                // The whole seconds the envelope gives as its retry-after: those above zero.
                 let mut headers = HeaderMap::new();
-                if let Some(ra) = envelope.retry_after {
-                    if let Ok(val) = HeaderValue::from_str(&ra) {
-                        headers.insert(header::RETRY_AFTER, val);
-                    }
+                if let Some(secs) = retry_after_secs.filter(|s| *s > 0) {
+                    headers.insert(header::RETRY_AFTER, HeaderValue::from(secs));
                 }
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -150,34 +148,26 @@ impl IntoResponse for PlatformError {
                 )
                     .into_response()
             }
-            other => {
-                let code = match &other {
-                    Self::BadData(_) => ExceptionCode::BadDataException,
-                    Self::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
-                    Self::Forbidden(_) => ExceptionCode::ForbiddenException,
-                    Self::NotFound(_) => ExceptionCode::NotFoundException,
-                    Self::Conflict(_) => ExceptionCode::ConflictException,
-                    Self::NotAuthorized(_) => ExceptionCode::NotAuthorizedException,
-                    Self::Internal(_) => ExceptionCode::ServerException,
-                    Self::PreconditionFailed(_)
-                    | Self::MethodNotAllowed { .. }
-                    | Self::TooManyRequests { .. }
-                    | Self::ServiceUnavailable { .. } => ExceptionCode::ServerException,
-                };
-                let envelope = build_error_response(
-                    code,
-                    &other.to_string(),
-                    ErrorField::Message,
-                    None,
-                    None,
-                    None,
-                );
-                let status = StatusCode::from_u16(envelope.status)
-                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                (status, Json(Value::Object(envelope.body))).into_response()
+            Self::BadData(message) => error_envelope(ExceptionCode::BadDataException, &message),
+            Self::NotAuthenticated(message) => {
+                error_envelope(ExceptionCode::NotAuthenticatedException, &message)
             }
+            Self::Forbidden(message) => error_envelope(ExceptionCode::ForbiddenException, &message),
+            Self::NotFound(message) => error_envelope(ExceptionCode::NotFoundException, &message),
+            Self::Conflict(message) => error_envelope(ExceptionCode::ConflictException, &message),
+            Self::NotAuthorized(message) => {
+                error_envelope(ExceptionCode::NotAuthorizedException, &message)
+            }
+            Self::Internal(message) => error_envelope(ExceptionCode::ServerException, &message),
         }
     }
+}
+
+/// The OneUptime error envelope for `code`, with its status.
+fn error_envelope(code: ExceptionCode, message: &str) -> Response {
+    let envelope = build_error_response(code, message, ErrorField::Message, None, None, None);
+    let status = StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(Value::Object(envelope.body))).into_response()
 }
 
 // ============================================================================
@@ -311,15 +301,13 @@ pub fn assert_authenticated_project_member(
     headers: &HeaderMap,
 ) -> Result<(CallerPrincipal, String, String), PlatformError> {
     let principal = assert_credentials_present(headers)?;
-    if principal.kind != CredentialKind::HumanSession {
+    // extract_principal names a user for a session, and for nothing else.
+    let Some(user_id) = principal.user_id.clone() else {
         return Err(PlatformError::NotAuthorized(
             "This action requires a signed-in user session; API keys are not permitted."
                 .to_string(),
         ));
-    }
-    let user_id = principal.user_id.clone().ok_or_else(|| {
-        PlatformError::NotAuthenticated("User session is missing user identity.".to_string())
-    })?;
+    };
     let project_id = principal
         .project_id
         .clone()

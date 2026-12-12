@@ -30,7 +30,9 @@ use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use tokio::sync::watch;
 use uuid::Uuid;
 
 // ============================================================================
@@ -149,73 +151,56 @@ fn strip_line_breaks(s: &str) -> String {
     s.chars().filter(|&c| c != '\r' && c != '\n').collect()
 }
 
-/// Validates an ISO 8601 duration (e.g. `PT1H`, `P1D`, `PT15M`, `P1W`).
+/// Validates an ISO 8601 duration (e.g. `PT1H`, `P1D`, `PT15M`, `P1W`) as
+/// `ICalendar.validateDuration` does: trimmed and upper-cased as JavaScript
+/// does, matching `ISO_8601_DURATION_REGEX`, and not `P` or `PT` alone.
 pub fn validate_iso_duration(raw: &str) -> Result<String, PlatformError> {
-    let trimmed = raw.trim().to_ascii_uppercase();
-    if !trimmed.starts_with('P') || trimmed == "P" || trimmed == "PT" {
+    let duration = js_trim(raw).to_uppercase();
+    if duration == "P" || duration == "PT" || !is_iso_8601_duration(&duration) {
         return Err(PlatformError::BadData(format!(
             "iCalendar refresh interval must be an ISO 8601 duration, got \"{raw}\""
         )));
     }
-    let body = &trimmed[1..];
+    Ok(duration)
+}
+
+/// `String.prototype.trim`: Unicode white space and U+FEFF, but not U+0085.
+fn js_trim(s: &str) -> &str {
+    s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+}
+
+/// `^P(?:\d+W|(?:\d+D)?(?:T(?:\d+H)?(?:\d+M)?(?:\d+S)?)?)$`
+fn is_iso_8601_duration(duration: &str) -> bool {
+    let Some(body) = duration.strip_prefix('P') else {
+        return false;
+    };
     if let Some(weeks) = body.strip_suffix('W') {
-        if !weeks.is_empty() && weeks.bytes().all(|b| b.is_ascii_digit()) {
-            return Ok(trimmed);
-        }
-        return Err(PlatformError::BadData(format!(
-            "iCalendar refresh interval must be an ISO 8601 duration, got \"{raw}\""
-        )));
+        return is_ascii_number(weeks);
     }
-    let (date_part, time_part) = match body.split_once('T') {
-        Some((d, t)) => (d, Some(t)),
+    let (days, time) = match body.split_once('T') {
+        Some((days, time)) => (days, Some(time)),
         None => (body, None),
     };
-    if !date_part.is_empty() {
-        let Some(days) = date_part.strip_suffix('D') else {
-            return Err(PlatformError::BadData(format!(
-                "iCalendar refresh interval must be an ISO 8601 duration, got \"{raw}\""
-            )));
-        };
-        if days.is_empty() || !days.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(PlatformError::BadData(format!(
-                "iCalendar refresh interval must be an ISO 8601 duration, got \"{raw}\""
-            )));
-        }
-    }
-    if let Some(tp) = time_part {
-        if tp.is_empty() {
-            return Err(PlatformError::BadData(format!(
-                "iCalendar refresh interval must be an ISO 8601 duration, got \"{raw}\""
-            )));
-        }
-        let mut digits = 0usize;
-        let mut stage = 0u8;
-        for ch in tp.chars() {
-            if ch.is_ascii_digit() {
-                digits += 1;
-            } else {
-                let next_stage = match ch {
-                    'H' => 1,
-                    'M' => 2,
-                    'S' => 3,
-                    _ => 0,
-                };
-                if digits == 0 || next_stage <= stage {
-                    return Err(PlatformError::BadData(format!(
-                        "iCalendar refresh interval must be an ISO 8601 duration, got \"{raw}\""
-                    )));
-                }
-                stage = next_stage;
-                digits = 0;
+    let days_match = days.is_empty() || days.strip_suffix('D').is_some_and(is_ascii_number);
+    days_match && time.is_none_or(is_hours_minutes_seconds)
+}
+
+/// `(?:\d+H)?(?:\d+M)?(?:\d+S)?`, the whole of `time`.
+fn is_hours_minutes_seconds(time: &str) -> bool {
+    let mut rest = time;
+    for unit in ['H', 'M', 'S'] {
+        if let Some((number, after)) = rest.split_once(unit) {
+            if is_ascii_number(number) {
+                rest = after;
             }
         }
-        if digits > 0 {
-            return Err(PlatformError::BadData(format!(
-                "iCalendar refresh interval must be an ISO 8601 duration, got \"{raw}\""
-            )));
-        }
     }
-    Ok(trimmed)
+    rest.is_empty()
+}
+
+/// `\d+`
+fn is_ascii_number(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Folds a single logical RFC 5545 content line at **75 octets** on valid UTF-8
@@ -227,45 +212,40 @@ pub fn ics_fold_line(line: &str) -> String {
     }
     let mut pieces: Vec<String> = Vec::new();
     let mut current = String::new();
-    let mut current_octets: usize = 0;
     let mut budget: usize = ICALENDAR_MAX_LINE_OCTETS;
 
     for ch in line.chars() {
-        let octets = ch.len_utf8();
-        if current_octets + octets > budget && !current.is_empty() {
+        // No character is longer than a budget, so a piece cut here holds one.
+        if current.len() + ch.len_utf8() > budget {
             pieces.push(std::mem::take(&mut current));
-            current_octets = 0;
             budget = ICALENDAR_MAX_LINE_OCTETS - 1;
         }
         current.push(ch);
-        current_octets += octets;
     }
-    if !current.is_empty() {
-        pieces.push(current);
-    }
+    // The line is longer than a budget: the last piece holds its last character.
+    pieces.push(current);
     pieces.join("\r\n ")
 }
 
-/// Reverses RFC 5545 line folding (`\r\n ` or `\r\n\t`).
+/// Reverses RFC 5545 line folding (`\r\n ` or `\r\n\t`), as `ICalendar.unfold`'s
+/// `/\r\n[ \t]/g` does.
 pub fn ics_unfold(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
-    let bytes = body.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if i + 2 < bytes.len()
-            && bytes[i] == b'\r'
-            && bytes[i + 1] == b'\n'
-            && (bytes[i + 2] == b' ' || bytes[i + 2] == b'\t')
+    let mut rest = body;
+    loop {
+        if let Some(after) = rest
+            .strip_prefix("\r\n ")
+            .or_else(|| rest.strip_prefix("\r\n\t"))
         {
-            i += 3;
+            rest = after;
             continue;
         }
-        if let Some(ch) = body[i..].chars().next() {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
+        let mut chars = rest.chars();
+        let Some(ch) = chars.next() else {
             break;
-        }
+        };
+        out.push(ch);
+        rest = chars.as_str();
     }
     out
 }
@@ -677,7 +657,7 @@ async fn serve_public_ics_feed(
         && state.config.is_calendar_feed_disabled()
     {
         return PlatformError::ServiceUnavailable {
-            message: "On-call calendar feeds are temporarily disabled.".to_string(),
+            message: "On-call calendar feeds are disabled on this OneUptime instance.".to_string(),
             retry_after_secs: Some(state.config.calendar_kill_switch_retry_after_secs),
         }
         .into_response();
@@ -695,7 +675,7 @@ async fn serve_public_ics_feed(
         .await
     {
         return PlatformError::TooManyRequests {
-            message: "Calendar feed rate limit exceeded.".to_string(),
+            message: "Too many requests. Please try again later.".to_string(),
             retry_after_secs: retry_after_seconds.max(1),
         }
         .into_response();
@@ -717,10 +697,10 @@ async fn serve_public_ics_feed(
     };
 
     let now = state.config.now();
-    let filename = if kind == CalendarFeedKind::ScheduledMaintenanceProject {
-        "oneuptime-maintenance.ics"
+    let disposition = if kind == CalendarFeedKind::ScheduledMaintenanceProject {
+        "inline; filename=\"oneuptime-maintenance.ics\""
     } else {
-        "oneuptime-on-call.ics"
+        "inline; filename=\"oneuptime-on-call.ics\""
     };
     let prod_id = if kind == CalendarFeedKind::ScheduledMaintenanceProject {
         "-//OneUptime//Scheduled Maintenance Calendar Feed//EN"
@@ -737,7 +717,7 @@ async fn serve_public_ics_feed(
         return send_empty_calendar(
             &feed,
             prod_id,
-            filename,
+            disposition,
             "This calendar link was rotated. Subscribe to the new link from OneUptime to resume updates.",
             headers,
             method == Method::HEAD,
@@ -749,7 +729,7 @@ async fn serve_public_ics_feed(
         return send_empty_calendar(
             &feed,
             prod_id,
-            filename,
+            disposition,
             "This calendar feed is currently disabled in OneUptime.",
             headers,
             method == Method::HEAD,
@@ -759,7 +739,7 @@ async fn serve_public_ics_feed(
         return send_empty_calendar(
             &feed,
             prod_id,
-            filename,
+            disposition,
             "Calendar feeds are not included in this project's current plan.",
             headers,
             method == Method::HEAD,
@@ -769,7 +749,7 @@ async fn serve_public_ics_feed(
         return send_empty_calendar(
             &feed,
             prod_id,
-            filename,
+            disposition,
             "This personal calendar feed owner is no longer a member of this project.",
             headers,
             method == Method::HEAD,
@@ -778,7 +758,13 @@ async fn serve_public_ics_feed(
 
     // 7. Render concurrency cap (`RENDER_CONCURRENCY = 4`) + stale-while-error fallback
     let Ok(_permit) = state.calendar_render_semaphore.try_acquire() else {
-        return stale_or_503(state, &feed.id, filename, method == Method::HEAD, headers);
+        return stale_or_503(
+            state,
+            &feed.id,
+            disposition,
+            method == Method::HEAD,
+            headers,
+        );
     };
 
     if feed.simulate_render_delay_ms > 0 {
@@ -789,7 +775,13 @@ async fn serve_public_ics_feed(
     }
 
     if feed.simulate_render_error {
-        return stale_or_503(state, &feed.id, filename, method == Method::HEAD, headers);
+        return stale_or_503(
+            state,
+            &feed.id,
+            disposition,
+            method == Method::HEAD,
+            headers,
+        );
     }
 
     // 8. Build events inside UTC-midnight window with MAX_EVENTS = 5000 auto-shrinking
@@ -809,7 +801,13 @@ async fn serve_public_ics_feed(
     };
 
     let Ok(body) = serialize_icalendar(&meta, &events) else {
-        return stale_or_503(state, &feed.id, filename, method == Method::HEAD, headers);
+        return stale_or_503(
+            state,
+            &feed.id,
+            disposition,
+            method == Method::HEAD,
+            headers,
+        );
     };
 
     let etag = compute_strong_etag(&body);
@@ -836,7 +834,7 @@ async fn serve_public_ics_feed(
         &body,
         &etag,
         feed.last_modified,
-        filename,
+        disposition,
         None,
         headers,
         method == Method::HEAD,
@@ -893,11 +891,14 @@ async fn build_feed_events(
     }
 
     let past_days = i64::from(feed.past_days.min(MAX_ON_CALL_PAST_DAYS));
-    let mut future_days = i64::from(
+    let future_days = i64::from(
         feed.future_days
             .clamp(MIN_ON_CALL_FUTURE_DAYS, MAX_ON_CALL_FUTURE_DAYS),
     );
+    // CalendarFeedWindow.computeFeedWindow: from midnight `past_days` ago to
+    // the end of the `future_days`-th day after today.
     let win_start = midnight - Duration::days(past_days);
+    let win_end = midnight + Duration::days(future_days + 1);
 
     let effective_schedule = schedule_filter.or(feed.schedule_id.as_deref());
     let effective_user = if feed.kind == CalendarFeedKind::OnCallUser {
@@ -910,49 +911,62 @@ async fn build_feed_events(
         .store
         .list_calendar_shifts(&feed.project_id, effective_user, effective_schedule)
         .await;
-    shifts.sort_by_key(|s| (s.start, s.uid.clone()));
+    // MaterializedShiftUtil.sortByStart: by start, then schedule, then shift.
+    shifts
+        .sort_by(|a, b| (a.start, &a.schedule_id, &a.uid).cmp(&(b.start, &b.schedule_id, &b.uid)));
 
-    let mut truncated = false;
-    loop {
-        let win_end = midnight + Duration::days(future_days);
-        let matching: Vec<ICalendarEvent> = shifts
-            .iter()
-            .filter(|s| s.end > win_start && s.start < win_end && s.end > s.start)
-            .map(|s| ICalendarEvent {
-                uid: s.uid.clone(),
-                dt_stamp: feed.last_modified,
-                start: s.start,
-                end: s.end,
-                summary: s.summary.clone(),
-                description: s.description.clone(),
-                location: None,
-                url: s.url.clone(),
-                last_modified: Some(s.last_modified),
-                sequence: None,
-                status: Some("CONFIRMED"),
-                transparency: Some("TRANSPARENT"),
-                categories: vec!["On-Call".to_string()],
-            })
-            .collect();
+    let in_window: Vec<ICalendarEvent> = shifts
+        .iter()
+        .filter(|s| s.end > win_start && s.start < win_end && s.end > s.start)
+        .map(|s| ICalendarEvent {
+            uid: s.uid.clone(),
+            dt_stamp: feed.last_modified,
+            start: s.start,
+            end: s.end,
+            summary: s.summary.clone(),
+            description: s.description.clone(),
+            location: None,
+            url: s.url.clone(),
+            last_modified: Some(s.last_modified),
+            sequence: None,
+            status: Some("CONFIRMED"),
+            transparency: Some("TRANSPARENT"),
+            categories: vec!["On-Call".to_string()],
+        })
+        .collect();
+    shrink_window_to_fit(in_window, win_start)
+}
 
-        if matching.len() <= CALENDAR_MAX_EVENTS {
-            return (matching, truncated);
-        }
-        truncated = true;
-        if future_days <= 1 {
-            return (
-                matching.into_iter().take(CALENDAR_MAX_EVENTS).collect(),
-                true,
-            );
-        }
-        future_days = (future_days / 2).max(1);
-    }
+/// `OnCallCalendarFeedUtil.shrinkWindowToFit`: past `CALENDAR_MAX_EVENTS`,
+/// the feed ends at midnight (UTC) of the day of the first event that does
+/// not fit, or at that event's start when that midnight is not after the
+/// feed's start. `events` are sorted by start, so at most
+/// `CALENDAR_MAX_EVENTS` start before it (Node's slice to the maximum
+/// after the cut never takes anything off).
+fn shrink_window_to_fit(
+    events: Vec<ICalendarEvent>,
+    feed_start: DateTime<Utc>,
+) -> (Vec<ICalendarEvent>, bool) {
+    let Some(first_excluded) = events.get(CALENDAR_MAX_EVENTS).map(|e| e.start) else {
+        return (events, false);
+    };
+    let day_start = first_excluded
+        .date_naive()
+        .and_time(chrono::NaiveTime::MIN)
+        .and_utc();
+    let feed_end = if day_start <= feed_start {
+        first_excluded
+    } else {
+        day_start
+    };
+    let kept = events.into_iter().filter(|e| e.start < feed_end).collect();
+    (kept, true)
 }
 
 fn send_empty_calendar(
     feed: &CalendarFeedRecord,
     prod_id: &str,
-    filename: &str,
+    disposition: &'static str,
     reason: &str,
     req_headers: &HeaderMap,
     is_head: bool,
@@ -974,7 +988,7 @@ fn send_empty_calendar(
         &body,
         &etag,
         feed.last_modified,
-        filename,
+        disposition,
         None,
         req_headers,
         is_head,
@@ -984,7 +998,7 @@ fn send_empty_calendar(
 fn stale_or_503(
     state: &PlatformDomainState,
     feed_id: &str,
-    filename: &str,
+    disposition: &'static str,
     is_head: bool,
     req_headers: &HeaderMap,
 ) -> Response {
@@ -993,14 +1007,15 @@ fn stale_or_503(
             &cached.body,
             &cached.etag,
             cached.last_modified,
-            filename,
+            disposition,
             Some(STALE_WARNING_HEADER),
             req_headers,
             is_head,
         );
     }
     PlatformError::ServiceUnavailable {
-        message: "Calendar feed is temporarily busy; retry shortly.".to_string(),
+        message: "The calendar feed cannot be rendered right now. Please try again later."
+            .to_string(),
         retry_after_secs: Some(60),
     }
     .into_response()
@@ -1011,49 +1026,50 @@ fn compute_strong_etag(body: &str) -> String {
     format!("\"{}\"", &digest[..32])
 }
 
+/// `Response.sendCalendarResponse`'s headers, with a 304 for a matching `If-None-Match`.
 fn build_ics_http_response(
     body: &str,
     etag: &str,
     last_modified: DateTime<Utc>,
-    filename: &str,
-    warning_header: Option<&str>,
+    disposition: &'static str,
+    warning: Option<&'static str>,
     req_headers: &HeaderMap,
     is_head: bool,
 ) -> Response {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/calendar; charset=utf-8"),
+    let headers = (
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/calendar; charset=utf-8"),
+            ),
+            (
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_static(disposition),
+            ),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=300"),
+            ),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+            (
+                header::HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex"),
+            ),
+        ],
+        [
+            (header::ETAG, etag.to_string()),
+            (
+                header::LAST_MODIFIED,
+                last_modified
+                    .format("%a, %d %b %Y %H:%M:%S GMT")
+                    .to_string(),
+            ),
+        ],
+        warning.map(|w| [(header::WARNING, HeaderValue::from_static(w))]),
     );
-    if let Ok(disp) = HeaderValue::from_str(&format!("inline; filename=\"{filename}\"")) {
-        headers.insert(header::CONTENT_DISPOSITION, disp);
-    }
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=300"),
-    );
-    if let Ok(et) = HeaderValue::from_str(etag) {
-        headers.insert(header::ETAG, et);
-    }
-    let http_date = last_modified
-        .format("%a, %d %b %Y %H:%M:%S GMT")
-        .to_string();
-    if let Ok(lm) = HeaderValue::from_str(&http_date) {
-        headers.insert(header::LAST_MODIFIED, lm);
-    }
-    headers.insert(
-        header::HeaderName::from_static("x-content-type-options"),
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(
-        header::HeaderName::from_static("x-robots-tag"),
-        HeaderValue::from_static("noindex"),
-    );
-    if let Some(warn) = warning_header {
-        if let Ok(w) = HeaderValue::from_str(warn) {
-            headers.insert(header::WARNING, w);
-        }
-    }
 
     let inm_match = req_headers
         .get(header::IF_NONE_MATCH)
@@ -1065,10 +1081,10 @@ fn build_ics_http_response(
                     .any(|tag| tag.trim().trim_start_matches("W/") == etag)
         });
     if inm_match {
-        return (StatusCode::NOT_MODIFIED, headers).into_response();
+        return (StatusCode::NOT_MODIFIED, headers, ()).into_response();
     }
     if is_head {
-        return (StatusCode::OK, headers).into_response();
+        return (StatusCode::OK, headers, ()).into_response();
     }
     (StatusCode::OK, headers, body.to_string()).into_response()
 }
@@ -1433,15 +1449,13 @@ async fn short_link_redirect(
     State(state): State<Arc<PlatformDomainState>>,
     Path(id): Path<String>,
 ) -> Result<Response, PlatformError> {
-    let trimmed = id.trim();
-    if trimmed.is_empty() {
-        return Err(PlatformError::BadData("id is required".to_string()));
-    }
-    if trimmed == "status" {
+    // The id as the path gives it. (Node also answers "id is required" for an
+    // empty one, which neither router lets through: `{id}` matches no empty segment.)
+    if id == "status" {
         return Ok((StatusCode::OK, Json(json!({ "status": "ok" }))).into_response());
     }
 
-    let Some(link) = state.store.find_short_link(trimmed).await else {
+    let Some(link) = state.store.find_short_link(&id).await else {
         return Err(PlatformError::BadData(
             "This URL is invalid or expired".to_string(),
         ));
@@ -1451,7 +1465,7 @@ async fn short_link_redirect(
     if state.config.is_billing_enabled
         && (now - link.created_at) > Duration::days(SHORT_LINK_BILLING_TTL_DAYS)
     {
-        state.store.delete_short_link(trimmed).await;
+        state.store.delete_short_link(&id).await;
         return Err(PlatformError::BadData(
             "This URL is invalid or expired".to_string(),
         ));
@@ -1464,9 +1478,60 @@ async fn short_link_redirect(
         ));
     }
 
-    let location = HeaderValue::from_str(target)
-        .map_err(|_| PlatformError::BadData("This URL is invalid or expired".to_string()))?;
-    Ok((StatusCode::FOUND, [(header::LOCATION, location)]).into_response())
+    // Response.redirect: Express's 302, its Location written through encodeurl.
+    // (The "Found. Redirecting to ..." body Express adds is left out: clients
+    // follow the Location.)
+    Ok((StatusCode::FOUND, [(header::LOCATION, encode_url(target))]).into_response())
+}
+
+/// encodeurl 2 (Express's `res.location`): percent-encodes, as `encodeURI`
+/// would, every character that may not stand in a URL and every `%` that
+/// does not start an escape, keeping the escapes already there.
+fn encode_url(url: &str) -> String {
+    let chars: Vec<char> = url.chars().collect();
+    let mut out = String::with_capacity(url.len());
+    let mut at = 0;
+    while let Some(&c) = chars.get(at) {
+        // How many characters from here encodeurl encodes: a `%` takes the
+        // characters showing it starts no escape with it.
+        let encoded = if c == '%' {
+            match (chars.get(at + 1), chars.get(at + 2)) {
+                (None, _) => 1,
+                (Some(first), _) if !first.is_ascii_hexdigit() => 2,
+                (Some(_), Some(second)) if !second.is_ascii_hexdigit() => 3,
+                _ => 0,
+            }
+        } else {
+            usize::from(!is_url_char(c))
+        };
+        if encoded == 0 {
+            out.push(c);
+            at += 1;
+        } else {
+            for &e in chars.iter().skip(at).take(encoded) {
+                push_encode_uri(&mut out, e);
+            }
+            at += encoded;
+        }
+    }
+    out
+}
+
+/// What encodeurl leaves as it is: `!`, `#` to `;`, `=`, `?` to `_`, `a` to `z`, `|`, `~`.
+fn is_url_char(c: char) -> bool {
+    matches!(c, '\x21' | '\x23'..='\x3B' | '\x3D' | '\x3F'..='\x5F' | '\x61'..='\x7A' | '\x7C' | '\x7E')
+}
+
+/// `encodeURI` of one character.
+fn push_encode_uri(out: &mut String, c: char) {
+    if c.is_ascii_alphanumeric() || "-_.!~*'();,/?:@&=+$#".contains(c) {
+        out.push(c);
+    } else {
+        let mut utf8 = [0u8; 4];
+        for byte in c.encode_utf8(&mut utf8).bytes() {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
 }
 
 // ============================================================================
@@ -1518,6 +1583,14 @@ fn render_tool_import_view(
     Value::Object(map)
 }
 
+/// The tool a read or an upload names (`isToolImportSource`), or Node's refusal.
+fn requested_tool_import_source(body: &Value) -> Result<ToolImportSource, PlatformError> {
+    body.get("source")
+        .and_then(Value::as_str)
+        .and_then(ToolImportSource::parse)
+        .ok_or_else(|| PlatformError::BadData("Choose a tool to import from.".to_string()))
+}
+
 async fn ensure_no_active_import_run(
     state: &PlatformDomainState,
     project_id: &str,
@@ -1544,7 +1617,7 @@ fn ensure_can_create_for_source(
         .any(|k| principal.creatable_resource_kinds.contains(*k));
     if !allowed {
         return Err(PlatformError::NotAuthorized(
-            "You do not have permission to create any resource imported from this tool."
+            "You may not create anything an import brings over. Ask a Project Owner or Project Admin to run the import."
                 .to_string(),
         ));
     }
@@ -1577,13 +1650,7 @@ async fn tool_import_read(
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
     assert_can_write(&principal)?;
 
-    let source_raw = body
-        .get("source")
-        .and_then(Value::as_str)
-        .ok_or_else(|| PlatformError::BadData("source is required.".to_string()))?;
-    let source = ToolImportSource::parse(source_raw).ok_or_else(|| {
-        PlatformError::BadData(format!("Unsupported import source: {source_raw}"))
-    })?;
+    let source = requested_tool_import_source(&body)?;
     if source.is_upload_source() {
         return Err(PlatformError::BadData(
             "This source is imported by uploading an export file to /tool-import/upload."
@@ -1667,13 +1734,7 @@ async fn tool_import_upload(
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
     assert_can_write(&principal)?;
 
-    let source_raw = body
-        .get("source")
-        .and_then(Value::as_str)
-        .ok_or_else(|| PlatformError::BadData("source is required.".to_string()))?;
-    let source = ToolImportSource::parse(source_raw).ok_or_else(|| {
-        PlatformError::BadData(format!("Unsupported import source: {source_raw}"))
-    })?;
+    let source = requested_tool_import_source(&body)?;
     if !source.is_upload_source() {
         return Err(PlatformError::BadData(
             "File upload import is only supported for file-based sources such as UptimeKuma."
@@ -1910,71 +1971,84 @@ async fn status_ok_handler() -> Json<Value> {
     Json(json!({ "status": "ok" }))
 }
 
-async fn run_cached_health_check<F>(
-    state: &PlatformDomainState,
-    check_name: &str,
+/// A status check's probe: `Ok`, or the status and message it fails with.
+type HealthCheckProbe = Pin<Box<dyn Future<Output = Result<(), (u16, String)>> + Send>>;
+
+/// StatusAPI.runCachedCheck: a check that ran in the last TTL answers from
+/// the cache; otherwise callers share the one check in flight.
+async fn run_cached_health_check(
+    state: &Arc<PlatformDomainState>,
+    check_name: &'static str,
     default_error_msg: &str,
-    probe_fn: F,
-) -> Result<Json<Value>, PlatformError>
-where
-    F: Future<Output = Result<(), (u16, String)>>,
-{
+    probe: HealthCheckProbe,
+) -> Result<Json<Value>, PlatformError> {
     let now = state.config.now();
-    let flight = {
+    let mut flight = {
         let mut coord = state.health_coordinator.lock().await;
         if let Some(cached) = coord.get_cached(check_name, now) {
             return outcome_to_response(cached, default_error_msg);
         }
-        coord.join_or_start(check_name)
+        match coord.join_or_start(check_name) {
+            Err(running) => running,
+            Ok(tx) => {
+                let rx = tx.subscribe();
+                // As Node's in-flight promise, the check runs to its end even when
+                // the request that started it goes away, so those that joined it
+                // get its answer and the next check can start.
+                tokio::spawn(finish_health_check(
+                    Arc::clone(state),
+                    check_name,
+                    probe,
+                    tx,
+                ));
+                rx
+            }
+        }
+    };
+    let outcome = flight
+        .wait_for(Option::is_some)
+        .await
+        .ok()
+        .and_then(|answered| answered.clone())
+        .unwrap_or(CachedHealthOutcome::Err {
+            status: 500,
+            message: default_error_msg.to_string(),
+        });
+    outcome_to_response(outcome, default_error_msg)
+}
+
+/// Runs a check, caches its outcome (not readiness during shutdown) and
+/// gives it to everyone waiting on it.
+async fn finish_health_check(
+    state: Arc<PlatformDomainState>,
+    check_name: &'static str,
+    probe: HealthCheckProbe,
+    answer: watch::Sender<Option<CachedHealthOutcome>>,
+) {
+    let outcome = match probe.await {
+        Ok(()) => {
+            if check_name == "ready" && state.config.is_shutting_down() {
+                CachedHealthOutcome::Err {
+                    status: 503,
+                    message: "Server is shutting down.".to_string(),
+                }
+            } else {
+                CachedHealthOutcome::Ok
+            }
+        }
+        Err((status, message)) => CachedHealthOutcome::Err { status, message },
     };
 
-    match flight {
-        Err(mut rx) => {
-            // Follower: await leader's single-flight result without re-running probe.
-            let existing = rx.borrow().clone();
-            let outcome = if let Some(out) = existing {
-                out
-            } else {
-                let _ = rx.changed().await;
-                rx.borrow().clone().unwrap_or(CachedHealthOutcome::Err {
-                    status: 500,
-                    message: default_error_msg.to_string(),
-                })
-            };
-            outcome_to_response(outcome, default_error_msg)
-        }
-        Ok(tx) => {
-            let result = probe_fn.await;
-            let outcome = match result {
-                Ok(()) => {
-                    if check_name == "ready" && state.config.is_shutting_down() {
-                        CachedHealthOutcome::Err {
-                            status: 503,
-                            message: "Server is shutting down.".to_string(),
-                        }
-                    } else {
-                        CachedHealthOutcome::Ok
-                    }
-                }
-                Err((status, message)) => CachedHealthOutcome::Err { status, message },
-            };
-
-            let should_cache = !(check_name == "ready" && state.config.is_shutting_down());
-            let finish_now = state.config.now();
-            {
-                let mut coord = state.health_coordinator.lock().await;
-                coord.finish(
-                    check_name,
-                    outcome.clone(),
-                    finish_now,
-                    state.config.health_check_cache_ttl_ms,
-                    should_cache,
-                );
-            }
-            let _ = tx.send(Some(outcome.clone()));
-            outcome_to_response(outcome, default_error_msg)
-        }
-    }
+    let should_cache = !(check_name == "ready" && state.config.is_shutting_down());
+    let finish_now = state.config.now();
+    state.health_coordinator.lock().await.finish(
+        check_name,
+        outcome.clone(),
+        finish_now,
+        state.config.health_check_cache_ttl_ms,
+        should_cache,
+    );
+    answer.send_replace(Some(outcome));
 }
 
 fn outcome_to_response(
@@ -2010,18 +2084,23 @@ async fn status_ready_handler(
     let timeout_ms = state.config.ready_check_timeout_ms.max(1);
     let probe = Arc::clone(&state.health_probe);
 
-    run_cached_health_check(&state, "ready", "Server is not ready", async move {
-        match tokio::time::timeout(
-            std::time::Duration::from_millis(timeout_ms),
-            probe.check_ready(),
-        )
-        .await
-        {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(msg)) => Err((500, msg)),
-            Err(_) => Err((503, "Readiness check timed out.".to_string())),
-        }
-    })
+    run_cached_health_check(
+        &state,
+        "ready",
+        "Server is not ready",
+        Box::pin(async move {
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(timeout_ms),
+                probe.check_ready(),
+            )
+            .await
+            {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(msg)) => Err((500, msg)),
+                Err(_) => Err((503, "Readiness check timed out.".to_string())),
+            }
+        }),
+    )
     .await
 }
 
@@ -2035,9 +2114,12 @@ async fn status_live_handler(
     }
 
     let probe = Arc::clone(&state.health_probe);
-    run_cached_health_check(&state, "live", "Server is not live", async move {
-        probe.check_live().await.map_err(|msg| (500, msg))
-    })
+    run_cached_health_check(
+        &state,
+        "live",
+        "Server is not live",
+        Box::pin(async move { probe.check_live().await.map_err(|msg| (500, msg)) }),
+    )
     .await
 }
 
@@ -2045,9 +2127,12 @@ async fn status_database_handler(
     State(state): State<Arc<PlatformDomainState>>,
 ) -> Result<Json<Value>, PlatformError> {
     let probe = Arc::clone(&state.health_probe);
-    run_cached_health_check(&state, "database", "Database is not ready", async move {
-        probe.check_database().await.map_err(|msg| (500, msg))
-    })
+    run_cached_health_check(
+        &state,
+        "database",
+        "Database is not ready",
+        Box::pin(async move { probe.check_database().await.map_err(|msg| (500, msg)) }),
+    )
     .await
 }
 
@@ -2059,7 +2144,7 @@ async fn status_global_cache_handler(
         &state,
         "global-cache",
         "Global cache is not ready",
-        async move { probe.check_global_cache().await.map_err(|msg| (500, msg)) },
+        Box::pin(async move { probe.check_global_cache().await.map_err(|msg| (500, msg)) }),
     )
     .await
 }
@@ -2072,12 +2157,12 @@ async fn status_analytics_database_handler(
         &state,
         "analytics-database",
         "Analytics database is not ready",
-        async move {
+        Box::pin(async move {
             probe
                 .check_analytics_database()
                 .await
                 .map_err(|msg| (500, msg))
-        },
+        }),
     )
     .await
 }

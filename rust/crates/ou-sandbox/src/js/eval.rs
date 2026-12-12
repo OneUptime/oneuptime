@@ -2,18 +2,20 @@
 //! memory budgets, recursion limits, and host capability bridges.
 
 use crate::crypto_host::{
-    compute_hash, compute_hmac, random_bytes, random_int, random_uuid, DigestEncoding,
-    HashAlgorithm,
+    compute_hash, compute_hmac, random_bytes, random_bytes_size_error, random_int, random_uuid,
+    DigestEncoding, HashAlgorithm, MAX_RANDOM_BYTES,
 };
 use crate::error::SandboxError;
-use crate::host::HostRuntime;
+use crate::host::{HostRuntime, MAX_LOG_MESSAGE_CHARACTERS};
 use crate::http_bridge::{
     resolve_effective_request_url, validate_and_strip_config, HttpBridgeRequest,
 };
 use crate::js::ast::{
     ArrayItem, AssignOp, BinOp, BindingPattern, Expr, ObjEntry, Stmt, TemplatePart, UnaryOp,
 };
-use crate::js::value::{EnvFrame, JsFunction, JsValue, NativeHandle};
+use crate::js::date;
+use crate::js::heap::Tracked;
+use crate::js::value::{check_nesting_at, Builtin, EnvFrame, JsFunction, JsValue, NativeHandle};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
@@ -22,13 +24,22 @@ use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_AL
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::mem::size_of;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use url::Url;
 
-/// Maximum call stack recursion depth.
-pub const MAX_RECURSION_DEPTH: usize = 128;
+/// What `oneuptime.getTotpCode` fails with in a run given no TOTP provider
+/// (`VMRunner`'s `NO_TOTP_CODES_MESSAGE`).
+pub const NO_TOTP_CODES_MESSAGE: &str = "oneuptime.getTotpCode works only in a monitor's script, where the monitor's one-time code (TOTP) secrets are.";
+
+/// How deep the evaluator nests statements and expressions, through calls,
+/// before the script gets V8's RangeError "Maximum call stack size
+/// exceeded", which it can catch. That is some 800 calls of a plain
+/// recursive function, or 400 through an array callback, where Node allows
+/// about 10,000: the interpreter needs far more native stack per call.
+pub const MAX_RECURSION_DEPTH: usize = 4_000;
 
 const URI_COMPONENT_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -55,6 +66,8 @@ struct ScheduledTimer {
     id: u64,
     fire_at: Instant,
     callback: JsFunction,
+    /// What `setTimeout` was given after the delay, passed to the callback.
+    args: Vec<JsValue>,
 }
 
 /// Async bounded JavaScript evaluator instance for one sandbox execution.
@@ -62,6 +75,25 @@ struct ScheduledTimer {
 pub struct Evaluator {
     host: Arc<HostRuntime>,
     pending_timers: Mutex<Vec<ScheduledTimer>>,
+    /// Scopes functions were made in. A function bound in the scope it
+    /// closes over (every function declaration is) keeps that scope alive and
+    /// the scope keeps it: a cycle nothing outside the run can see. Dropping
+    /// the evaluator empties these scopes, which breaks every such cycle.
+    closure_scopes: Mutex<Vec<Weak<Mutex<EnvFrame>>>>,
+    /// A value the script threw, while it leaves a function as an error: the
+    /// message that error carries, and the value a `catch` gets back.
+    thrown: Mutex<Option<(String, JsValue)>>,
+}
+
+impl Drop for Evaluator {
+    fn drop(&mut self) {
+        for scope in self.closure_scopes.get_mut().drain(..) {
+            if let Some(scope) = scope.upgrade() {
+                let bindings = std::mem::take(&mut scope.lock().vars);
+                drop(bindings);
+            }
+        }
+    }
 }
 
 impl Evaluator {
@@ -70,139 +102,185 @@ impl Evaluator {
         Self {
             host,
             pending_timers: Mutex::new(Vec::new()),
+            closure_scopes: Mutex::new(Vec::new()),
+            thrown: Mutex::new(None),
         }
+    }
+
+    /// The error a thrown `value` leaves a function as. A `catch` it reaches
+    /// gets `value` itself back.
+    fn throw_value(&self, value: JsValue) -> SandboxError {
+        let message = thrown_message(&value);
+        *self.thrown.lock() = Some((message.clone(), value));
+        SandboxError::RuntimeError(message)
+    }
+
+    /// What a `catch` binds for the error `message`: the value the script
+    /// threw, or for an error the sandbox raised, an error object.
+    fn caught_value(&self, message: &str) -> JsValue {
+        match self.thrown.lock().take() {
+            Some((thrown_message, value)) if thrown_message == message => value,
+            _ => {
+                let (name, message) = error_name_and_message(message);
+                error_object(name, message.to_string())
+            }
+        }
+    }
+
+    /// `error` as VMRunner reports a script's error: a thrown value by its
+    /// message, an error the sandbox raised by its message without its name.
+    fn reported(&self, error: SandboxError) -> SandboxError {
+        match error {
+            SandboxError::RuntimeError(message) => match self.thrown.lock().take() {
+                Some((thrown_message, _)) if thrown_message == message => {
+                    SandboxError::RuntimeError(message)
+                }
+                _ => SandboxError::RuntimeError(error_name_and_message(&message).1.to_string()),
+            },
+            other => other,
+        }
+    }
+
+    /// `scope`, as the closure of a function made in it, remembered so that
+    /// dropping the evaluator can break the cycles the function may form.
+    fn closure_over(&self, scope: &Arc<Mutex<EnvFrame>>) -> Arc<Mutex<EnvFrame>> {
+        let mut scopes = self.closure_scopes.lock();
+        if !scopes
+            .last()
+            .is_some_and(|last| last.as_ptr() == Arc::as_ptr(scope))
+        {
+            if scopes.len() == scopes.capacity() {
+                // Forget scopes already gone before the list grows.
+                scopes.retain(|known| known.strong_count() > 0);
+            }
+            scopes.push(Arc::downgrade(scope));
+        }
+        Arc::clone(scope)
     }
 
     /// Populates the root lexical environment with allowed host globals and `args`.
     pub fn create_root_env(&self, args: &Value) -> Result<Arc<Mutex<EnvFrame>>, SandboxError> {
         let env = Arc::new(Mutex::new(EnvFrame::default()));
         let js_args = JsValue::from_json(args);
-        self.host.memory.allocate(js_args.estimated_bytes())?;
-        EnvFrame::define(&env, "args".to_string(), js_args);
+        EnvFrame::define(&env, "args".to_string(), js_args)?;
+        self.host.memory.check()?;
 
         EnvFrame::define(
             &env,
             "console".to_string(),
             JsValue::Native(NativeHandle::Console),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "oneuptime".to_string(),
             JsValue::Native(NativeHandle::OneUptime),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "axios".to_string(),
             JsValue::Native(NativeHandle::Axios),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "crypto".to_string(),
             JsValue::Native(NativeHandle::Crypto),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "http".to_string(),
             JsValue::Native(NativeHandle::HttpModule { is_https: false }),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "https".to_string(),
             JsValue::Native(NativeHandle::HttpModule { is_https: true }),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "JSON".to_string(),
             JsValue::Native(NativeHandle::Json),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "Math".to_string(),
             JsValue::Native(NativeHandle::Math),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "Object".to_string(),
             JsValue::Native(NativeHandle::ObjectNs),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "Array".to_string(),
             JsValue::Native(NativeHandle::ArrayNs),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "Promise".to_string(),
             JsValue::Native(NativeHandle::PromiseNs),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "Date".to_string(),
             JsValue::Native(NativeHandle::DateNs),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "Buffer".to_string(),
             JsValue::Native(NativeHandle::BufferNs),
-        );
-        for name in [
-            "setTimeout",
-            "clearTimeout",
-            "sleep",
-            "Number",
-            "String",
-            "Boolean",
-            "Error",
-            "parseInt",
-            "parseFloat",
-            "isNaN",
-            "isFinite",
-            "encodeURIComponent",
-            "decodeURIComponent",
-        ] {
+        )?;
+        for (name, builtin) in Builtin::GLOBALS {
             EnvFrame::define(
                 &env,
                 name.to_string(),
-                JsValue::Native(NativeHandle::BuiltinFn(name)),
-            );
+                JsValue::Native(NativeHandle::BuiltinFn(builtin)),
+            )?;
         }
-        EnvFrame::define(&env, "NaN".to_string(), JsValue::Number(f64::NAN));
-        EnvFrame::define(&env, "Infinity".to_string(), JsValue::Number(f64::INFINITY));
+        EnvFrame::define(&env, "NaN".to_string(), JsValue::Number(f64::NAN))?;
+        EnvFrame::define(&env, "Infinity".to_string(), JsValue::Number(f64::INFINITY))?;
         Ok(env)
     }
 
-    /// Executes a parsed program and drains any scheduled `setTimeout` callbacks before
-    /// returning the top-level return value.
+    /// Executes a parsed program and returns its top-level return value, or
+    /// its error as VMRunner reports it.
     pub async fn run_program(
         &self,
         stmts: &[Stmt],
         env: Arc<Mutex<EnvFrame>>,
     ) -> Result<JsValue, SandboxError> {
+        self.run_statements(stmts, env)
+            .await
+            .map_err(|error| self.reported(error))
+    }
+
+    async fn run_statements(
+        &self,
+        stmts: &[Stmt],
+        env: Arc<Mutex<EnvFrame>>,
+    ) -> Result<JsValue, SandboxError> {
         // Hoist top-level function declarations.
-        self.hoist_functions(stmts, &env);
+        self.hoist_functions(stmts, &env)?;
 
         let mut last_value = JsValue::Undefined;
         for stmt in stmts {
             match self.exec_stmt(stmt, Arc::clone(&env), 0).await? {
-                ControlFlow::None => {}
+                // The parser refuses `break` and `continue` outside loops
+                // and switches, which take them.
+                ControlFlow::None | ControlFlow::Break | ControlFlow::Continue => {}
                 ControlFlow::Return(val) => {
                     last_value = val;
                     break;
                 }
                 ControlFlow::Throw(err) => {
                     self.cancel_all_timers();
-                    return Err(SandboxError::RuntimeError(format_thrown(&err)));
-                }
-                ControlFlow::Break | ControlFlow::Continue => {
-                    self.cancel_all_timers();
-                    return Err(SandboxError::SyntaxError(
-                        "Illegal break or continue statement".to_string(),
-                    ));
+                    return Err(self.throw_value(err));
                 }
             }
         }
 
-        self.drain_timers(0).await?;
+        // As in VMRunner, the result does not wait for timers still pending:
+        // they never fire (the caller cancels them).
         Ok(last_value)
     }
 
@@ -212,52 +290,22 @@ impl Evaluator {
         self.host.timers.cancel_all();
     }
 
-    fn hoist_functions(&self, stmts: &[Stmt], env: &Arc<Mutex<EnvFrame>>) {
+    fn hoist_functions(
+        &self,
+        stmts: &[Stmt],
+        env: &Arc<Mutex<EnvFrame>>,
+    ) -> Result<(), SandboxError> {
         for stmt in stmts {
             if let Stmt::FnDecl { name, params, body } = stmt {
                 let func = JsFunction {
                     params: params.clone(),
                     body: body.clone(),
-                    closure: Arc::clone(env),
+                    closure: self.closure_over(env),
                 };
-                EnvFrame::define(env, name.clone(), JsValue::Function(func));
+                EnvFrame::define(env, name.clone(), JsValue::Function(func))?;
             }
         }
-    }
-
-    async fn drain_timers(&self, depth: usize) -> Result<(), SandboxError> {
-        loop {
-            let next_timer = {
-                let mut list = self.pending_timers.lock();
-                list.retain(|t| self.host.timers.is_active(t.id));
-                if list.is_empty() {
-                    return Ok(());
-                }
-                list.sort_by_key(|t| t.fire_at);
-                list.remove(0)
-            };
-
-            let now = Instant::now();
-            if next_timer.fire_at > now {
-                let wait = next_timer.fire_at.saturating_duration_since(now);
-                let remaining = self.host.remaining_duration();
-                if wait > remaining {
-                    self.cancel_all_timers();
-                    return Err(SandboxError::Timeout {
-                        timeout_ms: self.host.timeout_ms,
-                    });
-                }
-                tokio::time::sleep(wait).await;
-            }
-            self.host.check_budget(1)?;
-            if !self.host.timers.is_active(next_timer.id) {
-                continue;
-            }
-            self.host.timers.finish(next_timer.id);
-            let _ = self
-                .call_user_fn(&next_timer.callback, Vec::new(), depth + 1)
-                .await?;
-        }
+        Ok(())
     }
 
     async fn fire_due_timers(&self, depth: usize) -> Result<(), SandboxError> {
@@ -276,7 +324,7 @@ impl Evaluator {
             self.host.check_budget(1)?;
             self.host.timers.finish(timer.id);
             let _ = self
-                .call_user_fn(&timer.callback, Vec::new(), depth + 1)
+                .call_user_fn(&timer.callback, timer.args, depth + 1)
                 .await?;
         }
     }
@@ -289,9 +337,7 @@ impl Evaluator {
     ) -> Pin<Box<dyn Future<Output = Result<ControlFlow, SandboxError>> + Send + 'a>> {
         Box::pin(async move {
             if depth > MAX_RECURSION_DEPTH {
-                return Err(SandboxError::StackOverflow {
-                    max_depth: MAX_RECURSION_DEPTH,
-                });
+                return Err(stack_exceeded());
             }
             self.host.check_budget(1)?;
 
@@ -308,9 +354,9 @@ impl Evaluator {
                     let func = JsFunction {
                         params: params.clone(),
                         body: body.clone(),
-                        closure: Arc::clone(&env),
+                        closure: self.closure_over(&env),
                     };
-                    EnvFrame::define(&env, name.clone(), JsValue::Function(func));
+                    EnvFrame::define(&env, name.clone(), JsValue::Function(func))?;
                     Ok(ControlFlow::None)
                 }
                 Stmt::Block(stmts) => {
@@ -358,7 +404,7 @@ impl Evaluator {
                     update,
                     body,
                 } => {
-                    let loop_env = EnvFrame::child(env);
+                    let mut loop_env = EnvFrame::child(env);
                     if let Some(init_stmt) = init {
                         self.exec_stmt(init_stmt, Arc::clone(&loop_env), depth + 1)
                             .await?;
@@ -383,6 +429,12 @@ impl Evaluator {
                                 return Ok(cf);
                             }
                         }
+                        // As with `let` in JavaScript, each iteration has
+                        // bindings of its own: a function made in one keeps
+                        // that iteration's values.
+                        if !loop_env.lock().vars.is_empty() {
+                            loop_env = EnvFrame::copy_of(&loop_env);
+                        }
                         if let Some(upd) = update {
                             let _ = self
                                 .eval_expr(upd, Arc::clone(&loop_env), depth + 1)
@@ -399,28 +451,34 @@ impl Evaluator {
                 } => {
                     let val = self.eval_expr(target, Arc::clone(&env), depth + 1).await?;
                     let items: Vec<JsValue> = if *is_of {
-                        match val {
-                            JsValue::Array(arr) => arr,
-                            JsValue::String(s) => {
-                                s.chars().map(|c| JsValue::String(c.to_string())).collect()
-                            }
-                            _ => Vec::new(),
-                        }
+                        self.iterated(val)?.ok_or_else(|| not_iterable(target))?
                     } else {
                         match val {
                             JsValue::Object(map) => {
-                                map.keys().map(|k| JsValue::String(k.clone())).collect()
+                                self.ensure_room_for_strings(
+                                    map.keys().map(String::len).sum(),
+                                    map.len(),
+                                )?;
+                                map.keys().map(|k| JsValue::string(k.clone())).collect()
                             }
-                            JsValue::Array(arr) => (0..arr.len())
-                                .map(|i| JsValue::String(i.to_string()))
-                                .collect(),
-                            _ => Vec::new(),
+                            // A buffer's indices are not listed: Node would
+                            // list them and Buffer.prototype's methods.
+                            other => {
+                                let count = match other {
+                                    JsValue::Array(arr) => arr.len(),
+                                    JsValue::String(s) => s.chars().count(),
+                                    _ => 0,
+                                };
+                                let digits = count.to_string().len();
+                                self.ensure_room_for_strings(digits.saturating_mul(count), count)?;
+                                (0..count).map(|i| JsValue::string(i.to_string())).collect()
+                            }
                         }
                     };
                     for item in items {
                         self.host.check_budget(1)?;
                         let iter_env = EnvFrame::child(Arc::clone(&env));
-                        EnvFrame::define(&iter_env, binding.clone(), item);
+                        EnvFrame::define(&iter_env, binding.clone(), item)?;
                         match self.exec_stmt(body, iter_env, depth + 1).await? {
                             ControlFlow::None | ControlFlow::Continue => {}
                             ControlFlow::Break => break,
@@ -473,51 +531,50 @@ impl Evaluator {
                     finally_block,
                 } => {
                     let try_env = EnvFrame::child(Arc::clone(&env));
-                    let try_res = self.exec_block(try_block, try_env, depth + 1).await;
-                    let mut outcome = match try_res {
-                        Ok(ControlFlow::Throw(thrown)) => {
-                            if let Some((binding, catch_body)) = catch_clause {
-                                let catch_env = EnvFrame::child(Arc::clone(&env));
-                                if let Some(name) = binding {
-                                    EnvFrame::define(&catch_env, name.clone(), thrown);
-                                }
-                                self.exec_block(catch_body, catch_env, depth + 1).await?
-                            } else {
-                                ControlFlow::Throw(thrown)
+                    let mut outcome = self.exec_block(try_block, try_env, depth + 1).await;
+                    if let Some((binding, catch_body)) = catch_clause {
+                        let caught = match outcome {
+                            Ok(ControlFlow::Throw(ref mut thrown)) => {
+                                Some(std::mem::replace(thrown, JsValue::Undefined))
                             }
-                        }
-                        Ok(other) => other,
-                        Err(err @ (SandboxError::RuntimeError(_) | SandboxError::HttpError(_))) => {
-                            if let Some((binding, catch_body)) = catch_clause {
-                                let catch_env = EnvFrame::child(Arc::clone(&env));
-                                if let Some(name) = binding {
-                                    let mut obj = BTreeMap::new();
-                                    obj.insert(
-                                        "message".to_string(),
-                                        JsValue::String(err.to_string()),
-                                    );
-                                    EnvFrame::define(
-                                        &catch_env,
-                                        name.clone(),
-                                        JsValue::Object(obj),
-                                    );
-                                }
-                                self.exec_block(catch_body, catch_env, depth + 1).await?
-                            } else {
-                                return Err(err);
-                            }
-                        }
-                        Err(fatal) => return Err(fatal),
-                    };
-
-                    if let Some(fin_body) = finally_block {
-                        let fin_env = EnvFrame::child(env);
-                        let fin_cf = self.exec_block(fin_body, fin_env, depth + 1).await?;
-                        if !matches!(fin_cf, ControlFlow::None) {
-                            outcome = fin_cf;
+                            Err(
+                                SandboxError::RuntimeError(ref message)
+                                | SandboxError::HttpError(ref message),
+                            ) => Some(self.caught_value(message)),
+                            _ => None,
+                        };
+                        if let Some(caught) = caught {
+                            let catch_env = EnvFrame::child(Arc::clone(&env));
+                            let bound = match binding {
+                                Some(name) => EnvFrame::define(&catch_env, name.clone(), caught),
+                                None => Ok(()),
+                            };
+                            outcome = match bound {
+                                Ok(()) => self.exec_block(catch_body, catch_env, depth + 1).await,
+                                Err(error) => Err(error),
+                            };
                         }
                     }
-                    Ok(outcome)
+                    // A `finally` runs however its `try` and `catch` end,
+                    // unless the run itself is ending (timeout, fuel, memory,
+                    // stack), as VMRunner's isolate stops running anything.
+                    let Some(fin_body) = finally_block else {
+                        return outcome;
+                    };
+                    if matches!(outcome, Err(ref error) if !is_catchable(error)) {
+                        return outcome;
+                    }
+                    // The value an error in flight carries waits out the
+                    // `finally`, which may throw and catch values of its own.
+                    let in_flight = self.thrown.lock().take();
+                    let fin_env = EnvFrame::child(env);
+                    match self.exec_block(fin_body, fin_env, depth + 1).await? {
+                        ControlFlow::None => {
+                            *self.thrown.lock() = in_flight;
+                            outcome
+                        }
+                        fin_cf => Ok(fin_cf),
+                    }
                 }
                 Stmt::Return(expr) => {
                     let val = match expr {
@@ -542,7 +599,7 @@ impl Evaluator {
         env: Arc<Mutex<EnvFrame>>,
         depth: usize,
     ) -> Result<ControlFlow, SandboxError> {
-        self.hoist_functions(stmts, &env);
+        self.hoist_functions(stmts, &env)?;
         for stmt in stmts {
             let cf = self.exec_stmt(stmt, Arc::clone(&env), depth + 1).await?;
             if !matches!(cf, ControlFlow::None) {
@@ -560,28 +617,28 @@ impl Evaluator {
     ) -> Result<(), SandboxError> {
         match pattern {
             BindingPattern::Ident(name) => {
-                EnvFrame::define(env, name.clone(), value);
+                EnvFrame::define(env, name.clone(), value)?;
                 Ok(())
             }
             BindingPattern::Object(pairs) => {
                 let map = match value {
-                    JsValue::Object(m) => m,
+                    JsValue::Object(m) => m.into_inner(),
                     _ => BTreeMap::new(),
                 };
                 for (key, alias) in pairs {
                     let val = map.get(key).cloned().unwrap_or(JsValue::Undefined);
-                    EnvFrame::define(env, alias.clone(), val);
+                    EnvFrame::define(env, alias.clone(), val)?;
                 }
                 Ok(())
             }
             BindingPattern::Array(names) => {
                 let arr = match value {
-                    JsValue::Array(a) => a,
+                    JsValue::Array(a) => a.into_inner(),
                     _ => Vec::new(),
                 };
                 for (idx, name) in names.iter().enumerate() {
                     let val = arr.get(idx).cloned().unwrap_or(JsValue::Undefined);
-                    EnvFrame::define(env, name.clone(), val);
+                    EnvFrame::define(env, name.clone(), val)?;
                 }
                 Ok(())
             }
@@ -596,9 +653,7 @@ impl Evaluator {
     ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
         Box::pin(async move {
             if depth > MAX_RECURSION_DEPTH {
-                return Err(SandboxError::StackOverflow {
-                    max_depth: MAX_RECURSION_DEPTH,
-                });
+                return Err(stack_exceeded());
             }
             self.host.check_budget(1)?;
 
@@ -608,8 +663,8 @@ impl Evaluator {
                 Expr::Bool(b) => Ok(JsValue::Bool(*b)),
                 Expr::Number(n) => Ok(JsValue::Number(*n)),
                 Expr::String(s) => {
-                    self.host.memory.allocate(s.len())?;
-                    Ok(JsValue::String(s.clone()))
+                    self.host.memory.ensure_room(s.len())?;
+                    Ok(JsValue::string(s.clone()))
                 }
                 Expr::Template(parts) => {
                     let mut out = String::new();
@@ -621,63 +676,72 @@ impl Evaluator {
                                 out.push_str(&v.to_js_string());
                             }
                         }
-                        self.host.memory.allocate(out.len().min(64))?;
+                        self.host.memory.ensure_room(out.len())?;
                     }
-                    self.host.memory.allocate(out.len())?;
-                    Ok(JsValue::String(out))
+                    Ok(JsValue::string(out))
                 }
-                Expr::Ident(name) => EnvFrame::get(&env, name).ok_or_else(|| {
-                    SandboxError::RuntimeError(format!("ReferenceError: {name} is not defined"))
-                }),
+                Expr::Ident(name) => EnvFrame::get(&env, name).ok_or_else(|| not_defined(name)),
                 Expr::Array(items) => {
-                    let mut out = Vec::new();
+                    let mut out = Tracked::new(Vec::new());
                     for item in items {
                         match item {
                             ArrayItem::Item(e) => {
-                                out.push(self.eval_expr(e, Arc::clone(&env), depth + 1).await?);
+                                let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
+                                out.edit(|out| out.push(v));
                             }
                             ArrayItem::Spread(e) => {
                                 let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
-                                if let JsValue::Array(arr) = v {
-                                    out.extend(arr);
-                                }
+                                let items = self.iterated(v)?.ok_or_else(|| not_iterable(e))?;
+                                out.edit(|out| out.extend(items));
                             }
                         }
+                        self.host.memory.check()?;
                     }
-                    self.host.memory.allocate(out.len().saturating_mul(24))?;
                     Ok(JsValue::Array(out))
                 }
                 Expr::Object(entries) => {
-                    let mut map = BTreeMap::new();
+                    let mut map = Tracked::new(BTreeMap::new());
                     for entry in entries {
                         match entry {
                             ObjEntry::Prop(k, e) => {
                                 let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
-                                map.insert(k.clone(), v);
+                                map.edit(|map| map.insert(k.clone(), v));
                             }
                             ObjEntry::Spread(e) => {
-                                let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
-                                if let JsValue::Object(src) = v {
-                                    for (k, val) in src {
-                                        map.insert(k, val);
-                                    }
-                                }
+                                // An array or string spreads its elements
+                                // by index; anything else but an object,
+                                // nothing.
+                                let entries: Vec<(String, JsValue)> = match self
+                                    .eval_expr(e, Arc::clone(&env), depth + 1)
+                                    .await?
+                                {
+                                    JsValue::Object(src) => src.into_inner().into_iter().collect(),
+                                    other => match self.iterated(other)? {
+                                        Some(items) => items
+                                            .into_iter()
+                                            .enumerate()
+                                            .map(|(index, item)| (index.to_string(), item))
+                                            .collect(),
+                                        None => Vec::new(),
+                                    },
+                                };
+                                map.edit(|map| map.extend(entries));
                             }
                         }
+                        self.host.memory.check()?;
                     }
-                    self.host.memory.allocate(map.len().saturating_mul(48))?;
                     Ok(JsValue::Object(map))
                 }
                 Expr::Function { params, body } => Ok(JsValue::Function(JsFunction {
                     params: params.clone(),
                     body: body.clone(),
-                    closure: env,
+                    closure: self.closure_over(&env),
                 })),
                 Expr::Unary { op, expr } => {
                     if *op == UnaryOp::TypeOf {
                         if let Expr::Ident(name) = expr.as_ref() {
                             let val = EnvFrame::get(&env, name).unwrap_or(JsValue::Undefined);
-                            return Ok(JsValue::String(val.type_of().to_string()));
+                            return Ok(JsValue::string(val.type_of().to_string()));
                         }
                     }
                     let val = self.eval_expr(expr, env, depth + 1).await?;
@@ -685,20 +749,20 @@ impl Evaluator {
                         UnaryOp::Not => JsValue::Bool(!val.is_truthy()),
                         UnaryOp::Neg => JsValue::Number(-val.to_number()),
                         UnaryOp::Plus => JsValue::Number(val.to_number()),
-                        UnaryOp::TypeOf => JsValue::String(val.type_of().to_string()),
+                        UnaryOp::TypeOf => JsValue::string(val.type_of().to_string()),
                         UnaryOp::Void => JsValue::Undefined,
                     })
                 }
                 Expr::Update {
-                    name,
+                    target,
                     increment,
                     prefix,
                 } => {
-                    let old = EnvFrame::get(&env, name)
-                        .unwrap_or(JsValue::Undefined)
-                        .to_number();
+                    let (root, steps) = place_of(target).ok_or_else(invalid_assignment_target)?;
+                    let keys = self.place_keys(&steps, &env, depth + 1).await?;
+                    let old = self.read_place(root, &keys, true, &env)?.to_number();
                     let next = if *increment { old + 1.0 } else { old - 1.0 };
-                    EnvFrame::set(&env, name, JsValue::Number(next));
+                    self.write_place(root, &keys, JsValue::Number(next), &env)?;
                     Ok(JsValue::Number(if *prefix { next } else { old }))
                 }
                 Expr::Binary { op, left, right } => {
@@ -753,7 +817,12 @@ impl Evaluator {
                 Expr::New { callee, args } => {
                     let target = self.eval_expr(callee, Arc::clone(&env), depth + 1).await?;
                     let eval_args = self.eval_arg_list(args, env, depth + 1).await?;
-                    self.eval_new(target, eval_args)
+                    self.eval_new(target, eval_args).ok_or_else(|| {
+                        SandboxError::RuntimeError(format!(
+                            "TypeError: {} is not a constructor",
+                            source_text(callee)
+                        ))
+                    })
                 }
                 Expr::Await(inner) => self.eval_expr(inner, env, depth + 1).await,
             }
@@ -768,36 +837,18 @@ impl Evaluator {
         env: Arc<Mutex<EnvFrame>>,
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
-        // Short-circuiting operators
-        match op {
-            BinOp::And => {
-                let left = self.eval_expr(left_expr, Arc::clone(&env), depth).await?;
-                return if left.is_truthy() {
-                    self.eval_expr(right_expr, env, depth).await
-                } else {
-                    Ok(left)
-                };
-            }
-            BinOp::Or => {
-                let left = self.eval_expr(left_expr, Arc::clone(&env), depth).await?;
-                return if left.is_truthy() {
-                    Ok(left)
-                } else {
-                    self.eval_expr(right_expr, env, depth).await
-                };
-            }
-            BinOp::Nullish => {
-                let left = self.eval_expr(left_expr, Arc::clone(&env), depth).await?;
-                return if matches!(left, JsValue::Null | JsValue::Undefined) {
-                    self.eval_expr(right_expr, env, depth).await
-                } else {
-                    Ok(left)
-                };
-            }
-            _ => {}
-        }
-
         let left = self.eval_expr(left_expr, Arc::clone(&env), depth).await?;
+        // `&&`, `||` and `??` evaluate their right side only if the left
+        // does not decide the result.
+        let decided = match op {
+            BinOp::And => !left.is_truthy(),
+            BinOp::Or => left.is_truthy(),
+            BinOp::Nullish => !matches!(left, JsValue::Null | JsValue::Undefined),
+            _ => false,
+        };
+        if decided {
+            return Ok(left);
+        }
         let right = self.eval_expr(right_expr, env, depth).await?;
         self.apply_binary_op(op, &left, &right)
     }
@@ -810,15 +861,30 @@ impl Evaluator {
     ) -> Result<JsValue, SandboxError> {
         Ok(match op {
             BinOp::Add => match (left, right) {
-                (JsValue::String(_), _) | (_, JsValue::String(_)) => {
+                // An array or object is added as its string, as JavaScript's
+                // ToPrimitive makes it.
+                (
+                    JsValue::String(_)
+                    | JsValue::Array(_)
+                    | JsValue::Object(_)
+                    | JsValue::Native(NativeHandle::Date(_)),
+                    _,
+                )
+                | (
+                    _,
+                    JsValue::String(_)
+                    | JsValue::Array(_)
+                    | JsValue::Object(_)
+                    | JsValue::Native(NativeHandle::Date(_)),
+                ) => {
                     let a = left.to_js_string();
                     let b = right.to_js_string();
                     let total = a.len().saturating_add(b.len());
-                    self.host.memory.allocate(total)?;
+                    self.host.memory.ensure_room(total)?;
                     let mut out = String::with_capacity(total);
                     out.push_str(&a);
                     out.push_str(&b);
-                    JsValue::String(out)
+                    JsValue::string(out)
                 }
                 _ => JsValue::Number(left.to_number() + right.to_number()),
             },
@@ -832,46 +898,47 @@ impl Evaluator {
             BinOp::LooseEq => JsValue::Bool(left.loose_eq(right)),
             BinOp::LooseNe => JsValue::Bool(!left.loose_eq(right)),
             BinOp::Lt => match (left, right) {
-                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a < b),
+                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a.as_str() < b.as_str()),
                 _ => JsValue::Bool(left.to_number() < right.to_number()),
             },
             BinOp::Le => match (left, right) {
-                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a <= b),
+                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a.as_str() <= b.as_str()),
                 _ => JsValue::Bool(left.to_number() <= right.to_number()),
             },
             BinOp::Gt => match (left, right) {
-                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a > b),
+                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a.as_str() > b.as_str()),
                 _ => JsValue::Bool(left.to_number() > right.to_number()),
             },
             BinOp::Ge => match (left, right) {
-                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a >= b),
+                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a.as_str() >= b.as_str()),
                 _ => JsValue::Bool(left.to_number() >= right.to_number()),
             },
             BinOp::In => {
                 let key = left.to_js_string();
-                let found = match right {
+                JsValue::Bool(match right {
                     JsValue::Object(map) => map.contains_key(&key),
-                    JsValue::Array(arr) => key.parse::<usize>().is_ok_and(|i| i < arr.len()),
-                    _ => false,
-                };
-                JsValue::Bool(found)
+                    JsValue::Array(items) => {
+                        key == "length"
+                            || array_index(left).is_some_and(|index| index < items.len())
+                    }
+                    JsValue::Function(_) | JsValue::Native(_) | JsValue::Bytes(_) => false,
+                    primitive => {
+                        return Err(SandboxError::RuntimeError(format!(
+                            "TypeError: Cannot use 'in' operator to search for '{key}' in {}",
+                            primitive.to_js_string()
+                        )));
+                    }
+                })
             }
-            BinOp::BitAnd => {
-                JsValue::Number(((left.to_number() as i32) & (right.to_number() as i32)) as f64)
-            }
-            BinOp::BitOr => {
-                JsValue::Number(((left.to_number() as i32) | (right.to_number() as i32)) as f64)
-            }
-            BinOp::BitXor => {
-                JsValue::Number(((left.to_number() as i32) ^ (right.to_number() as i32)) as f64)
-            }
-            BinOp::Shl => JsValue::Number(
-                ((left.to_number() as i32) << ((right.to_number() as u32) & 31)) as f64,
-            ),
-            BinOp::Shr => JsValue::Number(
-                ((left.to_number() as i32) >> ((right.to_number() as u32) & 31)) as f64,
-            ),
-            BinOp::And | BinOp::Or | BinOp::Nullish => JsValue::Undefined,
+            BinOp::BitAnd => JsValue::Number(f64::from(to_int32(left) & to_int32(right))),
+            BinOp::BitOr => JsValue::Number(f64::from(to_int32(left) | to_int32(right))),
+            BinOp::BitXor => JsValue::Number(f64::from(to_int32(left) ^ to_int32(right))),
+            BinOp::Shl => JsValue::Number(f64::from(
+                to_int32(left).wrapping_shl(to_uint32(right) & 31),
+            )),
+            BinOp::Shr => JsValue::Number(f64::from(to_int32(left) >> (to_uint32(right) & 31))),
+            // The left side did not decide the result: the right side is it.
+            BinOp::And | BinOp::Or | BinOp::Nullish => right.clone(),
         })
     }
 
@@ -883,67 +950,139 @@ impl Evaluator {
         env: Arc<Mutex<EnvFrame>>,
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
-        match target {
-            Expr::Ident(name) => {
-                let current = EnvFrame::get(&env, name).unwrap_or(JsValue::Undefined);
-                let next = self
-                    .compute_assigned(current, op, value_expr, Arc::clone(&env), depth)
-                    .await?;
-                EnvFrame::set(&env, name, next.clone());
-                Ok(next)
+        let (root, steps) = place_of(target).ok_or_else(invalid_assignment_target)?;
+        let keys = self.place_keys(&steps, &env, depth).await?;
+        let current = match keys.split_last() {
+            // Plain assignment reads nothing, though the object it assigns
+            // a property of must be there, as in JavaScript.
+            Some((_, parents)) if op == AssignOp::Assign => {
+                self.read_place(root, parents, false, &env)?;
+                JsValue::Undefined
             }
-            Expr::Member {
-                object, property, ..
-            } => {
-                if let Expr::Ident(obj_name) = object.as_ref() {
-                    let mut root = EnvFrame::get(&env, obj_name).unwrap_or(JsValue::Undefined);
-                    let current = self.get_property(&root, property)?;
-                    let next = self
-                        .compute_assigned(current, op, value_expr, Arc::clone(&env), depth)
-                        .await?;
-                    if let JsValue::Object(ref mut map) = root {
-                        map.insert(property.clone(), next.clone());
-                        EnvFrame::set(&env, obj_name, root);
+            None if op == AssignOp::Assign => JsValue::Undefined,
+            _ => self.read_place(root, &keys, true, &env)?,
+        };
+        let next = self
+            .compute_assigned(current, op, value_expr, Arc::clone(&env), depth)
+            .await?;
+        self.write_place(root, &keys, next.clone(), &env)?;
+        Ok(next)
+    }
+
+    /// The keys a place's steps name, evaluated in order.
+    async fn place_keys(
+        &self,
+        steps: &[PlaceStep<'_>],
+        env: &Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Result<Vec<JsValue>, SandboxError> {
+        let mut keys = Vec::with_capacity(steps.len());
+        for step in steps {
+            keys.push(match step {
+                PlaceStep::Name(name) => JsValue::string((*name).to_string()),
+                PlaceStep::Index(index) => self.eval_expr(index, Arc::clone(env), depth).await?,
+            });
+        }
+        Ok(keys)
+    }
+
+    /// Reads `root[k1][k2]...` as JavaScript does: the value there if
+    /// `copy`, else only whether the path can be read.
+    fn read_place(
+        &self,
+        root: &str,
+        keys: &[JsValue],
+        copy: bool,
+        env: &Arc<Mutex<EnvFrame>>,
+    ) -> Result<JsValue, SandboxError> {
+        EnvFrame::with_binding(env, root, |value| self.read_within(value, keys, copy))
+            .ok_or_else(|| not_defined(root))?
+    }
+
+    fn read_within(
+        &self,
+        value: &JsValue,
+        keys: &[JsValue],
+        copy: bool,
+    ) -> Result<JsValue, SandboxError> {
+        let Some((key, rest)) = keys.split_first() else {
+            return Ok(if copy {
+                value.clone()
+            } else {
+                JsValue::Undefined
+            });
+        };
+        let child = match value {
+            JsValue::Object(map) => map.get(&key.to_js_string()),
+            JsValue::Array(items) => array_index(key).and_then(|index| items.get(index)),
+            _ => None,
+        };
+        match child {
+            Some(child) => self.read_within(child, rest, copy),
+            None => self.read_within(&self.get_index(value, key)?, rest, copy),
+        }
+    }
+
+    /// Puts `next` at `root[k1][k2]...`, in the variable itself: a value
+    /// is copied when read, so a change made to a copy would be lost.
+    fn write_place(
+        &self,
+        root: &str,
+        keys: &[JsValue],
+        next: JsValue,
+        env: &Arc<Mutex<EnvFrame>>,
+    ) -> Result<(), SandboxError> {
+        if keys.is_empty() {
+            return EnvFrame::set(env, root, next);
+        }
+        check_nesting_at(&next, keys.len())?;
+        EnvFrame::with_binding(env, root, |value| self.write_within(value, keys, next))
+            .ok_or_else(|| not_defined(root))??;
+        self.host.memory.check()
+    }
+
+    fn write_within(
+        &self,
+        value: &mut JsValue,
+        keys: &[JsValue],
+        next: JsValue,
+    ) -> Result<(), SandboxError> {
+        let Some((key, rest)) = keys.split_first() else {
+            *value = next;
+            return Ok(());
+        };
+        match value {
+            JsValue::Object(map) => {
+                let name = key.to_js_string();
+                map.edit(|map| match map.get_mut(&name) {
+                    Some(child) => self.write_within(child, rest, next),
+                    None if rest.is_empty() => {
+                        map.insert(name, next);
+                        Ok(())
                     }
-                    return Ok(next);
-                }
-                let val = self.eval_expr(value_expr, env, depth).await?;
-                Ok(val)
+                    None => Err(cannot_set(&JsValue::Undefined, &rest[0])),
+                })
             }
-            Expr::Index { object, index, .. } => {
-                if let Expr::Ident(obj_name) = object.as_ref() {
-                    let mut root = EnvFrame::get(&env, obj_name).unwrap_or(JsValue::Undefined);
-                    let idx_val = self.eval_expr(index, Arc::clone(&env), depth).await?;
-                    let current = self.get_index(&root, &idx_val)?;
-                    let next = self
-                        .compute_assigned(current, op, value_expr, Arc::clone(&env), depth)
-                        .await?;
-                    match &mut root {
-                        JsValue::Object(map) => {
-                            map.insert(idx_val.to_js_string(), next.clone());
-                        }
-                        JsValue::Array(arr) => {
-                            let i = idx_val.to_number() as isize;
-                            if i >= 0 {
-                                let u = i as usize;
-                                if u >= arr.len() {
-                                    self.host.memory.allocate((u - arr.len() + 1) * 24)?;
-                                    arr.resize(u + 1, JsValue::Undefined);
-                                }
-                                arr[u] = next.clone();
-                            }
-                        }
-                        _ => {}
-                    }
-                    EnvFrame::set(&env, obj_name, root);
-                    return Ok(next);
+            JsValue::Array(items) => {
+                // Other properties of an array are not kept.
+                let Some(index) = array_index(key) else {
+                    return Ok(());
+                };
+                if index >= items.len() && rest.is_empty() {
+                    self.host.memory.ensure_room(
+                        (index + 1 - items.len()).saturating_mul(size_of::<JsValue>()),
+                    )?;
+                    items.edit(|items| items.resize(index + 1, JsValue::Undefined));
                 }
-                let val = self.eval_expr(value_expr, env, depth).await?;
-                Ok(val)
+                items.edit(|items| match items.get_mut(index) {
+                    Some(child) => self.write_within(child, rest, next),
+                    None => Err(cannot_set(&JsValue::Undefined, &rest[0])),
+                })
             }
-            _ => Err(SandboxError::RuntimeError(
-                "Invalid assignment target".to_string(),
-            )),
+            JsValue::Null | JsValue::Undefined => Err(cannot_set(value, key)),
+            // As in JavaScript outside strict mode, a property put on a
+            // string, number or other primitive is dropped.
+            _ => Ok(()),
         }
     }
 
@@ -1047,9 +1186,11 @@ impl Evaluator {
 
     fn get_index(&self, obj: &JsValue, idx: &JsValue) -> Result<JsValue, SandboxError> {
         match obj {
-            JsValue::Null | JsValue::Undefined => Err(SandboxError::RuntimeError(
-                "TypeError: Cannot index null or undefined".to_string(),
-            )),
+            JsValue::Null | JsValue::Undefined => Err(SandboxError::RuntimeError(format!(
+                "TypeError: Cannot read properties of {} (reading '{}')",
+                obj.to_js_string(),
+                idx.to_js_string()
+            ))),
             JsValue::Array(items) => {
                 let n = idx.to_number();
                 if n.is_finite() && n >= 0.0 && n.fract() == 0.0 {
@@ -1063,7 +1204,7 @@ impl Evaluator {
                 if n.is_finite() && n >= 0.0 && n.fract() == 0.0 {
                     Ok(s.chars()
                         .nth(n as usize)
-                        .map(|c| JsValue::String(c.to_string()))
+                        .map(|c| JsValue::string(c.to_string()))
                         .unwrap_or(JsValue::Undefined))
                 } else {
                     self.get_property(obj, &idx.to_js_string())
@@ -1101,9 +1242,7 @@ impl Evaluator {
                 }
                 ArrayItem::Spread(e) => {
                     let v = self.eval_expr(e, Arc::clone(&env), depth).await?;
-                    if let JsValue::Array(arr) = v {
-                        out.extend(arr);
-                    }
+                    out.extend(self.iterated(v)?.ok_or_else(spread_not_iterable)?);
                 }
             }
         }
@@ -1125,15 +1264,40 @@ impl Evaluator {
             optional: mem_opt,
         } = callee
         {
-            let target = self.eval_expr(object, Arc::clone(&env), depth).await?;
-            if (*mem_opt || optional) && matches!(target, JsValue::Null | JsValue::Undefined) {
+            let place = match place_of(object) {
+                Some((root, steps)) => Some((root, self.place_keys(&steps, &env, depth).await?)),
+                None => None,
+            };
+            // A method called on a variable, property or element works on
+            // it as it is once the arguments are evaluated, as it would on
+            // the object itself in JavaScript: `Err` is a place read late.
+            let early = match &place {
+                Some((root, keys)) if !(*mem_opt || optional) => Err((*root, keys)),
+                Some((root, keys)) => Ok(self.read_place(root, keys, true, &env)?),
+                None => Ok(self.eval_expr(object, Arc::clone(&env), depth).await?),
+            };
+            if (*mem_opt || optional) && matches!(early, Ok(JsValue::Null | JsValue::Undefined)) {
                 return Ok(JsValue::Undefined);
+            }
+            // `o.f?.()` is undefined when `o.f` is null or undefined.
+            if let (true, Ok(JsValue::Object(map))) = (optional, &early) {
+                if matches!(
+                    map.get(property.as_str()),
+                    None | Some(JsValue::Null | JsValue::Undefined)
+                ) {
+                    return Ok(JsValue::Undefined);
+                }
             }
             let args = self
                 .eval_arg_list(arg_exprs, Arc::clone(&env), depth)
                 .await?;
+            let target = match early {
+                Ok(target) => target,
+                Err((root, keys)) => self.read_place(root, keys, true, &env)?,
+            };
+            let place = place.as_ref().map(|(root, keys)| (*root, keys.as_slice()));
             return self
-                .call_method(object, target, property, args, env, depth)
+                .call_method(object, place, target, property, args, env, depth)
                 .await;
         }
 
@@ -1142,69 +1306,75 @@ impl Evaluator {
             return Ok(JsValue::Undefined);
         }
         let args = self.eval_arg_list(arg_exprs, env, depth).await?;
-        match func_val {
-            JsValue::Function(func) => self.call_user_fn(&func, args, depth + 1).await,
+        self.call_value(&func_val, args, depth, Callee::Value(callee))
+            .await
+    }
+
+    /// Calls `func` with `args`, or fails as V8 does, naming `callee`, if it
+    /// is no function.
+    async fn call_value(
+        &self,
+        func: &JsValue,
+        args: Vec<JsValue>,
+        depth: usize,
+        callee: Callee<'_>,
+    ) -> Result<JsValue, SandboxError> {
+        match func {
+            JsValue::Function(func) => self.call_user_fn(func, args, depth + 1).await,
             JsValue::Native(NativeHandle::Axios) => self.call_axios("request", args).await,
             JsValue::Native(NativeHandle::BuiltinFn(name)) => {
-                self.call_builtin_fn(name, args, depth).await
+                self.call_builtin_fn(*name, args, depth).await
             }
             JsValue::Native(NativeHandle::NativeMethod { receiver, method }) => {
-                self.call_native_method(&receiver, &method, args, depth)
+                self.call_native_method(receiver, method, args, callee)
                     .await
             }
-            _ => Err(SandboxError::RuntimeError(
-                "TypeError: Callee is not a function".to_string(),
-            )),
+            _ => Err(callee.not_a_function()),
         }
     }
 
-    fn eval_new(&self, target: JsValue, args: Vec<JsValue>) -> Result<JsValue, SandboxError> {
+    /// What `new target(...args)` makes, or `None` if `target` is not a
+    /// constructor.
+    fn eval_new(&self, target: JsValue, args: Vec<JsValue>) -> Option<JsValue> {
         match target {
             JsValue::Native(NativeHandle::NativeMethod { receiver, method })
                 if method == "Agent" =>
             {
-                let tag = match receiver.as_ref() {
-                    NativeHandle::HttpModule { is_https: true } => "__https_agent__",
-                    NativeHandle::HttpModule { is_https: false } => "__http_agent__",
-                    _ => {
-                        return Err(SandboxError::RuntimeError(
-                            "TypeError: Not a constructor".to_string(),
-                        ));
-                    }
+                let NativeHandle::HttpModule { is_https } = *receiver else {
+                    return None;
+                };
+                let tag = if is_https {
+                    "__https_agent__"
+                } else {
+                    "__http_agent__"
                 };
                 let mut obj = BTreeMap::new();
-                obj.insert("__agentType".to_string(), JsValue::String(tag.to_string()));
+                obj.insert("__agentType".to_string(), JsValue::string(tag.to_string()));
                 if let Some(opts) = args.into_iter().next() {
                     obj.insert("options".to_string(), opts);
                 }
-                Ok(JsValue::Object(obj))
+                Some(JsValue::object(obj))
             }
-            JsValue::Native(NativeHandle::BuiltinFn("Error")) => {
-                let msg = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                let mut obj = BTreeMap::new();
-                obj.insert("name".to_string(), JsValue::String("Error".to_string()));
-                obj.insert("message".to_string(), JsValue::String(msg));
-                Ok(JsValue::Object(obj))
+            JsValue::Native(NativeHandle::BuiltinFn(Builtin::Error(name))) => {
+                Some(new_error(name, args.first()))
             }
             JsValue::Native(NativeHandle::DateNs) => {
-                let now_ms = if let Some(first) = args.first() {
-                    match first {
-                        JsValue::Number(n) => *n as i64,
-                        JsValue::String(s) => chrono::DateTime::parse_from_rfc3339(s)
-                            .map(|d| d.timestamp_millis())
-                            .unwrap_or_else(|_| Utc::now().timestamp_millis()),
-                        _ => Utc::now().timestamp_millis(),
-                    }
-                } else {
-                    Utc::now().timestamp_millis()
-                };
-                let mut obj = BTreeMap::new();
-                obj.insert("_ms".to_string(), JsValue::Number(now_ms as f64));
-                Ok(JsValue::Object(obj))
+                Some(JsValue::Native(NativeHandle::Date(match args.as_slice() {
+                    [] => Utc::now().timestamp_millis() as f64,
+                    [JsValue::Native(NativeHandle::Date(time))] => *time,
+                    // A primitive is a time value; anything else is read as
+                    // its string, as ToPrimitive makes it.
+                    [value @ (JsValue::Number(_)
+                    | JsValue::Bool(_)
+                    | JsValue::Null
+                    | JsValue::Undefined)] => date::time_clip(value.to_number()),
+                    [value] => date::parse(&value.to_js_string()),
+                    numbers => date::from_components(
+                        &numbers.iter().map(JsValue::to_number).collect::<Vec<_>>(),
+                    ),
+                })))
             }
-            _ => Err(SandboxError::RuntimeError(
-                "TypeError: Target is not a constructor".to_string(),
-            )),
+            _ => None,
         }
     }
 
@@ -1214,11 +1384,6 @@ impl Evaluator {
         args: Vec<JsValue>,
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
-        if depth > MAX_RECURSION_DEPTH {
-            return Err(SandboxError::StackOverflow {
-                max_depth: MAX_RECURSION_DEPTH,
-            });
-        }
         let fn_env = EnvFrame::child(Arc::clone(&func.closure));
         for (idx, (param_name, default_expr)) in func.params.iter().enumerate() {
             let val = match args.get(idx) {
@@ -1228,30 +1393,35 @@ impl Evaluator {
                     None => JsValue::Undefined,
                 },
             };
-            EnvFrame::define(&fn_env, param_name.clone(), val);
+            EnvFrame::define(&fn_env, param_name.clone(), val)?;
         }
         match self.exec_block(&func.body, fn_env, depth + 1).await? {
             ControlFlow::Return(v) => Ok(v),
-            ControlFlow::Throw(err) => Err(SandboxError::RuntimeError(format_thrown(&err))),
+            ControlFlow::Throw(err) => Err(self.throw_value(err)),
             _ => Ok(JsValue::Undefined),
         }
     }
 
     async fn call_builtin_fn(
         &self,
-        name: &str,
+        builtin: Builtin,
         args: Vec<JsValue>,
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
-        match name {
-            "setTimeout" => {
-                let Some(JsValue::Function(cb)) = args.first().cloned() else {
+        match builtin {
+            // VMRunner's shim, except that the handle is a number where
+            // VMRunner's is an empty object: either serves clearTimeout.
+            Builtin::SetTimeout => {
+                let mut args = args.into_iter();
+                let Some(JsValue::Function(cb)) = args.next() else {
                     return Err(SandboxError::RuntimeError(
-                        "setTimeout requires a callback function".to_string(),
+                        "TypeError: setTimeout callback must be a function".to_string(),
                     ));
                 };
-                let delay_ms = args
-                    .get(1)
+                let delay = args.next();
+                let args: Vec<JsValue> = args.collect();
+                let delay_ms = delay
+                    .as_ref()
                     .map(JsValue::to_number)
                     .filter(|n| n.is_finite() && *n > 0.0)
                     .map(|n| n as u64)
@@ -1262,10 +1432,11 @@ impl Evaluator {
                     id,
                     fire_at: Instant::now() + delay,
                     callback: cb,
+                    args,
                 });
                 Ok(JsValue::Number(id as f64))
             }
-            "clearTimeout" => {
+            Builtin::ClearTimeout => {
                 if let Some(id_val) = args.first() {
                     let id = id_val.to_number();
                     if id.is_finite() && id >= 0.0 {
@@ -1276,7 +1447,7 @@ impl Evaluator {
                 }
                 Ok(JsValue::Undefined)
             }
-            "sleep" => {
+            Builtin::Sleep => {
                 let delay_ms = args
                     .first()
                     .map(JsValue::to_number)
@@ -1300,73 +1471,60 @@ impl Evaluator {
                 self.fire_due_timers(depth + 1).await?;
                 Ok(JsValue::Undefined)
             }
-            "Number" => Ok(JsValue::Number(
+            Builtin::Number => Ok(JsValue::Number(
                 args.first().map(JsValue::to_number).unwrap_or(0.0),
             )),
-            "String" => Ok(JsValue::String(
+            Builtin::String => Ok(JsValue::string(
                 args.first().map(JsValue::to_js_string).unwrap_or_default(),
             )),
-            "Boolean" => Ok(JsValue::Bool(args.first().is_some_and(JsValue::is_truthy))),
-            "Error" => self.eval_new(JsValue::Native(NativeHandle::BuiltinFn("Error")), args),
-            "parseInt" => {
-                let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                let radix = args
-                    .get(1)
-                    .map(JsValue::to_number)
-                    .filter(|n| n.is_finite() && *n >= 2.0 && *n <= 36.0)
-                    .map(|n| n as u32)
-                    .unwrap_or(10);
-                let trimmed = raw.trim();
-                let cleaned = trimmed
-                    .strip_prefix("0x")
-                    .or_else(|| trimmed.strip_prefix("0X"));
-                let (digits, effective_radix) =
-                    if radix == 16 || (args.get(1).is_none() && cleaned.is_some()) {
-                        (cleaned.unwrap_or(trimmed), 16)
-                    } else {
-                        (trimmed, radix)
-                    };
-                let parsed = i64::from_str_radix(digits, effective_radix)
-                    .map(|v| v as f64)
-                    .unwrap_or(f64::NAN);
-                Ok(JsValue::Number(parsed))
-            }
-            "parseFloat" => {
-                let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                Ok(JsValue::Number(
-                    raw.trim().parse::<f64>().unwrap_or(f64::NAN),
-                ))
-            }
-            "isNaN" => Ok(JsValue::Bool(
+            Builtin::Boolean => Ok(JsValue::Bool(args.first().is_some_and(JsValue::is_truthy))),
+            Builtin::Error(name) => Ok(new_error(name, args.first())),
+            Builtin::ParseInt => Ok(JsValue::Number(parse_int(
+                &args.first().map(JsValue::to_js_string).unwrap_or_default(),
+                args.get(1),
+            ))),
+            Builtin::ParseFloat => Ok(JsValue::Number(parse_float(
+                &args.first().map(JsValue::to_js_string).unwrap_or_default(),
+            ))),
+            Builtin::IsNaN => Ok(JsValue::Bool(
                 args.first().map(JsValue::to_number).is_none_or(f64::is_nan),
             )),
-            "isFinite" => Ok(JsValue::Bool(
+            Builtin::IsFinite => Ok(JsValue::Bool(
                 args.first()
                     .map(JsValue::to_number)
                     .is_some_and(f64::is_finite),
             )),
-            "encodeURIComponent" => {
+            Builtin::EncodeUriComponent => {
                 let s = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                Ok(JsValue::String(
+                Ok(JsValue::string(
                     utf8_percent_encode(&s, URI_COMPONENT_SET).to_string(),
                 ))
             }
-            "decodeURIComponent" => {
+            Builtin::DecodeUriComponent => {
                 let s = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                let decoded = percent_decode_str(&s).decode_utf8().map_err(|_| {
-                    SandboxError::RuntimeError("URIError: URI malformed".to_string())
-                })?;
-                Ok(JsValue::String(decoded.into_owned()))
+                // Every `%` starts an escape of two hex digits, and the
+                // bytes they make are UTF-8, or the URI is malformed.
+                let escapes_whole = s.split('%').skip(1).all(|after| {
+                    after.len() >= 2 && after.as_bytes()[..2].iter().all(u8::is_ascii_hexdigit)
+                });
+                match percent_decode_str(&s).decode_utf8() {
+                    Ok(decoded) if escapes_whole => Ok(JsValue::string(decoded.into_owned())),
+                    _ => Err(SandboxError::RuntimeError(
+                        "URIError: URI malformed".to_string(),
+                    )),
+                }
             }
-            _ => Err(SandboxError::RuntimeError(format!(
-                "Unknown builtin function: {name}"
-            ))),
         }
     }
 
+    /// Calls `target.method(...args)`. A method that changes an array
+    /// changes it at `place`, the variable, property or element it was read
+    /// from, if it was read from one.
+    #[allow(clippy::too_many_arguments)]
     async fn call_method(
         &self,
         object_expr: &Expr,
+        place: Option<(&str, &[JsValue])>,
         target: JsValue,
         method: &str,
         args: Vec<JsValue>,
@@ -1374,43 +1532,50 @@ impl Evaluator {
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
         match target {
-            JsValue::Native(handle) => self.call_native_method(&handle, method, args, depth).await,
-            JsValue::String(s) => self.call_string_method(&s, method, args),
-            JsValue::Bytes(b) => self.call_bytes_method(&b, method, args),
-            JsValue::Array(mut arr) => {
+            JsValue::Native(handle) => {
+                let callee = Callee::Method(object_expr, method);
+                self.call_native_method(&handle, method, args, callee).await
+            }
+            JsValue::String(s) => {
+                self.call_string_method(&s, method, args, Callee::Method(object_expr, method))
+            }
+            JsValue::Bytes(b) => {
+                self.call_bytes_method(&b, method, args, Callee::Method(object_expr, method))
+            }
+            JsValue::Array(arr) => {
+                let mut items = arr.into_inner();
                 let mut mutated = false;
                 let res = self
-                    .call_array_method(&mut arr, method, args, &mut mutated, depth)
+                    .call_array_method(
+                        &mut items,
+                        method,
+                        args,
+                        &mut mutated,
+                        depth,
+                        Callee::Method(object_expr, method),
+                    )
                     .await?;
-                if mutated {
-                    if let Expr::Ident(name) = object_expr {
-                        EnvFrame::set(&env, name, JsValue::Array(arr));
-                    }
+                if let (true, Some((root, keys))) = (mutated, place) {
+                    self.write_place(root, keys, JsValue::array(items), &env)?;
                 }
                 Ok(res)
             }
             JsValue::Object(map) => {
-                if method == "getTime" {
-                    if let Some(JsValue::Number(ms)) = map.get("_ms") {
-                        return Ok(JsValue::Number(*ms));
-                    }
-                }
-                if method == "toISOString" {
-                    if let Some(JsValue::Number(ms)) = map.get("_ms") {
-                        let dt = chrono::DateTime::from_timestamp_millis(*ms as i64)
-                            .unwrap_or_else(Utc::now);
-                        return Ok(JsValue::String(dt.to_rfc3339()));
-                    }
-                }
                 if let Some(JsValue::Function(func)) = map.get(method) {
                     return self.call_user_fn(func, args, depth + 1).await;
                 }
-                Err(SandboxError::RuntimeError(format!(
-                    "TypeError: {method} is not a function"
+                Err(not_a_function(&format!(
+                    "{}.{method}",
+                    source_text(object_expr)
                 )))
             }
-            _ => Err(SandboxError::RuntimeError(format!(
-                "TypeError: {method} is not a function"
+            JsValue::Null | JsValue::Undefined => Err(SandboxError::RuntimeError(format!(
+                "TypeError: Cannot read properties of {} (reading '{method}')",
+                target.to_js_string()
+            ))),
+            _ => Err(not_a_function(&format!(
+                "{}.{method}",
+                source_text(object_expr)
             ))),
         }
     }
@@ -1420,31 +1585,37 @@ impl Evaluator {
         handle: &NativeHandle,
         method: &str,
         args: Vec<JsValue>,
-        _depth: usize,
+        callee: Callee<'_>,
     ) -> Result<JsValue, SandboxError> {
         match handle {
             NativeHandle::Console => {
-                if matches!(method, "log" | "info" | "warn" | "error") {
-                    let msg: String = args
+                // VMRunner's console has `log` alone.
+                if method == "log" {
+                    let msg = args
                         .iter()
                         .map(JsValue::to_console_string)
                         .collect::<Vec<_>>()
-                        .join(" ")
-                        .chars()
-                        .take(250_000)
-                        .collect();
-                    self.host.record_log(msg);
+                        .join(" ");
+                    self.host
+                        .record_log(cut_to_utf16_units(msg, MAX_LOG_MESSAGE_CHARACTERS));
                     Ok(JsValue::Undefined)
                 } else {
-                    Err(SandboxError::RuntimeError(format!(
-                        "console.{method} is not a function"
-                    )))
+                    Err(callee.not_a_function())
                 }
             }
             NativeHandle::OneUptime => match method {
                 "captureMetric" => {
-                    let name = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                    let val = args.get(1).map(JsValue::to_number).unwrap_or(f64::NAN);
+                    // VMRunner's shim ignores a metric unless its name is a
+                    // non-empty string and its value a number other than NaN.
+                    let (Some(JsValue::String(name)), Some(JsValue::Number(val))) =
+                        (args.first(), args.get(1))
+                    else {
+                        return Ok(JsValue::Undefined);
+                    };
+                    let (name, val) = (name.to_string(), *val);
+                    if name.is_empty() || val.is_nan() {
+                        return Ok(JsValue::Undefined);
+                    }
                     let attrs = args
                         .get(2)
                         .and_then(JsValue::to_json)
@@ -1452,17 +1623,30 @@ impl Evaluator {
                             Value::Object(map) => Some(map),
                             _ => None,
                         });
-                    self.host.record_metric(&name, val, attrs);
+                    // The host keeps a metric's attributes until the run ends.
+                    let kept = attrs
+                        .as_ref()
+                        .map_or(0, |_| args.get(2).map_or(0, JsValue::estimated_bytes));
+                    self.host.memory.allocate(kept)?;
+                    if !self.host.record_metric(&name, val, attrs) {
+                        self.host.memory.release(kept);
+                    }
                     Ok(JsValue::Undefined)
                 }
                 "getTotpCode" => {
-                    let secret = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                    let code = self.host.totp_provider.get_code(&secret)?;
-                    Ok(JsValue::String(code))
+                    // As in VMRunner, a name that is not a string is asked for
+                    // as "", and a run without the monitor's secrets fails.
+                    let name = match args.first() {
+                        Some(JsValue::String(name)) => name.as_str(),
+                        _ => "",
+                    };
+                    let provider = self.host.totp_provider.as_ref().ok_or_else(|| {
+                        SandboxError::RuntimeError(NO_TOTP_CODES_MESSAGE.to_string())
+                    })?;
+                    let code = provider.get_code(name)?;
+                    Ok(JsValue::string(code))
                 }
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "oneuptime.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::Axios => self.call_axios(method, args).await,
             NativeHandle::Crypto => match method {
@@ -1485,18 +1669,15 @@ impl Evaluator {
                     }))
                 }
                 "randomBytes" => {
-                    let size_f = args.first().map(JsValue::to_number).unwrap_or(-1.0);
-                    if !size_f.is_finite() || size_f < 0.0 || size_f.fract() != 0.0 {
-                        return Err(SandboxError::RuntimeError(
-                            "crypto.randomBytes requires a non-negative integer size".to_string(),
-                        ));
+                    let size = args.first().map_or(f64::NAN, JsValue::to_number);
+                    if size.fract() != 0.0 || !(0.0..=MAX_RANDOM_BYTES as f64).contains(&size) {
+                        return Err(random_bytes_size_error());
                     }
-                    let size = size_f as usize;
-                    let bytes = random_bytes(size)?;
-                    self.host.memory.allocate(bytes.len())?;
-                    Ok(JsValue::Bytes(bytes))
+                    let bytes = random_bytes(size as usize)?;
+                    self.host.memory.ensure_room(bytes.len())?;
+                    Ok(JsValue::bytes(bytes))
                 }
-                "randomUUID" => Ok(JsValue::String(random_uuid())),
+                "randomUUID" => Ok(JsValue::string(random_uuid())),
                 "randomInt" => {
                     let (min, max) = match (args.first(), args.get(1)) {
                         (Some(first), Some(second)) => {
@@ -1512,9 +1693,7 @@ impl Evaluator {
                     let val = random_int(min, max)?;
                     Ok(JsValue::Number(val as f64))
                 }
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "crypto.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::Hasher { algorithm, buffer } => match method {
                 "update" => {
@@ -1530,11 +1709,9 @@ impl Evaluator {
                         .unwrap_or_else(|| "hex".to_string());
                     let enc = DigestEncoding::parse(&enc_str)?;
                     let data = buffer.lock().clone();
-                    Ok(JsValue::String(compute_hash(*algorithm, &data, enc)))
+                    Ok(JsValue::string(compute_hash(*algorithm, &data, enc)))
                 }
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "Hash.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::Hmac {
                 algorithm,
@@ -1554,11 +1731,9 @@ impl Evaluator {
                         .unwrap_or_else(|| "hex".to_string());
                     let enc = DigestEncoding::parse(&enc_str)?;
                     let data = buffer.lock().clone();
-                    Ok(JsValue::String(compute_hmac(*algorithm, key, &data, enc)?))
+                    Ok(JsValue::string(compute_hmac(*algorithm, key, &data, enc)?))
                 }
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "Hmac.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::Json => match method {
                 "stringify" => {
@@ -1577,20 +1752,18 @@ impl Evaluator {
                     .map_err(|e| {
                         SandboxError::RuntimeError(format!("JSON.stringify failed: {e}"))
                     })?;
-                    self.host.memory.allocate(s.len())?;
-                    Ok(JsValue::String(s))
+                    self.host.memory.ensure_room(s.len())?;
+                    Ok(JsValue::string(s))
                 }
                 "parse" => {
                     let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
                     let jv: Value = serde_json::from_str(&raw)
                         .map_err(|e| SandboxError::RuntimeError(format!("SyntaxError: {e}")))?;
                     let out = JsValue::from_json(&jv);
-                    self.host.memory.allocate(out.estimated_bytes())?;
+                    self.host.memory.check()?;
                     Ok(out)
                 }
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "JSON.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::Math => {
                 let n = args.first().map(JsValue::to_number).unwrap_or(f64::NAN);
@@ -1615,9 +1788,7 @@ impl Evaluator {
                         (r as f64) / 1_000_000.0
                     }
                     _ => {
-                        return Err(SandboxError::RuntimeError(format!(
-                            "Math.{method} is not a function"
-                        )));
+                        return Err(callee.not_a_function());
                     }
                 };
                 Ok(JsValue::Number(out))
@@ -1626,49 +1797,49 @@ impl Evaluator {
                 "keys" => {
                     let keys = match args.first() {
                         Some(JsValue::Object(m)) => {
-                            m.keys().map(|k| JsValue::String(k.clone())).collect()
+                            m.keys().map(|k| JsValue::string(k.clone())).collect()
                         }
                         _ => Vec::new(),
                     };
-                    Ok(JsValue::Array(keys))
+                    Ok(JsValue::array(keys))
                 }
                 "values" => {
                     let vals = match args.first() {
                         Some(JsValue::Object(m)) => m.values().cloned().collect(),
                         _ => Vec::new(),
                     };
-                    Ok(JsValue::Array(vals))
+                    Ok(JsValue::array(vals))
                 }
                 "entries" => {
                     let entries = match args.first() {
                         Some(JsValue::Object(m)) => m
                             .iter()
                             .map(|(k, v)| {
-                                JsValue::Array(vec![JsValue::String(k.clone()), v.clone()])
+                                JsValue::array(vec![JsValue::string(k.clone()), v.clone()])
                             })
                             .collect(),
                         _ => Vec::new(),
                     };
-                    Ok(JsValue::Array(entries))
+                    Ok(JsValue::array(entries))
                 }
                 "assign" => {
                     let mut target = match args.first() {
-                        Some(JsValue::Object(m)) => m.clone(),
+                        Some(JsValue::Object(m)) => (**m).clone(),
                         _ => BTreeMap::new(),
                     };
                     for src in args.iter().skip(1) {
                         if let JsValue::Object(m) = src {
-                            for (k, v) in m {
+                            for (k, v) in m.iter() {
                                 target.insert(k.clone(), v.clone());
                             }
                         }
                     }
-                    Ok(JsValue::Object(target))
+                    Ok(JsValue::object(target))
                 }
                 "fromEntries" => {
                     let mut out = BTreeMap::new();
                     if let Some(JsValue::Array(items)) = args.first() {
-                        for pair in items {
+                        for pair in items.iter() {
                             if let JsValue::Array(kv) = pair {
                                 if let Some(k) = kv.first() {
                                     let v = kv.get(1).cloned().unwrap_or(JsValue::Undefined);
@@ -1677,12 +1848,10 @@ impl Evaluator {
                             }
                         }
                     }
-                    Ok(JsValue::Object(out))
+                    Ok(JsValue::object(out))
                 }
                 "freeze" => Ok(args.into_iter().next().unwrap_or(JsValue::Undefined)),
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "Object.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::ArrayNs => match method {
                 "isArray" => Ok(JsValue::Bool(matches!(
@@ -1691,37 +1860,32 @@ impl Evaluator {
                 ))),
                 "from" => match args.first() {
                     Some(JsValue::Array(a)) => Ok(JsValue::Array(a.clone())),
-                    Some(JsValue::String(s)) => Ok(JsValue::Array(
-                        s.chars().map(|c| JsValue::String(c.to_string())).collect(),
-                    )),
-                    _ => Ok(JsValue::Array(Vec::new())),
+                    Some(JsValue::String(s)) => Ok(JsValue::array(self.chars_of(s)?)),
+                    _ => Ok(JsValue::array(Vec::new())),
                 },
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "Array.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::PromiseNs => match method {
                 "all" => Ok(args
                     .into_iter()
                     .next()
-                    .unwrap_or(JsValue::Array(Vec::new()))),
+                    .unwrap_or(JsValue::array(Vec::new()))),
                 "resolve" => Ok(args.into_iter().next().unwrap_or(JsValue::Undefined)),
                 "reject" => {
-                    let err = args
-                        .first()
-                        .map(format_thrown)
-                        .unwrap_or_else(|| "Rejected".to_string());
-                    Err(SandboxError::RuntimeError(err))
+                    Err(self.throw_value(args.into_iter().next().unwrap_or(JsValue::Undefined)))
                 }
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "Promise.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
+            },
+            NativeHandle::Date(time) => match method {
+                "getTime" => Ok(JsValue::Number(*time)),
+                "toISOString" => date::iso_string(*time).map(JsValue::string).ok_or_else(|| {
+                    SandboxError::RuntimeError("RangeError: Invalid time value".to_string())
+                }),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::DateNs => match method {
                 "now" => Ok(JsValue::Number(Utc::now().timestamp_millis() as f64)),
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "Date.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::BufferNs => match method {
                 "from" => {
@@ -1741,16 +1905,12 @@ impl Evaluator {
                         })?,
                         _ => raw.into_bytes(),
                     };
-                    self.host.memory.allocate(bytes.len())?;
-                    Ok(JsValue::Bytes(bytes))
+                    self.host.memory.ensure_room(bytes.len())?;
+                    Ok(JsValue::bytes(bytes))
                 }
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "Buffer.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
-            _ => Err(SandboxError::RuntimeError(format!(
-                "Method {method} is not supported on native handle"
-            ))),
+            _ => Err(callee.not_a_function()),
         }
     }
 
@@ -1889,11 +2049,11 @@ impl Evaluator {
         self.host
             .http_budget
             .charge_response_bytes(resp.raw_bytes)?;
-        self.host.memory.allocate(resp.raw_bytes)?;
+        self.host.memory.ensure_room(resp.raw_bytes)?;
 
         let mut hdr_obj = BTreeMap::new();
         for (k, v) in resp.headers {
-            hdr_obj.insert(k, JsValue::String(v));
+            hdr_obj.insert(k, JsValue::string(v));
         }
 
         let mut out = BTreeMap::new();
@@ -1901,10 +2061,10 @@ impl Evaluator {
             "status".to_string(),
             JsValue::Number(f64::from(resp.status)),
         );
-        out.insert("statusText".to_string(), JsValue::String(resp.status_text));
-        out.insert("headers".to_string(), JsValue::Object(hdr_obj));
+        out.insert("statusText".to_string(), JsValue::string(resp.status_text));
+        out.insert("headers".to_string(), JsValue::object(hdr_obj));
         out.insert("data".to_string(), JsValue::from_json(&resp.data));
-        Ok(JsValue::Object(out))
+        Ok(JsValue::object(out))
     }
 
     fn call_bytes_method(
@@ -1912,6 +2072,7 @@ impl Evaluator {
         bytes: &[u8],
         method: &str,
         args: Vec<JsValue>,
+        callee: Callee<'_>,
     ) -> Result<JsValue, SandboxError> {
         match method {
             "toString" => {
@@ -1920,13 +2081,46 @@ impl Evaluator {
                     .map(JsValue::to_js_string)
                     .unwrap_or_else(|| "utf8".to_string());
                 let encoded = JsValue::encode_bytes(bytes, &enc)?;
-                self.host.memory.allocate(encoded.len())?;
-                Ok(JsValue::String(encoded))
+                self.host.memory.ensure_room(encoded.len())?;
+                Ok(JsValue::string(encoded))
             }
-            _ => Err(SandboxError::RuntimeError(format!(
-                "Buffer.{method} is not a function"
-            ))),
+            _ => Err(callee.not_a_function()),
         }
+    }
+
+    /// The characters of `s` as one-character strings, once they fit in the
+    /// memory limit: a script can ask for this of a string near the limit.
+    /// The values `for (x of value)` and `...value` go over: an array's
+    /// elements, a string's characters, a buffer's bytes. `None` if `value`
+    /// cannot be iterated.
+    fn iterated(&self, value: JsValue) -> Result<Option<Vec<JsValue>>, SandboxError> {
+        Ok(Some(match value {
+            JsValue::Array(items) => items.into_inner(),
+            JsValue::String(text) => self.chars_of(&text)?,
+            JsValue::Bytes(bytes) => {
+                self.host
+                    .memory
+                    .ensure_room(bytes.len().saturating_mul(size_of::<JsValue>()))?;
+                bytes
+                    .iter()
+                    .map(|byte| JsValue::Number(f64::from(*byte)))
+                    .collect()
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    fn chars_of(&self, s: &str) -> Result<Vec<JsValue>, SandboxError> {
+        self.ensure_room_for_strings(s.len(), s.chars().count())?;
+        Ok(s.chars().map(|c| JsValue::string(c.to_string())).collect())
+    }
+
+    /// Fails unless `count` new strings of `bytes` characters in all, and the
+    /// array slots holding them, fit in the memory limit.
+    fn ensure_room_for_strings(&self, bytes: usize, count: usize) -> Result<(), SandboxError> {
+        self.host
+            .memory
+            .ensure_room(bytes.saturating_add(count.saturating_mul(size_of::<JsValue>())))
     }
 
     fn call_string_method(
@@ -1934,99 +2128,119 @@ impl Evaluator {
         s: &str,
         method: &str,
         args: Vec<JsValue>,
+        callee: Callee<'_>,
     ) -> Result<JsValue, SandboxError> {
-        let arg0 = args.first().map(JsValue::to_js_string).unwrap_or_default();
+        let arg0 = args.first().unwrap_or(&JsValue::Undefined).to_js_string();
         Ok(match method {
-            "trim" => JsValue::String(s.trim().to_string()),
-            "trimStart" => JsValue::String(s.trim_start().to_string()),
-            "trimEnd" => JsValue::String(s.trim_end().to_string()),
-            "toLowerCase" => JsValue::String(s.to_lowercase()),
-            "toUpperCase" => JsValue::String(s.to_uppercase()),
-            "includes" => JsValue::Bool(s.contains(&arg0)),
-            "startsWith" => JsValue::Bool(s.starts_with(&arg0)),
-            "endsWith" => JsValue::Bool(s.ends_with(&arg0)),
-            "indexOf" => {
-                let idx = s
+            "trim" => JsValue::string(s.trim().to_string()),
+            "trimStart" => JsValue::string(s.trim_start().to_string()),
+            "trimEnd" => JsValue::string(s.trim_end().to_string()),
+            "toLowerCase" => JsValue::string(s.to_lowercase()),
+            "toUpperCase" => JsValue::string(s.to_uppercase()),
+            "includes" | "indexOf" => {
+                let from = char_position(s, args.get(1), 0);
+                let rest = &s[byte_at(s, from)..];
+                let found = rest
                     .find(&arg0)
-                    .map_or(-1.0, |byte_i| s[..byte_i].chars().count() as f64);
-                JsValue::Number(idx)
+                    .map(|byte_i| from + rest[..byte_i].chars().count());
+                match (method, found) {
+                    ("includes", found) => JsValue::Bool(found.is_some()),
+                    (_, Some(index)) => JsValue::Number(index as f64),
+                    (_, None) => JsValue::Number(-1.0),
+                }
+            }
+            "startsWith" => {
+                let from = char_position(s, args.get(1), 0);
+                JsValue::Bool(s[byte_at(s, from)..].starts_with(&arg0))
+            }
+            "endsWith" => {
+                let end = char_position(s, args.get(1), usize::MAX);
+                JsValue::Bool(s[..byte_at(s, end)].ends_with(&arg0))
             }
             "split" => {
-                let parts: Vec<JsValue> = if arg0.is_empty() {
-                    s.chars().map(|c| JsValue::String(c.to_string())).collect()
-                } else {
-                    s.split(&arg0)
-                        .map(|p| JsValue::String(p.to_string()))
-                        .collect()
+                // A limit keeps the first parts; no separator keeps the
+                // string whole.
+                let limit = match args.get(1) {
+                    None | Some(JsValue::Undefined) => u32::MAX,
+                    Some(limit) => to_uint32(limit),
+                } as usize;
+                let parts = match args.first() {
+                    None | Some(JsValue::Undefined) => vec![JsValue::string(s.to_string())],
+                    Some(_) if arg0.is_empty() => self.chars_of(s)?,
+                    Some(_) => {
+                        let count = s.matches(arg0.as_str()).count() + 1;
+                        self.ensure_room_for_strings(s.len(), count)?;
+                        s.split(&arg0)
+                            .map(|p| JsValue::string(p.to_string()))
+                            .collect()
+                    }
                 };
-                self.host.memory.allocate(parts.len().saturating_mul(24))?;
-                JsValue::Array(parts)
+                JsValue::array(parts.into_iter().take(limit).collect())
             }
             "replace" => {
-                let arg1 = args.get(1).map(JsValue::to_js_string).unwrap_or_default();
+                let arg1 = args.get(1).unwrap_or(&JsValue::Undefined).to_js_string();
                 let out = s.replacen(&arg0, &arg1, 1);
-                self.host.memory.allocate(out.len())?;
-                JsValue::String(out)
+                self.host.memory.ensure_room(out.len())?;
+                JsValue::string(out)
             }
             "replaceAll" => {
-                let arg1 = args.get(1).map(JsValue::to_js_string).unwrap_or_default();
+                let arg1 = args.get(1).unwrap_or(&JsValue::Undefined).to_js_string();
+                let matches = if arg0.is_empty() {
+                    s.chars().count() + 1
+                } else {
+                    s.matches(arg0.as_str()).count()
+                };
+                self.host
+                    .memory
+                    .ensure_room(s.len().saturating_add(matches.saturating_mul(arg1.len())))?;
                 let out = s.replace(&arg0, &arg1);
-                self.host.memory.allocate(out.len())?;
-                JsValue::String(out)
+                JsValue::string(out)
             }
             "repeat" => {
-                let count_f = args.first().map(JsValue::to_number).unwrap_or(0.0);
-                if !count_f.is_finite() || count_f < 0.0 {
-                    return Err(SandboxError::RuntimeError(
-                        "RangeError: Invalid count value".to_string(),
-                    ));
+                let count = args.first().map_or(0.0, JsValue::to_number);
+                if count.is_infinite() || count <= -1.0 {
+                    return Err(SandboxError::RuntimeError(format!(
+                        "RangeError: Invalid count value: {}",
+                        JsValue::Number(count).to_js_string()
+                    )));
                 }
-                let count = count_f as usize;
+                // NaN and what lies between -1 and 0 repeat no times.
+                let count = count as usize;
                 let total = s.len().saturating_mul(count);
-                self.host.memory.allocate(total)?;
-                JsValue::String(s.repeat(count))
+                self.host.memory.ensure_room(total)?;
+                JsValue::string(s.repeat(count))
             }
             "slice" | "substring" => {
                 let chars: Vec<char> = s.chars().collect();
-                let len = chars.len() as isize;
-                let raw_start = args.first().map(JsValue::to_number).unwrap_or(0.0) as isize;
-                let raw_end = args
-                    .get(1)
-                    .map(JsValue::to_number)
-                    .map_or(len, |n| n as isize);
-                let norm = |i: isize| -> usize {
-                    if i < 0 && method == "slice" {
-                        (len + i).max(0) as usize
-                    } else {
-                        i.clamp(0, len) as usize
-                    }
+                let (start, end) = slice_bounds(chars.len(), &args, method == "slice");
+                // `substring` takes its bounds either way round.
+                let (start, end) = if method == "substring" && start > end {
+                    (end, start)
+                } else {
+                    (start, end)
                 };
-                let start = norm(raw_start);
-                let end = norm(raw_end);
                 let out: String = if start < end {
                     chars[start..end].iter().collect()
                 } else {
                     String::new()
                 };
-                self.host.memory.allocate(out.len())?;
-                JsValue::String(out)
+                JsValue::string(out)
             }
             "concat" => {
                 let mut out = s.to_string();
                 for a in &args {
                     out.push_str(&a.to_js_string());
                 }
-                self.host.memory.allocate(out.len())?;
-                JsValue::String(out)
+                self.host.memory.ensure_room(out.len())?;
+                JsValue::string(out)
             }
             _ => {
-                return Err(SandboxError::RuntimeError(format!(
-                    "String.{method} is not a function"
-                )));
+                return Err(callee.not_a_function());
             }
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn call_array_method(
         &self,
         arr: &mut Vec<JsValue>,
@@ -2034,11 +2248,11 @@ impl Evaluator {
         args: Vec<JsValue>,
         mutated: &mut bool,
         depth: usize,
+        callee: Callee<'_>,
     ) -> Result<JsValue, SandboxError> {
         match method {
             "push" => {
                 for v in args {
-                    self.host.memory.allocate(v.estimated_bytes())?;
                     arr.push(v);
                 }
                 *mutated = true;
@@ -2053,20 +2267,27 @@ impl Evaluator {
                     .first()
                     .map(JsValue::to_js_string)
                     .unwrap_or_else(|| ",".to_string());
-                let out = arr
+                let parts = arr
                     .iter()
                     .map(|v| match v {
                         JsValue::Null | JsValue::Undefined => String::new(),
                         other => other.to_js_string(),
                     })
-                    .collect::<Vec<_>>()
-                    .join(&sep);
-                self.host.memory.allocate(out.len())?;
-                Ok(JsValue::String(out))
+                    .collect::<Vec<_>>();
+                let total = parts.iter().map(String::len).fold(
+                    sep.len().saturating_mul(parts.len().saturating_sub(1)),
+                    usize::saturating_add,
+                );
+                self.host.memory.ensure_room(total)?;
+                Ok(JsValue::string(parts.join(&sep)))
             }
             "includes" => {
+                // SameValueZero: as `===`, except that NaN is NaN.
                 let needle = args.first().unwrap_or(&JsValue::Undefined);
-                Ok(JsValue::Bool(arr.iter().any(|item| item.strict_eq(needle))))
+                Ok(JsValue::Bool(arr.iter().any(|item| {
+                    item.strict_eq(needle)
+                        || matches!((item, needle), (JsValue::Number(a), JsValue::Number(b)) if a.is_nan() && b.is_nan())
+                })))
             }
             "indexOf" => {
                 let needle = args.first().unwrap_or(&JsValue::Undefined);
@@ -2077,125 +2298,116 @@ impl Evaluator {
                 Ok(JsValue::Number(idx))
             }
             "slice" => {
-                let len = arr.len() as isize;
-                let raw_start = args.first().map(JsValue::to_number).unwrap_or(0.0) as isize;
-                let raw_end = args
-                    .get(1)
-                    .map(JsValue::to_number)
-                    .map_or(len, |n| n as isize);
-                let norm = |i: isize| -> usize {
-                    if i < 0 {
-                        (len + i).max(0) as usize
-                    } else {
-                        i.clamp(0, len) as usize
-                    }
-                };
-                let start = norm(raw_start);
-                let end = norm(raw_end);
+                let (start, end) = slice_bounds(arr.len(), &args, true);
                 let slice = if start < end {
                     arr[start..end].to_vec()
                 } else {
                     Vec::new()
                 };
-                Ok(JsValue::Array(slice))
+                Ok(JsValue::array(slice))
             }
             "concat" => {
                 let mut out = arr.clone();
                 for a in args {
                     match a {
-                        JsValue::Array(items) => out.extend(items),
+                        JsValue::Array(items) => out.extend(items.into_inner()),
                         other => out.push(other),
                     }
                 }
-                self.host.memory.allocate(out.len().saturating_mul(24))?;
-                Ok(JsValue::Array(out))
+                self.host
+                    .memory
+                    .ensure_room(out.len().saturating_mul(size_of::<JsValue>()))?;
+                Ok(JsValue::array(out))
             }
             "reverse" => {
                 arr.reverse();
                 *mutated = true;
-                Ok(JsValue::Array(arr.clone()))
+                Ok(JsValue::array(arr.clone()))
             }
             "flat" => {
+                // As deep as asked, 1 if not; NaN and below 1 not at all.
+                let depth = match args.first() {
+                    None | Some(JsValue::Undefined) => 1.0,
+                    Some(depth) => depth.to_number(),
+                };
                 let mut out = Vec::new();
-                for item in arr.iter() {
-                    match item {
-                        JsValue::Array(inner) => out.extend(inner.clone()),
-                        other => out.push(other.clone()),
-                    }
-                }
-                Ok(JsValue::Array(out))
+                flatten_into(&mut out, arr, if depth >= 1.0 { depth as usize } else { 0 });
+                self.host
+                    .memory
+                    .ensure_room(out.len().saturating_mul(size_of::<JsValue>()))?;
+                Ok(JsValue::array(out))
             }
             "map" => {
-                let Some(JsValue::Function(cb)) = args.first() else {
-                    return Err(SandboxError::RuntimeError(
-                        "Array.map requires a callback function".to_string(),
-                    ));
-                };
+                let cb = callback(args.first())?;
                 let mut out = Vec::with_capacity(arr.len());
                 for (i, item) in arr.iter().enumerate() {
                     self.host.check_budget(1)?;
                     let mapped = self
-                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .call_value(
+                            cb,
+                            vec![item.clone(), JsValue::Number(i as f64)],
+                            depth,
+                            Callee::Callback(cb),
+                        )
                         .await?;
                     out.push(mapped);
                 }
-                Ok(JsValue::Array(out))
+                Ok(JsValue::array(out))
             }
             "filter" => {
-                let Some(JsValue::Function(cb)) = args.first() else {
-                    return Err(SandboxError::RuntimeError(
-                        "Array.filter requires a callback function".to_string(),
-                    ));
-                };
+                let cb = callback(args.first())?;
                 let mut out = Vec::new();
                 for (i, item) in arr.iter().enumerate() {
                     self.host.check_budget(1)?;
                     let keep = self
-                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .call_value(
+                            cb,
+                            vec![item.clone(), JsValue::Number(i as f64)],
+                            depth,
+                            Callee::Callback(cb),
+                        )
                         .await?;
                     if keep.is_truthy() {
                         out.push(item.clone());
                     }
                 }
-                Ok(JsValue::Array(out))
+                Ok(JsValue::array(out))
             }
             "reduce" => {
-                let Some(JsValue::Function(cb)) = args.first() else {
-                    return Err(SandboxError::RuntimeError(
-                        "Array.reduce requires a callback function".to_string(),
-                    ));
-                };
+                let cb = callback(args.first())?;
                 let (mut acc, start_idx) = if let Some(init) = args.get(1) {
                     (init.clone(), 0usize)
                 } else if let Some(first) = arr.first() {
                     (first.clone(), 1usize)
                 } else {
                     return Err(SandboxError::RuntimeError(
-                        "Reduce of empty array with no initial value".to_string(),
+                        "TypeError: Reduce of empty array with no initial value".to_string(),
                     ));
                 };
                 for (i, item) in arr.iter().enumerate().skip(start_idx) {
                     self.host.check_budget(1)?;
                     acc = self
-                        .call_user_fn(
+                        .call_value(
                             cb,
                             vec![acc, item.clone(), JsValue::Number(i as f64)],
-                            depth + 1,
+                            depth,
+                            Callee::Callback(cb),
                         )
                         .await?;
                 }
                 Ok(acc)
             }
             "find" => {
-                let Some(JsValue::Function(cb)) = args.first() else {
-                    return Err(SandboxError::RuntimeError(
-                        "Array.find requires a callback function".to_string(),
-                    ));
-                };
+                let cb = callback(args.first())?;
                 for (i, item) in arr.iter().enumerate() {
                     self.host.check_budget(1)?;
                     if self
-                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .call_value(
+                            cb,
+                            vec![item.clone(), JsValue::Number(i as f64)],
+                            depth,
+                            Callee::Callback(cb),
+                        )
                         .await?
                         .is_truthy()
                     {
@@ -2205,15 +2417,16 @@ impl Evaluator {
                 Ok(JsValue::Undefined)
             }
             "some" => {
-                let Some(JsValue::Function(cb)) = args.first() else {
-                    return Err(SandboxError::RuntimeError(
-                        "Array.some requires a callback function".to_string(),
-                    ));
-                };
+                let cb = callback(args.first())?;
                 for (i, item) in arr.iter().enumerate() {
                     self.host.check_budget(1)?;
                     if self
-                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .call_value(
+                            cb,
+                            vec![item.clone(), JsValue::Number(i as f64)],
+                            depth,
+                            Callee::Callback(cb),
+                        )
                         .await?
                         .is_truthy()
                     {
@@ -2223,15 +2436,16 @@ impl Evaluator {
                 Ok(JsValue::Bool(false))
             }
             "every" => {
-                let Some(JsValue::Function(cb)) = args.first() else {
-                    return Err(SandboxError::RuntimeError(
-                        "Array.every requires a callback function".to_string(),
-                    ));
-                };
+                let cb = callback(args.first())?;
                 for (i, item) in arr.iter().enumerate() {
                     self.host.check_budget(1)?;
                     if !self
-                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .call_value(
+                            cb,
+                            vec![item.clone(), JsValue::Number(i as f64)],
+                            depth,
+                            Callee::Callback(cb),
+                        )
                         .await?
                         .is_truthy()
                     {
@@ -2241,32 +2455,466 @@ impl Evaluator {
                 Ok(JsValue::Bool(true))
             }
             "forEach" => {
-                let Some(JsValue::Function(cb)) = args.first() else {
-                    return Err(SandboxError::RuntimeError(
-                        "Array.forEach requires a callback function".to_string(),
-                    ));
-                };
+                let cb = callback(args.first())?;
                 for (i, item) in arr.iter().enumerate() {
                     self.host.check_budget(1)?;
                     let _ = self
-                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .call_value(
+                            cb,
+                            vec![item.clone(), JsValue::Number(i as f64)],
+                            depth,
+                            Callee::Callback(cb),
+                        )
                         .await?;
                 }
                 Ok(JsValue::Undefined)
             }
-            _ => Err(SandboxError::RuntimeError(format!(
-                "Array.{method} is not a function"
-            ))),
+            _ => Err(callee.not_a_function()),
         }
     }
 }
 
-fn format_thrown(val: &JsValue) -> String {
-    match val {
-        JsValue::Object(map) => map
-            .get("message")
-            .map(JsValue::to_js_string)
-            .unwrap_or_else(|| val.to_console_string()),
-        other => other.to_js_string(),
+/// `text` cut to its first `limit` UTF-16 code units, as JavaScript's
+/// `substring(0, limit)` cuts it, except that a character split by the limit
+/// is left out whole (Rust strings cannot hold half of one).
+fn cut_to_utf16_units(text: String, limit: usize) -> String {
+    let mut units = 0usize;
+    for (index, character) in text.char_indices() {
+        units += character.len_utf16();
+        if units > limit {
+            let mut text = text;
+            text.truncate(index);
+            return text;
+        }
+    }
+    text
+}
+
+/// The message VMRunner reports a thrown value by: a string itself, an
+/// object's `message` if that is a string. Anything else has none, and is
+/// reported as "Sandbox script failed".
+fn thrown_message(value: &JsValue) -> String {
+    match value {
+        JsValue::String(text) => text.to_string(),
+        JsValue::Object(map) => match map.get("message") {
+            Some(JsValue::String(message)) => message.to_string(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+/// The error constructors scripts have, by the names their errors carry.
+const ERROR_NAMES: [&str; 7] = [
+    "Error",
+    "TypeError",
+    "RangeError",
+    "ReferenceError",
+    "SyntaxError",
+    "URIError",
+    "EvalError",
+];
+
+/// An error the sandbox raised, as the name its message starts with (as in
+/// "TypeError: x is not a function") and the message after it.
+fn error_name_and_message(error: &str) -> (&str, &str) {
+    ERROR_NAMES
+        .iter()
+        .find_map(|name| {
+            let message = error.strip_prefix(name)?.strip_prefix(": ")?;
+            Some((*name, message))
+        })
+        .unwrap_or(("Error", error))
+}
+
+/// Whether a script can catch `error`. The rest end the run.
+fn is_catchable(error: &SandboxError) -> bool {
+    matches!(
+        error,
+        SandboxError::RuntimeError(_) | SandboxError::HttpError(_)
+    )
+}
+
+/// The TypeError for `for (... of expr)` over what cannot be iterated, as
+/// V8 words it.
+fn not_iterable(expr: &Expr) -> SandboxError {
+    let message = match expr {
+        Expr::Call { callee, .. } => format!(
+            "{} is not a function or its return value is not iterable",
+            source_text(callee)
+        ),
+        _ => format!("{} is not iterable", source_text(expr)),
+    };
+    SandboxError::RuntimeError(format!("TypeError: {message}"))
+}
+
+/// JavaScript's `parseInt(text, radix)`: the integer the longest run of
+/// digits after any sign reads as.
+fn parse_int(text: &str, radix: Option<&JsValue>) -> f64 {
+    let text = text.trim_start();
+    let (sign, text) = match text.strip_prefix('-') {
+        Some(rest) => (-1.0, rest),
+        None => (1.0, text.strip_prefix('+').unwrap_or(text)),
+    };
+    // No radix (or 0) means 10, or 16 after a `0x`, which only base 16
+    // otherwise takes.
+    let hex = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"));
+    let (radix, text) = match (radix.map_or(0, to_int32), hex) {
+        (0 | 16, Some(rest)) => (16, rest),
+        (0, None) => (10, text),
+        (radix @ 2..=36, _) => (radix.unsigned_abs(), text),
+        _ => return f64::NAN,
+    };
+    let digits = text
+        .char_indices()
+        .find(|(_, digit)| !digit.is_digit(radix))
+        .map_or(text, |(end, _)| &text[..end]);
+    if digits.is_empty() {
+        return f64::NAN;
+    }
+    let value = if radix == 10 {
+        // Rust reads decimals rounded correctly, as JavaScript does.
+        digits.parse::<f64>().unwrap_or(f64::NAN)
+    } else {
+        digits.chars().fold(0.0, |value, digit| {
+            value * f64::from(radix) + f64::from(digit.to_digit(radix).unwrap_or(0))
+        })
+    };
+    sign * value
+}
+
+/// JavaScript's `parseFloat(text)`: the number the longest decimal literal
+/// (or `Infinity`) after any sign reads as.
+fn parse_float(text: &str) -> f64 {
+    let text = text.trim_start();
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if unsigned.starts_with("Infinity") {
+        return if text.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    let bytes = text.as_bytes();
+    let digits_from = |start: usize| {
+        bytes[start..]
+            .iter()
+            .position(|byte| !byte.is_ascii_digit())
+            .map_or(bytes.len(), |offset| start + offset)
+    };
+    let sign = text.len() - unsigned.len();
+    let mut end = digits_from(sign);
+    let mut has_digits = end > sign;
+    if bytes.get(end) == Some(&b'.') {
+        let fraction_end = digits_from(end + 1);
+        has_digits |= fraction_end > end + 1;
+        end = fraction_end;
+    }
+    if !has_digits {
+        return f64::NAN;
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let exponent = end + 1 + usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+        let exponent_end = digits_from(exponent);
+        if exponent_end > exponent {
+            end = exponent_end;
+        }
+    }
+    text[..end].parse::<f64>().unwrap_or(f64::NAN)
+}
+
+/// `items` pushed onto `out`, with arrays among them, `depth` levels deep,
+/// replaced by their items.
+fn flatten_into(out: &mut Vec<JsValue>, items: &[JsValue], depth: usize) {
+    for item in items {
+        match item {
+            JsValue::Array(inner) if depth > 0 => flatten_into(out, inner, depth - 1),
+            other => out.push(other.clone()),
+        }
+    }
+}
+
+/// The function a built-in was given to call back, or V8's TypeError if
+/// it is none. Array methods call it with an item and its index, but not
+/// with the array, which JavaScript passes too: values are copied here, so
+/// passing the array would copy it for every item.
+fn callback(arg: Option<&JsValue>) -> Result<&JsValue, SandboxError> {
+    match arg {
+        Some(func) if func.type_of() == "function" => Ok(func),
+        other => Err(Callee::Callback(other.unwrap_or(&JsValue::Undefined)).not_a_function()),
+    }
+}
+
+/// Where `slice(start, end)` and `substring(start, end)` start and end in
+/// `len` items: an index left out is the start or the end; one past either
+/// end is cut to it; and for `slice`, one below zero counts from the end.
+fn slice_bounds(len: usize, args: &[JsValue], from_end: bool) -> (usize, usize) {
+    let bound = |arg: Option<&JsValue>, default: usize| match arg {
+        None | Some(JsValue::Undefined) => default,
+        Some(index) => {
+            // `as` takes NaN to 0 and saturates, as ToIntegerOrInfinity
+            // followed by the clamp does.
+            let index = index.to_number() as isize;
+            let len = len as isize;
+            if index < 0 && from_end {
+                (len + index).max(0) as usize
+            } else {
+                index.clamp(0, len) as usize
+            }
+        }
+    };
+    (bound(args.first(), 0), bound(args.get(1), len))
+}
+
+/// The character index a string method's position argument names, cut to
+/// the string's length, or `default` (also cut) when it is left out.
+fn char_position(s: &str, position: Option<&JsValue>, default: usize) -> usize {
+    let len = s.chars().count();
+    match position {
+        None | Some(JsValue::Undefined) => default.min(len),
+        // `as` takes NaN to 0 and saturates, as ToIntegerOrInfinity does.
+        Some(position) => (position.to_number().max(0.0) as usize).min(len),
+    }
+}
+
+/// The byte offset in `s` of the character at `index`, or `s.len()` past
+/// the last.
+fn byte_at(s: &str, index: usize) -> usize {
+    s.char_indices()
+        .nth(index)
+        .map_or(s.len(), |(byte, _)| byte)
+}
+
+/// JavaScript's ToInt32: the number modulo 2^32, as a signed integer.
+fn to_int32(value: &JsValue) -> i32 {
+    to_uint32(value) as i32
+}
+
+/// JavaScript's ToUint32: the number modulo 2^32.
+fn to_uint32(value: &JsValue) -> u32 {
+    let number = value.to_number();
+    if number.is_finite() {
+        number.trunc().rem_euclid(4_294_967_296.0) as u32
+    } else {
+        0
+    }
+}
+
+/// One step from a variable to a place within it: `.name` or `[index]`.
+pub(crate) enum PlaceStep<'a> {
+    Name(&'a str),
+    Index(&'a Expr),
+}
+
+/// The variable `expr` names a place in, and the steps to that place:
+/// `o.a[k]` is `.a` then `[k]` in `o`. `None` for what is no place.
+pub(crate) fn place_of(expr: &Expr) -> Option<(&str, Vec<PlaceStep<'_>>)> {
+    match expr {
+        Expr::Ident(name) => Some((name, Vec::new())),
+        Expr::Member {
+            object,
+            property,
+            optional: false,
+        } => {
+            let (root, mut steps) = place_of(object)?;
+            steps.push(PlaceStep::Name(property));
+            Some((root, steps))
+        }
+        Expr::Index {
+            object,
+            index,
+            optional: false,
+        } => {
+            let (root, mut steps) = place_of(object)?;
+            steps.push(PlaceStep::Index(index));
+            Some((root, steps))
+        }
+        _ => None,
+    }
+}
+
+/// V8's error for assigning to what is no variable, property or element.
+pub(crate) fn invalid_assignment_target() -> SandboxError {
+    SandboxError::SyntaxError("Invalid left-hand side in assignment".to_string())
+}
+
+/// The ReferenceError for a variable no scope has.
+fn not_defined(name: &str) -> SandboxError {
+    SandboxError::RuntimeError(format!("ReferenceError: {name} is not defined"))
+}
+
+/// The TypeError for setting a property of null or undefined.
+fn cannot_set(target: &JsValue, key: &JsValue) -> SandboxError {
+    SandboxError::RuntimeError(format!(
+        "TypeError: Cannot set properties of {} (setting '{}')",
+        target.to_js_string(),
+        key.to_js_string()
+    ))
+}
+
+/// `key` as an index into an array, if it is one.
+fn array_index(key: &JsValue) -> Option<usize> {
+    match key {
+        JsValue::Number(n) if *n >= 0.0 && n.fract() == 0.0 && *n < 4_294_967_295.0 => {
+            Some(*n as usize)
+        }
+        JsValue::String(text) => text
+            .parse::<usize>()
+            .ok()
+            .filter(|index| index.to_string() == text.as_str()),
+        _ => None,
+    }
+}
+
+/// V8's RangeError for recursing too deep, which a script can catch.
+fn stack_exceeded() -> SandboxError {
+    SandboxError::RuntimeError("RangeError: Maximum call stack size exceeded".to_string())
+}
+
+/// V8's TypeError for spreading what cannot be iterated into a call.
+fn spread_not_iterable() -> SandboxError {
+    SandboxError::RuntimeError(
+        "TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function"
+            .to_string(),
+    )
+}
+
+/// The callee of a call, for naming it as V8 does when it is no function.
+#[derive(Debug, Clone, Copy)]
+enum Callee<'a> {
+    /// `object.method(...)`
+    Method(&'a Expr, &'a str),
+    /// `callee(...)`
+    Value(&'a Expr),
+    /// A value a built-in calls back, which V8 names by its type.
+    Callback(&'a JsValue),
+}
+
+impl Callee<'_> {
+    fn not_a_function(self) -> SandboxError {
+        match self {
+            Self::Method(object, method) => {
+                not_a_function(&format!("{}.{method}", source_text(object)))
+            }
+            Self::Value(callee) => not_a_function(&source_text(callee)),
+            Self::Callback(value) => not_a_function(&match value {
+                JsValue::Null => "object null".to_string(),
+                JsValue::Bool(_) | JsValue::Number(_) => {
+                    format!("{} {}", value.type_of(), value.to_js_string())
+                }
+                JsValue::String(text) => format!("string \"{}\"", text.as_str()),
+                // A method no built-in has is undefined in JavaScript.
+                JsValue::Native(NativeHandle::NativeMethod { .. }) => "undefined".to_string(),
+                other => other.type_of().to_string(),
+            }),
+        }
+    }
+}
+
+/// The TypeError for calling what is not a function, named as V8 names it.
+fn not_a_function(callee: &str) -> SandboxError {
+    SandboxError::RuntimeError(format!("TypeError: {callee} is not a function"))
+}
+
+/// How V8 names the value of `expr` in a TypeError, as in "o.f is not a
+/// function": names, property chains and literals as written, anything else
+/// as "(intermediate value)".
+fn source_text(expr: &Expr) -> String {
+    match expr {
+        Expr::Ident(name) => name.clone(),
+        Expr::Member {
+            object, property, ..
+        } => format!("{}.{property}", source_text(object)),
+        Expr::Index { object, index, .. } => match index.as_ref() {
+            Expr::String(key) => format!("{}.{key}", source_text(object)),
+            index => format!("{}[{}]", source_text(object), source_text(index)),
+        },
+        Expr::Number(number) => JsValue::Number(*number).to_js_string(),
+        Expr::String(text) => format!("\"{text}\""),
+        Expr::Bool(value) => value.to_string(),
+        Expr::Null => "null".to_string(),
+        Expr::Undefined => "undefined".to_string(),
+        _ => "(intermediate value)".to_string(),
+    }
+}
+
+/// The error `new Error(message)` makes (or `new TypeError(message)` and so
+/// on, as `name` says), called with or without `new`.
+fn new_error(name: &str, message: Option<&JsValue>) -> JsValue {
+    let message = match message {
+        None | Some(JsValue::Undefined) => String::new(),
+        Some(message) => message.to_js_string(),
+    };
+    error_object(name, message)
+}
+
+/// An error object, as `new TypeError(message)` makes: its name and message.
+fn error_object(name: &str, message: String) -> JsValue {
+    let mut fields = BTreeMap::new();
+    fields.insert("name".to_string(), JsValue::string(name.to_string()));
+    fields.insert("message".to_string(), JsValue::string(message));
+    JsValue::object(fields)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::js::parser::parse_program;
+    use ou_http_kit::SsrfPolicy;
+
+    fn evaluator() -> Evaluator {
+        Evaluator::new(Arc::new(HostRuntime::new(
+            1_000,
+            100_000,
+            1024 * 1024,
+            SsrfPolicy::default(),
+            None,
+            None,
+        )))
+    }
+
+    #[tokio::test]
+    async fn a_run_lets_go_of_every_scope_its_functions_closed_over() -> Result<(), SandboxError> {
+        let program = parse_program(
+            "function declared() { return 1; }
+             const arrow = () => declared();
+             const kept = [];
+             for (let i = 0; i < 3; i++) { const inner = () => i; kept.push(inner); }
+             { function nested() { return arrow(); } kept.push(nested); }
+             return kept.length;",
+        )?;
+        let evaluator = evaluator();
+        let root = evaluator.create_root_env(&Value::Null)?;
+        let watched = Arc::downgrade(&root);
+        let returned = evaluator.run_program(&program, root).await?;
+        assert!(returned.strict_eq(&JsValue::Number(4.0)));
+        assert!(
+            watched.upgrade().is_some(),
+            "the functions keep the scope while the run lasts"
+        );
+        drop(evaluator);
+        assert!(watched.upgrade().is_none(), "the run's scopes outlived it");
+        Ok(())
+    }
+
+    #[test]
+    fn scopes_already_gone_are_forgotten_before_the_list_grows() {
+        let evaluator = evaluator();
+        let kept = Arc::new(Mutex::new(EnvFrame::default()));
+        let _ = evaluator.closure_over(&kept);
+        let _ = evaluator.closure_over(&kept);
+        for _ in 0..64 {
+            let gone = Arc::new(Mutex::new(EnvFrame::default()));
+            let _ = evaluator.closure_over(&gone);
+        }
+        let scopes = evaluator.closure_scopes.lock();
+        assert!(scopes.len() < 64, "{} scopes remembered", scopes.len());
+        assert_eq!(
+            scopes
+                .iter()
+                .filter(|scope| scope.strong_count() > 0)
+                .count(),
+            1
+        );
     }
 }

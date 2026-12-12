@@ -222,10 +222,29 @@ struct PartialCount {
     first_error: Option<String>,
 }
 
+/// The parts of a run that failed outright: how many, and the first one's error.
+#[derive(Debug)]
+struct DirectFailures {
+    count: u64,
+    first_error: String,
+}
+
+impl DirectFailures {
+    /// "<first>", or "<n> parts of the run failed, the first: <first>".
+    fn describe(&self) -> String {
+        let first = describe_error_line(&self.first_error);
+        if self.count == 1 {
+            first
+        } else {
+            format!("{} parts of the run failed, the first: {first}", self.count)
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct CronRunReportInner {
-    failures: u64,
-    first_error: Option<String>,
+    /// `None` until a part fails: a count of failures always has a first error.
+    failures: Option<DirectFailures>,
     partials: Vec<PartialCount>,
 }
 
@@ -255,6 +274,12 @@ fn describe_error_line(raw: &str) -> String {
 ///
 /// The runner inspects `report.into_failure()` **after** releasing the distributed cron
 /// lease so partial failures are never silently swallowed and never delay lock release.
+///
+/// Failures are told as messages, not error values, so a run whose only failure
+/// is one `failed` call ends with that message described as Node describes a
+/// non-`Error` value (its first line, at most 500 characters). Node ends such a
+/// run with the very `Error` it was told, stack and all; a Rust error has no
+/// stack to keep, and its first line is the message the run record shows.
 #[derive(Clone, Default)]
 pub struct CronRunReport {
     inner: Arc<Mutex<CronRunReportInner>>,
@@ -264,7 +289,7 @@ impl fmt::Debug for CronRunReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let guard = self.inner.lock();
         f.debug_struct("CronRunReport")
-            .field("failures", &guard.failures)
+            .field("failures", &guard.failures.as_ref().map_or(0, |f| f.count))
             .field("partial_kinds", &guard.partials.len())
             .finish()
     }
@@ -279,10 +304,15 @@ impl CronRunReport {
     /// Records a step-level failure while allowing the run to continue with later steps.
     pub fn failed(&self, error: impl Into<String>) {
         let mut guard = self.inner.lock();
-        if guard.failures == 0 {
-            guard.first_error = Some(error.into());
+        match guard.failures.as_mut() {
+            Some(failures) => failures.count += 1,
+            None => {
+                guard.failures = Some(DirectFailures {
+                    count: 1,
+                    first_error: error.into(),
+                });
+            }
         }
-        guard.failures += 1;
     }
 
     /// Records per-page/per-batch item outcomes under `what` (e.g. `"projects"`, `"monitors"`).
@@ -309,7 +339,7 @@ impl CronRunReport {
     /// Returns `true` if any direct failure or non-zero partial failure was recorded.
     pub fn has_failed(&self) -> bool {
         let guard = self.inner.lock();
-        guard.failures > 0 || guard.partials.iter().any(|p| p.failed > 0)
+        guard.failures.is_some() || guard.partials.iter().any(|p| p.failed > 0)
     }
 
     /// Builds the final aggregated [`CronReportError`], or `None` if all work succeeded.
@@ -334,37 +364,16 @@ impl CronRunReport {
             })
             .collect();
 
-        if guard.failures == 0 && partial_lines.is_empty() {
+        // "<direct failures>; <each kind of item that failed>", as getFailure joins them.
+        let mut parts: Vec<String> = guard
+            .failures
+            .iter()
+            .map(DirectFailures::describe)
+            .collect();
+        parts.extend(partial_lines);
+        if parts.is_empty() {
             return None;
         }
-
-        if guard.failures == 1 && partial_lines.is_empty() {
-            let msg = guard
-                .first_error
-                .as_deref()
-                .map(describe_error_line)
-                .unwrap_or_else(|| "an error with no message".to_string());
-            return Some(CronReportError { message: msg });
-        }
-
-        let mut parts = Vec::new();
-        if guard.failures == 1 {
-            if let Some(err) = &guard.first_error {
-                parts.push(describe_error_line(err));
-            }
-        } else if guard.failures > 1 {
-            let first = guard
-                .first_error
-                .as_deref()
-                .map(describe_error_line)
-                .unwrap_or_else(|| "an error with no message".to_string());
-            parts.push(format!(
-                "{} parts of the run failed, the first: {first}",
-                guard.failures
-            ));
-        }
-        parts.extend(partial_lines);
-
         Some(CronReportError {
             message: parts.join("; "),
         })
@@ -632,21 +641,111 @@ impl Default for CronLockConfig {
     }
 }
 
-/// Active distributed cron lease handle with automatic background renewal and grace-bounded release.
-pub struct CronLockGuard {
+/// A taken lease, shared by the run's [`CronLockGuard`] and the task that keeps it.
+struct HeldCronLock {
     job_name: String,
     owner_id: String,
     store: Arc<dyn CronLeaseStore>,
-    released: Arc<AtomicBool>,
-    stop_tx: watch::Sender<bool>,
+    /// `true` once the lease is given back: the one record of it, which the
+    /// keeping task watches.
+    released: watch::Sender<bool>,
+}
+
+impl HeldCronLock {
+    /// Gives the lease back once, whoever asks first: the run, or the grace
+    /// after its deadline. Never fails: a lease that cannot be given back
+    /// lapses within a lease.
+    async fn give_back(&self) {
+        if self.released.send_replace(true) {
+            return;
+        }
+        if let Err(err) = self.store.release(&self.job_name, &self.owner_id).await {
+            tracing::error!(
+                "{}: could not give back the run's lock ({err}); it lapses within a lease.",
+                self.job_name
+            );
+        }
+    }
+
+    /// Renews the lease once; `false` once it is gone. A lease gone while the
+    /// run still holds it ends the run's deadline, as another run may hold it
+    /// now; one the run gave back meanwhile just stops the keeping.
+    async fn keep(&self, deadline: &JobDeadline, lease: Duration) -> bool {
+        match self
+            .store
+            .renew(&self.job_name, &self.owner_id, lease)
+            .await
+        {
+            Ok(true) => true,
+            Ok(false) => {
+                if !*self.released.borrow() {
+                    tracing::warn!(
+                        "{}: the run's lock lapsed before it finished; stopping the run, as another may have started.",
+                        self.job_name
+                    );
+                    deadline.end(DeadlineReason::LeaseLost(format!(
+                        "{} stopped: its lock lapsed, so another run may have started.",
+                        self.job_name
+                    )));
+                }
+                false
+            }
+            Err(err) => {
+                // The store could not be reached: nobody else can take the lease either.
+                tracing::error!(
+                    "{}: could not keep the run's lock ({err}); trying again at the next renewal.",
+                    self.job_name
+                );
+                true
+            }
+        }
+    }
+}
+
+/// Keeps `lock` while its run goes on (`CronLock.hold`): renews it every
+/// `renew_interval`, and gives it back `grace_duration` after `deadline`
+/// passes if the run has not by then. Stops once the lease is given back or
+/// lost. Being given back comes first, then the grace, then a renewal, so
+/// nothing is renewed that is no longer held.
+async fn keep_cron_lock(
+    lock: Arc<HeldCronLock>,
+    mut released: watch::Receiver<bool>,
+    deadline: JobDeadline,
+    config: CronLockConfig,
+) {
+    let grace_over = async {
+        deadline.cancelled().await;
+        tokio::time::sleep(config.grace_duration).await;
+    };
+    tokio::pin!(grace_over);
+    loop {
+        tokio::select! {
+            biased;
+            _ = released.changed() => break,
+            () = &mut grace_over => {
+                lock.give_back().await;
+                break;
+            }
+            () = tokio::time::sleep(config.renew_interval) => {
+                if !lock.keep(&deadline, config.lease_duration).await {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Active distributed cron lease handle with automatic background renewal and grace-bounded release.
+pub struct CronLockGuard {
+    lock: Arc<HeldCronLock>,
 }
 
 impl fmt::Debug for CronLockGuard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CronLockGuard")
-            .field("job_name", &self.job_name)
-            .field("owner_id", &self.owner_id)
-            .field("released", &self.released.load(Ordering::SeqCst))
+            .field("job_name", &self.lock.job_name)
+            .field("owner_id", &self.lock.owner_id)
+            .field("released", &*self.lock.released.borrow())
             .finish()
     }
 }
@@ -654,16 +753,7 @@ impl fmt::Debug for CronLockGuard {
 impl CronLockGuard {
     /// Releases the cron lease idempotently and stops background renewal/grace tasks.
     pub async fn release(&self) {
-        if self.released.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let _ = self.stop_tx.send(true);
-        if let Err(err) = self.store.release(&self.job_name, &self.owner_id).await {
-            tracing::error!(
-                "Could not release cron lease for '{}': {err}; it will expire automatically",
-                self.job_name
-            );
-        }
+        self.lock.give_back().await;
     }
 }
 
@@ -695,95 +785,27 @@ pub async fn take_cron_lock(
         Ok(false) => return CronLockTakeResult::HeldByAnotherRun,
         Err(err) => {
             tracing::error!(
-                "Could not take cron lock for '{job_name}': {err}; running fail-open without lock"
+                "{job_name}: could not take the lock that keeps two runs of a scheduled job apart ({err}); running without it."
             );
             return CronLockTakeResult::Unavailable;
         }
     }
 
-    let released = Arc::new(AtomicBool::new(false));
-    let (stop_tx, mut stop_rx) = watch::channel(false);
-
-    // Spawn periodic renewal loop
-    {
-        let store_c = Arc::clone(&store);
-        let released_c = Arc::clone(&released);
-        let deadline_c = deadline.clone();
-        let job_name_s = job_name.to_string();
-        let owner_id_s = owner_id.to_string();
-        let lease_dur = config.lease_duration;
-        let renew_every = config.renew_interval;
-        let stop_tx_c = stop_tx.clone();
-
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    () = tokio::time::sleep(renew_every) => {},
-                    _ = stop_rx.changed() => break,
-                }
-                if released_c.load(Ordering::SeqCst) || *stop_rx.borrow() {
-                    break;
-                }
-                match store_c.renew(&job_name_s, &owner_id_s, lease_dur).await {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        if !released_c.load(Ordering::SeqCst) {
-                            tracing::warn!(
-                                "Cron lease for '{job_name_s}' lost mid-run; ending job deadline immediately"
-                            );
-                            deadline_c.end(DeadlineReason::LeaseLost(format!(
-                                "{job_name_s} stopped: its lease lapsed, so another run may have started."
-                            )));
-                            let _ = stop_tx_c.send(true);
-                        }
-                        break;
-                    }
-                    Err(err) => {
-                        tracing::error!(
-                            "Could not renew cron lease for '{job_name_s}': {err}; retrying on next interval"
-                        );
-                    }
-                }
-            }
-        });
-    }
-
-    // Spawn grace-bounded release watcher triggered when `deadline` passes
-    {
-        let store_c = Arc::clone(&store);
-        let released_c = Arc::clone(&released);
-        let job_name_s = job_name.to_string();
-        let owner_id_s = owner_id.to_string();
-        let grace = config.grace_duration;
-        let mut grace_stop_rx = stop_tx.subscribe();
-        let stop_tx_c = stop_tx.clone();
-
-        tokio::spawn(async move {
-            tokio::select! {
-                () = deadline.cancelled() => {},
-                _ = grace_stop_rx.changed() => return,
-            }
-            if released_c.load(Ordering::SeqCst) || *grace_stop_rx.borrow() {
-                return;
-            }
-            tokio::select! {
-                () = tokio::time::sleep(grace) => {},
-                _ = grace_stop_rx.changed() => return,
-            }
-            if !released_c.swap(true, Ordering::SeqCst) {
-                let _ = stop_tx_c.send(true);
-                let _ = store_c.release(&job_name_s, &owner_id_s).await;
-            }
-        });
-    }
-
-    CronLockTakeResult::Taken(CronLockGuard {
+    // Watching from before the task starts, so a release that comes first is seen.
+    let (released, released_rx) = watch::channel(false);
+    let lock = Arc::new(HeldCronLock {
         job_name: job_name.to_string(),
         owner_id: owner_id.to_string(),
         store,
         released,
-        stop_tx,
-    })
+    });
+    tokio::spawn(keep_cron_lock(
+        Arc::clone(&lock),
+        released_rx,
+        deadline,
+        config,
+    ));
+    CronLockTakeResult::Taken(CronLockGuard { lock })
 }
 
 // ============================================================================
@@ -871,6 +893,45 @@ pub struct ScheduledJobExecution {
     pub error: Option<String>,
 }
 
+/// A scheduled run whose queue job fails: how its record says it ended, and
+/// the error it failed with.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{error}")]
+pub struct ScheduledJobFailure {
+    /// [`ScheduledJobOutcome::Failed`] or [`ScheduledJobOutcome::TimedOut`], as recorded.
+    pub outcome: ScheduledJobOutcome,
+    /// What the run failed with.
+    pub error: HandlerError,
+}
+
+/// How a run that was not skipped ended, for its record
+/// (`getScheduledJobOutcome` in `Cron.ts`): timed out when it failed for its
+/// time limit once its deadline had passed, or finished past its time limit
+/// and `grace`, whether it failed or not; failed when it failed otherwise;
+/// succeeded else. A run that stopped at its deadline and returned in time
+/// succeeded: a backlog worked through over several runs is not a failure.
+pub fn scheduled_job_outcome(
+    result: &Result<(), HandlerError>,
+    deadline: &JobDeadline,
+    finished_at: DateTime<Utc>,
+    grace: Duration,
+) -> ScheduledJobOutcome {
+    let failed_for_its_time_limit =
+        deadline.has_passed() && matches!(result, Err(HandlerError::Timeout(_)));
+    let grace = ChronoDuration::milliseconds(i64::try_from(grace.as_millis()).unwrap_or(i64::MAX));
+    let ran_past_its_time_limit = deadline
+        .ends_at()
+        .and_then(|ends_at| ends_at.checked_add_signed(grace))
+        .is_some_and(|limit| finished_at > limit);
+    if failed_for_its_time_limit || ran_past_its_time_limit {
+        ScheduledJobOutcome::TimedOut
+    } else if result.is_err() {
+        ScheduledJobOutcome::Failed
+    } else {
+        ScheduledJobOutcome::Success
+    }
+}
+
 /// Parameters for executing a scheduled job via [`execute_scheduled_job`].
 #[derive(Debug, Clone)]
 pub struct ScheduledExecutionParams {
@@ -899,7 +960,7 @@ pub async fn execute_scheduled_job(
     handler: Arc<dyn WorkerJobHandler>,
     lease_store: Arc<dyn CronLeaseStore>,
     recorder: Option<Arc<dyn ScheduledJobRunRecorder>>,
-) -> Result<ScheduledJobExecution, HandlerError> {
+) -> Result<ScheduledJobExecution, ScheduledJobFailure> {
     let started_at = Utc::now();
     let start_instant = Instant::now();
 
@@ -1002,22 +1063,20 @@ pub async fn execute_scheduled_job(
 
     let finished_at = Utc::now();
     let duration_ms = u64::try_from(start_instant.elapsed().as_millis()).unwrap_or(0);
-
-    let (outcome, error_msg) = match &final_result {
-        Ok(()) => (ScheduledJobOutcome::Success, None),
-        Err(HandlerError::Timeout(msg)) => (ScheduledJobOutcome::TimedOut, Some(msg.clone())),
-        Err(HandlerError::Failed(msg)) => {
-            let past_grace = deadline.ends_at().is_some_and(|ends| {
-                let grace_ms =
-                    i64::try_from(params.lock_config.grace_duration.as_millis()).unwrap_or(0);
-                finished_at > ends + ChronoDuration::milliseconds(grace_ms)
-            });
-            if past_grace {
-                (ScheduledJobOutcome::TimedOut, Some(msg.clone()))
-            } else {
-                (ScheduledJobOutcome::Failed, Some(msg.clone()))
-            }
-        }
+    let outcome = scheduled_job_outcome(
+        &final_result,
+        &deadline,
+        finished_at,
+        params.lock_config.grace_duration,
+    );
+    // Node records a run that timed out without failing as still running.
+    let error_msg = match &final_result {
+        Err(HandlerError::Timeout(msg) | HandlerError::Failed(msg)) => Some(msg.clone()),
+        Ok(()) if outcome == ScheduledJobOutcome::TimedOut => Some(format!(
+            "{} was still running past its time limit.",
+            params.job_name
+        )),
+        Ok(()) => None,
     };
 
     if let Some(rec) = &recorder {
@@ -1035,9 +1094,9 @@ pub async fn execute_scheduled_job(
         Ok(()) => Ok(ScheduledJobExecution {
             outcome,
             duration_ms,
-            error: None,
+            error: error_msg,
         }),
-        Err(err) => Err(err),
+        Err(error) => Err(ScheduledJobFailure { outcome, error }),
     }
 }
 
@@ -1345,32 +1404,31 @@ pub async fn handle_unknown_worker_job(
         if !queue.is_schedule_claimed() {
             return UnknownJobAction::RetiredOrphanSchedule { removed_count: 0 };
         }
-        match registry.get_schedule_claim(queue, job_name).await {
-            Ok(Some(claimed_by)) => {
-                tracing::warn!(
-                    "Skipped unknown scheduled job '{job_name}' on {queue} (this={this_release}, claimed_by={claimed_by})"
-                );
-                return UnknownJobAction::SkippedClaimedByOtherRelease { claimed_by };
-            }
-            Ok(None) => {
-                let removed_count = registry
-                    .retire_schedule(queue, job_name, this_release)
-                    .await
-                    .unwrap_or(0);
-                if removed_count > 0 {
-                    tracing::info!(
-                        "Retired {removed_count} orphaned schedule(s) for '{job_name}' on {queue} (this={this_release})"
-                    );
-                }
-                return UnknownJobAction::RetiredOrphanSchedule { removed_count };
-            }
-            Err(err) => {
-                tracing::error!(
-                    "Skipped unknown scheduled job '{job_name}' on {queue}; process registry check failed: {err}"
-                );
-                return UnknownJobAction::SkippedRegistryUnavailable;
-            }
+        // `retireUnclaimedSchedule`: read the claim, then remove what nobody
+        // claims; either failing leaves the run skipped and unchecked.
+        let claimed_by = match registry.get_schedule_claim(queue, job_name).await {
+            Ok(claimed_by) => claimed_by,
+            Err(err) => return skipped_unchecked(queue, job_name, &err),
+        };
+        if let Some(claimed_by) = claimed_by {
+            tracing::warn!(
+                "Skipped unknown scheduled job '{job_name}' on {queue} (this={this_release}, claimed_by={claimed_by})"
+            );
+            return UnknownJobAction::SkippedClaimedByOtherRelease { claimed_by };
         }
+        let removed_count = match registry
+            .retire_schedule(queue, job_name, this_release)
+            .await
+        {
+            Ok(removed_count) => removed_count,
+            Err(err) => return skipped_unchecked(queue, job_name, &err),
+        };
+        if removed_count > 0 {
+            tracing::info!(
+                "Retired {removed_count} orphaned schedule(s) for '{job_name}' on {queue} (this={this_release})"
+            );
+        }
+        return UnknownJobAction::RetiredOrphanSchedule { removed_count };
     }
 
     // One-off data job: delay/requeue up to 30m so another release's replica claims it.
@@ -1392,6 +1450,15 @@ pub async fn handle_unknown_worker_job(
         delay.as_millis()
     );
     UnknownJobAction::DelayedForOtherReplica { delay }
+}
+
+/// A scheduled run skipped without knowing whether a running server still
+/// schedules its job (`skipScheduledRun` when `retireUnclaimedSchedule` throws).
+fn skipped_unchecked(queue: QueueName, job_name: &str, err: &str) -> UnknownJobAction {
+    tracing::error!(
+        "Skipped unknown scheduled job '{job_name}' on {queue}; could not check whether a running OneUptime server still schedules it: {err}"
+    );
+    UnknownJobAction::SkippedRegistryUnavailable
 }
 
 /// Retires an earlier release's schedule for a job now run by a dispatcher (e.g. owner notifications),

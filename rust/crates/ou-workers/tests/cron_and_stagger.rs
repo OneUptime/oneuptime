@@ -410,10 +410,7 @@ fn job_dictionary_always_registers_metadata_even_when_disabled_or_excluded() {
 #[tokio::test]
 async fn basic_cron_non_overlap_coalesced_rerun_and_server_alerts_standby(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let _ = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(std::io::sink)
-        .try_init();
+    ou_testkit::trace_everything();
 
     let registry = BasicCronRegistry::new();
     let runs = Arc::new(AtomicU32::new(0));
@@ -539,4 +536,151 @@ async fn basic_cron_non_overlap_coalesced_rerun_and_server_alerts_standby(
     assert_eq!(store.last_run().await?, Some(now)); // not updated on error
 
     Ok(())
+}
+
+/// Node hashes `charCodeAt`, UTF-16 code units, not UTF-8 bytes: a job name
+/// outside ASCII must stagger to the same second on a Rust and a Node worker.
+/// The expected values are what `hashCronJobName` in `Cron.ts` returns.
+#[test]
+fn hash_of_a_name_outside_ascii_is_nodes() {
+    assert_eq!(hash_cron_job_name("Jöb:Ünïcode"), 0xccc1_ed81);
+    // An astral character is two UTF-16 code units.
+    assert_eq!(hash_cron_job_name("Job:🚀"), 0xfa8d_c2a7);
+    assert_eq!(
+        stagger_cron_schedule("Job:🚀", cron_time::EVERY_HOUR),
+        "50 30 * * * *"
+    );
+}
+
+/// Node staggers a step only when `/^\*\/(\d+)$/` matches the minute and the
+/// step divides the hour; anything else keeps the schedule as written.
+#[test]
+fn a_minute_step_staggers_only_when_node_would() {
+    let h = hash_cron_job_name("Job:Alpha");
+    let sec = 1 + (h % 59);
+    let phase = (h >> 8) % 5;
+    let minutes: Vec<String> = (0..12).map(|i| (phase + 5 * i).to_string()).collect();
+    assert_eq!(
+        stagger_cron_schedule("Job:Alpha", "*/5 * * * *"),
+        format!("{sec} {} * * * *", minutes.join(","))
+    );
+    for kept in [
+        // A sign is not a digit to Node's \d.
+        "*/+5 * * * *",
+        // Not a number at all.
+        "*/x * * * *",
+        // Seven does not divide sixty.
+        "*/7 * * * *",
+        // Past what a step can be, and past u32.
+        "*/45 * * * *",
+        "*/99999999999 * * * *",
+        // A step on a schedule that names an hour.
+        "*/5 3 * * *",
+    ] {
+        assert_eq!(stagger_cron_schedule("Job:Alpha", kept), kept);
+    }
+}
+
+/// A schedule has no next run past the last instant chrono can represent;
+/// asking for one answers `None` rather than panicking on the overflow.
+#[test]
+fn next_after_at_the_end_of_time_is_none() -> Result<(), CronParseError> {
+    let every_minute = CronExpression::parse(cron_time::EVERY_MINUTE)?;
+    assert_eq!(
+        every_minute.next_after(chrono::DateTime::<Utc>::MAX_UTC),
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn next_after_rolls_over_seconds_months_and_years() -> Result<(), Box<dyn std::error::Error>> {
+    let at = |y: i32, mo: u32, d: u32, h: u32, mi: u32, s: u32| {
+        Utc.with_ymd_and_hms(y, mo, d, h, mi, s)
+            .single()
+            .ok_or("not a date")
+    };
+
+    // Second 0 of every minute, asked at 10:59:30: the next is 11:00:00.
+    let top_of_minute = CronExpression::parse("0 * * * * *")?;
+    assert_eq!(
+        top_of_minute.next_after(at(2026, 6, 15, 10, 59, 30)?),
+        Some(at(2026, 6, 15, 11, 0, 0)?)
+    );
+
+    // The 31st skips the months without one, 30-day and February alike.
+    let thirty_first = CronExpression::parse("0 0 31 * *")?;
+    assert_eq!(
+        thirty_first.next_after(at(2026, 4, 1, 0, 0, 0)?),
+        Some(at(2026, 5, 31, 0, 0, 0)?)
+    );
+    assert_eq!(
+        thirty_first.next_after(at(2026, 2, 1, 0, 0, 0)?),
+        Some(at(2026, 3, 31, 0, 0, 0)?)
+    );
+
+    // February 29th waits for a leap year.
+    let leap_day = CronExpression::parse("0 0 29 2 *")?;
+    assert_eq!(
+        leap_day.next_after(at(2026, 3, 1, 0, 0, 0)?),
+        Some(at(2028, 2, 29, 0, 0, 0)?)
+    );
+
+    // A step as large as u32 goes no further than its start.
+    let huge_step = CronExpression::parse("*/4294967295 * * * *")?;
+    assert_eq!(
+        huge_step.next_after(at(2026, 6, 15, 10, 0, 30)?),
+        Some(at(2026, 6, 15, 11, 0, 0)?)
+    );
+
+    // Never: there is no February 30th, and nothing past chrono's last day.
+    assert_eq!(
+        CronExpression::parse("0 0 30 2 *")?.next_after(at(2026, 1, 1, 0, 0, 0)?),
+        None
+    );
+    assert_eq!(
+        CronExpression::parse("0 0 1 1 *")?.next_after(at(262_142, 12, 31, 0, 0, 0)?),
+        None
+    );
+    Ok(())
+}
+
+/// `JobDictionary.setScheduled` keeps a job's first place when it is set again.
+#[test]
+fn registering_a_job_again_replaces_it_where_it_stands() {
+    let dict = JobDictionary::new();
+    let worker_queues = read_worker_queues(None, None);
+    let handler: Arc<dyn ou_workers::cron::WorkerJobHandler> =
+        FnJobHandler::new("noop", |_| async { Ok(()) });
+    for (name, schedule) in [
+        ("Job:A", "0 * * * *"),
+        ("Job:B", "*/5 * * * *"),
+        ("Job:A", "0 8 * * *"),
+    ] {
+        let _ = dict.register_cron(
+            name,
+            CronOptions::new(schedule),
+            Arc::clone(&handler),
+            false,
+            &worker_queues,
+            false,
+        );
+    }
+    let listed: Vec<(String, String)> = dict
+        .scheduled_jobs()
+        .into_iter()
+        .map(|r| (r.job_name, r.schedule))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("Job:A".to_string(), "0 8 * * *".to_string()),
+            ("Job:B".to_string(), "*/5 * * * *".to_string()),
+        ]
+    );
+    assert_eq!(
+        dict.get_scheduled("Job:A").map(|r| r.schedule),
+        Some("0 8 * * *".to_string())
+    );
+    assert!(dict.get_scheduled("Job:C").is_none());
 }

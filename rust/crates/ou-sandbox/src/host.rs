@@ -1,7 +1,7 @@
 //! Per-execution host runtime state: console logs, metrics, memory accounting,
 //! instruction fuel metering, wall-clock deadline, and timer lifecycle management.
 
-use crate::crypto_host::{DefaultTotpProvider, TotpProvider};
+use crate::crypto_host::TotpProvider;
 use crate::error::SandboxError;
 use crate::http_bridge::{HttpBridge, HttpBudgetTracker, PinnedHttpBridge};
 use ou_http_kit::SsrfPolicy;
@@ -15,8 +15,15 @@ use std::time::{Duration, Instant};
 
 /// Maximum console log messages captured per execution (`1,000`).
 pub const MAX_LOG_MESSAGES: usize = 1_000;
-/// Maximum cumulative UTF-8 bytes of console logs captured per execution (`1 MiB`).
-pub const MAX_LOG_BYTES: usize = 1024 * 1024;
+/// Maximum cumulative UTF-8 bytes of console logs the host keeps per execution
+/// (`1,000,000`, `VMRunner`'s `MAX_LOG_BYTES`).
+pub const MAX_LOG_BYTES: usize = 1_000_000;
+/// Maximum cumulative characters (UTF-16 code units, as JavaScript counts
+/// them) of console logs per execution (`500,000`): `VMRunner`'s `console.log`
+/// counts these inside the isolate, before the host's byte cap.
+pub const MAX_LOG_CHARACTERS: usize = 500_000;
+/// Characters (UTF-16 code units) one console message is cut to (`250,000`).
+pub const MAX_LOG_MESSAGE_CHARACTERS: usize = 250_000;
 /// Maximum custom metrics captured via `oneuptime.captureMetric` per execution (`100`).
 pub const MAX_CAPTURED_METRICS: usize = 100;
 /// Maximum metric name length.
@@ -36,13 +43,17 @@ pub struct CapturedMetric {
     pub attributes: Option<Map<String, Value>>,
 }
 
-/// Bounded console log accumulator enforcing both message count (`1,000`) and cumulative
-/// byte (`1 MiB`) ceilings.
+/// Bounded console log accumulator with `VMRunner`'s two stages: the
+/// script's `console.log` (`1,000` messages, `500,000` characters) and the
+/// host's log callback (`1,000` messages, `1,000,000` UTF-8 bytes). A message
+/// the second stage drops still counts towards the first, as in `VMRunner`.
 #[derive(Debug)]
 pub struct LogBuffer {
     max_messages: usize,
     max_bytes: usize,
     bytes_used: usize,
+    script_messages: usize,
+    script_characters: usize,
     messages: Vec<String>,
 }
 
@@ -59,16 +70,28 @@ impl LogBuffer {
             max_messages,
             max_bytes,
             bytes_used: 0,
+            script_messages: 0,
+            script_characters: 0,
             messages: Vec::new(),
         }
     }
 
-    /// Appends a formatted console message if both count and byte budgets permit.
-    /// Returns `true` if stored, `false` if silently dropped at the cap.
+    /// Appends a formatted console message if both stages' budgets permit.
+    /// Returns `true` if stored, `false` if silently dropped at a cap.
     pub fn push(&mut self, message: String) -> bool {
-        if self.messages.len() >= self.max_messages {
+        // The script's `console.log`.
+        if self.script_messages >= self.max_messages || self.script_characters >= MAX_LOG_CHARACTERS
+        {
             return false;
         }
+        let characters = message.encode_utf16().count();
+        if self.script_characters.saturating_add(characters) > MAX_LOG_CHARACTERS {
+            return false;
+        }
+        self.script_messages += 1;
+        self.script_characters += characters;
+        // The host's log callback. Its count cap equals the script's, which
+        // has already counted this message, so only its byte cap can bite.
         let len = message.len();
         if self.bytes_used.saturating_add(len) > self.max_bytes {
             return false;
@@ -121,17 +144,48 @@ impl MemoryTracker {
                 attempted_bytes: next,
             });
         }
-        let mut peak = self.peak_bytes.load(Ordering::SeqCst);
-        while next > peak {
-            match self.peak_bytes.compare_exchange_weak(
-                peak,
-                next,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => break,
-                Err(actual) => peak = actual,
-            }
+        self.peak_bytes.fetch_max(next, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Accounts for `bytes` the script now holds, even past the limit: the
+    /// script's next step fails then (see `HostRuntime::check_budget`).
+    pub fn record(&self, bytes: usize) {
+        let next = self
+            .current_bytes
+            .fetch_add(bytes, Ordering::SeqCst)
+            .saturating_add(bytes);
+        self.peak_bytes.fetch_max(next, Ordering::SeqCst);
+    }
+
+    /// Accounts for `bytes` the script no longer holds.
+    pub fn release(&self, bytes: usize) {
+        let _ = self
+            .current_bytes
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                Some(current.saturating_sub(bytes))
+            });
+    }
+
+    /// Bytes the script holds now.
+    pub fn current_bytes(&self) -> usize {
+        self.current_bytes.load(Ordering::SeqCst)
+    }
+
+    /// Fails with `MemoryLimitExceeded` if the script holds more than the limit.
+    pub fn check(&self) -> Result<(), SandboxError> {
+        self.ensure_room(0)
+    }
+
+    /// Fails with `MemoryLimitExceeded` unless `bytes` more fit in the limit:
+    /// checked before a host operation builds a result of that size.
+    pub fn ensure_room(&self, bytes: usize) -> Result<(), SandboxError> {
+        let next = self.current_bytes().saturating_add(bytes);
+        if next > self.limit_bytes {
+            return Err(SandboxError::MemoryLimitExceeded {
+                limit_bytes: self.limit_bytes,
+                attempted_bytes: next,
+            });
         }
         Ok(())
     }
@@ -288,7 +342,9 @@ pub struct HostRuntime {
     /// SSRF-guarded HTTP transport implementation.
     pub http_bridge: Arc<dyn HttpBridge>,
     /// RFC 6238 TOTP provider.
-    pub totp_provider: Arc<dyn TotpProvider>,
+    /// The monitor's one-time code (TOTP) secrets, behind
+    /// `oneuptime.getTotpCode(name)`; `None` outside a monitor's script.
+    pub totp_provider: Option<Arc<dyn TotpProvider>>,
     /// Concurrent timer tracker (`100` cap).
     pub timers: Arc<TimerManager>,
 }
@@ -316,12 +372,13 @@ impl HostRuntime {
             http_budget: Arc::new(HttpBudgetTracker::default()),
             http_bridge: http_bridge
                 .unwrap_or_else(|| Arc::new(PinnedHttpBridge::new(http_policy))),
-            totp_provider: totp_provider.unwrap_or_else(|| Arc::new(DefaultTotpProvider)),
+            totp_provider,
             timers: Arc::new(TimerManager::default()),
         }
     }
 
-    /// Checks wall-clock deadline and consumes `cost` fuel units.
+    /// Checks the wall-clock deadline and the memory the script holds, and
+    /// consumes `cost` fuel units.
     pub fn check_budget(&self, cost: u64) -> Result<(), SandboxError> {
         if Instant::now() >= self.deadline {
             self.timers.cancel_all();
@@ -329,6 +386,7 @@ impl HostRuntime {
                 timeout_ms: self.timeout_ms,
             });
         }
+        self.memory.check()?;
         self.fuel.consume(cost)
     }
 
@@ -349,6 +407,9 @@ impl HostRuntime {
         value: f64,
         attributes: Option<Map<String, Value>>,
     ) -> bool {
+        // VMRunner's shim only refuses NaN and keeps ±Infinity, but JSON,
+        // which carries metrics on from here, has no infinities: they would
+        // arrive as null. They are dropped here instead.
         if !value.is_finite() {
             return false;
         }

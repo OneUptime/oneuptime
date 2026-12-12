@@ -135,11 +135,13 @@ pub fn resolve_cron_queue_name(job_name: &str, explicit: Option<QueueName>) -> Q
 /// Deterministic 32-bit FNV-1a hash of a cron job name (`hashCronJobName` in `Cron.ts`).
 ///
 /// Every worker pod computes the exact same hash and staggered schedule without
-/// coordination, preserving schedule idempotency during rolling upgrades.
+/// coordination, preserving schedule idempotency during rolling upgrades. It
+/// hashes UTF-16 code units, as Node's `charCodeAt` does, so a name outside
+/// ASCII staggers alike on Rust and Node workers.
 pub fn hash_cron_job_name(job_name: &str) -> u32 {
     let mut hash = FNV1A_OFFSET_BASIS;
-    for byte in job_name.as_bytes() {
-        hash ^= u32::from(*byte);
+    for unit in job_name.encode_utf16() {
+        hash ^= u32::from(unit);
         hash = hash.wrapping_mul(FNV1A_PRIME);
     }
     hash
@@ -181,21 +183,28 @@ pub fn stagger_cron_schedule(job_name: &str, schedule: &str) -> String {
         return format!("{second_offset} * * * * *");
     }
 
-    // Every N minutes where N divides 60 (e.g. */2, */5, */10, */15, */30)
-    if let Some(step_str) = minute.strip_prefix("*/") {
-        if hour == "*" && day_of_month == "*" && month == "*" && day_of_week == "*" {
-            if let Ok(step) = step_str.parse::<u32>() {
-                if (2..=30).contains(&step) && 60 % step == 0 {
-                    let minute_offset = (hash >> 8) % step;
-                    let mut minutes = Vec::new();
-                    let mut m = minute_offset;
-                    while m < 60 {
-                        minutes.push(m.to_string());
-                        m += step;
-                    }
-                    return format!("{second_offset} {} * * * *", minutes.join(","));
-                }
+    // Every N minutes where N divides 60 (e.g. */2, */5, */10, */15, */30).
+    // Node's `/^\*\/(\d+)$/`: only digits after the slash, so "*/+5" stays.
+    let step = minute
+        .strip_prefix("*/")
+        .filter(|digits| is_whole_number(digits))
+        .and_then(|digits| digits.parse::<u32>().ok());
+    if let Some(step) = step {
+        if hour == "*"
+            && day_of_month == "*"
+            && month == "*"
+            && day_of_week == "*"
+            && (2..=30).contains(&step)
+            && 60 % step == 0
+        {
+            let minute_offset = (hash >> 8) % step;
+            let mut minutes = Vec::new();
+            let mut m = minute_offset;
+            while m < 60 {
+                minutes.push(m.to_string());
+                m += step;
             }
+            return format!("{second_offset} {} * * * *", minutes.join(","));
         }
     }
 
@@ -206,7 +215,7 @@ pub fn stagger_cron_schedule(job_name: &str, schedule: &str) -> String {
     }
 
     // Daily/weekly at minute 0 with a numeric hour: "0 8 * * *", "0 0 * * 0", "0 8 * * 1"
-    if minute == "0" && !hour.is_empty() && hour.bytes().all(|b| b.is_ascii_digit()) {
+    if minute == "0" && is_whole_number(hour) {
         let minute_offset = (hash >> 8) % 60;
         return format!(
             "{second_offset} {minute_offset} {hour} {day_of_month} {month} {day_of_week}"
@@ -214,6 +223,11 @@ pub fn stagger_cron_schedule(job_name: &str, schedule: &str) -> String {
     }
 
     trimmed.to_string()
+}
+
+/// Node's `/^\d+$/`: one or more ASCII digits and nothing else.
+fn is_whole_number(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Computes the effective schedule for a cron job, skipping staggering for
@@ -345,7 +359,8 @@ impl CronExpression {
     pub fn next_after(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let mut year = after.year();
         let max_year = year + 4;
-        // Start strictly 1 second after `after` (truncated to whole seconds).
+        // Start strictly 1 second after `after` (truncated to whole seconds);
+        // past the last representable second there is no next run.
         let start = Utc
             .with_ymd_and_hms(
                 after.year(),
@@ -356,7 +371,7 @@ impl CronExpression {
                 after.second(),
             )
             .single()?
-            + ChronoDuration::seconds(1);
+            .checked_add_signed(ChronoDuration::seconds(1))?;
 
         let mut month = start.month();
         let mut day = start.day();
@@ -486,10 +501,9 @@ impl CronExpression {
     }
 }
 
+/// Days in `month` (1-12) of `year`, proleptic Gregorian.
 fn days_in_month(year: i32, month: u32) -> u32 {
     match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
         2 => {
             if (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0) {
                 29
@@ -497,7 +511,8 @@ fn days_in_month(year: i32, month: u32) -> u32 {
                 28
             }
         }
-        _ => 30,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
     }
 }
 
@@ -562,14 +577,12 @@ fn parse_cron_field(
             }
         };
 
+        // `end` is at most 59, so a step that saturates at u32::MAX ends the walk.
         let mut cur = start;
         while cur <= end {
             let normalized = if is_dow && cur == 7 { 0 } else { cur };
             values.insert(normalized);
             cur = cur.saturating_add(step);
-            if cur == u32::MAX {
-                break;
-            }
         }
     }
 
@@ -776,7 +789,6 @@ pub struct JobDictionary {
     timeouts_ms: RwLock<HashMap<String, u64>>,
     dispatched: RwLock<BTreeSet<String>>,
     scheduled: RwLock<Vec<ScheduledJobRegistration>>,
-    scheduled_index: RwLock<HashMap<String, usize>>,
     active_schedules: RwLock<BTreeMap<String, (QueueName, String)>>,
 }
 
@@ -856,17 +868,13 @@ impl JobDictionary {
             is_enterprise: options.is_enterprise,
         };
 
+        // Registering a job again replaces its entry where it stands, as
+        // `JobDictionary.setScheduled`'s Map keeps a key's first position.
         {
             let mut list = self.scheduled.write();
-            let mut idx = self.scheduled_index.write();
-            if let Some(&pos) = idx.get(&name) {
-                if let Some(slot) = list.get_mut(pos) {
-                    *slot = reg;
-                }
-            } else {
-                let pos = list.len();
-                list.push(reg);
-                idx.insert(name.clone(), pos);
+            match list.iter_mut().find(|existing| existing.job_name == name) {
+                Some(slot) => *slot = reg,
+                None => list.push(reg),
             }
         }
 
@@ -921,9 +929,11 @@ impl JobDictionary {
 
     /// Returns metadata for a specific scheduled job, if registered.
     pub fn get_scheduled(&self, job_name: &str) -> Option<ScheduledJobRegistration> {
-        let idx = self.scheduled_index.read();
-        let pos = *idx.get(job_name)?;
-        self.scheduled.read().get(pos).cloned()
+        self.scheduled
+            .read()
+            .iter()
+            .find(|registration| registration.job_name == job_name)
+            .cloned()
     }
 
     /// Returns all scheduled job registrations in registration order.
@@ -1068,6 +1078,58 @@ impl BasicCronEntry {
     }
 }
 
+/// Waits `duration`, or until shutdown is asked for; `false` on shutdown.
+/// A zero wait does not wait (`if (jitterMs > 0) await Sleep.sleep(jitterMs)`).
+/// Shutdown comes first, so a timer that fires as shutdown is asked for stops.
+async fn wait_unless_shut_down(duration: Duration, shutdown: &mut watch::Receiver<bool>) -> bool {
+    if duration.is_zero() {
+        return true;
+    }
+    tokio::select! {
+        biased;
+        _ = shutdown.changed() => false,
+        () = tokio::time::sleep(duration) => true,
+    }
+}
+
+/// One job's timer (`BasicCron.ts`): a tick at startup when asked for, then
+/// one at each time the schedule names, each after the job's jitter, until
+/// shutdown or until the schedule names no later time.
+async fn run_basic_cron(
+    entry: Arc<BasicCronEntry>,
+    expr: CronExpression,
+    jitter: Duration,
+    run_on_startup: bool,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    if run_on_startup {
+        if !wait_unless_shut_down(jitter, &mut shutdown).await {
+            return;
+        }
+        entry.run_guarded_tick(false).await;
+    }
+
+    while let Some(wait) = next_basic_cron_wait(&expr, Utc::now()) {
+        if !wait_unless_shut_down(wait, &mut shutdown).await
+            || !wait_unless_shut_down(jitter, &mut shutdown).await
+        {
+            return;
+        }
+        entry.run_guarded_tick(false).await;
+    }
+}
+
+/// How long from `now` until `expr`'s next tick (at least 1ms), or `None`
+/// when it names no later time.
+fn next_basic_cron_wait(expr: &CronExpression, now: DateTime<Utc>) -> Option<Duration> {
+    let next_tick = expr.next_after(now)?;
+    let wait_ms = next_tick
+        .signed_duration_since(now)
+        .num_milliseconds()
+        .max(1);
+    Some(Duration::from_millis(u64::try_from(wait_ms).unwrap_or(1)))
+}
+
 /// Registry of local in-process non-overlapping cron timers (`BasicCron.ts` parity).
 #[derive(Default)]
 pub struct BasicCronRegistry {
@@ -1095,9 +1157,17 @@ impl BasicCronRegistry {
         options: BasicCronOptions,
         task: Arc<dyn BasicCronTask>,
     ) -> Result<(), CronParseError> {
+        self.schedule_named(job_name.into(), options, task)
+    }
+
+    fn schedule_named(
+        &self,
+        name: String,
+        options: BasicCronOptions,
+        task: Arc<dyn BasicCronTask>,
+    ) -> Result<(), CronParseError> {
         let expr = CronExpression::parse(&options.schedule)?;
-        let name = job_name.into();
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let entry = Arc::new(BasicCronEntry {
             job_name: name.clone(),
@@ -1108,52 +1178,13 @@ impl BasicCronRegistry {
         });
 
         self.entries.write().insert(name, Arc::clone(&entry));
-
-        let jitter = Duration::from_millis(options.jitter_ms);
-        let run_on_startup = options.run_on_startup;
-
-        tokio::spawn(async move {
-            if run_on_startup {
-                if !jitter.is_zero() {
-                    tokio::select! {
-                        () = tokio::time::sleep(jitter) => {},
-                        _ = shutdown_rx.changed() => return,
-                    }
-                }
-                entry.run_guarded_tick(false).await;
-            }
-
-            loop {
-                let now = Utc::now();
-                let Some(next_tick) = expr.next_after(now) else {
-                    break;
-                };
-                let wait_ms = next_tick
-                    .signed_duration_since(now)
-                    .num_milliseconds()
-                    .max(1);
-                let sleep_dur = Duration::from_millis(u64::try_from(wait_ms).unwrap_or(1));
-
-                tokio::select! {
-                    () = tokio::time::sleep(sleep_dur) => {},
-                    _ = shutdown_rx.changed() => break,
-                }
-
-                if *shutdown_rx.borrow() {
-                    break;
-                }
-
-                if !jitter.is_zero() {
-                    tokio::select! {
-                        () = tokio::time::sleep(jitter) => {},
-                        _ = shutdown_rx.changed() => break,
-                    }
-                }
-
-                entry.run_guarded_tick(false).await;
-            }
-        });
-
+        tokio::spawn(run_basic_cron(
+            entry,
+            expr,
+            Duration::from_millis(options.jitter_ms),
+            options.run_on_startup,
+            shutdown_rx,
+        ));
         Ok(())
     }
 
@@ -1258,6 +1289,21 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<(), String>>,
 {
+    if !server_alerts_standby_is_due(now, uptime_ms, check_store).await {
+        return false;
+    }
+    let outcome = run_locked_alert_check().await;
+    record_server_alerts_standby(now, check_store, outcome).await;
+    true
+}
+
+/// Whether the master admins' alerts have gone unrun from the queues for
+/// long enough that this server runs them itself.
+async fn server_alerts_standby_is_due(
+    now: DateTime<Utc>,
+    uptime_ms: u64,
+    check_store: &dyn ServerAlertsCheckStore,
+) -> bool {
     if uptime_ms < SERVER_ALERTS_STANDBY_AFTER_MS {
         return false;
     }
@@ -1282,8 +1328,16 @@ where
     tracing::warn!(
         "{SERVER_ALERTS_STANDBY_JOB_NAME}: ServerAlerts:TellMasterAdmins overdue (>7m, last_run={last_run:?}); running standby check in-process"
     );
+    true
+}
 
-    match run_locked_alert_check().await {
+/// Records a standby check that ran, or logs why it failed.
+async fn record_server_alerts_standby(
+    now: DateTime<Utc>,
+    check_store: &dyn ServerAlertsCheckStore,
+    outcome: Result<(), String>,
+) {
+    match outcome {
         Ok(()) => {
             let _ = check_store.record_run(now).await;
         }
@@ -1293,6 +1347,4 @@ where
             );
         }
     }
-
-    true
 }

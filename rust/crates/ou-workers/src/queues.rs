@@ -640,24 +640,21 @@ pub const fn split_delayed_and_scheduled_counts(
     (raw_delayed.saturating_sub(scheduler_count), scheduler_count)
 }
 
-/// Bounds metric job-name cardinality for UUID-named workflow/dynamic jobs.
+/// Bounds metric job-name cardinality for UUID-named workflow/dynamic jobs
+/// (`QueueWorker.getMetricJobName`): the name as given, `"unknown"` when it is
+/// missing or empty.
 pub fn metric_job_name(queue: QueueName, raw_job_name: Option<&str>) -> String {
-    let name = raw_job_name
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("unknown");
+    let name = raw_job_name.filter(|s| !s.is_empty()).unwrap_or("unknown");
 
-    if let Some(prefix) = name.strip_suffix("-resume") {
-        if uuid::Uuid::parse_str(prefix).is_ok() {
-            return if queue == QueueName::Workflow {
-                "ResumeWorkflow".to_string()
-            } else {
-                "dynamic".to_string()
-            };
-        }
+    if name.strip_suffix("-resume").is_some_and(is_hyphenated_uuid) {
+        return if queue == QueueName::Workflow {
+            "ResumeWorkflow".to_string()
+        } else {
+            "dynamic".to_string()
+        };
     }
 
-    if uuid::Uuid::parse_str(name).is_ok() {
+    if is_hyphenated_uuid(name) {
         return if queue == QueueName::Workflow {
             "ExecuteWorkflow".to_string()
         } else {
@@ -666,4 +663,17 @@ pub fn metric_job_name(queue: QueueName, raw_job_name: Option<&str>) -> String {
     }
 
     name.to_string()
+}
+
+/// Node's `UUID_JOB_NAME_PATTERN`,
+/// `/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i`: the
+/// hyphenated form only, where `uuid::Uuid::parse_str` also takes the simple,
+/// braced and URN forms.
+fn is_hyphenated_uuid(name: &str) -> bool {
+    let groups: Vec<&str> = name.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(group, len)| group.len() == len && group.bytes().all(|b| b.is_ascii_hexdigit()))
 }

@@ -14,8 +14,9 @@ use sha2::{Digest, Sha256, Sha384, Sha512};
 use std::fmt::Debug;
 use uuid::Uuid;
 
-/// Hard cap on a single `crypto.randomBytes(size)` request (`1 MiB`).
-pub const MAX_RANDOM_BYTES: usize = 1024 * 1024;
+/// Hard cap on a single `crypto.randomBytes(size)` request (`1,000,000`,
+/// `VMRunner`'s `MAX_SANDBOX_RANDOM_BYTES`).
+pub const MAX_RANDOM_BYTES: usize = 1_000_000;
 
 /// Maximum span supported by `crypto.randomInt(min, max)` (`2^48 - 1`, matching Node.js).
 pub const MAX_RANDOM_INT_RANGE: u64 = (1u64 << 48) - 1;
@@ -109,11 +110,16 @@ pub fn compute_hash(algorithm: HashAlgorithm, data: &[u8], encoding: DigestEncod
 
 macro_rules! run_hmac {
     ($alg:ty, $key:expr, $data:expr) => {{
-        let mut mac = Hmac::<$alg>::new_from_slice($key)
-            .map_err(|e| SandboxError::RuntimeError(format!("HMAC initialization failed: {e}")))?;
+        let mut mac = Hmac::<$alg>::new_from_slice($key).map_err(hmac_key_refused)?;
         mac.update($data);
         Ok(mac.finalize().into_bytes().to_vec())
     }};
+}
+
+/// The error for a key HMAC refuses. HMAC takes keys of any length, so the
+/// `hmac` crate never does; its API can, though.
+fn hmac_key_refused(error: hmac::digest::InvalidLength) -> SandboxError {
+    SandboxError::RuntimeError(format!("HMAC initialization failed: {error}"))
 }
 
 /// Computes raw HMAC bytes for `algorithm`, `key`, and `data`.
@@ -141,16 +147,22 @@ pub fn compute_hmac(
     Ok(encoding.encode(&compute_hmac_bytes(algorithm, key, data)?))
 }
 
-/// Generates `size` CSPRNG bytes, enforcing `size <= MAX_RANDOM_BYTES` (`1 MiB`).
+/// Generates `size` CSPRNG bytes, enforcing `size <= MAX_RANDOM_BYTES`.
 pub fn random_bytes(size: usize) -> Result<Vec<u8>, SandboxError> {
     if size > MAX_RANDOM_BYTES {
-        return Err(SandboxError::RuntimeError(format!(
-            "crypto.randomBytes size ({size}) exceeds maximum allowed ({MAX_RANDOM_BYTES} bytes)"
-        )));
+        return Err(random_bytes_size_error());
     }
     let mut buf = vec![0u8; size];
     rand::rngs::OsRng.fill_bytes(&mut buf);
     Ok(buf)
+}
+
+/// What `crypto.randomBytes(size)` fails with unless `size` is an integer
+/// from 0 to `MAX_RANDOM_BYTES` (`VMRunner`'s message).
+pub fn random_bytes_size_error() -> SandboxError {
+    SandboxError::RuntimeError(format!(
+        "crypto.randomBytes size must be an integer between 0 and {MAX_RANDOM_BYTES}."
+    ))
 }
 
 /// Generates a random RFC 4122 UUIDv4 string.
@@ -158,17 +170,41 @@ pub fn random_uuid() -> String {
     Uuid::new_v4().to_string()
 }
 
+/// An integer as Node's ERR_OUT_OF_RANGE quotes the value it received:
+/// beyond 2^32 either way, with `_` between groups of three digits.
+fn node_received(value: i128) -> String {
+    let digits = value.unsigned_abs().to_string();
+    if value.unsigned_abs() <= 1 << 32 {
+        return value.to_string();
+    }
+    let mut grouped = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push('_');
+        }
+        grouped.push(digit);
+    }
+    if value < 0 {
+        grouped.insert(0, '-');
+    }
+    grouped
+}
+
 /// Generates a cryptographically strong uniform integer in `[min, max)`.
 pub fn random_int(min: i64, max: i64) -> Result<i64, SandboxError> {
+    // Node's messages (ERR_OUT_OF_RANGE). VMRunner always passes both bounds,
+    // so the range is always called "max - min".
     if min >= max {
-        return Err(SandboxError::RuntimeError(
-            "crypto.randomInt requires min < max".to_string(),
-        ));
+        return Err(SandboxError::RuntimeError(format!(
+            "The value of \"max\" is out of range. It must be greater than the value of \"min\" ({min}). Received {}",
+            node_received(i128::from(max))
+        )));
     }
     let span = max.abs_diff(min);
-    if span == 0 || span > MAX_RANDOM_INT_RANGE {
+    if span > MAX_RANDOM_INT_RANGE {
         return Err(SandboxError::RuntimeError(format!(
-            "crypto.randomInt range must be in 1..={MAX_RANDOM_INT_RANGE}"
+            "The value of \"max - min\" is out of range. It must be <= {MAX_RANDOM_INT_RANGE}. Received {}",
+            node_received(i128::from(span))
         )));
     }
 
@@ -179,11 +215,8 @@ pub fn random_int(min: i64, max: i64) -> Result<i64, SandboxError> {
         rand::rngs::OsRng.fill_bytes(&mut buf);
         let candidate = u64::from_le_bytes(buf);
         if candidate < limit {
-            let offset = candidate % span;
-            let result = (i128::from(min) + i128::from(offset))
-                .try_into()
-                .map_err(|_| SandboxError::RuntimeError("randomInt overflow".to_string()))?;
-            return Ok(result);
+            // `min + offset < max`, so this never wraps.
+            return Ok(min.wrapping_add_unsigned(candidate % span));
         }
     }
 }
@@ -223,15 +256,11 @@ pub fn generate_totp_code(
 
     let counter = unix_secs / period_secs;
     let counter_bytes = counter.to_be_bytes();
+    // An HMAC-SHA1 digest is 20 bytes, and the offset at most 15: the
+    // indexing below stays in range.
     let digest = compute_hmac_bytes(HashAlgorithm::Sha1, &key, &counter_bytes)?;
-    let offset = usize::from(
-        *digest.last().ok_or_else(|| {
-            SandboxError::RuntimeError("TOTP HMAC digest unexpectedly empty".to_string())
-        })? & 0x0f,
-    );
-    let slice = digest.get(offset..offset + 4).ok_or_else(|| {
-        SandboxError::RuntimeError("TOTP HMAC dynamic truncation out of bounds".to_string())
-    })?;
+    let offset = usize::from(digest[19] & 0x0f);
+    let slice = &digest[offset..offset + 4];
     let binary = (u32::from(slice[0] & 0x7f) << 24)
         | (u32::from(slice[1]) << 16)
         | (u32::from(slice[2]) << 8)
@@ -256,5 +285,18 @@ impl TotpProvider for DefaultTotpProvider {
     fn get_code(&self, secret_or_name: &str) -> Result<String, SandboxError> {
         let now_secs = u64::try_from(Utc::now().timestamp().max(0)).unwrap_or(0);
         generate_totp_code(secret_or_name, now_secs, 30, 6)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_hmac_key_is_reported_as_a_runtime_error() {
+        assert_eq!(
+            hmac_key_refused(hmac::digest::InvalidLength),
+            SandboxError::RuntimeError("HMAC initialization failed: Invalid Length".to_string())
+        );
     }
 }

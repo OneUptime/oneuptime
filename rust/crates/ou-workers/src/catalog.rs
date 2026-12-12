@@ -626,84 +626,72 @@ pub fn register_catalog(
             registry: Arc::clone(&executors),
         });
 
-        match spec.kind {
+        let mut opts = match spec.kind {
             JobKind::OneOff => {
                 dictionary.register_handler(spec.name, Some(spec.timeout_ms), handler);
                 summary.one_off_jobs += 1;
+                continue;
             }
             JobKind::BasicLocalCron { .. } => {
                 // Registered in JobDictionary so health/tests can inspect & invoke it;
                 // scheduled locally via BasicCronRegistry outside the queue subsystem.
                 dictionary.register_handler(spec.name, Some(spec.timeout_ms), handler);
                 summary.basic_local_jobs += 1;
+                continue;
             }
             JobKind::OwnerDispatched => {
                 let mut opts = CronOptions::new(cron_time::EVERY_MINUTE);
-                opts.timeout_ms = Some(spec.timeout_ms);
-                opts.queue_name = Some(spec.queue);
-                opts.allow_overlap = spec.allow_overlap;
                 opts.dispatched_by = Some(OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME.to_string());
-                opts.domain = spec.domain.as_str().to_string();
-                opts.is_enterprise = spec.is_enterprise;
-
-                let outcome = dictionary.register_cron(
-                    spec.name,
-                    opts,
-                    handler,
-                    disable_queue_workers,
-                    worker_queues,
-                    stagger_enabled,
-                );
-                if matches!(outcome, CronRegistrationOutcome::DispatchedBy { .. }) {
-                    summary.dispatched_owner_jobs += 1;
-                }
+                opts
             }
             JobKind::ScheduledCron { run_on_startup, .. } => {
-                let raw_sched = spec
-                    .schedule_for(is_development)
-                    .unwrap_or(cron_time::EVERY_MINUTE);
-                let mut opts = CronOptions::new(raw_sched);
+                let mut opts = CronOptions::new(
+                    spec.schedule_for(is_development)
+                        .unwrap_or(cron_time::EVERY_MINUTE),
+                );
                 opts.run_on_startup = run_on_startup;
-                opts.timeout_ms = Some(spec.timeout_ms);
-                opts.queue_name = Some(spec.queue);
-                opts.allow_overlap = spec.allow_overlap;
-                opts.domain = spec.domain.as_str().to_string();
-                opts.is_enterprise = spec.is_enterprise;
+                opts
+            }
+        };
+        opts.timeout_ms = Some(spec.timeout_ms);
+        opts.queue_name = Some(spec.queue);
+        opts.allow_overlap = spec.allow_overlap;
+        opts.domain = spec.domain.as_str().to_string();
+        opts.is_enterprise = spec.is_enterprise;
+        let raw_schedule = opts.schedule.clone();
 
-                match dictionary.register_cron(
-                    spec.name,
-                    opts,
-                    handler,
-                    disable_queue_workers,
-                    worker_queues,
-                    stagger_enabled,
-                ) {
-                    CronRegistrationOutcome::Scheduled {
-                        queue,
-                        run_on_startup: true,
-                        ..
-                    } => {
-                        summary.scheduled_active += 1;
-                        summary.startup_candidates.push((
-                            spec.name.to_string(),
-                            queue,
-                            raw_sched.to_string(),
-                        ));
-                    }
-                    CronRegistrationOutcome::Scheduled {
-                        run_on_startup: false,
-                        ..
-                    } => {
-                        summary.scheduled_active += 1;
-                    }
-                    CronRegistrationOutcome::MetadataOnlyDisabledWorkers
-                    | CronRegistrationOutcome::MetadataOnlyExcludedQueue { .. } => {
-                        summary.metadata_only_jobs += 1;
-                    }
-                    CronRegistrationOutcome::DispatchedBy { .. } => {
-                        summary.dispatched_owner_jobs += 1;
-                    }
-                }
+        // One count per outcome: an owner job always comes back DispatchedBy
+        // (it has a dispatcher), a scheduled job never does.
+        match dictionary.register_cron(
+            spec.name,
+            opts,
+            handler,
+            disable_queue_workers,
+            worker_queues,
+            stagger_enabled,
+        ) {
+            CronRegistrationOutcome::Scheduled {
+                queue,
+                run_on_startup: true,
+                ..
+            } => {
+                summary.scheduled_active += 1;
+                summary
+                    .startup_candidates
+                    .push((spec.name.to_string(), queue, raw_schedule));
+            }
+            CronRegistrationOutcome::Scheduled {
+                run_on_startup: false,
+                ..
+            } => {
+                summary.scheduled_active += 1;
+            }
+            CronRegistrationOutcome::MetadataOnlyDisabledWorkers
+            | CronRegistrationOutcome::MetadataOnlyExcludedQueue { .. } => {
+                summary.metadata_only_jobs += 1;
+            }
+            CronRegistrationOutcome::DispatchedBy { .. } => {
+                summary.dispatched_owner_jobs += 1;
             }
         }
     }

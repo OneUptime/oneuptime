@@ -12,13 +12,13 @@ use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{
     compute_hash, compute_hmac, generate_totp_code, random_bytes, random_int, random_uuid,
     resolve_effective_request_url, sanitize_error_message, validate_and_strip_config,
-    BoundedJsDriver, DigestEncoding, DnsLookup, HashAlgorithm, HttpBridge, HttpBridgeRequest,
-    HttpBridgeResponse, HttpBudgetTracker, PinnedHttpBridge, SandboxError, SandboxOptions,
-    SandboxResult, SandboxRunner, ScriptEngineDriver, TotpProvider, MAX_CAPTURED_METRICS,
-    MAX_CONCURRENT_TIMERS, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES, MAX_HTTP_RESPONSE_BYTES,
-    MAX_HTTP_URL_BYTES, MAX_LOG_BYTES, MAX_LOG_MESSAGES, MAX_MEMORY_LIMIT_BYTES,
-    MAX_PENDING_HTTP_REQUESTS, MAX_RANDOM_BYTES, MAX_SCRIPT_ERROR_MESSAGE_LEN,
-    MIN_MEMORY_LIMIT_BYTES,
+    BoundedJsDriver, DefaultTotpProvider, DigestEncoding, DnsLookup, HashAlgorithm, HttpBridge,
+    HttpBridgeRequest, HttpBridgeResponse, HttpBudgetTracker, PinnedHttpBridge, SandboxError,
+    SandboxOptions, SandboxResult, SandboxRunner, ScriptEngineDriver, TotpProvider,
+    MAX_CAPTURED_METRICS, MAX_CONCURRENT_TIMERS, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES,
+    MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_LOG_BYTES, MAX_LOG_MESSAGES,
+    MAX_MEMORY_LIMIT_BYTES, MAX_PENDING_HTTP_REQUESTS, MAX_RANDOM_BYTES,
+    MAX_SCRIPT_ERROR_MESSAGE_LEN, MIN_MEMORY_LIMIT_BYTES,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -321,11 +321,10 @@ async fn sandbox_enforces_zero_host_fs_process_require_and_sanitizes_errors() {
         let res = runner
             .run_code(&format!("return {forbidden};"), SandboxOptions::default())
             .await;
-        assert!(
-            res.script_error
-                .as_deref()
-                .is_some_and(|e| e.contains("ReferenceError")),
-            "expected ReferenceError for {forbidden}, got {res:?}"
+        assert_eq!(
+            res.script_error,
+            Some(format!("{forbidden} is not defined")),
+            "{forbidden}"
         );
     }
 
@@ -454,13 +453,13 @@ async fn sandbox_enforces_timeout_fuel_memory_and_stack_overflow_limits() {
 async fn sandbox_enforces_console_1000_and_1mib_caps_and_100_metric_cap() {
     let runner = SandboxRunner::new();
 
-    // Console message count cap (1,000) across log/info/warn/error
+    // Console message count cap (1,000)
     let res_count = runner
         .run_code(
             r#"
-            console.info("start");
-            console.warn("mid", { a: 1 });
-            console.error("err");
+            console.log("start");
+            console.log("mid", { a: 1 });
+            console.log("err");
             for (let i = 0; i < 1200; i++) {
                 console.log("msg", i);
             }
@@ -493,7 +492,8 @@ async fn sandbox_enforces_console_1000_and_1mib_caps_and_100_metric_cap() {
     assert_eq!(res_bytes.script_error, None);
     let total_bytes: usize = res_bytes.log_messages.iter().map(String::len).sum();
     assert!(total_bytes <= MAX_LOG_BYTES);
-    assert_eq!(res_bytes.log_messages.len(), 5); // 5 * 200_000 = 1_000_000 <= 1_048_576, 6th = 1_200_000 dropped!
+    // VMRunner's console.log stops at 500,000 characters: 2 * 200,000 fit.
+    assert_eq!(res_bytes.log_messages.len(), 2);
 
     // Metrics cap (100) + name truncation + NaN rejection
     let res_metrics = runner
@@ -597,7 +597,10 @@ async fn sandbox_crypto_helpers_and_rfc6238_totp() -> Result<(), Box<dyn std::er
                 totpLen: totp.length,
             };
             "#,
-            SandboxOptions::default(),
+            SandboxOptions {
+                totp_provider: Some(Arc::new(DefaultTotpProvider)),
+                ..SandboxOptions::default()
+            },
         )
         .await;
     assert_eq!(res.script_error, None);
@@ -612,17 +615,17 @@ async fn sandbox_crypto_helpers_and_rfc6238_totp() -> Result<(), Box<dyn std::er
     assert_eq!(res.return_value["ri2Ok"], json!(true));
     assert_eq!(res.return_value["totpLen"], json!(6));
 
-    // Reject crypto.randomBytes > 1 MiB inside JS
+    // Reject crypto.randomBytes > 1,000,000 inside JS (VMRunner's limit)
     let big_rb = runner
         .run_code(
-            "return crypto.randomBytes(1048577);",
+            "return crypto.randomBytes(1000001);",
             SandboxOptions::default(),
         )
         .await;
-    assert!(big_rb
-        .script_error
-        .as_deref()
-        .is_some_and(|e| e.contains("exceeds maximum")));
+    assert_eq!(
+        big_rb.script_error.as_deref(),
+        Some("crypto.randomBytes size must be an integer between 0 and 1000000.")
+    );
 
     // Custom TotpProvider
     let custom_totp = runner
@@ -884,8 +887,9 @@ async fn sandbox_timers_cap_100_clear_timeout_deadline_cancel_and_custom_driver(
         .as_deref()
         .is_some_and(|e| e.contains("Too many concurrent timers")));
 
-    // Pending setTimeout past deadline is cancelled & returns Timeout
-    let timer_timeout = runner
+    // A setTimeout still pending when the script returns never fires, and
+    // the result does not wait for it (as in VMRunner).
+    let timer_pending = runner
         .run_code(
             "setTimeout(() => { console.log('never'); }, 500); return 'started';",
             SandboxOptions {
@@ -894,11 +898,9 @@ async fn sandbox_timers_cap_100_clear_timeout_deadline_cancel_and_custom_driver(
             },
         )
         .await;
-    assert!(timer_timeout
-        .script_error
-        .as_deref()
-        .is_some_and(|e| e.contains("timed out")));
-    assert!(timer_timeout.log_messages.is_empty());
+    assert_eq!(timer_pending.script_error, None);
+    assert_eq!(timer_pending.return_value, json!("started"));
+    assert!(timer_pending.log_messages.is_empty());
 
     // Custom ScriptEngineDriver pluggability (ADR-004 QuickJS/WASM driver interface)
     let wasm_runner = SandboxRunner::with_driver(Arc::new(FakeWasmDriver));

@@ -6,23 +6,29 @@
 
 mod common;
 
+use async_trait::async_trait;
 use axum::http::{Method, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use common::{api_key_headers, send, send_json, user_headers, TestResult};
 use ou_domain_platform::build_router;
 use ou_domain_platform::security_data::{
-    hash_blocklist_secret, md5_hex, BLOCKLIST_FEED_NOT_FOUND_MESSAGE, DATA_SOURCE_MAX_QUERY_LENGTH,
-    SELF_APPROVAL_REFUSED_MESSAGE,
+    hash_blocklist_secret, md5_hex, BLOCKLIST_FEED_CHALLENGE, BLOCKLIST_FEED_NOT_FOUND_MESSAGE,
+    BLOCKLIST_FEED_REALM, DATA_SOURCE_MAX_QUERY_LENGTH, SELF_APPROVAL_REFUSED_MESSAGE,
 };
 use ou_domain_platform::state::{
-    BlocklistFeedEntry, DashboardRecord, DataSourceRecord, PlatformDomainState, PlaybookRunStatus,
-    PlaybookStepResult, PlaybookStepTarget, SecurityBlocklistFeedRecord, SecurityCaseRecord,
-    SecurityPlaybookRunRecord,
+    BlocklistFeedEntry, CalendarFeedKind, CalendarFeedRecord, CalendarShiftEvent, DashboardRecord,
+    DataSourceRecord, FormFollowUpRecord, FormRecord, InMemoryDataSourceExecutor,
+    InMemoryHealthProbe, InMemoryImporterClient, InMemoryOAuthProvider, InMemoryPlatformStore,
+    PlatformConfig, PlatformDomainState, PlatformStore, PlaybookRunStatus, PlaybookStepResult,
+    PlaybookStepTarget, ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord,
+    SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
+    SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageRecord, StatusPageSubscriberRecord,
+    ToolImportRunRecord,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -148,6 +154,14 @@ async fn security_playbook_two_person_rule_target_narrowing_cas_and_undo() -> Te
         .await
         .ok_or("run missing")?;
     assert_eq!(stored.status, PlaybookRunStatus::Queued);
+    // Nothing is undone while the engine has the run; it ran and stopped.
+    state
+        .store
+        .upsert_playbook_run(SecurityPlaybookRunRecord {
+            status: PlaybookRunStatus::Completed,
+            ..stored
+        })
+        .await;
 
     let undo_ok = send_json(
         &router,
@@ -170,6 +184,10 @@ async fn security_playbook_two_person_rule_target_narrowing_cas_and_undo() -> Te
     )
     .await?;
     assert_eq!(undo_again.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        undo_again.json()?["message"],
+        "203.0.113.1 was already released: undone."
+    );
 
     // 5. Reject run
     let rej = send_json(
@@ -1957,7 +1975,7 @@ async fn custom_domain_form_invalid_json_and_playbook_validation_edges() -> Test
         .status,
         StatusCode::BAD_REQUEST
     );
-    // Undo missing step & missing target -> 404
+    // Undo missing step & missing target -> 400, as undoTarget answers them
     assert_eq!(
         send_json(
             &router,
@@ -1968,7 +1986,7 @@ async fn custom_domain_form_invalid_json_and_playbook_validation_edges() -> Test
         )
         .await?
         .status,
-        StatusCode::NOT_FOUND
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         send_json(
@@ -1980,7 +1998,7 @@ async fn custom_domain_form_invalid_json_and_playbook_validation_edges() -> Test
         )
         .await?
         .status,
-        StatusCode::NOT_FOUND
+        StatusCode::BAD_REQUEST
     );
     // Reject then check approval readout -> "Rejected"
     assert_eq!(
@@ -2033,6 +2051,949 @@ async fn custom_domain_form_invalid_json_and_playbook_validation_edges() -> Test
             .status,
             StatusCode::BAD_REQUEST
         );
+    }
+    Ok(())
+}
+
+fn dashboard(project_id: &str, description: &str) -> DashboardRecord {
+    DashboardRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.to_string(),
+        name: "Ops Board".to_string(),
+        description: description.to_string(),
+        custom_domain: None,
+        is_public: true,
+        is_archived: false,
+        master_password: None,
+        stored_promql_queries: BTreeMap::new(),
+        view_config: json!({}),
+        assets: BTreeMap::new(),
+    }
+}
+
+/// A dashboard no one can see answers PUBLIC_DASHBOARD_NOT_FOUND_MESSAGE,
+/// "Dashboard not found", on every route that looks one up.
+#[tokio::test]
+async fn a_missing_dashboard_is_not_found_in_nodes_words() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let mut archived = dashboard(&project_id, "");
+    archived.is_archived = true;
+    let archived_id = archived.id.clone();
+    state.store.upsert_dashboard(archived).await;
+    let router = build_router(Arc::clone(&state));
+    let nobody = Uuid::new_v4().to_string();
+    for id in [nobody.as_str(), archived_id.as_str()] {
+        let seo = send(
+            &router,
+            Method::GET,
+            &format!("/api/dashboard/seo/{id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(seo.status, StatusCode::NOT_FOUND, "{id}");
+        assert_eq!(seo.json()?["message"], "Dashboard not found", "{id}");
+        let unlock = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/dashboard/master-password/{id}"),
+            &[],
+            &json!({ "password": "x" }),
+        )
+        .await?;
+        assert_eq!(unlock.status, StatusCode::NOT_FOUND, "{id}");
+        assert_eq!(unlock.json()?["message"], "Dashboard not found", "{id}");
+    }
+    Ok(())
+}
+
+/// A public dashboard's llms.txt leaves out a blank description, and a
+/// host that is neither a status page nor a dashboard gets the 404 that
+/// tells crawlers not to index it.
+#[tokio::test]
+async fn llms_txt_for_a_bare_dashboard_and_an_unknown_host() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let bare = dashboard(&project_id, "   ");
+    let bare_id = bare.id.clone();
+    state.store.upsert_dashboard(bare).await;
+    let router = build_router(Arc::clone(&state));
+
+    let llms = send(
+        &router,
+        Method::GET,
+        &format!("/public-dashboard/{bare_id}/llms.txt"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(llms.status, StatusCode::OK);
+    assert_eq!(
+        llms.text()?,
+        format!("# Ops Board\n\nDashboard ID: {bare_id}\nStored PromQL Widgets: 0\n")
+    );
+
+    let unknown = send(
+        &router,
+        Method::GET,
+        "/llms.txt",
+        &[("host", "nowhere.example:8443")],
+        None,
+    )
+    .await?;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.header("x-robots-tag"), Some("noindex"));
+    assert_eq!(unknown.text()?, "Not found.");
+    Ok(())
+}
+
+/// Mattermost's authed routes and the topology routes are stubs that echo
+/// what they were sent (follow-ups: MattermostAPI, TopologyAPI).
+#[tokio::test]
+async fn the_mattermost_and_topology_stubs_echo_their_request() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(state);
+    let headers = api_key_headers(&project_id);
+
+    let connect = send_json(
+        &router,
+        Method::POST,
+        "/api/mattermost/connect",
+        &headers,
+        &json!({ "teamId": "team-1" }),
+    )
+    .await?;
+    assert_eq!(connect.status, StatusCode::OK);
+    assert_eq!(
+        connect.json()?,
+        json!({ "ok": true, "projectId": project_id, "payload": { "teamId": "team-1" } })
+    );
+
+    let map = send_json(
+        &router,
+        Method::POST,
+        "/api/telemetry/topology/service-map",
+        &headers,
+        &json!({ "window": "1h" }),
+    )
+    .await?;
+    assert_eq!(map.status, StatusCode::OK);
+    assert_eq!(
+        map.json()?,
+        json!({ "projectId": project_id, "nodes": [], "edges": [], "request": { "window": "1h" } })
+    );
+    Ok(())
+}
+
+fn contained_target(value: &str, state: &str) -> PlaybookStepTarget {
+    PlaybookStepTarget {
+        value: value.to_string(),
+        kind: "ip".to_string(),
+        state: state.to_string(),
+    }
+}
+
+/// A run of one step, started by "starter-alice", with two proposed targets.
+fn run_waiting(project_id: &str) -> SecurityPlaybookRunRecord {
+    SecurityPlaybookRunRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.to_string(),
+        security_case_id: None,
+        playbook_name: "Contain".to_string(),
+        status: PlaybookRunStatus::WaitingForApproval,
+        triggered_by_user_id: "starter-alice".to_string(),
+        current_step_index: 0,
+        step_results: vec![PlaybookStepResult {
+            step_id: "step-block".to_string(),
+            step_index: 0,
+            title: "Block".to_string(),
+            targets: vec![
+                contained_target("203.0.113.1", "Pending"),
+                contained_target("203.0.113.2", "Pending"),
+            ],
+            decision: None,
+            decided_by_user_id: None,
+            decision_comment: None,
+            kept_targets: vec![],
+        }],
+        version: 1,
+    }
+}
+
+/// An approval that names no targets - here with no body at all - keeps
+/// every target, as readTargetsBody's undefined does; a rejection needs no
+/// body either; an unknown run is RUN_NOT_FOUND_MESSAGE; and once approved
+/// the step's approval reads as Approved.
+#[tokio::test]
+async fn a_decision_without_a_body_and_on_a_run_that_is_not_there() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let approved = run_waiting(&project_id);
+    let approved_id = approved.id.clone();
+    let rejected = run_waiting(&project_id);
+    let rejected_id = rejected.id.clone();
+    state.store.upsert_playbook_run(approved).await;
+    state.store.upsert_playbook_run(rejected).await;
+    let router = build_router(Arc::clone(&state));
+    let bob = user_headers("approver-bob", &project_id);
+
+    let approve = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{approved_id}/approve"),
+        &bob,
+        None,
+    )
+    .await?;
+    assert_eq!(approve.status, StatusCode::OK);
+    assert_eq!(approve.json()?["decision"], "Approved");
+    let stored = state
+        .store
+        .get_playbook_run(&project_id, &approved_id)
+        .await
+        .ok_or("run missing")?;
+    assert_eq!(stored.status, PlaybookRunStatus::Queued);
+    let step = stored.step_results.first().ok_or("step missing")?;
+    assert_eq!(step.kept_targets, vec!["203.0.113.1", "203.0.113.2"]);
+    assert_eq!(step.decision_comment, None);
+
+    let readout = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{approved_id}/approval"),
+        &bob,
+        None,
+    )
+    .await?;
+    assert_eq!(readout.json()?["standing"], "Approved");
+
+    let reject = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{rejected_id}/reject"),
+        &bob,
+        None,
+    )
+    .await?;
+    assert_eq!(reject.status, StatusCode::OK);
+    assert_eq!(reject.json()?["decision"], "Rejected");
+
+    let nobody = Uuid::new_v4().to_string();
+    for decision in ["approve", "reject"] {
+        let missing = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/security-playbook-run/{nobody}/{decision}"),
+            &bob,
+            &json!({}),
+        )
+        .await?;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{decision}");
+        assert_eq!(missing.json()?["message"], "Playbook run not found.");
+    }
+    Ok(())
+}
+
+/// A run whose step to approve is missing is refused as decide() does:
+/// "The step waiting for approval is missing."
+#[tokio::test]
+async fn approving_a_run_whose_step_is_missing_is_refused_in_nodes_words() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let mut run = run_waiting(&project_id);
+    run.current_step_index = 1;
+    let run_id = run.id.clone();
+    state.store.upsert_playbook_run(run).await;
+    let router = build_router(state);
+    let missing_step = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_id}/approve"),
+        &user_headers("approver-bob", &project_id),
+        &json!({}),
+    )
+    .await?;
+    assert_eq!(missing_step.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        missing_step.json()?["message"],
+        "The step waiting for approval is missing."
+    );
+    Ok(())
+}
+
+/// A store whose playbook-run reads can be scripted: each read takes the
+/// next scripted answer before it reads the store, so a test can hand a
+/// handler a copy that is already out of date - what a decision or an undo
+/// that loses a race to another one reads.
+#[derive(Debug, Default)]
+struct ScriptedRunReads {
+    inner: InMemoryPlatformStore,
+    reads: parking_lot::Mutex<VecDeque<Option<SecurityPlaybookRunRecord>>>,
+}
+
+impl ScriptedRunReads {
+    fn script(&self, reads: impl IntoIterator<Item = Option<SecurityPlaybookRunRecord>>) {
+        self.reads.lock().extend(reads);
+    }
+}
+
+#[async_trait]
+impl PlatformStore for ScriptedRunReads {
+    async fn get_slo(&self, project_id: &str, slo_id: &str) -> Option<SloRecord> {
+        self.inner.get_slo(project_id, slo_id).await
+    }
+
+    async fn list_slos(&self, project_id: &str) -> Vec<SloRecord> {
+        self.inner.list_slos(project_id).await
+    }
+
+    async fn upsert_slo(&self, slo: SloRecord) {
+        self.inner.upsert_slo(slo).await
+    }
+
+    async fn list_burn_rate_rules(&self, slo_id: &str) -> Vec<SloBurnRateRuleRecord> {
+        self.inner.list_burn_rate_rules(slo_id).await
+    }
+
+    async fn add_burn_rate_rules(&self, rules: Vec<SloBurnRateRuleRecord>) {
+        self.inner.add_burn_rate_rules(rules).await
+    }
+
+    async fn list_policy_tiers(&self, slo_id: &str) -> Vec<SloErrorBudgetPolicyTierRecord> {
+        self.inner.list_policy_tiers(slo_id).await
+    }
+
+    async fn add_policy_tiers(&self, tiers: Vec<SloErrorBudgetPolicyTierRecord>) {
+        self.inner.add_policy_tiers(tiers).await
+    }
+
+    async fn find_status_page(&self, id_or_domain: &str) -> Option<StatusPageRecord> {
+        self.inner.find_status_page(id_or_domain).await
+    }
+
+    async fn upsert_status_page(&self, page: StatusPageRecord) {
+        self.inner.upsert_status_page(page).await
+    }
+
+    async fn get_subscriber(&self, subscriber_id: &str) -> Option<StatusPageSubscriberRecord> {
+        self.inner.get_subscriber(subscriber_id).await
+    }
+
+    async fn list_subscribers(&self, status_page_id: &str) -> Vec<StatusPageSubscriberRecord> {
+        self.inner.list_subscribers(status_page_id).await
+    }
+
+    async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord) {
+        self.inner.upsert_subscriber(subscriber).await
+    }
+
+    async fn get_scheduled_maintenance(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> Option<ScheduledMaintenanceRecord> {
+        self.inner.get_scheduled_maintenance(project_id, id).await
+    }
+
+    async fn list_scheduled_maintenances(
+        &self,
+        project_id: &str,
+    ) -> Vec<ScheduledMaintenanceRecord> {
+        self.inner.list_scheduled_maintenances(project_id).await
+    }
+
+    async fn upsert_scheduled_maintenance(&self, record: ScheduledMaintenanceRecord) {
+        self.inner.upsert_scheduled_maintenance(record).await
+    }
+
+    async fn set_monitors_paused(&self, monitor_ids: &[String], paused: bool) {
+        self.inner.set_monitors_paused(monitor_ids, paused).await
+    }
+
+    async fn paused_monitors(&self) -> HashSet<String> {
+        self.inner.paused_monitors().await
+    }
+
+    async fn find_form_by_share_key(&self, share_key: &str) -> Option<FormRecord> {
+        self.inner.find_form_by_share_key(share_key).await
+    }
+
+    async fn find_form_by_custom_domain(&self, domain: &str) -> Option<FormRecord> {
+        self.inner.find_form_by_custom_domain(domain).await
+    }
+
+    async fn get_form(&self, form_id: &str) -> Option<FormRecord> {
+        self.inner.get_form(form_id).await
+    }
+
+    async fn upsert_form(&self, form: FormRecord) {
+        self.inner.upsert_form(form).await
+    }
+
+    async fn get_follow_up(
+        &self,
+        record_type: &str,
+        record_id: &str,
+    ) -> Option<FormFollowUpRecord> {
+        self.inner.get_follow_up(record_type, record_id).await
+    }
+
+    async fn list_follow_ups_for_email(
+        &self,
+        form_id: &str,
+        email: &str,
+    ) -> Vec<FormFollowUpRecord> {
+        self.inner.list_follow_ups_for_email(form_id, email).await
+    }
+
+    async fn upsert_follow_up(&self, record: FormFollowUpRecord) {
+        self.inner.upsert_follow_up(record).await
+    }
+
+    async fn get_security_case(
+        &self,
+        project_id: &str,
+        case_id: &str,
+    ) -> Option<SecurityCaseRecord> {
+        self.inner.get_security_case(project_id, case_id).await
+    }
+
+    async fn list_security_cases(&self, project_id: &str) -> Vec<SecurityCaseRecord> {
+        self.inner.list_security_cases(project_id).await
+    }
+
+    async fn upsert_security_case(&self, record: SecurityCaseRecord) {
+        self.inner.upsert_security_case(record).await
+    }
+
+    async fn get_playbook_run(
+        &self,
+        project_id: &str,
+        run_id: &str,
+    ) -> Option<SecurityPlaybookRunRecord> {
+        let scripted = self.reads.lock().pop_front();
+        match scripted {
+            Some(read) => read,
+            None => self.inner.get_playbook_run(project_id, run_id).await,
+        }
+    }
+
+    async fn cas_playbook_run(
+        &self,
+        expected_version: u64,
+        expected_status: PlaybookRunStatus,
+        updated: SecurityPlaybookRunRecord,
+    ) -> bool {
+        self.inner
+            .cas_playbook_run(expected_version, expected_status, updated)
+            .await
+    }
+
+    async fn upsert_playbook_run(&self, record: SecurityPlaybookRunRecord) {
+        self.inner.upsert_playbook_run(record).await
+    }
+
+    async fn get_blocklist_feed(&self, feed_id: &str) -> Option<SecurityBlocklistFeedRecord> {
+        self.inner.get_blocklist_feed(feed_id).await
+    }
+
+    async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) {
+        self.inner.upsert_blocklist_feed(record).await
+    }
+
+    async fn record_blocklist_feed_fetch(&self, feed_id: &str, fetched_at: DateTime<Utc>) {
+        self.inner
+            .record_blocklist_feed_fetch(feed_id, fetched_at)
+            .await
+    }
+
+    async fn get_data_source(&self, project_id: &str, id: &str) -> Option<DataSourceRecord> {
+        self.inner.get_data_source(project_id, id).await
+    }
+
+    async fn upsert_data_source(&self, record: DataSourceRecord) {
+        self.inner.upsert_data_source(record).await
+    }
+
+    async fn find_dashboard(&self, id_or_domain: &str) -> Option<DashboardRecord> {
+        self.inner.find_dashboard(id_or_domain).await
+    }
+
+    async fn upsert_dashboard(&self, record: DashboardRecord) {
+        self.inner.upsert_dashboard(record).await
+    }
+
+    async fn find_calendar_feed_by_token_hash(
+        &self,
+        kind: CalendarFeedKind,
+        token_hash: &str,
+    ) -> Option<(CalendarFeedRecord, bool)> {
+        self.inner
+            .find_calendar_feed_by_token_hash(kind, token_hash)
+            .await
+    }
+
+    async fn find_calendar_feed_by_scope(
+        &self,
+        kind: CalendarFeedKind,
+        project_id: &str,
+        user_id: Option<&str>,
+        schedule_id: Option<&str>,
+    ) -> Option<CalendarFeedRecord> {
+        self.inner
+            .find_calendar_feed_by_scope(kind, project_id, user_id, schedule_id)
+            .await
+    }
+
+    async fn upsert_calendar_feed(&self, feed: CalendarFeedRecord) {
+        self.inner.upsert_calendar_feed(feed).await
+    }
+
+    async fn list_calendar_shifts(
+        &self,
+        project_id: &str,
+        user_id: Option<&str>,
+        schedule_id: Option<&str>,
+    ) -> Vec<CalendarShiftEvent> {
+        self.inner
+            .list_calendar_shifts(project_id, user_id, schedule_id)
+            .await
+    }
+
+    async fn set_calendar_shifts(&self, project_id: &str, shifts: Vec<CalendarShiftEvent>) {
+        self.inner.set_calendar_shifts(project_id, shifts).await
+    }
+
+    async fn find_short_link(&self, short_id: &str) -> Option<ShortLinkRecord> {
+        self.inner.find_short_link(short_id).await
+    }
+
+    async fn upsert_short_link(&self, record: ShortLinkRecord) {
+        self.inner.upsert_short_link(record).await
+    }
+
+    async fn delete_short_link(&self, short_id: &str) {
+        self.inner.delete_short_link(short_id).await
+    }
+
+    async fn list_tool_import_runs(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> Vec<ToolImportRunRecord> {
+        self.inner.list_tool_import_runs(project_id, limit).await
+    }
+
+    async fn get_tool_import_run(
+        &self,
+        project_id: &str,
+        run_id: &str,
+    ) -> Option<ToolImportRunRecord> {
+        self.inner.get_tool_import_run(project_id, run_id).await
+    }
+
+    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) {
+        self.inner.upsert_tool_import_run(record).await
+    }
+}
+
+fn state_over(store: Arc<ScriptedRunReads>) -> Arc<PlatformDomainState> {
+    Arc::new(PlatformDomainState::with_components(
+        PlatformConfig::default(),
+        store,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+        Arc::new(InMemoryImporterClient::default()),
+    ))
+}
+
+/// A decision that loses its compare-and-set to another decides nothing
+/// and is answered as decide() answers it: 400, "Somebody decided on this
+/// step a moment ago. Refresh to see what they chose."
+#[tokio::test]
+async fn a_decision_that_loses_the_race_is_refused_in_nodes_words() -> TestResult {
+    let store = Arc::new(ScriptedRunReads::default());
+    let state = state_over(Arc::clone(&store));
+    let project_id = Uuid::new_v4().to_string();
+    let run = run_waiting(&project_id);
+    let run_id = run.id.clone();
+    let mut stale = run.clone();
+    stale.version = 0;
+    state.store.upsert_playbook_run(run).await;
+    store.script([Some(stale)]);
+    let router = build_router(Arc::clone(&state));
+    let lost = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_id}/approve"),
+        &user_headers("approver-bob", &project_id),
+        &json!({}),
+    )
+    .await?;
+    assert_eq!(lost.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        lost.json()?["message"],
+        "Somebody decided on this step a moment ago. Refresh to see what they chose."
+    );
+    let stored = state
+        .store
+        .get_playbook_run(&project_id, &run_id)
+        .await
+        .ok_or("run missing")?;
+    assert_eq!(stored.status, PlaybookRunStatus::WaitingForApproval);
+    Ok(())
+}
+
+/// A run of one step that stopped, whose step contained "Host-A" and left
+/// "203.0.113.2" out.
+fn run_stopped(project_id: &str) -> SecurityPlaybookRunRecord {
+    let mut run = run_waiting(project_id);
+    run.status = PlaybookRunStatus::Completed;
+    run.step_results = vec![PlaybookStepResult {
+        step_id: "step-block".to_string(),
+        step_index: 0,
+        title: "Block".to_string(),
+        targets: vec![
+            contained_target("Host-A", "Contained"),
+            contained_target("203.0.113.2", "Skipped"),
+        ],
+        decision: Some("Approved".to_string()),
+        decided_by_user_id: Some("approver-bob".to_string()),
+        decision_comment: None,
+        kept_targets: vec!["Host-A".to_string()],
+    }];
+    run
+}
+
+async fn undo(
+    router: &axum::Router,
+    project_id: &str,
+    run_id: &str,
+    body: &Value,
+) -> TestResult<common::HttpResponse> {
+    send_json(
+        router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_id}/undo"),
+        &user_headers("approver-bob", project_id),
+        body,
+    )
+    .await
+}
+
+/// An undo is answered in the order and the words of undoTarget: the run
+/// first, then whether it stopped - a queued run has not - then the step,
+/// then the target, matched trimmed and in any case.
+#[tokio::test]
+async fn an_undo_is_answered_in_nodes_order_and_words() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let stopped = run_stopped(&project_id);
+    let stopped_id = stopped.id.clone();
+    let mut queued = run_stopped(&project_id);
+    queued.status = PlaybookRunStatus::Queued;
+    let queued_id = queued.id.clone();
+    state.store.upsert_playbook_run(stopped).await;
+    state.store.upsert_playbook_run(queued).await;
+    let router = build_router(Arc::clone(&state));
+
+    let refusals = [
+        (
+            Uuid::new_v4().to_string(),
+            json!({}),
+            StatusCode::NOT_FOUND,
+            "Playbook run not found.".to_string(),
+        ),
+        (
+            queued_id,
+            json!({ "stepId": "step-block", "value": "Host-A" }),
+            StatusCode::BAD_REQUEST,
+            "This run is still running. Undo a step once it has stopped.".to_string(),
+        ),
+        (
+            stopped_id.clone(),
+            json!({ "value": "Host-A" }),
+            StatusCode::BAD_REQUEST,
+            "That step is not part of this run.".to_string(),
+        ),
+        (
+            stopped_id.clone(),
+            json!({ "stepId": "step-block" }),
+            StatusCode::BAD_REQUEST,
+            "That user or host is not a target of this step.".to_string(),
+        ),
+        (
+            stopped_id.clone(),
+            json!({ "stepId": "step-block", "value": "198.51.100.9" }),
+            StatusCode::BAD_REQUEST,
+            "That user or host is not a target of this step.".to_string(),
+        ),
+        (
+            stopped_id.clone(),
+            json!({ "stepId": "step-block", "value": "203.0.113.2" }),
+            StatusCode::BAD_REQUEST,
+            "The step did not contain 203.0.113.2, so there is nothing of its to undo.".to_string(),
+        ),
+    ];
+    for (run_id, body, status, message) in refusals {
+        let refused = undo(&router, &project_id, &run_id, &body).await?;
+        assert_eq!(refused.status, status, "{body}");
+        assert_eq!(refused.json()?["message"], message.as_str(), "{body}");
+    }
+
+    let released = undo(
+        &router,
+        &project_id,
+        &stopped_id,
+        &json!({ "stepId": "step-block", "value": "  host-a " }),
+    )
+    .await?;
+    assert_eq!(released.status, StatusCode::OK);
+    assert_eq!(released.json()?["value"], "Host-A");
+    assert_eq!(released.json()?["state"], "Undone");
+    let stored = state
+        .store
+        .get_playbook_run(&project_id, &stopped_id)
+        .await
+        .ok_or("run missing")?;
+    let states: Vec<&str> = stored
+        .step_results
+        .iter()
+        .flat_map(|step| step.targets.iter().map(|t| t.state.as_str()))
+        .collect();
+    assert_eq!(states, vec!["Undone", "Skipped"]);
+    Ok(())
+}
+
+/// An undo whose write loses to another change is written again on a fresh
+/// read of the run, as writeUndone does; when the run is running again by
+/// then, or keeps changing for UNDO_WRITE_ATTEMPTS tries, it gives up in
+/// writeUndone's words.
+#[tokio::test]
+async fn an_undo_that_loses_the_race_is_written_again_or_given_up() -> TestResult {
+    let store = Arc::new(ScriptedRunReads::default());
+    let state = state_over(Arc::clone(&store));
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(Arc::clone(&state));
+    let body = json!({ "stepId": "step-block", "value": "Host-A" });
+    let gave_up = "Host-A was released in the product, but the run changed while it was: refresh to see the run, and check the product.";
+
+    // Out of date once, then written on the fresh read.
+    let run = run_stopped(&project_id);
+    let run_id = run.id.clone();
+    let mut stale = run.clone();
+    stale.version = 0;
+    state.store.upsert_playbook_run(run).await;
+    store.script([Some(stale.clone())]);
+    let retried = undo(&router, &project_id, &run_id, &body).await?;
+    assert_eq!(retried.status, StatusCode::OK);
+    assert_eq!(retried.json()?["state"], "Undone");
+
+    // Out of date, and running again on the fresh read.
+    let run = run_stopped(&project_id);
+    let run_id = run.id.clone();
+    let mut stale = run.clone();
+    stale.version = 0;
+    let mut running = run.clone();
+    running.status = PlaybookRunStatus::Running;
+    state.store.upsert_playbook_run(run).await;
+    store.script([Some(stale.clone()), Some(running)]);
+    let running_again = undo(&router, &project_id, &run_id, &body).await?;
+    assert_eq!(running_again.status, StatusCode::BAD_REQUEST);
+    assert_eq!(running_again.json()?["message"], gave_up);
+
+    // Out of date on every read.
+    store.script([Some(stale.clone()), Some(stale.clone()), Some(stale)]);
+    let kept_changing = undo(&router, &project_id, &run_id, &body).await?;
+    assert_eq!(kept_changing.status, StatusCode::BAD_REQUEST);
+    assert_eq!(kept_changing.json()?["message"], gave_up);
+    let stored = state
+        .store
+        .get_playbook_run(&project_id, &run_id)
+        .await
+        .ok_or("run missing")?;
+    let first = stored
+        .step_results
+        .first()
+        .and_then(|step| step.targets.first())
+        .ok_or("target missing")?;
+    assert_eq!(first.state, "Contained");
+    Ok(())
+}
+
+/// Evidence that is not there - in a project whose case holds other
+/// evidence, or asked for from another project - is answered with
+/// EVIDENCE_FILE_NOT_FOUND_MESSAGE, "Evidence not found".
+#[tokio::test]
+async fn evidence_that_is_not_there_is_not_found_in_nodes_words() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let mut evidence_files = BTreeMap::new();
+    evidence_files.insert(
+        "evidence-1".to_string(),
+        ("capture.pcap".to_string(), b"pcap".to_vec()),
+    );
+    state
+        .store
+        .upsert_security_case(SecurityCaseRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.clone(),
+            title: "Suspicious SSH".to_string(),
+            severity: "High".to_string(),
+            status: "Open".to_string(),
+            declared_incident_id: None,
+            ai_triage_status: "Idle".to_string(),
+            ai_response_status: "Idle".to_string(),
+            ai_response_actions: BTreeMap::new(),
+            evidence_files,
+            attached_events: vec![],
+        })
+        .await;
+    let router = build_router(state);
+    let headers = user_headers("analyst", &project_id);
+    let other_project = Uuid::new_v4().to_string();
+    for uri in [
+        format!("/api/security-case-evidence/file/{project_id}/evidence-2"),
+        format!("/api/security-case-evidence/file/{other_project}/evidence-1"),
+    ] {
+        let missing = send(&router, Method::GET, &uri, &headers, None).await?;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(missing.json()?["message"], "Evidence not found", "{uri}");
+    }
+    let found = send(
+        &router,
+        Method::GET,
+        &format!("/api/security-case-evidence/file/{project_id}/evidence-1"),
+        &headers,
+        None,
+    )
+    .await?;
+    assert_eq!(found.status, StatusCode::OK);
+    Ok(())
+}
+
+/// A feed asked for with an empty basic password is asked for its secret
+/// with the realm's Basic challenge; with comments on, an entry that has no
+/// comment is its address alone; and every answer carries the list's ETag.
+#[tokio::test]
+async fn a_blocklist_feed_without_its_secret_and_with_an_uncommented_entry() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let feed_id = Uuid::new_v4().to_string();
+    let secret = "uncommented-feed-secret-token-value";
+    state
+        .store
+        .upsert_blocklist_feed(SecurityBlocklistFeedRecord {
+            id: feed_id.clone(),
+            project_id: project_id.clone(),
+            name: "Edge".to_string(),
+            secret_hash: Some(hash_blocklist_secret(secret)),
+            previous_secret_hash: None,
+            previous_secret_expires_at: None,
+            source_ip_allowlist: vec![],
+            entries: vec![
+                BlocklistFeedEntry {
+                    address: "203.0.113.7".to_string(),
+                    is_ipv6: false,
+                    comment: None,
+                    active: true,
+                },
+                BlocklistFeedEntry {
+                    address: "203.0.113.8".to_string(),
+                    is_ipv6: false,
+                    comment: Some("Brute force".to_string()),
+                    active: true,
+                },
+            ],
+            protected_addresses: HashSet::new(),
+            protection_check_unavailable: false,
+            fetch_count: 0,
+            last_fetched_at: None,
+        })
+        .await;
+    let router = build_router(state);
+    let uri = format!("/api/blocklist-feed/{feed_id}/blocklist.txt?comments=1");
+
+    assert_eq!(
+        BLOCKLIST_FEED_CHALLENGE,
+        format!("Basic realm=\"{BLOCKLIST_FEED_REALM}\", charset=\"UTF-8\"")
+    );
+    let empty_password = format!("Basic {}", STANDARD.encode("fw:"));
+    let refused = send(
+        &router,
+        Method::GET,
+        &uri,
+        &[("authorization", &empty_password)],
+        None,
+    )
+    .await?;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        refused.header("www-authenticate"),
+        Some(BLOCKLIST_FEED_CHALLENGE)
+    );
+
+    let bearer = format!("Bearer {secret}");
+    let list = send(
+        &router,
+        Method::GET,
+        &uri,
+        &[("authorization", &bearer)],
+        None,
+    )
+    .await?;
+    assert_eq!(list.status, StatusCode::OK);
+    let etag = list.header("etag").ok_or("etag missing")?.to_string();
+    let body = list.text()?;
+    assert_eq!(body, "203.0.113.7\n# Brute force\n203.0.113.8\n");
+    assert_eq!(etag, format!("\"{}\"", md5_hex(&body)));
+
+    let head = send(
+        &router,
+        Method::HEAD,
+        &uri,
+        &[("authorization", &bearer)],
+        None,
+    )
+    .await?;
+    assert_eq!(head.status, StatusCode::OK);
+    assert_eq!(head.header("etag"), Some(etag.as_str()));
+    let unchanged = send(
+        &router,
+        Method::GET,
+        &uri,
+        &[("authorization", &bearer), ("if-none-match", &etag)],
+        None,
+    )
+    .await?;
+    assert_eq!(unchanged.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(unchanged.header("etag"), Some(etag.as_str()));
+    Ok(())
+}
+
+/// Detection-rule actions, a case's side routes and the generic security
+/// routes are stubs that echo the JSON they were sent (follow-ups:
+/// DetectionRuleAPI, SecurityCaseAPI, SecurityAutomaticResponsePolicyAPI).
+#[tokio::test]
+async fn the_security_stubs_echo_their_request() -> TestResult {
+    let router = build_router(Arc::new(PlatformDomainState::in_memory()));
+    let project_id = Uuid::new_v4().to_string();
+    let headers = api_key_headers(&project_id);
+    let sent = json!({ "query": "failed logins" });
+    for (uri, key) in [
+        ("/api/detection-rule/draft-with-ai", "input"),
+        ("/api/security-case/entity-activity", "payload"),
+        (
+            "/api/security-automatic-response-policy/overview",
+            "payload",
+        ),
+    ] {
+        let echoed = send_json(&router, Method::POST, uri, &headers, &sent).await?;
+        assert_eq!(echoed.status, StatusCode::OK, "{uri}");
+        assert_eq!(echoed.json()?[key], sent, "{uri}");
     }
     Ok(())
 }

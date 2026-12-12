@@ -2479,6 +2479,7 @@ name = "ou-jobs"
 version = "18.7.0"
 dependencies = [
  "chrono",
+ "ou-testkit",
  "serde",
  "serde_json",
  "sqlx",
@@ -2817,7 +2818,9 @@ dependencies = [
  "http-body-util",
  "ou-cache",
  "ou-config",
+ "ou-db-pg",
  "ou-jobs",
+ "ou-testkit",
  "parking_lot",
  "serde",
  "serde_json",
@@ -2826,7 +2829,6 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
- "tracing-subscriber",
  "uuid",
 ]
 

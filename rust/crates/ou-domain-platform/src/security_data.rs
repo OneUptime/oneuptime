@@ -8,7 +8,7 @@
 
 use crate::state::{
     BlocklistFeedEntry, DataSourceQueryRequest, PlatformDomainState, PlaybookRunStatus,
-    SecurityBlocklistFeedRecord, SecurityPlaybookRunRecord,
+    PlaybookStepTarget, SecurityBlocklistFeedRecord, SecurityPlaybookRunRecord,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
@@ -50,6 +50,11 @@ pub const BLOCKLIST_FEED_ALLOWED_METHODS: &str = "GET, HEAD, OPTIONS";
 pub const BLOCKLIST_FEED_NOT_FOUND_MESSAGE: &str = "Not found.";
 /// HTTP Basic auth realm for blocklist feeds.
 pub const BLOCKLIST_FEED_REALM: &str = "OneUptime blocklist feed";
+/// The Basic challenge a feed asked for without its secret answers with:
+/// `Basic realm="<BLOCKLIST_FEED_REALM>", charset="UTF-8"`, as
+/// SecurityBlocklistFeedAPI sends it.
+pub const BLOCKLIST_FEED_CHALLENGE: &str =
+    "Basic realm=\"OneUptime blocklist feed\", charset=\"UTF-8\"";
 /// Retry-After seconds when protected-address lookup is unavailable.
 pub const BLOCKLIST_FEED_RETRY_AFTER_SECS: u64 = 60;
 /// Rotation grace period for the replaced blocklist feed secret (24 hours).
@@ -210,11 +215,11 @@ fn extract_blocklist_auth_secret(headers: &HeaderMap) -> Option<String> {
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .map(str::trim)?;
+    // `raw` is trimmed, so what follows its first space ends in something
+    // that is not a space: the value is never empty, as Node's `if (!value)`
+    // never finds it either.
     let (scheme, value) = raw.split_once(' ')?;
     let val = value.trim();
-    if val.is_empty() {
-        return None;
-    }
     if scheme.eq_ignore_ascii_case("bearer") {
         return Some(val.to_string());
     }
@@ -936,9 +941,7 @@ async fn security_case_evidence_file(
 ) -> Result<Response, PlatformError> {
     let (_principal, caller_project) = assert_authenticated_project_principal(&headers)?;
     if caller_project != project_id {
-        return Err(PlatformError::NotFound(
-            "Evidence file not found.".to_string(),
-        ));
+        return Err(PlatformError::NotFound("Evidence not found".to_string()));
     }
     for case in state.store.list_security_cases(&project_id).await {
         if let Some((_file_name, bytes)) = case.evidence_files.get(&evidence_id) {
@@ -963,9 +966,7 @@ async fn security_case_evidence_file(
                 .into_response());
         }
     }
-    Err(PlatformError::NotFound(
-        "Evidence file not found.".to_string(),
-    ))
+    Err(PlatformError::NotFound("Evidence not found".to_string()))
 }
 
 async fn security_case_evidence_add_events(
@@ -1079,10 +1080,9 @@ async fn decide_playbook_run(
 
     let expected_version = run.version;
     let step_idx = run.current_step_index;
-    let step = run
-        .step_results
-        .get_mut(step_idx)
-        .ok_or_else(|| PlatformError::BadData("Active playbook step not found.".to_string()))?;
+    let step = run.step_results.get_mut(step_idx).ok_or_else(|| {
+        PlatformError::BadData("The step waiting for approval is missing.".to_string())
+    })?;
 
     if approved {
         // Target narrowing ONLY: approver may leave targets out, NEVER add new ones!
@@ -1154,8 +1154,8 @@ async fn decide_playbook_run(
         )
         .await;
     if !swapped {
-        return Err(PlatformError::Conflict(
-            "This run is not waiting for an approval: somebody may have decided already."
+        return Err(PlatformError::BadData(
+            "Somebody decided on this step a moment ago. Refresh to see what they chose."
                 .to_string(),
         ));
     }
@@ -1196,6 +1196,25 @@ async fn playbook_run_approval_readout(
     })))
 }
 
+/// How many times an undo is written before it gives up on a run that keeps
+/// changing, as SecurityPlaybookRunDecision's UNDO_WRITE_ATTEMPTS.
+const UNDO_WRITE_ATTEMPTS: usize = 3;
+
+/// A run the engine has queued or is running: nothing of it may be undone.
+fn is_in_flight(status: PlaybookRunStatus) -> bool {
+    matches!(
+        status,
+        PlaybookRunStatus::Queued | PlaybookRunStatus::Running
+    )
+}
+
+/// Marks one contained target of a run's step Undone, in the order and the
+/// words of SecurityPlaybookRunDecision.undoTarget: the run, then whether it
+/// has stopped, then the step, then the target - matched as
+/// securityEntityKey matches it, trimmed and lower-cased. What a step did is
+/// not taken back in any product here (no engine is ported), so there is
+/// no undo action to look up or run; the write is retried on a fresh read
+/// as writeUndone retries it.
 async fn playbook_run_undo(
     State(state): State<Arc<PlatformDomainState>>,
     headers: HeaderMap,
@@ -1205,69 +1224,85 @@ async fn playbook_run_undo(
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     assert_can_write(&principal)?;
 
-    let step_id = body
-        .get("stepId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("stepId is required.".to_string()))?;
-    let target_value = body
+    // As SecurityPlaybookRunAPI reads them: a field that is not a string is "".
+    let step_id = body.get("stepId").and_then(Value::as_str).unwrap_or("");
+    let wanted = body
         .get("value")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("value is required.".to_string()))?;
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let is_wanted = |target: &PlaybookStepTarget| target.value.trim().to_lowercase() == wanted;
 
-    let mut run = state
+    let run = state
         .store
         .get_playbook_run(&project_id, &run_id)
         .await
         .ok_or_else(|| PlatformError::NotFound("Playbook run not found.".to_string()))?;
-
-    if run.status == PlaybookRunStatus::Running {
+    if is_in_flight(run.status) {
         return Err(PlatformError::BadData(
-            "Wait until the playbook run finishes before undoing a contained target.".to_string(),
+            "This run is still running. Undo a step once it has stopped.".to_string(),
         ));
     }
-
-    let step = run
+    let (step_index, step) = run
         .step_results
-        .iter_mut()
-        .find(|s| s.step_id == step_id)
-        .ok_or_else(|| PlatformError::NotFound("Playbook step not found.".to_string()))?;
-
+        .iter()
+        .enumerate()
+        .find(|(_, step)| step.step_id == step_id)
+        .ok_or_else(|| PlatformError::BadData("That step is not part of this run.".to_string()))?;
     let target = step
         .targets
-        .iter_mut()
-        .find(|t| t.value == target_value)
-        .ok_or_else(|| PlatformError::NotFound("Target not found on playbook step.".to_string()))?;
-
+        .iter()
+        .find(|target| is_wanted(target))
+        .filter(|_| !wanted.is_empty())
+        .ok_or_else(|| {
+            PlatformError::BadData("That user or host is not a target of this step.".to_string())
+        })?;
+    if target.state == "Undone" {
+        return Err(PlatformError::BadData(format!(
+            "{} was already released: undone.",
+            target.value
+        )));
+    }
     if target.state != "Contained" {
         return Err(PlatformError::BadData(format!(
-            "Target \"{target_value}\" is not currently contained (state: {}).",
-            target.state
+            "The step did not contain {}, so there is nothing of its to undo.",
+            target.value
         )));
     }
 
-    target.state = "Undone".to_string();
-    let expected_version = run.version;
-    let expected_status = run.status;
-    let swapped = state
-        .store
-        .cas_playbook_run(expected_version, expected_status, run)
-        .await;
-    if !swapped {
-        return Err(PlatformError::Conflict(
-            "Playbook run changed concurrently during undo.".to_string(),
-        ));
+    let released = target.value.clone();
+    let mut read = Some(run);
+    for _ in 0..UNDO_WRITE_ATTEMPTS {
+        let Some(mut current) = read.filter(|run| !is_in_flight(run.status)) else {
+            break;
+        };
+        let (expected_version, expected_status) = (current.version, current.status);
+        let targets = current
+            .step_results
+            .get_mut(step_index)
+            .into_iter()
+            .flat_map(|step| step.targets.iter_mut());
+        for target in targets.filter(|target| is_wanted(target)) {
+            target.state = "Undone".to_string();
+        }
+        if state
+            .store
+            .cas_playbook_run(expected_version, expected_status, current)
+            .await
+        {
+            return Ok(Json(json!({
+                "runId": run_id,
+                "stepId": step_id,
+                "value": released,
+                "state": "Undone",
+            })));
+        }
+        read = state.store.get_playbook_run(&project_id, &run_id).await;
     }
-
-    Ok(Json(json!({
-        "runId": run_id,
-        "stepId": step_id,
-        "value": target_value,
-        "state": "Undone",
-    })))
+    Err(PlatformError::BadData(format!(
+        "{released} was released in the product, but the run changed while it was: refresh to see the run, and check the product."
+    )))
 }
 
 async fn playbook_run_block_address(
@@ -1631,9 +1666,6 @@ async fn handle_blocklist_feed_fetch(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
-    if let Ok(etag_val) = HeaderValue::from_str(&etag) {
-        resp_headers.insert(header::ETAG, etag_val);
-    }
     resp_headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-cache"),
@@ -1652,15 +1684,17 @@ async fn handle_blocklist_feed_fetch(
         state.store.record_blocklist_feed_fetch(&feed.id, now).await;
     }
 
+    // A quoted MD5: always a header value.
+    let etag_header = [(header::ETAG, etag.clone())];
     if if_none_match_matches(headers, &etag) {
-        return (StatusCode::NOT_MODIFIED, resp_headers).into_response();
+        return (StatusCode::NOT_MODIFIED, resp_headers, etag_header, ()).into_response();
     }
 
     if is_head {
-        return (StatusCode::OK, resp_headers).into_response();
+        return (StatusCode::OK, resp_headers, etag_header, ()).into_response();
     }
 
-    (StatusCode::OK, resp_headers, body).into_response()
+    (StatusCode::OK, resp_headers, etag_header, body).into_response()
 }
 
 fn blocklist_401_response() -> Response {
@@ -1668,11 +1702,10 @@ fn blocklist_401_response() -> Response {
         "This feed needs its secret: send it as the password of basic auth, as a bearer token, or in the feed's URL.".to_string(),
     )
     .into_response();
-    if let Ok(val) = HeaderValue::from_str(&format!(
-        "Basic realm=\"{BLOCKLIST_FEED_REALM}\", charset=\"UTF-8\""
-    )) {
-        resp.headers_mut().insert(header::WWW_AUTHENTICATE, val);
-    }
+    resp.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        HeaderValue::from_static(BLOCKLIST_FEED_CHALLENGE),
+    );
     resp
 }
 

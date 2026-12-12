@@ -139,10 +139,7 @@ fn all_13_queues_metadata_policies_and_audit_log_retention() {
 
 #[test]
 fn worker_queues_grammar_roles_exclusions_and_unknown_tokens() {
-    let _ = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(std::io::sink)
-        .try_init();
+    ou_testkit::trace_everything();
 
     assert!(is_critical_worker_role(Some("critical-worker")));
     assert!(is_critical_worker_role(Some("  CRITICAL-WORKER  ")));
@@ -259,7 +256,7 @@ fn delayed_split_metric_job_name_and_worker_config_env() {
         "IncidentSla:CheckSlaBreaches"
     );
     assert_eq!(metric_job_name(QueueName::Worker, None), "unknown");
-    assert_eq!(metric_job_name(QueueName::Worker, Some("   ")), "unknown");
+    assert_eq!(metric_job_name(QueueName::Worker, Some("")), "unknown");
 
     // WorkerConfig parsing from EnvSource
     let env = EnvSource::from_pairs([
@@ -290,6 +287,13 @@ fn delayed_split_metric_job_name_and_worker_config_env() {
     assert_eq!(cfg.concurrency_for(QueueName::Runbook), 25); // fell back on invalid int
     assert_eq!(cfg.concurrency_for(QueueName::MarketingEvent), 10);
     assert_eq!(cfg.warnings.len(), 1);
+    // A queue the configuration has no number for runs at its policy's default.
+    let mut unconfigured = cfg.clone();
+    unconfigured.concurrencies.remove(&QueueName::Telemetry);
+    assert_eq!(
+        unconfigured.concurrency_for(QueueName::Telemetry),
+        QueueName::Telemetry.policy().default_concurrency
+    );
 
     // Community override beats IS_ENTERPRISE_EDITION
     let comm_env = EnvSource::from_pairs([
@@ -301,4 +305,36 @@ fn delayed_split_metric_job_name_and_worker_config_env() {
     // Auto edition respects IS_ENTERPRISE_EDITION
     let auto_ee = EnvSource::from_pairs([("IS_ENTERPRISE_EDITION", "true")]);
     assert!(WorkerConfig::from_env(&auto_ee).ee_enabled);
+}
+
+/// `QueueWorker.getMetricJobName`: `rawJobName || "unknown"`, then the two
+/// anchored, hyphenated UUID patterns. Nothing is trimmed, and a UUID written
+/// any other way is a name like any other.
+#[test]
+fn metric_job_name_is_nodes() {
+    // A name is kept as it is, spaces and all: only an empty one is unknown.
+    assert_eq!(metric_job_name(QueueName::Worker, Some("   ")), "   ");
+    assert_eq!(
+        metric_job_name(QueueName::Worker, Some(" Job:Spaced ")),
+        " Job:Spaced "
+    );
+    // Upper case is still a UUID (Node's patterns are case-insensitive).
+    assert_eq!(
+        metric_job_name(
+            QueueName::Workflow,
+            Some("550E8400-E29B-41D4-A716-446655440000-resume")
+        ),
+        "ResumeWorkflow"
+    );
+    for kept in [
+        // No hyphens, braces, a URN: uuid parses them, Node's patterns do not.
+        "550e8400e29b41d4a716446655440000",
+        "{550e8400-e29b-41d4-a716-446655440000}",
+        "urn:uuid:550e8400-e29b-41d4-a716-446655440000",
+        "550e8400e29b41d4a716446655440000-resume",
+        // A resume of something that is not a UUID.
+        "Job:Alpha-resume",
+    ] {
+        assert_eq!(metric_job_name(QueueName::Workflow, Some(kept)), kept);
+    }
 }

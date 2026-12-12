@@ -14,7 +14,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
+use chrono::{
+    DateTime, Datelike, Days, Duration, FixedOffset, LocalResult, Months, NaiveDate, NaiveDateTime,
+    NaiveTime, Offset, TimeZone, Utc,
+};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -514,59 +517,53 @@ pub fn settled_request_step_end(now: DateTime<Utc>) -> DateTime<Utc> {
     floor_to_request_step(now - Duration::minutes(SLO_REQUEST_SETTLE_MINUTES))
 }
 
-/// Plans 5-minute `SloHistory` forward + restatement + 6-hour backfill counting windows.
+/// Plans 5-minute `SloHistory` forward + restatement + 6-hour backfill
+/// counting windows, as `planRequestCounting` does: counting starts over
+/// when it is not the same counting as before (`is_same_counting` false),
+/// when nothing was counted, when the saved range is inverted, when its end
+/// is ahead of the newest settled step (a clock that went back) or more
+/// than a chunk behind it. A restart counts the last chunk, never starting
+/// past the settled end; otherwise the steps that settled since are counted,
+/// with the last few restated, never before the first counted step.
 pub fn plan_request_counting(
     now: DateTime<Utc>,
     window_start: DateTime<Utc>,
     first_accumulated_start: Option<DateTime<Utc>>,
     last_accumulated_end: Option<DateTime<Utc>>,
+    is_same_counting: bool,
 ) -> RequestCountingPlan {
     let settled_end = settled_request_step_end(now);
     let chunk = Duration::minutes(SLO_REQUEST_COUNT_CHUNK_MINUTES);
-    let step = Duration::minutes(SLO_REQUEST_STEP_MINUTES);
     let restate = Duration::minutes(SLO_REQUEST_RESTATE_STEPS * SLO_REQUEST_STEP_MINUTES);
-    let target_start = floor_to_request_step(window_start);
+    let needed_from = floor_to_request_step(window_start);
 
-    let needs_restart = match (first_accumulated_start, last_accumulated_end) {
-        (Some(_), Some(last_end)) => (settled_end - last_end) > chunk,
-        _ => true,
+    let saved = first_accumulated_start
+        .zip(last_accumulated_end)
+        .filter(|(first, last)| {
+            is_same_counting
+                && first <= last
+                && *last <= settled_end
+                && settled_end - *last <= chunk
+        });
+
+    let (forward, first, last, is_restart) = match saved {
+        None => {
+            let first = needed_from.max(settled_end - chunk).min(settled_end);
+            let forward = (first < settled_end).then_some((first, settled_end));
+            (forward, first, settled_end, true)
+        }
+        Some((first, last)) => {
+            let forward = (last < settled_end).then(|| (first.max(last - restate), settled_end));
+            (forward, first, last.max(settled_end), false)
+        }
     };
-
-    if needs_restart {
-        let forward_start = (settled_end - chunk).max(target_start);
-        let forward = if settled_end > forward_start {
-            Some((forward_start, settled_end))
-        } else {
-            None
-        };
-        let backfill = build_backfill_chunks(forward_start, target_start, chunk);
-        return RequestCountingPlan {
-            forward,
-            backfill,
-            first_accumulated_bucket_start_at: forward_start,
-            last_accumulated_bucket_end_at: settled_end,
-            is_restart: true,
-        };
-    }
-
-    let first_start = first_accumulated_start.unwrap_or(settled_end);
-    let last_end = last_accumulated_end.unwrap_or(settled_end);
-
-    let forward = if settled_end >= last_end + step {
-        let from = (last_end - restate).max(target_start);
-        Some((from, settled_end))
-    } else {
-        None
-    };
-
-    let backfill = build_backfill_chunks(first_start, target_start, chunk);
 
     RequestCountingPlan {
         forward,
-        backfill,
-        first_accumulated_bucket_start_at: first_start,
-        last_accumulated_bucket_end_at: settled_end.max(last_end),
-        is_restart: false,
+        backfill: build_backfill_chunks(first, needed_from, chunk),
+        first_accumulated_bucket_start_at: first,
+        last_accumulated_bucket_end_at: last,
+        is_restart,
     }
 }
 
@@ -715,7 +712,10 @@ fn validate_metric_filter(filter: &str) -> Result<(), PlatformError> {
     Ok(())
 }
 
-/// Evaluates whether a series' attributes match a simple `@key:pred` metric search filter.
+/// Evaluates whether a series' attributes match a simple `@key:pred` metric
+/// search filter. A term that is not `@key:pred` - which
+/// `validate_metric_filter` refuses, as Node's parseSloMetricSearch refuses
+/// free text, so no saved filter has one - matches nothing.
 pub fn matches_metric_filter(attributes: &BTreeMap<String, String>, filter: &str) -> bool {
     for raw_term in filter.split_whitespace() {
         let (negated, term) = match raw_term.strip_prefix('-') {
@@ -840,36 +840,86 @@ pub fn rolling_compliance_window(
     (now - Duration::days(days), now)
 }
 
-/// Resolves a `CalendarMonth` compliance window in an IANA timezone (default `"UTC"`),
-/// returning exact `total_seconds_in_full_period` including DST transitions (±3600s).
+/// Looks a timezone up as moment-timezone's `Moment.tz.zone` does: in any
+/// case, with `_` and `/` read alike.
+fn find_zone(name: &str) -> Option<Tz> {
+    let normalize = |text: &str| text.to_lowercase().replace('/', "_");
+    let wanted = normalize(name);
+    chrono_tz::TZ_VARIANTS
+        .iter()
+        .copied()
+        .find(|zone| normalize(zone.name()) == wanted)
+}
+
+/// A wall time in `tz` as moment-timezone reads one when a moment is moved
+/// to it: an ambiguous time keeps the offset the moment had (`kept`) when it
+/// is one of the two, else - or for a moment made from the wall time
+/// alone - takes the earlier; a time a DST gap skips is
+/// read with the offset in force before the gap, which moves it forward by
+/// the gap's length (00:00 on a day that starts at 01:00 is 01:00).
+fn resolve_wall_time(tz: Tz, wall: NaiveDateTime, kept: Option<FixedOffset>) -> DateTime<Tz> {
+    match tz.from_local_datetime(&wall) {
+        LocalResult::Single(at) => at,
+        LocalResult::Ambiguous(earlier, later) => {
+            if Some(later.offset().fix()) == kept {
+                later
+            } else {
+                earlier
+            }
+        }
+        LocalResult::None => {
+            let day_before = wall.checked_sub_signed(Duration::days(1)).unwrap_or(wall);
+            let before_gap = tz.offset_from_utc_datetime(&day_before).fix();
+            let instant = wall
+                .checked_sub_signed(Duration::seconds(i64::from(before_gap.local_minus_utc())))
+                .unwrap_or(wall);
+            Utc.from_utc_datetime(&instant).with_timezone(&tz)
+        }
+    }
+}
+
+/// `Moment.tz(at, tz).startOf("month")`.
+fn month_start(tz: Tz, at: DateTime<Utc>) -> DateTime<Tz> {
+    let local = at.with_timezone(&tz);
+    let first_day = local
+        .date_naive()
+        .checked_sub_days(Days::new(u64::from(local.day0())))
+        .unwrap_or(local.date_naive());
+    resolve_wall_time(
+        tz,
+        first_day.and_time(NaiveTime::MIN),
+        Some(local.offset().fix()),
+    )
+}
+
+/// `moment.clone().add(months, "months")`: the same wall time that many
+/// months on, or None past the end of time.
+fn add_months(at: DateTime<Tz>, months: u32) -> Option<DateTime<Tz>> {
+    let wall = at.naive_local().checked_add_months(Months::new(months))?;
+    Some(resolve_wall_time(
+        at.timezone(),
+        wall,
+        Some(at.offset().fix()),
+    ))
+}
+
+/// Resolves a `CalendarMonth` compliance window as
+/// `SloUtil.getCalendarMonthWindow` does: in the SLO's timezone - none, or
+/// an empty name, is UTC; any other is looked up as moment-timezone looks
+/// it up, untrimmed - from the start of the month `at` is in to the same
+/// wall time a month later, so `total_seconds_in_full_period` is the real
+/// length of the month, DST included (+-3600s). A month whose midnight a
+/// DST gap skips starts when the day does, as moment's does. A month that
+/// ends past the end of time (chrono's, not JavaScript's) is refused.
 pub fn calendar_month_window(
     timezone: Option<&str>,
     at: DateTime<Utc>,
 ) -> Result<CalendarMonthWindow, PlatformError> {
-    let tz_name = timezone
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("UTC");
-    let tz: Tz = tz_name
-        .parse()
-        .map_err(|_| PlatformError::BadData(format!("Unknown timezone: {tz_name}")))?;
-
-    let local = at.with_timezone(&tz);
-    let year = local.year();
-    let month = local.month();
-    let (next_year, next_month) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
-
-    let start_local = tz
-        .with_ymd_and_hms(year, month, 1, 0, 0, 0)
-        .earliest()
-        .ok_or_else(|| PlatformError::BadData(format!("Invalid month start in {tz_name}")))?;
-    let end_local = tz
-        .with_ymd_and_hms(next_year, next_month, 1, 0, 0, 0)
-        .earliest()
+    let tz_name = timezone.filter(|name| !name.is_empty()).unwrap_or("UTC");
+    let tz = find_zone(tz_name)
+        .ok_or_else(|| PlatformError::BadData(format!("Unknown timezone: {tz_name}")))?;
+    let start_local = month_start(tz, at);
+    let end_local = add_months(start_local, 1)
         .ok_or_else(|| PlatformError::BadData(format!("Invalid month end in {tz_name}")))?;
 
     let start_date = start_local.with_timezone(&Utc);
@@ -1064,10 +1114,12 @@ pub fn compute_slo_policy_tier<'a>(
             t.threshold_percentage.is_finite() && (0.0..=100.0).contains(&t.threshold_percentage)
         })
         .collect();
+    // sortSloPolicyTiers: by threshold, then by id trimmed and lower-cased.
+    let normalized_id = |tier: &SloErrorBudgetPolicyTierRecord| tier.id.trim().to_lowercase();
     sorted.sort_by(|a, b| {
         a.threshold_percentage
             .total_cmp(&b.threshold_percentage)
-            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| normalized_id(a).cmp(&normalized_id(b)))
     });
 
     let current_tier = current_tier_id.and_then(|cid| {
@@ -1538,22 +1590,12 @@ async fn release_check_handler(
         "checkedAt": now.to_rfc3339(),
     });
 
+    // `payload` is an object literal, so indexing it inserts.
     if slo.sli_type.is_event_sli() {
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert(
-                "goodRequestCount".to_string(),
-                json!(measurement.good_request_count.unwrap_or(0)),
-            );
-            obj.insert(
-                "totalRequestCount".to_string(),
-                json!(measurement.total_request_count.unwrap_or(0)),
-            );
-            obj.insert(
-                "minimumRequestCount".to_string(),
-                json!(options.minimum_request_count),
-            );
-            obj.insert("serviceVersion".to_string(), json!(options.service_version));
-        }
+        payload["goodRequestCount"] = json!(measurement.good_request_count.unwrap_or(0));
+        payload["totalRequestCount"] = json!(measurement.total_request_count.unwrap_or(0));
+        payload["minimumRequestCount"] = json!(options.minimum_request_count);
+        payload["serviceVersion"] = json!(options.service_version);
     }
 
     if options.fail_with_status_code && !decision.is_safe_to_continue {
@@ -1612,6 +1654,85 @@ fn measure_slo_window(
     }
 }
 
+/// The months a monthly report asks for, as `parseSloMonthlyReportPeriod`
+/// reads its query: the last `months` (1 to 24, the current one included),
+/// or one calendar `year` from 2000 to the year after this one (in UTC); the
+/// last 12 months when neither is given.
+#[derive(Debug, Clone, Copy)]
+enum ReportPeriod {
+    LastMonths(u32),
+    Year(i32),
+}
+
+const REPORT_MONTHS_MESSAGE: &str = "The months option must be a whole number from 1 to 24: how many months the report covers, ending with the current month.";
+const REPORT_YEAR_MESSAGE: &str =
+    "The year option must be a calendar year from 2000 to this year, such as 2025.";
+const REPORT_BOTH_MESSAGE: &str = "Ask for either months or year, not both: months covers the last few months, and year one calendar year.";
+
+fn parse_report_period(
+    query: &HashMap<String, String>,
+    now: DateTime<Utc>,
+) -> Result<ReportPeriod, PlatformError> {
+    // readWholeNumber: digits, with spaces around them allowed.
+    let whole_number = |value: &String| value.trim().parse::<u64>().ok();
+    let given = |key: &str| query.get(key).filter(|value| !value.is_empty());
+    match (given("months"), given("year")) {
+        (Some(_), Some(_)) => Err(PlatformError::BadData(REPORT_BOTH_MESSAGE.to_string())),
+        (None, Some(year)) => whole_number(year)
+            .and_then(|year| i32::try_from(year).ok())
+            .filter(|year| (2000..=now.year() + 1).contains(year))
+            .map(ReportPeriod::Year)
+            .ok_or_else(|| PlatformError::BadData(REPORT_YEAR_MESSAGE.to_string())),
+        (Some(months), None) => whole_number(months)
+            .and_then(|months| u32::try_from(months).ok())
+            .filter(|months| (1..=24).contains(months))
+            .map(ReportPeriod::LastMonths)
+            .ok_or_else(|| PlatformError::BadData(REPORT_MONTHS_MESSAGE.to_string())),
+        (None, None) => Ok(ReportPeriod::LastMonths(12)),
+    }
+}
+
+/// The zone a report's months are cut in, as `getSloMonthlyReportTimezone`:
+/// the SLO's own, trimmed, or UTC when it has none or names one that is not
+/// known.
+fn report_timezone(timezone: Option<&str>) -> Tz {
+    find_zone(timezone.unwrap_or("").trim()).unwrap_or(Tz::UTC)
+}
+
+/// A report's months, oldest first, as `getSloReportMonths` lists them: from
+/// the first month of the period, each a month of wall time after the one
+/// before, up to the month `now` is in - a month that has not started is
+/// left out.
+fn report_months(
+    period: ReportPeriod,
+    tz: Tz,
+    now: DateTime<Utc>,
+) -> Vec<(DateTime<Tz>, DateTime<Tz>)> {
+    let this_month = month_start(tz, now);
+    let (first, count) = match period {
+        ReportPeriod::LastMonths(months) => {
+            let wall = this_month
+                .naive_local()
+                .checked_sub_months(Months::new(months.saturating_sub(1)))
+                .unwrap_or(this_month.naive_local());
+            let first = resolve_wall_time(tz, wall, Some(this_month.offset().fix()));
+            (first, months)
+        }
+        ReportPeriod::Year(year) => {
+            // A year from 2000 to next year always has a 1 January.
+            let january = NaiveDate::from_ymd_opt(year, 1, 1).unwrap_or_default();
+            (
+                resolve_wall_time(tz, january.and_time(NaiveTime::MIN), None),
+                12,
+            )
+        }
+    };
+    (0..count)
+        .map_while(|index| add_months(first, index).zip(add_months(first, index + 1)))
+        .take_while(|(start, _)| start.with_timezone(&Utc) <= now)
+        .collect()
+}
+
 async fn monthly_report_handler(
     State(state): State<Arc<PlatformDomainState>>,
     headers: HeaderMap,
@@ -1632,6 +1753,9 @@ async fn monthly_report_handler(
         ));
     }
 
+    let now = state.config.now();
+    let period = parse_report_period(&query, now)?;
+
     let slo = state
         .store
         .get_slo(&project_id, trimmed_id)
@@ -1643,67 +1767,19 @@ async fn monthly_report_handler(
         })?;
     validate_target_percentage(slo.target_percentage)?;
 
-    let now = state.config.now();
-    let tz_name = slo.timezone.as_deref().unwrap_or("UTC");
-    let tz: Tz = tz_name
-        .parse()
-        .map_err(|_| PlatformError::BadData(format!("Unknown timezone: {tz_name}")))?;
-
-    let month_anchors: Vec<DateTime<Utc>> = if let Some(year_str) = query.get("year") {
-        let year: i32 = year_str.trim().parse().map_err(|_| {
-            PlatformError::BadData("year must be a valid calendar year.".to_string())
-        })?;
-        let mut anchors = Vec::with_capacity(12);
-        for month in 1..=12 {
-            if let Some(dt) = tz.with_ymd_and_hms(year, month, 1, 12, 0, 0).earliest() {
-                anchors.push(dt.with_timezone(&Utc));
-            }
-        }
-        anchors
-    } else {
-        let months_count: u32 = match query.get("months") {
-            Some(m) => {
-                let n: u32 = m.trim().parse().map_err(|_| {
-                    PlatformError::BadData(
-                        "months must be an integer between 1 and 24.".to_string(),
-                    )
-                })?;
-                if !(1..=24).contains(&n) {
-                    return Err(PlatformError::BadData(
-                        "months must be an integer between 1 and 24.".to_string(),
-                    ));
-                }
-                n
-            }
-            None => 12,
-        };
-        let local_now = now.with_timezone(&tz);
-        let mut cur_year = local_now.year();
-        let mut cur_month = local_now.month() as i32;
-        let mut anchors = Vec::with_capacity(months_count as usize);
-        for _ in 0..months_count {
-            if let Some(dt) = tz
-                .with_ymd_and_hms(cur_year, cur_month as u32, 1, 12, 0, 0)
-                .earliest()
-            {
-                anchors.push(dt.with_timezone(&Utc));
-            }
-            cur_month -= 1;
-            if cur_month == 0 {
-                cur_month = 12;
-                cur_year -= 1;
-            }
-        }
-        anchors.reverse();
-        anchors
-    };
-
-    let mut months_json = Vec::with_capacity(month_anchors.len());
+    let tz = report_timezone(slo.timezone.as_deref());
+    let tz_name = tz.name();
+    let months = report_months(period, tz, now);
+    let mut months_json = Vec::with_capacity(months.len());
     let mut sum_bad = 0.0;
     let mut sum_total = 0.0;
 
-    for anchor in &month_anchors {
-        let win = calendar_month_window(Some(tz_name), *anchor)?;
+    for (start, end) in months {
+        let win = CalendarMonthWindow {
+            start_date: start.with_timezone(&Utc),
+            end_date: end.with_timezone(&Utc),
+            total_seconds_in_full_period: (end - start).num_milliseconds() as f64 / 1000.0,
+        };
         let (bad, total, sli_pct) = if slo.sli_type.is_event_sli() {
             let ev = compute_event_sli(&slo.event_buckets, win.start_date, win.end_date, None);
             (
@@ -1758,7 +1834,7 @@ async fn monthly_report_handler(
         .map(|mid| {
             json!({
                 "monitorId": mid,
-                "name": slo.monitor_names.get(mid).cloned().unwrap_or_else(|| mid.clone()),
+                "name": slo.monitor_names.get(mid).map(String::as_str).unwrap_or(""),
             })
         })
         .collect();
@@ -1851,20 +1927,29 @@ async fn bulk_recommended_rules_handler(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    let slo_ids = read_bulk_slo_ids(&state, &project_id, &body).await;
-    let mut results = Vec::new();
+    let slo_ids = read_bulk_slo_ids(&body)?;
+    let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        if let Some(slo) = state.store.get_slo(&project_id, &slo_id).await {
-            let existing = state.store.list_burn_rate_rules(&slo.id).await;
-            let missing =
-                missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
-            results.push(json!({
-                "serviceLevelObjectiveId": slo.id,
-                "missing": missing,
-            }));
-        }
+        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await else {
+            results.push(refused_bulk_result(&slo_id, "rules"));
+            continue;
+        };
+        let existing = state.store.list_burn_rate_rules(&slo.id).await;
+        let missing =
+            missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
+        let status = if missing.is_empty() {
+            "NothingMissing"
+        } else {
+            "Missing"
+        };
+        results.push(json!({
+            "serviceLevelObjectiveId": slo_id,
+            "status": status,
+            "rules": missing,
+            "message": null,
+        }));
     }
-    Ok(Json(json!({ "items": results })))
+    Ok(Json(json!({ "results": results })))
 }
 
 async fn bulk_add_recommended_rules_handler(
@@ -1874,16 +1959,16 @@ async fn bulk_add_recommended_rules_handler(
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     assert_can_write(&principal)?;
-    let slo_ids = read_bulk_slo_ids(&state, &project_id, &body).await;
-    let mut total_added = 0usize;
-    let mut updated_slos = Vec::new();
-
+    let slo_ids = read_bulk_slo_ids(&body)?;
+    let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        if let Some(slo) = state.store.get_slo(&project_id, &slo_id).await {
-            let existing = state.store.list_burn_rate_rules(&slo.id).await;
-            let missing =
-                missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
-            let created: Vec<SloBurnRateRuleRecord> = missing
+        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await else {
+            results.push(refused_bulk_result(&slo_id, "rules"));
+            continue;
+        };
+        let existing = state.store.list_burn_rate_rules(&slo.id).await;
+        let created: Vec<SloBurnRateRuleRecord> =
+            missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing)
                 .into_iter()
                 .map(|r| SloBurnRateRuleRecord {
                     id: Uuid::new_v4().to_string(),
@@ -1899,22 +1984,20 @@ async fn bulk_add_recommended_rules_handler(
                     is_enabled: true,
                 })
                 .collect();
-            let count = created.len();
-            if count > 0 {
-                state.store.add_burn_rate_rules(created).await;
-                total_added += count;
-            }
-            updated_slos.push(json!({
-                "serviceLevelObjectiveId": slo.id,
-                "addedCount": count,
-            }));
-        }
+        let status = if created.is_empty() {
+            "NothingMissing"
+        } else {
+            "Added"
+        };
+        results.push(json!({
+            "serviceLevelObjectiveId": slo_id,
+            "status": status,
+            "rules": created,
+            "message": null,
+        }));
+        state.store.add_burn_rate_rules(created).await;
     }
-
-    Ok(Json(json!({
-        "totalAdded": total_added,
-        "items": updated_slos,
-    })))
+    Ok(Json(json!({ "results": results })))
 }
 
 async fn recommended_policy_handler(
@@ -1985,19 +2068,28 @@ async fn bulk_recommended_policy_handler(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    let slo_ids = read_bulk_slo_ids(&state, &project_id, &body).await;
-    let mut items = Vec::new();
+    let slo_ids = read_bulk_slo_ids(&body)?;
+    let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        if let Some(slo) = state.store.get_slo(&project_id, &slo_id).await {
-            let existing = state.store.list_policy_tiers(&slo.id).await;
-            let missing = missing_recommended_policy_tiers(&existing);
-            items.push(json!({
-                "serviceLevelObjectiveId": slo.id,
-                "missing": missing,
-            }));
-        }
+        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await else {
+            results.push(refused_bulk_result(&slo_id, "tiers"));
+            continue;
+        };
+        let existing = state.store.list_policy_tiers(&slo.id).await;
+        let missing = missing_recommended_policy_tiers(&existing);
+        let status = if missing.is_empty() {
+            "NothingMissing"
+        } else {
+            "Missing"
+        };
+        results.push(json!({
+            "serviceLevelObjectiveId": slo_id,
+            "status": status,
+            "tiers": missing,
+            "message": null,
+        }));
     }
-    Ok(Json(json!({ "items": items })))
+    Ok(Json(json!({ "results": results })))
 }
 
 async fn bulk_add_recommended_policy_handler(
@@ -2007,14 +2099,16 @@ async fn bulk_add_recommended_policy_handler(
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     assert_can_write(&principal)?;
-    let slo_ids = read_bulk_slo_ids(&state, &project_id, &body).await;
-    let mut total_added = 0usize;
-    let mut items = Vec::new();
+    let slo_ids = read_bulk_slo_ids(&body)?;
+    let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        if let Some(slo) = state.store.get_slo(&project_id, &slo_id).await {
-            let existing = state.store.list_policy_tiers(&slo.id).await;
-            let missing = missing_recommended_policy_tiers(&existing);
-            let created: Vec<SloErrorBudgetPolicyTierRecord> = missing
+        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await else {
+            results.push(refused_bulk_result(&slo_id, "tiers"));
+            continue;
+        };
+        let existing = state.store.list_policy_tiers(&slo.id).await;
+        let created: Vec<SloErrorBudgetPolicyTierRecord> =
+            missing_recommended_policy_tiers(&existing)
                 .into_iter()
                 .map(|t| SloErrorBudgetPolicyTierRecord {
                     id: Uuid::new_v4().to_string(),
@@ -2026,21 +2120,20 @@ async fn bulk_add_recommended_policy_handler(
                     freezes_deployments: t.freezes_deployments,
                 })
                 .collect();
-            let count = created.len();
-            if count > 0 {
-                state.store.add_policy_tiers(created).await;
-                total_added += count;
-            }
-            items.push(json!({
-                "serviceLevelObjectiveId": slo.id,
-                "addedCount": count,
-            }));
-        }
+        let status = if created.is_empty() {
+            "NothingMissing"
+        } else {
+            "Added"
+        };
+        results.push(json!({
+            "serviceLevelObjectiveId": slo_id,
+            "status": status,
+            "tiers": created,
+            "message": null,
+        }));
+        state.store.add_policy_tiers(created).await;
     }
-    Ok(Json(json!({
-        "totalAdded": total_added,
-        "items": items,
-    })))
+    Ok(Json(json!({ "results": results })))
 }
 
 fn required_body_string(body: &Value, key: &str) -> Result<String, PlatformError> {
@@ -2052,26 +2145,50 @@ fn required_body_string(body: &Value, key: &str) -> Result<String, PlatformError
         .ok_or_else(|| PlatformError::BadData(format!("{key} is required.")))
 }
 
-async fn read_bulk_slo_ids(
-    state: &PlatformDomainState,
-    project_id: &str,
-    body: &Value,
-) -> Vec<String> {
-    if let Some(arr) = body
+/// The most SLOs one bulk request names, as
+/// SLO_RECOMMENDED_BURN_RATE_RULES_BULK_MAX_SLOS.
+const SLO_BULK_MAX_SLOS: usize = 100;
+const SLO_BULK_NO_IDS_MESSAGE: &str =
+    "serviceLevelObjectiveIds must be a list of Service Level Objective IDs.";
+
+/// The SLOs a bulk request names, as `readServiceLevelObjectiveIds` reads
+/// them: a list of one to 100 SLO IDs, counted as sent, each named once -
+/// trimmed, and in any case - in the order first named. Anything else is a
+/// 400.
+fn read_bulk_slo_ids(body: &Value) -> Result<Vec<String>, PlatformError> {
+    let no_ids = || PlatformError::BadData(SLO_BULK_NO_IDS_MESSAGE.to_string());
+    let entries = body
         .get("serviceLevelObjectiveIds")
         .and_then(Value::as_array)
-    {
-        return arr
-            .iter()
-            .filter_map(Value::as_str)
-            .map(ToString::to_string)
-            .collect();
+        .filter(|entries| !entries.is_empty())
+        .ok_or_else(no_ids)?;
+    if entries.len() > SLO_BULK_MAX_SLOS {
+        return Err(PlatformError::BadData(format!(
+            "serviceLevelObjectiveIds can name at most {SLO_BULK_MAX_SLOS} SLOs. Send the rest in another request."
+        )));
     }
-    state
-        .store
-        .list_slos(project_id)
-        .await
-        .into_iter()
-        .map(|s| s.id)
-        .collect()
+    let mut ids: Vec<String> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let id = entry
+            .as_str()
+            .map(str::trim)
+            .filter(|id| Uuid::parse_str(id).is_ok())
+            .ok_or_else(no_ids)?;
+        if !ids.iter().any(|seen| seen.eq_ignore_ascii_case(id)) {
+            ids.push(id.to_string());
+        }
+    }
+    Ok(ids)
+}
+
+/// A bulk result for an SLO the caller cannot find - another project's
+/// included, which says nothing about it: Refused, nothing to add.
+fn refused_bulk_result(slo_id: &str, items_key: &str) -> Value {
+    let mut result = json!({
+        "serviceLevelObjectiveId": slo_id,
+        "status": "Refused",
+        "message": "Service Level Objective not found.",
+    });
+    result[items_key] = json!([]);
+    result
 }

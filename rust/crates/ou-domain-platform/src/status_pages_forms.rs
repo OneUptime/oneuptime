@@ -203,35 +203,79 @@ pub fn render_status_page_rss(page: &StatusPageRecord) -> String {
     xml
 }
 
-/// Renders the `/llms.txt` markdown entry point for a public Status Page.
-pub fn render_status_page_llms_txt(page: &StatusPageRecord) -> String {
-    let mut out = String::new();
-    out.push_str(&format!("# {}\n\n", page.name));
-    if !page.description.trim().is_empty() {
-        out.push_str(&format!("> {}\n\n", page.description.trim()));
-    }
-    out.push_str(&format!("Overall Status: {}\n", page.overall_status));
-    out.push_str(&format!("Uptime: {:.3}%\n", page.uptime_percentage));
-    out.push_str(&format!(
-        "RSS Feed: {}/rss\n\n",
-        page.base_url.trim_end_matches('/')
-    ));
-    out.push_str(&format!("## Active Incidents ({})\n", page.incidents.len()));
-    for inc in &page.incidents {
-        if let Some(title) = inc.get("title").and_then(Value::as_str) {
-            out.push_str(&format!("- {title}\n"));
-        }
-    }
-    out.push_str(&format!(
-        "\n## Scheduled Maintenance ({})\n",
-        page.scheduled_maintenances.len()
-    ));
-    for m in &page.scheduled_maintenances {
-        if let Some(title) = m.get("title").and_then(Value::as_str) {
-            out.push_str(&format!("- {title}\n"));
-        }
-    }
-    out
+/// What a status page's `/llms.txt` says, as StatusPage's LlmsTxt.ts writes
+/// it: the page's title, what a status page is, and where its RSS feed and
+/// its overview JSON are.
+pub fn render_status_page_llms_txt(
+    title: &str,
+    rss_feed_url: &str,
+    overview_api_url: &str,
+) -> String {
+    format!(
+        "# {title} Status\n\n> This is a service status page powered by OneUptime. It shows real-time status, incidents, announcements, and maintenance events.\n\n- [RSS Feed]({rss_feed_url}): RSS feed of incidents, announcements, and maintenance events.\n- [Status Overview JSON]({overview_api_url}): Machine-readable JSON overview of the current status, resources, active incidents, announcements, and maintenance events (HTTP GET).\n"
+    )
+}
+
+/// `{protocol}://{host}` of a request as Express's `req.protocol` and
+/// `req.get("host")` read it behind OneUptime's own proxies: the first
+/// X-Forwarded-Proto, else http, and the Host header as sent.
+pub fn request_origin(headers: &HeaderMap) -> String {
+    let protocol = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|protocol| !protocol.is_empty())
+        .unwrap_or("http");
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    format!("{protocol}://{host}")
+}
+
+/// A status page's `/llms.txt` answer, as LlmsTxt.ts sends it: under the
+/// page's own host, or - on its `/status-page/{id}` preview path - under that
+/// path; its overview JSON always under the host's `/status-page-api`.
+pub fn status_page_llms_txt_response(
+    page: &StatusPageRecord,
+    headers: &HeaderMap,
+    is_preview: bool,
+) -> Response {
+    let origin = request_origin(headers);
+    let base_url = if is_preview {
+        format!("{origin}/status-page/{}", page.id)
+    } else {
+        origin.clone()
+    };
+    llms_txt_ok_response(
+        render_status_page_llms_txt(
+            &page.name,
+            &format!("{base_url}/rss"),
+            &format!("{origin}/status-page-api/overview/{}", page.id),
+        ),
+        page.is_search_engine_indexing_enabled,
+    )
+}
+
+/// LlmsTxt.ts's answer for a status page it cannot serve: 404, not to be
+/// indexed, "Status page not found" (sent by Express as HTML).
+pub fn status_page_llms_not_found_response() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            ),
+            (
+                header::HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex"),
+            ),
+        ],
+        "Status page not found",
+    )
+        .into_response()
 }
 
 // ============================================================================
@@ -659,14 +703,14 @@ fn rss_response(page: &StatusPageRecord) -> Response {
 
 async fn status_page_llms_by_id(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(status_page_id): Path<String>,
 ) -> Response {
     match state.store.find_status_page(&status_page_id).await {
-        Some(page) if page.is_public && !page.is_archived => llms_txt_ok_response(
-            render_status_page_llms_txt(&page),
-            page.is_search_engine_indexing_enabled,
-        ),
-        _ => public_page_not_found_response(),
+        Some(page) if page.is_public && !page.is_archived => {
+            status_page_llms_txt_response(&page, &headers, true)
+        }
+        _ => status_page_llms_not_found_response(),
     }
 }
 
@@ -676,6 +720,11 @@ pub fn llms_txt_ok_response(body: String, allow_indexing: bool) -> Response {
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    // Both LlmsTxt.ts (status page and public dashboard) let it be kept ten minutes.
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=600"),
     );
     if !allow_indexing {
         headers.insert(

@@ -11,14 +11,14 @@ pub mod js;
 
 pub use crypto_host::{
     compute_hash, compute_hash_bytes, compute_hmac, compute_hmac_bytes, generate_totp_code,
-    random_bytes, random_int, random_uuid, DefaultTotpProvider, DigestEncoding, HashAlgorithm,
-    TotpProvider, MAX_RANDOM_BYTES, MAX_RANDOM_INT_RANGE,
+    random_bytes, random_bytes_size_error, random_int, random_uuid, DefaultTotpProvider,
+    DigestEncoding, HashAlgorithm, TotpProvider, MAX_RANDOM_BYTES, MAX_RANDOM_INT_RANGE,
 };
 pub use error::{sanitize_error_message, SandboxError, MAX_SCRIPT_ERROR_MESSAGE_LEN};
 pub use host::{
     CapturedMetric, FuelTracker, HostRuntime, LogBuffer, MemoryTracker, TimerManager,
-    MAX_CAPTURED_METRICS, MAX_CONCURRENT_TIMERS, MAX_LOG_BYTES, MAX_LOG_MESSAGES,
-    MAX_METRIC_NAME_LEN,
+    MAX_CAPTURED_METRICS, MAX_CONCURRENT_TIMERS, MAX_LOG_BYTES, MAX_LOG_CHARACTERS,
+    MAX_LOG_MESSAGES, MAX_LOG_MESSAGE_CHARACTERS, MAX_METRIC_NAME_LEN,
 };
 pub use http_bridge::{
     resolve_effective_request_url, validate_and_strip_config, DnsLookup, HttpBridge,
@@ -26,7 +26,7 @@ pub use http_bridge::{
     SanitizedAxiosConfig, TokioDnsLookup, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES,
     MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_PENDING_HTTP_REQUESTS,
 };
-pub use js::eval::MAX_RECURSION_DEPTH;
+pub use js::eval::{MAX_RECURSION_DEPTH, NO_TOTP_CODES_MESSAGE};
 
 use async_trait::async_trait;
 use ou_http_kit::SsrfPolicy;
@@ -63,7 +63,9 @@ pub struct SandboxOptions {
     pub http_policy: SsrfPolicy,
     /// Optional custom `HttpBridge` overriding the default `PinnedHttpBridge`.
     pub http_bridge: Option<Arc<dyn HttpBridge>>,
-    /// Optional custom `TotpProvider` overriding `DefaultTotpProvider`.
+    /// The monitor's one-time code (TOTP) secrets, behind
+    /// `oneuptime.getTotpCode(name)`. Without them `getTotpCode` fails, as in
+    /// `VMRunner`, saying it works only in a monitor's script.
     pub totp_provider: Option<Arc<dyn TotpProvider>>,
 }
 
@@ -116,7 +118,8 @@ impl SandboxOptions {
 pub struct SandboxResult {
     /// Serialized JSON return value (`null` if undefined or on error).
     pub return_value: Value,
-    /// Captured `console.{log,info,warn,error}` messages (max 1,000 / 1 MiB).
+    /// Captured `console.log` messages (`VMRunner`'s caps: 1,000 messages,
+    /// 500,000 characters, 1,000,000 UTF-8 bytes).
     pub log_messages: Vec<String>,
     /// Captured `oneuptime.captureMetric` entries (max 100).
     pub captured_metrics: Vec<CapturedMetric>,
@@ -194,7 +197,7 @@ impl ScriptEngineDriver for BoundedJsDriver {
                 return_value: Value::Null,
                 log_messages,
                 captured_metrics,
-                script_error: Some(sanitize_error_message(&err.to_string())),
+                script_error: Some(sanitize_error_message(&script_error_message(&err))),
                 fuel_consumed,
                 peak_memory_bytes,
                 elapsed_ms,
@@ -242,11 +245,20 @@ impl SandboxRunner {
                 return_value: Value::Null,
                 log_messages: Vec::new(),
                 captured_metrics: Vec::new(),
-                script_error: Some(sanitize_error_message(&err.to_string())),
+                script_error: Some(sanitize_error_message(&script_error_message(&err))),
                 fuel_consumed: 0,
                 peak_memory_bytes: 0,
                 elapsed_ms: 0,
             },
         }
+    }
+}
+
+/// The message VMRunner reports `error` by: a script that does not compile
+/// by the compiler's message alone, as `error.message` has it.
+fn script_error_message(error: &SandboxError) -> String {
+    match error {
+        SandboxError::SyntaxError(message) => message.clone(),
+        other => other.to_string(),
     }
 }

@@ -5,10 +5,17 @@ use crate::js::ast::{
     ArrayItem, AssignOp, BinOp, BindingPattern, Expr, ObjEntry, Stmt, SwitchCase, TemplatePart,
     UnaryOp,
 };
+use crate::js::eval::{invalid_assignment_target, place_of};
 use crate::js::lexer::{tokenize, TokenKind};
+use std::sync::Arc;
 
-/// Maximum AST nesting depth accepted by the parser.
-pub const MAX_PARSE_DEPTH: usize = 64;
+/// Maximum nesting depth the parser accepts. Every recursive step of the
+/// grammar counts one (a statement, an assignment-level expression, a binary
+/// operand, a unary operand, a template literal's `${...}`), however the script
+/// nests it, so the native stack the parser uses stays bounded: a script of
+/// `!!!...x`, `a ** b ** ...` or `[[[...]]]` gets a `SyntaxError` instead of
+/// overflowing the host thread's stack, which aborts the whole process.
+pub const MAX_PARSE_DEPTH: usize = 256;
 
 /// Parses ECMAScript source text into a sequence of statements.
 pub fn parse_program(source: &str) -> Result<Vec<Stmt>, SandboxError> {
@@ -17,6 +24,8 @@ pub fn parse_program(source: &str) -> Result<Vec<Stmt>, SandboxError> {
         tokens,
         pos: 0,
         depth: 0,
+        loops: 0,
+        switches: 0,
     };
     let mut stmts = Vec::new();
     while !parser.at_eof() {
@@ -28,12 +37,16 @@ pub fn parse_program(source: &str) -> Result<Vec<Stmt>, SandboxError> {
     Ok(stmts)
 }
 
-fn parse_expr_str(source: &str) -> Result<Expr, SandboxError> {
+/// Parses a template literal's `${...}` source at the nesting depth of the
+/// template it is in, so nested templates count towards `MAX_PARSE_DEPTH`.
+fn parse_expr_str(source: &str, depth: usize) -> Result<Expr, SandboxError> {
     let tokens = tokenize(source)?;
     let mut parser = Parser {
         tokens,
         pos: 0,
-        depth: 0,
+        depth,
+        loops: 0,
+        switches: 0,
     };
     let expr = parser.parse_expr()?;
     Ok(expr)
@@ -43,6 +56,10 @@ struct Parser {
     tokens: Vec<TokenKind>,
     pos: usize,
     depth: usize,
+    /// Loops around the statement being parsed, within its function.
+    loops: usize,
+    /// Switches around the statement being parsed, within its function.
+    switches: usize,
 }
 
 impl Parser {
@@ -89,12 +106,12 @@ impl Parser {
     }
 
     fn enter_depth(&mut self) -> Result<(), SandboxError> {
-        self.depth += 1;
-        if self.depth > MAX_PARSE_DEPTH {
+        if self.depth >= MAX_PARSE_DEPTH {
             return Err(SandboxError::SyntaxError(format!(
                 "Expression nesting exceeds maximum depth ({MAX_PARSE_DEPTH})"
             )));
         }
+        self.depth += 1;
         Ok(())
     }
 
@@ -179,6 +196,13 @@ impl Parser {
                 self.eat(&TokenKind::Semi);
                 Ok(Stmt::Throw(expr))
             }
+            // V8's messages, which it gives before running anything.
+            TokenKind::Break if self.loops == 0 && self.switches == 0 => Err(
+                SandboxError::SyntaxError("Illegal break statement".to_string()),
+            ),
+            TokenKind::Continue if self.loops == 0 => Err(SandboxError::SyntaxError(
+                "Illegal continue statement: no surrounding iteration statement".to_string(),
+            )),
             TokenKind::Break => {
                 self.bump();
                 self.eat(&TokenKind::Semi);
@@ -266,8 +290,35 @@ impl Parser {
         self.expect(&TokenKind::Function)?;
         let name = self.expect_ident()?;
         let params = self.parse_params()?;
-        let body = self.parse_block()?;
-        Ok(Stmt::FnDecl { name, params, body })
+        let body = self.parse_function_body(Self::parse_block)?;
+        Ok(Stmt::FnDecl {
+            name,
+            params: Arc::new(params),
+            body: Arc::new(body),
+        })
+    }
+
+    /// A loop's body, where `break` and `continue` are legal.
+    fn parse_loop_body(&mut self) -> Result<Stmt, SandboxError> {
+        self.loops += 1;
+        let body = self.parse_stmt();
+        self.loops -= 1;
+        body
+    }
+
+    /// A function's body, which loops and switches around the function do
+    /// not reach into.
+    fn parse_function_body(
+        &mut self,
+        parse: fn(&mut Self) -> Result<Vec<Stmt>, SandboxError>,
+    ) -> Result<Vec<Stmt>, SandboxError> {
+        let outer = (
+            std::mem::take(&mut self.loops),
+            std::mem::take(&mut self.switches),
+        );
+        let body = parse(self);
+        (self.loops, self.switches) = outer;
+        body
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>, SandboxError> {
@@ -306,7 +357,7 @@ impl Parser {
         self.expect(&TokenKind::LParen)?;
         let cond = self.parse_expr()?;
         self.expect(&TokenKind::RParen)?;
-        let body = Box::new(self.parse_stmt()?);
+        let body = Box::new(self.parse_loop_body()?);
         Ok(Stmt::While { cond, body })
     }
 
@@ -326,7 +377,7 @@ impl Parser {
             let is_of = matches!(self.bump(), TokenKind::Of);
             let target = self.parse_expr()?;
             self.expect(&TokenKind::RParen)?;
-            let body = Box::new(self.parse_stmt()?);
+            let body = Box::new(self.parse_loop_body()?);
             return Ok(Stmt::ForIter {
                 binding,
                 is_of,
@@ -366,7 +417,7 @@ impl Parser {
             Some(u)
         };
 
-        let body = Box::new(self.parse_stmt()?);
+        let body = Box::new(self.parse_loop_body()?);
         Ok(Stmt::For {
             init,
             cond,
@@ -382,6 +433,7 @@ impl Parser {
         self.expect(&TokenKind::RParen)?;
         self.expect(&TokenKind::LBrace)?;
         let mut cases = Vec::new();
+        self.switches += 1;
         while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
             let test = if self.eat(&TokenKind::Case) {
                 let expr = self.parse_expr()?;
@@ -408,6 +460,7 @@ impl Parser {
             }
             cases.push(SwitchCase { test, body });
         }
+        self.switches -= 1;
         self.expect(&TokenKind::RBrace)?;
         Ok(Stmt::Switch {
             discriminant,
@@ -444,13 +497,17 @@ impl Parser {
     }
 
     fn parse_expr(&mut self) -> Result<Expr, SandboxError> {
+        self.parse_assignment()
+    }
+
+    fn parse_assignment(&mut self) -> Result<Expr, SandboxError> {
         self.enter_depth()?;
-        let res = self.parse_assignment();
+        let res = self.parse_assignment_inner();
         self.leave_depth();
         res
     }
 
-    fn parse_assignment(&mut self) -> Result<Expr, SandboxError> {
+    fn parse_assignment_inner(&mut self) -> Result<Expr, SandboxError> {
         if let Some(arrow) = self.try_parse_arrow_fn()? {
             return Ok(arrow);
         }
@@ -469,6 +526,9 @@ impl Parser {
             _ => None,
         };
         if let Some(op) = op {
+            if place_of(&left).is_none() {
+                return Err(invalid_assignment_target());
+            }
             self.bump();
             let value = self.parse_assignment()?;
             return Ok(Expr::Assign {
@@ -489,25 +549,50 @@ impl Parser {
         {
             let name = self.expect_ident()?;
             self.bump(); // =>
-            let body = self.parse_arrow_body()?;
+            let body = self.parse_function_body(Self::parse_arrow_body)?;
             return Ok(Some(Expr::Function {
-                params: vec![(name, None)],
-                body,
+                params: Arc::new(vec![(name, None)]),
+                body: Arc::new(body),
             }));
         }
 
         // Parenthesized params arrow: `(a, b = 1) => ...`
-        if matches!(self.peek(), TokenKind::LParen) {
-            if let Ok(params) = self.parse_params() {
-                if self.eat(&TokenKind::Arrow) {
-                    let body = self.parse_arrow_body()?;
-                    return Ok(Some(Expr::Function { params, body }));
-                }
-            }
+        if matches!(self.peek(), TokenKind::LParen) && self.paren_opens_arrow_params() {
+            let params = self.parse_params()?;
+            self.expect(&TokenKind::Arrow)?;
+            let body = self.parse_function_body(Self::parse_arrow_body)?;
+            return Ok(Some(Expr::Function {
+                params: Arc::new(params),
+                body: Arc::new(body),
+            }));
         }
 
         self.pos = saved;
         Ok(None)
+    }
+
+    /// Whether the `(` at the cursor opens an arrow function's parameters:
+    /// whether `=>` follows its matching `)`. Decided by scanning the tokens,
+    /// never by parsing the parameters and backtracking when no `=>` follows:
+    /// that parsed every `(a = (a = ...))` level twice, so time doubled with
+    /// each level, before the script's deadline had even started.
+    fn paren_opens_arrow_params(&self) -> bool {
+        let mut depth = 0usize;
+        let mut offset = 0usize;
+        loop {
+            match self.peek_at(offset) {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return matches!(self.peek_at(offset + 1), TokenKind::Arrow);
+                    }
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            offset += 1;
+        }
     }
 
     fn parse_arrow_body(&mut self) -> Result<Vec<Stmt>, SandboxError> {
@@ -565,6 +650,13 @@ impl Parser {
     }
 
     fn parse_binary_prec(&mut self, min_prec: u8) -> Result<Expr, SandboxError> {
+        self.enter_depth()?;
+        let res = self.parse_binary_prec_inner(min_prec);
+        self.leave_depth();
+        res
+    }
+
+    fn parse_binary_prec_inner(&mut self, min_prec: u8) -> Result<Expr, SandboxError> {
         let mut left = self.parse_unary()?;
         while let Some((op, prec, right_assoc)) = self.peek_binary_op() {
             if prec < min_prec {
@@ -583,6 +675,13 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, SandboxError> {
+        self.enter_depth()?;
+        let res = self.parse_unary_inner();
+        self.leave_depth();
+        res
+    }
+
+    fn parse_unary_inner(&mut self) -> Result<Expr, SandboxError> {
         match self.peek() {
             TokenKind::Await => {
                 self.bump();
@@ -623,21 +722,17 @@ impl Parser {
                     expr: Box::new(self.parse_unary()?),
                 })
             }
-            TokenKind::PlusPlus => {
-                self.bump();
-                let name = self.expect_ident()?;
+            TokenKind::PlusPlus | TokenKind::MinusMinus => {
+                let increment = self.bump() == TokenKind::PlusPlus;
+                let target = self.parse_unary()?;
+                if place_of(&target).is_none() {
+                    return Err(SandboxError::SyntaxError(
+                        "Invalid left-hand side expression in prefix operation".to_string(),
+                    ));
+                }
                 Ok(Expr::Update {
-                    name,
-                    increment: true,
-                    prefix: true,
-                })
-            }
-            TokenKind::MinusMinus => {
-                self.bump();
-                let name = self.expect_ident()?;
-                Ok(Expr::Update {
-                    name,
-                    increment: false,
+                    target: Box::new(target),
+                    increment,
                     prefix: true,
                 })
             }
@@ -657,17 +752,20 @@ impl Parser {
                 } else {
                     Vec::new()
                 };
-                Ok(Expr::New {
+                self.parse_postfix(Expr::New {
                     callee: Box::new(callee),
                     args,
                 })
             }
-            _ => self.parse_postfix(),
+            _ => {
+                let primary = self.parse_primary()?;
+                self.parse_postfix(primary)
+            }
         }
     }
 
-    fn parse_postfix(&mut self) -> Result<Expr, SandboxError> {
-        let mut expr = self.parse_primary()?;
+    /// The property reads, calls and `++`/`--` that follow `expr`.
+    fn parse_postfix(&mut self, mut expr: Expr) -> Result<Expr, SandboxError> {
         loop {
             match self.peek() {
                 TokenKind::Dot => {
@@ -723,29 +821,18 @@ impl Parser {
                         optional: false,
                     };
                 }
-                TokenKind::PlusPlus => {
-                    if let Expr::Ident(name) = expr {
-                        self.bump();
-                        expr = Expr::Update {
-                            name,
-                            increment: true,
-                            prefix: false,
-                        };
-                    } else {
-                        break;
+                TokenKind::PlusPlus | TokenKind::MinusMinus => {
+                    if place_of(&expr).is_none() {
+                        return Err(SandboxError::SyntaxError(
+                            "Invalid left-hand side expression in postfix operation".to_string(),
+                        ));
                     }
-                }
-                TokenKind::MinusMinus => {
-                    if let Expr::Ident(name) = expr {
-                        self.bump();
-                        expr = Expr::Update {
-                            name,
-                            increment: false,
-                            prefix: false,
-                        };
-                    } else {
-                        break;
-                    }
+                    let increment = self.bump() == TokenKind::PlusPlus;
+                    expr = Expr::Update {
+                        target: Box::new(expr),
+                        increment,
+                        prefix: false,
+                    };
                 }
                 _ => break,
             }
@@ -786,7 +873,7 @@ impl Parser {
                         parts.push(TemplatePart::Text(text));
                     }
                     if let Some(expr_src) = expr_opt {
-                        parts.push(TemplatePart::Expr(parse_expr_str(&expr_src)?));
+                        parts.push(TemplatePart::Expr(parse_expr_str(&expr_src, self.depth)?));
                     }
                 }
                 Ok(Expr::Template(parts))
@@ -838,16 +925,22 @@ impl Parser {
                     self.bump();
                 }
                 let params = self.parse_params()?;
-                let body = self.parse_block()?;
-                Ok(Expr::Function { params, body })
+                let body = self.parse_function_body(Self::parse_block)?;
+                Ok(Expr::Function {
+                    params: Arc::new(params),
+                    body: Arc::new(body),
+                })
             }
             TokenKind::Function => {
                 if matches!(self.peek(), TokenKind::Ident(_)) {
                     self.bump();
                 }
                 let params = self.parse_params()?;
-                let body = self.parse_block()?;
-                Ok(Expr::Function { params, body })
+                let body = self.parse_function_body(Self::parse_block)?;
+                Ok(Expr::Function {
+                    params: Arc::new(params),
+                    body: Arc::new(body),
+                })
             }
             other => Err(SandboxError::SyntaxError(format!(
                 "Unexpected token {other:?}"

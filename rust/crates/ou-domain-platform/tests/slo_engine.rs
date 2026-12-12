@@ -5,23 +5,24 @@ mod common;
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use common::{api_key_headers, member_headers, send, send_json, user_headers, TestResult};
-use ou_domain_platform::build_router;
 use ou_domain_platform::slo::{
     calendar_month_window, compute_burn_rate, compute_counter_metric_sli, compute_error_budget,
     compute_event_sli, compute_histogram_metric_sli, compute_slo_policy_tier, compute_slo_status,
     compute_time_sli, decide_release_check, evaluate_deploy_gate, floor_to_request_step,
-    is_entry_span, is_good_request_span, merge_intervals, missing_recommended_burn_rate_rules,
-    missing_recommended_policy_tiers, parse_release_check_options, plan_request_counting,
-    policy_tier_exit_percentage, recommended_burn_rate_rules, recommended_policy_tiers,
-    rolling_compliance_window, round_for_display, settled_request_step_end,
-    validate_metric_query_config, validate_target_percentage, CounterSeriesSample, HistogramBucket,
-    ReleaseCheckMeasurement, ReleaseCheckOptions, ReleaseCheckVerdict, TimeInterval, TimeSliInput,
+    is_entry_span, is_good_request_span, matches_metric_filter, merge_intervals,
+    missing_recommended_burn_rate_rules, missing_recommended_policy_tiers,
+    parse_release_check_options, plan_request_counting, policy_tier_exit_percentage,
+    recommended_burn_rate_rules, recommended_policy_tiers, rolling_compliance_window,
+    round_for_display, settled_request_step_end, validate_metric_query_config,
+    validate_target_percentage, CounterSeriesSample, HistogramBucket, ReleaseCheckMeasurement,
+    ReleaseCheckOptions, ReleaseCheckVerdict, TimeInterval, TimeSliInput,
 };
 use ou_domain_platform::state::{
     MonitorTimelineEntry, PlatformDomainState, SliType, SloBurnRateRuleRecord,
     SloErrorBudgetPolicyTierRecord, SloEventBucket, SloMetricKind, SloMetricQueryConfig,
     SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType,
 };
+use ou_domain_platform::{build_router, PlatformError};
 use serde_json::{json, Map};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -241,7 +242,7 @@ fn slo_request_sli_counting_plan_and_metric_sli_counter_histogram() -> TestResul
     assert_eq!(settled_request_step_end(now), dt(2026, 3, 2, 12, 0, 0)?);
 
     let win_start = now - Duration::days(2);
-    let initial = plan_request_counting(now, win_start, None, None);
+    let initial = plan_request_counting(now, win_start, None, None, true);
     assert!(initial.is_restart);
     assert_eq!(
         initial.forward,
@@ -256,6 +257,7 @@ fn slo_request_sli_counting_plan_and_metric_sli_counter_histogram() -> TestResul
         win_start,
         Some(initial.first_accumulated_bucket_start_at),
         Some(initial.last_accumulated_bucket_end_at),
+        true,
     );
     assert!(!incremental.is_restart);
     assert_eq!(
@@ -265,10 +267,11 @@ fn slo_request_sli_counting_plan_and_metric_sli_counter_histogram() -> TestResul
 
     // No new step settled yet -> forward is None
     let no_new = plan_request_counting(
-        dt(2026, 3, 2, 12, 11, 0)?,
+        dt(2026, 3, 2, 12, 13, 0)?,
         win_start,
         Some(initial.first_accumulated_bucket_start_at),
         Some(dt(2026, 3, 2, 12, 10, 0)?),
+        true,
     );
     assert!(no_new.forward.is_none());
 
@@ -833,7 +836,8 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
     )
     .await?;
     assert_eq!(rep_y.status, StatusCode::OK);
-    assert_eq!(rep_y.json()?["months"].as_array().map(Vec::len), Some(12));
+    // Months that have not started are left out, as getSloReportMonths does.
+    assert_eq!(rep_y.json()?["months"].as_array().map(Vec::len), Some(3));
 
     let bad_months = send(
         &router,
@@ -876,7 +880,7 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
         Method::POST,
         "/api/service-level-objective-burn-rate-rule/recommended-rules/bulk",
         &auth,
-        &json!({}),
+        &json!({ "serviceLevelObjectiveIds": [req_slo_id, mon_slo_id] }),
     )
     .await?;
     assert_eq!(bulk_preview.status, StatusCode::OK);
@@ -890,7 +894,14 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
     )
     .await?;
     assert_eq!(bulk_add.status, StatusCode::OK);
-    assert_eq!(bulk_add.json()?["totalAdded"], 3); // only mon_slo_id still needed its 3 rules
+    // Only mon_slo_id still needed its 3 rules.
+    let bulk_add = bulk_add.json()?;
+    assert_eq!(bulk_add["results"][0]["status"], "NothingMissing");
+    assert_eq!(bulk_add["results"][1]["status"], "Added");
+    assert_eq!(
+        bulk_add["results"][1]["rules"].as_array().map(Vec::len),
+        Some(3)
+    );
 
     // 8. Recommended policy tiers (single + bulk + read-only credential blocked)
     let preview_pol = send_json(
@@ -923,7 +934,7 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
         Method::POST,
         "/api/service-level-objective-error-budget-policy-tier/recommended-policy/bulk",
         &auth,
-        &json!({}),
+        &json!({ "serviceLevelObjectiveIds": [req_slo_id, mon_slo_id] }),
     )
     .await?;
     assert_eq!(bulk_pol.status, StatusCode::OK);
@@ -933,11 +944,17 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
         Method::POST,
         "/api/service-level-objective-error-budget-policy-tier/recommended-policy/bulk/add",
         &auth,
-        &json!({}),
+        &json!({ "serviceLevelObjectiveIds": [req_slo_id, mon_slo_id] }),
     )
     .await?;
     assert_eq!(bulk_pol_add.status, StatusCode::OK);
-    assert_eq!(bulk_pol_add.json()?["totalAdded"], 3);
+    let bulk_pol_add = bulk_pol_add.json()?;
+    assert_eq!(bulk_pol_add["results"][0]["status"], "NothingMissing");
+    assert_eq!(bulk_pol_add["results"][1]["status"], "Added");
+    assert_eq!(
+        bulk_pol_add["results"][1]["tiers"].as_array().map(Vec::len),
+        Some(3)
+    );
 
     let mut ro_headers = auth.clone();
     ro_headers.push(("x-read-only", "true"));
@@ -1327,5 +1344,526 @@ async fn slo_edge_cases_metric_filters_release_options_and_error_paths() -> Test
         StatusCode::UNPROCESSABLE_ENTITY
     );
 
+    Ok(())
+}
+
+/// planRequestCounting starts over when the counting changed, when its
+/// saved range is inverted, or when its cursor is ahead of the settled end
+/// (a clock that went back); a restart never starts past the settled end;
+/// and a tick restates no earlier than the first counted step.
+#[test]
+fn request_counting_is_planned_as_plan_request_counting_does() -> TestResult {
+    let now = dt(2026, 3, 2, 12, 6, 30)?; // settled end 12:00
+    let settled = dt(2026, 3, 2, 12, 0, 0)?;
+    let win_start = now - Duration::days(2);
+
+    let changed = plan_request_counting(
+        now,
+        win_start,
+        Some(dt(2026, 3, 2, 6, 0, 0)?),
+        Some(dt(2026, 3, 2, 11, 55, 0)?),
+        false,
+    );
+    assert!(changed.is_restart);
+    assert_eq!(changed.forward, Some((dt(2026, 3, 2, 6, 0, 0)?, settled)));
+
+    let ahead = plan_request_counting(
+        now,
+        win_start,
+        Some(dt(2026, 3, 2, 6, 0, 0)?),
+        Some(dt(2026, 3, 2, 12, 30, 0)?),
+        true,
+    );
+    assert!(ahead.is_restart);
+    assert_eq!(ahead.last_accumulated_bucket_end_at, settled);
+
+    let inverted = plan_request_counting(
+        now,
+        win_start,
+        Some(dt(2026, 3, 2, 11, 55, 0)?),
+        Some(dt(2026, 3, 2, 11, 50, 0)?),
+        true,
+    );
+    assert!(inverted.is_restart);
+
+    // A window that starts after the newest settled step: nothing to count yet.
+    let future = plan_request_counting(now, dt(2026, 3, 2, 12, 20, 0)?, None, None, true);
+    assert!(future.is_restart);
+    assert_eq!(future.forward, None);
+    assert_eq!(future.first_accumulated_bucket_start_at, settled);
+    assert_eq!(future.last_accumulated_bucket_end_at, settled);
+    assert!(future.backfill.is_empty());
+
+    // Counted from 11:55 only: the restatement does not reach before it.
+    let young = plan_request_counting(
+        dt(2026, 3, 2, 12, 13, 0)?, // settled end 12:10
+        win_start,
+        Some(dt(2026, 3, 2, 11, 55, 0)?),
+        Some(dt(2026, 3, 2, 12, 0, 0)?),
+        true,
+    );
+    assert!(!young.is_restart);
+    assert_eq!(
+        young.forward,
+        Some((dt(2026, 3, 2, 11, 55, 0)?, dt(2026, 3, 2, 12, 10, 0)?))
+    );
+    Ok(())
+}
+
+/// Calendar months are cut as SloUtil.getCalendarMonthWindow cuts them with
+/// moment-timezone (each case below is what Node answers): a month whose
+/// midnight a DST gap skips starts when the day does, and ends a month of
+/// wall time later; an ambiguous midnight keeps the offset of the moment it
+/// was reached from; zone names are read in any case, untrimmed, and an
+/// empty one is UTC.
+#[test]
+fn calendar_months_are_cut_as_moment_timezone_cuts_them() -> TestResult {
+    let cases = [
+        // Paraguay's clocks went from 00:00 to 01:00 on 1 October 2017.
+        (
+            "America/Asuncion",
+            dt(2017, 10, 15, 12, 0, 0)?,
+            dt(2017, 10, 1, 4, 0, 0)?,
+            dt(2017, 11, 1, 4, 0, 0)?,
+        ),
+        (
+            "America/Asuncion",
+            dt(2017, 9, 15, 12, 0, 0)?,
+            dt(2017, 9, 1, 4, 0, 0)?,
+            dt(2017, 10, 1, 4, 0, 0)?,
+        ),
+        // Cuba's 00:00-01:00 happened twice on 1 November 2015.
+        (
+            "America/Havana",
+            dt(2015, 11, 15, 12, 0, 0)?,
+            dt(2015, 11, 1, 5, 0, 0)?,
+            dt(2015, 12, 1, 5, 0, 0)?,
+        ),
+        (
+            "America/Havana",
+            dt(2015, 10, 15, 12, 0, 0)?,
+            dt(2015, 10, 1, 4, 0, 0)?,
+            dt(2015, 11, 1, 4, 0, 0)?,
+        ),
+        (
+            "america/new_york",
+            dt(2024, 2, 10, 0, 0, 0)?,
+            dt(2024, 2, 1, 5, 0, 0)?,
+            dt(2024, 3, 1, 5, 0, 0)?,
+        ),
+        (
+            "America_New_York",
+            dt(2024, 2, 10, 0, 0, 0)?,
+            dt(2024, 2, 1, 5, 0, 0)?,
+            dt(2024, 3, 1, 5, 0, 0)?,
+        ),
+        (
+            "utc",
+            dt(2024, 2, 10, 0, 0, 0)?,
+            dt(2024, 2, 1, 0, 0, 0)?,
+            dt(2024, 3, 1, 0, 0, 0)?,
+        ),
+        (
+            "",
+            dt(2024, 2, 10, 0, 0, 0)?,
+            dt(2024, 2, 1, 0, 0, 0)?,
+            dt(2024, 3, 1, 0, 0, 0)?,
+        ),
+    ];
+    for (zone, at, start, end) in cases {
+        let window = calendar_month_window(Some(zone), at)?;
+        assert_eq!(
+            (window.start_date, window.end_date),
+            (start, end),
+            "{zone} {at}"
+        );
+        assert_eq!(
+            window.total_seconds_in_full_period,
+            (end - start).num_seconds() as f64,
+            "{zone} {at}"
+        );
+    }
+    let untrimmed = calendar_month_window(Some(" UTC"), dt(2024, 2, 10, 0, 0, 0)?);
+    assert!(
+        matches!(untrimmed, Err(PlatformError::BadData(ref m)) if m == "Unknown timezone:  UTC"),
+        "{untrimmed:?}"
+    );
+    let end_of_time = calendar_month_window(None, DateTime::<Utc>::MAX_UTC);
+    assert!(
+        matches!(end_of_time, Err(PlatformError::BadData(ref m)) if m == "Invalid month end in UTC"),
+        "{end_of_time:?}"
+    );
+    Ok(())
+}
+
+fn report_slo(project_id: &str, timezone: Option<&str>) -> SloRecord {
+    SloRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.to_string(),
+        name: "Checkout".to_string(),
+        sli_type: SliType::MonitorUptime,
+        target_percentage: 99.0,
+        window_type: SloWindowType::CalendarMonth,
+        window_days: None,
+        timezone: timezone.map(str::to_string),
+        multi_monitor_mode: SloMultiMonitorMode::AnyDown,
+        monitor_ids: vec![],
+        monitor_names: BTreeMap::new(),
+        downtime_status_ids: vec![],
+        monitor_timelines: vec![],
+        monitor_first_measured_at: BTreeMap::new(),
+        event_buckets: vec![],
+        metric_query_config: None,
+        status: SloStatus::Healthy,
+        at_risk_threshold_percentage: 25.0,
+        active_policy_tier_id: None,
+        active_policy_tier_name: None,
+        deployments_allowed: true,
+        deployments_frozen_at: None,
+    }
+}
+
+/// A monthly report reads its period as parseSloMonthlyReportPeriod does -
+/// before it looks the SLO up - cuts its months in the zone
+/// getSloMonthlyReportTimezone picks (UTC for one it does not know), and
+/// lists them as getSloReportMonths does, each a month of wall time on from
+/// the first.
+#[tokio::test]
+async fn a_monthly_report_reads_its_period_zone_and_months_as_node_does() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    state.config.set_now(Some(dt(2017, 12, 15, 12, 0, 0)?));
+    let project_id = Uuid::new_v4().to_string();
+    let auth = user_headers("slo-reader", &project_id);
+    let asuncion = report_slo(&project_id, Some("America/Asuncion"));
+    let unknown_zone = report_slo(&project_id, Some("Mars/Olympus_Mons"));
+    let padded_zone = report_slo(&project_id, Some(" america/new_york "));
+    let (asuncion_id, unknown_id, padded_id) = (
+        asuncion.id.clone(),
+        unknown_zone.id.clone(),
+        padded_zone.id.clone(),
+    );
+    for slo in [asuncion, unknown_zone, padded_zone] {
+        state.store.upsert_slo(slo).await;
+    }
+    let router = build_router(Arc::clone(&state));
+    let report =
+        |id: &str, query: &str| format!("/api/service-level-objective/{id}/monthly-report{query}");
+
+    let nobody = Uuid::new_v4().to_string();
+    let refusals = [
+        (nobody.as_str(), "?months=99", "The months option must be a whole number from 1 to 24: how many months the report covers, ending with the current month."),
+        (asuncion_id.as_str(), "?months=3.5", "The months option must be a whole number from 1 to 24: how many months the report covers, ending with the current month."),
+        (asuncion_id.as_str(), "?year=1999", "The year option must be a calendar year from 2000 to this year, such as 2025."),
+        (asuncion_id.as_str(), "?year=2019", "The year option must be a calendar year from 2000 to this year, such as 2025."),
+        (asuncion_id.as_str(), "?months=3&year=2017", "Ask for either months or year, not both: months covers the last few months, and year one calendar year."),
+    ];
+    for (id, query, message) in refusals {
+        let refused = send(&router, Method::GET, &report(id, query), &auth, None).await?;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(refused.json()?["message"], message, "{query}");
+    }
+
+    // Asuncion's 1 October 2017 started at 01:00, so do the months after it.
+    let last_three = send(
+        &router,
+        Method::GET,
+        &report(&asuncion_id, "?months=%203%20"),
+        &auth,
+        None,
+    )
+    .await?
+    .json()?;
+    let starts: Vec<&str> = last_three["months"]
+        .as_array()
+        .map(|months| {
+            months
+                .iter()
+                .filter_map(|m| m["startDate"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        starts,
+        vec![
+            "2017-10-01T04:00:00+00:00",
+            "2017-11-01T04:00:00+00:00",
+            "2017-12-01T04:00:00+00:00"
+        ]
+    );
+    let year = send(
+        &router,
+        Method::GET,
+        &report(&asuncion_id, "?year=2017"),
+        &auth,
+        None,
+    )
+    .await?
+    .json()?;
+    let year_starts: Vec<&str> = year["months"]
+        .as_array()
+        .map(|months| {
+            months
+                .iter()
+                .filter_map(|m| m["startDate"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(year_starts.len(), 12);
+    assert_eq!(year_starts.get(9), Some(&"2017-10-01T04:00:00+00:00"));
+    assert_eq!(year_starts.get(10), Some(&"2017-11-01T03:00:00+00:00"));
+
+    let default_months = send(
+        &router,
+        Method::GET,
+        &report(&unknown_id, "?months="),
+        &auth,
+        None,
+    )
+    .await?
+    .json()?;
+    assert_eq!(default_months["timezone"], "UTC");
+    assert_eq!(default_months["months"].as_array().map(Vec::len), Some(12));
+
+    let padded = send(&router, Method::GET, &report(&padded_id, ""), &auth, None)
+        .await?
+        .json()?;
+    assert_eq!(padded["timezone"], "America/New_York");
+    Ok(())
+}
+
+/// A monitor whose name the report cannot read is listed with an empty
+/// name, as SloMonthlyReportMeasurement's `names.get(id) || ""` lists it.
+#[tokio::test]
+async fn a_monthly_report_lists_a_monitor_it_cannot_name_with_no_name() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let mut slo = report_slo(&project_id, None);
+    slo.monitor_ids = vec!["monitor-named".to_string(), "monitor-unnamed".to_string()];
+    slo.monitor_names
+        .insert("monitor-named".to_string(), "Homepage".to_string());
+    let slo_id = slo.id.clone();
+    state.store.upsert_slo(slo).await;
+    let router = build_router(state);
+    let report = send(
+        &router,
+        Method::GET,
+        &format!("/api/service-level-objective/{slo_id}/monthly-report?months=1"),
+        &user_headers("slo-reader", &project_id),
+        None,
+    )
+    .await?
+    .json()?;
+    assert_eq!(
+        report["monitors"],
+        json!([
+            { "monitorId": "monitor-named", "name": "Homepage" },
+            { "monitorId": "monitor-unnamed", "name": "" }
+        ])
+    );
+    Ok(())
+}
+
+fn policy_tier(id: &str, threshold_percentage: f64) -> SloErrorBudgetPolicyTierRecord {
+    SloErrorBudgetPolicyTierRecord {
+        id: id.to_string(),
+        slo_id: "slo-1".to_string(),
+        project_id: "project-1".to_string(),
+        name: id.to_string(),
+        threshold_percentage,
+        what_we_do: String::new(),
+        freezes_deployments: false,
+    }
+}
+
+/// Tiers with one threshold are ordered by id as sortSloPolicyTiers orders
+/// them - trimmed, lower-cased - so the same tiers always come out the same
+/// way.
+#[test]
+fn policy_tiers_with_one_threshold_are_ordered_by_their_ids_in_any_case() {
+    let tiers = vec![policy_tier("B-tier", 20.0), policy_tier("a-tier", 20.0)];
+    assert_eq!(
+        compute_slo_policy_tier(10.0, &tiers, None).map(|t| t.id.as_str()),
+        Some("a-tier")
+    );
+}
+
+/// A budget at or below a tier as severe as the current one, or more, enters
+/// it at once - across tiers - as computeSloPolicyTier does.
+#[test]
+fn a_budget_enters_a_more_severe_tier_at_once() {
+    let tiers = vec![
+        policy_tier("t-50", 50.0),
+        policy_tier("t-20", 20.0),
+        policy_tier("t-5", 5.0),
+    ];
+    assert_eq!(
+        compute_slo_policy_tier(4.0, &tiers, Some("t-50")).map(|t| t.id.as_str()),
+        Some("t-5")
+    );
+    assert_eq!(
+        compute_slo_policy_tier(20.0, &tiers, Some("t-20")).map(|t| t.id.as_str()),
+        Some("t-20")
+    );
+}
+
+/// mergeIntervals keeps intervals that do not touch apart; a rolling window
+/// of no days is the default 30; a release check whose SLI is not known
+/// gives its reason without one; a metric search term that is not
+/// `@key:pred` matches nothing.
+#[test]
+fn intervals_windows_release_reasons_and_metric_terms_at_their_edges() -> TestResult {
+    let at = |hour: u32| dt(2026, 3, 2, hour, 0, 0);
+    let merged = merge_intervals(&[
+        TimeInterval {
+            start: at(10)?,
+            end: at(12)?,
+        },
+        TimeInterval {
+            start: at(1)?,
+            end: at(2)?,
+        },
+    ]);
+    assert_eq!(
+        merged,
+        vec![
+            TimeInterval {
+                start: at(1)?,
+                end: at(2)?
+            },
+            TimeInterval {
+                start: at(10)?,
+                end: at(12)?
+            },
+        ]
+    );
+
+    let now = at(12)?;
+    assert_eq!(
+        rolling_compliance_window(Some(7), now),
+        (now - Duration::days(7), now)
+    );
+    assert_eq!(
+        rolling_compliance_window(Some(0), now),
+        (now - Duration::days(30), now)
+    );
+
+    let decision = decide_release_check(
+        SliType::MonitorUptime,
+        99.9,
+        &ReleaseCheckOptions {
+            window_in_minutes: 60,
+            max_burn_rate: 1.0,
+            minimum_request_count: 0,
+            service_version: None,
+            include_deployment_gate: false,
+            fail_with_status_code: false,
+        },
+        &ReleaseCheckMeasurement {
+            burn_rate: 2.0,
+            sli_percentage: None,
+            good_request_count: None,
+            total_request_count: None,
+            measured_seconds: Some(3600.0),
+        },
+        true,
+        None,
+    );
+    assert_eq!(decision.verdict, ReleaseCheckVerdict::Fail);
+    assert!(
+        decision.reason.ends_with("this check allows."),
+        "{}",
+        decision.reason
+    );
+
+    let attributes: BTreeMap<String, String> =
+        [("http.route".to_string(), "/checkout".to_string())].into();
+    assert!(matches_metric_filter(&attributes, "@http.route:/checkout"));
+    assert!(!matches_metric_filter(&attributes, "checkout"));
+    assert!(!matches_metric_filter(&attributes, "@http.route"));
+    Ok(())
+}
+
+/// A bulk recommendation reads the SLOs it names as
+/// readServiceLevelObjectiveIds does - one to 100 IDs, each once, in any
+/// case - and answers each in `results`: Missing or Added, NothingMissing,
+/// or Refused with "Service Level Objective not found." for one it cannot
+/// find.
+#[tokio::test]
+async fn bulk_recommendations_read_their_slos_and_answer_each_as_node_does() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let slo = report_slo(&project_id, None);
+    let slo_id = slo.id.clone();
+    state.store.upsert_slo(slo).await;
+    let router = build_router(Arc::clone(&state));
+    let auth = user_headers("slo-admin", &project_id);
+    let rules = "/api/service-level-objective-burn-rate-rule/recommended-rules/bulk";
+    let policy = "/api/service-level-objective-error-budget-policy-tier/recommended-policy/bulk";
+    let no_ids = "serviceLevelObjectiveIds must be a list of Service Level Objective IDs.";
+    let too_many: Vec<String> = (0..101).map(|_| Uuid::new_v4().to_string()).collect();
+
+    for path in [
+        rules.to_string(),
+        format!("{rules}/add"),
+        policy.to_string(),
+        format!("{policy}/add"),
+    ] {
+        for (body, message) in [
+            (json!({}), no_ids.to_string()),
+            (json!({ "serviceLevelObjectiveIds": [] }), no_ids.to_string()),
+            (json!({ "serviceLevelObjectiveIds": "x" }), no_ids.to_string()),
+            (json!({ "serviceLevelObjectiveIds": [slo_id, 7] }), no_ids.to_string()),
+            (json!({ "serviceLevelObjectiveIds": ["not-an-id"] }), no_ids.to_string()),
+            (
+                json!({ "serviceLevelObjectiveIds": too_many }),
+                "serviceLevelObjectiveIds can name at most 100 SLOs. Send the rest in another request.".to_string(),
+            ),
+        ] {
+            let refused = send_json(&router, Method::POST, &path, &auth, &body).await?;
+            assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{path} {body}");
+            assert_eq!(refused.json()?["message"], message.as_str(), "{path} {body}");
+        }
+    }
+
+    let unknown = Uuid::new_v4().to_string();
+    let named = json!({
+        "serviceLevelObjectiveIds": [slo_id, format!(" {} ", slo_id.to_uppercase()), unknown]
+    });
+    let refused = json!({
+        "serviceLevelObjectiveId": unknown,
+        "status": "Refused",
+        "message": "Service Level Objective not found.",
+    });
+    for (path, key, first, again) in [
+        (rules, "rules", "Missing", "Added"),
+        (policy, "tiers", "Missing", "Added"),
+    ] {
+        let mut refused = refused.clone();
+        refused[key] = json!([]);
+        let preview = send_json(&router, Method::POST, path, &auth, &named)
+            .await?
+            .json()?;
+        assert_eq!(
+            preview["results"].as_array().map(Vec::len),
+            Some(2),
+            "{path}"
+        );
+        assert_eq!(
+            preview["results"][0]["serviceLevelObjectiveId"],
+            slo_id.as_str()
+        );
+        assert_eq!(preview["results"][0]["status"], first, "{path}");
+        assert_eq!(preview["results"][1], refused, "{path}");
+        let added = send_json(&router, Method::POST, &format!("{path}/add"), &auth, &named)
+            .await?
+            .json()?;
+        assert_eq!(added["results"][0]["status"], again, "{path}");
+        assert_eq!(added["results"][1], refused, "{path}");
+        let nothing = send_json(&router, Method::POST, &format!("{path}/add"), &auth, &named)
+            .await?
+            .json()?;
+        assert_eq!(nothing["results"][0]["status"], "NothingMissing", "{path}");
+        assert_eq!(nothing["results"][0][key], json!([]), "{path}");
+    }
     Ok(())
 }

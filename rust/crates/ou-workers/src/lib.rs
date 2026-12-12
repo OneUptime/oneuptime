@@ -449,12 +449,8 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
                     && j.status == InMemoryJobStatus::Queued
                     && j.available_at <= now
             })
-            .min_by(|a, b| {
-                b.priority
-                    .cmp(&a.priority)
-                    .then_with(|| a.available_at.cmp(&b.available_at))
-                    .then_with(|| a.id.cmp(&b.id))
-            })
+            // Highest priority first, then the longest due, then the oldest.
+            .min_by_key(|j| (std::cmp::Reverse(j.priority), j.available_at, j.id))
             .map(|j| j.id);
 
         let Some(id) = best_id else {
@@ -859,15 +855,10 @@ pub enum JobProcessOutcome {
 }
 
 /// Adapter that executes `OwnerNotifications:Dispatch` directly through [`OwnerNotificationDispatcher`].
+#[derive(Debug)]
 struct OwnerDispatchJobExecutor {
     dispatcher: Arc<OwnerNotificationDispatcher>,
     enqueuer: Arc<QueueBackendOwnerEnqueuer>,
-}
-
-impl fmt::Debug for OwnerDispatchJobExecutor {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OwnerDispatchJobExecutor").finish()
-    }
 }
 
 #[async_trait]
@@ -1337,17 +1328,13 @@ impl WorkerRuntime {
                         legacy_schedules_retired,
                     }))
                 }
-                Err(err) => {
-                    let outcome = match &err {
-                        HandlerError::Timeout(_) => ScheduledJobOutcome::TimedOut,
-                        HandlerError::Failed(_) => ScheduledJobOutcome::Failed,
-                    };
+                Err(failure) => {
                     let nack = self
                         .queue_backend
                         .nack(
                             claimed.id,
                             &self.config.worker_id,
-                            &err.to_string(),
+                            &failure.error.to_string(),
                             policy.retry.base_backoff,
                             policy.retry.max_backoff,
                         )
@@ -1355,7 +1342,7 @@ impl WorkerRuntime {
                     Ok(Some(JobProcessOutcome::Scheduled {
                         job_id: claimed.id,
                         job_name,
-                        outcome,
+                        outcome: failure.outcome,
                         nack: Some(nack),
                         legacy_schedules_retired,
                     }))

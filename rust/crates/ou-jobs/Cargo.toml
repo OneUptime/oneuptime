@@ -14,3 +14,6 @@ serde_json.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+ou-testkit.workspace = true

@@ -1941,3 +1941,114 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
 
     Ok(())
 }
+
+fn plain_status_page(id: &str, custom_domain: &str, is_public: bool) -> StatusPageRecord {
+    StatusPageRecord {
+        id: id.to_string(),
+        project_id: Uuid::new_v4().to_string(),
+        name: "Acme".to_string(),
+        description: String::new(),
+        custom_domain: Some(custom_domain.to_string()),
+        base_url: format!("https://{custom_domain}"),
+        is_public,
+        is_archived: false,
+        is_search_engine_indexing_enabled: true,
+        master_password: None,
+        sso_enabled: false,
+        oidc_enabled: false,
+        cname_verification_token: None,
+        custom_domain_readiness_proof: None,
+        acme_challenges: BTreeMap::new(),
+        overall_status: "Operational".to_string(),
+        uptime_percentage: 100.0,
+        resources: vec![],
+        incidents: vec![json!({ "id": "inc-untitled" })],
+        episodes: vec![],
+        scheduled_maintenances: vec![json!({ "id": "sm-untitled" })],
+        announcements: vec![],
+        embedded_form_ids: vec![],
+        assets: BTreeMap::new(),
+    }
+}
+
+/// A status page's llms.txt is the document StatusPage's LlmsTxt.ts writes:
+/// the page's title, what it is, and its RSS feed and overview JSON under
+/// the request's protocol and host - the feed under the preview path on
+/// /status-page/{id}/llms.txt - kept ten minutes; a page it cannot serve is
+/// "Status page not found", not to be indexed.
+#[tokio::test]
+async fn a_status_page_llms_txt_is_written_as_llms_txt_ts_writes_it() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let page_id = Uuid::new_v4().to_string();
+    let private_id = Uuid::new_v4().to_string();
+    state
+        .store
+        .upsert_status_page(plain_status_page(&page_id, "status.example.test", true))
+        .await;
+    state
+        .store
+        .upsert_status_page(plain_status_page(
+            &private_id,
+            "private.example.test",
+            false,
+        ))
+        .await;
+    let router = build_router(state);
+    let document = |rss: &str, overview: &str| {
+        format!(
+            "# Acme Status\n\n> This is a service status page powered by OneUptime. It shows real-time status, incidents, announcements, and maintenance events.\n\n- [RSS Feed]({rss}): RSS feed of incidents, announcements, and maintenance events.\n- [Status Overview JSON]({overview}): Machine-readable JSON overview of the current status, resources, active incidents, announcements, and maintenance events (HTTP GET).\n"
+        )
+    };
+
+    let preview = send(
+        &router,
+        Method::GET,
+        &format!("/status-page/{page_id}/llms.txt"),
+        &[
+            ("host", "app.example.test:8443"),
+            ("x-forwarded-proto", "https, http"),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(preview.status, StatusCode::OK);
+    assert_eq!(preview.header("cache-control"), Some("public, max-age=600"));
+    assert_eq!(
+        preview.text()?,
+        document(
+            &format!("https://app.example.test:8443/status-page/{page_id}/rss"),
+            &format!("https://app.example.test:8443/status-page-api/overview/{page_id}"),
+        )
+    );
+
+    let own_host = send(
+        &router,
+        Method::GET,
+        "/llms.txt",
+        &[("host", "status.example.test")],
+        None,
+    )
+    .await?;
+    assert_eq!(own_host.status, StatusCode::OK);
+    assert_eq!(
+        own_host.text()?,
+        document(
+            "http://status.example.test/rss",
+            &format!("http://status.example.test/status-page-api/overview/{page_id}"),
+        )
+    );
+
+    for (uri, host) in [
+        (
+            format!("/status-page/{private_id}/llms.txt"),
+            "app.example.test",
+        ),
+        ("/llms.txt".to_string(), "private.example.test"),
+    ] {
+        let refused = send(&router, Method::GET, &uri, &[("host", host)], None).await?;
+        assert_eq!(refused.status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(refused.header("x-robots-tag"), Some("noindex"), "{uri}");
+        assert_eq!(refused.text()?, "Status page not found", "{uri}");
+    }
+    Ok(())
+}

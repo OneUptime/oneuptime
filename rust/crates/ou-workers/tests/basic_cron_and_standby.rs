@@ -1,0 +1,193 @@
+//! The local in-process timers (`BasicCron.ts`) and the ServerAlerts standby
+//! they run (`ServerAlertsStandby.ts`). Timers run on paused time, so each
+//! wait and jitter elapses exactly; every log line is on.
+
+use chrono::{Duration as ChronoDuration, TimeZone, Utc};
+use ou_workers::cron::{
+    run_server_alerts_standby, BasicCronOptions, BasicCronRegistry, BasicCronTask, FnBasicCronTask,
+    InMemoryServerAlertsCheckStore, ServerAlertsCheckStore,
+};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Notify;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// A schedule that never comes round: February 30th.
+const NEVER: &str = "0 0 30 2 *";
+
+fn counting_task(ticks: &Arc<AtomicU32>) -> Arc<dyn BasicCronTask> {
+    let ticks = Arc::clone(ticks);
+    FnBasicCronTask::new("counting", move || {
+        let ticks = Arc::clone(&ticks);
+        async move {
+            ticks.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_job_run_on_startup_without_jitter_ticks_at_once() -> TestResult {
+    let registry = BasicCronRegistry::new();
+    let ticks = Arc::new(AtomicU32::new(0));
+    let mut options = BasicCronOptions::new(NEVER);
+    options.run_on_startup = true;
+    registry.schedule("Job:Startup", options, counting_task(&ticks))?;
+
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(ticks.load(Ordering::SeqCst), 1);
+
+    // Its schedule names no later time: the timer is done, but the job still
+    // runs when asked.
+    tokio::time::sleep(Duration::from_secs(400 * 24 * 3600)).await;
+    assert_eq!(ticks.load(Ordering::SeqCst), 1);
+    assert!(registry.run_now("Job:Startup").await);
+    assert_eq!(ticks.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_during_the_startup_jitter_runs_nothing() -> TestResult {
+    let registry = BasicCronRegistry::new();
+    let ticks = Arc::new(AtomicU32::new(0));
+    let mut options = BasicCronOptions::new("* * * * * *");
+    options.run_on_startup = true;
+    options.jitter_ms = 10_000;
+    registry.schedule("Job:Jittery", options, counting_task(&ticks))?;
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    registry.shutdown_all();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(ticks.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scheduled_tick_waits_for_its_jitter_and_none_follow_shutdown() -> TestResult {
+    let registry = BasicCronRegistry::new();
+    let ticks = Arc::new(AtomicU32::new(0));
+    let mut options = BasicCronOptions::new("* * * * * *");
+    options.jitter_ms = 5_000;
+    registry.schedule("Job:EverySecond", options, counting_task(&ticks))?;
+
+    // At most a second to the tick, then five of jitter.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(ticks.load(Ordering::SeqCst), 0);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(ticks.load(Ordering::SeqCst) >= 1);
+
+    registry.shutdown_all();
+    let seen = ticks.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(ticks.load(Ordering::SeqCst), seen);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduled_ticks_without_jitter_come_each_time() -> TestResult {
+    let registry = BasicCronRegistry::new();
+    let ticks = Arc::new(AtomicU32::new(0));
+    registry.schedule(
+        "Job:EverySecond",
+        BasicCronOptions::new("* * * * * *"),
+        counting_task(&ticks),
+    )?;
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert!(ticks.load(Ordering::SeqCst) >= 2);
+    registry.shutdown_all();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    Ok(())
+}
+
+/// `runGuardedTick`: never two ticks at once. Asked for out of schedule while
+/// one runs, the job runs once more when it ends; a scheduled tick is skipped.
+#[tokio::test]
+async fn a_tick_asked_for_while_one_runs_is_coalesced_or_skipped() -> TestResult {
+    ou_testkit::trace_everything();
+    let registry = Arc::new(BasicCronRegistry::new());
+    let ticks = Arc::new(AtomicU32::new(0));
+    let release = Arc::new(Notify::new());
+    let task = {
+        let ticks = Arc::clone(&ticks);
+        let release = Arc::clone(&release);
+        FnBasicCronTask::new("slow", move || {
+            let ticks = Arc::clone(&ticks);
+            let release = Arc::clone(&release);
+            async move {
+                if ticks.fetch_add(1, Ordering::SeqCst) == 0 {
+                    release.notified().await;
+                }
+                Ok(())
+            }
+        })
+    };
+    registry.schedule("Job:Slow", BasicCronOptions::new(NEVER), task)?;
+
+    let first = {
+        let registry = Arc::clone(&registry);
+        tokio::spawn(async move { registry.run_now("Job:Slow").await })
+    };
+    while ticks.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!registry.run_now("Job:Slow").await, "coalesced");
+    assert!(!registry.run_now("Job:Slow").await, "still one follow-up");
+    assert!(
+        !registry.trigger_scheduled_tick("Job:Slow").await,
+        "skipped"
+    );
+
+    release.notify_one();
+    assert!(first.await?);
+    assert_eq!(
+        ticks.load(Ordering::SeqCst),
+        2,
+        "the tick and one follow-up"
+    );
+    Ok(())
+}
+
+async fn alert_check_succeeds() -> Result<(), String> {
+    Ok(())
+}
+
+async fn alert_check_fails() -> Result<(), String> {
+    Err("SMTP refused the message".to_string())
+}
+
+#[tokio::test]
+async fn the_standby_runs_the_alerts_only_when_the_queues_have_not() -> TestResult {
+    ou_testkit::trace_everything();
+    let store = InMemoryServerAlertsCheckStore::new();
+    let now = Utc
+        .with_ymd_and_hms(2026, 6, 15, 12, 0, 0)
+        .single()
+        .ok_or("not a date")?;
+    let up = 10 * 60 * 1000;
+
+    // The process has not run seven minutes yet: the queues get their chance.
+    assert!(!run_server_alerts_standby(now, 6 * 60 * 1000, &store, alert_check_succeeds).await);
+
+    // When the last run cannot be read, it stands by.
+    store.set_fail_reads(true);
+    assert!(!run_server_alerts_standby(now, up, &store, alert_check_succeeds).await);
+    store.set_fail_reads(false);
+
+    // Never run: it runs them; a failed check is not recorded as a run.
+    assert!(run_server_alerts_standby(now, up, &store, alert_check_fails).await);
+    assert_eq!(store.last_run().await?, None);
+    assert!(run_server_alerts_standby(now, up, &store, alert_check_succeeds).await);
+    assert_eq!(store.last_run().await?, Some(now));
+
+    // Ran three minutes ago: it stands by.
+    let later = now + ChronoDuration::minutes(3);
+    assert!(!run_server_alerts_standby(later, up, &store, alert_check_succeeds).await);
+
+    // Ran eight minutes ago: the queues have stalled, so it runs them again.
+    let much_later = now + ChronoDuration::minutes(8);
+    assert!(run_server_alerts_standby(much_later, up, &store, alert_check_succeeds).await);
+    assert_eq!(store.last_run().await?, Some(much_later));
+    Ok(())
+}

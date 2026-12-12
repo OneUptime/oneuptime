@@ -1108,7 +1108,7 @@ where
 async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult {
     // 1. iCalendar unfold tab continuation + duration invalid forms
     assert_eq!(ics_unfold("SUMMARY:abc\r\n\tdef\r\n"), "SUMMARY:abcdef\r\n");
-    for bad in ["P1X", "PXD", "P1DT", "P1DT10X", "P1DT1H2H", "P1DW", "P0W1D"] {
+    for bad in ["P1X", "PXD", "P1DT10X", "P1DT1H2H", "P1DW", "P0W1D"] {
         assert!(
             validate_iso_duration(bad).is_err(),
             "expected invalid duration {bad}"
@@ -1717,5 +1717,990 @@ async fn lib_principal_extraction_conflict_error_and_calendar_secret_rotation() 
         StatusCode::BAD_REQUEST
     );
 
+    Ok(())
+}
+
+async fn error_parts(
+    error: PlatformError,
+) -> TestResult<(
+    StatusCode,
+    Option<String>,
+    Option<String>,
+    serde_json::Value,
+)> {
+    let resp = error.into_response();
+    let status = resp.status();
+    let retry_after = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+    let allow = resp
+        .headers()
+        .get("allow")
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+    let bytes = http_body_util::BodyExt::collect(resp.into_body())
+        .await?
+        .to_bytes();
+    Ok((status, retry_after, allow, serde_json::from_slice(&bytes)?))
+}
+
+/// Every PlatformError answers as Response.sendErrorResponse does: the
+/// exception's status, `{"message": ...}`, and Retry-After where it has one.
+#[tokio::test]
+async fn every_platform_error_answers_with_its_status_and_message() -> TestResult {
+    let plain = [
+        (
+            PlatformError::BadData("bad".into()),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            PlatformError::NotAuthenticated("who".into()),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (PlatformError::Forbidden("no".into()), StatusCode::FORBIDDEN),
+        (
+            PlatformError::NotFound("gone".into()),
+            StatusCode::NOT_FOUND,
+        ),
+        (PlatformError::Conflict("race".into()), StatusCode::CONFLICT),
+        (
+            PlatformError::NotAuthorized("not yours".into()),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            PlatformError::Internal("disk full".into()),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    ];
+    for (error, expected) in plain {
+        let message = error.to_string();
+        let (status, retry_after, _, body) = error_parts(error).await?;
+        assert_eq!(status, expected);
+        assert_eq!(retry_after, None);
+        assert_eq!(body["message"], message.as_str());
+    }
+
+    let (status, _, _, body) = error_parts(PlatformError::PreconditionFailed(
+        json!({"isSafeToContinue": false}),
+    ))
+    .await?;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(body, json!({"isSafeToContinue": false}));
+
+    let (status, _, allow, body) = error_parts(PlatformError::MethodNotAllowed {
+        message: "Use GET.".into(),
+        allow: "GET, HEAD",
+    })
+    .await?;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(allow.as_deref(), Some("GET, HEAD"));
+    assert_eq!(body["message"], "Use GET.");
+
+    // A refusal always asks for at least a second.
+    for (secs, header) in [(0, "1"), (1, "1"), (90, "90")] {
+        let (status, retry_after, _, body) = error_parts(PlatformError::TooManyRequests {
+            message: "Slow down.".into(),
+            retry_after_secs: secs,
+        })
+        .await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(retry_after.as_deref(), Some(header));
+        assert_eq!(body["message"], "Slow down.");
+    }
+
+    for (secs, header) in [(None, None), (Some(0), None), (Some(60), Some("60"))] {
+        let (status, retry_after, _, body) = error_parts(PlatformError::ServiceUnavailable {
+            message: "Back soon.".into(),
+            retry_after_secs: secs,
+        })
+        .await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(retry_after.as_deref(), header);
+        assert_eq!(body["message"], "Back soon.");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_client_ip_is_the_first_forwarded_address_then_the_real_ip() {
+    let headers = |pairs: &[(&'static str, &'static str)]| {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.insert(*name, HeaderValue::from_static(value));
+        }
+        map
+    };
+    assert_eq!(
+        extract_client_ip(&headers(&[
+            ("x-forwarded-for", " 203.0.113.9 , 10.0.0.1"),
+            ("x-real-ip", "198.51.100.42"),
+        ])),
+        "203.0.113.9"
+    );
+    // A forwarded list whose first entry is blank says nothing: the real IP does.
+    assert_eq!(
+        extract_client_ip(&headers(&[
+            ("x-forwarded-for", " , 10.0.0.1"),
+            ("x-real-ip", "198.51.100.42"),
+        ])),
+        "198.51.100.42"
+    );
+    assert_eq!(
+        extract_client_ip(&headers(&[("x-forwarded-for", "")])),
+        "127.0.0.1"
+    );
+}
+
+#[test]
+fn only_a_signed_in_member_passes_the_project_member_guard() -> TestResult {
+    let mut api_key = HeaderMap::new();
+    api_key.insert("apikey", HeaderValue::from_static("key"));
+    api_key.insert("tenantid", HeaderValue::from_static("p1"));
+    assert!(matches!(
+        assert_authenticated_project_member(&api_key),
+        Err(PlatformError::NotAuthorized(message)) if message.contains("API keys are not permitted")
+    ));
+
+    let mut session = HeaderMap::new();
+    session.insert("cookie", HeaderValue::from_static("user-token=abc"));
+    session.insert("tenantid", HeaderValue::from_static("p1"));
+    let (principal, user_id, project_id) = assert_authenticated_project_member(&session)?;
+    assert_eq!(user_id, "session-user");
+    assert_eq!(project_id, "p1");
+    assert_eq!(principal.user_id.as_deref(), Some("session-user"));
+
+    assert!(matches!(
+        assert_authenticated_project_member(&HeaderMap::new()),
+        Err(PlatformError::NotAuthenticated(_))
+    ));
+    Ok(())
+}
+
+fn state_with_probe(probe: &Arc<InMemoryHealthProbe>) -> Arc<PlatformDomainState> {
+    Arc::new(PlatformDomainState::with_components(
+        PlatformConfig::default(),
+        Arc::new(InMemoryPlatformStore::new()),
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::clone(probe) as Arc<dyn ou_domain_platform::state::HealthProbe>,
+        Arc::new(InMemoryImporterClient::default()),
+    ))
+}
+
+/// As Node's in-flight promise, a check runs to its end when the request
+/// that started it goes away (a probe's client timing out): the next caller
+/// joins it instead of finding a check that will never finish.
+#[tokio::test]
+async fn a_status_check_whose_caller_hangs_up_still_answers_the_next() -> TestResult {
+    let probe = Arc::new(InMemoryHealthProbe::default());
+    *probe.ready_delay_ms.write() = 300;
+    let state = state_with_probe(&probe);
+    let router = build_router(Arc::clone(&state));
+
+    let first = tokio::spawn({
+        let router = router.clone();
+        async move { send(&router, Method::GET, "/status/ready", &[], None).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    first.abort();
+    assert!(first.await.is_err(), "the first caller hung up");
+
+    let next = send(&router, Method::GET, "/status/ready", &[], None).await?;
+    assert_eq!(next.status, StatusCode::OK, "{}", next.text()?);
+    assert_eq!(
+        probe.calls("ready"),
+        1,
+        "the next caller joined the running check"
+    );
+
+    // And it was cached as any finished check is.
+    let again = send(&router, Method::GET, "/status/ready", &[], None).await?;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(probe.calls("ready"), 1);
+    Ok(())
+}
+
+/// A readiness check that passes after shutdown began answers 503 and is not
+/// cached (StatusAPI.runCachedCheck).
+#[tokio::test]
+async fn readiness_passing_after_shutdown_began_is_unavailable_and_not_cached() -> TestResult {
+    let probe = Arc::new(InMemoryHealthProbe::default());
+    *probe.ready_delay_ms.write() = 200;
+    let state = state_with_probe(&probe);
+    let router = build_router(Arc::clone(&state));
+
+    let first = tokio::spawn({
+        let router = router.clone();
+        async move { send(&router, Method::GET, "/status/ready", &[], None).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    state.begin_graceful_shutdown().await;
+    let answered = first.await??;
+    assert_eq!(answered.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(answered.json()?["message"], "Server is shutting down.");
+    assert!(state
+        .health_coordinator
+        .lock()
+        .await
+        .get_cached("ready", state.config.now())
+        .is_none());
+    Ok(())
+}
+
+async fn redirect_of(link: &str) -> TestResult<common::HttpResponse> {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let mut record = new_short_link_record(link, Utc::now());
+    record.short_id = "Lnk12345".to_string();
+    state.store.upsert_short_link(record).await;
+    let router = build_router(state);
+    send(
+        &router,
+        Method::GET,
+        "/api/short-link/redirect-to-shortlink/Lnk12345",
+        &[],
+        None,
+    )
+    .await
+}
+
+/// Express's res.redirect writes the link through encodeurl: what may not
+/// stand in a URL is percent-encoded, escapes already there are kept.
+#[tokio::test]
+async fn a_short_link_redirects_to_its_link_encoded_as_express_does() -> TestResult {
+    for (link, location) in [
+        (
+            "https://oneuptime.com/status page?q=ü&x=%zz&y=%41",
+            "https://oneuptime.com/status%20page?q=%C3%BC&x=%25zz&y=%41",
+        ),
+        (
+            "https://a.example/<\"{x}\">`",
+            "https://a.example/%3C%22%7Bx%7D%22%3E%60",
+        ),
+        ("https://a.example/%%41", "https://a.example/%25%2541"),
+        ("https://a.example/%4g", "https://a.example/%254g"),
+        ("https://a.example/%[", "https://a.example/%25%5B"),
+        ("https://a.example/end%", "https://a.example/end%25"),
+        ("https://a.example/end%4", "https://a.example/end%4"),
+        (
+            "https://a.example/tab\there",
+            "https://a.example/tab%09here",
+        ),
+        (
+            "https://例え.jp/パス",
+            "https://%E4%BE%8B%E3%81%88.jp/%E3%83%91%E3%82%B9",
+        ),
+        (
+            "https://a.example/[ok]|~!$&'()*+,;=:@?#frag",
+            "https://a.example/[ok]|~!$&'()*+,;=:@?#frag",
+        ),
+    ] {
+        let resp = redirect_of(link).await?;
+        assert_eq!(resp.status, StatusCode::FOUND, "{link}");
+        assert_eq!(resp.header("location"), Some(location), "{link}");
+    }
+    Ok(())
+}
+
+/// ShortLinkAPI looks the short id up as the path gives it, untrimmed.
+#[tokio::test]
+async fn a_short_link_is_looked_up_by_its_id_as_given() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let mut record = new_short_link_record("https://oneuptime.com/", Utc::now());
+    record.short_id = "Lnk12345".to_string();
+    state.store.upsert_short_link(record).await;
+    let router = build_router(state);
+    for id in ["Lnk12345%20", "%20Lnk12345", "%20"] {
+        let resp = send(
+            &router,
+            Method::GET,
+            &format!("/api/short-link/redirect-to-shortlink/{id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{id}");
+        assert_eq!(
+            resp.json()?["message"],
+            "This URL is invalid or expired",
+            "{id}"
+        );
+    }
+    // With no id at all the route does not match, as Express's /:id does not.
+    let no_id = send(
+        &router,
+        Method::GET,
+        "/api/short-link/redirect-to-shortlink/",
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(no_id.status, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+/// ToolImportAPI's read and upload refuse a body naming no tool it knows
+/// with one message, whatever is wrong with `source`.
+#[tokio::test]
+async fn an_import_naming_no_known_tool_is_refused_in_nodes_words() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(state);
+    let alice = user_headers("alice", &project_id);
+    for path in ["/api/tool-import/read", "/api/tool-import/upload"] {
+        for body in [
+            json!({ "apiKey": "k", "fileName": "f", "content": "c" }),
+            json!({ "source": 7 }),
+            json!({ "source": "Nagios" }),
+            json!({ "source": "pagerduty" }),
+        ] {
+            let resp = send_json(&router, Method::POST, path, &alice, &body).await?;
+            assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{path} {body}");
+            assert_eq!(
+                resp.json()?["message"],
+                "Choose a tool to import from.",
+                "{path} {body}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// ToolImportAPIAccess.assertCanImportAnything: someone who may create
+/// nothing the tool brings over is refused, with Node's words.
+#[tokio::test]
+async fn an_import_its_caller_may_create_nothing_for_is_refused_in_nodes_words() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(state);
+    let mut no_create = member_headers("charlie", &project_id, "ReadMonitor");
+    no_create.push(("x-creatable-kinds", "none"));
+    for (path, body) in [
+        (
+            "/api/tool-import/read",
+            json!({ "source": "PagerDuty", "apiKey": "k" }),
+        ),
+        (
+            "/api/tool-import/upload",
+            json!({ "source": "UptimeKuma", "fileName": "backup.json", "content": "{}" }),
+        ),
+    ] {
+        let resp = send_json(&router, Method::POST, path, &no_create, &body).await?;
+        assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+        assert_eq!(
+            resp.json()?["message"],
+            "You may not create anything an import brings over. Ask a Project Owner or Project Admin to run the import.",
+            "{path}"
+        );
+    }
+    Ok(())
+}
+
+/// A member who may create one kind of what a tool brings over may read it
+/// (assertCanImportAnything), and a run's view leaves out what it does not
+/// have: no creator name, no progress, no preview (toToolImportRunView).
+#[tokio::test]
+async fn a_member_who_may_create_one_kind_reads_and_sees_only_what_a_run_has() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(Arc::clone(&state));
+    // No x-user-name: the run has no creator name.
+    let dana = vec![
+        ("x-user-id", "dana"),
+        ("tenantid", project_id.as_str()),
+        ("x-permissions", "ReadStatusPage"),
+        ("x-creatable-kinds", "statusPageSubscriber"),
+    ];
+    let read = send_json(
+        &router,
+        Method::POST,
+        "/api/tool-import/read",
+        &dana,
+        &json!({ "source": "AtlassianStatuspage", "apiKey": "atl-key" }),
+    )
+    .await?;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.text()?);
+    let view = read.json()?;
+    assert_eq!(view["status"], "ReadyToReview");
+    assert_eq!(view["isMine"], true);
+    assert!(view.get("createdByUserName").is_none());
+    assert!(view.get("progress").is_some());
+
+    // Someone who may create only what on-call tools bring over may not.
+    let mut on_call_only = dana.clone();
+    on_call_only[3] = ("x-creatable-kinds", "onCallSchedule");
+    let refused = send_json(
+        &router,
+        Method::POST,
+        "/api/tool-import/read",
+        &on_call_only,
+        &json!({ "source": "AtlassianStatuspage", "apiKey": "atl-key" }),
+    )
+    .await?;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let run_id = Uuid::new_v4().to_string();
+    state
+        .store
+        .upsert_tool_import_run(ou_domain_platform::state::ToolImportRunRecord {
+            id: run_id.clone(),
+            project_id: project_id.clone(),
+            created_by_user_id: "dana".to_string(),
+            created_by_user_name: None,
+            source: ToolImportSource::AtlassianStatuspage,
+            region: None,
+            transient_api_key: None,
+            status: ou_domain_platform::state::ToolImportRunStatus::ReadyToReview,
+            account_name: None,
+            progress: None,
+            preview: None,
+            report: None,
+            counts: None,
+            error: None,
+            created_at: Utc::now(),
+            completed_at: None,
+        })
+        .await;
+    let bare = send(
+        &router,
+        Method::GET,
+        &format!("/api/tool-import/run/{run_id}"),
+        &dana,
+        None,
+    )
+    .await?
+    .json()?;
+    assert_eq!(bare["id"], run_id.as_str());
+    for absent in ["progress", "preview", "createdByUserName", "accountName"] {
+        assert!(bare.get(absent).is_none(), "{absent}");
+    }
+
+    // A run that is not there, to start or to cancel.
+    let nobody = Uuid::new_v4();
+    for action in ["start", "cancel"] {
+        let resp = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/tool-import/run/{nobody}/{action}"),
+            &dana,
+            &json!({ "selectedKeys": ["statusPage:1"] }),
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{action}");
+        assert_eq!(
+            resp.json()?["message"],
+            "This import was not found.",
+            "{action}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn request_slis_are_the_ones_counted_from_traces() {
+    use ou_domain_platform::state::SliType;
+    assert!(SliType::RequestSuccess.is_request_sli());
+    assert!(SliType::RequestLatency.is_request_sli());
+    assert!(!SliType::Metric.is_request_sli());
+    assert!(!SliType::MonitorUptime.is_request_sli());
+}
+
+/// ICalendar.validateDuration: trimmed as String.trim, upper-cased as
+/// toUpperCase, then ISO_8601_DURATION_REGEX, never "P" or "PT" alone.
+#[test]
+fn a_refresh_interval_is_validated_as_icalendar_ts_does() -> TestResult {
+    for (raw, normalized) in [
+        ("P1D", "P1D"),
+        ("p2d", "P2D"),
+        (" PT5M ", "PT5M"),
+        ("P1DT", "P1DT"),
+        ("P1DT0S", "P1DT0S"),
+        ("\u{feff}PT5M", "PT5M"),
+        ("PT1\u{17f}", "PT1S"),
+        ("P0W", "P0W"),
+    ] {
+        assert_eq!(validate_iso_duration(raw)?, normalized, "{raw:?}");
+    }
+    for bad in [
+        "",
+        "P",
+        "PT",
+        " pt ",
+        "PTT",
+        "P1W1",
+        "P1WT1H",
+        "PT1M1H",
+        "P1H",
+        "PD",
+        "\u{85}PT5M",
+        "P１D",
+    ] {
+        match validate_iso_duration(bad) {
+            Err(PlatformError::BadData(message)) => assert_eq!(
+                message,
+                format!("iCalendar refresh interval must be an ISO 8601 duration, got \"{bad}\"")
+            ),
+            other => return Err(format!("{bad:?} gave {other:?}").into()),
+        }
+    }
+    Ok(())
+}
+
+/// ICalendar.serialize writes an optional property only when it has a
+/// value: absent and empty ones are both left out.
+#[test]
+fn a_calendar_leaves_out_what_is_absent_or_empty() -> TestResult {
+    let stamp = dt(2026, 5, 1, 9, 0, 0)?;
+    let event = |text: Option<&str>| ICalendarEvent {
+        uid: "shift-1@oneuptime".to_string(),
+        dt_stamp: stamp,
+        start: stamp,
+        end: stamp + Duration::hours(8),
+        summary: "On call".to_string(),
+        description: text.map(ToString::to_string),
+        location: text.map(ToString::to_string),
+        url: text.map(ToString::to_string),
+        last_modified: None,
+        sequence: None,
+        status: None,
+        transparency: None,
+        categories: vec![],
+    };
+    let meta = |text: Option<&str>| ICalendarMeta {
+        product_id: "-//OneUptime//Test//EN".to_string(),
+        name: text.map(ToString::to_string),
+        display_name: text.map(ToString::to_string),
+        description: text.map(ToString::to_string),
+        timezone: text.map(ToString::to_string),
+        refresh_interval: None,
+        last_modified: None,
+    };
+    let expected = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//OneUptime//Test//EN\r\n\
+        CALSCALE:GREGORIAN\r\nBEGIN:VEVENT\r\nUID:shift-1@oneuptime\r\n\
+        DTSTAMP:20260501T090000Z\r\nDTSTART:20260501T090000Z\r\nDTEND:20260501T170000Z\r\n\
+        SUMMARY:On call\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    assert_eq!(serialize_icalendar(&meta(None), &[event(None)])?, expected);
+    assert_eq!(
+        serialize_icalendar(&meta(Some("")), &[event(Some(""))])?,
+        expected
+    );
+    Ok(())
+}
+
+/// ICalendar.unfold is one left-to-right pass of /\r\n[ \t]/g: removing a
+/// fold never makes another.
+#[test]
+fn unfolding_removes_each_fold_once_left_to_right() {
+    assert_eq!(ics_unfold("\r\r\n \n\t"), "\r\n\t");
+    assert_eq!(ics_unfold("A\r\n \r\n\tB\r\n"), "AB\r\n");
+    assert_eq!(ics_unfold("end\r\n"), "end\r\n");
+    assert_eq!(ics_unfold(""), "");
+    let long = format!("DESCRIPTION:{}", "é".repeat(80));
+    assert_eq!(ics_unfold(&ics_fold_line(&long)), long);
+}
+
+async fn minted_feed_token(router: &axum::Router, project_id: &str) -> TestResult<String> {
+    let auth = user_headers("user-feeds", project_id);
+    let minted = send(
+        router,
+        Method::POST,
+        "/api/on-call-calendar/feed/rotate",
+        &auth,
+        None,
+    )
+    .await?;
+    Ok(minted.json()?["urls"]["https"]
+        .as_str()
+        .and_then(|u| u.split("/on-call-calendar/user/").nth(1))
+        .and_then(|s| s.strip_suffix("/shifts.ics"))
+        .ok_or("no feed url")?
+        .to_string())
+}
+
+/// The public feed's refusals, word for word as OnCallCalendarAPI and
+/// OnCallCalendarFeedRateLimit give them.
+#[tokio::test]
+async fn calendar_feed_refusals_are_in_nodes_words() -> TestResult {
+    let project_id = Uuid::new_v4().to_string();
+
+    // Rate limited: one request per token and address.
+    let mut limited = PlatformDomainState::in_memory();
+    limited.calendar_rate_limit = ou_security::OnCallCalendarFeedRateLimit::new(
+        Arc::new(ou_security::InMemoryRateLimitStore::new()),
+        ou_security::OnCallCalendarFeedRateLimitConfig {
+            window_seconds: 60,
+            per_token_limit: 1,
+            per_ip_limit: 100,
+        },
+    );
+    let limited_router = build_router(Arc::new(limited));
+    let token = minted_feed_token(&limited_router, &project_id).await?;
+    let feed = format!("/api/on-call-calendar/user/{token}/shifts.ics");
+    let first = send(&limited_router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(first.status, StatusCode::OK);
+    let second = send(&limited_router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(second.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        second.json()?["message"],
+        "Too many requests. Please try again later."
+    );
+    assert!(second.header("retry-after").is_some());
+
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let router = build_router(Arc::clone(&state));
+    let token = minted_feed_token(&router, &project_id).await?;
+    let feed = format!("/api/on-call-calendar/user/{token}/shifts.ics");
+
+    // A well-formed token no feed has.
+    let unknown = send(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/on-call-calendar/user/{}/shifts.ics",
+            mint_calendar_feed_token()
+        ),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.json()?["message"], "Not found.");
+
+    // Every render slot taken and nothing cached.
+    let slots: Vec<_> =
+        std::iter::from_fn(|| state.calendar_render_semaphore.try_acquire().ok()).collect();
+    assert!(!slots.is_empty());
+    let busy = send(&router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(busy.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        busy.json()?["message"],
+        "The calendar feed cannot be rendered right now. Please try again later."
+    );
+    assert_eq!(busy.header("retry-after"), Some("60"));
+    drop(slots);
+
+    state
+        .config
+        .disable_on_call_calendar_feed
+        .store(true, Ordering::SeqCst);
+    let killed = send(&router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(killed.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        killed.json()?["message"],
+        "On-call calendar feeds are disabled on this OneUptime instance."
+    );
+    assert_eq!(killed.header("retry-after"), Some("3600"));
+    Ok(())
+}
+
+fn shift_at(uid: String, start: DateTime<Utc>, minutes: i64) -> CalendarShiftEvent {
+    CalendarShiftEvent {
+        uid,
+        schedule_id: "schedule-1".to_string(),
+        schedule_name: "Primary".to_string(),
+        user_id: "user-feeds".to_string(),
+        user_name: "Fay".to_string(),
+        start,
+        end: start + Duration::minutes(minutes),
+        summary: "On call".to_string(),
+        description: None,
+        url: None,
+        last_modified: start,
+    }
+}
+
+async fn feed_with_window(
+    state: &Arc<PlatformDomainState>,
+    router: &axum::Router,
+    project_id: &str,
+    future_days: u32,
+) -> TestResult<String> {
+    let token = minted_feed_token(router, project_id).await?;
+    let (mut feed, _) = state
+        .store
+        .find_calendar_feed_by_token_hash(
+            CalendarFeedKind::OnCallUser,
+            &hash_calendar_feed_token(&token),
+        )
+        .await
+        .ok_or("the minted feed")?;
+    feed.future_days = future_days;
+    state.store.upsert_calendar_feed(feed).await;
+    Ok(format!("/api/on-call-calendar/user/{token}/shifts.ics"))
+}
+
+/// CalendarFeedWindow.computeFeedWindow: the feed runs from midnight
+/// `pastDays` ago to the end of the `futureDays`-th day after today.
+#[tokio::test]
+async fn an_on_call_feed_covers_today_and_its_future_days_after() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let now = dt(2026, 3, 10, 12, 0, 0)?;
+    state.config.set_now(Some(now));
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(Arc::clone(&state));
+    let feed = feed_with_window(&state, &router, &project_id, 7).await?;
+
+    let midnight = dt(2026, 3, 10, 0, 0, 0)?;
+    state
+        .store
+        .set_calendar_shifts(
+            &project_id,
+            vec![
+                // Ends as the feed starts (two days back): not in it.
+                shift_at("ended@x".into(), midnight - Duration::days(3), 24 * 60),
+                // On the seventh day after today: in it.
+                shift_at(
+                    "last-day@x".into(),
+                    midnight + Duration::days(7) + Duration::hours(22),
+                    60,
+                ),
+                // Starts as the feed ends: not in it.
+                shift_at("after@x".into(), midnight + Duration::days(8), 60),
+            ],
+        )
+        .await;
+    let body = send(&router, Method::GET, &feed, &[], None).await?.text()?;
+    assert!(body.contains("UID:last-day@x"), "{body}");
+    assert!(!body.contains("UID:ended@x"));
+    assert!(!body.contains("UID:after@x"));
+    Ok(())
+}
+
+/// OnCallCalendarFeedUtil.shrinkWindowToFit: past MAX_EVENTS the feed ends
+/// at the start of the day of the first event that does not fit.
+#[tokio::test]
+async fn an_on_call_feed_past_max_events_ends_before_the_day_that_overflows() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let now = dt(2026, 3, 10, 12, 0, 0)?;
+    state.config.set_now(Some(now));
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(Arc::clone(&state));
+    let feed = feed_with_window(&state, &router, &project_id, 60).await?;
+
+    // 120 shifts a day for 60 days from today's midnight: 7,200.
+    let midnight = dt(2026, 3, 10, 0, 0, 0)?;
+    let shifts: Vec<CalendarShiftEvent> = (0..7200)
+        .map(|i| {
+            shift_at(
+                format!("s{i:05}@x"),
+                midnight + Duration::minutes(i * 12),
+                10,
+            )
+        })
+        .collect();
+    state.store.set_calendar_shifts(&project_id, shifts).await;
+
+    let body = send(&router, Method::GET, &feed, &[], None).await?.text()?;
+    // The 5,001st starts on day 41: the feed keeps days 0 to 40, 41 x 120.
+    assert_eq!(body.matches("BEGIN:VEVENT").count(), 4920);
+    assert!(body.contains("UID:s04919@x"));
+    assert!(!body.contains("UID:s04920@x"));
+
+    // Shifts all in progress as the feed starts give no day to end before:
+    // it ends as the first that does not fit starts, before all of them.
+    let in_progress: Vec<CalendarShiftEvent> = (0..5001)
+        .map(|i| {
+            shift_at(
+                format!("p{i:05}@x"),
+                midnight - Duration::days(3),
+                6 * 24 * 60,
+            )
+        })
+        .collect();
+    state
+        .store
+        .set_calendar_shifts(&project_id, in_progress)
+        .await;
+    state.calendar_body_cache.write().clear();
+    let body = send(&router, Method::GET, &feed, &[], None).await?.text()?;
+    assert_eq!(body.matches("BEGIN:VEVENT").count(), 0);
+    Ok(())
+}
+
+fn maintenance(
+    project_id: &str,
+    title: &str,
+    starts_at: DateTime<Utc>,
+) -> ScheduledMaintenanceRecord {
+    ScheduledMaintenanceRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.to_string(),
+        title: title.to_string(),
+        description: String::new(),
+        starts_at,
+        ends_at: starts_at + Duration::hours(1),
+        current_stage: MaintenanceStage::Scheduled,
+        current_state_name: "Scheduled".to_string(),
+        monitor_ids: vec![],
+        status_page_ids: vec![],
+        timeline: vec![],
+        attachments: BTreeMap::new(),
+        public_note_approvals: BTreeMap::new(),
+        updated_at: starts_at,
+    }
+}
+
+/// A feed answers with Response.sendCalendarResponse's headers; a render
+/// that fails serves the last good body with Warning 110, or 503 when there
+/// is none (OnCallCalendarFeedRenderer.fallBackToLastGood).
+#[tokio::test]
+async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_body() -> TestResult {
+    use sha2::Digest as _;
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let now = dt(2026, 3, 10, 12, 0, 0)?;
+    state.config.set_now(Some(now));
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(Arc::clone(&state));
+    let feed = feed_with_window(&state, &router, &project_id, 7).await?;
+    state
+        .store
+        .set_calendar_shifts(
+            &project_id,
+            vec![shift_at("good@x".into(), now + Duration::hours(1), 60)],
+        )
+        .await;
+
+    let good = send(&router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(good.status, StatusCode::OK);
+    let body = good.text()?;
+    let digest = hex::encode(sha2::Sha256::digest(body.as_bytes()));
+    let etag = format!("\"{}\"", &digest[..32]);
+    assert_eq!(good.header("etag"), Some(etag.as_str()));
+    assert_eq!(
+        good.header("content-disposition"),
+        Some("inline; filename=\"oneuptime-on-call.ics\"")
+    );
+    let (minted, _) = state
+        .store
+        .find_calendar_feed_by_token_hash(
+            CalendarFeedKind::OnCallUser,
+            &hash_calendar_feed_token(
+                feed.split("/user/")
+                    .nth(1)
+                    .and_then(|t| t.strip_suffix("/shifts.ics"))
+                    .ok_or("token")?,
+            ),
+        )
+        .await
+        .ok_or("feed")?;
+    assert_eq!(
+        good.header("last-modified").map(ToString::to_string),
+        Some(
+            minted
+                .last_modified
+                .format("%a, %d %b %Y %H:%M:%S GMT")
+                .to_string()
+        )
+    );
+    assert!(good.header("warning").is_none());
+
+    let not_modified = send(
+        &router,
+        Method::GET,
+        &feed,
+        &[("if-none-match", &etag)],
+        None,
+    )
+    .await?;
+    assert_eq!(not_modified.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(not_modified.header("etag"), Some(etag.as_str()));
+    assert!(not_modified.body.is_empty());
+
+    // A shift with no UID cannot be serialized: the last good body, stale.
+    state
+        .store
+        .set_calendar_shifts(
+            &project_id,
+            vec![shift_at(String::new(), now + Duration::hours(1), 60)],
+        )
+        .await;
+    let stale = send(&router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(stale.status, StatusCode::OK);
+    assert_eq!(stale.header("warning"), Some(STALE_WARNING_HEADER));
+    assert_eq!(stale.text()?, body);
+    let stale_head = send(&router, Method::HEAD, &feed, &[], None).await?;
+    assert_eq!(stale_head.header("warning"), Some(STALE_WARNING_HEADER));
+    assert!(stale_head.body.is_empty());
+
+    state.calendar_body_cache.write().clear();
+    let unavailable = send(&router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(unavailable.status, StatusCode::SERVICE_UNAVAILABLE);
+
+    // The maintenance feed: its own file name, its events in start order.
+    let auth = user_headers("user-feeds", &project_id);
+    for (title, days) in [("Later", 3), ("Sooner", 1)] {
+        state
+            .store
+            .upsert_scheduled_maintenance(maintenance(
+                &project_id,
+                title,
+                now + Duration::days(days),
+            ))
+            .await;
+    }
+    let published = send(
+        &router,
+        Method::POST,
+        "/api/scheduled-maintenance-calendar/project-feed/publish",
+        &auth,
+        None,
+    )
+    .await?
+    .json()?;
+    let maintenance_feed = published["urls"]["https"]
+        .as_str()
+        .and_then(|u| u.split("/api").nth(1))
+        .ok_or("maintenance feed url")?
+        .to_string();
+    let maintenances = send(
+        &router,
+        Method::GET,
+        &format!("/api{maintenance_feed}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        maintenances.header("content-disposition"),
+        Some("inline; filename=\"oneuptime-maintenance.ics\"")
+    );
+    let text = maintenances.text()?;
+    let sooner = text.find("SUMMARY:Sooner").ok_or("sooner")?;
+    let later = text.find("SUMMARY:Later").ok_or("later")?;
+    assert!(sooner < later);
+    Ok(())
+}
+
+/// A stored feed whose refresh interval is not a duration cannot be
+/// serialized: a disabled one still answers an empty calendar, an enabled
+/// one is unavailable.
+#[tokio::test]
+async fn a_feed_with_a_broken_refresh_interval_answers_what_it_can() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(Arc::clone(&state));
+    let token = minted_feed_token(&router, &project_id).await?;
+    let hash = hash_calendar_feed_token(&token);
+    let (mut feed, _) = state
+        .store
+        .find_calendar_feed_by_token_hash(CalendarFeedKind::OnCallUser, &hash)
+        .await
+        .ok_or("feed")?;
+    feed.refresh_interval = "hourly".to_string();
+    state.store.upsert_calendar_feed(feed.clone()).await;
+    let url = format!("/api/on-call-calendar/user/{token}/shifts.ics");
+
+    let enabled = send(&router, Method::GET, &url, &[], None).await?;
+    assert_eq!(enabled.status, StatusCode::SERVICE_UNAVAILABLE);
+
+    feed.is_enabled = false;
+    state.store.upsert_calendar_feed(feed).await;
+    let disabled = send(&router, Method::GET, &url, &[], None).await?;
+    assert_eq!(disabled.status, StatusCode::OK);
+    assert_eq!(
+        disabled.text()?,
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nCALSCALE:GREGORIAN\r\nEND:VCALENDAR\r\n"
+    );
     Ok(())
 }
