@@ -656,3 +656,19 @@ async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
 
     Ok(())
 }
+
+#[test]
+fn an_empty_multipart_part_is_refused_not_a_panic() -> TestResult {
+    // A part with no headers at all: busboy (Node's parser, under multer)
+    // refuses the body. This parser once sliced it backwards and panicked.
+    let ct = "multipart/form-data; boundary=b";
+    for body in [&b"--b\r\n--b--"[..], b"--b\n--b--"] {
+        match parse_multipart_form(ct, body, 1) {
+            Err(WireCodecError::InvalidMultipart(msg)) => {
+                assert_eq!(msg, "part missing header separator");
+            }
+            other => return Err(format!("expected a refusal, got {other:?}").into()),
+        }
+    }
+    Ok(())
+}

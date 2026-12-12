@@ -662,6 +662,10 @@ pub fn parse_multipart_form(
         } else if part_end >= 1 && body.get(part_end - 1) == Some(&b'\n') {
             part_end -= 1;
         }
+        // A boundary straight after the previous one's line break leaves an
+        // empty part: that line break is the previous boundary's, not this
+        // part's, so the part never ends before it starts.
+        let part_end = part_end.max(pos);
 
         let part = &body[pos..part_end];
         let (header_bytes, payload) = if let Some(sep) = find_subsequence(part, b"\r\n\r\n", 0) {
