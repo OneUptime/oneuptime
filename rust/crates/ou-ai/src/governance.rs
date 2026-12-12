@@ -1754,15 +1754,61 @@ fn redact_public_ips(text: &str) -> (String, usize) {
 }
 
 /// Sanitizes untrusted telemetry/user/webhook text onto a single redacted, length-bounded line.
+///
+/// Node's `untrustedLine`: white space (JavaScript's `\s`) collapsed, the
+/// text redacted, then held to `max_length` as `PromptText.fitToLength`
+/// holds it.
 pub fn untrusted_line(text: &str, max_length: usize) -> String {
-    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let redacted = ToolResultSerializer::redact(&collapsed).text;
-    let chars: Vec<char> = redacted.chars().collect();
+    let collapsed = text
+        .split(crate::llm::is_js_white_space)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    fit_to_length(&ToolResultSerializer::redact(&collapsed).text, max_length)
+}
+
+/// Node's `PromptText.fitToLength`: cut at `max_length` characters, but
+/// before a note it would cut in half and at a word that ends within 64
+/// characters, saying how much was left out.
+fn fit_to_length(text: &str, max_length: usize) -> String {
+    const NOTE_STARTS: [&str; 3] = ["[image omitted", "[file omitted", "[encoded data omitted"];
+    const MAX_NOTE_LENGTH: usize = 64 + 48;
+    const WORD_END_SEARCH_LENGTH: usize = 64;
+    let is_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
+    let chars: Vec<char> = text.chars().collect();
     if chars.len() <= max_length {
-        redacted
-    } else {
-        chars[..max_length].iter().collect()
+        return text.to_string();
     }
+    let mut cut = max_length;
+    if let Some(note_start) = chars[..cut].iter().rposition(|&c| c == '[') {
+        let rest: String = chars[note_start..].iter().collect();
+        let closes_after_cut = rest
+            .find(']')
+            .is_some_and(|close| note_start + rest[..close].chars().count() >= cut);
+        if cut - note_start < MAX_NOTE_LENGTH
+            && closes_after_cut
+            && NOTE_STARTS.iter().any(|start| rest.starts_with(start))
+        {
+            cut = note_start;
+        }
+    }
+    if let Some(word_end) = (1..=cut)
+        .rev()
+        .take(WORD_END_SEARCH_LENGTH)
+        .find(|&index| is_space(chars[index]))
+    {
+        cut = word_end;
+    }
+    let kept = chars[..cut]
+        .iter()
+        .rposition(|&c| !is_space(c))
+        .map_or(0, |last| last + 1);
+    let omitted = chars.len() - kept;
+    let kept_text: String = chars[..kept].iter().collect();
+    format!(
+        "{kept_text}… [{} more characters omitted]",
+        en_us_count(omitted)
+    )
 }
 
 /// Sanitizes untrusted text onto a single redacted line wrapped as a JSON string literal.

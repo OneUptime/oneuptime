@@ -107,3 +107,18 @@ fn a_long_output_is_paged_and_read_as_nodes_pager_does() -> TestResult {
     assert!(read(json!(true), json!("-"))?.contains("characters 0–2,000 of"));
     Ok(())
 }
+
+#[test]
+fn an_untrusted_line_is_cut_as_prompt_text_cuts_it() {
+    // PromptText.fitToLength: at a word close by, saying what was left out.
+    assert_eq!(
+        untrusted_line("alpha beta\u{feff}gamma delta", 12),
+        "alpha beta… [12 more characters omitted]"
+    );
+    // Never half of a note.
+    assert_eq!(
+        untrusted_line("see [image omitted: PNG, 3 KB] here", 10),
+        "see… [32 more characters omitted]"
+    );
+    assert_eq!(quoted_untrusted_line("short\n line", 40), "\"short line\"");
+}

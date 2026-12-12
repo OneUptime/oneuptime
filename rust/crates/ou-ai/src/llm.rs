@@ -585,7 +585,7 @@ fn join_reasoning(parts: &[String]) -> String {
 
 /// One character of JavaScript's `\s`, which is also what its `trim` strips:
 /// `char::is_whitespace` takes U+0085 as well and leaves out U+FEFF.
-fn is_js_white_space(ch: char) -> bool {
+pub(crate) fn is_js_white_space(ch: char) -> bool {
     ch == '\u{feff}' || (ch != '\u{85}' && ch.is_whitespace())
 }
 
