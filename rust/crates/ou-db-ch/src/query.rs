@@ -1007,7 +1007,7 @@ impl<'a> StatementGenerator<'a> {
             }
             if holds_postgres_query_operator(value, 0) {
                 return Err(ClickHouseError::BadQuery(format!(
-                    "The filter on {key} uses a Postgres (TypeORM) query operator, which ClickHouse cannot read."
+                    "The filter on {key} uses a Postgres (TypeORM) query operator, which ClickHouse cannot read. Use ClickHouse's: Includes, InBetween and the others in Types/BaseDatabase, or Server/Types/AnalyticsDatabase/QueryHelper."
                 )));
             }
 

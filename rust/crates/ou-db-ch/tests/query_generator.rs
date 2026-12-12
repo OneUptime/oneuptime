@@ -1469,6 +1469,25 @@ fn deep_operator_scope_attribute_filter_and_edge_case_coverage(
     Ok(())
 }
 
+/// Whether `result` is the refusal `words`, a `BadQuery` as Node's are
+/// `BadDataException`s.
+fn refused_with<T: std::fmt::Debug>(
+    result: Result<T, ClickHouseError>,
+    words: &str,
+) -> Result<(), String> {
+    match result {
+        Err(ClickHouseError::BadQuery(said)) if said == words => Ok(()),
+        other => Err(format!("expected the refusal {words:?}, got {other:?}")),
+    }
+}
+
+fn logs(database: &str) -> Result<StatementGenerator<'static>, String> {
+    Ok(StatementGenerator::new(
+        find_ch_table("LogItemV3").ok_or("no logs")?,
+        database,
+    ))
+}
+
 /// `value` inside `depth` lists.
 fn nested_in_lists(value: Value, depth: usize) -> Value {
     (0..depth).fold(value, |inner, _| json!([inner]))
@@ -1501,4 +1520,15 @@ fn a_typeorm_operator_is_found_as_deep_as_node_looks() {
         &nested_in_maps(operator, 9),
         0
     ));
+}
+
+#[test]
+fn a_typeorm_operator_is_refused_in_node_s_words() -> Result<(), Box<dyn std::error::Error>> {
+    let query = json!({"severityText": {"_type": "in", "_value": ["ERROR"]}});
+    let query: Map<String, Value> = query.as_object().cloned().ok_or("no map")?;
+    refused_with(
+        logs("db")?.to_where_statement(&query, None),
+        "The filter on severityText uses a Postgres (TypeORM) query operator, which ClickHouse cannot read. Use ClickHouse's: Includes, InBetween and the others in Types/BaseDatabase, or Server/Types/AnalyticsDatabase/QueryHelper.",
+    )?;
+    Ok(())
 }
