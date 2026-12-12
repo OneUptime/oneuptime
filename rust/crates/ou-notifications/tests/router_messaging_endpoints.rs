@@ -5,9 +5,11 @@ mod router_support;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ou_notifications::router::NotificationRouterState;
-use router_support::{router, send, Reply, TestResult};
-use serde_json::json;
+use ou_notifications::messaging_push::{WhatsAppClient, WhatsAppDeliveryStatus};
+use ou_notifications::router::{notification_router, NotificationRouterState};
+use router_support::{post_json, router, send, FakeProvider, Reply, TestResult};
+use serde_json::{json, Value};
+use std::sync::Arc;
 
 // ----------------------------------------------------------------------------
 // Telegram
@@ -80,5 +82,56 @@ async fn telegram_webhook_refuses_an_authenticated_body_that_is_not_json() -> Te
 
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert_eq!(reply.error()?, "invalid json");
+    Ok(())
+}
+
+// ----------------------------------------------------------------------------
+// WhatsApp
+// ----------------------------------------------------------------------------
+
+fn whatsapp_send_body() -> Value {
+    json!({
+        "phone_number_id": "1098765432",
+        "access_token": "EAAG-access-token",
+        "to": "+15557654321",
+        "template_name": "oneuptime_alert",
+        "language_code": "en_US",
+        "template_text": "Alert: {{1}}",
+        "ordered_param_names": ["title"],
+        "variables": { "title": "Checkout API is down" }
+    })
+}
+
+#[tokio::test]
+async fn whatsapp_send_authenticates_with_the_access_token_at_the_phone_number_id() -> TestResult {
+    let meta = FakeProvider::start(StatusCode::OK, r#"{"messages":[{"id":"wamid.1"}]}"#).await?;
+    let state = Arc::new(NotificationRouterState {
+        whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
+        ..NotificationRouterState::default()
+    });
+    let app = notification_router(Arc::clone(&state));
+
+    let reply = post_json(&app, "/whatsapp/send", &whatsapp_send_body()).await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()?, json!({ "message_id": "wamid.1" }));
+    let request = meta.single_request()?;
+    // The access token authenticates; it must never travel in the URL.
+    assert_eq!(request.path, "/v23.0/1098765432/messages");
+    assert_eq!(
+        request.header("authorization"),
+        Some("Bearer EAAG-access-token")
+    );
+    let payload = request.json()?;
+    assert_eq!(payload["to"], "+15557654321");
+    assert_eq!(payload["template"]["name"], "oneuptime_alert");
+    assert_eq!(
+        payload["template"]["components"][0]["parameters"][0]["text"],
+        "Checkout API is down"
+    );
+    assert_eq!(
+        state.whatsapp_statuses.lock().get("wamid.1").copied(),
+        Some(WhatsAppDeliveryStatus::Sent)
+    );
     Ok(())
 }

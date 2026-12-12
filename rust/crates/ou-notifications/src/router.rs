@@ -933,8 +933,8 @@ async fn handle_whatsapp_send(
     };
     match client
         .send_template_message(
-            &req.phone_number_id,
             &req.access_token,
+            &req.phone_number_id,
             &req.to,
             &req.template_name,
             &req.language_code,
