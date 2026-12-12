@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use ou_markdown::EmailSize;
+use ou_markdown::{EmailSize, EMAIL_TRUNCATED_TEXT_NOTE_HTML};
 
 fn record_link(vars: &[(&str, &str)]) -> Option<String> {
     let vars: HashMap<String, String> = vars
@@ -55,5 +55,32 @@ fn a_view_link_not_on_the_web_is_passed_over() {
         ])
         .as_deref(),
         Some("https://x/i")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The note a cut text ends with.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_record_link_goes_into_the_note_escaped_as_an_attribute_value() {
+    assert_eq!(
+        EmailSize::link_truncated_text_notes(
+            &format!("<p>a</p>{EMAIL_TRUNCATED_TEXT_NOTE_HTML}"),
+            Some(r#"https://x/it's?a=1&b="2""#)
+        ),
+        concat!(
+            r#"<p>a</p><p style="color:#64748b;font-style:italic;">… (truncated — "#,
+            r#"<a href="https://x/it's?a=1&amp;b=&quot;2&quot;" style="color:#64748b;">"#,
+            "see OneUptime for the full text</a>)</p>"
+        )
+    );
+}
+
+#[test]
+fn html_without_the_note_is_left_as_it_is() {
+    assert_eq!(
+        EmailSize::link_truncated_text_notes("<p>a</p>", Some("https://x/i")),
+        "<p>a</p>"
     );
 }
