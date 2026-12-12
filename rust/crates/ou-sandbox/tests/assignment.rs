@@ -107,3 +107,22 @@ async fn assigning_where_nothing_can_be_kept_fails_as_in_node() {
         assert!(result.log_messages.is_empty(), "{code}");
     }
 }
+
+#[tokio::test]
+async fn an_optional_call_of_a_missing_method_is_undefined() {
+    let result = run(
+        "const o = {f: () => 1, n: null}; let u; const d = new Date(5);
+         return [o.f?.(), o.g?.(), o.n?.(), u?.(), u?.f(), o?.f(), d.getTime?.()];",
+    )
+    .await;
+    assert_eq!(result.script_error, None);
+    assert_eq!(
+        result.return_value,
+        json!([1, null, null, null, null, 1, 5])
+    );
+    let result = run("const o = {x: 1}; return o.x?.();").await;
+    assert_eq!(
+        result.script_error.as_deref(),
+        Some("o.x is not a function")
+    );
+}

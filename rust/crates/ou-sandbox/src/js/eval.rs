@@ -1286,6 +1286,20 @@ impl Evaluator {
             if (*mem_opt || optional) && matches!(early, Ok(JsValue::Null | JsValue::Undefined)) {
                 return Ok(JsValue::Undefined);
             }
+            // `o.f?.()` is undefined when `o.f` is null or undefined. (A
+            // date's methods are not properties of the object it is.)
+            if let (true, Ok(JsValue::Object(map))) = (optional, &early) {
+                let date_method = map.contains_key("_ms")
+                    && matches!(property.as_str(), "getTime" | "toISOString");
+                if !date_method
+                    && matches!(
+                        map.get(property.as_str()),
+                        None | Some(JsValue::Null | JsValue::Undefined)
+                    )
+                {
+                    return Ok(JsValue::Undefined);
+                }
+            }
             let args = self
                 .eval_arg_list(arg_exprs, Arc::clone(&env), depth)
                 .await?;
