@@ -9,7 +9,7 @@ const path = require("node:path");
 
 const { classifyIp, assertUrlAllowed } = require("../SsrfGuard");
 const { BrowserRunner } = require("../Runner");
-const { startServer } = require("../Index");
+const { startServer, wholeNumberSetting } = require("../Index");
 
 function createFakePlaywright() {
   const closedContexts = [];
@@ -260,5 +260,59 @@ test("HTTP and Unix-socket server serves /healthz and POST /run", async () => {
   } finally {
     await unixHandle.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("its own number settings keep their default for a value they cannot read, and say so", (t) => {
+  const said = [];
+  t.mock.method(console, "error", (line) => {
+    said.push(line);
+  });
+  const names = ["MAX_RUNS_BEFORE_RECYCLE", "MAX_RSS_BYTES", "PORT"];
+  const before = Object.fromEntries(
+    names.map((name) => {
+      return [name, process.env[name]];
+    }),
+  );
+  const read = (name, written, defaultValue, range) => {
+    if (written === undefined) {
+      delete process.env[name];
+    } else {
+      process.env[name] = written;
+    }
+    return wholeNumberSetting(name, defaultValue, range);
+  };
+
+  try {
+    // Unset or blank: the default, and nothing said.
+    assert.equal(read("MAX_RUNS_BEFORE_RECYCLE", undefined, 50), 50);
+    assert.equal(read("MAX_RUNS_BEFORE_RECYCLE", "  ", 50), 50);
+    assert.deepEqual(said, []);
+
+    // A whole number in range is read as written.
+    assert.equal(read("MAX_RUNS_BEFORE_RECYCLE", " 25 ", 50), 25);
+    assert.equal(read("MAX_RSS_BYTES", "536870912", 1073741824), 536870912);
+    assert.equal(read("PORT", "0", 4100, { min: 0, max: 65535 }), 0);
+    assert.deepEqual(said, []);
+
+    // Number() alone read these as NaN or nonsense, and recycling stopped without a word.
+    assert.equal(read("MAX_RUNS_BEFORE_RECYCLE", "fifty", 50), 50);
+    assert.equal(read("MAX_RUNS_BEFORE_RECYCLE", "0", 50), 50);
+    assert.equal(read("MAX_RSS_BYTES", "1.5", 1073741824), 1073741824);
+    assert.equal(read("PORT", "70000", 4100, { min: 0, max: 65535 }), 4100);
+    assert.deepEqual(said, [
+      "MAX_RUNS_BEFORE_RECYCLE=fifty is not a value the browser runner reads (expected a whole number), so it uses 50 instead.",
+      "MAX_RUNS_BEFORE_RECYCLE=0 is not a value the browser runner reads (must be at least 1), so it uses 50 instead.",
+      "MAX_RSS_BYTES=1.5 is not a value the browser runner reads (expected a whole number), so it uses 1073741824 instead.",
+      "PORT=70000 is not a value the browser runner reads (must be at most 65535), so it uses 4100 instead.",
+    ]);
+  } finally {
+    for (const name of names) {
+      if (before[name] === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = before[name];
+      }
+    }
   }
 });

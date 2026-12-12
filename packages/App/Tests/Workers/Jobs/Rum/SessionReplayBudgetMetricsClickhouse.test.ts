@@ -56,6 +56,12 @@ import {
  * that a template's scope and metric name find them, and that 80% and 100%
  * mean what the gate means by them.
  *
+ * An empty window - no usage, so the sweep wrote nothing; an application of
+ * another project's; points that left the 15-minute window - never
+ * breaches, and meets Healthy, which counts it as 0% (Treat As Zero, #13785):
+ * that is what brings a monitor back after midnight without waiting for the
+ * day's first upload (#13817).
+ *
  * Postgres is not used: application and project rows, the retention setting
  * and the metric-name catalog are stubbed. The counters live in a real
  * Valkey: the gate charges them with a Lua script (#12294), which no
@@ -755,7 +761,7 @@ integration("session replay budget metrics against ClickHouse", () => {
       ).verdict,
     ).toBe("healthy");
 
-    // No budget, no series: nothing to evaluate, so no criteria is met.
+    // No budget, no series: never a breach, and Healthy counts it as 0%.
     const unbudgeted: Evaluation = await evaluate({
       fixture: fixture,
       templateId: MONTHLY_NEARLY_SPENT,
@@ -763,13 +769,14 @@ integration("session replay budget metrics against ClickHouse", () => {
     });
 
     expect(unbudgeted.values).toEqual([]);
-    expect(unbudgeted.verdict).toBe("none");
+    expect(unbudgeted.verdict).toBe("healthy");
   });
 
   /*
    * A monitor is always read within its own project. Scoped to another
    * project's application - the one place the application filter alone
-   * would let a series through - it must still see nothing.
+   * would let a series through - it must still see nothing: no value, so
+   * never the breach the project's own monitor reads, only Healthy's 0%.
    */
   test("a monitor in another project sees nothing, even scoped to this project's application", async () => {
     const fixture: Fixture = track(newFixture());
@@ -795,10 +802,10 @@ integration("session replay budget metrics against ClickHouse", () => {
     });
 
     expect(leaked.values).toEqual([]);
-    expect(leaked.verdict).toBe("none");
+    expect(leaked.verdict).toBe("healthy");
   });
 
-  test("zero usage writes nothing, so a template meets no criteria", async () => {
+  test("zero usage writes nothing, so a template never breaches, and Healthy reads it as 0%", async () => {
     const fixture: Fixture = track(newFixture());
 
     const summary: SessionReplayBudgetSweepSummary = await sweep(fixture);
@@ -813,10 +820,10 @@ integration("session replay budget metrics against ClickHouse", () => {
           rumApplicationId: fixture.budgeted,
         })
       ).verdict,
-    ).toBe("none");
+    ).toBe("healthy");
   });
 
-  test("points older than the template's 15-minute window no longer count", async () => {
+  test("points older than the template's 15-minute window no longer count, so the monitor comes back Healthy", async () => {
     const fixture: Fixture = track(newFixture());
 
     await charge({ fixture: fixture, bytes: LIMIT });
@@ -845,7 +852,7 @@ integration("session replay budget metrics against ClickHouse", () => {
     });
 
     expect(stale.values).toEqual([]);
-    expect(stale.verdict).toBe("none");
+    expect(stale.verdict).toBe("healthy");
   });
 
   /*

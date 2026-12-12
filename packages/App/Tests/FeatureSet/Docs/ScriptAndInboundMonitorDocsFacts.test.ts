@@ -1428,12 +1428,16 @@ describe("SQL Query Monitor", () => {
       });
     }
 
-    // Comments and quoted text are stripped before the checks.
+    /*
+     * Comments and quoted text are stripped before the checks: in one pass
+     * since #13821, so a comment marker inside a string, or a quote inside a
+     * comment, hides nothing from them.
+     */
     expect(probe).toContain(
-      "let normalized: string = this.stripComments(query).trim();",
+      "const scanned: { stripped?: string; error?: string } =\n      this.scanAndStrip(query);",
     );
     expect(probe).toContain(
-      "const withoutStrings: string = this.stripStringLiterals(normalized);",
+      'let withoutStrings: string = (scanned.stripped || "").trim();',
     );
   });
 

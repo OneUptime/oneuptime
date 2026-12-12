@@ -70247,5 +70247,16 @@
   "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Viser hændelsens alvorlighed, tilstand, Hændelsesleder og titel og følger med, når de ændres.",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "Personer tilføjes, efterhånden som de kommer til, ikke kun når kanalen oprettes. En person, som OneUptime ikke kan finde i Mattermost via den forbundne konto eller e-mailadressen, nævnes i stedet i kanalen.",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "Personer tilføjes, efterhånden som de kommer til, ikke kun når kanalen oprettes. En person, som OneUptime ikke kan finde i Slack via den forbundne konto eller e-mailadressen, nævnes i stedet i kanalen.",
-  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "Personer inviteres, efterhånden som de kommer til, ikke kun når kanalen oprettes. En person, der ikke har forbundet sin Matrix-konto under Brugerindstillinger, inviteres ikke."
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "Personer inviteres, efterhånden som de kommer til, ikke kun når kanalen oprettes. En person, der ikke har forbundet sin Matrix-konto under Brugerindstillinger, inviteres ikke.",
+  "Delivery": "Levering",
+  "Last Opened At": "Senest åbnet den",
+  "License Activity": "Licensaktivitet",
+  "License Expiry": "Licensens udløbsdato",
+  "License Page Link": "Link til licenssiden",
+  "License Page Links": "Links til licenssiden",
+  "Links to an enterprise license's page, each emailed to one person at the customer.": "Links til siden for en Enterprise-licens, hvert sendt via e-mail til én person hos kunden.",
+  "Reminder": "Påmindelse",
+  "Sent Once Key": "Nøgle til engangsafsendelse",
+  "Sent To": "Sendt til",
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "De e-mails, kunden for en Enterprise-licens fik, og hvad kunden gjorde på licenssiden."
 }

@@ -19,7 +19,8 @@ import path from "path";
  *   - every webhook sender goes through SafeWebhookRequest, and none of them
  *     calls API directly;
  *   - the few that pin on their own (a raw axios caller, the sandbox's
- *     bridge) are the only other callers of validateAndResolveWebhookTarget.
+ *     bridge, and the SMPP and SNPP providers, which speak TCP rather than
+ *     HTTP) are the only other callers of validateAndResolveWebhookTarget.
  *
  * A new sender fails the first rule if it copies the old pattern, and a new
  * save-time check is added to SAVE_TIME_CHECKS with a word on why it sends
@@ -133,7 +134,21 @@ const OWN_PINNING: Record<string, string> = {
     "the Mattermost workflow step, which reads every answer as text",
   "packages/Common/Server/Utils/VM/VMHttpBridge.ts":
     "the JavaScript sandbox's axios bridge (VMRunner's, and a global Runner's for its steps)",
+  "packages/App/FeatureSet/Notification/Providers/Smpp/SmppConnectionPool.ts":
+    "the SMPP provider's TCP or TLS session, which SafeWebhookRequest's HTTP cannot carry (#13821)",
+  "packages/App/FeatureSet/Notification/Providers/Snpp/SnppClient.ts":
+    "the SNPP provider's TCP or TLS session, which SafeWebhookRequest's HTTP cannot carry (#13821)",
 };
+
+/*
+ * The senders that dial a raw socket: each connects to the first address the
+ * check approved, never to the name again, and keeps the name only for TLS's
+ * server name.
+ */
+const SOCKET_PINNING: Array<string> = [
+  "packages/App/FeatureSet/Notification/Providers/Smpp/SmppConnectionPool.ts",
+  "packages/App/FeatureSet/Notification/Providers/Snpp/SnppClient.ts",
+];
 
 function sourceFiles(folder: string): Array<string> {
   const files: Array<string> = [];
@@ -250,6 +265,11 @@ const CALLS_API: RegExp =
 const IMPORTS_API: RegExp =
   /import\s+API\b[^;]*from\s+["'][^"']*Utils\/API["']/;
 const USES_THE_HELPER: RegExp = /\bSafeWebhookRequest\s*\./;
+const OPENS_A_SOCKET: RegExp =
+  /\b(?:private|public)\s+(?:static\s+)?async\s+openSocket\s*\(/;
+const DIALS_A_SOCKET: RegExp = /\b(?:net|tls)\.connect\s*\(/g;
+const PINS_THE_FIRST_APPROVED_ADDRESS: RegExp =
+  /\bpinnedHost\b[^=;]*=\s*resolved\.addresses\[0\]\?\.address\b/;
 const USES_THE_API_STEPS_SEND: RegExp = /\bApiComponentUtils\s*\.\s*send\s*\(/;
 
 describe("webhook senders", () => {
@@ -331,13 +351,44 @@ describe("webhook senders", () => {
     }
   });
 
-  test("only the helper, and the two that pin on their own, ask the check for the addresses it approved", () => {
+  test("only the helper, and the senders that pin on their own, ask the check for the addresses it approved", () => {
     expect(
       named(CALLS_THE_PINNING_CHECK).filter((file: string): boolean => {
         // The probe's collectors run on a probe, not on this server.
         return !file.startsWith("packages/Probe/");
       }),
     ).toEqual(Object.keys(OWN_PINNING).sort());
+  });
+
+  test("the SMPP and SNPP providers pin on their own: each socket dials the address the check approved, never the name", () => {
+    for (const file of SOCKET_PINNING) {
+      const code: string = sources.find((source: SourceFile): boolean => {
+        return source.name === file;
+      })!.code;
+      // openSocket, up to the brace that closes it at a class member's indent.
+      const opens: number = code.search(OPENS_A_SOCKET);
+      const opening: string =
+        opens === -1 ? "" : code.slice(opens, code.indexOf("\n  }\n", opens));
+      const hosts: Array<string> = (
+        opening.match(/\bhost:\s*[\w.]+/g) || []
+      ).map((entry: string): string => {
+        return entry.replace(/\s+/g, " ");
+      });
+
+      expect({
+        file,
+        pins: PINS_THE_FIRST_APPROVED_ADDRESS.test(opening),
+        dialsInAll: (code.match(DIALS_A_SOCKET) || []).length,
+        dialsInOpenSocket: (opening.match(DIALS_A_SOCKET) || []).length,
+        hosts: Array.from(new Set(hosts)),
+      }).toEqual({
+        file,
+        pins: true,
+        dialsInAll: 2,
+        dialsInOpenSocket: 2,
+        hosts: ["host: pinnedHost"],
+      });
+    }
   });
 
   test("the Mattermost step pins on its own: the approved addresses, no proxy and no redirect", () => {

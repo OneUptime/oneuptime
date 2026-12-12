@@ -29,7 +29,15 @@ import {
 } from "Common/Types/Monitor/HostAlertTemplates";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
 import ObjectID from "Common/Types/ObjectID";
-import { afterEach, describe, expect, test } from "@jest/globals";
+import { approveLoopbackHostTargets } from "./Helpers/LoopbackHostTargets";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+} from "@jest/globals";
 import crypto from "crypto";
 import { IncomingMessage, ServerResponse } from "http";
 import https from "https";
@@ -537,6 +545,20 @@ const REDFISH_ROUTES: Record<string, Record<string, unknown>> = {
 
 describe("Agentless Host Monitoring end-to-end pipeline (#13577)", () => {
   const serversToClose: Array<{ close: (cb?: () => void) => void }> = [];
+
+  /*
+   * The fake servers listen on 127.0.0.1, a target production refuses
+   * (Helpers/LoopbackHostTargets.ts).
+   */
+  let loopbackTargets: ReturnType<typeof approveLoopbackHostTargets>;
+
+  beforeAll(() => {
+    loopbackTargets = approveLoopbackHostTargets();
+  });
+
+  afterAll(() => {
+    loopbackTargets.mockRestore();
+  });
 
   afterEach(async () => {
     resetSshHostCollectorState();

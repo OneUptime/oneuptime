@@ -70247,5 +70247,16 @@
   "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "घटना की गंभीरता, स्थिति, घटना कमांडर और शीर्षक दिखाता है, और उनके बदलने पर बदलता है।",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "लोग जुड़ते ही जोड़े जाते हैं, सिर्फ़ चैनल बनने पर नहीं। जिसे OneUptime Mattermost में न तो कनेक्ट किए गए खाते से ढूँढ पाता है, न ही ईमेल पते से, उसका नाम इसके बजाय चैनल में लिखा जाता है।",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "लोग जुड़ते ही जोड़े जाते हैं, सिर्फ़ चैनल बनने पर नहीं। जिसे OneUptime Slack में न तो कनेक्ट किए गए खाते से ढूँढ पाता है, न ही ईमेल पते से, उसका नाम इसके बजाय चैनल में लिखा जाता है।",
-  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "लोग जुड़ते ही आमंत्रित किए जाते हैं, सिर्फ़ चैनल बनने पर नहीं। जिसने उपयोगकर्ता सेटिंग्स में अपना Matrix खाता कनेक्ट नहीं किया है, उसे आमंत्रित नहीं किया जाता।"
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "लोग जुड़ते ही आमंत्रित किए जाते हैं, सिर्फ़ चैनल बनने पर नहीं। जिसने उपयोगकर्ता सेटिंग्स में अपना Matrix खाता कनेक्ट नहीं किया है, उसे आमंत्रित नहीं किया जाता।",
+  "Delivery": "डिलीवरी",
+  "Last Opened At": "अंतिम बार खोलने का समय",
+  "License Activity": "लाइसेंस गतिविधि",
+  "License Expiry": "लाइसेंस समाप्ति",
+  "License Page Link": "लाइसेंस पेज लिंक",
+  "License Page Links": "लाइसेंस पेज के लिंक",
+  "Links to an enterprise license's page, each emailed to one person at the customer.": "किसी Enterprise लाइसेंस के पेज के लिंक, जिनमें से हर एक ग्राहक के यहाँ किसी एक व्यक्ति को ईमेल किया जाता है।",
+  "Reminder": "रिमाइंडर",
+  "Sent Once Key": "एक बार भेजने की कुंजी",
+  "Sent To": "किसे भेजा गया",
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "किसी Enterprise लाइसेंस के ग्राहक को भेजे गए ईमेल, और ग्राहक ने अपने लाइसेंस पेज पर क्या किया।"
 }

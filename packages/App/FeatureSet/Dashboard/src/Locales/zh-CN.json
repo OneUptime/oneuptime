@@ -70247,5 +70247,16 @@
   "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "显示事件的严重程度、状态、事件指挥官和标题，并随之更新。",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "人员会在加入时被添加，而不只是在创建频道时。OneUptime 无法通过已连接的账户或电子邮件地址在 Mattermost 中找到的人，会改为在频道中被提及姓名。",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "人员会在加入时被添加，而不只是在创建频道时。OneUptime 无法通过已连接的账户或电子邮件地址在 Slack 中找到的人，会改为在频道中被提及姓名。",
-  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "人员会在加入时被邀请，而不只是在创建频道时。未在用户设置中连接 Matrix 账户的人不会被邀请。"
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "人员会在加入时被邀请，而不只是在创建频道时。未在用户设置中连接 Matrix 账户的人不会被邀请。",
+  "Delivery": "投递",
+  "Last Opened At": "上次打开时间",
+  "License Activity": "许可证活动",
+  "License Expiry": "许可证到期日",
+  "License Page Link": "许可证页面链接",
+  "License Page Links": "许可证页面链接",
+  "Links to an enterprise license's page, each emailed to one person at the customer.": "指向 Enterprise 许可证页面的链接，每个链接通过电子邮件发送给客户方的一个人。",
+  "Reminder": "提醒",
+  "Sent Once Key": "防重复发送键",
+  "Sent To": "发送至",
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 许可证的客户收到的邮件，以及客户在许可证页面上的操作。"
 }

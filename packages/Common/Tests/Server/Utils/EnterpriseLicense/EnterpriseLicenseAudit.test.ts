@@ -240,7 +240,11 @@ describe("which writes are audited", () => {
       }),
     );
 
-    // The terms the forms and the bulk expiry change write, and one switch more.
+    /*
+     * The terms the forms and the bulk expiry change write, one switch more,
+     * and the customer's other contacts, who are emailed the license's page
+     * too (#13807): a line says only that they changed (VALUE_NOT_PRINTED).
+     */
     expect([...ENTERPRISE_LICENSE_AUDITED_COLUMNS]).toEqual([
       "companyName",
       "email",
@@ -250,6 +254,7 @@ describe("which writes are audited", () => {
       "isEvaluationLicense",
       ...OTHER_SWITCHES,
       "userLimit",
+      "otherContactEmails",
     ]);
     expect(OTHER_SWITCHES).toHaveLength(1);
   });

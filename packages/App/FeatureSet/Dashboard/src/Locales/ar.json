@@ -70247,5 +70247,16 @@
   "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "يعرض خطورة الحادثة وحالتها وقائد الحادثة وعنوانها، ويتغيّر عندما تتغيّر.",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "يُضاف الأشخاص عند انضمامهم، لا عند إنشاء القناة فقط. من لا يجده OneUptime في Mattermost، لا بحسابه المرتبط ولا بعنوان بريده الإلكتروني، يُذكر اسمه في القناة بدلًا من ذلك.",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "يُضاف الأشخاص عند انضمامهم، لا عند إنشاء القناة فقط. من لا يجده OneUptime في Slack، لا بحسابه المرتبط ولا بعنوان بريده الإلكتروني، يُذكر اسمه في القناة بدلًا من ذلك.",
-  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "يُدعى الأشخاص عند انضمامهم، لا عند إنشاء القناة فقط. من لم يربط حساب Matrix الخاص به في إعدادات المستخدم لا يُدعى."
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "يُدعى الأشخاص عند انضمامهم، لا عند إنشاء القناة فقط. من لم يربط حساب Matrix الخاص به في إعدادات المستخدم لا يُدعى.",
+  "Delivery": "التسليم",
+  "Last Opened At": "آخر فتح في",
+  "License Activity": "نشاط الترخيص",
+  "License Expiry": "تاريخ انتهاء الترخيص",
+  "License Page Link": "رابط صفحة الترخيص",
+  "License Page Links": "روابط صفحة الترخيص",
+  "Links to an enterprise license's page, each emailed to one person at the customer.": "روابط إلى صفحة ترخيص المؤسسة، يُرسَل كل رابط منها بالبريد الإلكتروني إلى شخص واحد لدى العميل.",
+  "Reminder": "التذكير",
+  "Sent Once Key": "مفتاح الإرسال لمرة واحدة",
+  "Sent To": "المُرسَل إليهم",
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "الرسائل التي أُرسلت إلى عميل ترخيص المؤسسة، وما فعله على صفحة ترخيصه."
 }

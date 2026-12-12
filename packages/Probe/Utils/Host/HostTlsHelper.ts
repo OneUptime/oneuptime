@@ -97,9 +97,17 @@ export function mapTlsOrNetworkError(err: unknown): MappedHostTlsError {
     };
   }
 
-  const errorObj: Error & { code?: string | undefined } =
+  const errorObj: Error & { code?: unknown } =
     err instanceof Error ? err : new Error(String(err));
-  const code: string = (errorObj.code || "").toUpperCase();
+  /*
+   * Node's socket errors carry a string code (ECONNREFUSED); OneUptime's own
+   * exceptions carry a number, such as the BadDataException SSRFProtection
+   * refuses a loopback or metadata target with. Read only the former, as the
+   * VMware and storage collectors do: calling toUpperCase on the number threw
+   * a TypeError in place of the refusal.
+   */
+  const code: string =
+    typeof errorObj.code === "string" ? errorObj.code.toUpperCase() : "";
   const message: string = errorObj.message || "Connection failed";
 
   if (

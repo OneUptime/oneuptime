@@ -70247,5 +70247,16 @@
   "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "인시던트의 심각도, 상태, 인시던트 책임자, 제목을 보여 주며, 이들이 바뀌면 함께 바뀝니다.",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "채널을 만들 때뿐 아니라 사람이 합류할 때마다 추가됩니다. 연결된 계정으로도 이메일 주소로도 OneUptime이 Mattermost에서 찾을 수 없는 사람은 대신 채널에서 이름으로 언급됩니다.",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "채널을 만들 때뿐 아니라 사람이 합류할 때마다 추가됩니다. 연결된 계정으로도 이메일 주소로도 OneUptime이 Slack에서 찾을 수 없는 사람은 대신 채널에서 이름으로 언급됩니다.",
-  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "채널을 만들 때뿐 아니라 사람이 합류할 때마다 초대됩니다. 사용자 설정에서 Matrix 계정을 연결하지 않은 사람은 초대되지 않습니다."
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "채널을 만들 때뿐 아니라 사람이 합류할 때마다 초대됩니다. 사용자 설정에서 Matrix 계정을 연결하지 않은 사람은 초대되지 않습니다.",
+  "Delivery": "전달",
+  "Last Opened At": "마지막 열람 시각",
+  "License Activity": "라이선스 활동",
+  "License Expiry": "라이선스 만료일",
+  "License Page Link": "라이선스 페이지 링크",
+  "License Page Links": "라이선스 페이지 링크",
+  "Links to an enterprise license's page, each emailed to one person at the customer.": "Enterprise 라이선스 페이지로 가는 링크로, 각 링크는 고객 측 한 사람에게 이메일로 보내집니다.",
+  "Reminder": "리마인더",
+  "Sent Once Key": "중복 발송 방지 키",
+  "Sent To": "받는 사람",
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 라이선스 고객이 받은 이메일과 고객이 라이선스 페이지에서 한 작업입니다."
 }

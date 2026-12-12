@@ -6,6 +6,46 @@ const { BrowserRunner } = require("./Runner");
 
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 
+/*
+ * A whole-number setting of the sidecar's own, read as parseNumberEnvVar
+ * reads the server's (packages/Common/Server/Utils/EnvParse.ts), which this
+ * process cannot load: unset or blank gives the default, and a value it
+ * cannot read, or one out of range, gives the default too and says so on
+ * stderr. Number() alone read MAX_RUNS_BEFORE_RECYCLE=fifty as NaN, and the
+ * runner then never recycled, without a word
+ * (Tests/Ops/ServerSettingsReadByParsers.test.js).
+ */
+function wholeNumberSetting(name, defaultValue, range = {}) {
+  const written = process.env[name];
+
+  if (written === undefined || written.trim() === "") {
+    return defaultValue;
+  }
+
+  const value = Number(written.trim());
+  const min = range.min === undefined ? 1 : range.min;
+  const max = range.max;
+  let reason = null;
+
+  if (!Number.isSafeInteger(value)) {
+    reason = "expected a whole number";
+  } else if (value < min) {
+    reason = `must be at least ${min}`;
+  } else if (max !== undefined && value > max) {
+    reason = `must be at most ${max}`;
+  }
+
+  if (reason === null) {
+    return value;
+  }
+
+  console.error(
+    `${name}=${written} is not a value the browser runner reads (${reason}), so it uses ${defaultValue} instead.`,
+  );
+
+  return defaultValue;
+}
+
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -86,7 +126,7 @@ async function startServer(options = {}) {
       const port =
         options.port !== undefined
           ? Number(options.port)
-          : Number(process.env.PORT || 4100);
+          : wholeNumberSetting("PORT", 4100, { min: 0, max: 65535 });
       server.listen(port, host, resolve);
     }
   });
@@ -105,8 +145,8 @@ async function startServer(options = {}) {
 if (require.main === module) {
   let handle = null;
   const runner = new BrowserRunner({
-    maxRuns: Number(process.env.MAX_RUNS_BEFORE_RECYCLE || 50),
-    maxRssBytes: Number(process.env.MAX_RSS_BYTES || 1024 * 1024 * 1024),
+    maxRuns: wholeNumberSetting("MAX_RUNS_BEFORE_RECYCLE", 50),
+    maxRssBytes: wholeNumberSetting("MAX_RSS_BYTES", 1024 * 1024 * 1024),
     onRecycle: () => {
       if (handle) {
         handle.stop().finally(() => process.exit(0));
@@ -126,4 +166,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { createServer, startServer };
+module.exports = { createServer, startServer, wholeNumberSetting };

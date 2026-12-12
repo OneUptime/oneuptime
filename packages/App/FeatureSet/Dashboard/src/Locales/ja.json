@@ -70247,5 +70247,16 @@
   "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "インシデントの重大度、状態、インシデントコマンダー、タイトルを表示し、それらが変わると更新されます。",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "メンバーはチャネル作成時だけでなく、加わるたびに追加されます。接続済みのアカウントでもメールアドレスでも OneUptime が Mattermost で見つけられない人は、代わりにチャネル内で名前が示されます。",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "メンバーはチャネル作成時だけでなく、加わるたびに追加されます。接続済みのアカウントでもメールアドレスでも OneUptime が Slack で見つけられない人は、代わりにチャネル内で名前が示されます。",
-  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "メンバーはチャネル作成時だけでなく、加わるたびに招待されます。ユーザー設定で Matrix アカウントを接続していない人は招待されません。"
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "メンバーはチャネル作成時だけでなく、加わるたびに招待されます。ユーザー設定で Matrix アカウントを接続していない人は招待されません。",
+  "Delivery": "配信",
+  "Last Opened At": "最後に開かれた日時",
+  "License Activity": "ライセンスのアクティビティ",
+  "License Expiry": "ライセンスの有効期限",
+  "License Page Link": "ライセンスページのリンク",
+  "License Page Links": "ライセンスページのリンク",
+  "Links to an enterprise license's page, each emailed to one person at the customer.": "エンタープライズライセンスのページへのリンク。それぞれ顧客側の一人にメールで送られます。",
+  "Reminder": "リマインダー",
+  "Sent Once Key": "重複送信防止キー",
+  "Sent To": "送信先",
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "エンタープライズライセンスの顧客に送られたメールと、顧客がライセンスページで行った操作。"
 }

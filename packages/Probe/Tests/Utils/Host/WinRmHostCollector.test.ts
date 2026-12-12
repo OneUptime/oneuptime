@@ -26,7 +26,17 @@ import {
   HostConnectionTestReport,
 } from "Common/Types/HostCollection/HostProbeCollection";
 import { JSONObject } from "Common/Types/JSON";
-import { afterEach, describe, expect, test } from "@jest/globals";
+import { approveLoopbackHostTargets } from "./Helpers/LoopbackHostTargets";
+import { mapTlsOrNetworkError } from "../../../Utils/Host/HostTlsHelper";
+import BadDataException from "Common/Types/Exception/BadDataException";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+} from "@jest/globals";
 import http, { IncomingMessage, ServerResponse } from "http";
 import https from "https";
 import { AddressInfo } from "net";
@@ -219,6 +229,20 @@ describe("NtlmAuth and WS-Man XML parsers", () => {
 
 describe("WinRmHostCollector loopback HTTP/HTTPS/NTLM verification", () => {
   const activeServers: Array<http.Server | https.Server> = [];
+
+  /*
+   * The fake servers listen on 127.0.0.1, a target production refuses
+   * (Helpers/LoopbackHostTargets.ts).
+   */
+  let loopbackTargets: ReturnType<typeof approveLoopbackHostTargets>;
+
+  beforeAll(() => {
+    loopbackTargets = approveLoopbackHostTargets();
+  });
+
+  afterAll(() => {
+    loopbackTargets.mockRestore();
+  });
 
   afterEach(async () => {
     for (const srv of activeServers.splice(0, activeServers.length)) {
@@ -492,5 +516,73 @@ describe("WinRmHostCollector loopback HTTP/HTTPS/NTLM verification", () => {
     expect(pinnedReport.summary?.hostname).toBe("WIN-APP-01");
     expect(pinnedReport.summary?.cpuCores).toBe(8);
     expect(receivedRequests).toBeGreaterThanOrEqual(1);
+  });
+});
+
+/*
+ * In production the probe never connects to a loopback target (#13821):
+ * resolvePinnedAddresses asks SSRFProtection, which refuses it with a
+ * BadDataException, whose code is a number. mapTlsOrNetworkError called
+ * toUpperCase on that number, so collect() threw a TypeError in place of a
+ * report that says why.
+ */
+describe("a host collection target the probe never connects to", () => {
+  const REFUSAL: string =
+    "Host collection target points to a private, loopback, or link-local address and is not allowed.";
+
+  test("a loopback address is refused before any request, and the report says why", async () => {
+    let requests: number = 0;
+    const server: http.Server = http.createServer(
+      (_req: IncomingMessage, res: ServerResponse) => {
+        requests += 1;
+        res.writeHead(401);
+        res.end();
+      },
+    );
+    const port: number = await new Promise<number>(
+      (resolve: (port: number) => void) => {
+        server.listen(0, "127.0.0.1", () => {
+          resolve((server.address() as AddressInfo).port);
+        });
+      },
+    );
+
+    try {
+      const report: HostCollectionReport = await WinRmHostCollector.collect({
+        hostId: "win-loopback",
+        hostIdentifier: "win-loopback",
+        hostName: "win-loopback",
+        protocol: HostCollectionProtocol.WinRM,
+        address: "127.0.0.1",
+        port,
+        useTls: false,
+        credentials: {
+          protocol: HostCollectionProtocol.WinRM,
+          authMethod: HostCredentialAuthMethod.WinRmNtlm,
+          username: "monitor",
+          password: "Password123!",
+        },
+        collectionIntervalInMinutes: 1,
+        settingsVersion: 1,
+      });
+
+      expect(report.succeeded).toBe(false);
+      expect(report.errorCode).toBe(HostCollectionErrorCode.ProtocolError);
+      expect(report.errorMessage).toBe(REFUSAL);
+      expect(requests).toBe(0);
+    } finally {
+      await new Promise<void>((resolve: () => void) => {
+        server.close(() => {
+          resolve();
+        });
+      });
+    }
+  });
+
+  test("an exception with a number for its code maps to its own message", () => {
+    expect(mapTlsOrNetworkError(new BadDataException(REFUSAL))).toEqual({
+      errorCode: HostCollectionErrorCode.ProtocolError,
+      errorMessage: REFUSAL,
+    });
   });
 });
