@@ -1230,6 +1230,7 @@ pub async fn query_whois_server(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::joined;
     use axum::{routing::get, Json, Router};
     use chrono::TimeZone;
     use serde_json::json;
@@ -1869,7 +1870,7 @@ mod tests {
                 ttl: Some(300),
             }]
         );
-        let queries = server.await??;
+        let queries = joined(server).await??;
         // The EDNS0 OPT pseudo-RR with the DO bit asks the resolver for DNSSEC data.
         assert!(queries[0].ends_with(&[0, 0, 41, 16, 0, 0, 0, 0x80, 0, 0, 0]));
         Ok(())
@@ -1893,9 +1894,9 @@ mod tests {
         assert!(res.is_online, "{}", res.failure_cause);
         assert_eq!(res.records.len(), 1);
         assert_eq!(res.records[0].value, "1.2.3.4");
-        let udp_queries = udp_server.await??;
+        let udp_queries = joined(udp_server).await??;
         // The same query is replayed over TCP.
-        assert_eq!(tcp_server.await??, udp_queries[0]);
+        assert_eq!(joined(tcp_server).await??, udp_queries[0]);
         Ok(())
     }
 
@@ -1913,7 +1914,7 @@ mod tests {
         assert_eq!(res.failure_cause, "DNS query returned RCODE 3");
         assert_eq!(res.is_timeout, Some(false));
         assert!(res.records.is_empty());
-        server.await??;
+        joined(server).await??;
         Ok(())
     }
 
@@ -2050,7 +2051,7 @@ mod tests {
             .map(|rr| rr.display_value.as_str())
             .collect();
         assert_eq!(values, vec!["1.2.3.4"]);
-        server.await??;
+        joined(server).await??;
         Ok(())
     }
 
@@ -2136,7 +2137,7 @@ mod tests {
             matches!(res, Err(DnsWireError::Transport(ref e)) if !e.contains("timed out")),
             "{res:?}"
         );
-        assert_eq!(server.await??, query);
+        assert_eq!(joined(server).await??, query);
         Ok(())
     }
 
@@ -2150,7 +2151,7 @@ mod tests {
                 "DNS TCP read timed out".to_string()
             ))
         );
-        server.await??;
+        joined(server).await??;
         Ok(())
     }
 
@@ -2162,7 +2163,7 @@ mod tests {
             matches!(res, Err(DnsWireError::Transport(ref e)) if !e.contains("timed out")),
             "{res:?}"
         );
-        server.await??;
+        joined(server).await??;
         Ok(())
     }
 
@@ -2176,7 +2177,7 @@ mod tests {
                 "DNS TCP body timed out".to_string()
             ))
         );
-        server.await??;
+        joined(server).await??;
         Ok(())
     }
 
@@ -2199,7 +2200,7 @@ mod tests {
         assert!(res
             .days_until_signature_expiry
             .is_some_and(|d| d > 9.0 && d <= 10.0));
-        let queries = server.await??;
+        let queries = joined(server).await??;
         let qtypes: Vec<u16> = queries.iter().map(Vec::as_slice).map(query_type).collect();
         assert_eq!(qtypes, vec![RRTYPE_DNSKEY, RRTYPE_DS, 1, 1]);
         Ok(())
@@ -2222,7 +2223,7 @@ mod tests {
                 error: None,
             }]
         );
-        let queries = server.await??;
+        let queries = joined(server).await??;
         let cd_bits: Vec<bool> = queries.iter().map(|q| q[3] & FLAG_CD != 0).collect();
         assert_eq!(cd_bits, vec![false, false, false, true]);
         Ok(())
@@ -2610,7 +2611,7 @@ mod tests {
         );
         assert_eq!(whois_res.lookup_method, Some(DomainLookupMethod::Whois));
         // The query is the normalized domain terminated by CRLF.
-        assert_eq!(server.await??, "example.com\r\n");
+        assert_eq!(joined(server).await??, "example.com\r\n");
         Ok(())
     }
 
@@ -2624,7 +2625,7 @@ mod tests {
         let res = query_whois_server("example.com", addr, Duration::from_secs(10)).await?;
 
         assert_eq!(res.registrar.as_deref(), Some("Capped Registrar"));
-        server.await??;
+        joined(server).await??;
         Ok(())
     }
 
@@ -2633,7 +2634,7 @@ mod tests {
         let (addr, server) = start_whois(&[], true).await?;
         let res = query_whois_server("example.com", addr, Duration::from_millis(100)).await;
         assert_eq!(res, Err("WHOIS read timed out".to_string()));
-        server.await??;
+        joined(server).await??;
         Ok(())
     }
 
@@ -2650,7 +2651,7 @@ mod tests {
                 .is_err_and(|e| e.starts_with("WHOIS read failed: ")),
             "{res:?}"
         );
-        assert_eq!(server.await??, "example.com\r\n");
+        assert_eq!(joined(server).await??, "example.com\r\n");
         Ok(())
     }
 

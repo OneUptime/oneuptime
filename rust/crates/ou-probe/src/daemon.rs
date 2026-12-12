@@ -384,7 +384,7 @@ pub async fn run_probe_daemon_with_shutdown(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{capture_logs, serve};
+    use crate::test_support::{capture_logs, joined, serve};
     use axum::extract::Path;
     use axum::http::StatusCode;
     use axum::{
@@ -592,7 +592,7 @@ mod tests {
         })
         .await?;
         shutdown.trigger(&gate);
-        let msg = task.await??;
+        let msg = joined(task).await??;
         assert!(msg.starts_with("stopped probe 127.0.0.1:"));
 
         assert_eq!(st.ingested_monitors.lock().len(), 1);
@@ -700,7 +700,7 @@ mod tests {
         wait_until(&|| !delivered.lock().is_empty()).await?;
         assert!(std::net::UdpSocket::bind(("127.0.0.1", netflow_port)).is_err());
         shutdown.trigger(&gate);
-        let stopped = run.await??;
+        let stopped = joined(run).await??;
         assert!(stopped.starts_with("stopped probe 127.0.0.1:"), "{stopped}");
         let first = delivered
             .lock()
@@ -907,7 +907,7 @@ mod tests {
         })
         .await?;
         shutdown.trigger(&gate);
-        let stopped = run.await??;
+        let stopped = joined(run).await??;
         assert!(stopped.starts_with("stopped probe 127.0.0.1:"), "{stopped}");
         assert!(cp.list_calls.load(Ordering::SeqCst) >= 1);
         assert_eq!(logs.count("failed to bind incoming-request ingress"), 1);

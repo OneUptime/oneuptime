@@ -525,7 +525,7 @@ fn classify_reqwest_error(err: reqwest::Error) -> AttemptFailure {
 mod tests {
     use super::*;
     use crate::monitors::totp::TotpAlgorithm;
-    use crate::test_support::{serve, serve_raw_http};
+    use crate::test_support::{joined, serve, serve_raw_http};
     use axum::{
         body::Bytes as AxumBytes,
         http::{header, HeaderMap as AxumHeaders, HeaderValue},
@@ -1046,7 +1046,7 @@ mod tests {
         let details = res.request_failed_details.ok_or("missing details")?;
         assert_eq!(details.failed_phase, RequestFailedPhase::NetworkError);
         assert_eq!(details.error_code, None);
-        assert!(server.await??.starts_with(b"GET / HTTP/1.1\r\n"));
+        assert!(joined(server).await??.starts_with(b"GET / HTTP/1.1\r\n"));
         Ok(())
     }
 }

@@ -1210,6 +1210,7 @@ fn snmp_err_resp(start: Instant, cause: String, is_timeout: bool) -> SnmpMonitor
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::joined;
     use serde_json::json;
     use tokio::task::JoinHandle;
 
@@ -2089,7 +2090,7 @@ mod tests {
 
         let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
 
-        let request = agent.await??;
+        let request = joined(agent).await??;
         assert!(res.is_online, "{}", res.failure_cause);
         assert_eq!(res.is_timeout, Some(false));
         assert_eq!(res.total_attempts, Some(1));
@@ -2116,7 +2117,7 @@ mod tests {
 
         let res = poll(addr, SnmpVersion::V1, "1.3.6.1.2.1.2.1.0").await;
 
-        assert_eq!(agent.await??.version, SnmpVersion::V1);
+        assert_eq!(joined(agent).await??.version, SnmpVersion::V1);
         assert!(res.is_online, "{}", res.failure_cause);
         assert_eq!(res.oid_responses[0].value, json!(4));
         assert_eq!(res.system_info, None);
@@ -2145,7 +2146,7 @@ mod tests {
 
         let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
 
-        server.await??;
+        joined(server).await??;
         // Regression: the first datagram used to be taken as the answer.
         assert_eq!(
             res.system_info.and_then(|s| s.sys_descr).as_deref(),
@@ -2175,7 +2176,7 @@ mod tests {
 
         let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
 
-        server.await??;
+        joined(server).await??;
         assert!(res.is_online, "{}", res.failure_cause);
         assert_eq!(
             res.system_info.and_then(|s| s.sys_descr).as_deref(),
@@ -2190,7 +2191,7 @@ mod tests {
 
         let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
 
-        agent.await??;
+        joined(agent).await??;
         assert!(!res.is_online);
         assert_eq!(res.is_timeout, Some(false));
         assert_eq!(
@@ -2206,7 +2207,7 @@ mod tests {
 
         let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
 
-        agent.await??;
+        joined(agent).await??;
         assert!(!res.is_online);
         assert_eq!(
             res.failure_cause,

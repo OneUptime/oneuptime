@@ -350,7 +350,7 @@ mod tests {
     use crate::monitors::snmp::{
         encode_snmp_v1_trap, encode_snmp_v3_message, SnmpV1TrapPdu, SnmpValue, SnmpVarbind,
     };
-    use crate::test_support::{probe_client, spawn_ingest_collector};
+    use crate::test_support::{joined, probe_client, spawn_ingest_collector};
     use axum::http::StatusCode;
     use ou_runtime::ShutdownController;
     use serde_json::json;
@@ -495,7 +495,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(120)).await;
         let gate = ou_runtime::StartupGate::new("OneUptime", "done");
         shutdown.trigger(&gate);
-        let _ = task.await;
+        joined(task).await?;
 
         let got = received.lock().clone();
         assert_eq!(got.len(), 3, "expected v1 + v2c inform + valid v3 traps");

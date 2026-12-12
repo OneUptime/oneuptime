@@ -475,7 +475,7 @@ fn compute_retry_delay(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{capture_logs, probe_client, serve};
+    use crate::test_support::{capture_logs, joined, probe_client, serve};
     use axum::http::HeaderMap;
     use axum::{
         extract::State,
@@ -873,8 +873,8 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(5)).await;
         assert!(!flush.is_finished());
         ingest.gate.add_permits(1);
-        flush.await?;
-        caller.await??;
+        joined(flush).await?;
+        joined(caller).await??;
         assert_eq!(batcher.batches_delivered(), 1);
         Ok(())
     }

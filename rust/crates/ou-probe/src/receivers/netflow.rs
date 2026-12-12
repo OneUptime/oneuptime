@@ -852,7 +852,7 @@ impl NetFlowReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{probe_client, spawn_ingest_collector};
+    use crate::test_support::{joined, probe_client, spawn_ingest_collector};
     use axum::http::StatusCode;
     use ou_runtime::ShutdownController;
 
@@ -1066,7 +1066,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(120)).await;
         let gate = ou_runtime::StartupGate::new("OneUptime", "done");
         shutdown.trigger(&gate);
-        let _ = task.await;
+        joined(task).await?;
 
         assert_eq!(received.lock().len(), 2);
         Ok(())

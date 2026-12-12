@@ -378,7 +378,7 @@ fn error_synthetic_response(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{serve, serve_raw_http};
+    use crate::test_support::{joined, serve, serve_raw_http};
     use axum::{http::StatusCode, routing::post, Json, Router};
     use serde_json::json;
     use std::path::Path;
@@ -738,7 +738,9 @@ mod tests {
         let err = res.script_error.unwrap_or_default();
         assert!(err.starts_with("browser runner read failed"), "{err}");
         drop(client);
-        assert!(server.await??.starts_with(b"POST /run HTTP/1.1\r\n"));
+        assert!(joined(server)
+            .await??
+            .starts_with(b"POST /run HTTP/1.1\r\n"));
         Ok(())
     }
 

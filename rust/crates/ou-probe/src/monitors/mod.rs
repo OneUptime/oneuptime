@@ -1290,7 +1290,7 @@ mod tests {
         assert_eq!(ssl.is_self_signed, Some(true));
         assert_eq!(ssl.is_valid_certificate, Some(false));
         assert!(res.response_time_in_ms.is_some());
-        server.await??;
+        joined(server).await??;
         Ok(())
     }
 
