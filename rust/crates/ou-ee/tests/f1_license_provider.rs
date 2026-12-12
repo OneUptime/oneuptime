@@ -7,13 +7,13 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease};
 use ou_ee::license::{
     evaluate_seat_limit, EnterpriseFeature, InMemoryLicenseInputsLoader, LicenseApiState,
-    LicenseInputs, LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter, LicenseSnapshot,
-    LicenseStatus, LicenseTokenSource, LicenseVerification, ReportedInstanceUsage,
-    TrustedLicenseKeyRing,
+    LicenseInputs, LicenseInputsLoader, LicenseProvider, LicenseServerRateLimitBucket,
+    LicenseServerRateLimitScope, LicenseServerRateLimiter, LicenseSnapshot, LicenseStatus,
+    LicenseTokenSource, LicenseVerification, ReportedInstanceUsage, TrustedLicenseKeyRing,
 };
+use ou_security::RateLimitDecision;
 use parking_lot::RwLock;
 use std::collections::{BTreeSet, HashMap};
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -239,20 +239,31 @@ impl DistributedLock for DownCache {
 
 #[tokio::test]
 async fn the_limiter_counts_each_address_and_fails_open() -> TestResult {
-    let ip: IpAddr = "203.0.113.9".parse()?;
-    let limiter = LicenseServerRateLimiter::new(Arc::new(LocalCacheBackend::new(64)), 900);
-    assert_eq!(
-        format!("{limiter:?}"),
-        "LicenseServerRateLimiter { window_secs: 900 }"
-    );
-    // One request per address, whichever key it names.
-    assert!(limiter.check("validate", Some("A"), 30, ip, 1, 0).await);
-    assert!(!limiter.check("validate", Some("B"), 30, ip, 1, 0).await);
+    let ip = Some("203.0.113.9");
+    let limiter = LicenseServerRateLimiter::new(Arc::new(LocalCacheBackend::new(512)), 900);
+    let validate = LicenseServerRateLimitBucket::Validate;
+    assert_eq!(limiter.config(validate), validate.default_config());
+    assert!(format!("{limiter:?}").starts_with("LicenseServerRateLimiter { configs: ["));
+    // 120 requests per address a window, whichever key each names.
+    for n in 0..120 {
+        let key = format!("key-{n}");
+        let decision = limiter.consume(validate, Some(&key), ip).await;
+        assert_eq!(decision, RateLimitDecision::Allowed);
+    }
+    let refused = limiter.consume(validate, Some("one more"), ip).await;
+    assert!(matches!(
+        refused,
+        RateLimitDecision::RateLimited {
+            scope: LicenseServerRateLimitScope::Ip,
+            ..
+        }
+    ));
 
     // With the cache down every request is let through, as Node lets it.
     let open = LicenseServerRateLimiter::new(Arc::new(DownCache), 900);
     for _ in 0..3 {
-        assert!(open.check("validate", Some("A"), 1, ip, 1, 0).await);
+        let decision = open.consume(validate, Some("A"), ip).await;
+        assert_eq!(decision, RateLimitDecision::CounterUnavailable);
     }
     Ok(())
 }

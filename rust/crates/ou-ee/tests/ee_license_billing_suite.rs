@@ -24,16 +24,17 @@ use ou_ee::license::{
     gated_feature_for_column, gated_feature_for_table, issue_license_token, parse_ed25519_spki_pem,
     pick_better_license, verify_license_token, EnterpriseFeature, InMemoryLicenseInputsLoader,
     LicenseApiState, LicenseEnvironment, LicenseError, LicenseInputs, LicenseProvider,
-    LicenseServerRateLimiter, LicenseSnapshot, LicenseStatus, LicenseTokenClaims,
-    LicenseTokenSource, LicenseVerification, ManagedLicenseRecord, ReportedInstanceUsage,
-    TrustedLicenseKeyRing, GRACE_PERIOD_DAYS, LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
-    LICENSE_TOKEN_MAX_LENGTH, MAX_INSTANCES_PER_LICENSE, PRODUCTION_LICENSE_KEY_ID,
-    PRODUCTION_LICENSE_PUBLIC_KEY_PEM, TRIAL_PERIOD_DAYS,
+    LicenseServerRateLimitBucket, LicenseServerRateLimitScope, LicenseServerRateLimiter,
+    LicenseSnapshot, LicenseStatus, LicenseTokenClaims, LicenseTokenSource, LicenseVerification,
+    ManagedLicenseRecord, ReportedInstanceUsage, TrustedLicenseKeyRing, GRACE_PERIOD_DAYS,
+    LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER, LICENSE_TOKEN_MAX_LENGTH,
+    MAX_INSTANCES_PER_LICENSE, PRODUCTION_LICENSE_KEY_ID, PRODUCTION_LICENSE_PUBLIC_KEY_PEM,
+    TRIAL_PERIOD_DAYS,
 };
+use ou_security::RateLimitDecision;
 use parking_lot::RwLock;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -399,21 +400,29 @@ async fn license_token_crypto_boundaries_declarative_seats_and_rate_limit() -> T
     assert!(!seats_billing.enforced);
     assert!(seats_billing.has_seat_for_new_user);
 
-    // 6. Rate limiter (IPv4 + IPv6 /64 normalization + fail-open on Valkey outage)
-    assert_eq!(
-        LicenseServerRateLimiter::normalize_client_ip(IpAddr::V6(
-            "2001:db8:abcd:1234::99".parse::<Ipv6Addr>()?
-        )),
-        "2001:db8:abcd:1234::/64"
-    );
+    // 6. Rate limiter (30 requests per key and address, fail-open on Valkey outage)
     let rl = LicenseServerRateLimiter::new(Arc::new(LocalCacheBackend::new(1024)), 900);
-    let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
-    assert!(rl.check("validate", Some("K1"), 2, ip, 5, 1000).await);
-    assert!(rl.check("validate", Some("K1"), 2, ip, 5, 1000).await);
-    assert!(!rl.check("validate", Some("K1"), 2, ip, 5, 1000).await);
+    let validate = LicenseServerRateLimitBucket::Validate;
+    let ip = Some("198.51.100.1");
+    for _ in 0..30 {
+        assert_eq!(
+            rl.consume(validate, Some("K1"), ip).await,
+            RateLimitDecision::Allowed
+        );
+    }
+    assert!(matches!(
+        rl.consume(validate, Some("K1"), ip).await,
+        RateLimitDecision::RateLimited {
+            scope: LicenseServerRateLimitScope::LicenseKey,
+            ..
+        }
+    ));
 
     let rl_down = LicenseServerRateLimiter::new(Arc::new(FailingCacheBackend), 900);
-    assert!(rl_down.check("validate", Some("K1"), 1, ip, 1, 1000).await);
+    assert_eq!(
+        rl_down.consume(validate, Some("K1"), ip).await,
+        RateLimitDecision::CounterUnavailable
+    );
 
     Ok(())
 }

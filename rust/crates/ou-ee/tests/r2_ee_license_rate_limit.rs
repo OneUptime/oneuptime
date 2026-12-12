@@ -9,8 +9,10 @@ use axum::Router;
 use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease};
 use ou_ee::license::{
     build_license_server_router, InMemoryLicenseInputsLoader, LicenseApiState, LicenseInputs,
-    LicenseProvider, LicenseServerRateLimiter, TrustedLicenseKeyRing,
+    LicenseProvider, LicenseServerRateLimitBucket, LicenseServerRateLimitScope,
+    LicenseServerRateLimiter, TrustedLicenseKeyRing,
 };
+use ou_security::{CacheRateLimitStore, ManualClock, RateLimitDecision};
 use parking_lot::RwLock;
 use serde_json::json;
 use std::collections::HashMap;
@@ -111,5 +113,187 @@ async fn requests_arriving_together_are_each_counted() -> TestResult {
         }
     }
     assert_eq!(refused, 10);
+    Ok(())
+}
+
+/// Posts `count` validate calls naming `license_key` from `client`, returning how
+/// many were refused.
+async fn refused_of(
+    router: &Router,
+    count: usize,
+    client: &str,
+    license_key: &str,
+) -> Result<usize, BoxError> {
+    let mut refused = 0;
+    for _ in 0..count {
+        if validate(router.clone(), client, license_key).await? == StatusCode::TOO_MANY_REQUESTS {
+            refused += 1;
+        }
+    }
+    Ok(refused)
+}
+
+fn local_server() -> Router {
+    server(LicenseServerRateLimiter::new(
+        Arc::new(LocalCacheBackend::new(10_000)),
+        WINDOW_SECS,
+    ))
+}
+
+/// Node counts an IPv6 client by its address, and its `/64` only in aggregate: a
+/// neighbour in the same `/64` keeps its own 30 calls a key after one address
+/// spends its 30. Counting the `/64` alone gave the whole network one address's
+/// budget.
+#[tokio::test]
+async fn each_address_in_an_ipv6_64_has_its_own_budget() -> TestResult {
+    let router = local_server();
+    assert_eq!(
+        refused_of(&router, 31, "2001:db8:1:2::1", "LICENSE-A").await?,
+        1
+    );
+    assert_eq!(
+        refused_of(&router, 30, "2001:db8:1:2::2", "LICENSE-A").await?,
+        0
+    );
+    // The same address written differently is the same client.
+    assert_eq!(
+        refused_of(
+            &router,
+            1,
+            "2001:0db8:0001:0002:0000:0000:0000:0001",
+            "LICENSE-A"
+        )
+        .await?,
+        1
+    );
+    Ok(())
+}
+
+/// A `/64` has room for ten addresses' worth (Node's `getIpv6NetworkRateLimit`):
+/// ten addresses spend 300 calls naming one key, and an eleventh address is
+/// then refused though it has spent nothing.
+#[tokio::test]
+async fn an_ipv6_64_has_room_for_ten_addresses() -> TestResult {
+    let router = local_server();
+    for host in 1..=10 {
+        let client = format!("2001:db8:1:2::{host:x}");
+        assert_eq!(refused_of(&router, 30, &client, "LICENSE-A").await?, 0);
+    }
+    assert_eq!(
+        refused_of(&router, 1, "2001:db8:1:2::b", "LICENSE-A").await?,
+        1
+    );
+    // Another /64 is counted on its own.
+    assert_eq!(
+        refused_of(&router, 1, "2001:db8:1:3::b", "LICENSE-A").await?,
+        0
+    );
+    Ok(())
+}
+
+/// An IPv4 address a proxy wrote in IPv6 form is counted as that IPv4 address, as
+/// Node's `getEmbeddedIpv4` counts it. Counting it as an IPv6 `/64` put every such
+/// client in the one network `0:0:0:0::/64`, so one of them could lock out the rest,
+/// and the same client written both ways had two budgets.
+#[tokio::test]
+async fn an_ipv4_address_written_in_ipv6_is_that_ipv4_address() -> TestResult {
+    let router = local_server();
+    assert_eq!(
+        refused_of(&router, 31, "::ffff:198.51.100.1", "LICENSE-A").await?,
+        1
+    );
+    assert_eq!(
+        refused_of(&router, 1, "198.51.100.1", "LICENSE-A").await?,
+        1
+    );
+    assert_eq!(
+        refused_of(&router, 30, "::ffff:198.51.100.2", "LICENSE-A").await?,
+        0
+    );
+    Ok(())
+}
+
+/// A limiter on a clock 250.5 seconds into a 900-second window.
+fn limiter_at_250_5_seconds_into_a_window() -> LicenseServerRateLimiter {
+    let clock = Arc::new(ManualClock::new(3 * 900_000 + 250_500));
+    let store =
+        CacheRateLimitStore::new(Arc::new(LocalCacheBackend::new(10_000))).with_clock(clock);
+    LicenseServerRateLimiter::from_store(Arc::new(store), 900)
+}
+
+/// A refusal names the counter that refused, the seconds left in the window
+/// (rounded up), the `/64` when that was the counter, and whether it is the
+/// first refusal of the window (the one Node logs).
+#[tokio::test]
+async fn a_refusal_names_its_counter_and_the_seconds_left() -> TestResult {
+    let limiter = limiter_at_250_5_seconds_into_a_window();
+    let validate = LicenseServerRateLimitBucket::Validate;
+    for _ in 0..30 {
+        let decision = limiter
+            .consume(validate, Some(" K "), Some("2001:db8::1"))
+            .await;
+        assert_eq!(decision, RateLimitDecision::Allowed);
+    }
+    let refusal = |is_first: bool, network: Option<&str>| RateLimitDecision::RateLimited {
+        scope: LicenseServerRateLimitScope::LicenseKey,
+        retry_after_seconds: 650,
+        ipv6_network_64: network.map(str::to_string),
+        is_first_rejection_in_window: is_first,
+    };
+    // The key is counted trimmed.
+    let first = limiter
+        .consume(validate, Some("K"), Some("2001:db8::1"))
+        .await;
+    assert_eq!(first, refusal(true, None));
+    let second = limiter
+        .consume(validate, Some("K"), Some("2001:db8::1"))
+        .await;
+    assert_eq!(second, refusal(false, None));
+
+    for host in 2..=10 {
+        let client = format!("2001:db8::{host:x}");
+        for _ in 0..30 {
+            let decision = limiter.consume(validate, Some("K"), Some(&client)).await;
+            assert_eq!(decision, RateLimitDecision::Allowed);
+        }
+    }
+    let network = Some("2001:db8:0:0::/64");
+    let crossing = limiter
+        .consume(validate, Some("K"), Some("2001:db8::b"))
+        .await;
+    assert_eq!(crossing, refusal(true, network));
+    let after = limiter
+        .consume(validate, Some("K"), Some("2001:db8::c"))
+        .await;
+    assert_eq!(after, refusal(false, network));
+    Ok(())
+}
+
+/// Requests with no readable address share Node's `unknown` client, and requests
+/// naming no key (or a blank one) share its `none` key.
+#[tokio::test]
+async fn no_address_and_no_key_each_share_one_bucket() -> TestResult {
+    let limiter = limiter_at_250_5_seconds_into_a_window();
+    let page = LicenseServerRateLimitBucket::LicensePage;
+    for n in 0..60 {
+        let credential = [None, Some(""), Some("  ")][n % 3];
+        assert_eq!(
+            limiter.consume(page, credential, None).await,
+            RateLimitDecision::Allowed
+        );
+    }
+    let refused = limiter.consume(page, None, None).await;
+    assert!(matches!(
+        refused,
+        RateLimitDecision::RateLimited {
+            scope: LicenseServerRateLimitScope::LicenseKey,
+            ..
+        }
+    ));
+    // The same requests from an address are counted apart.
+    assert_eq!(
+        limiter.consume(page, None, Some("192.0.2.1")).await,
+        RateLimitDecision::Allowed
+    );
     Ok(())
 }

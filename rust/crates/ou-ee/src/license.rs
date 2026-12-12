@@ -13,7 +13,11 @@ use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use ou_cache::{CacheBackend, DistributedLock};
-use ou_security::{CacheRateLimitStore, RateLimitStore};
+use ou_security::{
+    count_client_request, sanitize_key_segment, seconds_until_window_end, window_index_for,
+    CacheRateLimitStore, ClientCounterSpec, RateLimitDecision, RateLimitStore,
+    RATE_LIMIT_TTL_MULTIPLIER,
+};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1516,27 +1520,87 @@ pub fn evaluate_seat_limit(
 // License Server Rate Limiter (Fail-Open on Cache Outage)
 // ============================================================================
 
-/// Fixed-window rate limiter matching `LicenseServerRateLimit.ts`.
-/// Keys: `license-server:rl:<bucket>:{k:<sha256_32hex>|i}:<clientIp_or_ipv6_64>:<windowIdx>`,
-/// TTL = `2 * window`, failing **open** if cache backend fails. Each count is one
-/// atomic increment of the store (Node's `INCR`), so requests arriving together
-/// can't all read the same count and all pass.
+/// A license-server route group `LicenseServerRateLimit.ts` counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LicenseServerRateLimitBucket {
+    /// `POST /enterprise-license/validate`: activation and refresh.
+    Validate,
+    /// `POST /enterprise-license/report-user-count`: the daily usage report.
+    ReportUserCount,
+    /// The license page's routes that take a link's token, counted by the token.
+    LicensePage,
+}
+
+impl LicenseServerRateLimitBucket {
+    /// The bucket's name in its counter keys.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Validate => "validate",
+            Self::ReportUserCount => "report-user-count",
+            Self::LicensePage => "license-page",
+        }
+    }
+
+    /// Node's window and limits for the bucket (`BUCKET_DEFAULTS`).
+    pub fn default_config(self) -> LicenseServerRateLimitConfig {
+        let (per_license_key_limit, per_ip_limit) = match self {
+            Self::Validate => (30, 120),
+            Self::ReportUserCount => (150, 300),
+            Self::LicensePage => (60, 120),
+        };
+        LicenseServerRateLimitConfig {
+            window_seconds: 15 * 60,
+            per_license_key_limit,
+            per_ip_limit,
+        }
+    }
+}
+
+/// One bucket's window and limits (`LicenseServerRateLimitBucketConfig`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LicenseServerRateLimitConfig {
+    /// Seconds in each fixed window.
+    pub window_seconds: u64,
+    /// Requests one license key (or link token) may make from one address in a window.
+    pub per_license_key_limit: u64,
+    /// Requests one address may make in a window, whatever key they name.
+    pub per_ip_limit: u64,
+}
+
+/// Which counter refused a request (`LicenseServerRateLimitScope`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LicenseServerRateLimitScope {
+    /// One license key, from one client address.
+    LicenseKey,
+    /// One client address, across every license key.
+    Ip,
+}
+
+/// Fixed-window limiter for the license server's anonymous routes, counted as
+/// `LicenseServerRateLimit.ts` counts them, through ou-security's port of
+/// `ClientRateLimitCounter`: a counter per (key, client address) and one per client
+/// address, both incremented on every request, and for an IPv6 client both again for
+/// its `/64`, with room for ten addresses. Its keys are Node's:
+/// `license-server:rl:<bucket>:k:<sha256 of the key, 32 hex | none>:<client>:<window>`
+/// and `license-server:rl:<bucket>:i:<client>:<window>`. Each increment is atomic
+/// (the store's lock), and a store that fails lets the request through, as Node's
+/// limiter fails open.
 pub struct LicenseServerRateLimiter {
     store: Arc<dyn RateLimitStore>,
-    window_secs: u64,
+    configs: [LicenseServerRateLimitConfig; 3],
 }
 
 impl fmt::Debug for LicenseServerRateLimiter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LicenseServerRateLimiter")
-            .field("window_secs", &self.window_secs)
+            .field("configs", &self.configs)
             .finish()
     }
 }
 
 impl LicenseServerRateLimiter {
-    /// Creates a new fixed-window rate limiter (default 15-minute window = `900s`)
-    /// counting in `backend`, whose lock makes each increment atomic across replicas.
+    /// A limiter counting in `backend`, with Node's limits and every bucket's window
+    /// `window_secs` long (Node's default is 900).
     pub fn new<B>(backend: Arc<B>, window_secs: u64) -> Self
     where
         B: CacheBackend + DistributedLock + 'static,
@@ -1544,23 +1608,26 @@ impl LicenseServerRateLimiter {
         Self::from_store(Arc::new(CacheRateLimitStore::new(backend)), window_secs)
     }
 
-    /// Creates a new fixed-window rate limiter counting in `store`.
+    /// A limiter counting in `store`, with Node's limits and every bucket's window
+    /// `window_secs` long.
     pub fn from_store(store: Arc<dyn RateLimitStore>, window_secs: u64) -> Self {
+        let config = |bucket: LicenseServerRateLimitBucket| LicenseServerRateLimitConfig {
+            window_seconds: window_secs.max(1),
+            ..bucket.default_config()
+        };
         Self {
             store,
-            window_secs: window_secs.max(1),
+            configs: [
+                config(LicenseServerRateLimitBucket::Validate),
+                config(LicenseServerRateLimitBucket::ReportUserCount),
+                config(LicenseServerRateLimitBucket::LicensePage),
+            ],
         }
     }
 
-    /// Normalizes an IP address (exact IPv4 or `/64` IPv6 prefix).
-    pub fn normalize_client_ip(ip: IpAddr) -> String {
-        match ip {
-            IpAddr::V4(v4) => v4.to_string(),
-            IpAddr::V6(v6) => {
-                let s = v6.segments();
-                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
-            }
-        }
+    /// The window and limits `bucket` is counted with.
+    pub fn config(&self, bucket: LicenseServerRateLimitBucket) -> LicenseServerRateLimitConfig {
+        self.configs[bucket as usize]
     }
 
     /// Computes a 32-hex-char SHA-256 hash of a key/token for rate-limit keys.
@@ -1569,39 +1636,68 @@ impl LicenseServerRateLimiter {
         hex::encode(&digest[..16])
     }
 
-    /// Checks and increments both key-scoped and IP-scoped counters; fails open on backend error.
-    /// The key is counted trimmed, and a request naming none (or a blank one)
-    /// shares the `none` key bucket, as `resolveLicenseKeyHash` counts it.
-    pub async fn check(
+    /// Counts a request to `bucket` that names `credential` (the license key, or the
+    /// link's token), from `client_ip` as resolved: `None` when the request has no
+    /// readable address, all of which share Node's `unknown` bucket. The key is
+    /// counted trimmed, and a request naming none (or a blank one) shares the `none`
+    /// key bucket, as `resolveLicenseKeyHash` counts it.
+    pub async fn consume(
         &self,
-        bucket: &str,
-        key_opt: Option<&str>,
-        key_limit: u64,
-        client_ip: IpAddr,
-        ip_limit: u64,
-        now_secs: u64,
-    ) -> bool {
-        let window_idx = now_secs / self.window_secs;
-        let ttl = self.window_secs.saturating_mul(2);
-        let norm_ip = Self::normalize_client_ip(client_ip);
-
-        let ip_key = format!("license-server:rl:{bucket}:i:{norm_ip}:{window_idx}");
-        if !self.increment_within_limit(&ip_key, ip_limit, ttl).await {
-            return false;
-        }
-        let kh = key_opt
+        bucket: LicenseServerRateLimitBucket,
+        credential: Option<&str>,
+        client_ip: Option<&str>,
+    ) -> RateLimitDecision<LicenseServerRateLimitScope> {
+        let config = self.config(bucket);
+        let now_ms = self.store.now_ms();
+        let window_index = window_index_for(now_ms, config.window_seconds);
+        let client = client_ip.map_or_else(
+            || "unknown".to_string(),
+            |ip| sanitize_key_segment(ip, false),
+        );
+        let credential = credential
             .map(str::trim)
             .filter(|key| !key.is_empty())
             .map_or_else(|| "none".to_string(), Self::hash_key);
-        let scoped_key = format!("license-server:rl:{bucket}:k:{kh}:{norm_ip}:{window_idx}");
-        self.increment_within_limit(&scoped_key, key_limit, ttl)
-            .await
-    }
-
-    async fn increment_within_limit(&self, key: &str, limit: u64, ttl_seconds: u64) -> bool {
-        match self.store.increment_by(key, 1, ttl_seconds).await {
-            Ok(count) => count <= limit,
-            Err(_) => true, // Fail open when Valkey is down
+        let name = bucket.as_str();
+        let counters = [
+            ClientCounterSpec {
+                scope: LicenseServerRateLimitScope::LicenseKey,
+                limit: config.per_license_key_limit,
+                ipv6_network_limit: None,
+                key_prefix: format!("license-server:rl:{name}:k:{credential}:"),
+                window_index,
+            },
+            ClientCounterSpec {
+                scope: LicenseServerRateLimitScope::Ip,
+                limit: config.per_ip_limit,
+                ipv6_network_limit: None,
+                key_prefix: format!("license-server:rl:{name}:i:"),
+                window_index,
+            },
+        ];
+        let ttl_seconds = config
+            .window_seconds
+            .saturating_mul(RATE_LIMIT_TTL_MULTIPLIER);
+        match count_client_request(self.store.as_ref(), &client, ttl_seconds, &[], &counters).await
+        {
+            Ok(None) => RateLimitDecision::Allowed,
+            Ok(Some(refusal)) => {
+                if refusal.is_first_refusal_in_window {
+                    tracing::warn!(
+                        bucket = name,
+                        client = %client,
+                        network = ?refusal.ipv6_network_64,
+                        "LicenseServerRateLimit: rejecting requests over the limit"
+                    );
+                }
+                RateLimitDecision::RateLimited {
+                    scope: refusal.scope,
+                    retry_after_seconds: seconds_until_window_end(now_ms, config.window_seconds),
+                    ipv6_network_64: refusal.ipv6_network_64,
+                    is_first_rejection_in_window: refusal.is_first_refusal_in_window,
+                }
+            }
+            Err(_) => RateLimitDecision::CounterUnavailable,
         }
     }
 }
@@ -1702,6 +1798,27 @@ fn client_ip_from_headers(headers: &HeaderMap) -> IpAddr {
         .and_then(|raw| raw.rsplit(',').next())
         .and_then(|s| s.trim().parse::<IpAddr>().ok())
         .unwrap_or_else(|| IpAddr::from([127, 0, 0, 1]))
+}
+
+/// Counts a license-server request as `LicenseServerRateLimit.getMiddleware` does:
+/// `Some` refusal when it is over a limit; a store that fails lets it through.
+async fn license_server_refusal(
+    state: &LicenseApiState,
+    bucket: LicenseServerRateLimitBucket,
+    credential: Option<&str>,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    let client_ip = client_ip_from_headers(headers).to_string();
+    match state
+        .rate_limiter
+        .consume(bucket, credential, Some(&client_ip))
+        .await
+    {
+        RateLimitDecision::RateLimited { .. } => {
+            Some(StatusCode::TOO_MANY_REQUESTS.into_response())
+        }
+        RateLimitDecision::Allowed | RateLimitDecision::CounterUnavailable => None,
+    }
 }
 
 /// Builds the self-hosted License Client router (mounted under `/api`).
@@ -1894,21 +2011,16 @@ async fn validate_license_key(
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let ip = client_ip_from_headers(&headers);
     let now = Utc::now();
-    if !state
-        .rate_limiter
-        .check(
-            "validate",
-            Some(&body.license_key),
-            30,
-            ip,
-            120,
-            now.timestamp().max(0) as u64,
-        )
-        .await
+    if let Some(refusal) = license_server_refusal(
+        &state,
+        LicenseServerRateLimitBucket::Validate,
+        Some(&body.license_key),
+        &headers,
+    )
+    .await
     {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+        return refusal;
     }
 
     let mut guard = state.licenses.write();
@@ -1990,21 +2102,16 @@ async fn report_license_user_count(
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let ip = client_ip_from_headers(&headers);
     let now = Utc::now();
-    if !state
-        .rate_limiter
-        .check(
-            "report-user-count",
-            Some(&body.license_key),
-            150,
-            ip,
-            300,
-            now.timestamp().max(0) as u64,
-        )
-        .await
+    if let Some(refusal) = license_server_refusal(
+        &state,
+        LicenseServerRateLimitBucket::ReportUserCount,
+        Some(&body.license_key),
+        &headers,
+    )
+    .await
     {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+        return refusal;
     }
 
     let mut guard = state.licenses.write();
@@ -2207,20 +2314,15 @@ async fn license_page_details(
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let now = Utc::now();
-    if !state
-        .rate_limiter
-        .check(
-            "license-page",
-            Some(&body.token),
-            60,
-            client_ip_from_headers(&headers),
-            120,
-            now.timestamp().max(0) as u64,
-        )
-        .await
+    if let Some(refusal) = license_server_refusal(
+        &state,
+        LicenseServerRateLimitBucket::LicensePage,
+        Some(&body.token),
+        &headers,
+    )
+    .await
     {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+        return refusal;
     }
     let token_hash = LicenseServerRateLimiter::hash_key(&body.token);
     let guard = state.licenses.read();
@@ -2253,20 +2355,15 @@ async fn license_page_key(
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let now = Utc::now();
-    if !state
-        .rate_limiter
-        .check(
-            "license-page",
-            Some(&body.token),
-            60,
-            client_ip_from_headers(&headers),
-            120,
-            now.timestamp().max(0) as u64,
-        )
-        .await
+    if let Some(refusal) = license_server_refusal(
+        &state,
+        LicenseServerRateLimitBucket::LicensePage,
+        Some(&body.token),
+        &headers,
+    )
+    .await
     {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+        return refusal;
     }
     let token_hash = LicenseServerRateLimiter::hash_key(&body.token);
     let guard = state.licenses.read();
@@ -2294,19 +2391,15 @@ async fn license_page_offline_token(
         return StatusCode::NOT_FOUND.into_response();
     }
     let now = Utc::now();
-    if !state
-        .rate_limiter
-        .check(
-            "license-page",
-            Some(&body.token),
-            60,
-            client_ip_from_headers(&headers),
-            120,
-            now.timestamp().max(0) as u64,
-        )
-        .await
+    if let Some(refusal) = license_server_refusal(
+        &state,
+        LicenseServerRateLimitBucket::LicensePage,
+        Some(&body.token),
+        &headers,
+    )
+    .await
     {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+        return refusal;
     }
     let Some(ref raw_instance_id) = body.instance_id else {
         return no_store_json(
@@ -2380,20 +2473,15 @@ async fn license_page_request_link(
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let now = Utc::now();
-    if !state
-        .rate_limiter
-        .check(
-            "license-page",
-            None,
-            60,
-            client_ip_from_headers(&headers),
-            120,
-            now.timestamp().max(0) as u64,
-        )
-        .await
+    if let Some(refusal) = license_server_refusal(
+        &state,
+        LicenseServerRateLimitBucket::LicensePage,
+        None,
+        &headers,
+    )
+    .await
     {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+        return refusal;
     }
     // Always respond identically regardless of email presence (anti-enumeration).
     no_store_json(
