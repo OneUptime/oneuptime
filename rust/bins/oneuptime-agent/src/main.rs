@@ -228,6 +228,11 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
+    let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    config_summary(&args, env)
+}
+
+fn config_summary(args: &[OsString], env: &EnvSource) -> Result<String, String> {
     let cli = AgentCli::try_parse_from(args).map_err(|e| e.to_string())?;
     let collectors = parse_collector_list(&cli.collector).map_err(|e| e.to_string())?;
     if collectors.is_empty() {
@@ -268,6 +273,7 @@ fn handle_configure(args: &ConfigureArgs, env: &EnvSource) -> Result<String, Str
         return Err("secret_key cannot be empty".to_string());
     }
     let url = validate_oneuptime_url(&args.oneuptime_url)?;
+    // The two checks above are exactly what `HostConfigFile::validate` requires.
     let cfg = HostConfigFile {
         secret_key: args.secret_key.trim().to_string(),
         oneuptime_url: url.clone(),
@@ -276,7 +282,6 @@ fn handle_configure(args: &ConfigureArgs, env: &EnvSource) -> Result<String, Str
         proxy_username: args.proxy_username.trim().to_string(),
         proxy_password: args.proxy_password.trim().to_string(),
     };
-    cfg.validate().map_err(|e| e.to_string())?;
     let path = HostConfigFile::resolve_path(env);
     cfg.save_to_path(&path).map_err(|e| e.to_string())?;
     Ok(json!({
@@ -361,9 +366,11 @@ pub async fn run_daemon(
     otlp_cfg.wal_dir = runtime.wal_dir.clone();
     otlp_cfg.wal_max_bytes = runtime.wal_max_bytes;
 
-    let otlp = Arc::new(OtlpExporter::new(otlp_cfg).map_err(|e| e.to_string())?);
+    // The shared client first: it rejects a bad proxy, leaving the exporter (which
+    // builds its client from the same proxy) to fail only on its retry WAL.
     let http = build_http_client(runtime.proxy_url.as_deref(), Duration::from_secs(30), true)
         .map_err(|e| e.to_string())?;
+    let otlp = Arc::new(OtlpExporter::new(otlp_cfg).map_err(|e| e.to_string())?);
     let health = Arc::new(HealthState::new("oneuptime-agent"));
 
     let health_handle = if start_health {
@@ -413,10 +420,20 @@ where
     T: Into<OsString> + Clone,
 {
     let raw_args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    dispatch_cli(raw_args, env, controller, registry, shutdown).await
+}
+
+async fn dispatch_cli(
+    raw_args: Vec<OsString>,
+    env: EnvSource,
+    controller: &dyn ServiceController,
+    registry: &CollectorRegistry,
+    shutdown: watch::Receiver<bool>,
+) -> Result<Option<String>, String> {
     let cli = AgentCli::try_parse_from(&raw_args).map_err(|e| e.to_string())?;
 
     if cli.check_config {
-        let summary = run_agent_cli(&raw_args, &env)?;
+        let summary = config_summary(&raw_args, &env)?;
         return Ok(Some(summary));
     }
 
@@ -502,29 +519,28 @@ async fn resolve_and_run_daemon(
     .await
 }
 
+/// Sends `true` on `tx` at the first Ctrl-C (SIGINT) or SIGTERM.
 #[cfg(not(test))]
 async fn wait_for_shutdown_signal(tx: watch::Sender<bool>) {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-    #[cfg(unix)]
-    let terminate = async {
-        if let Ok(mut sig) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            let _ = sig.recv().await;
-        } else {
-            std::future::pending::<()>().await;
-        }
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
     tokio::select! {
-        _ = ctrl_c => {}
-        _ = terminate => {}
+        _ = tokio::signal::ctrl_c() => {}
+        // A SIGTERM that cannot be watched disables this branch.
+        Some(()) = terminate_signal() => {}
     }
     let _ = tx.send(true);
+}
+
+/// Resolves at SIGTERM, or to `None` when SIGTERM cannot be watched.
+#[cfg(all(unix, not(test)))]
+async fn terminate_signal() -> Option<()> {
+    use tokio::signal::unix::{signal, SignalKind};
+    signal(SignalKind::terminate()).ok()?.recv().await
+}
+
+/// Platforms without SIGTERM only stop on Ctrl-C.
+#[cfg(all(not(unix), not(test)))]
+async fn terminate_signal() -> Option<()> {
+    None
 }
 
 #[cfg(not(test))]
@@ -1059,6 +1075,134 @@ mod tests {
         }
         assert!(!format!("{ctrl:?}").is_empty());
         assert!(!format!("{:?}", IdleCollector { name: "host" }).is_empty());
+        Ok(())
+    }
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn check_config_reports_an_invalid_health_port() -> TestResult {
+        let err = run_agent_cli(
+            ["oneuptime-agent", "--check-config"],
+            &EnvSource::from_pairs([("HEALTH_PORT", "http")]),
+        )
+        .err()
+        .ok_or("a HEALTH_PORT that is not a number is refused")?;
+        assert!(err.contains("HEALTH_PORT"), "{err}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unknown_flags_are_rejected() -> TestResult {
+        let (_tx, rx) = watch::channel(true);
+        let err = execute_cli(
+            ["oneuptime-agent", "--bogus"],
+            EnvSource::new(),
+            &MockController::default(),
+            &test_registry(),
+            rx,
+        )
+        .await
+        .err()
+        .ok_or("an unknown flag is refused")?;
+        assert!(err.contains("--bogus"), "{err}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn configure_reports_a_config_path_it_cannot_write() -> TestResult {
+        let file = tempfile::NamedTempFile::new()?;
+        let below_file = file.path().join("config.json");
+        let (_tx, rx) = watch::channel(true);
+        let err = execute_cli(
+            [
+                "oneuptime-agent",
+                "configure",
+                "--secret-key",
+                "k",
+                "--oneuptime-url",
+                "https://oneuptime.com",
+            ],
+            EnvSource::from_pairs([(
+                "ONEUPTIME_AGENT_CONFIG_PATH",
+                below_file.display().to_string(),
+            )]),
+            &MockController::default(),
+            &test_registry(),
+            rx,
+        )
+        .await
+        .err()
+        .ok_or("a config path below a regular file cannot be written")?;
+        assert!(err.starts_with("config I/O error"), "{err}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn uninstall_reports_a_config_path_it_cannot_remove() -> TestResult {
+        // The config path names a directory, which is not removed as a file.
+        let dir = tempfile::tempdir()?;
+        let ctrl = MockController::default();
+        let (_tx, rx) = watch::channel(true);
+        let err = execute_cli(
+            ["oneuptime-agent", "uninstall"],
+            EnvSource::from_pairs([(
+                "ONEUPTIME_AGENT_CONFIG_PATH",
+                dir.path().display().to_string(),
+            )]),
+            &ctrl,
+            &test_registry(),
+            rx,
+        )
+        .await
+        .err()
+        .ok_or("a directory is not removed as a config file")?;
+        assert!(err.starts_with("config I/O error"), "{err}");
+        // The service was still stopped and disabled first.
+        assert_eq!(ctrl.calls.load(Ordering::Relaxed), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn daemon_reports_an_invalid_health_port() -> TestResult {
+        let (_tx, rx) = watch::channel(true);
+        let err = execute_cli(
+            ["oneuptime-agent", "--collector", "host"],
+            EnvSource::from_pairs([("HEALTH_PORT", "http")]),
+            &MockController::default(),
+            &test_registry(),
+            rx,
+        )
+        .await
+        .err()
+        .ok_or("a HEALTH_PORT that is not a number is refused")?;
+        assert!(err.contains("HEALTH_PORT"), "{err}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn daemon_reports_an_unusable_retry_wal_dir() -> TestResult {
+        let file = tempfile::NamedTempFile::new()?;
+        let (_tx, rx) = watch::channel(true);
+        let err = execute_cli(
+            [
+                "oneuptime-agent",
+                "--no-health-server",
+                "--collector",
+                "host",
+            ],
+            EnvSource::from_pairs([(
+                "ONEUPTIME_AGENT_WAL_DIR",
+                file.path().join("wal").display().to_string(),
+            )]),
+            &MockController::default(),
+            &test_registry(),
+            rx,
+        )
+        .await
+        .err()
+        .ok_or("a WAL dir below a regular file cannot be opened")?;
+        assert!(err.contains("failed to open OTLP retry WAL"), "{err}");
         Ok(())
     }
 }
