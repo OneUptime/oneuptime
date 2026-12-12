@@ -10,7 +10,7 @@ use ou_workflow::engine::{
     WORKFLOW_TURNED_OFF_MESSAGE,
 };
 use ou_workflow::{
-    default_dns_lookup, ApprovalStore, ChildWorkflowInvoker, ComponentRegistry,
+    default_dns_lookup, ApprovalStore, BaseModelStore, ChildWorkflowInvoker, ComponentRegistry,
     ComponentRunContext, ExecuteWorkflowRequest, InMemoryBaseModelStore, InMemoryWorkflowQueue,
     InMemoryWorkflowStore, IntegrationBackend, RecordingIntegrationBackend, ResumeState,
     WorkflowDefinition, WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph,
@@ -1465,5 +1465,83 @@ async fn the_sweeper_leaves_a_run_that_moved_on_before_it_came() -> TestResult {
         Some(WorkflowStatus::Error)
     );
     assert_eq!(store.get_log("gone").await?.map(|log| log.id), None);
+    Ok(())
+}
+
+/// A database whose every read runs out of time.
+#[derive(Debug)]
+struct TimedOutDatabase;
+
+#[async_trait]
+impl BaseModelStore for TimedOutDatabase {
+    async fn is_private_record(&self, _: &str, _: &str) -> bool {
+        false
+    }
+    async fn create_one(
+        &self,
+        _: &str,
+        _: &str,
+        _: Map<String, Value>,
+    ) -> Result<Value, WorkflowError> {
+        Ok(json!({}))
+    }
+    async fn find_many(
+        &self,
+        _: &str,
+        _: &str,
+        _: &Map<String, Value>,
+        _: usize,
+    ) -> Result<Vec<Value>, WorkflowError> {
+        Err(WorkflowError::Timeout(
+            "the read ran out of time".to_string(),
+        ))
+    }
+    async fn update_many(
+        &self,
+        _: &str,
+        _: &str,
+        _: &Map<String, Value>,
+        _: &Map<String, Value>,
+        _: usize,
+    ) -> Result<Vec<Value>, WorkflowError> {
+        Ok(Vec::new())
+    }
+    async fn delete_many(
+        &self,
+        _: &str,
+        _: &str,
+        _: &Map<String, Value>,
+        _: usize,
+    ) -> Result<usize, WorkflowError> {
+        Ok(0)
+    }
+}
+
+/// A trigger's read of its record that runs out of time ends the run as
+/// timed out, as Node's run ends on the TimeoutException its trigger throws
+/// on; any other failure of it is an error.
+#[tokio::test]
+async fn a_trigger_whose_read_runs_out_of_time_ends_the_run_as_timed_out() -> TestResult {
+    let mut trigger = node(
+        "t",
+        "label-on-create",
+        json!({ "select": { "name": true } }),
+    );
+    trigger.is_trigger = true;
+    let mut looked_up = workflow("looked-up", vec![trigger], Vec::new());
+    looked_up.trigger_id = Some("label-on-create".to_string());
+    let (mut engine, _) = engine_with(vec![looked_up]);
+    engine.model_store = Arc::new(TimedOutDatabase);
+    let mut run = request("looked-up");
+    run.data = json!({ "_id": "00000000-0000-4000-8000-000000000001" });
+    let log = engine.execute(run).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Timeout);
+    let trace: Vec<(&str, &str)> = log
+        .step_trace
+        .iter()
+        .map(|entry| (entry.node_id.as_str(), entry.status.as_str()))
+        .collect();
+    assert_eq!(trace, [("t", "Error")]);
+    assert!(log.logs.contains("Step 't' failed: "));
     Ok(())
 }
