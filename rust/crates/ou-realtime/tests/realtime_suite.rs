@@ -346,7 +346,7 @@ fn engine_io_and_socket_io_v4_codec_round_trips_and_errors(
         EnginePacket::Upgrade,
         EnginePacket::Noop,
     ] {
-        let encoded = pkt.encode()?;
+        let encoded = pkt.encode();
         assert_eq!(EnginePacket::decode(&encoded)?, pkt);
     }
 
@@ -355,7 +355,7 @@ fn engine_io_and_socket_io_v4_codec_round_trips_and_errors(
         EnginePacket::Message("0".to_string()),
         EnginePacket::Noop,
     ];
-    let batch_wire = EnginePacket::encode_polling_batch(&batch)?;
+    let batch_wire = EnginePacket::encode_polling_batch(&batch);
     assert!(batch_wire.contains(ENGINE_IO_POLLING_SEPARATOR));
     assert_eq!(EnginePacket::decode_polling_batch(&batch_wire)?, batch);
 
@@ -411,9 +411,9 @@ fn engine_io_and_socket_io_v4_codec_round_trips_and_errors(
             data: json!({"message": "Invalid namespace"}),
         },
     ] {
-        let enc = sio.encode()?;
+        let enc = sio.encode();
         assert_eq!(SocketPacket::decode(&enc)?, sio);
-        let frame = sio.encode_engine_frame()?;
+        let frame = sio.encode_engine_frame();
         assert!(frame.starts_with('4'));
     }
 
@@ -927,7 +927,7 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
             event: client_events::LISTEN_TO_MODEL_EVENT.to_string(),
             args: vec![listen_incident.clone()],
         };
-        ws.send(ClientWsMessage::Text(pkt.encode_engine_frame()?.into()))
+        ws.send(ClientWsMessage::Text(pkt.encode_engine_frame().into()))
             .await?;
         let ack = recv_text(ws).await?;
         assert_eq!(ack, r#"431[{"outcome":"Joined"}]"#);
@@ -947,7 +947,7 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
         })],
     };
     ws1.send(ClientWsMessage::Text(
-        listen_rec.encode_engine_frame()?.into(),
+        listen_rec.encode_engine_frame().into(),
     ))
     .await?;
     assert_eq!(recv_text(&mut ws1).await?, r#"432[{"outcome":"Joined"}]"#);
@@ -959,7 +959,7 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
         args: vec![json!({ "tenantId": TENANT_1 })],
     };
     ws1.send(ClientWsMessage::Text(
-        listen_usage.encode_engine_frame()?.into(),
+        listen_usage.encode_engine_frame().into(),
     ))
     .await?;
     assert_eq!(recv_text(&mut ws1).await?, r#"433[{"outcome":"Joined"}]"#);
@@ -1018,14 +1018,14 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
         })],
     };
     ws1.send(ClientWsMessage::Text(
-        join_pm(10).encode_engine_frame()?.into(),
+        join_pm(10).encode_engine_frame().into(),
     ))
     .await?;
     let pm_ack1 = recv_text(&mut ws1).await?;
     assert!(pm_ack1.contains(r#""isJoined":true"#) && pm_ack1.contains(r#""canEdit":true"#));
 
     ws2.send(ClientWsMessage::Text(
-        join_pm(11).encode_engine_frame()?.into(),
+        join_pm(11).encode_engine_frame().into(),
     ))
     .await?;
     let pm_ack2 = recv_text(&mut ws2).await?;
@@ -1042,10 +1042,8 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
             "update": STANDARD.encode(b"edit-bytes")
         })],
     };
-    ws2.send(ClientWsMessage::Text(
-        bad_edit.encode_engine_frame()?.into(),
-    ))
-    .await?;
+    ws2.send(ClientWsMessage::Text(bad_edit.encode_engine_frame().into()))
+        .await?;
     let pm_ro = recv_text(&mut ws2).await?;
     assert!(pm_ro.contains(r#""refusal":"ReadOnly""#));
 
@@ -1061,7 +1059,7 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
         })],
     };
     ws1.send(ClientWsMessage::Text(
-        good_edit.encode_engine_frame()?.into(),
+        good_edit.encode_engine_frame().into(),
     ))
     .await?;
     assert!(recv_text(&mut ws1).await?.contains(r#""isSaved":true"#));
@@ -1077,7 +1075,7 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
             "update": STANDARD.encode(b"cursor-pos")
         }),
     );
-    ws1.send(ClientWsMessage::Text(aware.encode_engine_frame()?.into()))
+    ws1.send(ClientWsMessage::Text(aware.encode_engine_frame().into()))
         .await?;
     assert!(recv_text(&mut ws2).await?.contains(r#""kind":"Awareness""#));
 
@@ -1087,15 +1085,13 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
             client_events::LEAVE_POSTMORTEM_DOCUMENT,
             json!({ "tenantId": TENANT_1, "incidentId": INCIDENT_1 }),
         )
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
     tokio::time::sleep(Duration::from_millis(20)).await;
-    ws2.send(ClientWsMessage::Text(
-        bad_edit.encode_engine_frame()?.into(),
-    ))
-    .await?;
+    ws2.send(ClientWsMessage::Text(bad_edit.encode_engine_frame().into()))
+        .await?;
     assert!(recv_text(&mut ws2)
         .await?
         .contains(r#""refusal":"NotJoined""#));
@@ -1129,7 +1125,7 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
         args: vec![listen_incident.clone()],
     };
     ws1.send(ClientWsMessage::Text(
-        rejoin_pkt.encode_engine_frame()?.into(),
+        rejoin_pkt.encode_engine_frame().into(),
     ))
     .await?;
     assert_eq!(recv_text(&mut ws1).await?, r#"4320[{"outcome":"Joined"}]"#);
@@ -1160,7 +1156,7 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
         event: client_events::LISTEN_TO_MODEL_EVENT.to_string(),
         args: vec![listen_incident.clone()],
     };
-    ws1.send(ClientWsMessage::Text(rejoin2.encode_engine_frame()?.into()))
+    ws1.send(ClientWsMessage::Text(rejoin2.encode_engine_frame().into()))
         .await?;
     assert_eq!(recv_text(&mut ws1).await?, r#"4321[{"outcome":"Joined"}]"#);
 
@@ -1187,7 +1183,7 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
         args: vec![listen_incident],
     };
     ws1.send(ClientWsMessage::Text(
-        spent_join.encode_engine_frame()?.into(),
+        spent_join.encode_engine_frame().into(),
     ))
     .await?;
     let spent_ev = recv_text(&mut ws1).await?;
@@ -1337,7 +1333,7 @@ async fn http_long_polling_transport_upgrade_and_join_refusal_paths(
         event: client_events::LISTEN_TO_PROJECT_USAGE.to_string(),
         args: vec![json!({ "tenantId": TENANT_1 })],
     }
-    .encode_engine_frame()?;
+    .encode_engine_frame();
     let batch_body = format!("40{ENGINE_IO_POLLING_SEPARATOR}{join_usage}");
     let post_resp = client
         .post(format!("{base}?EIO=4&transport=polling&sid={sid}"))
@@ -1389,7 +1385,7 @@ async fn http_long_polling_transport_upgrade_and_join_refusal_paths(
             client_events::STOP_LISTEN_TO_PROJECT_USAGE,
             json!({ "tenantId": TENANT_1 }),
         )
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -1420,7 +1416,7 @@ async fn http_long_polling_transport_upgrade_and_join_refusal_paths(
             event: client_events::LISTEN_TO_MODEL_EVENT.to_string(),
             args: vec![payload],
         };
-        ws.send(ClientWsMessage::Text(pkt.encode_engine_frame()?.into()))
+        ws.send(ClientWsMessage::Text(pkt.encode_engine_frame().into()))
             .await?;
         let reply = recv_text(&mut ws).await?;
         assert!(reply.contains(expected_outcome), "got {reply}");
@@ -1436,10 +1432,8 @@ async fn http_long_polling_transport_upgrade_and_join_refusal_paths(
             json!({"modelName":"Incident","modelType":"Postgres","eventType":"Create","tenantId":TENANT_1}),
         ],
     };
-    ws.send(ClientWsMessage::Text(
-        fail_pkt.encode_engine_frame()?.into(),
-    ))
-    .await?;
+    ws.send(ClientWsMessage::Text(fail_pkt.encode_engine_frame().into()))
+        .await?;
     assert!(recv_text(&mut ws).await?.contains("Failed"));
 
     // Unauthenticated WebSocket client -> AuthenticationRequired on ListenToModelEvent & ListenToProjectUsage
@@ -1453,7 +1447,7 @@ async fn http_long_polling_transport_upgrade_and_join_refusal_paths(
     };
     anon_ws
         .send(ClientWsMessage::Text(
-            anon_usage.encode_engine_frame()?.into(),
+            anon_usage.encode_engine_frame().into(),
         ))
         .await?;
     let ev = recv_text(&mut anon_ws).await?;
@@ -1477,7 +1471,7 @@ async fn http_long_polling_transport_upgrade_and_join_refusal_paths(
         args: vec![json!({ "tenantId": TENANT_1, "incidentId": INCIDENT_1, "stateVector": "" })],
     };
     exp_ws
-        .send(ClientWsMessage::Text(exp_pm.encode_engine_frame()?.into()))
+        .send(ClientWsMessage::Text(exp_pm.encode_engine_frame().into()))
         .await?;
     assert!(recv_text(&mut exp_ws)
         .await?
@@ -1809,7 +1803,7 @@ async fn realtime_edge_cases_in_memory_bus_global_rechecks_and_postmortem_refusa
             event: client_events::LISTEN_TO_MODEL_EVENT.to_string(),
             args: vec![inc_payload.clone()],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -1821,7 +1815,7 @@ async fn realtime_edge_cases_in_memory_bus_global_rechecks_and_postmortem_refusa
             client_events::STOP_LISTEN_TO_MODEL_EVENT,
             inc_payload.clone(),
         )
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -1841,7 +1835,7 @@ async fn realtime_edge_cases_in_memory_bus_global_rechecks_and_postmortem_refusa
                 event: client_events::LISTEN_TO_PROJECT_USAGE.to_string(),
                 args: vec![payload],
             }
-            .encode_engine_frame()?
+            .encode_engine_frame()
             .into(),
         ))
         .await?;
@@ -1860,7 +1854,7 @@ async fn realtime_edge_cases_in_memory_bus_global_rechecks_and_postmortem_refusa
             event: client_events::LISTEN_TO_PROJECT_USAGE.to_string(),
             args: vec![json!({"tenantId": TENANT_1})],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -1876,7 +1870,7 @@ async fn realtime_edge_cases_in_memory_bus_global_rechecks_and_postmortem_refusa
             event: client_events::JOIN_POSTMORTEM_DOCUMENT.to_string(),
             args: vec![json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "stateVector": ""})],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -1891,7 +1885,7 @@ async fn realtime_edge_cases_in_memory_bus_global_rechecks_and_postmortem_refusa
             event: client_events::JOIN_POSTMORTEM_DOCUMENT.to_string(),
             args: vec![json!({"bad": true})],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -1904,7 +1898,7 @@ async fn realtime_edge_cases_in_memory_bus_global_rechecks_and_postmortem_refusa
             event: client_events::JOIN_POSTMORTEM_DOCUMENT.to_string(),
             args: vec![json!({"tenantId": TENANT_2, "incidentId": INCIDENT_1, "stateVector": ""})],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -1918,7 +1912,7 @@ async fn realtime_edge_cases_in_memory_bus_global_rechecks_and_postmortem_refusa
             event: client_events::JOIN_POSTMORTEM_DOCUMENT.to_string(),
             args: vec![json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "stateVector": ""})],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -1933,7 +1927,7 @@ async fn realtime_edge_cases_in_memory_bus_global_rechecks_and_postmortem_refusa
             event: client_events::LISTEN_TO_MODEL_EVENT.to_string(),
             args: vec![inc_payload],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -1970,7 +1964,7 @@ async fn realtime_edge_cases_in_memory_bus_global_rechecks_and_postmortem_refusa
                 event: client_events::LISTEN_TO_PROJECT_USAGE.to_string(),
                 args: vec![json!({"tenantId": TENANT_1})],
             }
-            .encode_engine_frame()?
+            .encode_engine_frame()
             .into(),
         ))
         .await?;
@@ -2219,14 +2213,12 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
     ws.send(ClientWsMessage::Text("4not-valid-sio".into()))
         .await?;
     ws.send(ClientWsMessage::Text(
-        SocketPacket::ack(1, json!({}))
-            .encode_engine_frame()?
-            .into(),
+        SocketPacket::ack(1, json!({})).encode_engine_frame().into(),
     ))
     .await?;
     ws.send(ClientWsMessage::Text(
         SocketPacket::event("UnknownEvent", json!({}))
-            .encode_engine_frame()?
+            .encode_engine_frame()
             .into(),
     ))
     .await?;
@@ -2239,7 +2231,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
             event: client_events::JOIN_POSTMORTEM_DOCUMENT.to_string(),
             args: vec![json!({"tenantId": "bad", "incidentId": INCIDENT_1, "stateVector": ""})],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -2254,7 +2246,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
             event: client_events::JOIN_POSTMORTEM_DOCUMENT.to_string(),
             args: vec![json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "stateVector": ""})],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -2272,7 +2264,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
             event: client_events::JOIN_POSTMORTEM_DOCUMENT.to_string(),
             args: vec![json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "stateVector": ""})],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -2292,7 +2284,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
             event: client_events::JOIN_POSTMORTEM_DOCUMENT.to_string(),
             args: vec![json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "stateVector": ""})],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -2307,7 +2299,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
             event: client_events::JOIN_POSTMORTEM_DOCUMENT.to_string(),
             args: vec![json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "stateVector": ""})],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -2321,7 +2313,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
     ] {
         ws.send(ClientWsMessage::Text(
             SocketPacket::event(client_events::POSTMORTEM_DOCUMENT_AWARENESS, bad_aw)
-                .encode_engine_frame()?
+                .encode_engine_frame()
                 .into(),
         ))
         .await?;
@@ -2336,7 +2328,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
             event: client_events::JOIN_POSTMORTEM_DOCUMENT.to_string(),
             args: vec![json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "stateVector": ""})],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -2357,7 +2349,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
                 event: client_events::POSTMORTEM_DOCUMENT_UPDATE.to_string(),
                 args: vec![payload],
             }
-            .encode_engine_frame()?
+            .encode_engine_frame()
             .into(),
         ))
         .await?;
@@ -2376,7 +2368,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
             event: client_events::POSTMORTEM_DOCUMENT_UPDATE.to_string(),
             args: vec![json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "update": "AA=="})],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -2391,7 +2383,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
             event: client_events::POSTMORTEM_DOCUMENT_UPDATE.to_string(),
             args: vec![json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "update": "AA=="})],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -2411,7 +2403,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
             event: client_events::POSTMORTEM_DOCUMENT_UPDATE.to_string(),
             args: vec![json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "update": "AA=="})],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -2426,7 +2418,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
             event: client_events::POSTMORTEM_DOCUMENT_UPDATE.to_string(),
             args: vec![json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "update": "AA=="})],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -2438,7 +2430,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
             client_events::LEAVE_POSTMORTEM_DOCUMENT,
             json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1}),
         )
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -2449,7 +2441,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
             event: client_events::LISTEN_TO_PROJECT_USAGE.to_string(),
             args: vec![json!({"tenantId": TENANT_1})],
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -2468,7 +2460,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
             client_events::STOP_LISTEN_TO_PROJECT_USAGE,
             json!({"tenantId": TENANT_1}),
         )
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -2486,7 +2478,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
         SocketPacket::Disconnect {
             namespace: "/".to_string(),
         }
-        .encode_engine_frame()?
+        .encode_engine_frame()
         .into(),
     ))
     .await?;
@@ -2545,7 +2537,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
                 namespace: "/".to_string(),
                 data: None,
             }
-            .encode()?,
+            .encode(),
         ),
         EnginePacket::Message(
             SocketPacket::Event {
@@ -2554,9 +2546,9 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
                 event: client_events::LISTEN_TO_PROJECT_USAGE.to_string(),
                 args: vec![json!({"tenantId": TENANT_1})],
             }
-            .encode()?,
+            .encode(),
         ),
-    ])?;
+    ]);
     assert_eq!(
         http_client
             .post(format!("{base}?EIO=4&transport=polling&sid={sid}"))
@@ -2742,7 +2734,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
                     "tenantId": TENANT_1
                 })],
             }
-            .encode_engine_frame()?
+            .encode_engine_frame()
             .into(),
         ))
         .await?;
@@ -2779,7 +2771,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
                     event: evt.to_string(),
                     args: vec![args],
                 }
-                .encode_engine_frame()?
+                .encode_engine_frame()
                 .into(),
             ))
             .await?;
@@ -2801,7 +2793,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
                     json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "update": "AA=="}),
                 ],
             }
-            .encode_engine_frame()?
+            .encode_engine_frame()
             .into(),
         ))
         .await?;

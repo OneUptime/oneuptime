@@ -7,6 +7,7 @@ use crate::rooms::{room_tenant_id, ModelEventType, PostmortemDocumentEvent};
 use ou_cache::{CacheError, PubSubBackend};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
@@ -109,24 +110,8 @@ impl ActiveRoomRegistry {
 
     /// Removes `socket_id` from `room`.
     pub fn leave(&self, socket_id: &str, room: &str) {
-        {
-            let mut r2s = self.room_to_sockets.lock();
-            if let Some(set) = r2s.get_mut(room) {
-                set.remove(socket_id);
-                if set.is_empty() {
-                    r2s.remove(room);
-                }
-            }
-        }
-        {
-            let mut s2r = self.socket_to_rooms.lock();
-            if let Some(set) = s2r.get_mut(socket_id) {
-                set.remove(room);
-                if set.is_empty() {
-                    s2r.remove(socket_id);
-                }
-            }
-        }
+        remove_member(&mut self.room_to_sockets.lock(), room, socket_id);
+        remove_member(&mut self.socket_to_rooms.lock(), socket_id, room);
     }
 
     /// Removes `socket_id` from every room it joined, returning the removed room names.
@@ -138,16 +123,9 @@ impl ActiveRoomRegistry {
             .map(|set| set.into_iter().collect())
             .unwrap_or_default();
 
-        if !rooms.is_empty() {
-            let mut r2s = self.room_to_sockets.lock();
-            for room in &rooms {
-                if let Some(set) = r2s.get_mut(room) {
-                    set.remove(socket_id);
-                    if set.is_empty() {
-                        r2s.remove(room);
-                    }
-                }
-            }
+        let mut r2s = self.room_to_sockets.lock();
+        for room in &rooms {
+            remove_member(&mut r2s, room, socket_id);
         }
         rooms
     }
@@ -226,6 +204,16 @@ impl ActiveRoomRegistry {
     /// Returns the number of active rooms with at least one listener.
     pub fn active_room_count(&self) -> usize {
         self.room_to_sockets.lock().len()
+    }
+}
+
+/// Takes `member` out of `key`'s set, and the set out of `map` once it is empty.
+fn remove_member(map: &mut HashMap<String, HashSet<String>>, key: &str, member: &str) {
+    if let Some(set) = map.get_mut(key) {
+        set.remove(member);
+        if set.is_empty() {
+            map.remove(key);
+        }
     }
 }
 
@@ -393,8 +381,7 @@ impl RealtimeBus {
 
     /// Publishes a `ClusterMessage` to `oneuptime:realtime:cluster`.
     pub async fn publish_cluster(&self, msg: &ClusterMessage) -> Result<(), CacheError> {
-        let json = serde_json::to_string(msg)
-            .map_err(|e| CacheError::Backend(format!("cluster serialize: {e}")))?;
+        let json = json!(msg).to_string();
         match &self.backend {
             RealtimeBusBackend::InMemory { cluster_tx, .. } => {
                 let _ = cluster_tx.send(json);
@@ -406,37 +393,35 @@ impl RealtimeBus {
         }
     }
 
+    /// The raw messages of `channel` from now on.
+    async fn raw_feed(&self, channel: &str) -> Result<RawFeed, CacheError> {
+        Ok(match &self.backend {
+            RealtimeBusBackend::InMemory {
+                cluster_tx,
+                access_tx,
+            } => RawFeed::Broadcast(if channel == REALTIME_CLUSTER_CHANNEL {
+                cluster_tx.subscribe()
+            } else {
+                access_tx.subscribe()
+            }),
+            RealtimeBusBackend::PubSub(pubsub) => RawFeed::PubSub(pubsub.subscribe(channel).await?),
+        })
+    }
+
     /// Subscribes to `oneuptime:realtime:cluster` messages from other replicas.
     pub async fn subscribe_cluster(&self) -> Result<mpsc::Receiver<ClusterMessage>, CacheError> {
         let (tx, rx) = mpsc::channel(512);
         let own_node = self.node_id.clone();
-
-        match &self.backend {
-            RealtimeBusBackend::InMemory { cluster_tx, .. } => {
-                let mut b_rx = cluster_tx.subscribe();
-                tokio::spawn(async move {
-                    while let Ok(raw) = b_rx.recv().await {
-                        if let Some(msg) = decode_remote_cluster(&raw, &own_node) {
-                            if tx.send(msg).await.is_err() {
-                                break;
-                            }
-                        }
+        let mut feed = self.raw_feed(REALTIME_CLUSTER_CHANNEL).await?;
+        tokio::spawn(async move {
+            while let Some(raw) = feed.next().await {
+                if let Some(msg) = decode_remote_cluster(&raw, &own_node) {
+                    if tx.send(msg).await.is_err() {
+                        break;
                     }
-                });
+                }
             }
-            RealtimeBusBackend::PubSub(pubsub) => {
-                let mut p_rx = pubsub.subscribe(REALTIME_CLUSTER_CHANNEL).await?;
-                tokio::spawn(async move {
-                    while let Some(raw) = p_rx.recv().await {
-                        if let Some(msg) = decode_remote_cluster(&raw, &own_node) {
-                            if tx.send(msg).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                });
-            }
-        }
+        });
         Ok(rx)
     }
 
@@ -448,8 +433,7 @@ impl RealtimeBus {
                 origin: self.node_id.clone(),
                 change: part,
             };
-            let json = serde_json::to_string(&env)
-                .map_err(|e| CacheError::Backend(format!("access-change serialize: {e}")))?;
+            let json = json!(env).to_string();
             match &self.backend {
                 RealtimeBusBackend::InMemory { access_tx, .. } => {
                     let _ = access_tx.send(json);
@@ -469,34 +453,33 @@ impl RealtimeBus {
     ) -> Result<mpsc::Receiver<AccessChange>, CacheError> {
         let (tx, rx) = mpsc::channel(512);
         let own_node = self.node_id.clone();
-
-        match &self.backend {
-            RealtimeBusBackend::InMemory { access_tx, .. } => {
-                let mut b_rx = access_tx.subscribe();
-                tokio::spawn(async move {
-                    while let Ok(raw) = b_rx.recv().await {
-                        if let Some(change) = decode_remote_access_change(&raw, &own_node) {
-                            if tx.send(change).await.is_err() {
-                                break;
-                            }
-                        }
+        let mut feed = self.raw_feed(ACCESS_CHANGES_CHANNEL).await?;
+        tokio::spawn(async move {
+            while let Some(raw) = feed.next().await {
+                if let Some(change) = decode_remote_access_change(&raw, &own_node) {
+                    if tx.send(change).await.is_err() {
+                        break;
                     }
-                });
+                }
             }
-            RealtimeBusBackend::PubSub(pubsub) => {
-                let mut p_rx = pubsub.subscribe(ACCESS_CHANGES_CHANNEL).await?;
-                tokio::spawn(async move {
-                    while let Some(raw) = p_rx.recv().await {
-                        if let Some(change) = decode_remote_access_change(&raw, &own_node) {
-                            if tx.send(change).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                });
-            }
-        }
+        });
         Ok(rx)
+    }
+}
+
+/// Where a subscription's raw messages come from.
+enum RawFeed {
+    Broadcast(broadcast::Receiver<String>),
+    PubSub(mpsc::Receiver<String>),
+}
+
+impl RawFeed {
+    /// The next message, or `None` once the channel has ended.
+    async fn next(&mut self) -> Option<String> {
+        match self {
+            Self::Broadcast(rx) => rx.recv().await.ok(),
+            Self::PubSub(rx) => rx.recv().await,
+        }
     }
 }
 

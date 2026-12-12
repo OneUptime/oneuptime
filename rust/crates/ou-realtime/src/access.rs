@@ -517,14 +517,13 @@ impl RealtimeReaders {
 
         {
             let mut guard = self.entries.lock();
-            if !guard.contains_key(&key) && guard.len() >= self.max_entries {
-                if let Some(evict_key) = guard
-                    .iter()
-                    .min_by_key(|(_, e)| e.last_used_seq)
-                    .map(|(k, _)| k.clone())
-                {
-                    guard.remove(&evict_key);
-                }
+            // The cap is at least 1, so a full cache always has a least recently used entry.
+            let least_recently_used = (!guard.contains_key(&key)
+                && guard.len() >= self.max_entries)
+                .then(|| oldest_key(&guard, |entry| entry.last_used_seq))
+                .flatten();
+            if let Some(evict_key) = least_recently_used {
+                guard.remove(&evict_key);
             }
             guard.insert(
                 key,
@@ -577,6 +576,13 @@ impl RealtimeReaders {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// The key of `map`'s entry with the lowest `order`, if it has any.
+fn oldest_key<V>(map: &HashMap<String, V>, order: impl Fn(&V) -> u64) -> Option<String> {
+    map.iter()
+        .min_by_key(|(_, value)| order(value))
+        .map(|(key, _)| key.clone())
 }
 
 // ============================================================================
@@ -667,75 +673,92 @@ impl RealtimeAudience {
         let asked: HashSet<String> = distinct_ids.iter().cloned().collect();
         let tenant_lower = query.tenant_id.trim().to_ascii_lowercase();
         let project_sem = self.project_semaphore(&tenant_lower);
+        let remember_as = query
+            .remember_as
+            .map(|prefix| format!("{prefix}:{}", distinct_ids.join(",")));
+        let person = PersonQuery {
+            provider: provider.as_ref(),
+            readers: &readers_cache,
+            tenant_id: query.tenant_id,
+            model_name: query.model_name,
+            ids: &distinct_ids,
+            asked: &asked,
+            remember_as: remember_as.as_deref(),
+            project_limiter: &project_sem,
+        };
 
-        let mut handles = Vec::with_capacity(people.len());
-        for (reader_key, identity) in people {
-            let prov = provider.clone();
-            let cache = readers_cache.clone();
-            let global_sem = self.global_limiter.clone();
-            let proj_sem = project_sem.clone();
-            let tenant = query.tenant_id.to_string();
-            let model = query.model_name.to_string();
-            let ids = distinct_ids.clone();
-            let asked_set = asked.clone();
-            let remember_prefix = query.remember_as.map(ToString::to_string);
-
-            handles.push(tokio::spawn(async move {
-                let Ok(Some(reader)) = cache.get_reader(prov.as_ref(), &identity, &tenant).await
-                else {
-                    return (reader_key, HashSet::new());
-                };
-
-                // Fast path: reader reads every record of this model with zero DB queries.
-                if prov.reads_every_record(&reader, &model).await {
-                    return (reader_key, asked_set);
-                }
-
-                let memo_key = remember_prefix.map(|prefix| format!("{prefix}:{}", ids.join(",")));
-                if let Some(ref mk) = memo_key {
-                    if let Some(cached_ids) = reader.get_remembered(mk) {
-                        let filtered = cached_ids
-                            .into_iter()
-                            .map(|id| id.trim().to_ascii_lowercase())
-                            .filter(|id| asked_set.contains(id))
-                            .collect();
-                        return (reader_key, filtered);
-                    }
-                }
-
-                // Bounded concurrency: per-project permit + global permit.
-                let Ok(_proj_permit) = proj_sem.acquire_owned().await else {
-                    return (reader_key, HashSet::new());
-                };
-                let Ok(_global_permit) = global_sem.acquire_owned().await else {
-                    return (reader_key, HashSet::new());
-                };
-
-                match prov.get_readable_ids(&reader, &model, &ids).await {
-                    Ok(readable_ids) => {
-                        if let Some(mk) = memo_key {
-                            reader.set_remembered(mk, readable_ids.clone());
-                        }
-                        let filtered = readable_ids
-                            .into_iter()
-                            .map(|id| id.trim().to_ascii_lowercase())
-                            .filter(|id| asked_set.contains(id))
-                            .collect();
-                        (reader_key, filtered)
-                    }
-                    Err(_) => (reader_key, HashSet::new()),
-                }
-            }));
-        }
-
-        let mut out = HashMap::new();
-        for handle in handles {
-            if let Ok((key, set)) = handle.await {
-                out.insert(key, set);
-            }
-        }
-        out
+        // Everyone at once, each held to the limits; one whose lookup fails reads nothing.
+        let lookups = people.into_iter().map(|(reader_key, identity)| async move {
+            let readable = self.readable_ids_of(person, &identity).await;
+            (reader_key, readable.unwrap_or_default())
+        });
+        futures::future::join_all(lookups)
+            .await
+            .into_iter()
+            .collect()
     }
+
+    /// What one person may read of the records asked about, or `None` when they may read
+    /// none of them: they are no longer a member, or a lookup failed.
+    async fn readable_ids_of(
+        &self,
+        query: PersonQuery<'_>,
+        identity: &RealtimeReaderIdentity,
+    ) -> Option<HashSet<String>> {
+        let reader = query
+            .readers
+            .get_reader(query.provider, identity, query.tenant_id)
+            .await
+            .ok()??;
+
+        // Fast path: reader reads every record of this model with zero DB queries.
+        if query
+            .provider
+            .reads_every_record(&reader, query.model_name)
+            .await
+        {
+            return Some(query.asked.clone());
+        }
+
+        if let Some(kept) = query.remember_as.and_then(|key| reader.get_remembered(key)) {
+            return Some(only_asked(kept, query.asked));
+        }
+
+        // Bounded concurrency: per-project permit + global permit. Neither semaphore is ever
+        // closed, so both permits always come.
+        let _project_permit = query.project_limiter.acquire().await.ok()?;
+        let _global_permit = self.global_limiter.acquire().await.ok()?;
+        let readable = query
+            .provider
+            .get_readable_ids(&reader, query.model_name, query.ids)
+            .await
+            .ok()?;
+        if let Some(key) = query.remember_as {
+            reader.set_remembered(key.to_string(), readable.clone());
+        }
+        Some(only_asked(readable, query.asked))
+    }
+}
+
+/// What every person of one `RealtimeAudience::get_readable_ids` call is asked.
+#[derive(Clone, Copy)]
+struct PersonQuery<'a> {
+    provider: &'a dyn RealtimeAuthProvider,
+    readers: &'a RealtimeReaders,
+    tenant_id: &'a str,
+    model_name: &'a str,
+    ids: &'a [String],
+    asked: &'a HashSet<String>,
+    remember_as: Option<&'a str>,
+    project_limiter: &'a Semaphore,
+}
+
+/// The ids among `ids` that were asked about, lowercased: never a record nobody asked about.
+fn only_asked(ids: Vec<String>, asked: &HashSet<String>) -> HashSet<String> {
+    ids.into_iter()
+        .map(|id| id.trim().to_ascii_lowercase())
+        .filter(|id| asked.contains(id))
+        .collect()
 }
 
 // ============================================================================
@@ -1003,14 +1026,12 @@ impl RealtimeSessions {
     fn remember_ended(&self, key: String, ended_at_ms: u64) {
         let next_seq = self.seq.fetch_add(1, Ordering::Relaxed);
         let mut guard = self.ended.lock();
-        if !guard.contains_key(&key) && guard.len() >= self.max_ended_entries {
-            if let Some(oldest) = guard
-                .iter()
-                .min_by_key(|(_, e)| e.seq)
-                .map(|(k, _)| k.clone())
-            {
-                guard.remove(&oldest);
-            }
+        // The cap is at least 1, so a full memory always has an oldest entry.
+        let oldest = (!guard.contains_key(&key) && guard.len() >= self.max_ended_entries)
+            .then(|| oldest_key(&guard, |entry| entry.seq))
+            .flatten();
+        if let Some(oldest) = oldest {
+            guard.remove(&oldest);
         }
         guard.insert(
             key,
@@ -1058,18 +1079,30 @@ impl RealtimeJoinAccess {
         tenant_id: &str,
         model_name: Option<&str>,
     ) -> JoinOutcome {
+        match self.join(socket_id, creds, tenant_id, model_name).await {
+            Ok(_) => JoinOutcome::Joined,
+            Err(refusal) => refusal.into(),
+        }
+    }
+
+    /// Lets a socket join a project's rooms, as `authorize_join` decides, and answers the
+    /// session it now hears with.
+    pub(crate) async fn join(
+        &self,
+        socket_id: &str,
+        creds: &HandshakeCredentials,
+        tenant_id: &str,
+        model_name: Option<&str>,
+    ) -> Result<RealtimeSocketSession, JoinRefusal> {
         if self.sessions.has_ended(socket_id) {
-            return JoinOutcome::AuthenticationRequired;
+            return Err(JoinRefusal::AuthenticationRequired);
         }
 
-        let auth_result = match self
+        let auth_result = self
             .provider
             .authenticate_join(creds, tenant_id, model_name)
             .await
-        {
-            Ok(res) => res,
-            Err(_) => return JoinOutcome::Failed,
-        };
+            .map_err(JoinRefusal::failed)?;
 
         let (mut session, can_read_model) = match auth_result {
             HandshakeAuthResult::Allowed {
@@ -1077,15 +1110,15 @@ impl RealtimeJoinAccess {
                 can_read_model,
             } => (session, can_read_model),
             HandshakeAuthResult::AuthenticationRequired => {
-                return JoinOutcome::AuthenticationRequired
+                return Err(JoinRefusal::AuthenticationRequired)
             }
-            HandshakeAuthResult::SsoRequired => return JoinOutcome::SsoRequired,
-            HandshakeAuthResult::NotAuthorized => return JoinOutcome::NotAuthorized,
+            HandshakeAuthResult::SsoRequired => return Err(JoinRefusal::SsoRequired),
+            HandshakeAuthResult::NotAuthorized => return Err(JoinRefusal::NotAuthorized),
         };
 
         let now = self.sessions.now_ms();
         if session.expires_at_ms <= now {
-            return JoinOutcome::AuthenticationRequired;
+            return Err(JoinRefusal::AuthenticationRequired);
         }
 
         if let Some(facts) = session.session_facts {
@@ -1094,11 +1127,11 @@ impl RealtimeJoinAccess {
                     session.expires_at_ms =
                         session.expires_at_ms.min(lengths.session_end_ms(&facts));
                     if session.expires_at_ms <= now {
-                        return JoinOutcome::AuthenticationRequired;
+                        return Err(JoinRefusal::AuthenticationRequired);
                     }
                 }
                 Ok(None) => {}
-                Err(_) => return JoinOutcome::Failed,
+                Err(_) => return Err(JoinRefusal::Failed),
             }
         }
 
@@ -1107,15 +1140,45 @@ impl RealtimeJoinAccess {
             session.session_id.as_deref(),
             session.issued_at_ms,
         ) {
-            return JoinOutcome::AuthenticationRequired;
+            return Err(JoinRefusal::AuthenticationRequired);
         }
 
         if !can_read_model {
-            return JoinOutcome::NotAuthorized;
+            return Err(JoinRefusal::NotAuthorized);
         }
 
-        self.sessions.begin(socket_id, session);
-        JoinOutcome::Joined
+        self.sessions.begin(socket_id, session.clone());
+        Ok(session)
+    }
+}
+
+/// Why a join was refused (`RealtimeJoinRefusal`), or that a lookup it needed failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JoinRefusal {
+    /// No session to hear with: none, an expired or ended one, or a blocked user's.
+    AuthenticationRequired,
+    /// The project requires an SSO sign-in the handshake does not carry.
+    SsoRequired,
+    /// A session without access to the project or the model.
+    NotAuthorized,
+    /// A lookup the decision needed failed.
+    Failed,
+}
+
+impl JoinRefusal {
+    fn failed(_: AuthProviderError) -> Self {
+        Self::Failed
+    }
+}
+
+impl From<JoinRefusal> for JoinOutcome {
+    fn from(refusal: JoinRefusal) -> Self {
+        match refusal {
+            JoinRefusal::AuthenticationRequired => Self::AuthenticationRequired,
+            JoinRefusal::SsoRequired => Self::SsoRequired,
+            JoinRefusal::NotAuthorized => Self::NotAuthorized,
+            JoinRefusal::Failed => Self::Failed,
+        }
     }
 }
 

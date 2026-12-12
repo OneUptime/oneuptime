@@ -3,9 +3,9 @@
 //! session expiry/renewal, and multi-replica HA fan-out).
 
 use crate::access::{
-    AccessChange, AudienceQuery, HandshakeAuthResult, HandshakeCredentials, PostmortemAccess,
-    RealtimeAudience, RealtimeAuthProvider, RealtimeJoinAccess, RealtimeReaderIdentity,
-    RealtimeReaders, RealtimeSessions,
+    AccessChange, AudienceQuery, HandshakeAuthResult, HandshakeCredentials, JoinRefusal,
+    PostmortemAccess, RealtimeAudience, RealtimeAuthProvider, RealtimeJoinAccess,
+    RealtimeReaderIdentity, RealtimeReaders, RealtimeSessions,
 };
 use crate::bus::{ActiveRoomRegistry, BatchKey, ClusterMessage, ModelEventBatcher, RealtimeBus};
 use crate::protocol::{
@@ -139,10 +139,19 @@ impl ConnectedSocket {
         self.sink.lock().send(packet);
     }
 
-    fn send_socket_packet(&self, packet: &SocketPacket) {
-        if let Ok(encoded) = packet.encode() {
-            self.send_engine(EnginePacket::Message(encoded));
+    /// The packets waiting for a long-polling request, taken, with what wakes such a request
+    /// when more come; `None` once the socket has moved to a WebSocket, which sends them itself.
+    fn take_waiting(&self) -> Option<(Vec<EnginePacket>, Arc<Notify>)> {
+        match &*self.sink.lock() {
+            SocketSink::Polling { queue, notify } => {
+                Some((queue.lock().drain(..).collect(), notify.clone()))
+            }
+            SocketSink::WebSocket(_) => None,
         }
+    }
+
+    fn send_socket_packet(&self, packet: &SocketPacket) {
+        self.send_engine(EnginePacket::Message(packet.encode()));
     }
 
     fn emit_event(&self, event: &str, payload: Value) {
@@ -425,20 +434,15 @@ impl RealtimeServer {
             .await;
 
         for (sid, subscribed_rooms) in candidate_sockets {
-            let Some(ident) = socket_identities.get(&sid) else {
+            // A socket hears only while it has a session and is still connected.
+            let Some((ident, sock)) = socket_identities.get(&sid).zip(self.get_socket(&sid)) else {
                 continue;
             };
-            let reader_key = RealtimeReaders::key_for(ident, tenant_id);
-            let Some(allowed_ids) = readable_by_reader.get(&reader_key) else {
-                continue;
-            };
-            let Some(sock) = self.get_socket(&sid) else {
-                continue;
-            };
+            let allowed_ids = readable_by_reader.get(&RealtimeReaders::key_for(ident, tenant_id));
 
             for mid in model_ids {
                 let norm_mid = mid.trim().to_ascii_lowercase();
-                if !allowed_ids.contains(&norm_mid) {
+                if !allowed_ids.is_some_and(|ids| ids.contains(&norm_mid)) {
                     continue;
                 }
                 let payload = json!(ModelEventWirePayload {
@@ -476,15 +480,13 @@ impl RealtimeServer {
             let Some(session) = self.sessions.get_active_session(&sid) else {
                 continue;
             };
-            let ident = session.identity();
-            if let Ok(Some(_reader)) = self
+            let reader = self
                 .readers
-                .get_reader(self.provider.as_ref(), &ident, tenant_id)
-                .await
-            {
-                if let Some(sock) = self.get_socket(&sid) {
-                    sock.emit_event(&room, json!({}));
-                }
+                .get_reader(self.provider.as_ref(), &session.identity(), tenant_id)
+                .await;
+            // Only a member of the project, on a socket still connected, hears.
+            if let (Ok(Some(_)), Some(sock)) = (reader, self.get_socket(&sid)) {
+                sock.emit_event(&room, json!({}));
             }
         }
     }
@@ -497,42 +499,41 @@ impl RealtimeServer {
         exclude_socket_id: Option<&str>,
     ) {
         let room = postmortem_document_room_id(tenant_id, incident_id);
-        let listeners = self.rooms.sockets_in_room(&room);
-        if listeners.is_empty() {
-            return;
-        }
-        let Ok(payload) = serde_json::to_value(event) else {
-            return;
-        };
+        let payload = json!(event);
 
-        for sid in listeners {
-            if exclude_socket_id.is_some_and(|ex| ex == sid) {
+        // Everyone in the document but its sender, who may still read it.
+        for sid in self.rooms.sockets_in_room(&room) {
+            if exclude_socket_id == Some(sid.as_str()) {
                 continue;
             }
-            let Some(session) = self.sessions.get_active_session(&sid) else {
-                continue;
-            };
-            let ident = session.identity();
-            let Ok(Some(reader)) = self
-                .readers
-                .get_reader(self.provider.as_ref(), &ident, tenant_id)
-                .await
-            else {
-                continue;
-            };
-            let Ok(access) = self
-                .provider
-                .check_postmortem_access(&reader, incident_id)
-                .await
-            else {
-                continue;
-            };
-            if access != PostmortemAccess::Denied {
-                if let Some(sock) = self.get_socket(&sid) {
-                    sock.emit_event(&room, payload.clone());
-                }
+            let may_read = self.may_read_postmortem(&sid, tenant_id, incident_id).await;
+            if let (true, Some(sock)) = (may_read, self.get_socket(&sid)) {
+                sock.emit_event(&room, payload.clone());
             }
         }
+    }
+
+    /// Whether the person of `socket_id`'s session may read the incident's postmortem now.
+    async fn may_read_postmortem(
+        &self,
+        socket_id: &str,
+        tenant_id: &str,
+        incident_id: &str,
+    ) -> bool {
+        let Some(session) = self.sessions.get_active_session(socket_id) else {
+            return false;
+        };
+        let Ok(Some(reader)) = self
+            .readers
+            .get_reader(self.provider.as_ref(), &session.identity(), tenant_id)
+            .await
+        else {
+            return false;
+        };
+        self.provider
+            .check_postmortem_access(&reader, incident_id)
+            .await
+            .is_ok_and(|access| access != PostmortemAccess::Denied)
     }
 
     /// Applies an `AccessChange` locally immediately AND broadcasts it (chunked `<= 500`
@@ -931,17 +932,13 @@ impl RealtimeServer {
             Err(refusal) => return join_refused(refusal),
         };
 
-        let join_outcome = self
+        let session = match self
             .join_access
-            .authorize_join(&sock.socket_id, &sock.creds, &tenant_id, None)
-            .await;
-
-        if let Some(refusal) = join_outcome_to_postmortem_refusal(join_outcome) {
-            return join_refused(refusal);
-        }
-
-        let Some(session) = self.sessions.get_active_session(&sock.socket_id) else {
-            return join_refused(PostmortemDocumentRefusal::AuthenticationRequired);
+            .join(&sock.socket_id, &sock.creds, &tenant_id, None)
+            .await
+        {
+            Ok(session) => session,
+            Err(refusal) => return join_refused(postmortem_refusal(refusal)),
         };
         let Ok(Some(reader)) = self
             .readers
@@ -1105,16 +1102,12 @@ fn update_refused(refusal: PostmortemDocumentRefusal) -> PostmortemDocumentUpdat
     }
 }
 
-fn join_outcome_to_postmortem_refusal(outcome: JoinOutcome) -> Option<PostmortemDocumentRefusal> {
-    match outcome {
-        JoinOutcome::Joined => None,
-        JoinOutcome::AuthenticationRequired => {
-            Some(PostmortemDocumentRefusal::AuthenticationRequired)
-        }
-        JoinOutcome::SsoRequired => Some(PostmortemDocumentRefusal::SsoRequired),
-        JoinOutcome::NotAuthorized => Some(PostmortemDocumentRefusal::NotAuthorized),
-        JoinOutcome::InvalidRequest => Some(PostmortemDocumentRefusal::InvalidRequest),
-        JoinOutcome::Failed => Some(PostmortemDocumentRefusal::Failed),
+fn postmortem_refusal(refusal: JoinRefusal) -> PostmortemDocumentRefusal {
+    match refusal {
+        JoinRefusal::AuthenticationRequired => PostmortemDocumentRefusal::AuthenticationRequired,
+        JoinRefusal::SsoRequired => PostmortemDocumentRefusal::SsoRequired,
+        JoinRefusal::NotAuthorized => PostmortemDocumentRefusal::NotAuthorized,
+        JoinRefusal::Failed => PostmortemDocumentRefusal::Failed,
     }
 }
 
@@ -1175,7 +1168,7 @@ async fn handle_get(
                     ping_timeout: DEFAULT_PING_TIMEOUT_MS,
                     max_payload: DEFAULT_MAX_PAYLOAD_BYTES,
                 });
-                let body = open.encode().unwrap_or_default();
+                let body = open.encode();
                 (
                     StatusCode::OK,
                     [(header::CONTENT_TYPE, "text/plain; charset=UTF-8")],
@@ -1193,38 +1186,27 @@ async fn handle_polling_get(server: Arc<RealtimeServer>, sid: &str) -> Response 
         return (StatusCode::BAD_REQUEST, "Session ID unknown").into_response();
     };
 
-    let (initial_packets, maybe_notify) = {
-        let sink = sock.sink.lock();
-        match &*sink {
-            SocketSink::Polling { queue, notify } => {
-                let drained: Vec<EnginePacket> = queue.lock().drain(..).collect();
-                (drained, Some(notify.clone()))
-            }
-            SocketSink::WebSocket(_) => (vec![EnginePacket::Noop], None),
+    // What is waiting goes at once; otherwise the request waits a while for something to
+    // send. A socket that moved to a WebSocket sends there, and its request gets a noop.
+    let packets = match sock.take_waiting() {
+        Some((waiting, _)) if !waiting.is_empty() => waiting,
+        Some((_, notify)) => {
+            let _ = tokio::time::timeout(server.polling_timeout, notify.notified()).await;
+            sock.take_waiting()
+                .map(|(packets, _)| packets)
+                .unwrap_or_default()
         }
+        None => Vec::new(),
     };
+    if packets.is_empty() {
+        return polling_answer(&[EnginePacket::Noop]);
+    }
+    polling_answer(&packets)
+}
 
-    let packets = if !initial_packets.is_empty() {
-        initial_packets
-    } else if let Some(notify) = maybe_notify {
-        let _ = tokio::time::timeout(server.polling_timeout, notify.notified()).await;
-        let sink = sock.sink.lock();
-        match &*sink {
-            SocketSink::Polling { queue, .. } => {
-                let drained: Vec<EnginePacket> = queue.lock().drain(..).collect();
-                if drained.is_empty() {
-                    vec![EnginePacket::Noop]
-                } else {
-                    drained
-                }
-            }
-            SocketSink::WebSocket(_) => vec![EnginePacket::Noop],
-        }
-    } else {
-        vec![EnginePacket::Noop]
-    };
-
-    let encoded = EnginePacket::encode_polling_batch(&packets).unwrap_or_else(|_| "6".to_string());
+/// A long-polling answer carrying `packets`.
+fn polling_answer(packets: &[EnginePacket]) -> Response {
+    let encoded = EnginePacket::encode_polling_batch(packets);
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/plain; charset=UTF-8")],
@@ -1329,10 +1311,12 @@ async fn run_websocket_session(
 
     let writer_task = tokio::spawn(async move {
         while let Some(pkt) = out_rx.recv().await {
-            if let Ok(encoded) = pkt.encode() {
-                if ws_tx.send(WsMessage::Text(encoded.into())).await.is_err() {
-                    break;
-                }
+            if ws_tx
+                .send(WsMessage::Text(pkt.encode().into()))
+                .await
+                .is_err()
+            {
+                break;
             }
         }
     });
