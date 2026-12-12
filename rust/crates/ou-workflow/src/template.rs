@@ -16,7 +16,6 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::time::{Duration, Instant};
-use uuid::Uuid;
 
 /// Maximum `{{#each}}` blocks expanded per template rendering pass (`VMAPI.ts`).
 pub const MAX_EACH_BLOCKS_PER_EXPANSION: usize = 100;
@@ -251,7 +250,7 @@ fn render_template(
 ) -> String {
     let empty_as_blank = empty_values.is_some();
     let mut render = Render {
-        slots: is_json_document.then(|| JsonValueSlots::new(empty_as_blank)),
+        is_json_document,
         empty_as_blank,
         empty_values,
     };
@@ -261,11 +260,9 @@ fn render_template(
         this_element: None,
     };
     let mut budget = MAX_EACH_BLOCKS_PER_EXPANSION;
-    let rendered = render.render_each_loops(template, &scope, &mut budget, true);
-    match render.slots {
-        Some(slots) => slots.fill(&rendered),
-        None => rendered,
-    }
+    render
+        .render_each_loops(template, &scope, &mut budget, true)
+        .fill(empty_as_blank)
 }
 
 /// What the names in a loop's body are read in (`EachLoopScope`).
@@ -284,21 +281,22 @@ struct EachLoopScope<'a> {
 }
 
 /// One rendering: how values are written, and the empty-value options.
-struct Render<'r, 'a> {
-    /// Slots of a JSON document, or none to write values as text.
-    slots: Option<JsonValueSlots<'a>>,
+struct Render<'r> {
+    /// Values go into a JSON document, each as a slot.
+    is_json_document: bool,
     /// Null written as nothing (`writeValueAsTextOrNothing`).
     empty_as_blank: bool,
     empty_values: Option<&'r mut EmptyValueOptions>,
 }
 
-impl<'a> Render<'_, 'a> {
+impl Render<'_> {
     /// `getValueWriter`: into a JSON document a value goes as a slot, into
     /// anything else as text.
-    fn write(&mut self, value: Found<'a>) -> String {
-        match &mut self.slots {
-            Some(slots) => slots.add(value),
-            None => write_value_as_text(value.value(), self.empty_as_blank),
+    fn write<'a>(&self, value: Found<'a>, out: &mut Rendered<'a>) {
+        if self.is_json_document {
+            out.pieces.push(Piece::Slot(value));
+        } else {
+            out.push_text(&write_value_as_text(value.value(), self.empty_as_blank));
         }
     }
 
@@ -308,14 +306,14 @@ impl<'a> Render<'_, 'a> {
     /// written is read again. At most `budget` blocks are expanded; a loop
     /// over objects or lists gives each element a budget of its own, one
     /// over plain values shares this one.
-    fn render_each_loops(
+    fn render_each_loops<'a>(
         &mut self,
         template: &str,
         scope: &EachLoopScope<'a>,
         budget: &mut usize,
         is_root: bool,
-    ) -> String {
-        let mut output = String::new();
+    ) -> Rendered<'a> {
+        let mut output = Rendered::default();
         let mut pending_text = String::new();
         let mut position = 0;
 
@@ -342,7 +340,7 @@ impl<'a> Render<'_, 'a> {
             };
 
             let body = &template[open.end..body_end];
-            let mut expanded = String::new();
+            let mut expanded = Rendered::default();
             for (index, element) in items.iter().enumerate() {
                 // This loop's index, nested blocks included; only digits go in.
                 let body = body.replace("{{@index}}", &index.to_string());
@@ -377,19 +375,19 @@ impl<'a> Render<'_, 'a> {
                         self.render_each_loops(&body, &plain_scope, budget, false)
                     }
                 };
-                expanded.push_str(&rendered);
+                expanded.append(rendered);
             }
 
             // Text either side of a block that rendered nothing is one run.
             if !expanded.is_empty() {
-                output.push_str(&self.render_text(&pending_text, scope, is_root));
+                output.append(self.render_text(&pending_text, scope, is_root));
                 pending_text.clear();
-                output.push_str(&expanded);
+                output.append(expanded);
             }
         }
 
         pending_text.push_str(&template[position..]);
-        output.push_str(&self.render_text(&pending_text, scope, is_root));
+        output.append(self.render_text(&pending_text, scope, is_root));
         output
     }
 
@@ -397,37 +395,45 @@ impl<'a> Render<'_, 'a> {
     /// at the top level every placeholder (`replaceTemplatePlaceholders`),
     /// in a loop's body every one that is not a loop's own tag, `{{this}}`
     /// taken out first (`replaceLoopVariables`).
-    fn render_text(&mut self, text: &str, scope: &EachLoopScope<'a>, is_root: bool) -> String {
+    fn render_text<'a>(
+        &mut self,
+        text: &str,
+        scope: &EachLoopScope<'a>,
+        is_root: bool,
+    ) -> Rendered<'a> {
         let Some(this_element) = scope.this_element else {
             return self.replace_names(text, &scope.lookup_chain, !is_root);
         };
-        let pieces: Vec<String> = text
-            .split("{{this}}")
-            .map(|piece| self.replace_names(piece, &scope.lookup_chain, true))
-            .collect();
-        let this_text = self.write(Found::Data(this_element));
-        pieces.join(&this_text)
+        let mut out = Rendered::default();
+        for (index, piece) in text.split("{{this}}").enumerate() {
+            let rendered = self.replace_names(piece, &scope.lookup_chain, true);
+            if index > 0 {
+                self.write(Found::Data(this_element), &mut out);
+            }
+            out.append(rendered);
+        }
+        out
     }
 
-    fn replace_names(
+    fn replace_names<'a>(
         &mut self,
         text: &str,
         lookup_chain: &[Record<'a, 'a>],
         skip_loop_tags: bool,
-    ) -> String {
-        let mut out = String::with_capacity(text.len());
+    ) -> Rendered<'a> {
+        let mut out = Rendered::default();
         let mut position = 0;
         while let Some(placeholder) = find_next_placeholder(text, position, skip_loop_tags) {
-            out.push_str(&text[position..placeholder.start]);
+            out.push_text(&text[position..placeholder.start]);
             let path = js::js_trim(placeholder.inner);
             match find_value(lookup_chain, path, self.empty_values.as_deref_mut()) {
-                Some(found) => out.push_str(&self.write(found)),
+                Some(found) => self.write(found, &mut out),
                 // Not found: left as written.
-                None => out.push_str(placeholder.text),
+                None => out.push_text(placeholder.text),
             }
             position = placeholder.end;
         }
-        out.push_str(&text[position..]);
+        out.push_text(&text[position..]);
         out
     }
 }
@@ -494,67 +500,80 @@ fn find_each_closing(template: &str, body_start: usize) -> Option<(usize, usize)
 // JSON documents
 // ============================================================================
 
-/// Context-aware JSON placeholder slots (`JSONValueSlots` in `VMAPI.ts`).
+/// What a rendering wrote: its text, and in a JSON document a slot for each
+/// value (`JSONValueSlots` in `VMAPI.ts`).
 ///
-/// Every value of a JSON document is first written as a slot: a
-/// NUL-delimited marker with a random part, which no JSON text and no
-/// template can spell by accident. Once the document is whole, `fill`
-/// writes each value for where its slot stands: inside a string literal
-/// (`"title": "{{x}}"`) as escaped text, anywhere else (`"data": {{x}}`) as
-/// JSON.
-#[derive(Debug)]
-struct JsonValueSlots<'a> {
-    values: Vec<Found<'a>>,
-    slot_start: String,
-    empty_as_blank: bool,
+/// Whether a value of a JSON document goes in as text inside a string
+/// literal (`"title": "{{x}}"`) or as JSON (`"data": {{x}}`), only the text
+/// around it can say, and only once the loops are expanded. So each value
+/// is kept in a slot until the document is whole, and [`Rendered::fill`]
+/// writes it for where its slot stands. The text a slot is read against is
+/// the template's own: a quote inside a value never ends a string. Node
+/// marks a slot in the text with a random marker and finds it again; here
+/// it is a piece of its own.
+#[derive(Debug, Default)]
+struct Rendered<'a> {
+    pieces: Vec<Piece<'a>>,
 }
 
-impl<'a> JsonValueSlots<'a> {
-    fn new(empty_as_blank: bool) -> Self {
-        let nonce = Uuid::new_v4().simple().to_string();
-        Self {
-            values: Vec::new(),
-            slot_start: format!("\0{nonce}:"),
-            empty_as_blank,
+#[derive(Debug)]
+enum Piece<'a> {
+    Text(String),
+    Slot(Found<'a>),
+}
+
+impl<'a> Rendered<'a> {
+    fn push_text(&mut self, text: &str) {
+        match self.pieces.last_mut() {
+            Some(Piece::Text(last)) => last.push_str(text),
+            _ => self.pieces.push(Piece::Text(text.to_string())),
         }
     }
 
-    fn add(&mut self, value: Found<'a>) -> String {
-        self.values.push(value);
-        format!("{}{}\0", self.slot_start, self.values.len() - 1)
-    }
-
-    fn fill(&self, text: &str) -> String {
-        if self.values.is_empty() {
-            return text.to_string();
-        }
-        let mut pieces = text.split(self.slot_start.as_str());
-        let mut output = pieces.next().unwrap_or_default().to_string();
-        let mut string_state = JsonStringState::default();
-        string_state.read(&output);
-        // Every later piece is a slot's index, the NUL ending the slot, and
-        // the text up to the next slot: `add` wrote them all.
-        for piece in pieces {
-            let (index, text_after) = piece.split_once('\0').unwrap_or_default();
-            let value = index
-                .parse()
-                .ok()
-                .and_then(|index: usize| self.values.get(index));
-            if let Some(value) = value {
-                output.push_str(&if string_state.is_inside {
-                    serialize_value_for_json_string(&write_value_as_text(
-                        value.value(),
-                        self.empty_as_blank,
-                    ))
-                } else {
-                    write_value_as_bare_json(value.value())
-                });
+    fn append(&mut self, other: Rendered<'a>) {
+        for piece in other.pieces {
+            match piece {
+                Piece::Text(text) => self.push_text(&text),
+                slot @ Piece::Slot(_) => self.pieces.push(slot),
             }
-            // What was written is whole: it neither ends a string nor
-            // escapes on.
-            string_state.is_escaped = false;
-            string_state.read(text_after);
-            output.push_str(text_after);
+        }
+    }
+
+    /// Whether nothing was written: a slot is never nothing, whatever its
+    /// value is written as.
+    fn is_empty(&self) -> bool {
+        self.pieces
+            .iter()
+            .all(|piece| matches!(piece, Piece::Text(text) if text.is_empty()))
+    }
+
+    /// The text, each slot's value written for where it stands
+    /// (`JSONValueSlots.fill`): inside a string literal as escaped text,
+    /// null as nothing with `empty_as_blank`; anywhere else as JSON.
+    fn fill(self, empty_as_blank: bool) -> String {
+        let mut output = String::new();
+        let mut string_state = JsonStringState::default();
+        let mut read_up_to = 0;
+        for piece in self.pieces {
+            match piece {
+                Piece::Text(text) => output.push_str(&text),
+                Piece::Slot(value) => {
+                    string_state.read(&output[read_up_to..]);
+                    let written = if string_state.is_inside {
+                        serialize_value_for_json_string(&write_value_as_text(
+                            value.value(),
+                            empty_as_blank,
+                        ))
+                    } else {
+                        write_value_as_bare_json(value.value())
+                    };
+                    output.push_str(&written);
+                    read_up_to = output.len();
+                    // What was written is whole: it neither ends a string
+                    // nor escapes on.
+                    string_state.is_escaped = false;
+                }
+            }
         }
         output
     }
