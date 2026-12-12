@@ -95,8 +95,8 @@ fn is_uuid(text: &str) -> bool {
             .all(|(group, len)| group.len() == len && group.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Queues the workflow a Run Workflow step names, after checking the call
-/// chain, the target and the Run As rules.
+/// Queues the workflow a Run Workflow step names, after the checks Node's
+/// run makes (`executeWorkflow`).
 #[derive(Debug)]
 pub(crate) struct EngineChildInvoker {
     /// The calling run's project.
@@ -116,41 +116,47 @@ impl ChildWorkflowInvoker for EngineChildInvoker {
         target_workflow_id: &str,
         payload: Value,
     ) -> Result<(), WorkflowError> {
-        if self.call_chain.contains(&target_workflow_id.to_string()) {
+        let chain = self.call_chain.join(" -> ");
+        if self.call_chain.iter().any(|id| id == target_workflow_id) {
             return Err(WorkflowError::CyclicWorkflow(format!(
-                "Cyclic sub-workflow call detected for '{target_workflow_id}'."
+                "Workflow cycle detected: {chain} -> {target_workflow_id}. Refusing to enqueue to prevent infinite recursion."
             )));
         }
         if self.call_chain.len() >= MAX_WORKFLOW_CALL_DEPTH {
             return Err(WorkflowError::BadData(format!(
-                "Maximum workflow call depth ({MAX_WORKFLOW_CALL_DEPTH}) reached."
+                "Workflow call depth exceeded (max {MAX_WORKFLOW_CALL_DEPTH}). Chain: {chain}"
             )));
         }
 
-        let target = self
-            .store
-            .get_workflow(target_workflow_id)
-            .await?
-            .ok_or_else(|| {
-                WorkflowError::NotFound(format!("Child workflow '{target_workflow_id}' not found."))
-            })?;
-
+        let Some(target) = self.store.get_workflow(target_workflow_id).await? else {
+            return Err(WorkflowError::NotFound(format!(
+                "Target workflow not found: {target_workflow_id}"
+            )));
+        };
         if target.project_id != self.parent_project_id {
-            return Err(WorkflowError::NotAuthorized(
-                "Sub-workflows can only invoke workflows within the same project.".to_string(),
+            return Err(WorkflowError::BadData(
+                "Target workflow does not belong to this project.".to_string(),
             ));
         }
+        // `getChildWorkflowArchivedMessage` and
+        // `getChildWorkflowTurnedOffMessage`: archived first, as turning an
+        // archived workflow on would not make it run.
+        let name = js::js_trim(&target.name);
+        let named = if name.is_empty() {
+            target_workflow_id.to_string()
+        } else {
+            format!("\"{name}\"")
+        };
         if target.is_archived {
-            return Err(WorkflowError::BadData(
-                "Cannot invoke an archived child workflow.".to_string(),
-            ));
+            return Err(WorkflowError::BadData(format!(
+                "The workflow {named} is archived, so this step could not start it. Unarchive it to run it again."
+            )));
         }
         if !target.is_enabled {
-            return Err(WorkflowError::BadData(
-                "Cannot invoke a disabled child workflow.".to_string(),
-            ));
+            return Err(WorkflowError::BadData(format!(
+                "The workflow {named} is turned off, so this step could not start it. Turn it on with the Enabled switch at the top of its Builder."
+            )));
         }
-
         WorkflowRunAsAuthority::assert_may_start(
             &self.caller_run_as,
             &target.run_as,
@@ -186,7 +192,10 @@ mod tests {
     //! arguments.
 
     use super::*;
+    use crate::engine::{InMemoryWorkflowQueue, InMemoryWorkflowStore};
+    use crate::types::{WorkflowDefinition, WorkflowGraph};
     use parking_lot::Mutex;
+    use std::collections::BTreeSet;
 
     const PARENT: &str = "11111111-1111-4111-8111-111111111111";
     const CHILD: &str = "22222222-2222-4222-8222-222222222222";
@@ -357,5 +366,126 @@ mod tests {
                     .to_string(),
             ]
         );
+    }
+
+    fn workflow(id: &str, project: &str, name: &str, run_as: WorkflowRunAs) -> WorkflowDefinition {
+        WorkflowDefinition {
+            id: id.to_string(),
+            project_id: project.to_string(),
+            name: name.to_string(),
+            is_enabled: true,
+            is_archived: false,
+            trigger_id: None,
+            trigger_arguments: Map::new(),
+            webhook_secret_key: None,
+            webhook_signing_secret: None,
+            incoming_email_secret_key: None,
+            run_as,
+            graph: WorkflowGraph {
+                nodes: Vec::new(),
+                edges: Vec::new(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn the_run_queues_a_child_only_after_nodes_checks() -> Result<(), WorkflowError> {
+        let store = Arc::new(InMemoryWorkflowStore::default());
+        let queue = Arc::new(InMemoryWorkflowQueue::default());
+        store.upsert_workflow(workflow("ok", "project", "Child", WorkflowRunAs::Default));
+        store.upsert_workflow(workflow(
+            "elsewhere",
+            "other",
+            "Child",
+            WorkflowRunAs::Default,
+        ));
+        let mut archived = workflow("archived", "project", " Old ", WorkflowRunAs::Default);
+        archived.is_archived = true;
+        archived.is_enabled = false;
+        store.upsert_workflow(archived);
+        let mut off = workflow("off", "project", "", WorkflowRunAs::Default);
+        off.is_enabled = false;
+        store.upsert_workflow(off);
+        store.upsert_workflow(workflow(
+            "owner",
+            "project",
+            "Owner",
+            WorkflowRunAs::ProjectOwner,
+        ));
+        let invoker = |chain: &[&str]| EngineChildInvoker {
+            parent_project_id: "project".to_string(),
+            caller_run_as: WorkflowRunAs::CustomRole {
+                role_id: "r".to_string(),
+                role_name: None,
+                permissions: BTreeSet::new(),
+            },
+            call_chain: chain.iter().map(|id| id.to_string()).collect(),
+            store: Arc::clone(&store) as Arc<dyn WorkflowStore>,
+            queue: Arc::clone(&queue) as Arc<dyn WorkflowQueue>,
+        };
+
+        let deep: Vec<String> = (0..MAX_WORKFLOW_CALL_DEPTH)
+            .map(|i| format!("w{i}"))
+            .collect();
+        let deep: Vec<&str> = deep.iter().map(String::as_str).collect();
+        let refusals = [
+            (invoker(&["a", "parent"]), "a"),
+            (invoker(&deep), "ok"),
+            (invoker(&["parent"]), "missing"),
+            (invoker(&["parent"]), "elsewhere"),
+            (invoker(&["parent"]), "archived"),
+            (invoker(&["parent"]), "off"),
+            (invoker(&["parent"]), "owner"),
+        ];
+        let mut messages = Vec::new();
+        for (invoker, child) in &refusals {
+            messages.push(
+                invoker
+                    .invoke_child(child, json!({}))
+                    .await
+                    .map_err(|err| err.to_string()),
+            );
+        }
+        assert_eq!(
+            messages,
+            [
+                Err("Workflow cycle detected: a -> parent -> a. Refusing to enqueue to prevent infinite recursion.".to_string()),
+                Err("Workflow call depth exceeded (max 10). Chain: w0 -> w1 -> w2 -> w3 -> w4 -> w5 -> w6 -> w7 -> w8 -> w9".to_string()),
+                Err("Target workflow not found: missing".to_string()),
+                Err("Target workflow does not belong to this project.".to_string()),
+                Err("The workflow \"Old\" is archived, so this step could not start it. Unarchive it to run it again.".to_string()),
+                Err("The workflow off is turned off, so this step could not start it. Turn it on with the Enabled switch at the top of its Builder.".to_string()),
+                Err("\"Owner\" runs as Project Owner, which this workflow's own permissions don't include, so this workflow can't start it. Start it from a workflow that runs with the same permissions or more.".to_string()),
+            ]
+        );
+        assert!(queue.queued_jobs().is_empty());
+
+        invoker(&["parent"])
+            .invoke_child("ok", json!({ "k": 1 }))
+            .await?;
+        let jobs = queue.queued_jobs();
+        let queued: Vec<(String, Value, Vec<String>, bool, u64)> = jobs
+            .iter()
+            .map(|job| {
+                (
+                    job.request.workflow_id.clone(),
+                    job.request.data.clone(),
+                    job.request.call_chain.clone(),
+                    job.request.is_test_run,
+                    job.delay_ms,
+                )
+            })
+            .collect();
+        assert_eq!(
+            queued,
+            [(
+                "ok".to_string(),
+                json!({ "k": 1 }),
+                vec!["parent".to_string()],
+                false,
+                0
+            )]
+        );
+        Ok(())
     }
 }
