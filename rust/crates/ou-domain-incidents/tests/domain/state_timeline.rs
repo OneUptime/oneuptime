@@ -8,8 +8,8 @@ use crate::common::{
 use chrono::Duration;
 use ou_db_pg::InteractionProps;
 use ou_domain_incidents::state::{
-    DomainError, EpisodeKind, IncidentsStore, PrivacyScope, StateTimelineRecordKind as Kind,
-    StateTimelineRow,
+    DomainError, EpisodeKind, IncidentsStore, NumberKind, NumberSequenceConfig, PrivacyScope,
+    ProjectRecord, StateTimelineRecordKind as Kind, StateTimelineRow,
 };
 use ou_domain_incidents::state_timeline::{
     can_access_related_record, decide_state_row_delete, only_state_delete_message,
@@ -1004,5 +1004,70 @@ async fn the_engine_says_how_many_records_it_holds_locks_for() -> TestResult {
         "StateTimelineEngine { active_locks: 2 }"
     );
     let _ = Arc::clone(&store);
+    Ok(())
+}
+#[test]
+fn a_number_is_its_prefix_as_stored_then_the_number() {
+    assert_eq!(NumberPrefixUtil::format_number(Some("INC-"), 42), "INC-42");
+    assert_eq!(NumberPrefixUtil::format_number(None, 42), "#42");
+    assert_eq!(NumberPrefixUtil::format_number(Some(""), 7), "#7");
+    // NumberPrefixUtil.formatNumber uses the prefix as stored, untrimmed.
+    assert_eq!(
+        NumberPrefixUtil::format_number(Some(" SEV- "), 3),
+        " SEV- 3"
+    );
+    assert_eq!(NumberPrefixUtil::format_number(Some(" "), 3), " 3");
+}
+
+#[tokio::test]
+async fn numbers_are_taken_one_after_another_from_where_the_project_starts() -> TestResult {
+    let (domain, store, ..) = in_memory();
+    // A project that is not there has no numbers to give.
+    assert_eq!(
+        domain
+            .timeline_engine
+            .take_next_number(PROJ, NumberKind::Incident)
+            .await,
+        Err(DomainError::NotFound("Project not found.".to_string()))
+    );
+
+    let mut project = ProjectRecord::new(PROJ, "Prod");
+    project.sequences.insert(
+        NumberKind::Alert,
+        NumberSequenceConfig {
+            counter: 7,
+            starts_at: Some(3),
+            prefix: Some(String::new()),
+        },
+    );
+    project.sequences.remove(&NumberKind::SecurityCase);
+    store.upsert_project(project).await?;
+
+    let first = domain
+        .timeline_engine
+        .take_next_number(PROJ, NumberKind::Incident)
+        .await?;
+    assert_eq!(first.counter, 1);
+    assert_eq!(first.prefix.as_deref(), Some("INC-"));
+    assert_eq!(first.number_with_prefix, "INC-1");
+
+    // A start below the counter is passed already; an empty prefix is none.
+    let alert = domain
+        .timeline_engine
+        .take_next_number(PROJ, NumberKind::Alert)
+        .await?;
+    assert_eq!(alert.counter, 8);
+    assert_eq!(alert.prefix, None);
+    assert_eq!(alert.number_with_prefix, "#8");
+
+    // A kind the project has no counter for starts one at 1, with no prefix.
+    let case = domain
+        .timeline_engine
+        .take_next_number(PROJ, NumberKind::SecurityCase)
+        .await?;
+    assert_eq!(
+        (case.counter, case.prefix, case.number_with_prefix.as_str()),
+        (1, None, "#1")
+    );
     Ok(())
 }

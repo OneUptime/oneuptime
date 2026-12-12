@@ -306,9 +306,10 @@ impl NumberPrefixUtil {
     /// Default fallback prefix when none is configured.
     pub const DEFAULT_PREFIX: &'static str = "#";
 
-    /// Formats `number` with `prefix`, falling back to `"#<number>"` when `prefix` is absent/empty.
+    /// Formats `number` with `prefix` as stored (untrimmed, as `formatNumber` does), falling
+    /// back to `"#<number>"` when `prefix` is absent or empty.
     pub fn format_number(prefix: Option<&str>, number: i64) -> String {
-        match prefix.map(str::trim).filter(|s| !s.is_empty()) {
+        match prefix.filter(|s| !s.is_empty()) {
             Some(p) => format!("{p}{number}"),
             None => format!("{}{number}", Self::DEFAULT_PREFIX),
         }
@@ -462,6 +463,8 @@ impl StateTimelineEngine {
         kind: NumberKind,
     ) -> Result<AllocatedNumber, DomainError> {
         let (counter, prefix) = self.store.take_next_number(project_id, kind).await?;
+        // ProjectService.takeNextNumber: an empty prefix is no prefix.
+        let prefix = prefix.filter(|p| !p.is_empty());
         let number_with_prefix = NumberPrefixUtil::format_number(prefix.as_deref(), counter);
         Ok(AllocatedNumber {
             counter,
