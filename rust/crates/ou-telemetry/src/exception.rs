@@ -233,13 +233,12 @@ fn sanitizer_regexes() -> &'static SanitizerRegexes {
     })
 }
 
+/// Replaces every match of `re` with `replacement`. A pattern that did not
+/// compile (`None`) matches nothing.
 fn replace_all(re: &Option<Regex>, input: &str, replacement: &str) -> String {
-    let Some(re) = re else {
-        return input.to_string();
-    };
     let mut out = String::with_capacity(input.len());
     let mut last = 0usize;
-    for m in re.find_iter(input) {
+    for m in re.iter().flat_map(|re| re.find_iter(input)) {
         out.push_str(&input[last..m.start()]);
         out.push_str(replacement);
         last = m.end();
@@ -251,18 +250,17 @@ fn replace_all(re: &Option<Regex>, input: &str, replacement: &str) -> String {
     out
 }
 
-fn replace_all_with<F: Fn(&str, usize, usize) -> Option<String>>(
+/// Replaces each match of `re` that `f` gives a replacement for. A pattern
+/// that did not compile (`None`) matches nothing.
+fn replace_all_with(
     re: &Option<Regex>,
     input: &str,
-    f: F,
+    f: &dyn Fn(&str, usize, usize) -> Option<String>,
 ) -> String {
-    let Some(re) = re else {
-        return input.to_string();
-    };
     let mut out = String::with_capacity(input.len());
     let mut last = 0usize;
     let mut changed = false;
-    for m in re.find_iter(input) {
+    for m in re.iter().flat_map(|re| re.find_iter(input)) {
         if let Some(rep) = f(input, m.start(), m.end()) {
             out.push_str(&input[last..m.start()]);
             out.push_str(&rep);
@@ -294,7 +292,7 @@ pub fn normalize_exception_text(text: &str) -> String {
     s = replace_all(&re.ipv6_full, &s, "<IPV6>");
     s = replace_all(&re.ipv6_local, &s, "<IPV6>");
     s = replace_all(&re.email, &s, "<EMAIL>");
-    s = replace_all_with(&re.url_hex_id, &s, |src, _start, end| {
+    s = replace_all_with(&re.url_hex_id, &s, &|src, _start, end| {
         let next = src.as_bytes().get(end).copied();
         if matches!(
             next,
@@ -318,7 +316,7 @@ pub fn normalize_exception_text(text: &str) -> String {
     s = replace_all(&re.hex_id, &s, "<HEX_ID>");
     s = replace_all(&re.single_quoted_id, &s, "'<ID>'");
     s = replace_all(&re.double_quoted_id, &s, "\"<ID>\"");
-    s = replace_all_with(&re.port_num, &s, |src, _start, end| {
+    s = replace_all_with(&re.port_num, &s, &|src, _start, end| {
         let next = src.as_bytes().get(end).copied();
         if matches!(next, None | Some(b'/' | b' ' | b'\t' | b'\n' | b'\r')) {
             Some(":<PORT>".to_string())
@@ -347,7 +345,7 @@ pub fn fold_separated_numbers_v3(normalized: &str) -> String {
     let re = sanitizer_regexes();
     let s = replace_all(&re.grouped_card, normalized, "<CARD>");
     let s = replace_all(&re.ssn, &s, "<SSN>");
-    replace_all_with(&re.phone_v3, &s, |src, start, end| {
+    replace_all_with(&re.phone_v3, &s, &|src, start, end| {
         if start > 0 && is_word_or_plus_or_lparen(src.as_bytes()[start - 1]) {
             return None;
         }
@@ -377,7 +375,7 @@ pub fn fold_separated_numbers_v4(v3_text: &str) -> String {
     let re = sanitizer_regexes();
     let s = replace_all(&re.amex_card, v3_text, "<CARD>");
     let s = replace_all(&re.card_19, &s, "<CARD>");
-    replace_all_with(&re.intl_phone, &s, |src, start, end| {
+    replace_all_with(&re.intl_phone, &s, &|src, start, end| {
         if start > 0 {
             let prev = src.as_bytes()[start - 1];
             if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'+' {
@@ -792,25 +790,23 @@ pub fn sha256_hex(text: &str) -> String {
 pub fn derive_project_fingerprint_key(secret: &str, project_id: &str) -> [u8; 32] {
     let id = project_id.trim().to_lowercase();
     let label = format!("{KEYED_FINGERPRINT_DERIVATION_LABEL}:{id}");
-    // HMAC-SHA256 accepts any key length; `new_from_slice` never fails for HMAC.
-    let Ok(mut mac) = HmacSha256::new_from_slice(secret.as_bytes()) else {
-        return [0u8; 32];
-    };
-    mac.update(label.as_bytes());
-    let bytes = mac.finalize().into_bytes();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&bytes);
-    out
+    hmac_sha256(secret.as_bytes(), label.as_bytes()).unwrap_or([0u8; 32])
 }
 
 /// Computes HMAC-keyed fingerprint for v2/v3/v4 grouping text.
 pub fn keyed_fingerprint_of_text(secret: &str, project_id: &str, text: &str) -> String {
     let project_key = derive_project_fingerprint_key(secret, project_id);
-    let Ok(mut mac) = HmacSha256::new_from_slice(&project_key) else {
-        return String::new();
-    };
-    mac.update(text.as_bytes());
-    hex::encode(mac.finalize().into_bytes())
+    hmac_sha256(&project_key, text.as_bytes())
+        .map(hex::encode)
+        .unwrap_or_default()
+}
+
+/// HMAC-SHA256 of `data` under `key`. HMAC takes a key of any length, so
+/// `new_from_slice`'s error - and this `None` - cannot happen.
+fn hmac_sha256(key: &[u8], data: &[u8]) -> Option<[u8; 32]> {
+    let mut mac = HmacSha256::new_from_slice(key).ok()?;
+    mac.update(data);
+    Some(mac.finalize().into_bytes().into())
 }
 
 /// Computes HMAC-keyed fingerprint for v1 grouping text (with `"grouping-v1\n"` prefix).
@@ -1025,6 +1021,13 @@ pub fn resolve_group_fingerprint<F>(
 where
     F: FnMut(&str) -> bool,
 {
+    resolve_group_fingerprint_with(fps, &mut group_exists)
+}
+
+fn resolve_group_fingerprint_with(
+    fps: &OccurrenceFingerprints,
+    group_exists: &mut dyn FnMut(&str) -> bool,
+) -> ResolvedExceptionGroup {
     for candidate in &fps.candidates {
         if group_exists(candidate) {
             if let Some(keyed) = fps.rekeys.get(candidate) {
