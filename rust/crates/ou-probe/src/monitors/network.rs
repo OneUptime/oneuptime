@@ -1261,8 +1261,13 @@ impl NetworkPathMonitor {
         } else {
             match tokio::time::timeout(timeout, resolver.lookup(destination, 80)).await {
                 Ok(Ok(addrs)) => {
+                    // The TS probe lists a name's A records, then its AAAA records, and hands
+                    // the name to traceroute, which traces an IPv4 address when there is one
+                    // (DEFAULT_AF in Debian's traceroute): the first address listed here.
+                    let (ipv4, ipv6): (Vec<SocketAddr>, Vec<SocketAddr>) =
+                        addrs.into_iter().partition(SocketAddr::is_ipv4);
                     let mut ips: Vec<String> = Vec::new();
-                    for sa in addrs {
+                    for sa in ipv4.into_iter().chain(ipv6) {
                         let s = sa.ip().to_string();
                         if !ips.contains(&s) {
                             ips.push(s);
@@ -2420,7 +2425,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn diagnose_traces_the_first_resolved_address() -> TestResult {
+    async fn diagnose_traces_the_first_ipv4_address_of_a_dual_stack_name() -> TestResult {
         let dir = tempfile::tempdir()?;
         let traceroute = write_script(
             dir.path(),
@@ -2430,10 +2435,11 @@ mod tests {
              echo ' 1  192.168.1.1  0.512 ms  0.433 ms  0.401 ms'\n\
              echo ' 2  10.0.0.9  1.234 ms  1.100 ms  1.050 ms'",
         )?;
+        // IPv6 first, as a dual-stack name often resolves; IPv4 is what gets traced.
         let resolver = FakeResolver::answering(&[
-            "10.0.0.9".parse()?,
-            "10.0.0.9".parse()?,
             "2001:db8::9".parse()?,
+            "10.0.0.9".parse()?,
+            "10.0.0.9".parse()?,
         ]);
 
         let trace = NetworkPathMonitor::new(1)
@@ -2448,7 +2454,7 @@ mod tests {
 
         let dns = trace.dns_lookup.ok_or("missing DNS lookup")?;
         assert!(dns.is_success);
-        // Duplicate addresses are reported once.
+        // IPv4 addresses first, and each address once.
         assert_eq!(
             dns.resolved_addresses,
             vec!["10.0.0.9".to_string(), "2001:db8::9".to_string()]
