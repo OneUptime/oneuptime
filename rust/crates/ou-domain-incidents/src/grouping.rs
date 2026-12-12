@@ -267,7 +267,8 @@ pub enum GroupingOutcome {
     },
 }
 
-/// Flapping evaluation result (`evaluateEpisodeFlapping`).
+/// Flapping evaluation result: reopenings counted in a window (this engine's own model, not
+/// Node's `evaluateEpisodeFlapping`, which counts the records that joined).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlappingEvaluation {
@@ -287,6 +288,24 @@ type GroupLockMap = HashMap<(String, String), Arc<AsyncMutex<()>>>;
 
 /// Priority-ordered episode grouping engine with per-group locking, HMAC title privacy,
 /// single-episode membership enforcement, waiting buffer, reopen, inactivity & flapping.
+///
+/// This engine is a model of its own, not a port of Node's grouping engines
+/// (`AlertGroupingEngineService`, `IncidentGroupingEngineService`); only the key helpers
+/// (`EpisodeGroupingKey`) are ported. Where Node differs:
+/// - its grouping key (`buildGroupingKey`) leaves out a dimension the record lacks, splits
+///   labels into the alert's and the monitor's, reads connected services and the affected
+///   resource through `ConnectedServices` and `AffectedResourceGroupingKey`, falls back
+///   from a missing series fingerprint to the monitor, and finds an episode by the rule
+///   apart from the key;
+/// - a record held by another episode in a project that allows one is left where it is,
+///   reported as grouped into that episode, not refused (`findHoldingEpisodeId`);
+/// - a rule with its time window off finds an open episode however long it was quiet;
+/// - records waiting for a rule's minimum count are found in the database, and flapping
+///   counts the records that joined in a window (`evaluateEpisodeFlapping`, enabled per
+///   rule, threshold 3 and window 15 by default), not reopenings;
+/// - episodes are named, raised to their most severe member and announced.
+///
+/// Porting them is a follow-up; until then episodes this engine opens are found only by it.
 pub struct EpisodeGroupingEngine {
     store: Arc<dyn IncidentsStore>,
     timeline_engine: Arc<StateTimelineEngine>,
@@ -333,6 +352,11 @@ impl EpisodeGroupingEngine {
     }
 
     /// Builds the raw (unhashed, unfitted) multi-dimension grouping key for `(rule, record)`.
+    ///
+    /// The key is this engine's own, not the one `buildGroupingKey` builds in Node's
+    /// grouping engines (see the engine's notes): it names the rule in the key, writes
+    /// `none` for a dimension the record lacks where Node leaves the part out, and has one
+    /// `labels:` part where Node has `alertLabels:` and `monitorLabels:`.
     pub fn build_raw_grouping_key(rule: &GroupingRule, record: &GroupableRecord) -> String {
         let mut parts = vec![format!("rule:{}", rule.id.to_lowercase())];
 
