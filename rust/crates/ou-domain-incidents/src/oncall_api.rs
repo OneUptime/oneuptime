@@ -403,9 +403,15 @@ async fn current_on_duty_escalation_policies(
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SaveLayersRequest {
-    version: String,
+    /// The version of the layers the changes were made to (`ScheduleLayersSaveRequest`'s
+    /// `basedOnVersion`). `version`, which this route read before, is read as it too.
+    #[serde(default, alias = "version")]
+    based_on_version: Option<String>,
     layers: Vec<StoredScheduleLayer>,
 }
+
+/// `ScheduleLayersSave.CONFLICT_MESSAGE`: the layers changed after the caller read them.
+const LAYERS_CONFLICT: &str = "Someone else changed the layers of this schedule after you opened it, so your changes were not saved. Reload to see their changes, then make yours again.";
 
 async fn get_schedule_layers(
     State(state): State<Arc<IncidentsDomainState>>,
@@ -441,11 +447,16 @@ async fn save_schedule_layers(
     let props = resolve_auth(&state, &headers).await?;
     let project_id = assert_authenticated_project_principal(&props)?;
     assert_credential_can_write(&props)?;
-    if !holds_any_permission(&props, &project_id, SCHEDULE_LAYER_EDIT_PERMS) {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to edit schedule layers.".to_string(),
-        ));
-    }
+    // `ScheduleLayersSaveUtil.parseRequest`: a version, of at most 200 characters.
+    let based_on_version = body
+        .based_on_version
+        .filter(|version| !version.trim().is_empty() && version.len() <= 200)
+        .ok_or_else(|| {
+            DomainError::BadData(
+                "Send basedOnVersion: the version of the layers your changes were made to. Read the layers again and send the version they are at."
+                    .to_string(),
+            )
+        })?;
     let sched_id = parse_uuid(&id, "Invalid schedule ID.")?;
     let existing = state
         .oncall_store
@@ -454,15 +465,21 @@ async fn save_schedule_layers(
         .filter(|s| s.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("On-call schedule not found.".to_string()))?;
 
-    if body.version.trim().is_empty() {
-        return Err(DomainError::BadData(
-            "Schedule layers version is required.".to_string(),
+    // A save made to layers that changed since is refused before what it changes is asked
+    // of the caller (`ScheduleLayersSave.save`: assertVersion, then checkPermissions).
+    if ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&existing)) != based_on_version
+    {
+        return Err(DomainError::Conflict(LAYERS_CONFLICT.to_string()));
+    }
+    if !holds_any_permission(&props, &project_id, SCHEDULE_LAYER_EDIT_PERMS) {
+        return Err(DomainError::NotAuthorized(
+            "You do not have permission to edit schedule layers.".to_string(),
         ));
     }
 
     let updated_state = state
         .oncall_store
-        .compare_and_save_schedule_layers(&existing.id, body.version.trim(), body.layers)
+        .compare_and_save_schedule_layers(&existing.id, &based_on_version, body.layers)
         .await?;
     let new_version = ScheduleLayersSaveUtil::get_version(&updated_state);
 

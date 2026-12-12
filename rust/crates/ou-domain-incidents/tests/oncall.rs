@@ -2198,3 +2198,73 @@ async fn only_the_level_the_run_is_on_moves_it_on_undelivered() -> TestResult {
     assert_eq!(test.executed_rule_id.as_deref(), Some(RULE_1));
     Ok(())
 }
+
+// ============================================================================
+// Saving a schedule's layers (ScheduleLayersSave.ts)
+// ============================================================================
+
+#[tokio::test]
+async fn layers_are_saved_on_the_version_they_were_read_at() -> TestResult {
+    let w = world().await?;
+    let schedule = w.schedule(&[ADMIN, MEMBER]).await?;
+    let version = ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&schedule));
+    let uri = format!("/on-call-duty-policy-schedule/{SCHEDULE}/save-layers");
+
+    // Saved changes are sent with the version they were made to, as Node names it.
+    let (status, body) = w
+        .post(
+            &uri,
+            Who::Member,
+            json!({ "basedOnVersion": version, "layers": schedule.layers }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = w
+        .post(&uri, Who::Member, json!({ "layers": schedule.layers }))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        "Send basedOnVersion: the version of the layers your changes were made to. Read the layers again and send the version they are at."
+    );
+    let (status, _) = w
+        .post(
+            &uri,
+            Who::Member,
+            json!({ "basedOnVersion": "  ", "layers": schedule.layers }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = w
+        .post(
+            &uri,
+            Who::Member,
+            json!({ "basedOnVersion": "v".repeat(201), "layers": schedule.layers }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Changes made to layers that changed since are refused first, whoever sends them.
+    let (status, body) = w
+        .post(
+            &uri,
+            Who::Editor,
+            json!({ "basedOnVersion": "stale", "layers": schedule.layers }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        message_of(&body),
+        "Someone else changed the layers of this schedule after you opened it, so your changes were not saved. Reload to see their changes, then make yours again."
+    );
+    let (status, body) = w
+        .post(
+            "/on-call-duty-policy-schedule/33333333-3333-4333-8333-333333333399/save-layers",
+            Who::Member,
+            json!({ "basedOnVersion": version, "layers": [] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(message_of(&body), "On-call schedule not found.");
+    Ok(())
+}
