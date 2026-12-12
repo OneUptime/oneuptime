@@ -381,12 +381,9 @@ async fn handle_channel_verify(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| DomainError::BadData(CHANNEL_NO_ITEM_MESSAGE.to_string()))?;
     let item_id = parse_uuid(item_id_raw, CHANNEL_NOT_FOUND_MESSAGE)?;
-    let code = payload
-        .get("code")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let code = submitted_code(&payload)
         .ok_or_else(|| DomainError::BadData(CHANNEL_NO_CODE_MESSAGE.to_string()))?;
+    let code = code.as_str();
 
     let mut channel = load_owned_member_channel(&state, kind, &item_id, &caller_id).await?;
     if channel.is_verified {
@@ -442,6 +439,17 @@ async fn handle_channel_verify(
         "itemId": channel.id,
         "projectId": channel.project_id,
     })))
+}
+
+/// The submitted code as Node reads it (`req.body.code.toString()` after a
+/// truthiness check): a non-blank string, or a non-zero number written out,
+/// so a client that posts the code as a number is still heard.
+fn submitted_code(payload: &serde_json::Map<String, Value>) -> Option<String> {
+    match payload.get("code")? {
+        Value::String(code) => Some(code.trim().to_string()).filter(|c| !c.is_empty()),
+        Value::Number(code) if code.as_f64() != Some(0.0) => Some(code.to_string()),
+        _ => None,
+    }
 }
 
 /// The answer to a guess holding attempt slot `attempt` of a code's

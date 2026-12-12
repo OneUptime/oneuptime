@@ -531,3 +531,32 @@ async fn a_resend_inside_the_cooldown_says_how_long_to_wait() -> TestResult {
     );
     Ok(())
 }
+
+/// Node compares `req.body.code.toString()`, so a code posted as a number
+/// verifies ("compares codes as strings, so a numeric body still works"); a
+/// zero or a non-code value is a missing code, as `!req.body.code` reads it.
+#[tokio::test]
+async fn a_code_posted_as_a_number_is_heard() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Sms;
+    fx.store
+        .insert_notification_channel(live_row(&fx, kind, ROW, OWNER, CODE));
+    let uri = format!("{}/verify", api(kind));
+
+    for missing in [json!(0), json!(true), json!(null)] {
+        fx.post(&uri)
+            .as_owner()
+            .json(json!({ "itemId": ROW, "code": missing }))
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NO_CODE_MESSAGE);
+    }
+    fx.post(&uri)
+        .as_owner()
+        .json(json!({ "itemId": ROW, "code": 123456 }))
+        .send()
+        .await?
+        .assert_ok();
+    assert!(row(&fx, kind, ROW).await?.is_verified);
+    Ok(())
+}
