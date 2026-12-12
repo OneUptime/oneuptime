@@ -6,7 +6,8 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import SendgridMail from "@sendgrid/mail";
+import SendgridMail, { MailDataRequired } from "@sendgrid/mail";
+import { Mail } from "@sendgrid/helpers/classes";
 import { FastestRun, fastestRun } from "Common/Tests/Helpers/FastestRun";
 import Email from "Common/Types/Email";
 import { EmailInlineImage } from "Common/Server/Utils/Mail/EmailInlineImages";
@@ -106,7 +107,7 @@ describe("the Mail Send it hands the client", () => {
     expect(EmailPlainText.fromHtml(HTML)).toContain("Reset your password.");
     expect(handed()).toEqual({
       to: "alice@example.test",
-      from: "Acme Alerts <notifications@example.test>",
+      from: { name: "Acme Alerts", email: "notifications@example.test" },
       subject: "Password Reset Request for OneUptime",
       // The same email as text (EmailPlainText), the image's alt text included.
       text: EmailPlainText.fromHtml(HTML),
@@ -171,8 +172,42 @@ describe("the Mail Send it hands the client", () => {
       { ...CONFIG, fromName: "" },
     );
 
-    expect(handed()["from"]).toBe("Acme Status <notifications@example.test>");
+    expect(handed()["from"]).toEqual({
+      name: "Acme Status",
+      email: "notifications@example.test",
+    });
   });
+
+  /*
+   * The from SendGrid receives, as its client builds the request's JSON
+   * (Mail.toJSON). Handed "Name <address>" as one text, the client split it at
+   * the first "<": Acme "Ops" <Status> sent from the address "Status"
+   * (#13847). SendGrid writes the header from the JSON's name, encoding it.
+   */
+  test.each([
+    ['Acme "Ops" <Status>', 'Acme "Ops" <Status>'],
+    ["Acme, Inc.", "Acme, Inc."],
+    ["\u00c9quipe Op\u00e9rations", "\u00c9quipe Op\u00e9rations"],
+    // A line break is a space, as on every other transport.
+    ["Acme\r\nBcc: x@evil.test", "Acme  Bcc: x@evil.test"],
+  ])(
+    "the From Name %j reaches SendGrid whole",
+    async (fromName: string, name: string) => {
+      await new SendGridMailProvider().send(
+        {
+          toEmail: new Email("alice@example.test"),
+          subject: "Plain",
+          vars: {},
+          body: "<p>Hello</p>",
+        },
+        { ...CONFIG, fromName: fromName },
+      );
+
+      expect(
+        Mail.create(handed() as unknown as MailDataRequired).toJSON().from,
+      ).toEqual({ email: "notifications@example.test", name: name });
+    },
+  );
 
   test("a refusal is thrown as what SendGrid said, flagged when it was the images", async () => {
     jest.mocked(SendgridMail.send).mockRejectedValue(

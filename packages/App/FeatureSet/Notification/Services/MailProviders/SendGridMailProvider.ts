@@ -6,6 +6,7 @@ import InlineImageRefusal, {
 } from "./InlineImageRefusal";
 import HttpMailApi from "./HttpMailApi";
 import MailProviderMessageId from "./MailProviderMessageId";
+import { toOneLine } from "./MailboxAddress";
 import SendgridMail, {
   ClientResponse,
   MailDataRequired,
@@ -177,9 +178,18 @@ export default class SendGridMailProvider {
       to: mail.toEmail.toString(),
       ...(ccAddresses.length > 0 ? { cc: ccAddresses } : {}),
       ...(replyToAddress ? { replyTo: replyToAddress } : {}),
-      from: `${
-        config.fromName || ProductBrandingText.getProductName()
-      } <${config.fromEmail.toString()}>`,
+      /*
+       * The sender as SendGrid's { name, email }, which reaches its API as
+       * JSON. As one "Name <address>" text, the client splits it at the first
+       * "<": a name such as Acme "Ops" <Status> sent from the address
+       * "Status" (#13847).
+       */
+      from: {
+        name: toOneLine(
+          config.fromName || ProductBrandingText.getProductName(),
+        ),
+        email: config.fromEmail.toString(),
+      },
       subject: mail.subject,
       ...(text ? { text: text } : {}),
       html: html,
