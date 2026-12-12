@@ -183,3 +183,125 @@ fn a_title_is_never_shown() {
 fn tag_names_are_read_in_any_letter_case() {
     assert_eq!(plain("<P>a</P>b"), "a\n\nb");
 }
+
+// ---------------------------------------------------------------------------
+// The walk: Node's `EmailPlainText.fromHtml`, element by element.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn detail_card_fields_are_a_line_each() {
+    let html = concat!(
+        r#"<div class="st-DetailCard-field"><p class="st-DetailCard-label">Severity:</p>"#,
+        r#"<div class="st-DetailCard-value">Critical</div></div>"#,
+        r#"<div class="st-DetailCard-field"><p class="st-DetailCard-label">Current State:</p>"#,
+        r#"<div class="st-DetailCard-value"><p>Investigating</p></div></div><p>After</p>"#,
+    );
+    assert_eq!(
+        plain(html),
+        "Severity: Critical\nCurrent State: Investigating\n\nAfter"
+    );
+}
+
+#[test]
+fn stat_tiles_are_a_line_each() {
+    let html = concat!(
+        r#"<p class="st-Stat-label">Average Uptime</p><p>99.84%</p>"#,
+        r#"<table role="presentation"><tr>"#,
+        r#"<td><p class="st-Stat-label">Downtime</p><div>4 hours</div></td>"#,
+        r#"<td><p class="st-Stat-label">Incidents</p><div>3</div></td>"#,
+        r#"</tr></table><p>After</p>"#,
+    );
+    assert_eq!(
+        plain(html),
+        "Average Uptime: 99.84%\n\nDowntime: 4 hours\nIncidents: 3\n\nAfter"
+    );
+}
+
+#[test]
+fn a_label_class_is_found_among_classes_parted_by_spaces() {
+    assert_eq!(
+        plain(r#"<p class=" st-Stat-label  wide">Downtime</p><p>21m</p>"#),
+        "Downtime: 21m"
+    );
+}
+
+#[test]
+fn classes_are_parted_at_spaces_only() {
+    // A tab does not part two classes for Node's `.split(" ")`: this is no label.
+    assert_eq!(
+        plain("<div class=\"st-Stat-label\tx\">Tab class</div><div>v</div>"),
+        "Tab class\nv"
+    );
+}
+
+#[test]
+fn an_image_alt_text_is_read_with_its_whitespace_collapsed() {
+    assert_eq!(
+        plain("<img alt=\"Server\n   load\tgraph\">"),
+        "Server load graph"
+    );
+}
+
+#[test]
+fn list_items_in_a_data_cell_stay_on_the_rows_line() {
+    assert_eq!(
+        plain(
+            "<table><tr><th>H</th></tr><tr><td><ul><li>i1</li><li>i2</li></ul></td></tr></table>"
+        ),
+        "H\n- i1 - i2"
+    );
+}
+
+#[test]
+fn a_rule_in_a_data_cell_stays_on_the_rows_line() {
+    assert_eq!(
+        plain("<table><tr><th>H</th></tr><tr><td>a<hr>b</td></tr></table>"),
+        "H\na --- b"
+    );
+}
+
+#[test]
+fn a_table_head_makes_a_data_table() {
+    assert_eq!(
+        plain("<table><thead><tr><td>A</td><td>B</td></tr></thead><tr><td>1</td><td>2</td></tr></table>"),
+        "A | B\n1 | 2"
+    );
+}
+
+#[test]
+fn a_hidden_header_cell_still_makes_a_data_table() {
+    assert_eq!(
+        plain(r#"<table><tr><th style="display:none">h</th><td>a</td><td>b</td></tr></table>"#),
+        "a | b"
+    );
+}
+
+#[test]
+fn a_mail_link_with_no_address_shows_its_words_alone() {
+    assert_eq!(plain(r#"<a href="mailto:">Mail nobody</a>"#), "Mail nobody");
+}
+
+#[test]
+fn a_link_is_read_back_only_when_its_words_are_about_as_long_as_its_address() {
+    // Two characters longer than the address at most: these words are the address.
+    assert_eq!(
+        plain(r#"<pre><a href="https://x.y"> https://x.y</a></pre>"#),
+        "https://x.y"
+    );
+    // Longer: they are never read back, and the address follows them.
+    assert_eq!(
+        plain(r#"<pre><a href="https://x.y">   https://x.y   </a></pre>"#),
+        "https://x.y    (https://x.y)"
+    );
+}
+
+#[test]
+fn a_tag_with_no_name_opens_nothing() {
+    // So the "</>" after it ends nothing either, and the hidden <div> stays open.
+    assert_eq!(plain("< p><div hidden>a</>b"), "");
+}
+
+#[test]
+fn a_byte_order_mark_before_the_html_is_not_text() {
+    assert_eq!(plain("\u{FEFF}<p>Hello</p>"), "Hello");
+}

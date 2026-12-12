@@ -1291,6 +1291,11 @@ const fn is_js_whitespace(c: char) -> bool {
     )
 }
 
+/// `text.trim()` as JavaScript trims.
+fn js_trim(text: &str) -> &str {
+    text.trim_matches(is_js_whitespace)
+}
+
 /// `parseInt(value, 10)` as JavaScript reads it: whitespace, a sign, then the digits up to
 /// the first character that is not one - `None` (`NaN`) when no digit follows. A number past
 /// what a double holds reads as infinity, as in Node.
@@ -1387,262 +1392,6 @@ fn is_line_tag(name: &str) -> bool {
             | "thead"
             | "tfoot"
     )
-}
-
-#[derive(Debug)]
-struct ParsedStartTag {
-    name: String,
-    href: Option<String>,
-    alt: Option<String>,
-    style: Option<String>,
-    class: Option<String>,
-    aria_hidden: Option<String>,
-    hidden: bool,
-    start: Option<String>,
-    is_self_closing: bool,
-}
-
-fn parse_start_tag(markup: &str) -> ParsedStartTag {
-    let bytes = markup.as_bytes();
-    let mut i = 1usize;
-    while i < bytes.len()
-        && !bytes[i].is_ascii_whitespace()
-        && !matches!(bytes[i], b'/' | b'>' | b'=')
-    {
-        i += 1;
-    }
-    let name = markup[1..i].to_ascii_lowercase();
-    let mut tag = ParsedStartTag {
-        name,
-        href: None,
-        alt: None,
-        style: None,
-        class: None,
-        aria_hidden: None,
-        hidden: false,
-        start: None,
-        is_self_closing: markup.ends_with("/>"),
-    };
-
-    while i < bytes.len() && bytes[i] != b'>' {
-        if bytes[i].is_ascii_whitespace() || bytes[i] == b'/' {
-            i += 1;
-            continue;
-        }
-        let ns = i;
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && !matches!(bytes[i], b'/' | b'>' | b'=')
-        {
-            i += 1;
-        }
-        let attr = markup[ns..i].to_ascii_lowercase();
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let mut val = String::new();
-        if bytes.get(i) == Some(&b'=') {
-            i += 1;
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            match bytes.get(i).copied() {
-                Some(q @ (b'"' | b'\'')) => {
-                    let vs = i + 1;
-                    let mut ve = vs;
-                    while ve < bytes.len() && bytes[ve] != q {
-                        ve += 1;
-                    }
-                    val = markup[vs..ve].to_owned();
-                    i = (ve + 1).min(bytes.len());
-                }
-                _ => {
-                    let vs = i;
-                    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
-                        i += 1;
-                    }
-                    val = markup[vs..i].to_owned();
-                }
-            }
-        }
-        if attr.is_empty() {
-            i += 1;
-            continue;
-        }
-        match attr.as_str() {
-            "href" => tag.href = Some(val),
-            "alt" => tag.alt = Some(val),
-            "style" => tag.style = Some(val),
-            "class" => tag.class = Some(val),
-            "aria-hidden" => tag.aria_hidden = Some(val),
-            "hidden" => tag.hidden = true,
-            "start" => tag.start = Some(val),
-            _ => {}
-        }
-    }
-
-    tag
-}
-
-fn is_hidden_tag(tag: &ParsedStartTag) -> bool {
-    if tag.hidden {
-        return true;
-    }
-    if tag
-        .aria_hidden
-        .as_deref()
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
-    {
-        return true;
-    }
-    if let Some(style) = &tag.style {
-        let compact: String = style
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-        if compact.contains("display:none") {
-            return true;
-        }
-    }
-    false
-}
-
-fn shown_link_address(href: &str) -> Option<String> {
-    let decoded = decode_character_references(href.trim());
-    let lower = decoded.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        Some(decoded)
-    } else if lower.starts_with("mailto:") {
-        Some(decoded[7..].to_owned())
-    } else {
-        None
-    }
-}
-
-struct OpenEl {
-    name: String,
-    is_hidden: bool,
-    is_pre: bool,
-    is_ordered_list: bool,
-    next_item: f64,
-    address: Option<String>,
-    words_start: usize,
-    has_cell: bool,
-    is_data_table: bool,
-    is_data_cell: bool,
-    is_label: bool,
-}
-
-struct TextWriter {
-    buf: String,
-    pending_space: bool,
-    pending_breaks: usize,
-    at_line_start: bool,
-    is_joining: bool,
-}
-
-impl TextWriter {
-    fn new() -> Self {
-        Self {
-            buf: String::new(),
-            pending_space: false,
-            pending_breaks: 0,
-            at_line_start: true,
-            is_joining: false,
-        }
-    }
-
-    fn break_line(&mut self, breaks: usize) {
-        if self.buf.is_empty() || self.is_joining {
-            return;
-        }
-        self.pending_breaks = self.pending_breaks.max(breaks);
-        self.pending_space = false;
-    }
-
-    fn hard_break(&mut self) {
-        if self.buf.is_empty() {
-            return;
-        }
-        self.flush_breaks();
-        self.buf.push('\n');
-        self.at_line_start = true;
-        self.pending_space = false;
-    }
-
-    fn space(&mut self) {
-        if !self.at_line_start {
-            self.pending_space = true;
-        }
-    }
-
-    fn end_label(&mut self) {
-        if let Some(last) = self.buf.chars().last() {
-            if last.is_alphanumeric()
-                || matches!(last, ')' | ']' | '"' | '\'' | '\u{2019}' | '\u{201D}')
-            {
-                self.buf.push(':');
-            }
-        }
-    }
-
-    fn join_next_block(&mut self) {
-        self.pending_breaks = 0;
-        self.is_joining = true;
-        self.space();
-    }
-
-    fn write(&mut self, words: &str) {
-        if words.is_empty() {
-            return;
-        }
-        self.flush_breaks();
-        if self.pending_space && !self.at_line_start {
-            self.buf.push(' ');
-        }
-        self.pending_space = false;
-        self.buf.push_str(words);
-        self.is_joining = false;
-        self.at_line_start = words.ends_with('\n');
-    }
-
-    fn write_collapsed(&mut self, text: &str) {
-        let mut collapsed = String::with_capacity(text.len());
-        let mut in_ws = false;
-        for ch in text.chars() {
-            if matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0C') {
-                if !in_ws {
-                    collapsed.push(' ');
-                    in_ws = true;
-                }
-            } else {
-                collapsed.push(ch);
-                in_ws = false;
-            }
-        }
-        if collapsed.starts_with(' ') {
-            self.space();
-        }
-        let words = collapsed.trim();
-        if !words.is_empty() {
-            self.write(words);
-            if collapsed.ends_with(' ') {
-                self.space();
-            }
-        }
-    }
-
-    fn flush_breaks(&mut self) {
-        if self.pending_breaks > 0 && !self.buf.is_empty() {
-            for _ in 0..self.pending_breaks {
-                self.buf.push('\n');
-            }
-            self.at_line_start = true;
-            self.pending_space = false;
-        }
-        self.pending_breaks = 0;
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1948,248 +1697,597 @@ impl<'a> MarkupReader<'a> {
     }
 }
 
-/// Linear HTML-to-plain-text converter for `multipart/alternative` emails.
+// ---------------------------------------------------------------------------
+// The walk over what was read: Node's `EmailPlainText.fromHtml`
+// (packages/Common/Server/Utils/Mail/EmailPlainText.ts), element by element.
+// ---------------------------------------------------------------------------
+
+/// The classes of a label whose value follows on its line - "Severity: Critical": a detail
+/// card's (`Partials/DetailBoxField`) and a stat tile's ("Downtime: 21m").
+const LABEL_CLASSES: [&str; 2] = ["st-DetailCard-label", "st-Stat-label"];
+
+/// A start tag: its name and the attributes the text reads.
+#[derive(Debug, Default)]
+struct ParsedStartTag {
+    name: String,
+    href: Option<String>,
+    alt: Option<String>,
+    style: Option<String>,
+    class: Option<String>,
+    aria_hidden: Option<String>,
+    hidden: bool,
+    start: Option<String>,
+    is_self_closing: bool,
+}
+
+impl ParsedStartTag {
+    /// Whether it is a label whose value follows on its line: its class attribute, parted at
+    /// spaces, names a label class (Node's `isLabelTag`).
+    fn is_label(&self) -> bool {
+        self.class.as_deref().is_some_and(|class| {
+            class
+                .split(' ')
+                .any(|name| LABEL_CLASSES.contains(&js_trim(name)))
+        })
+    }
+
+    /// Whether its own attributes or style keep it from being shown (Node's
+    /// `isHiddenByItself`).
+    fn is_hidden_by_itself(&self) -> bool {
+        self.hidden
+            || self
+                .aria_hidden
+                .as_deref()
+                .is_some_and(|value| js_trim(value).to_lowercase() == "true")
+            || self.style.as_deref().is_some_and(|style| {
+                style
+                    .to_lowercase()
+                    .chars()
+                    .filter(|&c| !is_js_whitespace(c))
+                    .collect::<String>()
+                    .contains("display:none")
+            })
+    }
+}
+
+/// A start tag read a character at a time to the first `>` outside a quoted value (Node's
+/// `readStartTag`).
+fn parse_start_tag(markup: &str) -> ParsedStartTag {
+    let bytes = markup.as_bytes();
+    let is_name_end = |b: u8| b.is_ascii_whitespace() || matches!(b, b'/' | b'>' | b'=');
+    let mut i = 1usize;
+    while i < bytes.len() && !is_name_end(bytes[i]) {
+        i += 1;
+    }
+    let mut tag = ParsedStartTag {
+        name: markup[1..i].to_lowercase(),
+        is_self_closing: markup.ends_with("/>"),
+        ..ParsedStartTag::default()
+    };
+
+    while i < bytes.len() && bytes[i] != b'>' {
+        if bytes[i].is_ascii_whitespace() || bytes[i] == b'/' {
+            i += 1;
+            continue;
+        }
+        let name_start = i;
+        while i < bytes.len() && !is_name_end(bytes[i]) {
+            i += 1;
+        }
+        let attribute = markup[name_start..i].to_lowercase();
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let mut value = "";
+        if bytes.get(i) == Some(&b'=') {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let value_start;
+            match bytes.get(i).copied() {
+                Some(quote @ (b'"' | b'\'')) => {
+                    value_start = i + 1;
+                    i = markup[value_start..]
+                        .find(char::from(quote))
+                        .map_or(markup.len(), |at| value_start + at);
+                    value = &markup[value_start..i];
+                    i += 1;
+                }
+                _ => {
+                    value_start = i;
+                    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                        i += 1;
+                    }
+                    value = &markup[value_start..i];
+                }
+            }
+        }
+        let value = || Some(value.to_owned());
+        match attribute.as_str() {
+            // Nothing a name can start with (an "="): step past it.
+            "" => i += 1,
+            "href" => tag.href = value(),
+            "alt" => tag.alt = value(),
+            "style" => tag.style = value(),
+            "class" => tag.class = value(),
+            "aria-hidden" => tag.aria_hidden = value(),
+            "hidden" => tag.hidden = true,
+            "start" => tag.start = value(),
+            _ => {}
+        }
+    }
+
+    tag
+}
+
+/// The name of an end tag (`"</td >"` is `td`).
+fn end_tag_name(markup: &str) -> String {
+    markup[2..]
+        .split(|c: char| c == '>' || c == '/' || c.is_ascii_whitespace())
+        .next()
+        .unwrap_or_default()
+        .to_lowercase()
+}
+
+/// A link's address as a reader is told it: web and mail addresses only, and never empty.
+fn shown_link_address(href: &str) -> Option<String> {
+    let address = decode_character_references(js_trim(href));
+    let lower = address.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        Some(address)
+    } else if lower.starts_with("mailto:") {
+        Some(address["mailto:".len()..].to_owned()).filter(|address| !address.is_empty())
+    } else {
+        None
+    }
+}
+
+/// Every run of spaces, tabs, line breaks and form feeds as one space.
+fn collapse_whitespace(text: &str) -> String {
+    let mut collapsed = String::with_capacity(text.len());
+    let mut in_whitespace = false;
+    for c in text.chars() {
+        let is_whitespace = matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C');
+        if !is_whitespace {
+            collapsed.push(c);
+        } else if !in_whitespace {
+            collapsed.push(' ');
+        }
+        in_whitespace = is_whitespace;
+    }
+    collapsed
+}
+
+/// The text, built a piece at a time: spaces held until a word shows they part words, and the
+/// line breaks between blocks held until there is a line to break.
+#[derive(Debug)]
+struct TextWriter {
+    buf: String,
+    /// How many UTF-16 units were written: the length Node measures.
+    length: usize,
+    pending_space: bool,
+    /// Line breaks owed before the next words (1: a new line, 2: a blank line).
+    pending_breaks: usize,
+    at_line_start: bool,
+    /// After a label: the block breaks before its value are a space.
+    is_joining: bool,
+}
+
+impl TextWriter {
+    const fn new() -> Self {
+        Self {
+            buf: String::new(),
+            length: 0,
+            pending_space: false,
+            pending_breaks: 0,
+            at_line_start: true,
+            is_joining: false,
+        }
+    }
+
+    fn push(&mut self, piece: &str) {
+        self.buf.push_str(piece);
+        self.length += piece.encode_utf16().count();
+    }
+
+    /// A label's words end with a colon, unless they end in one already.
+    fn end_label(&mut self) {
+        if self.buf.chars().next_back().is_some_and(|last| {
+            last.is_alphanumeric()
+                || matches!(last, ')' | ']' | '"' | '\'' | '\u{2019}' | '\u{201D}')
+        }) {
+            self.push(":");
+        }
+    }
+
+    fn break_line(&mut self, breaks: usize) {
+        if self.buf.is_empty() || self.is_joining {
+            return;
+        }
+        self.pending_breaks = self.pending_breaks.max(breaks);
+        self.pending_space = false;
+    }
+
+    /// A line break written where it is: a `<br>`.
+    fn hard_break(&mut self) {
+        if self.buf.is_empty() {
+            return;
+        }
+        self.flush_breaks();
+        self.push("\n");
+        self.at_line_start = true;
+        self.pending_space = false;
+    }
+
+    fn space(&mut self) {
+        if !self.at_line_start {
+            self.pending_space = true;
+        }
+    }
+
+    /// What is written next goes on this line, after a space: a label's value.
+    fn join_next_block(&mut self) {
+        self.pending_breaks = 0;
+        self.is_joining = true;
+        self.space();
+    }
+
+    fn write(&mut self, words: &str) {
+        if words.is_empty() {
+            return;
+        }
+        self.flush_breaks();
+        if self.pending_space && !self.at_line_start {
+            self.push(" ");
+        }
+        self.pending_space = false;
+        self.push(words);
+        self.is_joining = false;
+        self.at_line_start = words.ends_with('\n');
+    }
+
+    /// Text as a reader sees it: a run of spaces, tabs and line breaks is one space, and the
+    /// writer places the spaces at its ends.
+    fn write_collapsed(&mut self, text: &str) {
+        let collapsed = collapse_whitespace(text);
+        if collapsed.starts_with(' ') {
+            self.space();
+        }
+        let words = js_trim(&collapsed);
+        if !words.is_empty() {
+            self.write(words);
+            if collapsed.ends_with(' ') {
+                self.space();
+            }
+        }
+    }
+
+    fn flush_breaks(&mut self) {
+        if self.pending_breaks > 0 && !self.buf.is_empty() {
+            self.push(&"\n".repeat(self.pending_breaks));
+            self.at_line_start = true;
+            self.pending_space = false;
+        }
+        self.pending_breaks = 0;
+    }
+}
+
+/// One open element, and what the text keeps of it.
+#[derive(Debug)]
+struct OpenElement {
+    name: String,
+    is_hidden: bool,
+    is_pre: bool,
+    /// A list: whether it numbers its items, and the next number.
+    is_ordered_list: bool,
+    next_item: f64,
+    /// A link: its address, and where its words start in the text (byte, and UTF-16 unit).
+    address: Option<String>,
+    words_from: usize,
+    words_from_length: usize,
+    /// A row: whether a cell of it was written.
+    has_cell: bool,
+    /// A table: whether it holds data (has header cells), not only layout.
+    is_data_table: bool,
+    /// A cell of a data table: what is in it stays on the row's line.
+    is_data_cell: bool,
+    /// A label whose value follows on its line.
+    is_label: bool,
+}
+
+/// The walk: what is open, and the text written so far.
+#[derive(Debug)]
+struct PlainTextWalk {
+    writer: TextWriter,
+    /// What is open, outermost first.
+    open: Vec<OpenElement>,
+    /// How many elements of each name are open.
+    open_names: HashMap<String, usize>,
+    /// The open tables, rows and lists - indices into `open` - innermost last: a cell's table
+    /// and row, an item's list.
+    tables: Vec<usize>,
+    rows: Vec<usize>,
+    lists: Vec<usize>,
+    /// How many data table cells are open: inside one, blocks part no lines.
+    data_cells_open: usize,
+}
+
+impl PlainTextWalk {
+    fn new() -> Self {
+        Self {
+            writer: TextWriter::new(),
+            open: Vec::new(),
+            open_names: HashMap::new(),
+            tables: Vec::new(),
+            rows: Vec::new(),
+            lists: Vec::new(),
+            data_cells_open: 0,
+        }
+    }
+
+    fn is_hidden(&self) -> bool {
+        self.open.last().is_some_and(|element| element.is_hidden)
+    }
+
+    fn is_pre(&self) -> bool {
+        self.open.last().is_some_and(|element| element.is_pre)
+    }
+
+    /// A block starts or ends: a line of its own, or a space in a data cell.
+    fn break_line(&mut self, breaks: usize) {
+        if self.data_cells_open > 0 {
+            self.writer.space();
+        } else {
+            self.writer.break_line(breaks);
+        }
+    }
+
+    /// The text between two tags.
+    fn text(&mut self, text: &str) {
+        if text.is_empty() || self.is_hidden() {
+            return;
+        }
+        let decoded = decode_character_references(text);
+        if self.is_pre() {
+            self.writer.write(&decoded);
+        } else {
+            self.writer.write_collapsed(&decoded);
+        }
+    }
+
+    /// A tag or comment.
+    fn markup(&mut self, markup: &str) {
+        // A comment, a conditional comment or a doctype says nothing.
+        if markup.starts_with("<!") {
+            return;
+        }
+        if markup.starts_with("</") {
+            self.end_tag(&end_tag_name(markup));
+        } else {
+            self.start_tag(parse_start_tag(markup));
+        }
+    }
+
+    /// An end tag ends every element left open inside the innermost one of its name, and that
+    /// one; with nothing of its name open, it ends nothing.
+    fn end_tag(&mut self, name: &str) {
+        if self.open_names.get(name).is_none_or(|&count| count == 0) {
+            return;
+        }
+        while let Some(element) = self.open.pop() {
+            let is_the_one = element.name == name;
+            self.close(element);
+            if is_the_one {
+                break;
+            }
+        }
+    }
+
+    fn start_tag(&mut self, tag: ParsedStartTag) {
+        let name = tag.name.as_str();
+        if name.is_empty() || is_raw_text_tag(name) {
+            return;
+        }
+        let hidden = self.is_hidden() || is_never_shown_tag(name) || tag.is_hidden_by_itself();
+
+        // Header cells: the table holds data, a row a line.
+        if matches!(name, "th" | "thead") {
+            if let Some(&table) = self.tables.last() {
+                self.open[table].is_data_table = true;
+            }
+        }
+        let is_data_cell = !hidden
+            && matches!(name, "td" | "th")
+            && self
+                .tables
+                .last()
+                .is_some_and(|&table| self.open[table].is_data_table);
+
+        if !hidden && self.show_start_tag(&tag, is_data_cell) {
+            return;
+        }
+        if is_void_tag(name) || tag.is_self_closing {
+            return;
+        }
+
+        let start = tag.start.as_deref().filter(|start| !start.is_empty());
+        let element = OpenElement {
+            is_hidden: hidden,
+            is_pre: !hidden && (name == "pre" || self.is_pre()),
+            is_ordered_list: name == "ol",
+            next_item: parse_js_int(start.unwrap_or("1")).unwrap_or(1.0),
+            address: tag
+                .href
+                .as_deref()
+                .filter(|_| name == "a")
+                .and_then(shown_link_address),
+            words_from: self.writer.buf.len(),
+            words_from_length: self.writer.length,
+            has_cell: false,
+            is_data_table: false,
+            is_data_cell,
+            is_label: !hidden && tag.is_label(),
+            name: tag.name,
+        };
+
+        let index = self.open.len();
+        match element.name.as_str() {
+            "table" => self.tables.push(index),
+            "tr" => self.rows.push(index),
+            "ul" | "ol" => self.lists.push(index),
+            _ => {}
+        }
+        if is_data_cell {
+            self.data_cells_open += 1;
+        }
+        *self.open_names.entry(element.name.clone()).or_default() += 1;
+        self.open.push(element);
+    }
+
+    /// What a shown start tag writes where it is; `true` for a line break, a rule or an
+    /// image, which are written whole there.
+    fn show_start_tag(&mut self, tag: &ParsedStartTag, is_data_cell: bool) -> bool {
+        match tag.name.as_str() {
+            "br" => {
+                if self.data_cells_open > 0 {
+                    self.writer.space();
+                } else {
+                    self.writer.hard_break();
+                }
+                return true;
+            }
+            "hr" => {
+                self.break_line(2);
+                self.writer.write("---");
+                self.break_line(2);
+                return true;
+            }
+            "img" => {
+                let alt = decode_character_references(tag.alt.as_deref().unwrap_or_default());
+                self.writer.write(js_trim(&collapse_whitespace(&alt)));
+                return true;
+            }
+            _ => {}
+        }
+
+        if tag.is_label() {
+            // A detail card's rows are lines, label and value on each.
+            self.break_line(1);
+        } else if is_paragraph_tag(&tag.name) {
+            self.break_line(2);
+        } else if is_line_tag(&tag.name) {
+            self.break_line(1);
+        }
+
+        match tag.name.as_str() {
+            "td" | "th" => {
+                if let Some(&row) = self.rows.last() {
+                    if self.open[row].has_cell {
+                        self.writer.space();
+                        if is_data_cell {
+                            self.writer.write("|");
+                            self.writer.space();
+                        }
+                    }
+                    self.open[row].has_cell = true;
+                }
+            }
+            "li" => match self.lists.last() {
+                Some(&list) if self.open[list].is_ordered_list => {
+                    let number = self.open[list].next_item;
+                    self.writer.write(&format!("{}. ", js_number_text(number)));
+                    self.open[list].next_item = number + 1.0;
+                }
+                _ => self.writer.write("- "),
+            },
+            _ => {}
+        }
+        false
+    }
+
+    /// An element ends: what it leaves after itself.
+    fn close(&mut self, element: OpenElement) {
+        let index = self.open.len();
+        if let Some(count) = self.open_names.get_mut(&element.name) {
+            *count -= 1;
+        }
+        for stack in [&mut self.tables, &mut self.rows, &mut self.lists] {
+            if stack.last() == Some(&index) {
+                stack.pop();
+            }
+        }
+        if element.is_data_cell {
+            self.data_cells_open -= 1;
+        }
+        if element.is_hidden {
+            return;
+        }
+
+        if let Some(address) = element.address.as_deref() {
+            // Its words are read back only when they are about as long as the address, the
+            // only words that can be it: a link around a whole table of links is never read
+            // back again for each of them.
+            let words_length = self.writer.length - element.words_from_length;
+            let words = (words_length <= address.encode_utf16().count() + 2)
+                .then(|| js_trim(&self.writer.buf[element.words_from..]));
+            if words != Some(address) {
+                let shown = if words == Some("") {
+                    address.to_owned()
+                } else {
+                    format!("({address})")
+                };
+                self.writer.space();
+                self.writer.write(&shown);
+            }
+        }
+
+        // A label's value follows on its line. A label with nothing to read ends as the block
+        // it is: joining, it would put the value on the line before it.
+        if element.is_label && self.writer.length > element.words_from_length {
+            self.writer.end_label();
+            self.writer.join_next_block();
+        } else if is_paragraph_tag(&element.name) {
+            self.break_line(2);
+        } else if is_line_tag(&element.name) {
+            self.break_line(1);
+        }
+    }
+
+    /// The text, once every element left open is closed.
+    fn finish(mut self) -> String {
+        while let Some(element) = self.open.pop() {
+            self.close(element);
+        }
+        self.writer.buf
+    }
+}
+
+/// HTML-to-plain-text converter for `multipart/alternative` emails: the text part of an email,
+/// as Node's `EmailPlainText.fromHtml` writes it.
 #[derive(Debug)]
 pub struct EmailPlainText;
 
 impl EmailPlainText {
-    /// Converts email HTML into readable plain text, bounded to `max_length` characters
-    /// (default [`MAX_EMAIL_TEXT_PART_LENGTH`] = 512 KiB).
+    /// The text a reader reads in an email's HTML, the way a screen reader says it, bounded to
+    /// `max_length` (default [`MAX_EMAIL_TEXT_PART_LENGTH`] = 512 Ki).
     pub fn from_html(html: &str, max_length: Option<usize>) -> String {
         if html.is_empty() {
             return String::new();
         }
         let max_len = max_length.unwrap_or(MAX_EMAIL_TEXT_PART_LENGTH);
+
         let mut reader = MarkupReader::default();
         reader.read(html, true);
-        let MarkupReader { marked, tags } = reader;
-
-        let mut writer = TextWriter::new();
-        let mut open: Vec<OpenEl> = Vec::new();
-        let mut data_cells_open = 0usize;
-
-        let close_last =
-            |open: &mut Vec<OpenEl>, data_cells_open: &mut usize, writer: &mut TextWriter| {
-                let Some(el) = open.pop() else {
-                    return;
-                };
-                if el.is_data_cell {
-                    *data_cells_open = data_cells_open.saturating_sub(1);
-                }
-                if el.is_hidden {
-                    return;
-                }
-                if el.name == "a" {
-                    if let Some(addr) = el.address {
-                        let (matches_addr, is_empty_words) = {
-                            let written = writer.buf.get(el.words_start..).unwrap_or("").trim();
-                            (written == addr, written.is_empty())
-                        };
-                        if !matches_addr {
-                            writer.space();
-                            if is_empty_words {
-                                writer.write(&addr);
-                            } else {
-                                writer.write(&format!("({addr})"));
-                            }
-                        }
-                    }
-                }
-                if el.is_label && writer.buf.len() > el.words_start {
-                    writer.end_label();
-                    writer.join_next_block();
-                } else if is_paragraph_tag(&el.name) {
-                    if *data_cells_open > 0 {
-                        writer.space();
-                    } else {
-                        writer.break_line(2);
-                    }
-                } else if is_line_tag(&el.name) {
-                    if *data_cells_open > 0 {
-                        writer.space();
-                    } else {
-                        writer.break_line(1);
-                    }
-                }
-            };
-
-        for (index, text) in marked.split(TAG_MARK).enumerate() {
-            let markup_opt = tags.get(index).copied();
-            let currently_hidden = open.last().is_some_and(|e| e.is_hidden);
-            let currently_pre = open.last().is_some_and(|e| e.is_pre);
-
-            if !text.is_empty() && !currently_hidden {
-                let decoded = decode_character_references(text);
-                if currently_pre {
-                    writer.write(&decoded);
-                } else {
-                    writer.write_collapsed(&decoded);
-                }
+        let mut walk = PlainTextWalk::new();
+        for (index, text) in reader.marked.split(TAG_MARK).enumerate() {
+            walk.text(text);
+            if let Some(markup) = reader.tags.get(index) {
+                walk.markup(markup);
             }
-
-            let Some(markup) = markup_opt else {
-                continue;
-            };
-            if markup.starts_with("<!") || markup.starts_with("<?") {
-                continue;
-            }
-
-            // End tag
-            if let Some(after) = markup.strip_prefix("</") {
-                let end_name = after
-                    .split(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
-                    .next()
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                if let Some(pos) = open.iter().rposition(|e| e.name == end_name) {
-                    while open.len() > pos {
-                        close_last(&mut open, &mut data_cells_open, &mut writer);
-                    }
-                }
-                continue;
-            }
-
-            let tag = parse_start_tag(markup);
-            if is_raw_text_tag(&tag.name) {
-                // Whole raw-text element was consumed as a single token.
-                continue;
-            }
-
-            let parent_hidden = open.last().is_some_and(|e| e.is_hidden);
-            let el_hidden = parent_hidden || is_never_shown_tag(&tag.name) || is_hidden_tag(&tag);
-
-            if !el_hidden {
-                match tag.name.as_str() {
-                    "br" => {
-                        if data_cells_open > 0 {
-                            writer.space();
-                        } else {
-                            writer.hard_break();
-                        }
-                    }
-                    "hr" => {
-                        writer.break_line(2);
-                        writer.write("---");
-                        writer.break_line(2);
-                    }
-                    "img" => {
-                        if let Some(alt_raw) = &tag.alt {
-                            let alt = decode_character_references(alt_raw);
-                            let trimmed = alt.trim();
-                            if !trimmed.is_empty() {
-                                writer.write(trimmed);
-                            }
-                        }
-                    }
-                    "li" => {
-                        writer.break_line(1);
-                        let list_bullet = open
-                            .iter_mut()
-                            .rev()
-                            .find(|e| e.name == "ol" || e.name == "ul")
-                            .map(|list| {
-                                if list.is_ordered_list {
-                                    let n = list.next_item;
-                                    list.next_item = n + 1.0;
-                                    format!("{}. ", js_number_text(n))
-                                } else {
-                                    "- ".to_owned()
-                                }
-                            })
-                            .unwrap_or_else(|| "- ".to_owned());
-                        writer.write(&list_bullet);
-                    }
-                    "th" | "td" => {
-                        let is_th = tag.name == "th";
-                        if is_th {
-                            if let Some(tbl) = open.iter_mut().rev().find(|e| e.name == "table") {
-                                tbl.is_data_table = true;
-                            }
-                        }
-                        let is_data_table = open
-                            .iter()
-                            .rev()
-                            .find(|e| e.name == "table")
-                            .is_some_and(|t| t.is_data_table);
-                        if let Some(row) = open.iter_mut().rev().find(|e| e.name == "tr") {
-                            if row.has_cell {
-                                if is_data_table {
-                                    writer.space();
-                                    writer.write("|");
-                                    writer.space();
-                                } else {
-                                    writer.space();
-                                }
-                            }
-                            row.has_cell = true;
-                        }
-                    }
-                    name if is_paragraph_tag(name) => {
-                        if data_cells_open > 0 {
-                            writer.space();
-                        } else {
-                            writer.break_line(2);
-                        }
-                    }
-                    name if is_line_tag(name) => {
-                        if data_cells_open > 0 {
-                            writer.space();
-                        } else {
-                            writer.break_line(1);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
-            if is_void_tag(&tag.name) || tag.is_self_closing {
-                continue;
-            }
-
-            let is_data_cell = matches!(tag.name.as_str(), "th" | "td")
-                && open
-                    .iter()
-                    .rev()
-                    .find(|e| e.name == "table")
-                    .is_some_and(|t| t.is_data_table);
-            if is_data_cell {
-                data_cells_open += 1;
-            }
-            let is_label = tag.class.as_deref().is_some_and(|c| {
-                c.split_whitespace()
-                    .any(|cls| cls == "st-DetailCard-label" || cls == "st-Stat-label")
-            });
-            let address = if tag.name == "a" {
-                tag.href.as_deref().and_then(shown_link_address)
-            } else {
-                None
-            };
-            let is_pre = open.last().is_some_and(|e| e.is_pre) || tag.name == "pre";
-            let is_ordered_list = tag.name == "ol";
-            // `parseInt(start || "1", 10)`, and 1 for a start that is no number.
-            let start = tag.start.as_deref().filter(|start| !start.is_empty());
-            let next_item = parse_js_int(start.unwrap_or("1")).unwrap_or(1.0);
-
-            open.push(OpenEl {
-                name: tag.name,
-                is_hidden: el_hidden,
-                is_pre,
-                is_ordered_list,
-                next_item,
-                address,
-                words_start: writer.buf.len(),
-                has_cell: false,
-                is_data_table: false,
-                is_data_cell,
-                is_label,
-            });
         }
 
-        while !open.is_empty() {
-            close_last(&mut open, &mut data_cells_open, &mut writer);
-        }
-
-        let tidied = tidy_plain_text(&writer.buf);
+        let tidied = tidy_plain_text(&walk.finish());
         if tidied.chars().count() <= max_len {
             return tidied;
         }
