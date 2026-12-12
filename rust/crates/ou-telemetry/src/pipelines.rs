@@ -588,6 +588,14 @@ impl LogDropFilterService {
         filters: &[CompiledDropFilter],
         mut random_unit_fn: F,
     ) -> bool {
+        Self::should_drop_log_with(log, filters, &mut random_unit_fn)
+    }
+
+    fn should_drop_log_with(
+        log: &LogItemV3,
+        filters: &[CompiledDropFilter],
+        random_unit_fn: &mut dyn FnMut() -> f64,
+    ) -> bool {
         for f in filters {
             if !evaluate_filter(log, &f.compiled) {
                 continue;
@@ -636,6 +644,14 @@ impl TraceDropFilterService {
         span: &SpanItemV3,
         filters: &[CompiledDropFilter],
         mut random_unit_fn: F,
+    ) -> bool {
+        Self::should_drop_span_with(span, filters, &mut random_unit_fn)
+    }
+
+    fn should_drop_span_with(
+        span: &SpanItemV3,
+        filters: &[CompiledDropFilter],
+        random_unit_fn: &mut dyn FnMut() -> f64,
     ) -> bool {
         for f in filters {
             if !evaluate_filter(span, &f.compiled) {
@@ -2241,9 +2257,17 @@ impl MetricPipelineRuleService {
     /// or `None` if dropped (including when the rules leave it renamed into a
     /// reserved OneUptime prefix).
     pub fn apply_rules<F: FnMut() -> f64>(
-        mut row: MetricItemV3,
+        row: MetricItemV3,
         all_rules: &[MetricPipelineRule],
         mut random_unit_fn: F,
+    ) -> Option<MetricItemV3> {
+        Self::apply_rules_with(row, all_rules, &mut random_unit_fn)
+    }
+
+    fn apply_rules_with(
+        mut row: MetricItemV3,
+        all_rules: &[MetricPipelineRule],
+        random_unit_fn: &mut dyn FnMut() -> f64,
     ) -> Option<MetricItemV3> {
         let original_name = row.name.clone();
 
@@ -2261,7 +2285,7 @@ impl MetricPipelineRuleService {
 
         let mut dirty_keys = false;
         for rule in service_rules.into_iter().chain(project_rules) {
-            row = Self::apply_one(row, rule, &mut dirty_keys, &mut random_unit_fn)?;
+            row = Self::apply_one(row, rule, &mut dirty_keys, random_unit_fn)?;
         }
 
         if row.name != original_name && is_reserved_metric_name(&row.name) {
@@ -2274,11 +2298,11 @@ impl MetricPipelineRuleService {
         Some(row)
     }
 
-    fn apply_one<F: FnMut() -> f64>(
+    fn apply_one(
         mut row: MetricItemV3,
         rule: &MetricPipelineRule,
         dirty_keys: &mut bool,
-        random_unit_fn: &mut F,
+        random_unit_fn: &mut dyn FnMut() -> f64,
     ) -> Option<MetricItemV3> {
         let matched = Self::matches_rule(&row, rule);
         if rule.rule_type == MetricPipelineRuleType::Filter {
