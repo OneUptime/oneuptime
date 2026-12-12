@@ -38,7 +38,9 @@ mod tests {
     use base64::Engine as _;
     use bytes::Bytes;
     use chrono::TimeZone;
+    use hmac::{Hmac, Mac};
     use std::collections::BTreeMap;
+    use std::future::IntoFuture;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
@@ -270,7 +272,8 @@ mod tests {
     }
 
     #[test]
-    fn webhook_signing_and_verification_for_all_providers() {
+    fn webhook_signing_and_verification_for_all_providers() -> Result<(), Box<dyn std::error::Error>>
+    {
         let body = br#"{"event":"incident.created"}"#;
         let now = 1_700_000_000;
 
@@ -334,74 +337,71 @@ mod tests {
         let whsec = format!("whsec_{}", STANDARD.encode(raw_key));
         let mut msg = format!("msg_123.{now}.").into_bytes();
         msg.extend_from_slice(body);
-        use hmac::{Hmac, Mac};
-        let mac = Hmac::<sha2::Sha256>::new_from_slice(&raw_key).ok();
-        if let Some(mut m) = mac {
-            m.update(&msg);
-            let b64 = STANDARD.encode(m.finalize().into_bytes());
-            let hdr = format!("v1,badb64 v1,{b64}");
-            assert!(verify_standard_webhook(
-                &whsec,
-                "msg_123",
-                &now.to_string(),
-                &hdr,
-                body,
-                now,
-                300
-            ));
-            assert!(!verify_standard_webhook(
-                &whsec, "msg_123", "badts", &hdr, body, now, 300
-            ));
-            assert!(!verify_standard_webhook(
-                &whsec,
-                "msg_123",
-                &now.to_string(),
-                &hdr,
-                body,
-                now + 500,
-                300
-            ));
-            assert!(!verify_standard_webhook(
-                "!!!",
-                "msg_123",
-                &now.to_string(),
-                &hdr,
-                body,
-                now,
-                300
-            ));
-            assert!(!verify_standard_webhook(
-                &STANDARD.encode([1u8; 4]),
-                "msg_123",
-                &now.to_string(),
-                &hdr,
-                body,
-                now,
-                300
-            ));
-            let many_sigs = "v1,!!!bad-b64 v1,AAAA v1,BBBB v1,CCCC v1,DDDD v1,EEEE v2,ignored";
-            assert!(!verify_standard_webhook(
-                &whsec,
-                "msg_123",
-                &now.to_string(),
-                many_sigs,
-                body,
-                now,
-                300
-            ));
-            // > MAX_DIGESTS_PER_SIGNATURE in verify_timestamped_v1
-            assert!(!verify_timestamped_v1(
-                "sec",
-                body,
-                &format!("t={now},v1=a,v1=b,v1=c,v1=d,v1=e,v1=f,unknown=1"),
-                now,
-                300
-            ));
-            // Exercise >64-byte webhook secret for RFC 2104 key hashing branch
-            let long_secret = "s".repeat(80);
-            let long_sig = sign_oneuptime_webhook(&long_secret, body);
-            assert!(verify_sha256_signature(&long_secret, body, &long_sig));
-        }
+        let mut m = Hmac::<sha2::Sha256>::new_from_slice(&raw_key)?;
+        m.update(&msg);
+        let b64 = STANDARD.encode(m.finalize().into_bytes());
+        let hdr = format!("v1,badb64 v1,{b64}");
+        assert!(verify_standard_webhook(
+            &whsec,
+            "msg_123",
+            &now.to_string(),
+            &hdr,
+            body,
+            now,
+            300
+        ));
+        assert!(!verify_standard_webhook(
+            &whsec, "msg_123", "badts", &hdr, body, now, 300
+        ));
+        assert!(!verify_standard_webhook(
+            &whsec,
+            "msg_123",
+            &now.to_string(),
+            &hdr,
+            body,
+            now + 500,
+            300
+        ));
+        assert!(!verify_standard_webhook(
+            "!!!",
+            "msg_123",
+            &now.to_string(),
+            &hdr,
+            body,
+            now,
+            300
+        ));
+        assert!(!verify_standard_webhook(
+            &STANDARD.encode([1u8; 4]),
+            "msg_123",
+            &now.to_string(),
+            &hdr,
+            body,
+            now,
+            300
+        ));
+        let many_sigs = "v1,!!!bad-b64 v1,AAAA v1,BBBB v1,CCCC v1,DDDD v1,EEEE v2,ignored";
+        assert!(!verify_standard_webhook(
+            &whsec,
+            "msg_123",
+            &now.to_string(),
+            many_sigs,
+            body,
+            now,
+            300
+        ));
+        // > MAX_DIGESTS_PER_SIGNATURE in verify_timestamped_v1
+        assert!(!verify_timestamped_v1(
+            "sec",
+            body,
+            &format!("t={now},v1=a,v1=b,v1=c,v1=d,v1=e,v1=f,unknown=1"),
+            now,
+            300
+        ));
+        // Exercise >64-byte webhook secret for RFC 2104 key hashing branch
+        let long_secret = "s".repeat(80);
+        let long_sig = sign_oneuptime_webhook(&long_secret, body);
+        assert!(verify_sha256_signature(&long_secret, body, &long_sig));
         // Non-matching CIDR + unparseable CIDR entry in NO_PROXY (covers proxy.rs:128)
         let cidr_proxy = ProxyConfig {
             http_proxy: Some("http://proxy.internal:3128".to_string()),
@@ -411,9 +411,41 @@ mod tests {
             cluster_domain: String::new(),
             own_service_hosts: Vec::new(),
         };
-        if let Ok(u) = Url::parse("http://192.168.1.5/") {
-            assert_eq!(cidr_proxy.proxy_for(&u), Some("http://proxy.internal:3128"));
-        }
+        let u = Url::parse("http://192.168.1.5/")?;
+        assert_eq!(cidr_proxy.proxy_for(&u), Some("http://proxy.internal:3128"));
+        Ok(())
+    }
+
+    #[test]
+    fn standard_webhook_checks_only_v1_signatures() -> Result<(), Box<dyn std::error::Error>> {
+        // StandardWebhookSignature.verify: the header holds space-separated "<version>,<sig>"
+        // entries and only "v1" ones are compared, so an entry of another version (such as
+        // the asymmetric "v1a") is passed over, and never accepted, even with the right digest.
+        let raw_key = [9u8; 32];
+        let secret = format!("whsec_{}", STANDARD.encode(raw_key));
+        let body = br#"{"type":"email.delivered"}"#;
+        let now: i64 = 1_700_000_000;
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&raw_key)?;
+        mac.update(format!("msg_2.{now}.").as_bytes());
+        mac.update(body);
+        let digest = STANDARD.encode(mac.finalize().into_bytes());
+        let ts = now.to_string();
+
+        let with_v1 = format!("v1a,{digest} v1,{digest}");
+        assert!(verify_standard_webhook(
+            &secret, "msg_2", &ts, &with_v1, body, now, 300
+        ));
+        let other_version_only = format!("v1a,{digest} v2,{digest}");
+        assert!(!verify_standard_webhook(
+            &secret,
+            "msg_2",
+            &ts,
+            &other_version_only,
+            body,
+            now,
+            300
+        ));
+        Ok(())
     }
 
     #[tokio::test]
@@ -483,9 +515,7 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
-        let server_task = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let server_task = tokio::spawn(axum::serve(listener, app).into_future());
 
         let policy = SsrfPolicy {
             allowlist: vec![AllowlistEntry::ExactHost("pinned.test".to_string())],
@@ -623,9 +653,7 @@ mod tests {
         );
         let extra_listener = TcpListener::bind("127.0.0.1:0").await?;
         let extra_port = extra_listener.local_addr()?.port();
-        let extra_task = tokio::spawn(async move {
-            let _ = axum::serve(extra_listener, extra_app).await;
-        });
+        let extra_task = tokio::spawn(axum::serve(extra_listener, extra_app).into_future());
 
         let backoff_resp = send_pinned_request(
             &policy,
@@ -645,18 +673,17 @@ mod tests {
         let raw_port = raw_listener.local_addr()?.port();
         let raw_task = tokio::spawn(async move {
             use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-            if let Ok((mut sock, _)) = raw_listener.accept().await {
-                let mut buf = [0u8; 512];
-                let _ = sock.read(&mut buf).await;
-                let chunk1 = "A".repeat(150);
-                let chunk2 = "B".repeat(200);
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{chunk1}\r\n{:x}\r\n{chunk2}\r\n0\r\n\r\n",
-                    chunk1.len(),
-                    chunk2.len()
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-            }
+            let (mut sock, _) = raw_listener.accept().await?;
+            let mut buf = [0u8; 512];
+            let _ = sock.read(&mut buf).await?;
+            let chunk1 = "A".repeat(150);
+            let chunk2 = "B".repeat(200);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{chunk1}\r\n{:x}\r\n{chunk2}\r\n0\r\n\r\n",
+                chunk1.len(),
+                chunk2.len()
+            );
+            sock.write_all(resp.as_bytes()).await
         });
         let chunked_err = send_pinned_request(
             &policy,
@@ -672,7 +699,7 @@ mod tests {
             chunked_err,
             Err(HttpClientError::ResponseTooLarge { .. })
         ));
-        raw_task.abort();
+        raw_task.await??;
         // Transport error against a closed port
         let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
         let closed_port = closed_listener.local_addr()?.port();
