@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
+use ou_base_api::InMemoryAuthResolver;
 use ou_cache::LocalCacheBackend;
 use ou_ee::billing::{BillingApiState, StripeBillingProvider};
 use ou_ee::governance::{
@@ -17,7 +18,7 @@ use ou_ee::license::{
 };
 use ou_ee::marketplace::CloudMarketplaceState;
 use ou_ee::scim::ScimApiState;
-use ou_ee::{DefaultEnterpriseServerModule, EnterpriseAreaHook, EnterpriseServerModule};
+use ou_ee::{DefaultEnterpriseServerModule, EeAuth, EnterpriseAreaHook, EnterpriseServerModule};
 use parking_lot::RwLock;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -114,6 +115,7 @@ fn cloud_module() -> Result<DefaultEnterpriseServerModule, Box<dyn std::error::E
         Some(cloud_marketplace),
         scim_api,
         governance_api,
+        EeAuth::new(Arc::new(InMemoryAuthResolver::default())),
     ))
 }
 

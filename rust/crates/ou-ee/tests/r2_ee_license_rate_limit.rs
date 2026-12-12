@@ -2,12 +2,16 @@
 //! counts them (`ee/Server/LicenseServer/LicenseServerRateLimit.ts`, through
 //! `Common/Server/Utils/ClientRateLimitCounter.ts`).
 
+#[path = "support/identity.rs"]
+mod identity;
+
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use identity::Identities;
 use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease};
 use ou_config::EnvSource;
 use ou_ee::license::{
@@ -76,7 +80,7 @@ fn server(limiter: LicenseServerRateLimiter) -> Router {
         client_stored_key: RwLock::new(None),
         client_stored_token: RwLock::new(None),
     });
-    build_license_server_router(state)
+    build_license_server_router(state, Identities::new().auth())
 }
 
 /// Posts to `/enterprise-license/validate` naming `license_key`, from behind one

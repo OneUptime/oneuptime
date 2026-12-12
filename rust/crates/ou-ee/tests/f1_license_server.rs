@@ -1,6 +1,9 @@
 //! The license server's routes and their request limits, pinned against
 //! `ee/Server/LicenseServer/EnterpriseLicenseAPI.ts` and `LicenseServerRateLimit.ts`.
 
+#[path = "support/identity.rs"]
+mod identity;
+
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use axum::body::Body;
@@ -8,6 +11,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
+use identity::{Header, Identities};
 use ou_cache::LocalCacheBackend;
 use ou_ee::license::{
     build_license_client_router, build_license_server_router, compute_ed25519_jwk_thumbprint,
@@ -18,7 +22,7 @@ use ou_ee::license::{
 use parking_lot::RwLock;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -82,7 +86,7 @@ fn server_with(
         client_stored_key: RwLock::new(None),
         client_stored_token: RwLock::new(None),
     });
-    let router = build_license_server_router(Arc::clone(&state));
+    let router = build_license_server_router(Arc::clone(&state), Identities::new().auth());
     (state, router)
 }
 
@@ -227,7 +231,12 @@ async fn a_usage_report_registers_no_instance_past_the_cap() -> TestResult {
     Ok(())
 }
 
-const ADMIN: (&str, &str) = ("x-master-admin", "true");
+/// A signed-in master admin's session (`isAuthorizedMasterAdminMiddleware`).
+static ADMIN: LazyLock<Header> = LazyLock::new(|| {
+    Identities::new()
+        .master_admin()
+        .unwrap_or(("authorization", "no session"))
+});
 const INSTANCE: &str = "6f1c2b9e-0c55-4e0e-9a3d-3f6f8a1b2c4d";
 
 async fn send(
@@ -333,7 +342,7 @@ async fn the_license_server_answers_only_on_the_cloud() -> TestResult {
         ),
     ];
     for (method, path, body) in routes {
-        let (status, _) = send(&router, method, path, &[ADMIN], body).await?;
+        let (status, _) = send(&router, method, path, &[*ADMIN], body).await?;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
     Ok(())
@@ -356,9 +365,9 @@ async fn operator_routes_need_a_master_admin_and_a_known_license() -> TestResult
     for (method, action, body) in routes {
         let known = format!("/enterprise-license/id-K/{action}");
         let (status, _) = send(&router, method.clone(), &known, &[], body.clone()).await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{action}");
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{action}");
         let unknown = format!("/enterprise-license/id-nobody/{action}");
-        let (status, _) = send(&router, method, &unknown, &[ADMIN], body).await?;
+        let (status, _) = send(&router, method, &unknown, &[*ADMIN], body).await?;
         assert_eq!(status, StatusCode::NOT_FOUND, "{action}");
     }
     Ok(())
@@ -374,12 +383,13 @@ async fn active_usage_counts_each_user_once_across_counted_instances() -> TestRe
         .instances
         .insert("b".to_string(), instance(5, &[], false));
     let (state, router) = server(vec![license]);
+    let admin = [*ADMIN];
     let usage = || {
         send(
             &router,
             Method::GET,
             "/enterprise-license/id-K/active-usage",
-            &[ADMIN],
+            &admin,
             None,
         )
     };
@@ -485,7 +495,7 @@ async fn an_offline_token_is_signed_for_one_instance() -> TestResult {
         let path = format!("/enterprise-license/id-{license}/offline-token");
         let body = json!({"instanceId": instance_id});
         let router = router.clone();
-        async move { send(&router, Method::POST, &path, &[ADMIN], Some(body)).await }
+        async move { send(&router, Method::POST, &path, &[*ADMIN], Some(body)).await }
     };
 
     let (status, body) = issue("K", "not-a-uuid").await?;
@@ -526,7 +536,7 @@ async fn license_emails_are_logged_and_page_links_revoked_once() -> TestResult {
         &router,
         Method::POST,
         "/enterprise-license/id-K/send-license-email",
-        &[ADMIN],
+        &[*ADMIN],
         None,
     )
     .await?;
@@ -535,7 +545,7 @@ async fn license_emails_are_logged_and_page_links_revoked_once() -> TestResult {
         &router,
         Method::POST,
         "/enterprise-license/id-K/revoke-page-links",
-        &[ADMIN],
+        &[*ADMIN],
         None,
     )
     .await?;
@@ -633,13 +643,13 @@ async fn the_license_page_shares_one_budget_per_link_and_address() -> TestResult
 #[tokio::test]
 async fn the_license_client_is_self_hosted_and_for_master_admins() -> TestResult {
     let (cloud, _) = server(Vec::new());
-    let cloud_client = build_license_client_router(cloud);
+    let cloud_client = build_license_client_router(cloud, Identities::new().auth());
     for path in ["/global-config/license", "/global-config/license/refresh"] {
         let (status, _) = send(
             &cloud_client,
             Method::POST,
             path,
-            &[ADMIN],
+            &[*ADMIN],
             Some(json!({"licenseKey": "K"})),
         )
         .await?;
@@ -647,7 +657,7 @@ async fn the_license_client_is_self_hosted_and_for_master_admins() -> TestResult
     }
 
     let (state, _) = server_with(Vec::new(), false, None);
-    let client = build_license_client_router(Arc::clone(&state));
+    let client = build_license_client_router(Arc::clone(&state), Identities::new().auth());
     let (status, body) = send(
         &client,
         Method::POST,
@@ -656,13 +666,13 @@ async fn the_license_client_is_self_hosted_and_for_master_admins() -> TestResult
         None,
     )
     .await?;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(body["error"], "MasterAdmin access required");
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["message"], "Unauthorized: Access token is required.");
     let (status, body) = send(
         &client,
         Method::POST,
         "/global-config/license",
-        &[ADMIN],
+        &[*ADMIN],
         Some(json!({"licenseToken": "a.b.c"})),
     )
     .await?;
@@ -719,7 +729,7 @@ async fn a_license_with_under_a_second_left_is_handed_no_token() -> TestResult {
         &router,
         Method::POST,
         "/enterprise-license/id-LAPSING/offline-token",
-        &[ADMIN],
+        &[*ADMIN],
         Some(json!({"instanceId": INSTANCE})),
     )
     .await?;
@@ -751,7 +761,7 @@ async fn offline_tokens_bind_the_instance_id_as_the_installation_stores_it() -> 
                 &router,
                 Method::POST,
                 "/enterprise-license/id-K/offline-token",
-                &[ADMIN],
+                &[*ADMIN],
                 Some(body),
             )
             .await
@@ -860,7 +870,7 @@ async fn without_a_signing_key_no_offline_token_is_issued() -> TestResult {
             &router,
             Method::POST,
             &format!("/enterprise-license/{license}/offline-token"),
-            &[ADMIN],
+            &[*ADMIN],
             Some(json!({"instanceId": INSTANCE})),
         )
         .await?;

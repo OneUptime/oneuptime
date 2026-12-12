@@ -1025,6 +1025,7 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
         Some(cm),
         scim_api,
         gov,
+        ou_ee::EeAuth::new(Arc::new(ou_base_api::InMemoryAuthResolver::default())),
     );
     assert!(cloud_mod.billing_provider().is_some());
     let jobs = cloud_mod.register_worker_jobs().await;

@@ -1,0 +1,257 @@
+//! Who is calling an Enterprise route, derived as Node derives it.
+//!
+//! Node gives each `ee/Server` route its caller through a middleware:
+//! `UserMiddleware.getUserMiddleware` (the session, project API key or MCP
+//! delegation behind the request, and the project it names, as
+//! `ProjectMiddleware.getProjectId` reads it),
+//! `MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware` (a signed-in
+//! master admin) or `isAuthorizedMasterAdminOrMasterApiKeyMiddleware` (that, or
+//! the master API key). ou-ee does the same through ou-base-api's
+//! [`authenticate_request`] over an [`AuthResolver`], never from headers a
+//! client writes.
+//!
+//! Every router constructor with a route that needs its caller takes an
+//! [`EeAuth`] and installs the caller layer ([`with_callers`]). The layer
+//! removes the identity headers ou-ee once trusted (`x-master-admin`,
+//! `x-user-id`, `x-project-permissions`) and attaches a [`Caller`], which only
+//! it can make. Handlers take `Extension<Caller>` and resolve it the way their
+//! Node route does; a route served without the layer finds no `Caller`, and
+//! axum refuses the request (500) before its handler runs.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+use axum::extract::{FromRequestParts, Path, Query, Request, State};
+use axum::http::StatusCode;
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use ou_base_api::{extract_user_access_token, AuthRequestInput, AuthResolver};
+
+/// The headers ou-ee once read as its caller. Client-sent copies never reach a handler.
+const RETIRED_IDENTITY_HEADERS: [&str; 3] =
+    ["x-master-admin", "x-user-id", "x-project-permissions"];
+
+/// `MasterAdminAuthorization`: the request carries no session.
+const ACCESS_TOKEN_REQUIRED: &str = "Unauthorized: Access token is required.";
+/// `MasterAdminAuthorization`: the session could not be read, or has ended.
+const INVALID_ACCESS_TOKEN: &str = "Unauthorized: Invalid or expired access token.";
+/// `ExceptionMessages.UserBlocked`.
+const USER_BLOCKED: &str = "Your account has been blocked. Please contact your administrator.";
+/// `MasterAdminAuthorization`: signed in, but not as a master admin.
+const ONLY_MASTER_ADMINS: &str = "Unauthorized: Only master admins can perform this action.";
+
+/// The field a middleware's refusal carries its text in (`Response.sendErrorResponse`).
+const MESSAGE: &str = "message";
+
+/// What ou-ee needs to tell who is calling: the resolver behind Node's session,
+/// API-key and project checks. Every router constructor with a route that
+/// needs its caller takes one.
+#[derive(Clone)]
+pub struct EeAuth {
+    resolver: Arc<dyn AuthResolver>,
+}
+
+impl EeAuth {
+    /// Tells callers apart with `resolver`.
+    pub fn new(resolver: Arc<dyn AuthResolver>) -> Self {
+        Self { resolver }
+    }
+}
+
+/// The resolver holds the secrets sessions are signed with: nothing of it is printed.
+impl fmt::Debug for EeAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EeAuth").finish_non_exhaustive()
+    }
+}
+
+/// Installs the caller layer on every route of `router`: called by each router
+/// constructor, after its last route.
+pub(crate) fn with_callers(router: Router, auth: EeAuth) -> Router {
+    router.layer(middleware::from_fn_with_state(auth, attach_caller))
+}
+
+async fn attach_caller(State(auth): State<EeAuth>, request: Request, next: Next) -> Response {
+    let (mut parts, body) = request.into_parts();
+    for name in RETIRED_IDENTITY_HEADERS {
+        parts.headers.remove(name);
+    }
+    let Path(path_params) = Path::<HashMap<String, String>>::from_request_parts(&mut parts, &())
+        .await
+        .unwrap_or(Path(HashMap::new()));
+    let Query(query_params) =
+        Query::<HashMap<String, String>>::try_from_uri(&parts.uri).unwrap_or(Query(HashMap::new()));
+    let caller = Caller {
+        auth,
+        input: AuthRequestInput {
+            path_params,
+            query_params,
+            headers: parts.headers.clone(),
+            body: None,
+        },
+    };
+    parts.extensions.insert(caller);
+    next.run(Request::from_parts(parts, body)).await
+}
+
+/// The request's credentials, as the caller layer read them. Only the layer
+/// makes one; a handler resolves it the way its Node route's middleware does.
+#[derive(Clone)]
+pub(crate) struct Caller {
+    auth: EeAuth,
+    input: AuthRequestInput,
+}
+
+/// The request's headers carry its session token or API key: nothing of them is printed.
+impl fmt::Debug for Caller {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Caller").finish_non_exhaustive()
+    }
+}
+
+impl Caller {
+    /// `MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware`: a signed-in
+    /// master admin (`UserMiddleware.readRequestSession`), refused as Node refuses.
+    pub(crate) async fn master_admin(&self) -> Result<(), Response> {
+        let Some(token) = extract_user_access_token(&self.input.headers) else {
+            return Err(refusal(MESSAGE, 401, ACCESS_TOKEN_REQUIRED));
+        };
+        let session = self
+            .auth
+            .resolver
+            .resolve_user_session(&token)
+            .await
+            .map_err(|err| unreadable_session(err.http_status(), &err.to_string()))?;
+        let blocked = self.auth.resolver.is_user_blocked(&session.user_id).await;
+        if let Some(refused) =
+            blocked_refusal(blocked.as_ref().copied().map_err(ToString::to_string))
+        {
+            return Err(refused);
+        }
+        if !session.is_master_admin {
+            return Err(refusal(MESSAGE, 422, ONLY_MASTER_ADMINS));
+        }
+        Ok(())
+    }
+}
+
+/// `readRequestSession` found a token it cannot use: `invalid` (the token or its
+/// session), else the error it threw, sent as it is.
+fn unreadable_session(status: u16, message: &str) -> Response {
+    if status == 401 {
+        return refusal(MESSAGE, 401, INVALID_ACCESS_TOKEN);
+    }
+    refusal(MESSAGE, status, message)
+}
+
+/// `readRequestSession` asks whether the session's person is blocked: a blocked
+/// person is refused, and so is a request whose answer could not be read.
+fn blocked_refusal(blocked: Result<bool, String>) -> Option<Response> {
+    match blocked {
+        Ok(false) => None,
+        Ok(true) => Some(refusal(MESSAGE, 401, USER_BLOCKED)),
+        Err(message) => Some(refusal(MESSAGE, 500, &message)),
+    }
+}
+
+/// Node's refusal: `status` and `{ <field>: message }`.
+fn refusal(field: &'static str, status: u16, message: &str) -> Response {
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(HashMap::from([(field, message)]))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::routing::get;
+    use axum::Extension;
+    use ou_base_api::{InMemoryAuthResolver, UserSessionClaims};
+    use tower::ServiceExt;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    async fn body_of(response: Response) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_read_for_a_server_fault_is_refused_with_that_fault() {
+        let refused = unreadable_session(500, "the session store is down");
+        assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let refused = blocked_refusal(Err("the user store is down".to_string()));
+        assert_eq!(
+            refused.map(|response| response.status()),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_blocked_persons_answer_says_so() -> TestResult {
+        let refused = blocked_refusal(Ok(true)).ok_or("a blocked person is refused")?;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            body_of(refused).await?,
+            serde_json::json!({ "message": USER_BLOCKED })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn nothing_of_the_resolver_or_the_request_is_printed() {
+        let resolver = Arc::new(InMemoryAuthResolver::new("debug-printed-secret"));
+        let auth = EeAuth::new(resolver);
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "authorization",
+            axum::http::HeaderValue::from_static("Bearer debug-printed-token"),
+        );
+        let caller = Caller {
+            auth: auth.clone(),
+            input: AuthRequestInput {
+                headers,
+                ..AuthRequestInput::default()
+            },
+        };
+        let printed = format!("{auth:?} {caller:?}");
+        assert_eq!(printed, "EeAuth { .. } Caller { .. }");
+    }
+
+    async fn whoami(Extension(caller): Extension<Caller>) -> Response {
+        let admin = caller.master_admin().await;
+        admin.map(|()| "a master admin").into_response()
+    }
+
+    #[tokio::test]
+    async fn a_route_without_the_caller_layer_refuses_before_its_handler_runs() -> TestResult {
+        let resolver = Arc::new(InMemoryAuthResolver::new("layer-secret"));
+        let token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: "admin-1".to_string(),
+            session_id: None,
+            is_master_admin: true,
+            exp: None,
+        })?;
+        let request = || {
+            Request::builder()
+                .uri("/whoami")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+        };
+        let bare = Router::new().route("/whoami", get(whoami));
+        let response = bare.oneshot(request()?).await?;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let layered = with_callers(
+            Router::new().route("/whoami", get(whoami)),
+            EeAuth::new(resolver),
+        );
+        let response = layered.oneshot(request()?).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+        assert_eq!(&bytes[..], b"a master admin");
+        Ok(())
+    }
+}

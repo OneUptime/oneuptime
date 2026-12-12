@@ -9,9 +9,12 @@
 //! Startup fault isolation: `init()` and `register_worker_jobs()` iterate every area in order;
 //! a single area error NEVER halts subsequent areas, and all errors are aggregated and returned.
 //! Router hygiene: every mounted `/api` and `/identity` router applies auth/entitlement checks
-//! strictly per-route (never a blanket `.layer(...)` intercepting core routes).
+//! strictly per-route (never a blanket `.layer(...)` intercepting core routes). The one layer
+//! ou-ee installs, on its own routes only, is the caller layer (`caller`): it refuses nothing,
+//! and gives each route the caller Node's middleware would, from the session or API key.
 
 pub mod billing;
+pub mod caller;
 pub mod governance;
 pub mod license;
 pub mod marketplace;
@@ -20,6 +23,7 @@ pub mod scim;
 use async_trait::async_trait;
 use axum::Router;
 use billing::{build_billing_router, BillingApiState, BillingProvider, BILLING_WORKER_JOBS};
+pub use caller::EeAuth;
 use chrono::Utc;
 use governance::{
     build_admin_health_router, build_governance_api_router, AuditLogRecorder, GovernanceApiState,
@@ -208,6 +212,8 @@ pub struct DefaultEnterpriseServerModule {
     pub scim_api: Arc<ScimApiState>,
     /// Governance & AdminHealth state.
     pub governance_api: Arc<GovernanceApiState>,
+    /// What the routers tell their callers apart with.
+    pub auth: EeAuth,
     /// Fault-isolated 16-area lifecycle runner.
     runner: EnterpriseAreaRunner,
 }
@@ -230,6 +236,7 @@ impl DefaultEnterpriseServerModule {
         cloud_marketplace: Option<Arc<CloudMarketplaceState>>,
         scim_api: Arc<ScimApiState>,
         governance_api: Arc<GovernanceApiState>,
+        auth: EeAuth,
     ) -> Self {
         let mut hooks: Vec<Arc<dyn EnterpriseAreaHook>> =
             Vec::with_capacity(ENTERPRISE_AREAS.len());
@@ -250,6 +257,7 @@ impl DefaultEnterpriseServerModule {
             cloud_marketplace,
             scim_api,
             governance_api,
+            auth,
             runner: EnterpriseAreaRunner::new(hooks),
         }
     }
@@ -274,12 +282,16 @@ impl EnterpriseServerModule for DefaultEnterpriseServerModule {
     }
 
     fn api_router(&self) -> Router {
-        let mut router = build_license_client_router(Arc::clone(&self.license_api))
-            .merge(build_license_server_router(Arc::clone(&self.license_api)))
-            .merge(build_scim_api_router(Arc::clone(&self.scim_api)))
-            .merge(build_governance_api_router(Arc::clone(
-                &self.governance_api,
-            )));
+        let mut router =
+            build_license_client_router(Arc::clone(&self.license_api), self.auth.clone())
+                .merge(build_license_server_router(
+                    Arc::clone(&self.license_api),
+                    self.auth.clone(),
+                ))
+                .merge(build_scim_api_router(Arc::clone(&self.scim_api)))
+                .merge(build_governance_api_router(Arc::clone(
+                    &self.governance_api,
+                )));
         if let Some(ref bill) = self.billing_api {
             router = router.merge(build_billing_router(Arc::clone(bill)));
         }

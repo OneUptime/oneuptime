@@ -9,6 +9,7 @@ use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::Extension;
 use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine as _;
@@ -30,6 +31,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 use thiserror::Error;
+
+use crate::caller::{with_callers, Caller, EeAuth};
 
 /// Hard upper bound on a compact Ed25519 license token (bytes).
 pub const LICENSE_TOKEN_MAX_LENGTH: usize = 4096;
@@ -1812,13 +1815,6 @@ impl fmt::Debug for LicenseApiState {
     }
 }
 
-fn is_master_admin(headers: &HeaderMap) -> bool {
-    headers
-        .get("x-master-admin")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == "true")
-}
-
 /// The transport peer's address, when the server is served with connect info:
 /// the client `resolveTrustedClientIp` falls back to when `X-Forwarded-For` holds
 /// fewer entries than the trusted proxies write (all of it, with
@@ -1868,21 +1864,24 @@ async fn license_server_refusal(
 }
 
 /// Builds the self-hosted License Client router (mounted under `/api`).
-/// Every route enforces its own auth/mode check inline (never a blanket `.layer`).
-pub fn build_license_client_router(state: Arc<LicenseApiState>) -> Router {
-    Router::new()
+/// Every route enforces its own mode check inline, and takes its master admin
+/// from the session through the caller layer `auth` backs.
+pub fn build_license_client_router(state: Arc<LicenseApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
         .route("/global-config/license", post(set_global_config_license))
         .route(
             "/global-config/license/refresh",
             post(refresh_global_config_license),
         )
-        .with_state(state)
+        .with_state(state);
+    with_callers(router, auth)
 }
 
 /// Builds the Cloud License Server & Customer Portal router (mounted under `/api`).
-/// Every route enforces its own auth/mode/rate-limit check inline (never a blanket `.layer`).
-pub fn build_license_server_router(state: Arc<LicenseApiState>) -> Router {
-    Router::new()
+/// Every route enforces its own mode/rate-limit check inline; the master admin
+/// routes take theirs from the session through the caller layer `auth` backs.
+pub fn build_license_server_router(state: Arc<LicenseApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
         .route(
             "/enterprise-license/{id}/active-usage",
             get(get_license_active_usage),
@@ -1920,7 +1919,8 @@ pub fn build_license_server_router(state: Arc<LicenseApiState>) -> Router {
             "/enterprise-license-page/request-link",
             post(license_page_request_link),
         )
-        .with_state(state)
+        .with_state(state);
+    with_callers(router, auth)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1932,18 +1932,14 @@ struct SetLicenseBody {
 
 async fn set_global_config_license(
     State(state): State<Arc<LicenseApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
     Json(body): Json<SetLicenseBody>,
 ) -> Response {
     if state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !is_master_admin(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({"error": "MasterAdmin access required"})),
-        )
-            .into_response();
+    if let Err(refused) = caller.master_admin().await {
+        return refused;
     }
     let has_key = body
         .license_key
@@ -1974,17 +1970,13 @@ async fn set_global_config_license(
 
 async fn refresh_global_config_license(
     State(state): State<Arc<LicenseApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
     if state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !is_master_admin(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({"error": "MasterAdmin access required"})),
-        )
-            .into_response();
+    if let Err(refused) = caller.master_admin().await {
+        return refused;
     }
     state.provider.invalidate();
     let snap = state.provider.get_snapshot(Utc::now()).await;
@@ -1994,13 +1986,13 @@ async fn refresh_global_config_license(
 async fn get_license_active_usage(
     State(state): State<Arc<LicenseApiState>>,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refused) = caller.master_admin().await {
+        return refused;
     }
     let guard = state.licenses.read();
     let Some(rec) = guard.get(&id) else {
@@ -2245,14 +2237,14 @@ struct OfflineTokenBody {
 async fn issue_offline_token_handler(
     State(state): State<Arc<LicenseApiState>>,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
     Json(body): Json<OfflineTokenBody>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refused) = caller.master_admin().await {
+        return refused;
     }
     let Some(instance_id) = parse_instance_id(&body.instance_id) else {
         return (
@@ -2297,13 +2289,13 @@ async fn issue_offline_token_handler(
 async fn send_license_email_handler(
     State(state): State<Arc<LicenseApiState>>,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refused) = caller.master_admin().await {
+        return refused;
     }
     let mut guard = state.licenses.write();
     let Some(rec) = guard.get_mut(&id) else {
@@ -2316,13 +2308,13 @@ async fn send_license_email_handler(
 async fn revoke_page_links_handler(
     State(state): State<Arc<LicenseApiState>>,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refused) = caller.master_admin().await {
+        return refused;
     }
     let mut guard = state.licenses.write();
     let Some(rec) = guard.get_mut(&id) else {

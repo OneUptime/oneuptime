@@ -1536,8 +1536,15 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
         users: RwLock::new(HashMap::new()),
         groups: RwLock::new(HashMap::new()),
     });
-    let module =
-        DefaultEnterpriseServerModule::new(false, lic_api, None, None, scim_api, gov_state);
+    let module = DefaultEnterpriseServerModule::new(
+        false,
+        lic_api,
+        None,
+        None,
+        scim_api,
+        gov_state,
+        ou_ee::EeAuth::new(Arc::new(ou_base_api::InMemoryAuthResolver::default())),
+    );
     assert!(module.init().await.is_ok());
     assert!(module.register_worker_jobs().await.is_ok());
     assert!(module.product_branding().await.is_some());

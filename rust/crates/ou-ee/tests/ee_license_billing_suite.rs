@@ -1,5 +1,8 @@
 //! Exhaustive integration & security tests for `ou_ee::license` and `ou_ee::billing` (`#13753`).
 
+#[path = "support/identity.rs"]
+mod identity;
+
 use async_trait::async_trait;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -11,6 +14,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
+use identity::Identities;
 use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease};
 use ou_ee::billing::{
     build_billing_router, sign_stripe_webhook_payload, verify_stripe_webhook_signature,
@@ -447,8 +451,10 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
         client_stored_key: RwLock::new(None),
         client_stored_token: RwLock::new(None),
     });
-    let client_app = build_license_client_router(client_state);
-    // Forbidden without MasterAdmin
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+    let client_app = build_license_client_router(client_state, ids.auth());
+    // Refused without a master admin's session
     assert_eq!(
         client_app
             .clone()
@@ -461,7 +467,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
             )
             .await?
             .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::UNAUTHORIZED
     );
     // Both key and token -> 400
     assert_eq!(
@@ -471,7 +477,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
                 Request::builder()
                     .method(Method::POST)
                     .uri("/global-config/license")
-                    .header("x-master-admin", "true")
+                    .header(admin.0, admin.1)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(r#"{"licenseKey":"K1","licenseToken":"T1"}"#))?
             )
@@ -486,7 +492,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
                 Request::builder()
                     .method(Method::POST)
                     .uri("/global-config/license")
-                    .header("x-master-admin", "true")
+                    .header(admin.0, admin.1)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(r#"{"licenseKey":"K1"}"#))?
             )
@@ -500,7 +506,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
                 Request::builder()
                     .method(Method::POST)
                     .uri("/global-config/license/refresh")
-                    .header("x-master-admin", "true")
+                    .header(admin.0, admin.1)
                     .body(Body::empty())?
             )
             .await?
@@ -540,7 +546,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
         client_stored_key: RwLock::new(None),
         client_stored_token: RwLock::new(None),
     });
-    let srv_app = build_license_server_router(Arc::clone(&srv_state));
+    let srv_app = build_license_server_router(Arc::clone(&srv_state), ids.auth());
 
     // Validate -> issues token, NEVER echoes canBeWhiteLabelled in JSON!
     let inst1 = Uuid::new_v4().to_string();
@@ -609,7 +615,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
         .oneshot(
             Request::builder()
                 .uri("/enterprise-license/lic-1/active-usage")
-                .header("x-master-admin", "true")
+                .header(admin.0, admin.1)
                 .body(Body::empty())?,
         )
         .await?;
@@ -625,7 +631,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
                 Request::builder()
                     .method(Method::POST)
                     .uri("/enterprise-license/lic-1/offline-token")
-                    .header("x-master-admin", "true")
+                    .header(admin.0, admin.1)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(json!({"instanceId": inst1}).to_string()))?
             )
@@ -640,7 +646,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
                 Request::builder()
                     .method(Method::POST)
                     .uri("/enterprise-license/lic-1/send-license-email")
-                    .header("x-master-admin", "true")
+                    .header(admin.0, admin.1)
                     .body(Body::empty())?
             )
             .await?
@@ -690,7 +696,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
             Request::builder()
                 .method(Method::POST)
                 .uri("/enterprise-license/lic-1/revoke-page-links")
-                .header("x-master-admin", "true")
+                .header(admin.0, admin.1)
                 .body(Body::empty())?,
         )
         .await?;

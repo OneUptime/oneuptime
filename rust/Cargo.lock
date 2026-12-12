@@ -2286,6 +2286,7 @@ dependencies = [
  "hmac",
  "http",
  "http-body-util",
+ "ou-base-api",
  "ou-cache",
  "ou-config",
  "ou-http-kit",
