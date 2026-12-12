@@ -206,6 +206,14 @@ pub async fn run_sql_monitor<E: SqlEngineExecutor>(
     req: &SqlMonitorRequest,
     executor: &E,
 ) -> SqlMonitorResponse {
+    run_sql_monitor_with(req, executor).await
+}
+
+/// Non-generic body of [`run_sql_monitor`]: compiled once for every executor type.
+async fn run_sql_monitor_with(
+    req: &SqlMonitorRequest,
+    executor: &dyn SqlEngineExecutor,
+) -> SqlMonitorResponse {
     let start = Instant::now();
     if req.enforce_read_only {
         if let Err(reason) = validate_read_only_sql(&req.query) {
@@ -418,6 +426,17 @@ pub async fn run_database_health_monitor<E: SqlEngineExecutor>(
     timeout: Duration,
     executor: &E,
 ) -> DatabaseMonitorResponse {
+    run_database_health_monitor_with(engine, connection_string, groups, timeout, executor).await
+}
+
+/// Non-generic body of [`run_database_health_monitor`]: compiled once for every executor type.
+async fn run_database_health_monitor_with(
+    engine: DatabaseEngine,
+    connection_string: &str,
+    groups: &[CatalogMetricGroupQuery],
+    timeout: Duration,
+    executor: &dyn SqlEngineExecutor,
+) -> DatabaseMonitorResponse {
     let start = Instant::now();
     let baseline_query = match engine {
         DatabaseEngine::Postgres => "SELECT version() AS version",
@@ -605,6 +624,8 @@ fn classify_group_error(
 mod tests {
     use super::*;
     use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     struct FakeSqlExecutor;
 
@@ -658,6 +679,39 @@ mod tests {
                 rows,
                 first_row_columns: vec!["cnt".to_string(), "label".to_string()],
             })
+        }
+    }
+
+    /// Driver that answers every query with one single-column row and does not report
+    /// the column order (`first_row_columns` is empty).
+    struct StaticRowExecutor {
+        column: &'static str,
+        value: Value,
+    }
+
+    #[async_trait]
+    impl SqlEngineExecutor for StaticRowExecutor {
+        async fn execute_query(
+            &self,
+            _req: &SqlMonitorRequest,
+        ) -> Result<RawSqlQueryOutput, String> {
+            let mut row = Map::new();
+            row.insert(self.column.to_string(), self.value.clone());
+            Ok(RawSqlQueryOutput {
+                rows: vec![row],
+                first_row_columns: Vec::new(),
+            })
+        }
+    }
+
+    fn sql_request(query: &str, connection_string: &str) -> SqlMonitorRequest {
+        SqlMonitorRequest {
+            engine: DatabaseEngine::Postgres,
+            connection_string: connection_string.to_string(),
+            query: query.to_string(),
+            max_rows: 10,
+            timeout: Duration::from_secs(5),
+            enforce_read_only: true,
         }
     }
 
@@ -783,8 +837,324 @@ mod tests {
         assert!(!non_pg.is_online);
     }
 
+    #[test]
+    fn sanitize_db_error_without_connection_string_keeps_the_message() {
+        // An empty DSN must not be "redacted" (replacing "" would interleave the marker
+        // between every character of the message).
+        assert_eq!(
+            sanitize_db_error("connection refused (os error 111)", ""),
+            "connection refused (os error 111)"
+        );
+    }
+
     #[tokio::test]
-    async fn database_health_monitor_partial_collection_semantics() {
+    async fn sql_monitor_runs_mutating_queries_when_read_only_guard_is_disabled() {
+        let mut req = sql_request(
+            "DELETE FROM sessions WHERE expired RETURNING id",
+            "postgres://u@127.0.0.1/app",
+        );
+        req.enforce_read_only = false;
+        let res = run_sql_monitor(&req, &FakeSqlExecutor).await;
+        assert!(res.is_online);
+        assert_eq!(res.row_count, Some(3));
+        assert_eq!(res.is_rows_capped, Some(false));
+        assert_eq!(res.query_error, None);
+    }
+
+    #[tokio::test]
+    async fn sql_monitor_scalar_falls_back_to_first_value_without_column_order() {
+        let res = run_sql_monitor(
+            &sql_request(
+                "SELECT count(*) AS total FROM jobs",
+                "postgres://u@127.0.0.1/app",
+            ),
+            &StaticRowExecutor {
+                column: "total",
+                value: json!(17),
+            },
+        )
+        .await;
+        assert!(res.is_online);
+        assert_eq!(res.row_count, Some(1));
+        assert_eq!(res.scalar_value, Some(json!(17)));
+    }
+
+    // -- Fake PostgreSQL server (wire protocol v3) for the native sqlx executor ----------
+
+    /// Frames one backend message: type byte, big-endian length (including itself), body.
+    fn pg_message(tag: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        out.extend_from_slice(&(body.len() as i32 + 4).to_be_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn pg_ready_for_query() -> Vec<u8> {
+        pg_message(b'Z', b"I")
+    }
+
+    /// AuthenticationOk + BackendKeyData + ReadyForQuery.
+    fn pg_startup_ok() -> Vec<u8> {
+        [
+            pg_message(b'R', &0i32.to_be_bytes()),
+            pg_message(b'K', &[0, 0, 0, 7, 0, 0, 0, 9]),
+            pg_ready_for_query(),
+        ]
+        .concat()
+    }
+
+    /// ErrorResponse carrying a severity, SQLSTATE code and message.
+    fn pg_error(severity: &str, code: &str, message: &str) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (field, value) in [
+            (b'S', severity),
+            (b'V', severity),
+            (b'C', code),
+            (b'M', message),
+        ] {
+            body.push(field);
+            body.extend_from_slice(value.as_bytes());
+            body.push(0);
+        }
+        body.push(0);
+        pg_message(b'E', &body)
+    }
+
+    /// RowDescription for `(column name, type OID)` pairs.
+    fn pg_row_description(columns: &[(&str, u32)]) -> Vec<u8> {
+        let mut body = (columns.len() as i16).to_be_bytes().to_vec();
+        for (name, type_oid) in columns {
+            body.extend_from_slice(name.as_bytes());
+            body.push(0);
+            body.extend_from_slice(&0u32.to_be_bytes()); // table OID
+            body.extend_from_slice(&0i16.to_be_bytes()); // column attribute number
+            body.extend_from_slice(&type_oid.to_be_bytes());
+            body.extend_from_slice(&(-1i16).to_be_bytes()); // type size
+            body.extend_from_slice(&(-1i32).to_be_bytes()); // type modifier
+            body.extend_from_slice(&0i16.to_be_bytes()); // format code
+        }
+        pg_message(b'T', &body)
+    }
+
+    /// DataRow of binary-format cells (`None` is SQL NULL).
+    fn pg_data_row(cells: &[Option<Vec<u8>>]) -> Vec<u8> {
+        let mut body = (cells.len() as i16).to_be_bytes().to_vec();
+        for cell in cells {
+            match cell {
+                Some(bytes) => {
+                    body.extend_from_slice(&(bytes.len() as i32).to_be_bytes());
+                    body.extend_from_slice(bytes);
+                }
+                None => body.extend_from_slice(&(-1i32).to_be_bytes()),
+            }
+        }
+        pg_message(b'D', &body)
+    }
+
+    /// Replies to the extended-query flow (Parse/Describe/Bind/Execute/Close/Sync) of a
+    /// SELECT returning `rows`.
+    fn pg_select_replies(
+        columns: &[(&str, u32)],
+        rows: &[Vec<Option<Vec<u8>>>],
+    ) -> Vec<(u8, Vec<u8>)> {
+        let mut execute = Vec::new();
+        for row in rows {
+            execute.extend(pg_data_row(row));
+        }
+        execute.extend(pg_message(
+            b'C',
+            format!("SELECT {}\0", rows.len()).as_bytes(),
+        ));
+        vec![
+            (b'P', pg_message(b'1', &[])),
+            (
+                b'D',
+                [
+                    pg_message(b't', &0i16.to_be_bytes()),
+                    pg_row_description(columns),
+                ]
+                .concat(),
+            ),
+            (b'B', pg_message(b'2', &[])),
+            (b'E', execute),
+            (b'C', pg_message(b'3', &[])),
+            (b'S', pg_ready_for_query()),
+        ]
+    }
+
+    /// Serves one client: answers its StartupMessage with `startup_reply`, then every
+    /// frontend message with the reply registered for its type byte, until the client
+    /// sends Terminate or disconnects. Returns the frontend message types received.
+    async fn serve_fake_postgres(
+        listener: TcpListener,
+        startup_reply: Vec<u8>,
+        replies: Vec<(u8, Vec<u8>)>,
+    ) -> std::io::Result<Vec<u8>> {
+        let (mut sock, _) = listener.accept().await?;
+        let startup_len = sock.read_u32().await? as usize;
+        let mut startup = vec![0u8; startup_len - 4];
+        sock.read_exact(&mut startup).await?;
+        sock.write_all(&startup_reply).await?;
+        let mut received = Vec::new();
+        let mut tag = [0u8; 1];
+        while sock.read(&mut tag).await? == 1 && tag[0] != b'X' {
+            let len = sock.read_u32().await? as usize;
+            let mut body = vec![0u8; len - 4];
+            sock.read_exact(&mut body).await?;
+            received.push(tag[0]);
+            for (_, reply) in replies.iter().filter(|(t, _)| *t == tag[0]) {
+                sock.write_all(reply).await?;
+            }
+        }
+        Ok(received)
+    }
+
+    /// Starts the fake server and returns its task plus a DSN pointing at it.
+    async fn start_fake_postgres(
+        startup_reply: Vec<u8>,
+        replies: Vec<(u8, Vec<u8>)>,
+    ) -> std::io::Result<(tokio::task::JoinHandle<std::io::Result<Vec<u8>>>, String)> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let dsn = format!(
+            "postgres://monitor:hunter2@{}/app?sslmode=disable",
+            listener.local_addr()?
+        );
+        let server = tokio::spawn(serve_fake_postgres(listener, startup_reply, replies));
+        Ok((server, dsn))
+    }
+
+    #[tokio::test]
+    async fn postgres_executor_projects_typed_columns_and_caps_rows(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let columns = [
+            ("healthy", 16),      // BOOL
+            ("replicas", 21),     // INT2
+            ("connections", 23),  // INT4
+            ("bytes", 20),        // INT8
+            ("load", 700),        // FLOAT4
+            ("lag_seconds", 701), // FLOAT8
+            ("role", 25),         // TEXT
+            ("note", 25),         // TEXT (NULL)
+            ("drift", 700),       // FLOAT4 NaN has no JSON representation
+        ];
+        let row = |connections: i32| {
+            vec![
+                Some(vec![1]),
+                Some(3i16.to_be_bytes().to_vec()),
+                Some(connections.to_be_bytes().to_vec()),
+                Some(9_000_000_000i64.to_be_bytes().to_vec()),
+                Some(1.5f32.to_be_bytes().to_vec()),
+                Some(2.25f64.to_be_bytes().to_vec()),
+                Some(b"primary".to_vec()),
+                None,
+                Some(f32::NAN.to_be_bytes().to_vec()),
+            ]
+        };
+        let rows = [row(42), row(43), row(44)];
+        let (server, dsn) =
+            start_fake_postgres(pg_startup_ok(), pg_select_replies(&columns, &rows)).await?;
+
+        let mut req = sql_request("SELECT * FROM health", &dsn);
+        req.max_rows = 1;
+        let res = run_sql_monitor(&req, &DefaultSqlExecutor).await;
+
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.row_count, Some(1));
+        assert_eq!(res.is_rows_capped, Some(true));
+        // scalarValue is the first column in database order, not alphabetical order.
+        assert_eq!(res.scalar_value, Some(json!(true)));
+        assert_eq!(
+            res.first_row.map(Value::Object),
+            Some(json!({
+                "healthy": true,
+                "replicas": 3,
+                "connections": 42,
+                "bytes": 9_000_000_000i64,
+                "load": 1.5,
+                "lag_seconds": 2.25,
+                "role": "primary",
+                "note": null,
+                "drift": null,
+            }))
+        );
+        let received = tokio::time::timeout(Duration::from_secs(10), server).await???;
+        // The query went through Parse/Bind (a prepared statement), so PostgreSQL itself
+        // refuses to run multiple statements smuggled past the read-only guard.
+        assert!(received.contains(&b'P'));
+        assert!(received.contains(&b'B'));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn postgres_executor_reports_query_errors() -> Result<(), Box<dyn std::error::Error>> {
+        let (server, dsn) = start_fake_postgres(
+            pg_startup_ok(),
+            vec![
+                (
+                    b'P',
+                    pg_error(
+                        "ERROR",
+                        "42P01",
+                        "relation \"missing_table\" does not exist",
+                    ),
+                ),
+                (b'S', pg_ready_for_query()),
+            ],
+        )
+        .await?;
+
+        let res = run_sql_monitor(
+            &sql_request("SELECT * FROM missing_table", &dsn),
+            &DefaultSqlExecutor,
+        )
+        .await;
+
+        assert!(!res.is_online);
+        assert_eq!(res.is_timeout, Some(false));
+        assert!(
+            res.failure_cause
+                .contains("relation \"missing_table\" does not exist"),
+            "{}",
+            res.failure_cause
+        );
+        assert_eq!(res.query_error.as_deref(), Some(res.failure_cause.as_str()));
+        let received = tokio::time::timeout(Duration::from_secs(10), server).await???;
+        assert!(received.contains(&b'P'));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn postgres_executor_reports_authentication_failures_without_credentials(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (server, dsn) = start_fake_postgres(
+            pg_error(
+                "FATAL",
+                "28P01",
+                "password authentication failed for user \"monitor\"",
+            ),
+            Vec::new(),
+        )
+        .await?;
+
+        let res = run_sql_monitor(&sql_request("SELECT 1", &dsn), &DefaultSqlExecutor).await;
+
+        assert!(!res.is_online);
+        assert_eq!(res.is_timeout, Some(false));
+        assert!(
+            res.failure_cause
+                .contains("password authentication failed for user \"monitor\""),
+            "{}",
+            res.failure_cause
+        );
+        assert!(!res.failure_cause.contains("hunter2"));
+        let received = tokio::time::timeout(Duration::from_secs(10), server).await???;
+        assert!(received.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn database_health_monitor_partial_collection_semantics(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let groups = postgres_health_groups();
         let res = run_database_health_monitor(
             DatabaseEngine::Postgres,
@@ -808,18 +1178,16 @@ mod tests {
         let repl = res
             .unavailable_groups
             .iter()
-            .find(|g| g.group == "replication");
-        assert!(repl.is_some());
-        if let Some(r) = repl {
-            assert_eq!(
-                r.reason,
-                DatabaseMetricGroupUnavailableReason::MissingPermission
-            );
-            assert!(r
-                .remediation
-                .as_deref()
-                .is_some_and(|s| s.contains("GRANT pg_read_all_stats")));
-        }
+            .find(|g| g.group == "replication")
+            .ok_or("replication group should be unavailable")?;
+        assert_eq!(
+            repl.reason,
+            DatabaseMetricGroupUnavailableReason::MissingPermission
+        );
+        assert!(repl
+            .remediation
+            .as_deref()
+            .is_some_and(|s| s.contains("GRANT pg_read_all_stats")));
 
         // NotSupportedByEngine group classified cleanly
         let locks = res.unavailable_groups.iter().find(|g| g.group == "locks");
@@ -930,21 +1298,6 @@ mod tests {
         assert_eq!(azure.metrics.get("ok_str.val"), Some(&12.5));
         assert_eq!(azure.unavailable_groups.len(), 3);
 
-        // Live Postgres closed port fails cleanly through DefaultSqlExecutor
-        let pg_err = run_sql_monitor(
-            &SqlMonitorRequest {
-                engine: DatabaseEngine::Postgres,
-                connection_string: "postgres://u:p@127.0.0.1:1/db".to_string(),
-                query: "SELECT 1".to_string(),
-                max_rows: 10,
-                timeout: Duration::from_millis(200),
-                enforce_read_only: true,
-            },
-            &DefaultSqlExecutor,
-        )
-        .await;
-        assert!(!pg_err.is_online);
-
         // sanitize_db_error with embedded URI credentials, credential-free URI, and password/pwd tokens
         let s1 = sanitize_db_error(
             "failed connecting to postgres://admin:s3cr3t@db.internal:5432/prod and http://noauth.test password=abc pwd=xyz",
@@ -955,5 +1308,74 @@ mod tests {
         assert!(!s1.contains("s3cr3t"));
         assert!(!s1.contains("abc"));
         assert!(!s1.contains("xyz"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn health_monitor_reads_engine_version_from_first_column_when_unnamed() {
+        let res = run_database_health_monitor(
+            DatabaseEngine::Postgres,
+            "postgres://mon@127.0.0.1/db",
+            &[],
+            Duration::from_secs(1),
+            &StaticRowExecutor {
+                column: "server_version",
+                value: json!("PostgreSQL 15.6"),
+            },
+        )
+        .await;
+        assert!(res.is_online);
+        assert_eq!(res.engine_version.as_deref(), Some("PostgreSQL 15.6"));
+        assert_eq!(res.engine_platform, None);
+    }
+
+    #[tokio::test]
+    async fn health_monitor_labels_on_premises_mssql_as_sql_server() {
+        let res = run_database_health_monitor(
+            DatabaseEngine::Mssql,
+            "mssql://mon@127.0.0.1/db",
+            &[],
+            Duration::from_secs(1),
+            &StaticRowExecutor {
+                column: "version",
+                value: json!("Microsoft SQL Server 2022 (RTM) - 16.0.1000.6 (X64)"),
+            },
+        )
+        .await;
+        assert!(res.is_online);
+        assert_eq!(res.engine_platform.as_deref(), Some("SQL Server"));
+    }
+
+    #[tokio::test]
+    async fn health_monitor_reports_groups_without_numeric_values_as_not_supported() {
+        let res = run_database_health_monitor(
+            DatabaseEngine::Postgres,
+            "postgres://mon@127.0.0.1/db",
+            &[CatalogMetricGroupQuery {
+                group: "recovery".to_string(),
+                query: "SELECT pg_is_in_recovery() AS in_recovery".to_string(),
+                permission_remediation: None,
+            }],
+            Duration::from_secs(1),
+            &StaticRowExecutor {
+                column: "in_recovery",
+                value: json!(false),
+            },
+        )
+        .await;
+        assert!(res.is_online);
+        // A non-string baseline value is not a version.
+        assert_eq!(res.engine_version, None);
+        assert!(res.metrics.is_empty());
+        assert!(res.collected_groups.is_empty());
+        assert_eq!(
+            res.unavailable_groups,
+            vec![DatabaseMetricGroupStatus {
+                group: "recovery".to_string(),
+                reason: DatabaseMetricGroupUnavailableReason::NotSupportedByEngine,
+                message: "catalog view returned no numeric metrics".to_string(),
+                remediation: None,
+            }]
+        );
     }
 }
