@@ -1206,8 +1206,7 @@ impl EvalContext {
                         return Ok(v);
                     }
                     ("JSON", "stringify") => {
-                        // `Value`'s Display is its compact JSON encoding.
-                        let s = args.first().unwrap_or(&Value::Null).to_string();
+                        let s = js_json(args.first().unwrap_or(&Value::Null));
                         self.charge_memory(s.len())?;
                         return Ok(Value::String(s));
                     }
@@ -1401,6 +1400,29 @@ fn format_js_value(v: &Value) -> String {
         // Script numbers are doubles, printed as JavaScript's `String(n)` prints them.
         Value::Number(n) => js_number_to_string(n.as_f64().unwrap_or_default()),
         Value::String(s) => s.clone(),
+        // An array or object is logged as `JSON.stringify` writes it, as the TS sandbox logs it.
+        other => js_json(other),
+    }
+}
+
+/// `JSON.stringify(v)` as JavaScript writes it: compact, with numbers written as `String(n)`
+/// writes them (`1e+21`, and a parsed `1.0` as `1`, where serde_json writes `1e21` and `1.0`).
+/// Strings are escaped as serde_json escapes them, which is how JavaScript escapes them;
+/// object keys come in the map's (sorted) order.
+fn js_json(v: &Value) -> String {
+    match v {
+        Value::Number(n) => js_number_to_string(n.as_f64().unwrap_or_default()),
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(js_json).collect();
+            format!("[{}]", items.join(","))
+        }
+        Value::Object(map) => {
+            let members: Vec<String> = map
+                .iter()
+                .map(|(key, value)| format!("{}:{}", Value::from(key.as_str()), js_json(value)))
+                .collect();
+            format!("{{{}}}", members.join(","))
+        }
         other => other.to_string(),
     }
 }
@@ -1667,6 +1689,32 @@ mod tests {
         assert_eq!(res.script_error, None);
         assert_eq!(res.log_messages, ["1.5e-7 1e+21 -1e+21 0 0.000001 100"]);
         assert_eq!(res.result, Some(json!("1.5e-7 1e+21")));
+    }
+
+    #[tokio::test]
+    async fn json_stringify_and_logged_objects_write_numbers_as_javascript_does() {
+        // Node logs `[1e+21,2] {"n":0}` and returns
+        // {"a":1e+21,"b":1.5e-7,"c":1,"d":[0.5,2,9500000000000000000],"e":12345678901234567000}.
+        let res = run(r#"
+            const big = 1000000 * 1000000 * 1000000 * 1000;
+            console.log([big, JSON.parse("2.0")], { n: 0 * -1 });
+            return JSON.stringify({
+                a: big,
+                b: 0.00000015,
+                c: JSON.parse("1.0"),
+                d: [0.5, 2, 9500000 * 1000000 * 1000000],
+                e: JSON.parse("12345678901234567890")
+            });
+        "#)
+        .await;
+        assert_eq!(res.script_error, None);
+        assert_eq!(res.log_messages, [r#"[1e+21,2] {"n":0}"#]);
+        assert_eq!(
+            res.result,
+            Some(json!(
+                r#"{"a":1e+21,"b":1.5e-7,"c":1,"d":[0.5,2,9500000000000000000],"e":12345678901234567000}"#
+            ))
+        );
     }
 
     #[tokio::test]
