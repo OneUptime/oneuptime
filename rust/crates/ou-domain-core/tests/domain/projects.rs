@@ -1118,12 +1118,24 @@ async fn invite_suggestions_offer_each_address_once() -> TestResult {
         json!({ "data": [{ "email": "new@acme.test", "name": "Nina New", "userId": null }], "count": 1 })
     );
 
-    fx.post("/api/team-member/invite-suggestions")
-        .by_outsider()
+    // Any principal of the project asks, a project API key too, as in
+    // Node; a master admin outside it is not one.
+    let reply = fx
+        .post("/api/team-member/invite-suggestions")
+        .with_api_key()
         .json(json!({ "query": "acme" }))
         .send()
-        .await?
-        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
+        .await?;
+    assert_eq!(reply.json["count"], 3);
+    for call in [
+        fx.post("/api/team-member/invite-suggestions").by_outsider(),
+        fx.post("/api/team-member/invite-suggestions").by_master(),
+    ] {
+        call.json(json!({ "query": "acme" }))
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
+    }
     fx.post("/api/team-member/invite-suggestions-in-project/nope")
         .bearer(&fx.master)
         .send()
