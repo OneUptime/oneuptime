@@ -107,9 +107,7 @@ impl Parser {
 
     fn bump(&mut self) -> TokenKind {
         let tok = self.peek().clone();
-        if self.pos < self.tokens.len() {
-            self.pos += 1;
-        }
+        self.pos = (self.pos + 1).min(self.tokens.len());
         tok
     }
 

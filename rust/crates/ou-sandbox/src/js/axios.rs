@@ -200,7 +200,7 @@ fn decode_utf8(body: &[u8]) -> String {
 pub fn response_config(
     method: &str,
     config: Option<&Map<String, Value>>,
-    url: &str,
+    url: &Url,
     sanitized: &SanitizedAxiosConfig,
 ) -> JsValue {
     let method = if method == "request" {
@@ -215,10 +215,7 @@ pub fn response_config(
     };
     let mut fields = BTreeMap::new();
     fields.insert("method".to_string(), JsValue::string(method));
-    fields.insert(
-        "url".to_string(),
-        JsValue::string(Url::parse(url).map_or_else(|_| url.to_string(), String::from)),
-    );
+    fields.insert("url".to_string(), JsValue::string(url.to_string()));
     fields.insert(
         "maxContentLength".to_string(),
         JsValue::Number(sanitized.max_content_length as f64),

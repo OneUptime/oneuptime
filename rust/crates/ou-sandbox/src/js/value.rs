@@ -239,9 +239,7 @@ pub fn number_to_js_string(n: f64) -> String {
             } else {
                 // The digit below is odd, so not 9: adding one carries nowhere.
                 let mut above = below.as_bytes().to_vec();
-                if let Some(last) = above.last_mut() {
-                    *last += 1;
-                }
+                above.iter_mut().rev().take(1).for_each(|last| *last += 1);
                 String::from_utf8_lossy(&above).into_owned()
             };
         }
@@ -697,14 +695,7 @@ impl JsValue {
             Self::Object(map) => map
                 .iter()
                 .filter(|(_, item)| item.may_hold_a_function())
-                .find_map(|(key, item)| {
-                    let place = if path.is_empty() {
-                        key.clone()
-                    } else {
-                        format!("{path}.{key}")
-                    };
-                    at(place, item)
-                }),
+                .find_map(|(key, item)| at(format!("{path}.{key}"), item)),
             _ => None,
         }
     }

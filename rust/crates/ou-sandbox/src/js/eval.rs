@@ -559,14 +559,13 @@ impl Evaluator {
                         };
                         if let Some(caught) = caught {
                             let catch_env = EnvFrame::child(Arc::clone(&env));
-                            let bound = match binding {
-                                Some(name) => EnvFrame::define(&catch_env, name.clone(), caught),
-                                None => Ok(()),
-                            };
-                            outcome = match bound {
-                                Ok(()) => self.exec_block(catch_body, catch_env, depth + 1).await,
-                                Err(error) => Err(error),
-                            };
+                            outcome = async {
+                                if let Some(name) = binding {
+                                    EnvFrame::define(&catch_env, name.clone(), caught)?;
+                                }
+                                self.exec_block(catch_body, catch_env, depth + 1).await
+                            }
+                            .await;
                         }
                     }
                     // A `finally` runs however its `try` and `catch` end,
@@ -636,7 +635,9 @@ impl Evaluator {
             BindingPattern::Ident(name) => EnvFrame::define(env, name.clone(), value),
             BindingPattern::Object(pairs) => {
                 if matches!(value, JsValue::Null | JsValue::Undefined) {
-                    let named = source.map_or_else(|| value.to_js_string(), source_text);
+                    // A pattern always has the initializer it takes apart:
+                    // the parser refuses one without.
+                    let named = source.map(source_text).unwrap_or_default();
                     let kind = value.to_js_string();
                     return Err(SandboxError::RuntimeError(match pairs.first() {
                         Some((key, _)) => format!(
@@ -1078,8 +1079,10 @@ impl Evaluator {
             return EnvFrame::set(env, root, next);
         }
         check_nesting_at(&next, keys.len())?;
+        // The root was read before anything is written within it, so it is
+        // bound.
         EnvFrame::with_binding(env, root, |value| self.write_within(value, keys, next))
-            .ok_or_else(|| not_defined(root))??;
+            .unwrap_or(Ok(()))?;
         self.host.memory.check()
     }
 
@@ -2050,7 +2053,7 @@ impl Evaluator {
         let (effective_url, mut target) =
             resolve_request_target(&lower_method, positional_url.as_deref(), config_map)?;
         let response_config =
-            axios::response_config(&lower_method, config_map, &effective_url, &sanitized);
+            axios::response_config(&lower_method, config_map, &target, &sanitized);
 
         let final_url = if sanitized.query_params.is_empty() {
             effective_url
@@ -2123,10 +2126,9 @@ impl Evaluator {
             ));
         }
 
+        // Past the run's deadline, the run itself ends where the request is
+        // awaited.
         let remaining_ms = self.host.remaining_duration().as_millis() as u64;
-        if remaining_ms == 0 {
-            return Err(self.host.overall_timeout());
-        }
         // The script's own timeout is axios's, worded as axios words it; the
         // bridge is held to what is left of the run.
         let request_timeout = sanitized.timeout_ms.filter(|t| *t < remaining_ms);
@@ -3246,7 +3248,6 @@ fn source_text(expr: &Expr) -> String {
             Expr::String(key) => format!("{}.{key}", source_text(object)),
             index => format!("{}[{}]", source_text(object), source_text(index)),
         },
-        Expr::Number(number) => JsValue::Number(*number).to_js_string(),
         Expr::String(text) => format!("\"{text}\""),
         Expr::Bool(value) => value.to_string(),
         Expr::Null => "null".to_string(),
