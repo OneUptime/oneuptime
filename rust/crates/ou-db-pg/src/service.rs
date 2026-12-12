@@ -127,21 +127,50 @@ pub struct PgDriverErrorInfo {
     pub constraint: Option<String>,
 }
 
-/// Translates Postgres SQLSTATE `23503`, `23505`, and `22P02` into actionable 400 `DbError`s
-/// while NEVER echoing conflicting column values from `DETAIL`.
+/// Translates Postgres SQLSTATE `23503`, `23505` and `22P02` into the actionable 400s Node's
+/// `PostgresErrorTranslator.ts` answers with, word for word, and `57014` into a query timeout.
+/// The values Postgres names in `DETAIL` are never read or echoed: they are another row's data.
+/// Anything else, a refusal Node leaves as it is included, stays a server error.
 #[derive(Debug, Clone, Copy)]
 pub struct PostgresErrorTranslator;
 
+const FOREIGN_KEY_VIOLATION: &str = "23503";
+const UNIQUE_VIOLATION: &str = "23505";
+const INVALID_TEXT_REPRESENTATION: &str = "22P02";
+const QUERY_CANCELED: &str = "57014";
+
+/// How Postgres begins the 22P02 it raises for a value it cannot read as a uuid.
+const INVALID_UUID_MESSAGE_START: &str = "invalid input syntax for type uuid";
+
+/// The values records pick from that are archived rather than deleted, with the name a
+/// person reads (`ARCHIVABLE_VALUES` in `Common/Utils/ArchivableValues.ts`).
+const ARCHIVABLE_VALUES: &[(&str, &str)] = &[
+    ("IncidentState", "incident state"),
+    ("IncidentSeverity", "incident severity"),
+    ("AlertState", "alert state"),
+    ("AlertSeverity", "alert severity"),
+    ("MonitorStatus", "monitor status"),
+    ("ScheduledMaintenanceState", "scheduled maintenance state"),
+    ("Label", "label"),
+    ("IncidentRole", "incident role"),
+    ("IncidentPostmortemStatus", "postmortem status"),
+    ("SecurityCaseStatus", "security case status"),
+    ("SecurityCasePriority", "security case priority"),
+];
+
 impl PostgresErrorTranslator {
-    /// Translates `PgDriverErrorInfo` for `table_name` into a structured `DbError`.
+    /// Translates `PgDriverErrorInfo` for a write or read of `table_name`'s service.
     pub fn translate(info: &PgDriverErrorInfo, table_name: Option<&str>) -> DbError {
-        match info.code.as_deref() {
-            Some("23503") => Self::translate_fk(info, table_name),
-            Some("23505") => Self::translate_unique(info),
-            Some("22P02") => Self::translate_invalid_text(info),
-            Some("57014") => DbError::QueryTimeout("Database query timed out.".to_string()),
-            _ => DbError::Database(info.message.clone()),
-        }
+        let translated = match info.code.as_deref() {
+            Some(FOREIGN_KEY_VIOLATION) => Self::translate_fk(info, table_name),
+            Some(UNIQUE_VIOLATION) => Self::translate_unique(info),
+            Some(INVALID_TEXT_REPRESENTATION) => Self::translate_invalid_uuid(info),
+            Some(QUERY_CANCELED) => Some(DbError::QueryTimeout(
+                "Database query timed out.".to_string(),
+            )),
+            _ => None,
+        };
+        translated.unwrap_or_else(|| DbError::Database(info.message.clone()))
     }
 
     /// Translates a `sqlx::Error` into `DbError`.
@@ -163,96 +192,226 @@ impl PostgresErrorTranslator {
         DbError::Database(err.to_string())
     }
 
-    fn translate_fk(info: &PgDriverErrorInfo, table_name: Option<&str>) -> DbError {
-        if info.message.starts_with("update or delete on table \"") {
-            let target = table_name.unwrap_or("record");
-            return DbError::BadData(format!(
-                "This {target} cannot be deleted because other records still reference it."
-            ));
+    fn translate_fk(info: &PgDriverErrorInfo, table_name: Option<&str>) -> Option<DbError> {
+        let detail = info.detail.as_deref().unwrap_or("");
+
+        // A DELETE a row still referring to the row refused:
+        //   Key (_id)=(...) is still referenced from table "MonitorStatusTimeline".
+        if detail.contains("is still referenced from table") {
+            let referencing = table_name_from_detail(detail)
+                .or(info.table.as_deref())
+                .unwrap_or("");
+            if let Some(refusal) = Self::value_delete_refusal(info, referencing, table_name) {
+                return Some(DbError::BadData(refusal));
+            }
+            return Some(DbError::BadData(if referencing.is_empty() {
+                "This item cannot be deleted because other records still reference it. Please delete those records first, and then try again.".to_string()
+            } else {
+                format!(
+                    "This item cannot be deleted because {} records still reference it. Please delete those records first, and then try again.",
+                    humanize_table_name(referencing)
+                )
+            }));
         }
-        let target = info
-            .detail
-            .as_deref()
-            .and_then(extract_missing_fk_table)
-            .unwrap_or("referenced");
-        DbError::BadData(format!(
-            "The referenced {target} record does not exist or has been deleted."
+
+        // An INSERT or UPDATE naming a row that is not there:
+        //   Key (monitorStatusId)=(...) is not present in table "MonitorStatus".
+        if detail.contains("is not present in table") {
+            return Some(DbError::BadData(match table_name_from_detail(detail) {
+                Some(referenced) => format!(
+                    "This request references {} that does not exist. Please check the request and try again.",
+                    humanize_table_name(referenced)
+                ),
+                None => "This request references an item that does not exist. Please check the request and try again.".to_string(),
+            }));
+        }
+        None
+    }
+
+    /// A delete of a value records pick from (a severity, a state, a label) that rows still
+    /// have, said with what to do instead. Only for a row of the service's own table, never
+    /// one a delete of something else reached by cascade.
+    fn value_delete_refusal(
+        info: &PgDriverErrorInfo,
+        referencing: &str,
+        own_table: Option<&str>,
+    ) -> Option<String> {
+        let own_table = own_table?;
+        let (deleted, _) = info
+            .message
+            .strip_prefix("update or delete on table \"")?
+            .split_once('"')?;
+        if deleted != own_table {
+            return None;
+        }
+        let (_, singular) = ARCHIVABLE_VALUES
+            .iter()
+            .find(|(table, _)| *table == own_table)?;
+        let holders = if referencing.is_empty() {
+            "other records".to_string()
+        } else {
+            format!("{} records", humanize_table_name(referencing))
+        };
+        Some(format!(
+            "This {singular} can't be deleted while {holders} still have it. Archive it instead: nobody can pick it again, and everything that has it keeps it."
         ))
     }
 
-    fn translate_unique(info: &PgDriverErrorInfo) -> DbError {
-        let key_columns = info
-            .detail
-            .as_deref()
-            .map(extract_unique_key_columns)
-            .unwrap_or_default();
-
-        let is_name_col = key_columns.iter().any(|c| {
-            let lower = c.to_ascii_lowercase();
-            lower == "name" || lower == "slug"
-        });
-
-        if is_name_col {
-            DbError::NameTaken {
-                message: "A record with this name already exists. Please choose a different name."
-                    .to_string(),
-                key_columns,
-                constraint: info.constraint.clone(),
-            }
-        } else {
-            let field_desc = if key_columns.is_empty() {
-                "value".to_string()
-            } else {
-                key_columns.join(", ")
-            };
-            DbError::ValueTaken {
+    /// An INSERT or UPDATE colliding with an existing row: `Key ("twilioAccountSID")=(AC1)
+    /// already exists.` The columns go into the message, as they tell the reader which field
+    /// to change; the values never do.
+    fn translate_unique(info: &PgDriverErrorInfo) -> Option<DbError> {
+        let detail = info.detail.as_deref().unwrap_or("");
+        if !detail.contains("already exists") {
+            return None;
+        }
+        let key_columns = column_names_from_detail(detail);
+        let subject = match info.table.as_deref().filter(|t| !t.is_empty()) {
+            Some(table) => format!("A {}", humanize_table_name(table)),
+            None => "A record".to_string(),
+        };
+        let constraint = info.constraint.clone();
+        if key_columns.is_empty() {
+            return Some(DbError::ValueTaken {
                 message: format!(
-                    "A record with the same {field_desc} already exists. Please use a unique value."
+                    "{subject} with these values already exists. Please use different values and try again."
                 ),
                 key_columns,
-                constraint: info.constraint.clone(),
+                constraint,
                 field: None,
-            }
+            });
         }
+        let fields = key_columns
+            .iter()
+            .map(|c| humanize_column_name(c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let message = if key_columns.len() == 1 {
+            format!("{subject} with this {fields} already exists. Please use a different value and try again.")
+        } else {
+            format!("{subject} with the same {fields} already exists. Please use different values and try again.")
+        };
+        // An index holding a record's name: the name is taken (NameTakenException).
+        if key_columns.iter().any(|c| c == "name") {
+            return Some(DbError::NameTaken {
+                message,
+                key_columns,
+                constraint,
+            });
+        }
+        // Any other value, naming the field when the index holds one beside the project.
+        let mut value_columns = key_columns.iter().filter(|c| *c != "projectId");
+        let field = match (value_columns.next(), value_columns.next()) {
+            (Some(only), None) => Some(only.clone()),
+            _ => None,
+        };
+        Some(DbError::ValueTaken {
+            message,
+            key_columns,
+            constraint,
+            field,
+        })
     }
 
-    fn translate_invalid_text(info: &PgDriverErrorInfo) -> DbError {
-        if info
-            .message
-            .to_ascii_lowercase()
-            .starts_with("invalid input syntax for type uuid")
-        {
-            return DbError::BadData(format!(
-                "Invalid ID format. Expected a UUID such as {EXAMPLE_UUID}."
-            ));
-        }
-        DbError::Database(info.message.clone())
+    /// A value Postgres could not read as a uuid; any other 22P02 is left as it is.
+    fn translate_invalid_uuid(info: &PgDriverErrorInfo) -> Option<DbError> {
+        info.message.starts_with(INVALID_UUID_MESSAGE_START).then(|| {
+            DbError::BadData(format!(
+                "An ID in this request is not valid. An ID is a UUID, such as \"{EXAMPLE_UUID}\". Please check the IDs in the request and try again."
+            ))
+        })
     }
 }
 
-fn extract_unique_key_columns(detail: &str) -> Vec<String> {
-    // Parses Postgres DETAIL: `Key ("projectId", "name")=(...) already exists.`
-    // Stops strictly at the first `)=` so values are NEVER read or echoed.
-    let Some(start_idx) = detail.find("Key (") else {
+/// The table a foreign-key `DETAIL` names: `... in table "DockerHost".` (the first
+/// `table "<name>"` in it, as Node's `/table "([^"]+)"/` reads it).
+fn table_name_from_detail(detail: &str) -> Option<&str> {
+    detail.match_indices("table \"").find_map(|(at, marker)| {
+        let (name, _) = detail[at + marker.len()..].split_once('"')?;
+        (!name.is_empty()).then_some(name)
+    })
+}
+
+/// The columns of a unique `DETAIL`, read up to the `)=` that ends them so the values after
+/// it are never read: `Key ("projectId", name)=(...)` gives `["projectId", "name"]`.
+/// Postgres quotes an identifier only when it needs to, so both forms turn up.
+fn column_names_from_detail(detail: &str) -> Vec<String> {
+    let Some(rest) = detail.strip_prefix("Key (") else {
         return Vec::new();
     };
-    let rest = &detail[start_idx + 5..];
-    let Some(end_idx) = rest.find(")=") else {
+    let Some(end) = rest.find(')') else {
         return Vec::new();
     };
-    rest[..end_idx]
+    if !rest[end..].starts_with(")=") {
+        return Vec::new();
+    }
+    rest[..end]
         .split(',')
-        .map(|part| part.trim().trim_matches('"').to_string())
-        .filter(|s| !s.is_empty())
+        .map(|column| {
+            let column = column.trim();
+            column
+                .strip_prefix('"')
+                .and_then(|c| c.strip_suffix('"'))
+                .unwrap_or(column)
+                .to_string()
+        })
+        .filter(|column| !column.is_empty())
         .collect()
 }
 
-fn extract_missing_fk_table(detail: &str) -> Option<&str> {
-    let marker = "is not present in table \"";
-    let start = detail.find(marker)? + marker.len();
-    let rest = &detail[start..];
-    let end = rest.find('"')?;
-    Some(&rest[..end])
+/// `"MonitorStatusTimeline"` -> `"Monitor Status Timeline"`, `"AIAgent"` -> `"AI Agent"`
+/// (`humanizeTableName`).
+fn humanize_table_name(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut spaced = String::with_capacity(name.len() + 8);
+    for (i, &ch) in chars.iter().enumerate() {
+        if i > 0
+            && ch.is_ascii_uppercase()
+            && (chars[i - 1].is_ascii_lowercase() || chars[i - 1].is_ascii_digit())
+        {
+            spaced.push(' ');
+        }
+        spaced.push(ch);
+    }
+    split_capital_runs_before_words(&spaced).trim().to_string()
+}
+
+/// `"twilioAccountSID"` -> `"Twilio Account SID"` (`humanizeColumnName`).
+fn humanize_column_name(name: &str) -> String {
+    let humanized = humanize_table_name(name);
+    let mut chars = humanized.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => humanized,
+    }
+}
+
+/// Splits a run of capitals from the capitalised word that follows it, `"AIAgent"` ->
+/// `"AI Agent"`, leaving a run that ends a word whole (`splitCapitalRunsBeforeWords`).
+fn split_capital_runs_before_words(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 4);
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_uppercase() {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && chars[i].is_ascii_uppercase() {
+            i += 1;
+        }
+        let run: String = chars[start..i].iter().collect();
+        if i - start >= 2 && chars.get(i).is_some_and(char::is_ascii_lowercase) {
+            out.push_str(&run[..run.len() - 1]);
+            out.push(' ');
+            out.push_str(&run[run.len() - 1..]);
+        } else {
+            out.push_str(&run);
+        }
+    }
+    out
 }
 
 // ============================================================================
@@ -3848,6 +4007,325 @@ mod tests {
     const L1: &str = "77777777-7777-4777-8777-777777777777";
     const L2: &str = "88888888-8888-4888-8888-888888888888";
 
+    fn driver_error(
+        code: &str,
+        message: &str,
+        table: Option<&str>,
+        detail: &str,
+    ) -> PgDriverErrorInfo {
+        PgDriverErrorInfo {
+            code: Some(code.to_string()),
+            message: message.to_string(),
+            detail: Some(detail.to_string()).filter(|d| !d.is_empty()),
+            table: table.map(ToString::to_string),
+            constraint: None,
+        }
+    }
+
+    /// The vectors of Node's PostgresErrorTranslator.test.ts, said word for word.
+    #[test]
+    fn postgres_refusals_are_said_as_node_says_them() {
+        let said = |info: &PgDriverErrorInfo, table: Option<&str>| {
+            let err = PostgresErrorTranslator::translate(info, table);
+            (err.http_status(), err.to_string())
+        };
+        let monitor_status_delete = driver_error(
+            "23503",
+            "update or delete on table \"MonitorStatus\" violates foreign key constraint \"FK_574feb4161c5216c2c7ee0faaf8\" on table \"MonitorStatusTimeline\"",
+            Some("MonitorStatusTimeline"),
+            "Key (_id)=(cfc2f04f-79cb-4344-8c54-dafe5e3a290c) is still referenced from table \"MonitorStatusTimeline\".",
+        );
+        let general = "This item cannot be deleted because Monitor Status Timeline records still reference it. Please delete those records first, and then try again.";
+        assert_eq!(
+            said(&monitor_status_delete, None),
+            (400, general.to_string())
+        );
+        // Its own service's delete of a value records pick from: archive it instead.
+        assert_eq!(
+            said(&monitor_status_delete, Some("MonitorStatus")).1,
+            "This monitor status can't be deleted while Monitor Status Timeline records still have it. Archive it instead: nobody can pick it again, and everything that has it keeps it."
+        );
+        // The same refusal reached from another table (a project's delete) keeps the words.
+        assert_eq!(said(&monitor_status_delete, Some("Project")).1, general);
+        let severity_delete = driver_error(
+            "23503",
+            "update or delete on table \"IncidentSeverity\" violates foreign key constraint \"FK_1c\" on table \"Incident\"",
+            Some("Incident"),
+            "Key (_id)=(cfc2f04f-79cb-4344-8c54-dafe5e3a290c) is still referenced from table \"Incident\".",
+        );
+        assert_eq!(
+            said(&severity_delete, Some("IncidentSeverity")).1,
+            "This incident severity can't be deleted while Incident records still have it. Archive it instead: nobody can pick it again, and everything that has it keeps it."
+        );
+        let incident_words = "This item cannot be deleted because Incident records still reference it. Please delete those records first, and then try again.";
+        // A table that holds no value, or a message that names no table, keeps the words.
+        let monitor_delete = PgDriverErrorInfo {
+            message: "update or delete on table \"Monitor\" violates foreign key constraint \"FK_x\" on table \"Incident\"".to_string(),
+            ..severity_delete.clone()
+        };
+        assert_eq!(said(&monitor_delete, Some("Monitor")).1, incident_words);
+        let unnamed = PgDriverErrorInfo {
+            message: "violates foreign key constraint".to_string(),
+            ..severity_delete.clone()
+        };
+        assert_eq!(said(&unnamed, Some("IncidentSeverity")).1, incident_words);
+        let unclosed = PgDriverErrorInfo {
+            message: "update or delete on table \"IncidentSeverity".to_string(),
+            ..severity_delete.clone()
+        };
+        assert_eq!(said(&unclosed, Some("IncidentSeverity")).1, incident_words);
+        // The detail names no table: the error's table, or no table at all.
+        let from_error_table = driver_error(
+            "23503",
+            "m",
+            Some("IncidentNote"),
+            "Key (_id)=(x) is still referenced from table \"\".",
+        );
+        assert!(said(&from_error_table, None)
+            .1
+            .contains("because Incident Note records"));
+        let no_table = driver_error(
+            "23503",
+            "update or delete on table \"Label\" violates",
+            None,
+            "Key (_id)=(x) is still referenced from table",
+        );
+        assert_eq!(
+            said(&no_table, None).1,
+            "This item cannot be deleted because other records still reference it. Please delete those records first, and then try again."
+        );
+        assert_eq!(
+            said(&no_table, Some("Label")).1,
+            "This label can't be deleted while other records still have it. Archive it instead: nobody can pick it again, and everything that has it keeps it."
+        );
+        // An insert naming a row that is not there.
+        let missing = driver_error(
+            "23503",
+            "insert violates foreign key constraint",
+            Some("MonitorStatusTimeline"),
+            "Key (monitorStatusId)=(cfc2f04f-79cb-4344-8c54-dafe5e3a290c) is not present in table \"MonitorStatus\".",
+        );
+        assert_eq!(
+            said(&missing, None),
+            (400, "This request references Monitor Status that does not exist. Please check the request and try again.".to_string())
+        );
+        let missing_unnamed =
+            driver_error("23503", "m", None, "Key (x)=(y) is not present in table");
+        assert_eq!(
+            said(&missing_unnamed, None).1,
+            "This request references an item that does not exist. Please check the request and try again."
+        );
+        // A detail never seen before, or none, is left as it is: a server error.
+        let odd = driver_error(
+            "23503",
+            "foreign key",
+            Some("MonitorStatusTimeline"),
+            "something we have not seen before",
+        );
+        assert_eq!(said(&odd, None), (500, "foreign key".to_string()));
+
+        // Unique violations: the columns, humanized, and never the values.
+        let twilio = driver_error(
+            "23505",
+            "duplicate key value violates unique constraint \"UQ_0886139eac04ad49627e446d477\"",
+            Some("ProjectCallSMSConfig"),
+            "Key (\"twilioAccountSID\")=(AC-redacted-sid-that-must-not-leak) already exists.",
+        );
+        let err = PostgresErrorTranslator::translate(&twilio, None);
+        assert_eq!(
+            err.to_string(),
+            "A Project Call SMS Config with this Twilio Account SID already exists. Please use a different value and try again."
+        );
+        assert!(
+            matches!(&err, DbError::ValueTaken { field: Some(f), .. } if f == "twilioAccountSID")
+        );
+        let slug = driver_error(
+            "23505",
+            "duplicate",
+            Some("Project"),
+            "Key (slug)=(acme) already exists.",
+        );
+        assert_eq!(
+            said(&slug, None).1,
+            "A Project with this Slug already exists. Please use a different value and try again."
+        );
+        let pair = driver_error(
+            "23505",
+            "duplicate",
+            Some("NetworkInterface"),
+            "Key (\"networkDeviceId\", \"interfaceIndex\")=(a, 1) already exists.",
+        );
+        let err = PostgresErrorTranslator::translate(&pair, None);
+        assert_eq!(
+            err.to_string(),
+            "A Network Interface with the same Network Device Id, Interface Index already exists. Please use different values and try again."
+        );
+        assert!(
+            matches!(&err, DbError::ValueTaken { field: None, key_columns, .. } if key_columns.len() == 2)
+        );
+        let no_table = driver_error(
+            "23505",
+            "duplicate",
+            None,
+            "Key (\"twilioAccountSID\")=(AC123) already exists.",
+        );
+        assert_eq!(
+            said(&no_table, None).1,
+            "A record with this Twilio Account SID already exists. Please use a different value and try again."
+        );
+        let unseen = driver_error(
+            "23505",
+            "duplicate",
+            Some("Project"),
+            "some shape of detail we have not seen already exists.",
+        );
+        assert_eq!(
+            said(&unseen, None).1,
+            "A Project with these values already exists. Please use different values and try again."
+        );
+        let not_a_key = driver_error(
+            "23505",
+            "duplicate",
+            Some("Project"),
+            "Key (a, b) already exists.",
+        );
+        assert!(said(&not_a_key, None)
+            .1
+            .starts_with("A Project with these values"));
+        let unclosed_key = driver_error("23505", "duplicate", Some(""), "Key (a already exists.");
+        assert!(said(&unclosed_key, None)
+            .1
+            .starts_with("A record with these values"));
+        let no_detail = driver_error(
+            "23505",
+            "duplicate key value violates unique constraint",
+            Some("Project"),
+            "",
+        );
+        assert_eq!(
+            said(&no_detail, None),
+            (
+                500,
+                "duplicate key value violates unique constraint".to_string()
+            )
+        );
+        // An index holding a name, beside the project: the name is taken.
+        let mut docker = driver_error(
+            "23505",
+            "duplicate key value violates unique constraint \"IDX_40b32e922dac4f79635e71494e\"",
+            Some("DockerSwarmCluster"),
+            "Key (\"projectId\", name)=(p, secret-name) already exists.",
+        );
+        docker.constraint = Some("IDX_40b32e922dac4f79635e71494e".to_string());
+        let err = PostgresErrorTranslator::translate(&docker, None);
+        assert_eq!(
+            err,
+            DbError::NameTaken {
+                message: "A Docker Swarm Cluster with the same Project Id, Name already exists. Please use different values and try again.".to_string(),
+                key_columns: vec!["projectId".to_string(), "name".to_string()],
+                constraint: Some("IDX_40b32e922dac4f79635e71494e".to_string()),
+            }
+        );
+        // A value beside the project names its field.
+        let domain = driver_error(
+            "23505",
+            "duplicate",
+            Some("StatusPageDomain"),
+            "Key (\"projectId\", \"fullDomain\")=(p, d) already exists.",
+        );
+        assert!(matches!(
+            PostgresErrorTranslator::translate(&domain, None),
+            DbError::ValueTaken { field: Some(f), .. } if f == "fullDomain"
+        ));
+
+        // A value Postgres could not read as a uuid; any other 22P02 stays as it is.
+        let uuid = driver_error(
+            "22P02",
+            "invalid input syntax for type uuid: \"[object Object]\"",
+            None,
+            "",
+        );
+        assert_eq!(
+            said(&uuid, None),
+            (400, format!("An ID in this request is not valid. An ID is a UUID, such as \"{EXAMPLE_UUID}\". Please check the IDs in the request and try again."))
+        );
+        let integer = driver_error(
+            "22P02",
+            "invalid input syntax for type integer: \"x\"",
+            None,
+            "",
+        );
+        assert_eq!(said(&integer, None).0, 500);
+        // A not-null violation, or no code at all, is left as it is.
+        let not_null = driver_error(
+            "23502",
+            "null value in column \"name\" violates not-null constraint",
+            Some("Project"),
+            "Failing row contains (null).",
+        );
+        assert_eq!(said(&not_null, None).0, 500);
+        let no_code = PgDriverErrorInfo {
+            code: None,
+            message: "boom".to_string(),
+            ..PgDriverErrorInfo::default()
+        };
+        assert_eq!(said(&no_code, None), (500, "boom".to_string()));
+        assert_eq!(
+            said(
+                &driver_error(
+                    "57014",
+                    "canceling statement due to statement timeout",
+                    None,
+                    ""
+                ),
+                None
+            )
+            .0,
+            504
+        );
+    }
+
+    #[test]
+    fn table_and_column_names_read_as_words() {
+        for (name, words) in [
+            ("MonitorStatusTimeline", "Monitor Status Timeline"),
+            ("AIAgent", "AI Agent"),
+            ("OIDCProvider", "OIDC Provider"),
+            ("StatusPageSMTPConfig", "Status Page SMTP Config"),
+            ("IP", "IP"),
+            ("AaBC", "Aa BC"),
+            ("S3Bucket", "S3 Bucket"),
+            ("", ""),
+        ] {
+            assert_eq!(humanize_table_name(name), words, "{name}");
+        }
+        assert_eq!(
+            humanize_column_name("twilioAccountSID"),
+            "Twilio Account SID"
+        );
+        assert_eq!(humanize_column_name("projectId"), "Project Id");
+        assert_eq!(humanize_column_name("éclair"), "Éclair");
+        assert_eq!(humanize_column_name(""), "");
+        assert_eq!(split_capital_runs_before_words("APIKey"), "API Key");
+        assert_eq!(
+            column_names_from_detail("Key (a, \"b\")=(1, 2) already exists."),
+            ["a", "b"]
+        );
+        assert_eq!(
+            column_names_from_detail("Key (\")=(1) already exists."),
+            ["\""]
+        );
+        assert_eq!(
+            column_names_from_detail("Key ()=() already exists."),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            table_name_from_detail("in table \"\" and in table \"Second\"."),
+            Some("Second")
+        );
+        assert_eq!(table_name_from_detail("in table \"unclosed"), None);
+    }
+
     fn tenant_props(tenant: &str, perms: Vec<UserPermission>) -> InteractionProps {
         let mut p = InteractionProps::for_user(U1, Some(tenant));
         p.user_team_ids = vec![T1.to_string(), T2.to_string()];
@@ -4002,12 +4480,25 @@ mod tests {
                 message:
                     "update or delete on table \"IncidentSeverity\" violates foreign key constraint"
                         .into(),
+                detail: Some(
+                    "Key (_id)=(x) is still referenced from table \"IncidentNote\".".into(),
+                ),
+                ..PgDriverErrorInfo::default()
+            },
+            Some("Incident"),
+        );
+        assert_eq!(fk_del.http_status(), 400);
+        assert!(fk_del.to_string().contains("still reference it"));
+        // Without the DETAIL that says so, Node leaves the refusal as it is.
+        let fk_bare = PostgresErrorTranslator::translate(
+            &PgDriverErrorInfo {
+                code: Some("23503".into()),
+                message: "update or delete on table \"IncidentSeverity\" violates".into(),
                 ..PgDriverErrorInfo::default()
             },
             Some("IncidentSeverity"),
         );
-        assert_eq!(fk_del.http_status(), 400);
-        assert!(fk_del.to_string().contains("still reference it"));
+        assert_eq!(fk_bare.http_status(), 500);
 
         let fk_ins = PostgresErrorTranslator::translate(
             &PgDriverErrorInfo {

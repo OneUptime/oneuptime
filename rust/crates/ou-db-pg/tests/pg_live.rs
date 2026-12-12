@@ -9,6 +9,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
 const NO_PROJECT: &str = "99999999-9999-4999-8999-999999999999";
+const MONITOR_STATUS: &str = "66666666-6666-4666-8666-666666666666";
 
 const INSERT_SERVICE: &str = "INSERT INTO \"Service\" (_id, version, \"projectId\", name, slug) \
      VALUES ($1::uuid, 1, $2::uuid, $3, $4)";
@@ -78,6 +79,10 @@ async fn a_refused_write_is_told_by_the_key_postgres_names() -> TestResult {
         constraint.as_deref(),
         Some("IDX_80cd6d06b0ab8fbce9fea6d3bc")
     );
+    assert_eq!(
+        taken.to_string(),
+        "A Service with the same Project Id, Name already exists. Please use different values and try again."
+    );
 
     // A service of a project that is not there names the table it is missing from.
     let missing = refusal(
@@ -92,6 +97,48 @@ async fn a_refused_write_is_told_by_the_key_postgres_names() -> TestResult {
         "Service",
     )
     .await?;
-    assert!(missing.to_string().contains("Project"), "{missing}");
+    assert_eq!(
+        missing.to_string(),
+        "This request references Project that does not exist. Please check the request and try again."
+    );
+
+    // A monitor status a template still changes monitors to: archive it instead, when the
+    // status's own service deletes it; the general words when another delete reached it.
+    sqlx::query(
+        "INSERT INTO \"MonitorStatus\" (_id, version, \"projectId\", name, slug, color, priority) \
+         VALUES ($1::uuid, 1, $2::uuid, 'Degraded', 'degraded', '#ffaa00', 2)",
+    )
+    .bind(MONITOR_STATUS)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO \"ScheduledMaintenanceTemplate\" \
+         (_id, version, \"projectId\", title, slug, \"templateName\", \"changeMonitorStatusToId\") \
+         VALUES ($1::uuid, 1, $2::uuid, 'Upgrade', 'upgrade', 'Upgrade', $3::uuid)",
+    )
+    .bind("55555555-5555-4555-8555-555555555555")
+    .bind(PROJECT)
+    .bind(MONITOR_STATUS)
+    .execute(&pool)
+    .await?;
+    let delete = "DELETE FROM \"MonitorStatus\" WHERE _id = $1::uuid";
+    let own = refusal(&pool, delete, &[MONITOR_STATUS], "MonitorStatus").await?;
+    assert_eq!(
+        own.to_string(),
+        "This monitor status can't be deleted while Scheduled Maintenance Template records still have it. Archive it instead: nobody can pick it again, and everything that has it keeps it."
+    );
+    let reached = refusal(&pool, delete, &[MONITOR_STATUS], "Project").await?;
+    assert_eq!(
+        reached.to_string(),
+        "This item cannot be deleted because Scheduled Maintenance Template records still reference it. Please delete those records first, and then try again."
+    );
+
+    // A value Postgres cannot read as a uuid.
+    let bad_id = refusal(&pool, delete, &["not-a-uuid"], "MonitorStatus").await?;
+    assert_eq!(bad_id.http_status(), 400);
+    assert!(bad_id
+        .to_string()
+        .starts_with("An ID in this request is not valid."));
     Ok(())
 }

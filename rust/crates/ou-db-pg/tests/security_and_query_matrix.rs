@@ -486,7 +486,8 @@ async fn service_hooks_errors_replica_sticky_slug_utf8_and_unique_updates(
     assert!(utf8_slug.ends_with("-1234567890"));
     assert!(utf8_slug.len() <= 18);
 
-    // 2. PostgresErrorTranslator ValueTaken with no DETAIL key columns
+    // 2. PostgresErrorTranslator: a unique violation without the DETAIL that says which
+    // key was taken is left as it is, as Node leaves it.
     let uq_bare = PostgresErrorTranslator::translate(
         &PgDriverErrorInfo {
             code: Some("23505".into()),
@@ -496,7 +497,7 @@ async fn service_hooks_errors_replica_sticky_slug_utf8_and_unique_updates(
         },
         None,
     );
-    assert!(matches!(uq_bare, DbError::ValueTaken { .. }));
+    assert_eq!(uq_bare, DbError::Database("duplicate key".into()));
 
     // 3. ReadReplicaRouter::default & cross-user tenant-table stickiness
     let _ = ReadReplicaRouter::default();
@@ -1697,7 +1698,7 @@ fn service_helpers_slug_utf8_error_translator_list_changes_and_move_tiebreak(
         &PgDriverErrorInfo {
             code: Some("23505".to_string()),
             message: "duplicate".to_string(),
-            detail: Some("something else".to_string()),
+            detail: Some("something else already exists.".to_string()),
             table: None,
             constraint: None,
         },
@@ -1709,7 +1710,7 @@ fn service_helpers_slug_utf8_error_translator_list_changes_and_move_tiebreak(
         &PgDriverErrorInfo {
             code: Some("23505".to_string()),
             message: "duplicate".to_string(),
-            detail: Some("Key (name) missing eq".to_string()),
+            detail: Some("Key (name) already exists, missing eq".to_string()),
             table: None,
             constraint: None,
         },
