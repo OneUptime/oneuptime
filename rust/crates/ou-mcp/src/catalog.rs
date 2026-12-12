@@ -520,34 +520,58 @@ pub fn sanitize_tool_suffix(name: &str) -> String {
     out.trim_matches('_').to_string()
 }
 
-fn pg_column_json_schema(col: &PgColumnDescriptor) -> Value {
-    let ty = match col.column_type.unwrap_or(col.sql_type) {
+/// The JSON Schema type of a Postgres column, as `ModelSchema.ts` types it: from Common's
+/// `TableColumnType` value as ou-schema-ir holds it (`"Positive Number"`, not the enum key
+/// `PositiveNumber`) or, for a column without one, from its SQL type.
+fn pg_column_json_type(column_type: Option<&str>, sql_type: &str) -> &'static str {
+    match column_type.unwrap_or(sql_type) {
         "Boolean" | "bool" | "boolean" => "boolean",
-        "Number" | "PositiveNumber" | "Port" | "int4" | "int8" | "integer" | "bigint"
-        | "float8" | "numeric" | "double precision" => "number",
-        "JSON" | "jsonb" | "json" => "object",
-        "EntityArray" => "array",
+        "Small Number" | "Small Positive Number" | "smallint" | "int2" => "integer",
+        "Number"
+        | "Positive Number"
+        | "Big Number"
+        | "Big Positive Number"
+        | "Port"
+        | "int4"
+        | "int8"
+        | "integer"
+        | "bigint"
+        | "float8"
+        | "numeric"
+        | "decimal"
+        | "double precision" => "number",
+        "JSON" | "Monitor Steps" | "jsonb" | "json" => "object",
+        "Entity Array" => "array",
         _ => "string",
-    };
-    json!({ "type": ty })
+    }
+}
+
+fn pg_column_json_schema(col: &PgColumnDescriptor) -> Value {
+    json!({ "type": pg_column_json_type(col.column_type, col.sql_type) })
+}
+
+/// The JSON Schema type of a ClickHouse column, from Common's analytics `TableColumnType` value.
+/// Not from its ClickHouse type: ou-schema-ir records the arrays, maps and big numbers' as
+/// `String` (ExtractSchemaIR.ts matches the enum's keys, not its values), and a `Decimal` is a
+/// `Double`.
+fn ch_column_json_type(column_type: &str) -> &'static str {
+    match column_type {
+        "Number" | "Long Number" | "Big Number" | "Decimal" | "UInt8" | "UInt64" | "Port" => {
+            "number"
+        }
+        "Boolean" => "boolean",
+        "JSON" | "Map(String, String)" => "object",
+        "JSON Array"
+        | "Array of Text"
+        | "Array of Numbers"
+        | "Array of Big Numbers"
+        | "Array of Decimals" => "array",
+        _ => "string",
+    }
 }
 
 fn ch_column_json_schema(col: &ChColumnDescriptor) -> Value {
-    let ty = if col.clickhouse_type.contains("Int")
-        || col.clickhouse_type.contains("Float")
-        || col.clickhouse_type.contains("Decimal")
-    {
-        "number"
-    } else if col.clickhouse_type.contains("Bool") {
-        "boolean"
-    } else if col.clickhouse_type.contains("Array") {
-        "array"
-    } else if col.clickhouse_type.contains("Map") {
-        "object"
-    } else {
-        "string"
-    };
-    json!({ "type": ty })
+    json!({ "type": ch_column_json_type(col.column_type) })
 }
 
 fn is_column_readable(col: &PgColumnDescriptor) -> bool {
@@ -2000,5 +2024,74 @@ impl McpToolBackend for InMemoryMcpBackend {
             }
             McpOperation::Custom => Ok(json!({ "ok": true })),
         }
+    }
+}
+
+#[cfg(test)]
+mod column_type_tests {
+    use super::*;
+
+    #[test]
+    fn postgres_columns_are_typed_by_their_table_column_type_value() {
+        for (column_type, expected) in [
+            ("Boolean", "boolean"),
+            ("Small Number", "integer"),
+            ("Small Positive Number", "integer"),
+            ("Number", "number"),
+            ("Positive Number", "number"),
+            ("Big Number", "number"),
+            ("Big Positive Number", "number"),
+            ("JSON", "object"),
+            ("Monitor Steps", "object"),
+            ("Object ID", "string"),
+            ("Date", "string"),
+            ("Long Text", "string"),
+        ] {
+            assert_eq!(pg_column_json_type(Some(column_type), "varchar"), expected);
+        }
+        assert_eq!(pg_column_json_type(None, "int8"), "number");
+        assert_eq!(pg_column_json_type(None, "smallint"), "integer");
+        assert_eq!(pg_column_json_type(None, "jsonb"), "object");
+        assert_eq!(pg_column_json_type(Some("Entity Array"), "uuid"), "array");
+    }
+
+    #[test]
+    fn clickhouse_columns_are_typed_by_their_table_column_type_value() {
+        for (column_type, expected) in [
+            ("Number", "number"),
+            ("Long Number", "number"),
+            ("Big Number", "number"),
+            ("Decimal", "number"),
+            ("UInt64", "number"),
+            ("Boolean", "boolean"),
+            ("JSON", "object"),
+            ("Map(String, String)", "object"),
+            ("JSON Array", "array"),
+            ("Array of Text", "array"),
+            ("Array of Decimals", "array"),
+            ("DateTime64", "string"),
+            ("Object ID", "string"),
+        ] {
+            assert_eq!(ch_column_json_type(column_type), expected, "{column_type}");
+        }
+    }
+
+    #[test]
+    fn generated_tools_carry_the_column_types() {
+        let catalog = McpCatalog::build_from_schema_ir();
+        let logs = catalog.find_tool("list_logs").map(|t| &t.input_schema);
+        let filters = logs.map(|s| &s["properties"]["query"]["properties"]);
+        assert_eq!(
+            filters.map(|f| &f["attributes"]["type"]),
+            Some(&json!("object"))
+        );
+        assert_eq!(
+            filters.map(|f| &f["attributeKeys"]["type"]),
+            Some(&json!("array"))
+        );
+        assert_eq!(
+            filters.map(|f| &f["droppedAttributesCount"]["type"]),
+            Some(&json!("number"))
+        );
     }
 }

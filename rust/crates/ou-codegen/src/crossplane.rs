@@ -2,10 +2,10 @@
 //! `config/zz_references.go`, `config/zz_server_owned.go`, pinned `go.mod`, 10-step Upjet
 //! build pipeline manifest, and Upjet minor-locked pin checker (`#13757`).
 
+use crate::files::{read_directory, FilesError, GeneratedFiles};
 use crate::terraform::{discover_terraform_models, TerraformCodegenError, TERRAFORM_GO_MODULE};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 use thiserror::Error;
 
@@ -114,58 +114,38 @@ pub struct GeneratedCrossplaneProvider {
 }
 
 impl GeneratedCrossplaneProvider {
+    /// The provider's file tree: the hand-written files under `static_files_dir` (if given and
+    /// present), with the generated files over them.
+    pub fn file_tree(
+        &self,
+        static_files_dir: Option<&Path>,
+    ) -> Result<GeneratedFiles, CrossplaneCodegenError> {
+        let mut tree = static_files_dir
+            .map(read_directory)
+            .transpose()?
+            .unwrap_or_default();
+        for (path, content) in &self.files {
+            tree.insert(path.clone(), content.clone());
+        }
+        Ok(tree)
+    }
+
     /// Writes all generated files deterministically to `output_dir`, copying any `static_files_dir`
-    /// contents in sorted relative path order first.
+    /// contents first (a generated file wins over a static one of the same path).
     pub fn write_to_dir(
         &self,
         output_dir: &Path,
         static_files_dir: Option<&Path>,
     ) -> Result<(), CrossplaneCodegenError> {
-        if let Some(src_root) = static_files_dir {
-            if src_root.exists() {
-                copy_dir_sorted(src_root, src_root, output_dir)?;
-            }
-        }
-        for (rel, content) in &self.files {
-            let full = output_dir.join(rel);
-            if let Some(parent) = full.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| CrossplaneCodegenError::Io(e.to_string()))?;
-            }
-            fs::write(&full, content.as_bytes())
-                .map_err(|e| CrossplaneCodegenError::Io(e.to_string()))?;
-        }
+        self.file_tree(static_files_dir)?.write_to(output_dir)?;
         Ok(())
     }
 }
 
-fn copy_dir_sorted(
-    root: &Path,
-    current: &Path,
-    dst_root: &Path,
-) -> Result<(), CrossplaneCodegenError> {
-    let mut entries: Vec<_> = fs::read_dir(current)
-        .map_err(|e| CrossplaneCodegenError::Io(e.to_string()))?
-        .filter_map(Result::ok)
-        .collect();
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let path = entry.path();
-        if path.is_dir() {
-            copy_dir_sorted(root, &path, dst_root)?;
-        } else if path.is_file() {
-            let rel = path
-                .strip_prefix(root)
-                .map_err(|e| CrossplaneCodegenError::Io(e.to_string()))?;
-            let dst = dst_root.join(rel);
-            if let Some(parent) = dst.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| CrossplaneCodegenError::Io(e.to_string()))?;
-            }
-            fs::copy(&path, &dst).map_err(|e| CrossplaneCodegenError::Io(e.to_string()))?;
-        }
+impl From<FilesError> for CrossplaneCodegenError {
+    fn from(error: FilesError) -> Self {
+        Self::Io(error.to_string())
     }
-    Ok(())
 }
 
 /// Generates deterministic Crossplane Upjet v2 source files (`go.mod`, `config/zz_references.go`,
@@ -391,12 +371,18 @@ pub fn newest_compatible_release(
     versions: &[String],
     locked_major_minor: Option<(u64, u64)>,
 ) -> Option<String> {
+    newest_compatible(versions, locked_major_minor).map(SemVer::to_tag)
+}
+
+fn newest_compatible(
+    versions: &[String],
+    locked_major_minor: Option<(u64, u64)>,
+) -> Option<SemVer> {
     versions
         .iter()
         .filter_map(|v| SemVer::parse_stable(v))
         .filter(|sv| locked_major_minor.is_none_or(|(maj, min)| sv.major == maj && sv.minor == min))
         .max()
-        .map(SemVer::to_tag)
 }
 
 /// One outdated Crossplane pin identified by `find_stale_pins`.
@@ -439,17 +425,15 @@ pub fn find_stale_pins(
         } else {
             None
         };
-        if let Some(newest_str) = newest_compatible_release(avail, lock_pair) {
-            if let Some(newest_sv) = SemVer::parse_stable(&newest_str) {
-                if newest_sv > pinned_sv {
-                    stale.push(StalePin {
-                        module: module.clone(),
-                        pinned: pinned_str.clone(),
-                        newest_compatible: newest_str,
-                        minor_locked: is_locked,
-                    });
-                }
-            }
+        if let Some(newest) =
+            newest_compatible(avail, lock_pair).filter(|newest| *newest > pinned_sv)
+        {
+            stale.push(StalePin {
+                module: module.clone(),
+                pinned: pinned_str.clone(),
+                newest_compatible: newest.to_tag(),
+                minor_locked: is_locked,
+            });
         }
     }
     stale
@@ -475,4 +459,265 @@ pub fn render_stale_pins_markdown(stale: &[StalePin]) -> String {
         ));
     }
     md
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::openapi::{generate_openapi_spec, OpenApiBuildOptions};
+    use tempfile::tempdir;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn provider() -> GeneratedCrossplaneProvider {
+        GeneratedCrossplaneProvider {
+            files: BTreeMap::from([
+                ("go.mod".to_string(), "module generated\n".to_string()),
+                (
+                    "config/zz_references.go".to_string(),
+                    "package config\n".to_string(),
+                ),
+            ]),
+            reference_resource_count: 0,
+            server_owned_resource_count: 0,
+        }
+    }
+
+    #[test]
+    fn the_file_tree_lays_generated_files_over_the_static_ones() -> TestResult {
+        let static_dir = tempfile::tempdir()?;
+        std::fs::create_dir_all(static_dir.path().join("hack"))?;
+        std::fs::write(
+            static_dir.path().join("hack/boilerplate.go.txt"),
+            "// boilerplate\n",
+        )?;
+        std::fs::write(static_dir.path().join("go.mod"), "module static\n")?;
+
+        let tree = provider().file_tree(Some(static_dir.path()))?;
+        assert_eq!(
+            tree.files().keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "config/zz_references.go",
+                "go.mod",
+                "hack/boilerplate.go.txt"
+            ]
+        );
+        assert_eq!(tree.get_text("go.mod"), Some("module generated\n"));
+
+        // No static files (or none there): only the generated ones.
+        assert_eq!(provider().file_tree(None)?.len(), 2);
+        assert_eq!(
+            provider()
+                .file_tree(Some(&static_dir.path().join("missing")))?
+                .len(),
+            2
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_provider_that_cannot_be_written_reports_an_io_error() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let blocker = dir.path().join("provider");
+        std::fs::write(&blocker, "a file, not a directory")?;
+        let err = provider()
+            .write_to_dir(&blocker, None)
+            .err()
+            .ok_or("expected an error")?;
+        assert!(
+            matches!(&err, CrossplaneCodegenError::Io(message) if message.contains("provider")),
+            "{err}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn go_mod_requires_are_read_from_blocks_single_lines_and_comments() {
+        let go_mod = "module example\n\
+            \n\
+            require github.com/single/line v1.0.0 // indirect\n\
+            require (\n\
+            \tgithub.com/in/block v2.3.4\n\
+            \tgithub.com/no/version\n\
+            \t// only a comment\n\
+            )\n\
+            replace github.com/in/block => ../block\n";
+        assert_eq!(
+            parse_go_mod_requires(go_mod),
+            BTreeMap::from([
+                ("github.com/in/block".to_string(), "v2.3.4".to_string()),
+                ("github.com/single/line".to_string(), "v1.0.0".to_string()),
+            ])
+        );
+        // `require` with a module but no version is no requirement.
+        assert!(parse_go_mod_requires("require github.com/no/version\n").is_empty());
+    }
+
+    #[test]
+    fn stable_versions_have_exactly_three_numeric_parts() {
+        assert_eq!(
+            SemVer::parse_stable(" v1.2.3 "),
+            Some(SemVer {
+                major: 1,
+                minor: 2,
+                patch: 3
+            })
+        );
+        for unstable in ["v1.2.3.4", "v1.2", "1.2.3", "v1.2.x", "v1.2.3+incompatible"] {
+            assert_eq!(SemVer::parse_stable(unstable), None, "{unstable}");
+        }
+    }
+
+    #[test]
+    fn pins_that_cannot_be_compared_or_are_newest_are_not_stale() {
+        let pinned = BTreeMap::from([
+            // Not a stable version: nothing to compare with.
+            (
+                "github.com/pseudo".to_string(),
+                "v0.0.0-20260101-abc".to_string(),
+            ),
+            // No releases known.
+            ("github.com/unknown".to_string(), "v1.0.0".to_string()),
+            // Already the newest.
+            ("github.com/current".to_string(), "v1.4.0".to_string()),
+            // A k8s.io module Upjet does not require: locked to its own minor.
+            ("k8s.io/kube-openapi".to_string(), "v0.35.1".to_string()),
+        ]);
+        let available = BTreeMap::from([
+            ("github.com/pseudo".to_string(), vec!["v1.0.0".to_string()]),
+            (
+                "github.com/current".to_string(),
+                vec!["v1.3.9".to_string(), "v1.4.0".to_string()],
+            ),
+            (
+                "k8s.io/kube-openapi".to_string(),
+                vec!["v0.35.2".to_string(), "v0.36.0".to_string()],
+            ),
+        ]);
+        let stale = find_stale_pins(&pinned, &BTreeMap::new(), &available);
+        assert_eq!(
+            stale,
+            vec![StalePin {
+                module: "k8s.io/kube-openapi".to_string(),
+                pinned: "v0.35.1".to_string(),
+                newest_compatible: "v0.35.2".to_string(),
+                minor_locked: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn crossplane_upjet_generation_determinism_and_minor_locked_pin_checker() -> TestResult {
+        assert_eq!(UPJET_PIPELINE_STEPS.len(), 10);
+
+        let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+        let cp_opts = CrossplaneGenerateOptions::default();
+        let cp_a = generate_crossplane_provider(&spec.document, &cp_opts)?;
+        let cp_b = generate_crossplane_provider(&spec.document, &cp_opts)?;
+        assert_eq!(cp_a.files, cp_b.files);
+        assert!(cp_a.reference_resource_count > 10);
+        assert!(cp_a.server_owned_resource_count > 10);
+
+        let go_mod = cp_a.files.get("go.mod").ok_or("missing go.mod")?;
+        assert!(go_mod.contains(UPJET_MODULE));
+        assert!(go_mod.contains(UPJET_VERSION));
+        assert!(go_mod.contains(K8S_PIN_VERSION));
+        assert!(go_mod.contains("tool ("));
+        assert!(go_mod.contains("replace ("));
+
+        let zz_refs = cp_a
+            .files
+            .get("config/zz_references.go")
+            .ok_or("missing zz_references.go")?;
+        assert!(zz_refs.contains("var generatedReferences"));
+        let zz_so = cp_a
+            .files
+            .get("config/zz_server_owned.go")
+            .ok_or("missing zz_server_owned.go")?;
+        assert!(zz_so.contains("var generatedServerOwned"));
+        assert!(zz_so.contains("var generatedSharedUpdateOnly"));
+
+        // Write to temp dir with static files copied in sorted order
+        let static_src = tempdir()?;
+        std::fs::create_dir_all(static_src.path().join("hack"))?;
+        std::fs::write(
+            static_src.path().join("hack/boilerplate.go.txt"),
+            "// Apache 2.0\n",
+        )?;
+        let out_dir = tempdir()?;
+        cp_a.write_to_dir(out_dir.path(), Some(static_src.path()))?;
+        assert!(out_dir.path().join("hack/boilerplate.go.txt").is_file());
+        assert!(out_dir.path().join("config/zz_references.go").is_file());
+
+        // Pin checker: minor-locked policy for MOVES_WITH_UPJET & k8s.io/* vs unlocked latest stable!
+        assert!(SemVer::parse_stable("v1.2.3").is_some());
+        assert!(SemVer::parse_stable("v1.2.3-rc.1").is_none());
+        assert_eq!(
+            newest_compatible_release(
+                &[
+                    "v0.35.9".to_string(),
+                    "v0.35.12".to_string(),
+                    "v0.36.0".to_string(),
+                    "v0.35.13-rc.1".to_string()
+                ],
+                Some((0, 35))
+            )
+            .as_deref(),
+            Some("v0.35.12")
+        );
+
+        let parsed_mod = parse_go_mod_requires(go_mod);
+        assert_eq!(
+            parsed_mod.get(UPJET_MODULE).map(String::as_str),
+            Some(UPJET_VERSION)
+        );
+
+        let upjet_requires = BTreeMap::from([
+            ("k8s.io/api".to_string(), "v0.35.0".to_string()),
+            (
+                "github.com/crossplane/crossplane-runtime/v2".to_string(),
+                "v2.0.0".to_string(),
+            ),
+        ]);
+        let pinned = BTreeMap::from([
+            ("k8s.io/api".to_string(), "v0.35.10".to_string()),
+            (UPJET_MODULE.to_string(), "v2.5.1".to_string()),
+        ]);
+        let available = BTreeMap::from([
+            (
+                "k8s.io/api".to_string(),
+                vec![
+                    "v0.35.10".to_string(),
+                    "v0.35.11".to_string(),
+                    "v0.36.0".to_string(), // Must NOT jump to 0.36.0 because minor-locked to Upjet 0.35!
+                ],
+            ),
+            (
+                UPJET_MODULE.to_string(),
+                vec!["v2.5.1".to_string(), "v2.6.0".to_string()],
+            ),
+        ]);
+        let stale = find_stale_pins(&pinned, &upjet_requires, &available);
+        assert_eq!(stale.len(), 2);
+        let k8s_stale = stale
+            .iter()
+            .find(|s| s.module == "k8s.io/api")
+            .ok_or("k8s stale")?;
+        assert_eq!(k8s_stale.newest_compatible, "v0.35.11");
+        assert!(k8s_stale.minor_locked);
+
+        let upjet_stale = stale
+            .iter()
+            .find(|s| s.module == UPJET_MODULE)
+            .ok_or("upjet stale")?;
+        assert_eq!(upjet_stale.newest_compatible, "v2.6.0");
+        assert!(!upjet_stale.minor_locked);
+
+        let md = render_stale_pins_markdown(&stale);
+        assert!(md.contains("minor-locked to Upjet"));
+        assert!(md.contains("latest stable"));
+        assert!(render_stale_pins_markdown(&[]).contains("up to date"));
+
+        Ok(())
+    }
 }

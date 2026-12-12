@@ -11,6 +11,8 @@ on:
       - "rust/**"
       - "Scripts/RustCodegen/**"
       - "Clickhouse/config.d/cluster.xml"
+      # The SDK's models are `oneuptime generate ts-sdk`'s output, checked below.
+      - "packages/SDK/**"
       - "docker-compose.rust.yml"
       - ".github/workflows/rust.yml"
   schedule:
@@ -165,6 +167,22 @@ jobs:
       - name: Run the tests with coverage (cargo-llvm-cov nextest)
         working-directory: rust
         run: cargo llvm-cov nextest --workspace --all-features --no-fail-fast --summary-only
+
+      # The generated code the repository commits - the TypeScript SDK's
+      # models in packages/SDK/src/generated - must be what the generator
+      # writes from ou-schema-ir now: a model changed without running
+      # `oneuptime generate ts-sdk` fails here, naming the first stale file.
+      # The OpenAPI spec, the Terraform and Crossplane providers and the MCP
+      # tool schemas are generated where they are used and not committed
+      # (.gitignore), so --check says so and skips them. The binary is the
+      # one the step above built; it runs when a test has failed too, as it
+      # checks something else.
+      - name: The committed generated code is what oneuptime generate writes
+        if: ${{ !cancelled() }}
+        working-directory: rust
+        env:
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/generate-%p.profraw
+        run: target/llvm-cov-target/debug/oneuptime generate all --check
 
       # What `oneuptime migrate` makes of an empty database is what the Node
       # release's migrate job makes of one (rust/crates/ou-db-pg/baseline), so

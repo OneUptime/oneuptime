@@ -3,9 +3,9 @@
 //! resource/data-source collision detection, reproducible GoReleaser/registry
 //! manifests, and pure Apache-2.0 LICENSE stripping (`#13757`).
 
+use crate::files::{FilesError, GeneratedFiles};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 use thiserror::Error;
 
@@ -119,7 +119,7 @@ pub fn to_snake_case(input: &str) -> String {
 /// Converts snake_case to exported Go PascalCase identifier.
 pub fn to_go_pascal(snake: &str) -> String {
     let mut out = String::new();
-    for part in snake.split('_').filter(|p| !p.is_empty()) {
+    for part in snake.split('_') {
         let mut chars = part.chars();
         if let Some(first) = chars.next() {
             out.push(first.to_ascii_uppercase());
@@ -260,28 +260,19 @@ pub fn discover_terraform_models(
             })
             .unwrap_or_default();
 
-        // Collect all attribute names in deterministic BTreeSet order
-        let mut all_keys = BTreeSet::new();
-        for m in [read_props, create_props, update_props, created_props]
+        // Every attribute, in name order, described by the first schema that has it: Create,
+        // then Read, then Created, then Update (a later `extend` overrides an earlier one).
+        let mut all_props: BTreeMap<String, &serde_json::Value> = BTreeMap::new();
+        for m in [update_props, created_props, read_props, create_props]
             .into_iter()
             .flatten()
         {
-            for k in m.keys() {
-                all_keys.insert(k.clone());
-            }
+            all_props.extend(m.iter().map(|(k, v)| (k.clone(), v)));
         }
 
         let mut attributes = Vec::new();
         let mut has_writable_non_id = false;
-        for api_name in all_keys {
-            let prop = create_props
-                .and_then(|m| m.get(&api_name))
-                .or_else(|| read_props.and_then(|m| m.get(&api_name)))
-                .or_else(|| created_props.and_then(|m| m.get(&api_name)))
-                .or_else(|| update_props.and_then(|m| m.get(&api_name)));
-            let Some(prop) = prop else {
-                continue;
-            };
+        for (api_name, prop) in all_props {
             let tf_attr_name = if api_name == "_id" {
                 "id".to_string()
             } else {
@@ -475,17 +466,25 @@ pub struct GeneratedTerraformProvider {
 }
 
 impl GeneratedTerraformProvider {
+    /// The provider's file tree.
+    pub fn file_tree(&self) -> GeneratedFiles {
+        let mut tree = GeneratedFiles::new();
+        for (path, content) in &self.files {
+            tree.insert(path.clone(), content.clone());
+        }
+        tree
+    }
+
     /// Writes all generated files deterministically to `output_dir`.
     pub fn write_to_dir(&self, output_dir: &Path) -> Result<(), TerraformCodegenError> {
-        for (rel, content) in &self.files {
-            let full = output_dir.join(rel);
-            if let Some(parent) = full.parent() {
-                fs::create_dir_all(parent).map_err(|e| TerraformCodegenError::Io(e.to_string()))?;
-            }
-            fs::write(&full, content.as_bytes())
-                .map_err(|e| TerraformCodegenError::Io(e.to_string()))?;
-        }
+        self.file_tree().write_to(output_dir)?;
         Ok(())
+    }
+}
+
+impl From<FilesError> for TerraformCodegenError {
+    fn from(error: FilesError) -> Self {
+        Self::Io(error.to_string())
     }
 }
 
@@ -540,13 +539,11 @@ pub fn generate_terraform_provider(
             let rel = format!("{PROVIDER_PACKAGE_DIR}/{shard}/{file_name}");
             *shard_sizes.entry(shard.clone()).or_insert(0) += go_code.len();
             files.insert(rel, go_code);
-            if let Some(list) = shard_resources.get_mut(&shard) {
-                list.push((
-                    resource_count,
-                    format!("New{}Resource", to_go_pascal(&model.tf_name)),
-                    model.former_name.clone(),
-                ));
-            }
+            shard_resources.entry(shard).or_default().push((
+                resource_count,
+                format!("New{}Resource", to_go_pascal(&model.tf_name)),
+                model.former_name.clone(),
+            ));
             files.insert(
                 format!("docs/resources/{}.md", model.tf_name),
                 render_doc_markdown(model, true),
@@ -561,13 +558,11 @@ pub fn generate_terraform_provider(
             let rel = format!("{PROVIDER_PACKAGE_DIR}/{shard}/{file_name}");
             *shard_sizes.entry(shard.clone()).or_insert(0) += go_code.len();
             files.insert(rel, go_code);
-            if let Some(list) = shard_data_sources.get_mut(&shard) {
-                list.push((
-                    data_source_count,
-                    format!("New{}DataSource", to_go_pascal(&model.tf_name)),
-                    model.former_name.clone(),
-                ));
-            }
+            shard_data_sources.entry(shard).or_default().push((
+                data_source_count,
+                format!("New{}DataSource", to_go_pascal(&model.tf_name)),
+                model.former_name.clone(),
+            ));
             files.insert(
                 format!("docs/data-sources/{}.md", model.tf_name),
                 render_doc_markdown(model, false),
@@ -814,4 +809,280 @@ fn render_terraform_main_go() -> String {
 
 fn render_terraform_makefile() -> String {
     "default: build\n\nbuild:\n\tCGO_ENABLED=0 go build -trimpath -o terraform-provider-oneuptime .\n\ntest:\n\tgo test ./...\n".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::openapi::{generate_openapi_spec, OpenApiBuildOptions};
+    use serde_json::json;
+    use tempfile::tempdir;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A spec with one managed model, one telemetry model and the oddities discovery skips.
+    fn synthetic_spec() -> serde_json::Value {
+        json!({
+            "tags": [
+                { "name": "NoTable" },
+                { "name": "Widget", "x-oneuptime-table": "Widget", "x-former-names": ["Gadget Thing"] },
+                { "name": "WidgetLog", "x-oneuptime-table": "WidgetLog", "x-oneuptime-telemetry": true },
+                { "name": "Gizmo", "x-oneuptime-table": "Gizmo" }
+            ],
+            "paths": {
+                "/api/broken": "not an operations object",
+                "/api/widget/get-list": { "post": { "tags": ["Widget"] } },
+                "/api/widget-log": { "post": { "tags": ["WidgetLog"] } },
+                "/api/widget-log/count": { "post": { "tags": ["WidgetLog"] } }
+            },
+            "components": { "schemas": {
+                "Widget": { "properties": {
+                    "_id": { "$ref": "#/components/schemas/Base__id" },
+                    "name": { "type": "string" },
+                    "tags": { "type": ["array", "null"], "items": { "type": "string" } }
+                }},
+                "WidgetCreateSchema": { "required": ["name"], "properties": {
+                    "name": { "type": "string" },
+                    "size": {
+                        "type": "integer",
+                        "x-oneuptime-volatile": true,
+                        "x-oneuptime-changes-only-with": "sizeUnit"
+                    },
+                    "ownerId": { "type": "string", "x-oneuptime-relation": { "tableName": "User" } }
+                }},
+                "WidgetUpdateSchema": { "properties": {
+                    "name": { "type": "string" },
+                    "rotatedAt": { "type": "string", "x-oneuptime-server-owned": "shared" }
+                }},
+                "WidgetCreatedSchema": { "properties": {
+                    "secretKey": { "type": "string", "x-oneuptime-shown-once": true }
+                }},
+                "WidgetLog": { "properties": { "time": { "type": "string" } } },
+                "GizmoCreateSchema": { "properties": { "label": { "type": "string" } } }
+            }}
+        })
+    }
+
+    #[test]
+    fn names_convert_from_any_separator_and_licenses_fall_back_to_apache() {
+        assert_eq!(to_snake_case("Status Page-Domain"), "status_page_domain");
+        assert_eq!(to_snake_case("  APIKey - Name "), "api_key_name");
+        assert_eq!(to_go_pascal("a__b_"), "AB");
+        assert_eq!(to_go_pascal("_on_call"), "OnCall");
+        assert!(extract_pure_apache2_license("").starts_with("Apache License\nVersion 2.0"));
+        assert_eq!(
+            extract_pure_apache2_license("EE preamble\n\nApache License\n  text  "),
+            "Apache License\n  text\n"
+        );
+    }
+
+    #[test]
+    fn discovery_reads_every_schema_and_skips_what_is_no_model() -> TestResult {
+        assert!(discover_terraform_models(&json!({}), &BTreeMap::new())?.is_empty());
+
+        let models = discover_terraform_models(&synthetic_spec(), &BTreeMap::new())?;
+        assert_eq!(
+            models
+                .iter()
+                .map(|m| m.tf_name.as_str())
+                .collect::<Vec<_>>(),
+            ["gizmo", "widget", "widget_log"]
+        );
+        // Written but never read: a resource without a data source.
+        let gizmo = &models[0];
+        assert!(gizmo.has_resource && !gizmo.has_data_source);
+        assert_eq!(gizmo.api_base_path, "/api/gizmo");
+        let widget = &models[1];
+        assert_eq!(widget.api_base_path, "/api/widget");
+        assert_eq!(widget.former_name.as_deref(), Some("gadget_thing"));
+        assert!(widget.has_resource && widget.has_data_source && !widget.is_telemetry);
+        let attr = |name: &str| widget.attributes.iter().find(|a| a.tf_name == name);
+
+        let id = attr("id").ok_or("id")?;
+        assert!(id.computed && !id.optional && id.server_owned.as_deref() == Some("always"));
+        let name = attr("name").ok_or("name")?;
+        assert!(name.required && name.tf_type == "string");
+        let size = attr("size").ok_or("size")?;
+        assert_eq!(size.tf_type, "number");
+        assert!(size.volatile && size.optional);
+        assert_eq!(size.changes_only_with.as_deref(), Some("size_unit"));
+        assert_eq!(attr("tags").ok_or("tags")?.tf_type, "set_string");
+        assert_eq!(
+            attr("owner_id")
+                .ok_or("owner_id")?
+                .relation_target_table
+                .as_deref(),
+            Some("User")
+        );
+        // Only in the Update schema, server-owned on create: an update-only shared field.
+        let rotated = attr("rotated_at").ok_or("rotated_at")?;
+        assert!(rotated.shared_update_only && rotated.optional);
+        // Only in the Created schema: shown once, so sensitive and computed.
+        let secret = attr("secret_key").ok_or("secret_key")?;
+        assert!(secret.shown_once && secret.sensitive && secret.computed);
+
+        let log = &models[2];
+        assert!(log.is_telemetry && !log.has_resource && log.has_data_source);
+        assert_eq!(log.api_base_path, "/api/widget-log");
+        Ok(())
+    }
+
+    #[test]
+    fn a_small_provider_registers_its_models_and_legacy_aliases() -> TestResult {
+        let options = TerraformGenerateOptions::default();
+        assert_eq!(options.version, "18.8.0");
+        let provider = generate_terraform_provider(&synthetic_spec(), &options)?;
+        assert_eq!(
+            (provider.resource_count, provider.data_source_count),
+            (2, 2)
+        );
+        assert!(provider.files.contains_key("docs/resources/gizmo.md"));
+        assert!(!provider.files.contains_key("docs/data-sources/gizmo.md"));
+
+        let shard = shard_of("resource_widget.go");
+        let registrations = provider
+            .files
+            .get(&format!("{PROVIDER_PACKAGE_DIR}/{shard}/resources.go"))
+            .ok_or("resources.go")?;
+        assert!(registrations.contains("RegisterShardResource(1, NewWidgetResource)"));
+        assert!(registrations.contains("// Legacy alias: oneuptime_gadget_thing"));
+        // A shard with nothing registered is only its package clause.
+        let empty = shard_names()
+            .into_iter()
+            .find(|s| {
+                *s != shard_of("resource_widget.go")
+                    && *s != shard_of("resource_gizmo.go")
+                    && *s != shard_of("data_source_widget.go")
+                    && *s != shard_of("data_source_widget_log.go")
+            })
+            .ok_or("an empty shard")?;
+        assert_eq!(
+            provider
+                .files
+                .get(&format!("{PROVIDER_PACKAGE_DIR}/{empty}/resources.go"))
+                .map(String::as_str),
+            Some(
+                format!("// Code generated by ou-codegen; DO NOT EDIT.\npackage {empty}\n")
+                    .as_str()
+            )
+        );
+        assert_eq!(
+            provider.files.get("LICENSE").map(String::as_str),
+            Some(extract_pure_apache2_license("").as_str())
+        );
+        assert_eq!(provider.file_tree().len(), provider.files.len());
+
+        // Written out, or refused where a file stands in the way.
+        let dir = tempfile::tempdir()?;
+        provider.write_to_dir(dir.path())?;
+        assert!(dir.path().join("docs/resources/widget.md").is_file());
+        let blocker = dir.path().join("VERSION");
+        let err = provider
+            .write_to_dir(&blocker)
+            .err()
+            .ok_or("expected an error")?;
+        assert!(
+            matches!(&err, TerraformCodegenError::Io(message) if message.contains("VERSION")),
+            "{err}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn terraform_32_shard_fnv1a_determinism_collision_and_license_stripping() -> TestResult {
+        // 1. Exact FNV-1a 32-bit shard parity
+        assert_eq!(SHARD_COUNT, 32);
+        assert_eq!(shard_names().len(), 32);
+        assert_eq!(shard_name(7), "shard07");
+        // Standard FNV-1a-32 test vectors: "" -> 0x811c9dc5, "a" -> 0xe40c292c
+        assert_eq!(fnv1a32(""), 0x811c_9dc5);
+        assert_eq!(fnv1a32("a"), 0xe40c_292c);
+        let mon_path = generated_file_path("resource_monitor.go");
+        assert!(mon_path.starts_with("internal/provider/shard"));
+        assert_eq!(to_snake_case("StatusPageDomain"), "status_page_domain");
+        assert_eq!(to_snake_case("HTTPMethod"), "http_method");
+        assert_eq!(to_go_pascal("status_page_domain"), "StatusPageDomain");
+
+        // 2. Pure Apache-2.0 LICENSE stripping (drops ee/ preamble)
+        let root_lic =
+            "OneUptime Enterprise preamble (ee/)\n\nApache License\nVersion 2.0, January 2004\n";
+        let pure = extract_pure_apache2_license(root_lic);
+        assert!(pure.starts_with("Apache License"));
+        assert!(!pure.contains("Enterprise"));
+
+        // 3. Full Schema-IR -> OpenAPI -> 32-shard Terraform provider generation & byte-for-byte determinism
+        let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+        let tf_opts = TerraformGenerateOptions {
+            version: "18.8.0".to_string(),
+            root_license_text: root_lic.to_string(),
+            name_overrides: BTreeMap::new(),
+        };
+        let tf_a = generate_terraform_provider(&spec.document, &tf_opts)?;
+        let tf_b = generate_terraform_provider(&spec.document, &tf_opts)?;
+        assert_eq!(tf_a.files, tf_b.files);
+        assert!(tf_a.resource_count > 50);
+        assert!(tf_a.data_source_count >= tf_a.resource_count);
+        check_shard_sizes(&tf_a.shard_sizes)?;
+
+        // Verify all 32 shards blank-imported in internal/provider/all/all.go
+        let all_go = tf_a
+            .files
+            .get("internal/provider/all/all.go")
+            .ok_or("missing all.go")?;
+        for s in shard_names() {
+            assert!(
+                all_go.contains(&format!("/{s}\"")),
+                "missing shard {s} import"
+            );
+        }
+        let manifest = tf_a
+            .files
+            .get("terraform-registry-manifest.json")
+            .ok_or("missing manifest")?;
+        assert!(manifest.contains("\"6.0\""));
+        let goreleaser = tf_a
+            .files
+            .get(".goreleaser.yml")
+            .ok_or("missing goreleaser")?;
+        assert!(goreleaser.contains("CGO_ENABLED=0"));
+        assert!(goreleaser.contains("CommitDate"));
+        let version_file = tf_a.files.get("VERSION").ok_or("missing VERSION")?;
+        assert!(version_file.starts_with("18.8.0\n"));
+
+        // Write generated provider to temp directory
+        let dir = tempdir()?;
+        tf_a.write_to_dir(dir.path())?;
+        assert!(dir.path().join("internal/provider/all/all.go").is_file());
+        assert!(dir.path().join("go.mod").is_file());
+        assert!(dir.path().join("main.go").is_file());
+
+        // 4. Shard size guard rejects > 6 MiB
+        let mut oversized = BTreeMap::new();
+        oversized.insert("shard00".to_string(), MAX_SHARD_BYTES + 1);
+        assert!(matches!(
+            check_shard_sizes(&oversized),
+            Err(TerraformCodegenError::ShardTooLarge { .. })
+        ));
+
+        // 5. Resource name collision detection fails loudly!
+        let colliding_spec = json!({
+            "tags": [
+                { "name": "FooBar", "x-oneuptime-table": "FooBar" },
+                { "name": "Foo_Bar", "x-oneuptime-table": "Foo_Bar" }
+            ],
+            "paths": {},
+            "components": { "schemas": {} }
+        });
+        assert!(matches!(
+            discover_terraform_models(&colliding_spec, &BTreeMap::new()),
+            Err(TerraformCodegenError::NameCollision { .. })
+        ));
+
+        // Verify shard_of determinism
+        assert_eq!(
+            shard_of("resource_incident.go"),
+            shard_of("resource_incident.go")
+        );
+        Ok(())
+    }
 }

@@ -76,7 +76,7 @@ fixtures; `fluentd` and `fluent-bit` are example log shippers
   input to `app`.
 - **Clients** of the same API: the CLI (`packages/CLI`), the mobile app
   (`packages/MobileApp`), the Terraform provider
-  (`Scripts/TerraformProvider`).
+  (`Scripts/TerraformProvider`), the TypeScript SDK (`packages/SDK`).
 - **The Enterprise Edition** (`ee/`): SCIM provisioning for projects and status
   pages, audit logs, team compliance, admin health, and the license client
   and the license server.

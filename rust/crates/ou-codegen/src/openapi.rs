@@ -107,41 +107,47 @@ pub enum OpenApiError {
 // ============================================================================
 
 /// Query operator groups allowed per column logical type.
+///
+/// Column types are Common's `TableColumnType` values, as ou-schema-ir holds them (`"Object ID"`,
+/// `"Long Text"`, ...), not the enum's keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryOperatorFamily {
-    /// `IsNull`, `NotNull` (`MonitorSteps`, `File`, `Buffer`).
+    /// `IsNull`, `NotNull` (`Monitor Steps`, `File`, `Buffer`).
     Presence,
     /// `Presence` + `EqualTo`, `NotEqual`, `EqualToOrNull`.
     Common,
-    /// `Common` + `Includes` (`ObjectID`, `Email`, `Phone`, `HashedString`, `Slug`).
+    /// `Common` + `Includes` (`Object ID`, `Email`, `Phone`, `Hashed String`, `Slug`).
     Id,
-    /// `Id` + `Search` (`ShortText`, `LongText`, `VeryLongText`, `Name`, `Description`, `Domain`, `Markdown`).
+    /// `Id` + `Search` (`Text`, `Long Text`, `Very Long Text`, `Name`, `Description`, `Domain`,
+    /// `Markdown`).
     Text,
-    /// `Common` + `GreaterThan`, `LessThan`, `GreaterThanOrEqual`, `LessThanOrEqual`, `InBetween`.
+    /// `Common` + `GreaterThan`, `LessThan`, `GreaterThanOrEqual`, `LessThanOrEqual`, `InBetween`
+    /// (the numbers and `Date`).
     Range,
     /// `Text` + `Range` (`JSON`).
     Json,
-    /// `EqualTo`, `IsNull`, `NotNull`, `Includes` (explicitly NO `NotEqual`!).
+    /// `EqualTo`, `IsNull`, `NotNull`, `Includes` (explicitly NO `NotEqual`!) (`Entity Array`).
     EntityArray,
 }
 
 impl QueryOperatorFamily {
-    /// Classifies a logical `TableColumnType` string into its exact query operator family.
+    /// Classifies a `TableColumnType` value into its exact query operator family (a column
+    /// without one is text).
     pub fn for_column_type(column_type: Option<&str>) -> Self {
-        match column_type.unwrap_or("ShortText") {
-            "MonitorSteps" | "File" | "Buffer" => Self::Presence,
-            "ObjectID" | "Email" | "Phone" | "HashedString" | "Slug" => Self::Id,
-            "ShortText" | "LongText" | "VeryLongText" | "Name" | "Description" | "Domain"
+        match column_type.unwrap_or("Text") {
+            "Monitor Steps" | "File" | "Buffer" => Self::Presence,
+            "Object ID" | "Email" | "Phone" | "Hashed String" | "Slug" => Self::Id,
+            "Text" | "Long Text" | "Very Long Text" | "Name" | "Description" | "Domain"
             | "Markdown" => Self::Text,
             "Number"
-            | "PositiveNumber"
-            | "BigPositiveNumber"
-            | "BigNumber"
-            | "SmallPositiveNumber"
-            | "SmallNumber"
+            | "Positive Number"
+            | "Big Positive Number"
+            | "Big Number"
+            | "Small Positive Number"
+            | "Small Number"
             | "Date" => Self::Range,
             "JSON" => Self::Json,
-            "EntityArray" => Self::EntityArray,
+            "Entity Array" => Self::EntityArray,
             _ => Self::Common,
         }
     }
@@ -272,16 +278,40 @@ pub fn category_for_table(table_name: &str, is_telemetry: bool) -> &'static str 
 /// Deterministically compresses `data` with gzip (`mtime = 0`, Unix OS byte `3`, level 6),
 /// guaranteeing byte-for-byte identical output across platforms and runs.
 pub fn deterministic_gzip(data: &[u8]) -> Result<Vec<u8>, OpenApiError> {
+    gzip_into(Vec::new(), data)
+}
+
+fn encoding_error(error: impl std::fmt::Display) -> OpenApiError {
+    OpenApiError::Encoding(error.to_string())
+}
+
+/// `deterministic_gzip`, into `writer`.
+fn gzip_into<W: Write>(writer: W, data: &[u8]) -> Result<W, OpenApiError> {
     let mut encoder = GzBuilder::new()
         .mtime(0)
         .operating_system(3)
-        .write(Vec::new(), Compression::new(6));
-    encoder
-        .write_all(data)
-        .map_err(|e| OpenApiError::Encoding(e.to_string()))?;
-    encoder
-        .finish()
-        .map_err(|e| OpenApiError::Encoding(e.to_string()))
+        .write(writer, Compression::new(6));
+    encoder.write_all(data).map_err(encoding_error)?;
+    encoder.finish().map_err(encoding_error)
+}
+
+/// The bytes `gzip` decompresses to.
+fn gunzip(gzip: &[u8]) -> Result<Vec<u8>, OpenApiError> {
+    let mut raw = Vec::new();
+    GzDecoder::new(gzip)
+        .read_to_end(&mut raw)
+        .map_err(encoding_error)?;
+    Ok(raw)
+}
+
+/// `/api` and a model's CRUD path (which should, but need not, start with `/`): where BaseAPI
+/// and BaseAnalyticsAPI serve the model.
+fn api_base_path(raw_base: &str) -> String {
+    if raw_base.starts_with('/') {
+        format!("/api{raw_base}")
+    } else {
+        format!("/api/{raw_base}")
+    }
 }
 
 /// Computes lowercase SHA-256 hex digest of `bytes`.
@@ -368,7 +398,11 @@ const BASE_SHARED_COLUMNS: &[&str] = &[
     "lastModifiedByActorType",
 ];
 
-fn schema_type(version: OpenApiVersion, base_type: &str, nullable: bool) -> serde_json::Value {
+fn schema_type(
+    version: OpenApiVersion,
+    base_type: &str,
+    nullable: bool,
+) -> serde_json::Map<String, serde_json::Value> {
     let mut map = serde_json::Map::new();
     if nullable {
         match version {
@@ -389,7 +423,140 @@ fn schema_type(version: OpenApiVersion, base_type: &str, nullable: bool) -> serd
             serde_json::Value::String(base_type.to_string()),
         );
     }
-    serde_json::Value::Object(map)
+    map
+}
+
+/// The OpenAPI shape of a column: its JSON type, `format`, `x-oneuptime-type` and, for an
+/// array, the type and format of its items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColumnOpenApiType {
+    /// The JSON type (`string`, `number`, `integer`, `boolean`, `object`, `array`).
+    pub base_type: &'static str,
+    /// The `format` (`uuid`, `date-time`, `email`).
+    pub format: Option<&'static str>,
+    /// The `x-oneuptime-type` (`DateTime`, `Phone`, `MonitorSteps`, `Permission`).
+    pub oneuptime_type: Option<&'static str>,
+    /// For an array, its items' type and format.
+    pub items: Option<(&'static str, Option<&'static str>)>,
+}
+
+impl ColumnOpenApiType {
+    const fn of(base_type: &'static str) -> Self {
+        Self {
+            base_type,
+            format: None,
+            oneuptime_type: None,
+            items: None,
+        }
+    }
+
+    const fn formatted(base_type: &'static str, format: &'static str) -> Self {
+        Self {
+            format: Some(format),
+            ..Self::of(base_type)
+        }
+    }
+
+    const fn typed(base_type: &'static str, oneuptime_type: &'static str) -> Self {
+        Self {
+            oneuptime_type: Some(oneuptime_type),
+            ..Self::of(base_type)
+        }
+    }
+
+    const fn date_time() -> Self {
+        Self {
+            format: Some("date-time"),
+            oneuptime_type: Some("DateTime"),
+            ..Self::of("string")
+        }
+    }
+
+    const fn array_of(item_type: &'static str, item_format: Option<&'static str>) -> Self {
+        Self {
+            items: Some((item_type, item_format)),
+            ..Self::of("array")
+        }
+    }
+
+    /// The column's schema object (`nullable` as `version` writes it).
+    pub fn schema(
+        self,
+        version: OpenApiVersion,
+        nullable: bool,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        let mut obj = schema_type(version, self.base_type, nullable);
+        if let Some((item_type, item_format)) = self.items {
+            let mut items = serde_json::Map::new();
+            items.insert("type".to_string(), serde_json::json!(item_type));
+            if let Some(format) = item_format {
+                items.insert("format".to_string(), serde_json::json!(format));
+            }
+            obj.insert("items".to_string(), serde_json::Value::Object(items));
+        }
+        if let Some(format) = self.format {
+            obj.insert("format".to_string(), serde_json::json!(format));
+        }
+        if let Some(oneuptime_type) = self.oneuptime_type {
+            obj.insert(
+                "x-oneuptime-type".to_string(),
+                serde_json::json!(oneuptime_type),
+            );
+        }
+        obj
+    }
+}
+
+/// The OpenAPI shape of a Postgres column, from Common's `TableColumnType` value (as ou-schema-ir
+/// holds it) or, for a column without one, its SQL type. As `ModelSchema.ts` types them: the
+/// small numbers are integers, the other numbers numbers.
+pub fn pg_column_openapi_type(column_type: Option<&str>, sql_type: &str) -> ColumnOpenApiType {
+    match column_type.unwrap_or(sql_type) {
+        "Object ID" | "uuid" => ColumnOpenApiType::formatted("string", "uuid"),
+        "Boolean" | "bool" | "boolean" => ColumnOpenApiType::of("boolean"),
+        "Small Number" | "Small Positive Number" | "smallint" | "int2" => {
+            ColumnOpenApiType::of("integer")
+        }
+        "Number"
+        | "Positive Number"
+        | "Big Number"
+        | "Big Positive Number"
+        | "int4"
+        | "integer"
+        | "int8"
+        | "bigint"
+        | "numeric"
+        | "decimal"
+        | "float8" => ColumnOpenApiType::of("number"),
+        "Date" | "timestamptz" => ColumnOpenApiType::date_time(),
+        "Email" => ColumnOpenApiType::formatted("string", "email"),
+        "Phone" => ColumnOpenApiType::typed("string", "Phone"),
+        "Monitor Steps" => ColumnOpenApiType::typed("object", "MonitorSteps"),
+        "Permission" => ColumnOpenApiType::typed("string", "Permission"),
+        "JSON" | "jsonb" => ColumnOpenApiType::of("object"),
+        "Entity Array" => ColumnOpenApiType::array_of("string", Some("uuid")),
+        _ => ColumnOpenApiType::of("string"),
+    }
+}
+
+/// The OpenAPI shape of a ClickHouse column, from Common's analytics `TableColumnType` value (as
+/// ou-schema-ir holds it), as `AnalyticsModelSchema.ts` types them.
+pub fn ch_column_openapi_type(column_type: &str) -> ColumnOpenApiType {
+    match column_type {
+        "Object ID" => ColumnOpenApiType::formatted("string", "uuid"),
+        "Number" | "Long Number" | "Big Number" | "Decimal" | "UInt8" | "UInt64" => {
+            ColumnOpenApiType::of("number")
+        }
+        "Boolean" => ColumnOpenApiType::of("boolean"),
+        "Date" | "DateTime64" => ColumnOpenApiType::date_time(),
+        "JSON" | "Map(String, String)" => ColumnOpenApiType::of("object"),
+        "JSON Array" => ColumnOpenApiType::array_of("object", None),
+        "Array of Numbers" | "Array of Decimals" | "Array of Big Numbers" => {
+            ColumnOpenApiType::array_of("number", None)
+        }
+        "Array of Text" => ColumnOpenApiType::array_of("string", None),
+        _ => ColumnOpenApiType::of("string"),
+    }
 }
 
 fn pg_column_schema(
@@ -404,51 +571,8 @@ fn pg_column_schema(
         });
     }
 
-    let (base_type, fmt_opt, ou_type) = match col.column_type.unwrap_or(col.sql_type) {
-        "ObjectID" | "uuid" => ("string", Some("uuid"), None),
-        "Boolean" | "bool" | "boolean" => ("boolean", None, None),
-        "Number"
-        | "PositiveNumber"
-        | "BigPositiveNumber"
-        | "BigNumber"
-        | "SmallPositiveNumber"
-        | "SmallNumber"
-        | "int4"
-        | "int8"
-        | "numeric"
-        | "float8" => ("number", None, None),
-        "Date" | "timestamptz" => ("string", Some("date-time"), Some("DateTime")),
-        "Email" => ("string", Some("email"), None),
-        "Phone" => ("string", None, Some("Phone")),
-        "MonitorSteps" => ("object", None, Some("MonitorSteps")),
-        "Permission" => ("string", None, Some("Permission")),
-        "JSON" | "jsonb" => ("object", None, None),
-        "EntityArray" => ("array", None, None),
-        _ => ("string", None, None),
-    };
-
-    let mut obj = match schema_type(version, base_type, col.nullable) {
-        serde_json::Value::Object(m) => m,
-        _ => serde_json::Map::new(),
-    };
-    if base_type == "array" {
-        obj.insert(
-            "items".to_string(),
-            serde_json::json!({ "type": "string", "format": "uuid" }),
-        );
-    }
-    if let Some(fmt) = fmt_opt {
-        obj.insert(
-            "format".to_string(),
-            serde_json::Value::String(fmt.to_string()),
-        );
-    }
-    if let Some(t) = ou_type {
-        obj.insert(
-            "x-oneuptime-type".to_string(),
-            serde_json::Value::String(t.to_string()),
-        );
-    }
+    let mut obj =
+        pg_column_openapi_type(col.column_type, col.sql_type).schema(version, col.nullable);
     if col.secret {
         obj.insert(
             "x-oneuptime-secret".to_string(),
@@ -485,31 +609,9 @@ fn pg_column_schema(
 }
 
 fn ch_column_schema(col: &ChColumnDescriptor, version: OpenApiVersion) -> serde_json::Value {
-    let base_type = match col.column_type {
-        "Number" | "LongNumber" | "Decimal" => "number",
-        "Boolean" => "boolean",
-        "JSON" | "MapStringString" => "object",
-        "ArrayText" | "ArrayNumber" => "array",
-        _ => "string",
-    };
-    let mut obj = match schema_type(version, base_type, !col.required) {
-        serde_json::Value::Object(m) => m,
-        _ => serde_json::Map::new(),
-    };
-    if col.column_type == "Date" {
-        obj.insert(
-            "format".to_string(),
-            serde_json::Value::String("date-time".to_string()),
-        );
-        obj.insert(
-            "x-oneuptime-type".to_string(),
-            serde_json::Value::String("DateTime".to_string()),
-        );
-    }
-    if base_type == "array" {
-        obj.insert("items".to_string(), serde_json::json!({ "type": "string" }));
-    }
-    serde_json::Value::Object(obj)
+    serde_json::Value::Object(
+        ch_column_openapi_type(col.column_type).schema(version, !col.required),
+    )
 }
 
 fn build_shared_components(
@@ -559,14 +661,11 @@ fn build_shared_components(
                 serde_json::json!({ "type": "integer", "x-oneuptime-server-owned": "always" })
             }
             "createdAt" | "updatedAt" | "deletedAt" | "lastModifiedAt" => {
-                let mut m = match schema_type(
+                let mut m = schema_type(
                     version,
                     "string",
                     col_name == "deletedAt" || col_name == "lastModifiedAt",
-                ) {
-                    serde_json::Value::Object(o) => o,
-                    _ => serde_json::Map::new(),
-                };
+                );
                 m.insert("format".to_string(), serde_json::json!("date-time"));
                 m.insert(
                     "x-oneuptime-server-owned".to_string(),
@@ -575,10 +674,7 @@ fn build_shared_components(
                 serde_json::Value::Object(m)
             }
             _ => {
-                let mut m = match schema_type(version, "string", true) {
-                    serde_json::Value::Object(o) => o,
-                    _ => serde_json::Map::new(),
-                };
+                let mut m = schema_type(version, "string", true);
                 m.insert(
                     "x-oneuptime-server-owned".to_string(),
                     serde_json::json!("always"),
@@ -687,10 +783,7 @@ pub fn generate_openapi_spec(
 
     // 1. PostgreSQL models (already sorted in ou-schema-ir!)
     for table in PG_TABLES {
-        if !table.enable_documentation {
-            continue;
-        }
-        let Some(raw_base) = table.crud_api_path else {
+        let Some(raw_base) = table.crud_api_path.filter(|_| table.enable_documentation) else {
             continue;
         };
         let cat = category_for_table(table.table_name, false);
@@ -709,14 +802,7 @@ pub fn generate_openapi_spec(
         }
 
         pg_model_count += 1;
-        let base = format!(
-            "/api{}",
-            if raw_base.starts_with('/') {
-                raw_base.to_string()
-            } else {
-                format!("/{raw_base}")
-            }
-        );
+        let base = api_base_path(raw_base);
         let tag_name = table.table_name;
         tags.push(serde_json::json!({
             "name": tag_name,
@@ -1034,8 +1120,7 @@ pub fn generate_openapi_spec(
     );
 
     let document = serde_json::Value::Object(root);
-    let json_vec =
-        serde_json::to_vec(&document).map_err(|e| OpenApiError::Encoding(e.to_string()))?;
+    let json_vec = serde_json::to_vec(&document).map_err(encoding_error)?;
     let gzip_vec = deterministic_gzip(&json_vec)?;
     let json_sha256 = sha256_hex(&json_vec);
     let gzip_sha256 = sha256_hex(&gzip_vec);
@@ -1062,14 +1147,8 @@ fn emit_ch_model(
     tags: &mut Vec<serde_json::Value>,
 ) {
     let tag_name = table.table_name;
-    let base = format!(
-        "/analytics-api{}",
-        if raw_base.starts_with('/') {
-            raw_base.to_string()
-        } else {
-            format!("/{raw_base}")
-        }
-    );
+    // BaseAnalyticsAPI is mounted under `/api`, as BaseAPI is (not `/analytics-api`).
+    let base = api_base_path(raw_base);
     tags.push(serde_json::json!({
         "name": tag_name,
         "description": format!("{} telemetry API", table.singular_name),
@@ -1243,20 +1322,7 @@ async fn serve_openapi_spec(
 
     let entry = match state.get_or_build(groups) {
         Ok(e) => e,
-        Err(OpenApiError::UnknownGroup(g)) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": format!("Unknown group '{g}'") })),
-            )
-                .into_response();
-        }
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
+        Err(err) => return openapi_error_response(&err),
     };
 
     let accepts_gzip = headers
@@ -1270,9 +1336,11 @@ async fn serve_openapi_spec(
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=300"),
     );
-    if let Ok(etag_val) = HeaderValue::from_str(&entry.etag) {
-        resp_headers.insert(header::ETAG, etag_val);
-    }
+    resp_headers.extend(
+        HeaderValue::from_str(&entry.etag)
+            .ok()
+            .map(|etag| (header::ETAG, etag)),
+    );
 
     if headers
         .get(header::IF_NONE_MATCH)
@@ -1291,10 +1359,554 @@ async fn serve_openapi_spec(
         return (StatusCode::OK, resp_headers, Body::from(entry.gzip.clone())).into_response();
     }
 
-    let mut decoder = GzDecoder::new(entry.gzip.as_ref());
-    let mut raw_json = Vec::new();
-    if decoder.read_to_end(&mut raw_json).is_err() {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    gunzip(&entry.gzip)
+        .map(|raw_json| (StatusCode::OK, resp_headers, Body::from(raw_json)).into_response())
+        .unwrap_or_else(|err| openapi_error_response(&err))
+}
+
+/// The answer to a spec that could not be built: 400 for an unknown `?group=`, 500 otherwise.
+fn openapi_error_response(err: &OpenApiError) -> Response {
+    let (status, message) = match err {
+        OpenApiError::UnknownGroup(g) => (StatusCode::BAD_REQUEST, format!("Unknown group '{g}'")),
+        other => (StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
+    };
+    (status, Json(serde_json::json!({ "error": message }))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn shape(t: ColumnOpenApiType) -> (&'static str, Option<&'static str>, Option<&'static str>) {
+        (t.base_type, t.format, t.oneuptime_type)
     }
-    (StatusCode::OK, resp_headers, Body::from(raw_json)).into_response()
+
+    #[test]
+    fn postgres_columns_are_typed_by_their_table_column_type_value() {
+        // Every column type the models use, by its value (not Common's enum key).
+        for (column_type, expected) in [
+            ("Object ID", ("string", Some("uuid"), None)),
+            ("Boolean", ("boolean", None, None)),
+            ("Small Number", ("integer", None, None)),
+            ("Small Positive Number", ("integer", None, None)),
+            ("Number", ("number", None, None)),
+            ("Positive Number", ("number", None, None)),
+            ("Big Number", ("number", None, None)),
+            ("Big Positive Number", ("number", None, None)),
+            ("Date", ("string", Some("date-time"), Some("DateTime"))),
+            ("Email", ("string", Some("email"), None)),
+            ("Phone", ("string", None, Some("Phone"))),
+            ("Monitor Steps", ("object", None, Some("MonitorSteps"))),
+            ("Permission", ("string", None, Some("Permission"))),
+            ("JSON", ("object", None, None)),
+            ("Long Text", ("string", None, None)),
+            ("Hashed String", ("string", None, None)),
+        ] {
+            assert_eq!(
+                shape(pg_column_openapi_type(Some(column_type), "varchar")),
+                expected,
+                "{column_type}"
+            );
+        }
+        // Without a column type, the SQL type decides.
+        for (sql_type, expected) in [
+            ("uuid", ("string", Some("uuid"), None)),
+            ("bool", ("boolean", None, None)),
+            ("int2", ("integer", None, None)),
+            ("bigint", ("number", None, None)),
+            (
+                "timestamptz",
+                ("string", Some("date-time"), Some("DateTime")),
+            ),
+            ("jsonb", ("object", None, None)),
+            ("tsvector", ("string", None, None)),
+        ] {
+            assert_eq!(
+                shape(pg_column_openapi_type(None, sql_type)),
+                expected,
+                "{sql_type}"
+            );
+        }
+        let entity_array = pg_column_openapi_type(Some("Entity Array"), "uuid");
+        assert_eq!(entity_array.base_type, "array");
+        assert_eq!(entity_array.items, Some(("string", Some("uuid"))));
+    }
+
+    #[test]
+    fn clickhouse_columns_are_typed_by_their_table_column_type_value() {
+        for (column_type, expected, items) in [
+            ("Object ID", ("string", Some("uuid"), None), None),
+            ("Text", ("string", None, None), None),
+            ("Number", ("number", None, None), None),
+            ("Long Number", ("number", None, None), None),
+            ("Big Number", ("number", None, None), None),
+            ("Decimal", ("number", None, None), None),
+            ("UInt8", ("number", None, None), None),
+            ("UInt64", ("number", None, None), None),
+            ("Boolean", ("boolean", None, None), None),
+            (
+                "Date",
+                ("string", Some("date-time"), Some("DateTime")),
+                None,
+            ),
+            (
+                "DateTime64",
+                ("string", Some("date-time"), Some("DateTime")),
+                None,
+            ),
+            ("JSON", ("object", None, None), None),
+            ("Map(String, String)", ("object", None, None), None),
+            ("JSON Array", ("array", None, None), Some(("object", None))),
+            (
+                "Array of Numbers",
+                ("array", None, None),
+                Some(("number", None)),
+            ),
+            (
+                "Array of Decimals",
+                ("array", None, None),
+                Some(("number", None)),
+            ),
+            (
+                "Array of Big Numbers",
+                ("array", None, None),
+                Some(("number", None)),
+            ),
+            (
+                "Array of Text",
+                ("array", None, None),
+                Some(("string", None)),
+            ),
+            ("AggregateFunction", ("string", None, None), None),
+        ] {
+            let mapped = ch_column_openapi_type(column_type);
+            assert_eq!(shape(mapped), expected, "{column_type}");
+            assert_eq!(mapped.items, items, "{column_type}");
+        }
+    }
+
+    #[test]
+    fn column_schemas_write_items_formats_and_nullability_per_version() {
+        assert_eq!(
+            Value::Object(
+                pg_column_openapi_type(Some("Entity Array"), "uuid")
+                    .schema(OpenApiVersion::V3_1, true)
+            ),
+            json!({ "type": ["array", "null"], "items": { "type": "string", "format": "uuid" } })
+        );
+        assert_eq!(
+            Value::Object(ch_column_openapi_type("DateTime64").schema(OpenApiVersion::V3_0, true)),
+            json!({
+                "type": "string",
+                "nullable": true,
+                "format": "date-time",
+                "x-oneuptime-type": "DateTime"
+            })
+        );
+        assert_eq!(
+            Value::Object(
+                ch_column_openapi_type("Array of Text").schema(OpenApiVersion::V3_1, false)
+            ),
+            json!({ "type": "array", "items": { "type": "string" } })
+        );
+    }
+
+    #[test]
+    fn the_spec_types_columns_faithfully_and_serves_analytics_models_under_api() -> TestResult {
+        let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+        let schemas = &spec.document["components"]["schemas"];
+        let paths = spec.document["paths"].as_object().ok_or("paths")?;
+
+        // A model's columns, by their declared types.
+        assert_eq!(
+            schemas["AlertSeverity"]["properties"]["order"]["type"],
+            json!(["integer", "null"])
+        );
+        assert_eq!(
+            schemas["DataAsset"]["properties"]["rowCount"]["type"],
+            json!(["number", "null"])
+        );
+        assert_eq!(
+            schemas["Monitor"]["properties"]["monitorSteps"]["x-oneuptime-type"],
+            json!("MonitorSteps")
+        );
+        assert_eq!(
+            schemas["Incident"]["properties"]["projectId"]["format"],
+            json!("uuid")
+        );
+
+        // ClickHouse models: typed columns, served under `/api` as the backend mounts them.
+        assert_eq!(
+            schemas["LogItemV3"]["properties"]["time"]["format"],
+            json!("date-time")
+        );
+        assert_eq!(
+            schemas["LogItemV3"]["properties"]["attributes"]["type"],
+            json!("object")
+        );
+        assert_eq!(
+            schemas["LogItemV3"]["properties"]["attributeKeys"]["items"],
+            json!({ "type": "string" })
+        );
+        assert!(paths.contains_key("/api/logs/get-list"));
+        assert!(paths.contains_key("/api/logs/count"));
+        assert!(paths.keys().all(|path| path.starts_with("/api/")));
+        assert_eq!(api_base_path("/incident"), "/api/incident");
+        assert_eq!(api_base_path("incident"), "/api/incident");
+
+        // Scoped to telemetry: the ClickHouse models, and no Postgres model outside the group.
+        let telemetry = generate_openapi_spec(&OpenApiBuildOptions {
+            groups: Some(BTreeSet::from(["telemetry".to_string()])),
+            ..OpenApiBuildOptions::default()
+        })?;
+        assert_eq!(telemetry.ch_model_count, spec.ch_model_count);
+        assert!(telemetry.pg_model_count < spec.pg_model_count);
+        Ok(())
+    }
+
+    #[test]
+    fn budget_and_encoding_failures_are_reported() -> TestResult {
+        let oversized = GeneratedOpenApiSpec {
+            document: Value::Null,
+            json_bytes: Bytes::from_static(b"{}"),
+            gzip_bytes: Bytes::from(vec![0u8; OPENAPI_MAX_GZIP_BYTES + 1]),
+            json_sha256: String::new(),
+            gzip_sha256: String::new(),
+            pg_model_count: 0,
+            ch_model_count: 0,
+        };
+        let err = oversized.check_budget().err().ok_or("over budget")?;
+        assert_eq!(
+            err,
+            OpenApiError::BudgetExceeded {
+                json_bytes: 2,
+                max_json: OPENAPI_MAX_JSON_BYTES,
+                gzip_bytes: OPENAPI_MAX_GZIP_BYTES + 1,
+                max_gzip: OPENAPI_MAX_GZIP_BYTES,
+            }
+        );
+        assert!(err.to_string().contains("exceeded budget"));
+
+        // A writer that refuses bytes fails the write, or (with nothing to write) the finish.
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("spec.json.gz");
+        std::fs::write(&path, b"")?;
+        let read_only = || std::fs::File::open(&path);
+        assert!(matches!(
+            gzip_into(read_only()?, b"{}"),
+            Err(OpenApiError::Encoding(_))
+        ));
+        assert!(matches!(
+            gzip_into(read_only()?, b""),
+            Err(OpenApiError::Encoding(_))
+        ));
+        assert_eq!(gunzip(&deterministic_gzip(b"{}")?)?, b"{}");
+        assert!(matches!(
+            gunzip(b"not gzip"),
+            Err(OpenApiError::Encoding(_))
+        ));
+        Ok(())
+    }
+
+    async fn get(
+        router: &Router,
+        uri: &str,
+        gzip: bool,
+    ) -> Result<Response, Box<dyn std::error::Error>> {
+        let mut request = axum::http::Request::builder().uri(uri);
+        if gzip {
+            request = request.header(header::ACCEPT_ENCODING, "gzip");
+        }
+        Ok(router.clone().oneshot(request.body(Body::empty())?).await?)
+    }
+
+    #[tokio::test]
+    async fn the_handler_serves_every_group_when_none_is_named_and_maps_errors() -> TestResult {
+        let state = Arc::new(OpenApiHttpState::new(
+            "18.8.0",
+            "https://oneuptime.example",
+            OpenApiVersion::V3_1,
+        ));
+        let debug = format!("{state:?}");
+        assert!(debug.contains("https://oneuptime.example"));
+        assert!(!debug.contains("cache"));
+        let router = Arc::clone(&state).into_router();
+
+        let all = get(&router, "/api/openapi/spec", true).await?;
+        assert_eq!(all.status(), StatusCode::OK);
+        assert_eq!(all.headers()[header::CONTENT_ENCODING], "gzip");
+        let etag = all.headers()[header::ETAG].clone();
+
+        // An empty group list is no group: the whole spec, from the cache, as plain JSON.
+        let blank = get(&router, "/api/openapi/spec?group=%20,", false).await?;
+        assert_eq!(blank.status(), StatusCode::OK);
+        assert_eq!(blank.headers()[header::ETAG], etag);
+        let body = blank.into_body().collect().await?.to_bytes();
+        let document: Value = serde_json::from_slice(&body)?;
+        assert_eq!(document["servers"][0]["url"], "https://oneuptime.example");
+        assert!(document["paths"]["/api/logs/get-list"].is_object());
+
+        // A cached spec that no longer decompresses answers 500, not a broken body.
+        state.cache.insert(
+            "*".to_string(),
+            Arc::new(CachedSpecEntry {
+                gzip: Bytes::from_static(b"not gzip"),
+                etag: "\"corrupt\"".to_string(),
+            }),
+        );
+        let corrupt = get(&router, "/api/openapi/spec", false).await?;
+        assert_eq!(corrupt.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        for (err, status, message) in [
+            (
+                OpenApiError::UnknownGroup("nope".to_string()),
+                StatusCode::BAD_REQUEST,
+                "Unknown group 'nope'",
+            ),
+            (
+                OpenApiError::Encoding("boom".to_string()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "OpenAPI encoding error: boom",
+            ),
+        ] {
+            let response = openapi_error_response(&err);
+            assert_eq!(response.status(), status);
+            let body = response.into_body().collect().await?.to_bytes();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body)?,
+                json!({ "error": message })
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn openapi_3_1_and_3_0_determinism_budget_operators_and_http_handler() -> TestResult {
+        // 1. Byte-for-byte determinism across two independent full OpenAPI 3.1 runs
+        let opts_31 = OpenApiBuildOptions {
+            version: OpenApiVersion::V3_1,
+            api_version: "18.8.0".to_string(),
+            server_url: "https://oneuptime.com".to_string(),
+            groups: None,
+        };
+        let run_a = generate_openapi_spec(&opts_31)?;
+        let run_b = generate_openapi_spec(&opts_31)?;
+        assert_eq!(run_a.json_sha256, run_b.json_sha256);
+        assert_eq!(run_a.gzip_sha256, run_b.gzip_sha256);
+        assert_eq!(run_a.json_bytes, run_b.json_bytes);
+        assert_eq!(run_a.gzip_bytes, run_b.gzip_bytes);
+        assert!(
+            run_a.pg_model_count > 50,
+            "expected full Schema-IR PG models"
+        );
+        assert!(
+            run_a.ch_model_count > 0,
+            "expected ClickHouse telemetry models"
+        );
+        assert!(run_a.json_bytes.len() <= OPENAPI_MAX_JSON_BYTES);
+        assert!(run_a.gzip_bytes.len() <= OPENAPI_MAX_GZIP_BYTES);
+        // Verify gzip deterministic header bytes: mtime bytes [4..8] == 0, OS byte [9] == 3 (Unix)
+        assert_eq!(&run_a.gzip_bytes[4..8], &[0, 0, 0, 0]);
+        assert_eq!(run_a.gzip_bytes[9], 3);
+        assert_eq!(run_a.document["openapi"], "3.1.0");
+        assert_eq!(
+            run_a.document["components"]["securitySchemes"]["ApiKey"]["name"],
+            "APIKey"
+        );
+        assert!(run_a.document["components"]["schemas"]["Base__id"].is_object());
+        assert!(run_a.document["components"]["responses"]["BadRequest"].is_object());
+
+        // 2. OpenAPI 3.0.0 parity mode emits `"nullable": true`
+        let opts_30 = OpenApiBuildOptions {
+            version: OpenApiVersion::V3_0,
+            ..opts_31.clone()
+        };
+        let spec_30 = generate_openapi_spec(&opts_30)?;
+        assert_eq!(spec_30.document["openapi"], "3.0.0");
+        assert!(spec_30.document.get("jsonSchemaDialect").is_none());
+        let json_30_str = String::from_utf8(spec_30.json_bytes.to_vec())?;
+        assert!(json_30_str.contains("\"nullable\":true"));
+
+        // 3. Query operator matrix, keyed by TableColumnType values as ou-schema-ir holds them
+        //    (Entity Array MUST NOT include NotEqual!)
+        assert_eq!(
+            QueryOperatorFamily::for_column_type(Some("Monitor Steps")).operators(),
+            &["IsNull", "NotNull"]
+        );
+        for text in [
+            None,
+            Some("Text"),
+            Some("Long Text"),
+            Some("Very Long Text"),
+        ] {
+            assert_eq!(
+                QueryOperatorFamily::for_column_type(text),
+                QueryOperatorFamily::Text
+            );
+        }
+        assert!(QueryOperatorFamily::for_column_type(Some("Text"))
+            .operators()
+            .contains(&"Search"));
+        for range in [
+            "Number",
+            "Positive Number",
+            "Small Number",
+            "Small Positive Number",
+            "Big Number",
+            "Big Positive Number",
+            "Date",
+        ] {
+            assert!(QueryOperatorFamily::for_column_type(Some(range))
+                .operators()
+                .contains(&"InBetween"));
+        }
+        for id in ["Object ID", "Email", "Phone", "Hashed String", "Slug"] {
+            assert_eq!(
+                QueryOperatorFamily::for_column_type(Some(id)),
+                QueryOperatorFamily::Id
+            );
+        }
+        assert!(QueryOperatorFamily::for_column_type(Some("Object ID"))
+            .operators()
+            .contains(&"Includes"));
+        assert!(QueryOperatorFamily::for_column_type(Some("JSON"))
+            .operators()
+            .contains(&"Search"));
+        assert!(QueryOperatorFamily::for_column_type(Some("Boolean"))
+            .operators()
+            .contains(&"EqualToOrNull"));
+        let entity_ops = QueryOperatorFamily::for_column_type(Some("Entity Array")).operators();
+        assert!(entity_ops.contains(&"Includes"));
+        assert!(!entity_ops.contains(&"NotEqual"));
+
+        // 4. Permission filter & category mapping across all 21 API_RESOURCE_CATEGORIES
+        assert_eq!(API_RESOURCE_CATEGORIES.len(), 21);
+        assert!(should_exclude_api_for_permissions(&[]));
+        assert!(should_exclude_api_for_permissions(&[
+            "Public",
+            "CurrentUser"
+        ]));
+        assert!(!should_exclude_api_for_permissions(&["ProjectOwner"]));
+        for (tbl, is_tel, expected) in [
+            ("Log", true, "telemetry"),
+            ("Incident", false, "incidents"),
+            ("Alert", false, "alerts"),
+            ("Monitor", false, "monitors"),
+            ("OnCallDutyPolicy", false, "on-call"),
+            ("StatusPage", false, "status-pages"),
+            ("Slo", false, "slos"),
+            ("Service", false, "services"),
+            ("KubernetesCluster", false, "kubernetes"),
+            ("CloudCost", false, "billing"),
+            ("CloudAccount", false, "cloud"),
+            ("Workflow", false, "workflows"),
+            ("DataSecurityRule", false, "data-security"),
+            ("DataObservabilityCheck", false, "data-observability"),
+            ("SecurityScan", false, "security"),
+            ("AiAgent", false, "ai"),
+            ("TeamMember", false, "teams"),
+            ("ServerMonitor", false, "infrastructure"),
+            ("Project", false, "project"),
+            ("Label", false, "core"),
+        ] {
+            assert_eq!(category_for_table(tbl, is_tel), expected);
+        }
+
+        // Invalid group returns UnknownGroup
+        let bad_group = generate_openapi_spec(&OpenApiBuildOptions {
+            groups: Some(BTreeSet::from(["nonexistent-group".to_string()])),
+            ..opts_31
+        });
+        assert!(matches!(bad_group, Err(OpenApiError::UnknownGroup(_))));
+
+        // 5. Live HTTP handler `GET /api/openapi/spec`: CSV 400, bad group 400, gzip + ETag + 304, plain JSON gunzip
+        let http_state = Arc::new(OpenApiHttpState::new(
+            "18.8.0",
+            "https://api.acme.test",
+            OpenApiVersion::V3_1,
+        ));
+        let app = http_state.into_router();
+
+        assert_eq!(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/openapi/spec?output-type=csv")
+                        .body(Body::empty())?
+                )
+                .await?
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/openapi/spec?group=bogus")
+                        .body(Body::empty())?
+                )
+                .await?
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        let r_gz = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/openapi/spec?group=incidents,monitors")
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(r_gz.status(), StatusCode::OK);
+        assert_eq!(
+            r_gz.headers()
+                .get(header::CONTENT_ENCODING)
+                .and_then(|v| v.to_str().ok()),
+            Some("gzip")
+        );
+        let etag = r_gz
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .ok_or("etag")?
+            .to_string();
+        let r_304 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/openapi/spec?group=incidents,monitors")
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .header(header::IF_NONE_MATCH, &etag)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(r_304.status(), StatusCode::NOT_MODIFIED);
+
+        let r_plain = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/openapi/spec?group=incidents")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(r_plain.status(), StatusCode::OK);
+        let plain_bytes = r_plain.into_body().collect().await?.to_bytes();
+        let plain_val: serde_json::Value = serde_json::from_slice(&plain_bytes)?;
+        assert_eq!(plain_val["servers"][0]["url"], "https://api.acme.test");
+
+        let gz_check = deterministic_gzip(b"deterministic")?;
+        assert_eq!(
+            sha256_hex(&gz_check),
+            sha256_hex(&deterministic_gzip(b"deterministic")?)
+        );
+        Ok(())
+    }
 }

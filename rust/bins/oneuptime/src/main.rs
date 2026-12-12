@@ -51,6 +51,9 @@ pub enum Command {
         #[arg(long)]
         allow_major_skip: bool,
     },
+    /// Generate (or `--check`) the OpenAPI spec, Terraform & Crossplane providers, MCP tool
+    /// schemas and TypeScript SDK from ou-schema-ir (`ou_codegen::generate`).
+    Generate(ou_codegen::GenerateArgs),
 }
 
 /// Builds the Axum router for the configured `oneuptime` server role.
@@ -127,6 +130,9 @@ async fn run_args(
 ) -> Result<String, String> {
     let cli = Cli::try_parse_from(args).map_err(|e| e.to_string())?;
     let _ = format!("{cli:?}");
+    if let Some(Command::Generate(ref args)) = cli.command {
+        return ou_codegen::run_generate(args).map_err(|e| e.to_string());
+    }
     if let Some(ref env_file) = cli.env_file {
         env.load_dotenv_file(env_file).map_err(|e| e.to_string())?;
     }
@@ -328,6 +334,45 @@ mod tests {
         .await
         .is_err());
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn generate_runs_before_and_without_the_server_configuration(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // A secret the server could not read and a missing env file: generate reads neither.
+        let mut env =
+            EnvSource::from_pairs([("DATABASE_PASSWORD_FILE", "/nonexistent/secret.txt")]);
+        let out = tempdir()?;
+        let dir = out.path().to_str().ok_or("non-utf8 path")?;
+        let written = run_cli(
+            [
+                "oneuptime",
+                "--env-file",
+                "/nonexistent/config.env",
+                "generate",
+                "ts-sdk",
+                "--out",
+                dir,
+            ],
+            &mut env,
+        )
+        .await?;
+        assert!(written.starts_with("ts-sdk: wrote "), "{written}");
+        assert!(out.path().join("src/generated/Index.ts").is_file());
+
+        // What fails is the generator's, in its words.
+        let elsewhere = tempdir()?;
+        let root = elsewhere.path().to_str().ok_or("non-utf8 path")?;
+        let missing = run_cli(
+            ["oneuptime", "generate", "mcp", "--repo-root", root],
+            &mut env,
+        )
+        .await;
+        assert!(
+            missing.as_ref().is_err_and(|e| e.contains("VERSION")),
+            "{missing:?}"
+        );
         Ok(())
     }
 

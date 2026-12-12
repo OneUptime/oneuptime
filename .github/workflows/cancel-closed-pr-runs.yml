@@ -84,6 +84,7 @@ jobs:
           - Runner Test
           - Rust Database Baseline
           - Rust Test
+          - SDK Test
           - Terraform Provider E2E Tests
           - Terraform Provider Generation
           - Tests

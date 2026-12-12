@@ -347,6 +347,13 @@
       "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x release (7.2.3) is still affected (checked on 2026-12-05). The affected copy, 7.2.3, is the one jest 29's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) asks for (^7.1.3), and test-exclude 6 under its coverage (^7.1.4); the latest jest (30.5.2) and test-exclude (8.0.0) ask for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here the affected copy is only reachable through devDependencies - jest and ts-jest - so no production install has it, and jest walks only this repository's own paths."
     }
   ],
+  "packages/SDK": [
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x release (7.2.3) is still affected (checked on 2026-12-05). The affected copy, 7.2.3, is the one jest 29's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) asks for (^7.1.3), and test-exclude 6 under its coverage (^7.1.4); the latest jest (30.5.2) and test-exclude (8.0.0) ask for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here the affected copy is only reachable through devDependencies - jest and ts-jest - so no install of the SDK has it, and jest walks only this repository's own paths."
+    }
+  ],
   "packages/App/FeatureSet/MobileRecorder": [
     {
       "advisory": "GHSA-c6wh-w8c3-cv3g",

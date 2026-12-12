@@ -80,6 +80,13 @@ const OWN_TARGETS: ReadonlyArray<string> = [
   "packages/App/FeatureSet/MobileRecorder/tsconfig.json",
   "packages/MobileApp/tsconfig.json",
   /*
+   * @oneuptime/sdk (packages/SDK): the generated models and their client,
+   * published for Node and browsers alike, compiled by its own tsc at
+   * ES2020 (a spread the language's own) and tested by its own jest; it
+   * imports nothing of the other packages.
+   */
+  "packages/SDK/tsconfig.json",
+  /*
    * The SIP Voice Gateway (#13375): compiled by its own tsc at ES2022 and
    * run by node, its tests by node --test; it has no models, and imports
    * nothing of the other packages.

@@ -75,6 +75,8 @@ export default tseslint.config(
       "packages/Common/Server/Utils/OpenAPISpecWorker.cjs", // The worker thread the App builds its OpenAPI spec in: a worker starts a fresh Node, which loads JavaScript, so plain CommonJS, outside the TypeScript project.
       "packages/App/Tests/Utils/Fixtures/*.cjs", // Worker threads the OpenAPI spec thread's tests start in its place: plain CommonJS, outside the TypeScript project.
       "Tests/Ops/openstack-e2e/whole-path-pages.cjs", // What the whole path's real pages look like, which whole-path.py runs with plain Node in Playwright's image: plain CommonJS, outside the TypeScript project.
+      "packages/SDK/src/generated/", // What `oneuptime generate ts-sdk` writes from ou-schema-ir, never edited by hand: its generator's tests and tsc check it, and CI fails when it is stale.
+      "packages/SDK/Tests/Fixtures/Uncompiled/", // Descriptors that must not compile, which the SDK's GeneratedTypes test compiles on purpose: outside every TypeScript project.
       "**/tmp/",
       "**/temp/",
       "**/.tmp/",

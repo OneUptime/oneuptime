@@ -11,10 +11,12 @@ workspace = true
 [dependencies]
 axum.workspace = true
 bytes.workspace = true
+clap.workspace = true
 flate2.workspace = true
 hex.workspace = true
 http.workspace = true
 moka = { workspace = true, features = ["sync"] }
+ou-mcp.workspace = true
 ou-schema-ir.workspace = true
 serde.workspace = true
 serde_json.workspace = true

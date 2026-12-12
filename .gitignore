@@ -248,6 +248,10 @@ terraform-provider-example/**
 # MCP Server
 MCP/build/
 MCP/.env
+
+# The MCP tool schemas `oneuptime generate mcp` writes: ou-mcp builds the
+# same catalog from ou-schema-ir when it starts, so nothing reads a copy.
+mcp-tools.json
 MCP/node_modules 
 Dashboard/public/sw.js
 packages/App/Dashboard/public/sw.js
