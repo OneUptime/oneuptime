@@ -148,16 +148,6 @@ fn invalid_config(result: Result<LLMCompletionResponse, LlmError>) -> String {
     }
 }
 
-pub const ALL_TYPES: [LlmType; 7] = [
-    LlmType::OpenAI,
-    LlmType::AzureOpenAI,
-    LlmType::Anthropic,
-    LlmType::Groq,
-    LlmType::Mistral,
-    LlmType::Ollama,
-    LlmType::OpenAICompatible,
-];
-
 fn config(llm_type: LlmType) -> LLMProviderConfig {
     LLMProviderConfig {
         llm_type,
@@ -429,4 +419,199 @@ fn a_requests_own_timeout_wins_as_it_is_and_a_provider_timeout_is_clamped() {
         provider.effective_timeout(Some(7_200_000)),
         Duration::from_millis(7_200_000)
     );
+}
+
+#[tokio::test]
+async fn a_completion_goes_to_the_provider_and_its_answer_comes_back() -> TestResult {
+    let fake = Fake::start().await?;
+    fake.reply_json(
+        StatusCode::OK,
+        &json!({"model": "served", "choices": [{"message": {"content": "The deploy."}}]}),
+    );
+    let mut provider = config(LlmType::Mistral);
+    provider.base_url = Some(fake.base("/v1"));
+    provider.api_key = Some("mst".to_string());
+    provider.model_name = Some("mistral-small".to_string());
+    let answer = fake
+        .client
+        .complete(&request(provider, vec![LLMMessage::user("Why?")]))
+        .await?;
+    assert_eq!(answer.content, "The deploy.");
+    assert_eq!(answer.model_name.as_deref(), Some("mistral-small"));
+
+    let sent = fake.sent();
+    assert_eq!(sent[0].path_and_query, "/v1/chat/completions");
+    assert_eq!(sent[0].body["model"], "mistral-small");
+    assert_eq!(
+        sent[0].body["messages"],
+        json!([{"role": "user", "content": "Why?"}])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_provider_error_comes_back_as_bad_data_in_node_words() -> TestResult {
+    let fake = Fake::start().await?;
+    let mut provider = config(LlmType::Ollama);
+    provider.base_url = Some(fake.base(""));
+    fake.reply_text(StatusCode::SERVICE_UNAVAILABLE, "model is loading");
+    let failed = fake
+        .client
+        .complete(&request(provider.clone(), vec![LLMMessage::user("hi")]))
+        .await;
+    match failed {
+        Err(LlmError::ProviderHttp { status, message }) => {
+            assert_eq!(status, 503);
+            assert_eq!(message, r#"Ollama API error: {"data":"model is loading"}"#);
+        }
+        other => return Err(format!("expected a provider error, got {other:?}").into()),
+    }
+
+    // A body with a bad byte is read with U+FFFD in its place.
+    let mut body = br#"{"message":{"content":"caf"#.to_vec();
+    body.push(0xff);
+    body.extend_from_slice(br#""}}"#);
+    fake.reply_bytes(StatusCode::OK, body);
+    let answer = fake
+        .client
+        .complete(&request(provider, vec![LLMMessage::user("hi")]))
+        .await?;
+    assert_eq!(answer.content, "caf\u{fffd}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_400_naming_a_parameter_is_adapted_to_and_sent_again() -> TestResult {
+    let fake = Fake::start().await?;
+    let mut provider = config(LlmType::OpenAICompatible);
+    provider.base_url = Some(fake.base("/v1"));
+    provider.model_name = Some("adapt-model".to_string());
+    let mut req = request(provider, vec![LLMMessage::user("hi")]);
+    req.max_tokens = Some(10);
+    fake.reply_json(
+        StatusCode::BAD_REQUEST,
+        &json!({"error": {"message": "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}}),
+    );
+    fake.reply_json(
+        StatusCode::OK,
+        &json!({"choices": [{"message": {"content": "ok"}}]}),
+    );
+    assert_eq!(fake.client.complete(&req).await?.content, "ok");
+    let sent = fake.sent();
+    assert_eq!(sent[0].body["max_tokens"], 10);
+    assert_eq!(sent[1].body["max_completion_tokens"], 10);
+    assert_eq!(sent[1].body.get("max_tokens"), None);
+
+    // A 400 that names nothing to change is the answer.
+    fake.reply_json(StatusCode::BAD_REQUEST, &json!({"error": "bad request"}));
+    let failed = fake.client.complete(&req).await;
+    assert!(
+        matches!(failed, Err(LlmError::ProviderHttp { status: 400, .. })),
+        "{failed:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_endpoint_that_cannot_be_reached_or_used_is_refused() -> TestResult {
+    // Nothing listens on a port that was just let go.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+    let fake = Fake::start().await?;
+    let mut provider = config(LlmType::OpenAICompatible);
+    provider.base_url = Some(format!("http://{FAKE_HOST}:{port}/v1"));
+    let failed = fake
+        .client
+        .complete(&request(provider.clone(), vec![LLMMessage::user("hi")]))
+        .await;
+    assert!(matches!(failed, Err(LlmError::Transport(_))), "{failed:?}");
+
+    provider.base_url = Some("http://exa mple.test/v1".to_string());
+    let failed = fake
+        .client
+        .complete(&request(provider.clone(), vec![LLMMessage::user("hi")]))
+        .await;
+    assert!(invalid_config(failed).starts_with("malformed endpoint URL"));
+
+    provider.base_url = Some("file:///v1".to_string());
+    let failed = fake
+        .client
+        .complete(&request(provider.clone(), vec![LLMMessage::user("hi")]))
+        .await;
+    assert_eq!(invalid_config(failed), "endpoint URL missing host");
+
+    // A key that cannot be sent as a header.
+    provider.base_url = Some(fake.base("/v1"));
+    provider.api_key = Some("sk-\u{1}x".to_string());
+    let failed = fake
+        .client
+        .complete(&request(provider, vec![LLMMessage::user("hi")]))
+        .await;
+    assert_eq!(invalid_config(failed), "invalid API key header value");
+
+    // The default client is the plain one.
+    let failed = LLMClient::default()
+        .complete(&request(
+            config(LlmType::OpenAI),
+            vec![LLMMessage::user("hi")],
+        ))
+        .await;
+    assert_eq!(invalid_config(failed), "OpenAI API key is required");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_system_resolver_reads_ip_literals_and_names() -> TestResult {
+    let dns = SystemDnsLookup;
+    let literal = dns.resolve("10.1.2.3", 80).await?;
+    assert_eq!(literal, vec![IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3))]);
+    let localhost = dns.resolve("localhost", 80).await?;
+    assert!(localhost.iter().all(IpAddr::is_loopback) && !localhost.is_empty());
+    let failed = dns.resolve("bad\0host", 80).await;
+    assert!(matches!(failed, Err(LlmError::Transport(_))), "{failed:?}");
+    Ok(())
+}
+
+#[test]
+fn a_request_shows_provider_errors_unless_told_not_to() -> TestResult {
+    // Node: includeProviderErrorDetails !== false.
+    let read: LLMCompletionRequest = serde_json::from_value(json!({
+        "messages": [],
+        "llmProviderConfig": {"llmType": "OpenAI", "isGlobalProvider": false}
+    }))?;
+    assert!(read.include_provider_error_details);
+    Ok(())
+}
+
+#[test]
+fn an_error_naming_a_parameter_teaches_the_adaptation() {
+    let learn = |adaptation: &mut RequestAdaptation, error: &str| {
+        adaptation.learn_from_400(LlmType::OpenAI, error)
+    };
+
+    // vLLM refuses max_completion_tokens as an extra field.
+    let mut adaptation = RequestAdaptation {
+        token_limit_param: TokenLimitParam::MaxCompletionTokens,
+        ..RequestAdaptation::default()
+    };
+    assert!(learn(
+        &mut adaptation,
+        r#"{"type":"extra_forbidden","loc":["body","max_completion_tokens"]}"#
+    ));
+    assert_eq!(adaptation.token_limit_param, TokenLimitParam::MaxTokens);
+
+    for error in [
+        "top_p is not supported with this model",
+        "Unrecognized request argument supplied: top_p",
+        "unknown field top_p",
+        "This model does not support top_p",
+        "Invalid value for top_p",
+    ] {
+        let mut adaptation = RequestAdaptation::default();
+        assert!(learn(&mut adaptation, error), "{error}");
+        assert!(adaptation.unsupported_params.contains("top_p"), "{error}");
+        // The same error again teaches nothing new.
+        assert!(!learn(&mut adaptation, error), "{error}");
+    }
 }
