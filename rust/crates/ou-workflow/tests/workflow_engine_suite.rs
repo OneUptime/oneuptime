@@ -137,34 +137,39 @@ impl IntegrationBackend for SlowBackend {
     }
 }
 
-/// A store that takes its time reading variables, so a run's time can run
-/// out before its first step.
+/// The in-memory store, made to take its time reading variables (so a run's
+/// time can run out before its first step), or to report a stuck run that is
+/// gone by the time the sweeper comes to end it.
 #[derive(Debug, Default)]
-struct SlowVariablesStore(InMemoryWorkflowStore);
+struct TestStore {
+    inner: InMemoryWorkflowStore,
+    variables_delay: Duration,
+    gone_stuck_run: Option<String>,
+}
 
 #[async_trait]
-impl WorkflowStore for SlowVariablesStore {
+impl WorkflowStore for TestStore {
     async fn get_workflow(&self, id: &str) -> Result<Option<WorkflowDefinition>, WorkflowError> {
-        self.0.get_workflow(id).await
+        self.inner.get_workflow(id).await
     }
     async fn find_workflow_by_webhook_key(
         &self,
         key: &str,
     ) -> Result<Option<WorkflowDefinition>, WorkflowError> {
-        self.0.find_workflow_by_webhook_key(key).await
+        self.inner.find_workflow_by_webhook_key(key).await
     }
     async fn find_workflow_by_incoming_email_key(
         &self,
         key: &str,
     ) -> Result<Option<WorkflowDefinition>, WorkflowError> {
-        self.0.find_workflow_by_incoming_email_key(key).await
+        self.inner.find_workflow_by_incoming_email_key(key).await
     }
     async fn find_workflows_by_triggers(
         &self,
         project_id: &str,
         trigger_ids: &[String],
     ) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
-        self.0
+        self.inner
             .find_workflows_by_triggers(project_id, trigger_ids)
             .await
     }
@@ -173,21 +178,21 @@ impl WorkflowStore for SlowVariablesStore {
         project_id: &str,
         workflow_id: &str,
     ) -> Result<Vec<WorkflowVariable>, WorkflowError> {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        self.0.list_variables(project_id, workflow_id).await
+        tokio::time::sleep(self.variables_delay).await;
+        self.inner.list_variables(project_id, workflow_id).await
     }
     async fn save_log(&self, log: WorkflowLogRecord) -> Result<(), WorkflowError> {
-        self.0.save_log(log).await
+        self.inner.save_log(log).await
     }
     async fn get_log(&self, id: &str) -> Result<Option<WorkflowLogRecord>, WorkflowError> {
-        self.0.get_log(id).await
+        self.inner.get_log(id).await
     }
     async fn list_logs_for_workflow(
         &self,
         workflow_id: &str,
         limit: usize,
     ) -> Result<Vec<WorkflowLogRecord>, WorkflowError> {
-        self.0.list_logs_for_workflow(workflow_id, limit).await
+        self.inner.list_logs_for_workflow(workflow_id, limit).await
     }
     async fn find_stuck_log_ids(
         &self,
@@ -196,9 +201,14 @@ impl WorkflowStore for SlowVariablesStore {
         after_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<String>, WorkflowError> {
-        self.0
+        let mut ids = self
+            .inner
             .find_stuck_log_ids(status, cutoff, after_id, limit)
-            .await
+            .await?;
+        if let Some(gone) = self.gone_stuck_run.clone().filter(|_| after_id.is_none()) {
+            ids.insert(0, gone);
+        }
+        Ok(ids)
     }
     async fn mark_timed_out_atomic(
         &self,
@@ -208,7 +218,7 @@ impl WorkflowStore for SlowVariablesStore {
         clear_resume_state: bool,
         now: DateTime<Utc>,
     ) -> Result<bool, WorkflowError> {
-        self.0
+        self.inner
             .mark_timed_out_atomic(log_id, expected_status, log_line, clear_resume_state, now)
             .await
     }
@@ -369,8 +379,11 @@ async fn a_run_out_of_time_says_so_as_node_does() -> TestResult {
     };
 
     // Out of time before the first step.
-    let store = Arc::new(SlowVariablesStore::default());
-    store.0.upsert_workflow(workflow(
+    let store = Arc::new(TestStore {
+        variables_delay: Duration::from_millis(50),
+        ..TestStore::default()
+    });
+    store.inner.upsert_workflow(workflow(
         "slow-start",
         vec![node("t", "manual", json!({}))],
         Vec::new(),
@@ -1302,5 +1315,155 @@ async fn a_run_says_when_it_suspends_as_node_does() -> TestResult {
     assert!(log.resume_data.is_none() && log.completed_at.is_some());
     // Only the first run waits to wake up.
     assert_eq!(queue.queued_jobs().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_in_memory_store_keeps_schedules_and_lists_runs_newest_first() -> TestResult {
+    let store = InMemoryWorkflowStore::default();
+    store.set_reconciled_schedule("wf", Some("*/5 * * * *".to_string()));
+    store.set_reconciled_schedule("off", None);
+    assert_eq!(
+        ["wf", "off", "never"].map(|id| store.reconciled_schedule(id)),
+        [Some(Some("*/5 * * * *".to_string())), Some(None), None]
+    );
+
+    let now = Utc::now();
+    for (id, workflow_id, minutes_ago) in [
+        ("a", "wf", 3),
+        ("b", "wf", 1),
+        ("c", "wf", 2),
+        ("x", "other", 0),
+    ] {
+        let mut log = log_record(id, workflow_id, WorkflowStatus::Success);
+        log.created_at = now - chrono::Duration::minutes(minutes_ago);
+        store.save_log(log).await?;
+    }
+    let listed = store.list_logs_for_workflow("wf", 2).await?;
+    let ids: Vec<&str> = listed.iter().map(|log| log.id.as_str()).collect();
+    assert_eq!(ids, ["b", "c"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_reads_global_variables_unless_its_run_as_withholds_them() -> TestResult {
+    let (engine, store) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node(
+                "l",
+                "log",
+                json!({ "value": "{{global.variables.region}}/{{local.variables.team}}" }),
+            ),
+        ],
+        vec![edge("t", "out", "l")],
+    )]);
+    store.upsert_variable(text_variable("region", None, "eu"));
+    store.upsert_variable(text_variable("team", Some("wf"), "ops"));
+    let log = engine.execute(request("wf")).await?;
+    assert_eq!(log.logs, "Value: \neu/ops");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_resumed_run_still_reads_a_step_taken_out_while_it_slept() -> TestResult {
+    let (engine, store) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node(
+                "l",
+                "log",
+                json!({ "value": "{{local.components.gone.returnValues.a}}" }),
+            ),
+        ],
+        vec![edge("t", "out", "l")],
+    )]);
+    let mut waiting = log_record("waiting", "wf", WorkflowStatus::Waiting);
+    waiting.resume_data = serde_json::to_value(ResumeState {
+        pending_stack: VecDeque::from(["l".to_string()]),
+        executed_components: vec!["t".to_string(), "gone".to_string()],
+        component_return_values: BTreeMap::from([
+            ("t".to_string(), json!({})),
+            ("gone".to_string(), json!({ "a": 1 })),
+        ]),
+        ..ResumeState::default()
+    })
+    .ok();
+    store.save_log(waiting).await?;
+    let mut resume = request("wf");
+    resume.workflow_log_id = Some("waiting".to_string());
+    let log = engine.execute(resume).await?;
+    assert_eq!(
+        (log.workflow_status, log.logs.as_str()),
+        (WorkflowStatus::Success, "Value: \n1")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_steps_trace_notes_the_values_that_came_through_empty() -> TestResult {
+    let nothing = "{{local.components.t.returnValues.nothing}}";
+    let (engine, store) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node("s", "sleep", json!({ "seconds": 5, "note": nothing })),
+            node("l", "log", json!({ "value": nothing })),
+        ],
+        vec![edge("t", "out", "s"), edge("s", "out", "l")],
+    )]);
+    // The run starts with `nothing` holding no value.
+    let mut run = request("wf");
+    run.data = json!({ "nothing": null });
+    let waiting = engine.execute(run).await?;
+    assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
+    let mut resume = request("wf");
+    resume.workflow_log_id = Some(waiting.id.clone());
+    let done = engine.execute(resume).await?;
+    assert_eq!(done.workflow_status, WorkflowStatus::Success);
+    let kept = store.get_log(&waiting.id).await?.ok_or("log missing")?;
+    let warnings: Vec<(&str, &str, Vec<String>)> = kept
+        .step_trace
+        .iter()
+        .map(|entry| {
+            (
+                entry.node_id.as_str(),
+                entry.status.as_str(),
+                entry.warnings.clone(),
+            )
+        })
+        .collect();
+    let empty = vec!["Empty value: local.components.t.returnValues.nothing".to_string()];
+    assert_eq!(
+        warnings,
+        [
+            ("t", "Success", Vec::new()),
+            ("s", "Waiting", empty.clone()),
+            ("l", "Success", empty),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_sweeper_leaves_a_run_that_moved_on_before_it_came() -> TestResult {
+    let store = TestStore {
+        gone_stuck_run: Some("gone".to_string()),
+        ..TestStore::default()
+    };
+    let now = Utc::now();
+    let mut stuck = log_record("stuck", "wf", WorkflowStatus::Running);
+    stuck.updated_at = now - chrono::Duration::minutes(30);
+    store.save_log(stuck).await?;
+    // One page holds both, so the sweep reads no second page.
+    let report = TimeoutJobsSweeper::default().run_once(&store, now).await?;
+    assert_eq!(report.running_timed_out, 1);
+    assert_eq!(
+        store.get_log("stuck").await?.map(|log| log.workflow_status),
+        Some(WorkflowStatus::Error)
+    );
+    assert_eq!(store.get_log("gone").await?.map(|log| log.id), None);
     Ok(())
 }
