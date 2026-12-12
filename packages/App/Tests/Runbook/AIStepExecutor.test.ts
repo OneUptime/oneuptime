@@ -33,6 +33,7 @@ import {
   LLMToolDefinition,
 } from "Common/Server/Utils/LLM/LLMService";
 import { describe, expect, test, beforeEach, afterEach } from "@jest/globals";
+import ReadAudienceReader from "Common/Server/Utils/ReadAudience/ReadAudienceReader";
 import {
   buildAiStepMessages,
   buildPreviousStepsContext,
@@ -1422,6 +1423,15 @@ describe("runAiStep — observability toolbox and structured JSON outputs", () =
         },
       );
 
+    jest.spyOn(ReadAudienceReader, "forSubject").mockResolvedValue({
+      _type: "ReadAudience",
+      projectId: PROJECT_ID.toString(),
+      ownedOnlyPermissions: [],
+      labelledPermissions: [],
+      named: {},
+      telemetryBlockedIds: [],
+    });
+
     const result: StepRunResult = await runAiStep(
       makeAiStep({
         enableObservabilityToolbox: true,
@@ -1441,6 +1451,12 @@ describe("runAiStep — observability toolbox and structured JSON outputs", () =
     expect(seenContexts[0]!.projectId.toString()).toBe(PROJECT_ID.toString());
     expect(seenContexts[0]!.props.tenantId?.toString()).toBe(
       PROJECT_ID.toString(),
+    );
+    expect(seenContexts[0]!.props.readAudience).toEqual(
+      expect.objectContaining({
+        _type: "ReadAudience",
+        projectId: PROJECT_ID.toString(),
+      }),
     );
     expect(closeSpy).toHaveBeenCalledTimes(1);
 
@@ -1516,6 +1532,15 @@ describe("runAiStep — observability toolbox and structured JSON outputs", () =
           isTruncated: false,
         },
       });
+
+    jest.spyOn(ReadAudienceReader, "forSubject").mockResolvedValue({
+      _type: "ReadAudience",
+      projectId: PROJECT_ID.toString(),
+      ownedOnlyPermissions: [],
+      labelledPermissions: [],
+      named: {},
+      telemetryBlockedIds: [],
+    });
 
     const result: StepRunResult = await runAiStep(
       makeAiStep({ enableObservabilityToolbox: true }),

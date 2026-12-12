@@ -6,6 +6,9 @@ import BadDataException from "Common/Types/Exception/BadDataException";
 import GracefulShutdown, {
   ShutdownPriority,
 } from "Common/Server/Utils/GracefulShutdown";
+import SSRFProtection, {
+  ValidatedWebhookTarget,
+} from "Common/Server/Utils/SSRFProtection";
 import ProviderHttpClient from "../../Utils/ProviderHttpClient";
 import {
   decodeBindResp,
@@ -182,7 +185,26 @@ export class SmppSession {
     }
   }
 
-  private openSocket(timeoutMs: number): Promise<net.Socket | tls.TLSSocket> {
+  private async openSocket(
+    timeoutMs: number,
+  ): Promise<net.Socket | tls.TLSSocket> {
+    const cleanHost: string = this.config.host.replace(/^\[|\]$/g, "").trim();
+    const formattedHost: string = cleanHost.includes(":")
+      ? `[${cleanHost}]`
+      : cleanHost;
+    const resolved: ValidatedWebhookTarget =
+      await SSRFProtection.validateAndResolveWebhookTarget(
+        `https://${formattedHost}:${this.config.port}`,
+        {
+          allowPrivateNetworkTargets: true,
+          targetLabel: "SMPP server",
+        },
+      );
+    const pinnedHost: string | undefined = resolved.addresses[0]?.address;
+    if (!pinnedHost) {
+      throw new BadDataException("SMPP server could not be resolved safely.");
+    }
+
     return new Promise(
       (
         resolve: (sock: net.Socket | tls.TLSSocket) => void,
@@ -211,13 +233,13 @@ export class SmppSession {
 
         if (this.config.useTls) {
           const tlsOptions: tls.ConnectionOptions = {
-            host: this.config.host,
+            host: pinnedHost,
             port: this.config.port,
             rejectUnauthorized: this.config.rejectUnauthorized !== false,
           };
 
-          if (net.isIP(this.config.host) === 0) {
-            tlsOptions.servername = this.config.host;
+          if (net.isIP(cleanHost) === 0) {
+            tlsOptions.servername = cleanHost;
           }
 
           if (this.config.customCaPem) {
@@ -235,7 +257,7 @@ export class SmppSession {
         } else {
           sock = net.connect(
             {
-              host: this.config.host,
+              host: pinnedHost,
               port: this.config.port,
             },
             () => {

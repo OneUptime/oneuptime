@@ -900,6 +900,16 @@ export function extractProviderOutboundUrls(
       pushIfPresent("endpoint");
       pushIfPresent("cognitiveServicesEndpoint");
       break;
+    case CallAndSmsProviderType.Smpp:
+    case CallAndSmsProviderType.Snpp: {
+      const host: string = readStr(config, "host");
+      if (host) {
+        const formattedHost: string =
+          host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+        urls.push(`https://${formattedHost}`);
+      }
+      break;
+    }
     default:
       break;
   }

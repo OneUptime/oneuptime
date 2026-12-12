@@ -25,6 +25,10 @@ import McpInvestigationTools, {
 } from "Common/Server/Utils/AI/Mcp/McpInvestigationTools";
 import ToolOutputPager from "Common/Server/Utils/AI/Chat/ToolOutputPager";
 import { ObservabilityAssistantExtraTool } from "Common/Server/Utils/AI/Chat/ObservabilityAssistant";
+import ReadAudiencePermission from "Common/Server/Types/Database/Permissions/ReadAudiencePermission";
+import ReadAudienceReader from "Common/Server/Utils/ReadAudience/ReadAudienceReader";
+import DatabaseCommonInteractionProps from "Common/Types/BaseDatabase/DatabaseCommonInteractionProps";
+import ReadAudience from "Common/Types/BaseDatabase/ReadAudience";
 import AgenticStepRunner, {
   AgenticStepRunResult,
   DEFAULT_AGENTIC_MAX_STEPS,
@@ -747,6 +751,23 @@ export async function runAiStep(
           ? DEFAULT_AGENTIC_MAX_STEPS
           : undefined;
 
+    let toolboxProps: DatabaseCommonInteractionProps | undefined = undefined;
+
+    if (hasToolbox) {
+      /*
+       * RunbookExecution output is readable by every RunbookViewer/Viewer
+       * in the project, which is strictly wider than private incident/alert
+       * and label-/owner-scoped ACLs. Resolve the project's ReadAudience
+       * (with no private subject named) so the observability toolbox can
+       * never exfiltrate private incidents/alerts, internal notes, or
+       * owner-/label-restricted records into runbook step outputs.
+       */
+      const readAudience: ReadAudience = await ReadAudienceReader.forSubject({
+        projectId: ctx.projectId,
+      });
+      toolboxProps = ReadAudiencePermission.getReadProps(readAudience);
+    }
+
     const runResult: AgenticStepRunResult = await AgenticStepRunner.run({
       projectId: ctx.projectId,
       feature: RUNBOOK_AI_STEP_FEATURE,
@@ -769,14 +790,9 @@ export async function runAiStep(
         ? { userId: new ObjectID(ctx.triggeredByUserId.toString()) }
         : {}),
       enableObservabilityToolbox: hasToolbox,
-      ...(hasToolbox
+      ...(hasToolbox && toolboxProps
         ? {
-            /*
-             * Single-project scoped system read props: tenantId === ctx.projectId
-             * pins every model query to this project, and ToolArgs.spanScope
-             * restricts private LLM conversation spans automatically.
-             */
-            toolProps: { isRoot: true, tenantId: ctx.projectId },
+            toolProps: toolboxProps,
             maxToolCalls: DEFAULT_AGENTIC_MAX_TOOL_CALLS,
           }
         : {}),
