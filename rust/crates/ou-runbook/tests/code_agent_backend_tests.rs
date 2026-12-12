@@ -8,10 +8,11 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use ou_runbook::{is_same_server_redirect, CodeFixBackendClient};
+use ou_runbook::{is_same_server_redirect, CodeAgentServer, CodeFixBackendClient};
 use serde_json::json;
 use std::net::SocketAddr;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
 use url::Url;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -223,5 +224,90 @@ async fn the_pending_task_count_is_read_as_the_server_sends_it() -> TestResult {
         let client = count_client(answer.clone()).await?;
         assert_eq!(client.get_pending_task_count().await?, expected, "{answer}");
     }
+    Ok(())
+}
+
+async fn error_of<T: std::fmt::Debug>(
+    call: impl std::future::Future<Output = Result<T, ou_runbook::CodeAgentError>>,
+) -> Result<String, String> {
+    match call.await {
+        Ok(value) => Err(format!("succeeded with {value:?}")),
+        Err(error) => Ok(error.to_string()),
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_what_the_runner_asked_for_fails_the_call() -> TestResult {
+    let app = Router::new()
+        .route(
+            "/api/ai-agent/alive",
+            post(|| async { "<html>proxy</html>" }),
+        )
+        .route(
+            "/api/ai-agent-data/llm-completion",
+            post(|| async { Json(json!({ "content": 5 })) }),
+        );
+    let addr = serve(app).await?;
+    let client = CodeFixBackendClient::new(&format!("http://{addr}"), "agent-1", "key-1")?;
+    assert_eq!(
+        error_of(client.alive()).await?,
+        "backend API error: invalid JSON from /api/ai-agent/alive: expected value at line 1 column 1"
+    );
+    let completion = error_of(CodeAgentServer::llm_completion(&client, "t1", &[], &[])).await?;
+    assert!(
+        completion.starts_with(
+            "backend API error: invalid llm-completion response: invalid type: integer `5`"
+        ),
+        "{completion}"
+    );
+    Ok(())
+}
+
+/// Reads one HTTP request (its headers and its body) from `socket`.
+async fn read_request(socket: &mut TcpStream) -> std::io::Result<()> {
+    let mut seen = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let read = socket.read(&mut chunk).await?;
+        seen.extend_from_slice(&chunk[..read]);
+        let text = String::from_utf8_lossy(&seen).to_ascii_lowercase();
+        if let Some(end) = text.find("\r\n\r\n") {
+            let length = text
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if read == 0 || seen.len() >= end + 4 + length {
+                return Ok(());
+            }
+        } else if read == 0 {
+            return Ok(());
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_answer_cut_off_on_its_way_fails_the_call() -> TestResult {
+    // The server promises 100 bytes of answer and closes after a few.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            if read_request(&mut socket).await.is_ok() {
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{\"alive\"",
+                    )
+                    .await;
+                let _ = socket.shutdown().await;
+            }
+        }
+    });
+    let client = CodeFixBackendClient::new(&format!("http://{addr}"), "agent-1", "key-1")?;
+    let error = error_of(client.alive()).await?;
+    assert!(
+        error.starts_with("backend API error: reading response from /api/ai-agent/alive: "),
+        "{error}"
+    );
     Ok(())
 }

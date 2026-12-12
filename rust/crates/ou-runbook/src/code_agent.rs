@@ -194,6 +194,14 @@ fn names_a_user(url: &Url) -> bool {
     !url.username().is_empty() || url.password().is_some()
 }
 
+/// The backend error for a step talking to OneUptime that failed: `context`, then what
+/// failed. One place builds them all, whatever failed.
+fn backend_failure<E: std::fmt::Display>(
+    context: impl std::fmt::Display,
+) -> impl FnOnce(E) -> CodeAgentError {
+    move |error| CodeAgentError::BackendError(format!("{context}: {error}"))
+}
+
 /// The most redirects a request to OneUptime follows: as many as Node's HTTP client
 /// (follow-redirects, under axios) follows by default.
 pub const MAX_FOLLOWED_REDIRECTS: usize = 21;
@@ -217,8 +225,17 @@ impl CodeFixBackendClient {
         agent_id: impl Into<String>,
         agent_key: impl Into<String>,
     ) -> Result<Self, CodeAgentError> {
-        let parsed = Url::parse(base_url)
-            .map_err(|e| CodeAgentError::BackendError(format!("invalid URL: {e}")))?;
+        Self::connect(base_url, agent_id.into(), agent_key.into())
+    }
+
+    // One function whatever types `new` is called with, so every client shares one
+    // redirect policy.
+    fn connect(
+        base_url: &str,
+        agent_id: String,
+        agent_key: String,
+    ) -> Result<Self, CodeAgentError> {
+        let parsed = Url::parse(base_url).map_err(backend_failure("invalid URL"))?;
         let origin_for_redirect = parsed.clone();
         let redirect_policy = RedirectPolicy::custom(move |attempt| {
             // `previous` holds the address first asked for and each one redirected to.
@@ -234,12 +251,12 @@ impl CodeFixBackendClient {
             .redirect(redirect_policy)
             .timeout(Duration::from_secs(60))
             .build()
-            .map_err(|e| CodeAgentError::BackendError(format!("http client build failed: {e}")))?;
+            .map_err(backend_failure("http client build failed"))?;
 
         Ok(Self {
             base_url: parsed,
-            agent_id: agent_id.into(),
-            agent_key: agent_key.into(),
+            agent_id,
+            agent_key,
             http,
         })
     }
@@ -274,11 +291,9 @@ impl CodeFixBackendClient {
 
     async fn post_endpoint(&self, route: &str, extra: Value) -> Result<Value, CodeAgentError> {
         let mut body = self.default_auth_envelope();
-        if let Value::Object(extra_map) = extra {
-            for (k, v) in extra_map {
-                body.insert(k, v);
-            }
-        }
+        // Every caller's fields are an object; they go after the credentials, as Node's
+        // `{...getDefaultRequestBody(), ...}` puts them.
+        body.extend(extra.as_object().cloned().unwrap_or_default());
         let target = self.endpoint(route);
 
         let resp = self
@@ -287,12 +302,13 @@ impl CodeFixBackendClient {
             .json(&Value::Object(body))
             .send()
             .await
-            .map_err(|e| CodeAgentError::BackendError(format!("POST {route} failed: {e}")))?;
+            .map_err(backend_failure(format!("POST {route} failed")))?;
 
         let status = resp.status();
-        let bytes = resp.bytes().await.map_err(|e| {
-            CodeAgentError::BackendError(format!("reading response from {route}: {e}"))
-        })?;
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(backend_failure(format!("reading response from {route}")))?;
 
         // Node's BackendAPI reads an answer only when it is a 200 (HTTPResponse.isSuccess).
         if status != reqwest::StatusCode::OK {
@@ -304,7 +320,7 @@ impl CodeFixBackendClient {
         }
 
         serde_json::from_slice(&bytes)
-            .map_err(|e| CodeAgentError::BackendError(format!("invalid JSON from {route}: {e}")))
+            .map_err(backend_failure(format!("invalid JSON from {route}")))
     }
 
     /// 1. `POST /api/ai-agent/alive`
@@ -405,8 +421,7 @@ impl CodeFixBackendClient {
         &self,
         req: &OpenPullRequestRequest,
     ) -> Result<Value, CodeAgentError> {
-        let payload = serde_json::to_value(req)
-            .map_err(|e| CodeAgentError::BackendError(format!("serialize PR request: {e}")))?;
+        let payload = serde_json::to_value(req).map_err(backend_failure("serialize PR request"))?;
         self.post_endpoint("/api/ai-agent-data/open-pull-request", payload)
             .await
     }
@@ -464,9 +479,7 @@ impl CodeFixBackendClient {
                 }),
             )
             .await?;
-        serde_json::from_value(val).map_err(|e| {
-            CodeAgentError::BackendError(format!("invalid llm-completion response: {e}"))
-        })
+        serde_json::from_value(val).map_err(backend_failure("invalid llm-completion response"))
     }
 
     /// Server-executed read-only production telemetry tool catalog: `POST /api/ai-agent-data/get-telemetry-tools`.
