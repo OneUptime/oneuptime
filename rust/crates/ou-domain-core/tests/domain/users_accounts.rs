@@ -339,6 +339,22 @@ async fn a_profile_picture_is_public_and_cached_for_five_minutes() -> TestResult
         .await?;
     assert_eq!(reply.header("content-type"), Some("image/png"));
 
+    // A stored type that is no header value is never written into one.
+    let mut forged = UserRecord::new(MEMBER, "member@acme.test", "Milo Member");
+    forged.profile_picture_bytes = Some(vec![1]);
+    forged.profile_picture_mime = Some("image/png\r\nset-cookie: a=b".to_string());
+    fx.store.insert_user(forged);
+    let reply = fx
+        .get(&format!("/api/user/profile-picture/{MEMBER}"))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.header("content-type"),
+        Some("application/octet-stream")
+    );
+    assert_eq!(reply.header("set-cookie"), None);
+
     for id in [MASTER, NOBODY, "not-a-user"] {
         fx.get(&format!("/api/user/profile-picture/{id}"))
             .send()
@@ -399,13 +415,22 @@ async fn account_tools_are_for_master_administrators_only() -> TestResult {
 #[tokio::test]
 async fn an_administrator_sees_the_projects_a_user_is_in() -> TestResult {
     let fx = Fixture::new()?;
-    // A second team in the same project counts the project once.
+    // A second team in the same project counts the project once, and a
+    // project that is gone is not listed.
     fx.store.insert_team_member(membership(
         "0e000000-0000-4000-8000-000000000009",
         "0e000000-0000-4000-8000-00000000000a",
         MEMBER,
         "member@acme.test",
     ));
+    let mut gone = membership(
+        "0e000000-0000-4000-8000-00000000000b",
+        "0e000000-0000-4000-8000-00000000000c",
+        MEMBER,
+        "member@acme.test",
+    );
+    gone.project_id = UNKNOWN_PROJECT.to_string();
+    fx.store.insert_team_member(gone);
     let reply = fx
         .post(&format!("/api/user/{MEMBER}/projects"))
         .as_master()

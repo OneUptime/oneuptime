@@ -651,14 +651,17 @@ async fn a_telegram_resend_rotates_the_token() -> TestResult {
     assert_ne!(rotated.verification_token, "first-token");
     assert_eq!(rotated.sent_at_ms, Some(fx.now_ms()));
 
-    for body in [json!({ "itemId": OTHER_ROW }), json!({})] {
-        let reply = fx
-            .post("/api/user-telegram/resend-verification-code")
+    for (body, message) in [
+        (json!({ "itemId": OTHER_ROW }), CHANNEL_NOT_FOUND_MESSAGE),
+        (json!({ "itemId": "nope" }), CHANNEL_NOT_FOUND_MESSAGE),
+        (json!({}), CHANNEL_NO_ITEM_MESSAGE),
+    ] {
+        fx.post("/api/user-telegram/resend-verification-code")
             .as_owner()
             .json(body)
             .send()
-            .await?;
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, message);
     }
     Ok(())
 }
@@ -739,6 +742,13 @@ async fn a_test_message_goes_only_to_the_callers_own_channel_of_that_kind() -> T
     fx.post("/api/user-webhook/test")
         .as_owner()
         .json(json!({ "itemId": OTHER_ROW }))
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
+
+    fx.post("/api/user-slack/test")
+        .as_owner()
+        .json(json!({ "itemId": "nope" }))
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
@@ -891,6 +901,11 @@ async fn a_push_device_is_only_its_owners_to_change() -> TestResult {
             fx.post("/api/user-push/subscription-change"),
             json!({ "newDeviceToken": "x" }),
             "deviceId is required.",
+        ),
+        (
+            fx.post("/api/user-push/subscription-change"),
+            json!({ "deviceId": "x", "newDeviceToken": "y" }),
+            "Invalid deviceId.",
         ),
         (
             fx.post("/api/user-push/subscription-change"),
