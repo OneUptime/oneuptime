@@ -563,6 +563,20 @@ pub fn truncate_step_output(text: &str) -> String {
     )
 }
 
+/// A step header's value as axios sends it (AxiosHeaders): text as
+/// written, a number or `true` as its text, a list as one header line per
+/// item, an object as JavaScript writes one; `null` and `false` are not
+/// sent.
+fn header_values(value: &Value) -> Vec<String> {
+    match value {
+        Value::Null | Value::Bool(false) => Vec::new(),
+        Value::String(text) => vec![text.clone()],
+        Value::Array(items) => items.iter().flat_map(header_values).collect(),
+        Value::Object(_) => vec!["[object Object]".to_string()],
+        Value::Bool(true) | Value::Number(_) => vec![value.to_string()],
+    }
+}
+
 /// A step that failed before it produced any output.
 fn failed_step_result(error_message: String) -> RunnerJobResult {
     RunnerJobResult {
@@ -720,14 +734,23 @@ impl DefaultWorkerStepExecutor {
             (None, _) => Vec::new(),
         };
 
+        // The step's headers as axios sends them; a name or a value Node's
+        // http module will not send fails the step, in its words.
         let mut headers = HeaderMap::new();
-        if let Some(hdr_obj) = step.payload.get("headers").and_then(Value::as_object) {
-            for (k, v) in hdr_obj {
-                if let (Ok(hn), Some(vs)) = (HeaderName::from_bytes(k.as_bytes()), v.as_str()) {
-                    if let Ok(hv) = HeaderValue::from_str(vs) {
-                        headers.insert(hn, hv);
-                    }
-                }
+        let step_headers = step.payload.get("headers").and_then(Value::as_object);
+        for (name, value) in step_headers.into_iter().flatten() {
+            let values = header_values(value);
+            if values.is_empty() {
+                continue;
+            }
+            let header_name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| format!("Header name must be a valid HTTP token [\"{name}\"]"))?;
+            // A later header of the same name replaces an earlier one.
+            headers.remove(&header_name);
+            for text in values {
+                let header_value = HeaderValue::from_str(&text)
+                    .map_err(|_| format!("Invalid character in header content [\"{name}\"]"))?;
+                headers.append(header_name.clone(), header_value);
             }
         }
 

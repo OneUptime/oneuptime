@@ -487,3 +487,75 @@ async fn an_answer_without_headers_shows_an_empty_list() -> TestResult {
     assert_eq!(result.output, "Status: 204 No Content\nHeaders: {}\nBody: ");
     Ok(())
 }
+
+#[tokio::test]
+async fn the_steps_headers_go_as_axios_sends_them() -> TestResult {
+    let names = [
+        "x-team", "x-count", "x-on", "x-off", "x-none", "x-list", "x-thing",
+    ];
+    let app = Router::new().route(
+        "/headers",
+        get(move |headers: HeaderMap| async move {
+            let seen: Vec<String> = names
+                .iter()
+                .map(|name| {
+                    let values: Vec<&str> = headers
+                        .get_all(*name)
+                        .iter()
+                        .filter_map(|value| value.to_str().ok())
+                        .collect();
+                    format!("{name}={}", values.join("+"))
+                })
+                .collect();
+            seen.join(" ")
+        }),
+    );
+    let (mut worker, port, server) = worker_for(app).await?;
+    // Not pinned to an address: the host's name is looked up.
+    worker.fixed_ips = None;
+    worker.ssrf_policy.allowlist = vec![AllowlistEntry::ExactHost("localhost".to_string())];
+    let url = format!("http://localhost:{port}/headers");
+    let result = worker
+        .execute_http_step(&http_step(json!({
+            "url": url,
+            "headers": {
+                "X-Team": "sre",
+                "x-count": 3,
+                "x-on": true,
+                "x-off": false,
+                "x-none": null,
+                "x-list": ["a", 2],
+                "x-thing": { "k": "v" },
+            },
+        })))
+        .await;
+    // Text as written, a number or true as its text, a list as one line per
+    // item, an object as JavaScript writes one; null and false are left out.
+    assert!(result.success, "{result:?}");
+    assert!(
+        result.output.ends_with(
+            "\nBody: x-team=sre x-count=3 x-on=true x-off= x-none= x-list=a+2 x-thing=[object Object]"
+        ),
+        "{}",
+        result.output
+    );
+    // A name or a value Node's http module will not send fails the step.
+    assert_eq!(
+        refusal(
+            &worker,
+            json!({ "url": url, "headers": { "bad name": "x" } })
+        )
+        .await,
+        "Header name must be a valid HTTP token [\"bad name\"]"
+    );
+    assert_eq!(
+        refusal(
+            &worker,
+            json!({ "url": url, "headers": { "x-split": "a\r\nb" } })
+        )
+        .await,
+        "Invalid character in header content [\"x-split\"]"
+    );
+    server.abort();
+    Ok(())
+}
