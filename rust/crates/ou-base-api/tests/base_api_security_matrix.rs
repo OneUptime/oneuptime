@@ -494,10 +494,10 @@ async fn auth_edge_cases_cookies_request_id_missing_projects_and_multi_tenant_ss
         McpDelegationClaims,
     };
 
-    // Empty cookie value & missing cookie
+    // Empty cookie value (there, and empty, as cookie-parser reads it) & missing cookie
     let mut h = HeaderMap::new();
     h.insert("cookie", HeaderValue::from_static("user-token=; other=abc"));
-    assert_eq!(extract_cookie_value(&h, "user-token"), None);
+    assert_eq!(extract_cookie_value(&h, "user-token"), Some(String::new()));
     assert_eq!(extract_cookie_value(&h, "missing"), None);
 
     let resolver = InMemoryAuthResolver::new("auth-edge-jwt-secret");

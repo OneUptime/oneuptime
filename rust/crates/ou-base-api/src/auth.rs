@@ -243,36 +243,68 @@ pub fn extract_project_id_raw(input: &AuthRequestInput) -> Option<String> {
     None
 }
 
-/// Extracts `user-token` cookie value from a `Cookie` header.
+/// The value of cookie `cookie_name` as Node's `cookie-parser` (`cookie` 0.7) reads it: the
+/// `Cookie` headers joined with `"; "`, the first pair of that name kept (an empty one too), the
+/// spaces and tabs around its value dropped, then one pair of double quotes around it, and its
+/// `%`-escapes decoded when they decode (`decodeURIComponent`; the raw value when they do not).
 pub fn extract_cookie_value(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
-    let raw = header_str(headers, "cookie")?;
-    for part in raw.split(';') {
-        let trimmed = part.trim();
-        if let Some((k, v)) = trimmed.split_once('=') {
-            if k.trim() == cookie_name {
-                let val = v.trim();
-                if !val.is_empty() {
-                    return Some(val.to_string());
-                }
-            }
+    let lines: Vec<String> = headers
+        .get_all(http::header::COOKIE)
+        .iter()
+        .map(node_value)
+        .collect();
+    let joined = lines.join("; ");
+    for pair in joined.split(';') {
+        // A pair without `=` is no cookie at all.
+        let Some((name, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if name.trim_matches([' ', '\t']) != cookie_name {
+            continue;
         }
+        let mut value = value.trim_matches([' ', '\t']);
+        if value.starts_with('"') && value.ends_with('"') {
+            // A lone `"` is both quotes, and leaves nothing.
+            value = value.get(1..value.len() - 1).unwrap_or_default();
+        }
+        return Some(decode_uri_component(value).unwrap_or_else(|| value.to_string()));
     }
     None
 }
 
+/// JavaScript's `decodeURIComponent`: `None` where it throws (a `%` not followed by two hex
+/// digits, or escapes that are not UTF-8).
+fn decode_uri_component(text: &str) -> Option<String> {
+    let mut decoded = String::with_capacity(text.len());
+    let mut escaped: Vec<u8> = Vec::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            let high = chars.next().and_then(|h| h.to_digit(16))?;
+            let low = chars.next().and_then(|l| l.to_digit(16))?;
+            escaped.push(u8::try_from(high * 16 + low).ok()?);
+            continue;
+        }
+        decoded.push_str(std::str::from_utf8(&escaped).ok()?);
+        escaped.clear();
+        decoded.push(c);
+    }
+    decoded.push_str(std::str::from_utf8(&escaped).ok()?);
+    Some(decoded)
+}
+
 /// Extracts a user access token (`user-token` cookie first, then `Authorization: Bearer <token>`).
 pub fn extract_user_access_token(headers: &HeaderMap) -> Option<String> {
-    if let Some(cookie) = extract_cookie_value(headers, COOKIE_USER_TOKEN) {
+    // An empty cookie is no token: Node goes on to the `Authorization` header.
+    if let Some(cookie) = extract_cookie_value(headers, COOKIE_USER_TOKEN).filter(|c| !c.is_empty())
+    {
         return Some(cookie);
     }
-    // Node keeps the first of repeated `Authorization` headers and drops the rest.
+    // Node keeps the first of repeated `Authorization` headers and drops the rest, and takes the
+    // token as everything after `"Bearer "`, spaces too. (The spaces and tabs at the end of a
+    // header are gone already, so `"Bearer "` alone is no token.)
     let auth = headers.get(http::header::AUTHORIZATION).map(node_value)?;
-    let token = auth.strip_prefix("Bearer ")?.trim();
-    if token.is_empty() {
-        None
-    } else {
-        Some(token.to_string())
-    }
+    auth.strip_prefix("Bearer ").map(ToString::to_string)
 }
 
 fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -821,7 +853,7 @@ impl AuthResolver for InMemoryAuthResolver {
             return Err(DbError::Database(message.clone()));
         }
         let claims: UserSessionClaims =
-            verify_hs256_jwt(raw_token.trim(), &s.jwt_secret).map_err(|_| {
+            verify_hs256_jwt(raw_token, &s.jwt_secret).map_err(|_| {
                 DbError::NotAuthenticated("Invalid or expired access token.".to_string())
             })?;
         if let Some(exp) = claims.exp {
@@ -1985,6 +2017,98 @@ mod tests {
         assert_eq!(
             refusal(&resolver, &request(&[("authorization", latin1)])).await?,
             (401, INVALID_ACCESS_TOKEN_MESSAGE.to_string())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_user_token_cookie_is_read_as_cookie_parser_reads_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let cookie = |lines: &[&'static [u8]]| -> Result<Option<String>, http::Error> {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append(http::header::COOKIE, HeaderValue::from_bytes(line)?);
+            }
+            Ok(extract_cookie_value(&headers, COOKIE_USER_TOKEN))
+        };
+        let token = |v: &str| Some(v.to_string());
+
+        // A browser on HTTP/2 sends each cookie in a header of its own; Node joins them.
+        assert_eq!(cookie(&[b"theme=dark", b"user-token=abc"])?, token("abc"));
+        // The first pair of the name wins, an empty one too.
+        assert_eq!(cookie(&[b"user-token=a; user-token=b"])?, token("a"));
+        assert_eq!(cookie(&[b"user-token=; user-token=b"])?, token(""));
+        // A pair without `=` is skipped; spaces and tabs around a name or value are not part of it.
+        assert_eq!(
+            cookie(&[b"flag; \tuser-token \t= \tabc\t ;x=1"])?,
+            token("abc")
+        );
+        // One pair of double quotes around the value goes; a lone one leaves nothing.
+        assert_eq!(cookie(&[b"user-token=\"abc\""])?, token("abc"));
+        assert_eq!(cookie(&[b"user-token=\"\"abc\"\""])?, token("\"abc\""));
+        assert_eq!(cookie(&[b"user-token=\""])?, token(""));
+        assert_eq!(cookie(&[b"user-token=\"abc"])?, token("\"abc"));
+        // `%`-escapes are decoded as decodeURIComponent decodes them, or kept when they do not.
+        assert_eq!(cookie(&[b"user-token=a%2Eb%20c%C3%A9"])?, token("a.b cé"));
+        assert_eq!(cookie(&[b"user-token=a%2"])?, token("a%2"));
+        assert_eq!(cookie(&[b"user-token=a%zz"])?, token("a%zz"));
+        assert_eq!(cookie(&[b"user-token=%C3"])?, token("%C3"));
+        assert_eq!(cookie(&[b"user-token=%C3x"])?, token("%C3x"));
+        // Bytes above 0x7f are Latin-1, as Node reads a header.
+        assert_eq!(cookie(&[b"user-token=caf\xe9"])?, token("café"));
+        assert_eq!(cookie(&[b"other=1"])?, None);
+        assert_eq!(cookie(&[])?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_access_token_is_read_as_node_reads_it() -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let jwt = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: U1.into(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
+
+        // The user-token cookie in a Cookie header of its own signs the person in.
+        let split_cookies = request(&[
+            ("cookie", HeaderValue::from_static("theme=dark")),
+            (
+                "cookie",
+                HeaderValue::from_str(&format!("user-token={jwt}"))?,
+            ),
+        ]);
+        let props = authenticate_request(&resolver, &split_cookies).await?;
+        assert_eq!(props.user_id.as_deref(), Some(U1));
+
+        // An empty cookie is no token: the Authorization header is read next.
+        let empty_cookie = request(&[
+            (
+                "cookie",
+                HeaderValue::from_static("user-token=; user-token=ignored"),
+            ),
+            (
+                "authorization",
+                HeaderValue::from_str(&format!("Bearer {jwt}"))?,
+            ),
+        ]);
+        let props = authenticate_request(&resolver, &empty_cookie).await?;
+        assert_eq!(props.user_id.as_deref(), Some(U1));
+
+        // The token is everything after "Bearer ": a second space makes it one that does not
+        // verify, not the same token.
+        let two_spaces = request(&[(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer  {jwt}"))?,
+        )]);
+        assert_eq!(
+            refusal(&resolver, &two_spaces).await?,
+            (401, INVALID_ACCESS_TOKEN_MESSAGE.to_string())
+        );
+        assert_eq!(
+            extract_user_access_token(&two_spaces.headers),
+            Some(format!(" {jwt}"))
         );
         Ok(())
     }
