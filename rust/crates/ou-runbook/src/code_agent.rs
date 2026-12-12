@@ -1182,8 +1182,9 @@ impl CodeAgentWorkspaceGuard {
             if let Some(sub) = extract_git_subcommand(&tokens[1..]) {
                 let sub_lc = sub.to_ascii_lowercase();
                 if REFUSED_GIT_SUBCOMMANDS.contains(&sub_lc.as_str()) {
+                    // Node's words, which tell the model what to do instead.
                     return Err(CodeAgentError::WorkspaceRefused(format!(
-                        "Refused mutating git subcommand `git {sub_lc}`: the Runner pipeline owns git state."
+                        "Refused: `git {sub_lc}` is not available to you. The surrounding pipeline owns this repository's git state — it created the branch, and it stages, commits and pushes your changes once you are done. Running git yourself would hide your work from it. Change files with edit_file, write_file, delete_file and move_file and leave git alone; read-only git (status, diff, log, show, grep) is allowed."
                     )));
                 }
             }
