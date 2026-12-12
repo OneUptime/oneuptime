@@ -3871,3 +3871,51 @@ async fn a_recheck_asks_no_further_once_the_socket_s_session_ended(
     handle.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn a_socket_whose_session_ended_already_still_leaves_its_rooms_when_ended_again(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let provider = MockAuthProvider::new(Arc::new(SystemRealtimeClock));
+    let srv = RealtimeServer::new(provider.clone());
+    let (port, handle) = spawn_server(srv.clone()).await?;
+    let (mut ws, sid) = usage_listener(port, &[TENANT_1]).await?;
+    let room = project_usage_room_id(TENANT_1);
+
+    // Its session is over, but it is still in the room.
+    assert!(srv.sessions().end_socket(&sid));
+    assert!(srv.rooms().is_in_room(&sid, &room));
+    provider.blocked_users.lock().insert(USER_1.to_string());
+    srv.apply_access_change(AccessChange::SignInRulesChanged {
+        project_id: Some(TENANT_1.to_string()),
+    })
+    .await;
+
+    // RealtimeSessions.end, "harmless on a socket whose session has already ended": it leaves
+    // every room, and is not told again.
+    assert!(!srv.rooms().is_in_room(&sid, &room));
+    assert_eq!(heard_until_quiet(&mut ws, 300).await, Vec::<String>::new());
+
+    // A socket that is not connected leaves its rooms too, with no one to tell.
+    let ghost_room = project_usage_room_id(TENANT_3);
+    srv.rooms().join("ghost", &ghost_room);
+    srv.sessions().begin(
+        "ghost",
+        RealtimeSocketSession {
+            user_id: USER_2.to_string(),
+            is_master_admin: false,
+            session_id: None,
+            issued_at_ms: SystemRealtimeClock.now_ms(),
+            expires_at_ms: SystemRealtimeClock.now_ms() + 600_000,
+            session_facts: None,
+        },
+    );
+    srv.apply_access_change(AccessChange::SessionsEnded {
+        user_id: Some(USER_2.to_string()),
+        session_ids: None,
+    })
+    .await;
+    assert!(!srv.rooms().is_in_room("ghost", &ghost_room));
+    assert!(srv.sessions().has_ended("ghost"));
+    handle.abort();
+    Ok(())
+}

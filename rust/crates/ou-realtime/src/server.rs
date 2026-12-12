@@ -280,7 +280,7 @@ impl RealtimeServer {
             }
         }
         for sid in to_expire {
-            self.evict_socket_session(&sid);
+            self.evict_socket_session(&sid, true);
         }
     }
 
@@ -569,7 +569,7 @@ impl RealtimeServer {
                 let ids = session_ids.unwrap_or_default();
                 let evicted = self.sessions.end_where(user_id.as_deref(), &ids);
                 for sid in evicted {
-                    self.evict_socket_session(&sid);
+                    self.evict_socket_session(&sid, true);
                 }
                 if let Some(uid) = user_id {
                     self.readers.forget_user(&uid, None);
@@ -586,7 +586,7 @@ impl RealtimeServer {
                 if let Ok(lengths) = self.provider.session_lengths().await {
                     let evicted = self.sessions.apply_session_lengths(lengths);
                     for sid in evicted {
-                        self.evict_socket_session(&sid);
+                        self.evict_socket_session(&sid, true);
                     }
                 }
             }
@@ -633,9 +633,8 @@ impl RealtimeServer {
                         );
                     }
                     Ok(HandshakeAuthResult::AuthenticationRequired) => {
-                        if self.sessions.end_socket(&sid) {
-                            self.evict_socket_session(&sid);
-                        }
+                        let newly_ended = self.sessions.end_socket(&sid);
+                        self.evict_socket_session(&sid, newly_ended);
                     }
                     Ok(HandshakeAuthResult::NotAuthorized) => {
                         self.rooms.leave_project_rooms(&sid, &pid);
@@ -687,9 +686,11 @@ impl RealtimeServer {
         }
     }
 
-    fn evict_socket_session(&self, socket_id: &str) {
+    /// Takes a socket whose session ended out of every room it joined (`RealtimeSessions.end`),
+    /// telling it why if its session has `newly_ended`: one that had ended already was told then.
+    fn evict_socket_session(&self, socket_id: &str, newly_ended: bool) {
         self.rooms.leave_all(socket_id);
-        if let Some(sock) = self.get_socket(socket_id) {
+        if let (true, Some(sock)) = (newly_ended, self.get_socket(socket_id)) {
             sock.emit_event(server_events::AUTHENTICATION_REQUIRED, json!({}));
         }
     }
