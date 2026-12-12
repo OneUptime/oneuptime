@@ -536,43 +536,50 @@ impl Evaluator {
                     finally_block,
                 } => {
                     let try_env = EnvFrame::child(Arc::clone(&env));
-                    let try_res = self.exec_block(try_block, try_env, depth + 1).await;
-                    let mut outcome = match try_res {
-                        Ok(ControlFlow::Throw(thrown)) => {
-                            if let Some((binding, catch_body)) = catch_clause {
-                                let catch_env = EnvFrame::child(Arc::clone(&env));
-                                if let Some(name) = binding {
-                                    EnvFrame::define(&catch_env, name.clone(), thrown)?;
-                                }
-                                self.exec_block(catch_body, catch_env, depth + 1).await?
-                            } else {
-                                ControlFlow::Throw(thrown)
+                    let mut outcome = self.exec_block(try_block, try_env, depth + 1).await;
+                    if let Some((binding, catch_body)) = catch_clause {
+                        let caught = match outcome {
+                            Ok(ControlFlow::Throw(ref mut thrown)) => {
+                                Some(std::mem::replace(thrown, JsValue::Undefined))
                             }
-                        }
-                        Ok(other) => other,
-                        Err(err @ (SandboxError::RuntimeError(_) | SandboxError::HttpError(_))) => {
-                            if let Some((binding, catch_body)) = catch_clause {
-                                let catch_env = EnvFrame::child(Arc::clone(&env));
-                                let caught = self.caught_value(&err.to_string());
-                                if let Some(name) = binding {
-                                    EnvFrame::define(&catch_env, name.clone(), caught)?;
-                                }
-                                self.exec_block(catch_body, catch_env, depth + 1).await?
-                            } else {
-                                return Err(err);
-                            }
-                        }
-                        Err(fatal) => return Err(fatal),
-                    };
-
-                    if let Some(fin_body) = finally_block {
-                        let fin_env = EnvFrame::child(env);
-                        let fin_cf = self.exec_block(fin_body, fin_env, depth + 1).await?;
-                        if !matches!(fin_cf, ControlFlow::None) {
-                            outcome = fin_cf;
+                            Err(
+                                SandboxError::RuntimeError(ref message)
+                                | SandboxError::HttpError(ref message),
+                            ) => Some(self.caught_value(message)),
+                            _ => None,
+                        };
+                        if let Some(caught) = caught {
+                            let catch_env = EnvFrame::child(Arc::clone(&env));
+                            let bound = match binding {
+                                Some(name) => EnvFrame::define(&catch_env, name.clone(), caught),
+                                None => Ok(()),
+                            };
+                            outcome = match bound {
+                                Ok(()) => self.exec_block(catch_body, catch_env, depth + 1).await,
+                                Err(error) => Err(error),
+                            };
                         }
                     }
-                    Ok(outcome)
+                    // A `finally` runs however its `try` and `catch` end,
+                    // unless the run itself is ending (timeout, fuel, memory,
+                    // stack), as VMRunner's isolate stops running anything.
+                    let Some(fin_body) = finally_block else {
+                        return outcome;
+                    };
+                    if matches!(outcome, Err(ref error) if !is_catchable(error)) {
+                        return outcome;
+                    }
+                    // The value an error in flight carries waits out the
+                    // `finally`, which may throw and catch values of its own.
+                    let in_flight = self.thrown.lock().take();
+                    let fin_env = EnvFrame::child(env);
+                    match self.exec_block(fin_body, fin_env, depth + 1).await? {
+                        ControlFlow::None => {
+                            *self.thrown.lock() = in_flight;
+                            outcome
+                        }
+                        fin_cf => Ok(fin_cf),
+                    }
                 }
                 Stmt::Return(expr) => {
                     let val = match expr {
@@ -2419,6 +2426,14 @@ fn error_name_and_message(error: &str) -> (&str, &str) {
             Some((*name, message))
         })
         .unwrap_or(("Error", error))
+}
+
+/// Whether a script can catch `error`. The rest end the run.
+fn is_catchable(error: &SandboxError) -> bool {
+    matches!(
+        error,
+        SandboxError::RuntimeError(_) | SandboxError::HttpError(_)
+    )
 }
 
 /// The TypeError for calling what is not a function, named as V8 names it.

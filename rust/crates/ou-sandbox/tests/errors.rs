@@ -125,3 +125,64 @@ async fn a_catch_gets_what_was_thrown() {
         ])
     );
 }
+
+#[tokio::test]
+async fn finally_runs_however_try_and_catch_end() {
+    let result = run("const log = [];
+         const f = () => { try { log.push('try'); null_fn(); } finally { log.push('finally'); } };
+         try { f(); } catch (e) { log.push('caught ' + e.message); }
+         const g = () => {
+             try { throw new Error('first'); }
+             catch (e) { log.push('catch'); undefined_fn(); }
+             finally { log.push('finally 2'); }
+         };
+         try { g(); } catch (e) { log.push('caught ' + e.message); }
+         const thrower = () => { throw {code: 9}; };
+         const h = () => {
+             try { thrower(); }
+             finally { try { throw 'inner'; } catch (x) { log.push('inner ' + x); } }
+         };
+         try { h(); } catch (e) { log.push('code ' + e.code); }
+         const k = () => { try { null_fn(); } finally { return 'finally wins'; } };
+         log.push(k());
+         try { try { throw 'a'; } finally { log.push('no catch'); } } catch (e) { log.push('outer ' + e); }
+         return log;")
+    .await;
+    assert_eq!(result.script_error, None);
+    assert_eq!(
+        result.return_value,
+        json!([
+            "try",
+            "finally",
+            "caught null_fn is not defined",
+            "catch",
+            "finally 2",
+            "caught undefined_fn is not defined",
+            "inner inner",
+            "code 9",
+            "finally wins",
+            "no catch",
+            "outer a"
+        ])
+    );
+}
+
+#[tokio::test]
+async fn finally_does_not_outlive_the_run() {
+    // A run that ends (here, out of fuel) runs no more of the script, as
+    // VMRunner's isolate does not.
+    let result = SandboxRunner::new()
+        .run_code(
+            "try { while (true) {} } finally { console.log('finally'); }",
+            SandboxOptions {
+                fuel_limit: 10_000,
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    assert_eq!(
+        result.script_error.as_deref(),
+        Some("Script execution exceeded instruction fuel limit (10000)")
+    );
+    assert!(result.log_messages.is_empty());
+}
