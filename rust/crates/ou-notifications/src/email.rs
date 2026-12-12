@@ -237,7 +237,14 @@ impl EmailTemplateEngine {
         env.add_function(
             "concat",
             |parts: minijinja::value::Rest<JinjaValue>| -> String {
-                parts.0.iter().map(ToString::to_string).collect()
+                // A null or undefined part is written as nothing, as Node's
+                // `concat` helper writes it (Notification/Utils/Handlebars.ts).
+                parts
+                    .0
+                    .iter()
+                    .filter(|part| !part.is_none() && !part.is_undefined())
+                    .map(ToString::to_string)
+                    .collect()
             },
         );
         env.add_function(
@@ -253,14 +260,12 @@ impl EmailTemplateEngine {
             "t",
             move |key: String, rest: minijinja::value::Rest<JinjaValue>| -> String {
                 let mut text = locale_map.get(&key).cloned().unwrap_or(key);
-                if let Some(p) = rest.0.first() {
-                    if let Ok(iter) = p.try_iter() {
-                        for k in iter {
-                            if let Ok(v) = p.get_item(&k) {
-                                text = text.replace(&format!("{{{{{k}}}}}"), &v.to_string());
-                            }
-                        }
-                    }
+                // `{{name}}` placeholders are filled from a map argument; any
+                // other argument (a number, none) has no names to fill.
+                let params = rest.0.first().cloned().unwrap_or_default();
+                for name in params.try_iter().into_iter().flatten() {
+                    let value = params.get_item(&name).unwrap_or_default();
+                    text = text.replace(&format!("{{{{{name}}}}}"), &value.to_string());
                 }
                 text
             },
@@ -277,14 +282,10 @@ impl EmailTemplateEngine {
                 let include_logo = rest.0.get(1).map(|v| v.is_true()).unwrap_or(true);
                 let esc_name = safe_html_escape(&name);
                 let logo_html = if include_logo {
-                    let uri = EmailLogo::data_url();
-                    if !uri.is_empty() {
-                        format!(
-                            r#"<img src="{uri}" alt="{esc_name}" width="32" height="32" /><span aria-hidden="true">{esc_name}</span>"#
-                        )
-                    } else {
-                        format!("<span>{esc_name}</span>")
-                    }
+                    format!(
+                        r#"<img src="{}" alt="{esc_name}" width="32" height="32" /><span aria-hidden="true">{esc_name}</span>"#,
+                        EmailLogo::data_url()
+                    )
                 } else {
                     format!("<span>{esc_name}</span>")
                 };
@@ -309,13 +310,10 @@ impl EmailTemplateEngine {
             },
         );
 
-        env.add_template("email", template_source)
-            .map_err(|e| EmailError::Template(e.to_string()))?;
-        let tmpl = env
-            .get_template("email")
-            .map_err(|e| EmailError::Template(e.to_string()))?;
-        let html = tmpl
-            .render(vars)
+        // Parsing and rendering fail the same way: a template the engine
+        // cannot use, said as a template error.
+        let html = env
+            .render_str(template_source, vars)
             .map_err(|e| EmailError::Template(e.to_string()))?;
         let plain = EmailPlainText::from_html(&html, None);
         Ok((html, plain))
