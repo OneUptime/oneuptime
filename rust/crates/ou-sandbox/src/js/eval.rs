@@ -1480,14 +1480,14 @@ impl Evaluator {
                 Ok(JsValue::Undefined)
             }
             Builtin::Sleep => {
+                self.host.begin_wait();
                 let delay = self.timer_delay(args.first());
                 let id = self.host.timers.register(delay)?;
-                let remaining = self.host.remaining_duration();
-                if delay > remaining {
+                // A sleep past the overall deadline ends the run when the
+                // deadline comes; nothing can happen before then.
+                if delay > self.host.remaining_duration() {
                     self.cancel_all_timers();
-                    return Err(SandboxError::Timeout {
-                        timeout_ms: self.host.timeout_ms,
-                    });
+                    return Err(self.host.overall_timeout());
                 }
                 if !delay.is_zero() {
                     tokio::time::sleep(delay).await;
@@ -1992,6 +1992,8 @@ impl Evaluator {
         if let Some(path) = function_at {
             return Err(axios::function_refused(&path));
         }
+        // Here VMRunner's shim hands the request to the host and waits.
+        self.host.begin_wait();
 
         let config_json = raw_config_val.and_then(JsValue::to_json);
         let config_map: Option<&Map<String, Value>> =
@@ -2080,9 +2082,7 @@ impl Evaluator {
 
         let remaining_ms = self.host.remaining_duration().as_millis() as u64;
         if remaining_ms == 0 {
-            return Err(SandboxError::Timeout {
-                timeout_ms: self.host.timeout_ms,
-            });
+            return Err(self.host.overall_timeout());
         }
         // The script's own timeout is axios's, worded as axios words it; the
         // bridge is held to what is left of the run.

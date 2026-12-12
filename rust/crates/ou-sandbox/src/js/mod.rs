@@ -28,10 +28,9 @@ use tokio::sync::oneshot;
 /// touched as the stack grows.
 pub const INTERPRETER_STACK_BYTES: usize = 128 * 1024 * 1024;
 
-/// How long past a script's deadline its caller still waits for the script's
-/// thread (`5,000 ms`, `VMRunner`'s grace before its overall timeout), for a
-/// script stuck where the interpreter cannot check its deadline, such as in a
-/// host bridge that does not return.
+/// How long past a script's timeout its run goes on, once it has waited on
+/// the host (`5,000 ms`, `VMRunner`'s grace before its overall timeout); the
+/// caller waits no longer for the script's thread, whatever it is doing.
 pub const DEADLINE_GRACE_MS: u64 = 5_000;
 
 /// Parses and executes `code` inside `host`, enforcing wall-clock timeout,
@@ -75,9 +74,7 @@ async fn execute_js_on_stack(
     let grace = Duration::from_millis(host.timeout_ms.saturating_add(DEADLINE_GRACE_MS));
     match tokio::time::timeout(grace, outcome).await {
         Ok(result) => result.unwrap_or_else(interpreter_lost),
-        Err(_) => Err(SandboxError::Timeout {
-            timeout_ms: host.timeout_ms,
-        }),
+        Err(_) => Err(host.overall_timeout()),
     }
 }
 
@@ -98,9 +95,7 @@ async fn run_script(
     match res {
         Ok(Ok(js_val)) => Ok(js_val.to_json()),
         Ok(Err(err)) => Err(err),
-        Err(_) => Err(SandboxError::Timeout {
-            timeout_ms: host.timeout_ms,
-        }),
+        Err(_) => Err(host.overall_timeout()),
     }
 }
 

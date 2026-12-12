@@ -8,10 +8,18 @@ pub const MAX_SCRIPT_ERROR_MESSAGE_LEN: usize = 10_000;
 /// Errors raised during bounded sandbox execution or host-bridge invocation.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum SandboxError {
-    /// Execution exceeded the configured wall-clock deadline.
-    #[error("Script execution timed out after {timeout_ms}ms")]
+    /// The script worked past its timeout before it first waited on the
+    /// host (isolated-vm's timeout, in its words).
+    #[error("Script execution timed out.")]
     Timeout {
-        /// Effective wall-clock timeout in milliseconds.
+        /// Effective timeout in milliseconds.
+        timeout_ms: u64,
+    },
+    /// The run went on past its overall deadline, `DEADLINE_GRACE_MS` after
+    /// its timeout (`VMRunner`'s overall timer, in its words).
+    #[error("Script execution timed out")]
+    OverallTimeout {
+        /// Effective timeout in milliseconds.
         timeout_ms: u64,
     },
     /// Execution exhausted the instruction/step fuel budget.

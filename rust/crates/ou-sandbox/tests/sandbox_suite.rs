@@ -414,7 +414,8 @@ async fn sandbox_enforces_timeout_fuel_memory_and_stack_overflow_limits() {
         .as_deref()
         .is_some_and(|e| e.contains("fuel limit")));
 
-    // 2. Wall-clock timeout on sleeping script
+    // 2. A sleep waits at most the timeout, and waiting is not working, so
+    // the script goes on (as in VMRunner).
     let timeout_opts = SandboxOptions {
         script_timeout_ms: 40,
         ..SandboxOptions::default()
@@ -422,10 +423,8 @@ async fn sandbox_enforces_timeout_fuel_memory_and_stack_overflow_limits() {
     let timeout_res = runner
         .run_code("await sleep(500); return 'late';", timeout_opts)
         .await;
-    assert!(timeout_res
-        .script_error
-        .as_deref()
-        .is_some_and(|e| e.contains("timed out")));
+    assert_eq!(timeout_res.script_error, None);
+    assert_eq!(timeout_res.return_value, json!("late"));
 
     // 3. Memory budget limit exceeded on huge allocation
     let mem_opts = SandboxOptions {

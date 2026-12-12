@@ -140,3 +140,69 @@ async fn a_request_past_its_timeout_fails_in_axios_words() {
         "{result:?}"
     );
 }
+
+/// A run of `code` with a 300 ms timeout and no step limit.
+async fn run_for_300ms(code: &str) -> SandboxResult {
+    SandboxRunner::new()
+        .run_code(
+            code,
+            SandboxOptions {
+                script_timeout_ms: 300,
+                fuel_limit: u64::MAX,
+                ..SandboxOptions::default()
+            },
+        )
+        .await
+}
+
+#[tokio::test]
+async fn the_timeout_bounds_work_until_the_script_first_waits() {
+    // Waiting is not working: two sleeps past the timeout end well.
+    let waits = run_for_300ms(
+        "const t = Date.now(); await sleep(200); await sleep(200); return Date.now() - t >= 400;",
+    )
+    .await;
+    assert_eq!(waits.return_value, json!(true), "{waits:?}");
+
+    // A sleep waits at most the timeout.
+    let clamped = run_for_300ms(
+        "const t = Date.now(); await sleep(5000); return Math.round((Date.now() - t) / 100);",
+    )
+    .await;
+    assert_eq!(clamped.return_value, json!(3), "{clamped:?}");
+
+    // Work after the first wait goes on past the timeout.
+    let worked = run_for_300ms(
+        "await sleep(0); const t = Date.now(); while (Date.now() - t < 600) {} return 'done';",
+    )
+    .await;
+    assert_eq!(worked.return_value, json!("done"), "{worked:?}");
+
+    let busy = run_for_300ms("while (true) {}").await;
+    assert_eq!(
+        busy.script_error.as_deref(),
+        Some("Script execution timed out.")
+    );
+}
+
+#[tokio::test]
+async fn the_overall_timer_ends_the_run_five_seconds_past_its_timeout() {
+    let started = std::time::Instant::now();
+    let (sleeping, working) = tokio::join!(
+        run_for_300ms("for (let i = 0; i < 40; i++) { await sleep(300); } return 'slept';"),
+        run_for_300ms("await sleep(0); while (true) {}"),
+    );
+    assert_eq!(
+        sleeping.script_error.as_deref(),
+        Some("Script execution timed out")
+    );
+    assert_eq!(
+        working.script_error.as_deref(),
+        Some("Script execution timed out")
+    );
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_millis(5_300) && waited < Duration::from_secs(20),
+        "waited {waited:?}"
+    );
+}

@@ -4,12 +4,13 @@
 use crate::crypto_host::TotpProvider;
 use crate::error::SandboxError;
 use crate::http_bridge::{HttpBridge, HttpBudgetTracker, PinnedHttpBridge};
+use crate::js::DEADLINE_GRACE_MS;
 use ou_http_kit::SsrfPolicy;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -339,12 +340,19 @@ impl TimerManager {
 /// Complete host capability bundle attached to a single sandbox run.
 #[derive(Debug)]
 pub struct HostRuntime {
-    /// Effective wall-clock timeout in milliseconds.
+    /// Effective timeout in milliseconds.
     pub timeout_ms: u64,
     /// Wall-clock start instant.
     pub started_at: Instant,
-    /// Hard wall-clock deadline.
+    /// When the script's time is up if it has not yet waited on the host
+    /// (a sleep, a request): `VMRunner`'s isolate counts its timeout only
+    /// until the script first does.
+    pub busy_deadline: Instant,
+    /// When the run is over whatever it is doing, `DEADLINE_GRACE_MS` past
+    /// its timeout: `VMRunner`'s overall timer.
     pub deadline: Instant,
+    /// Whether the script has waited on the host.
+    waited: AtomicBool,
     /// Console log buffer (`1,000` messages / `1 MiB` bytes).
     pub logs: Mutex<LogBuffer>,
     /// Captured metrics (`100` cap).
@@ -376,11 +384,14 @@ impl HostRuntime {
         totp_provider: Option<Arc<dyn TotpProvider>>,
     ) -> Self {
         let started_at = Instant::now();
-        let deadline = started_at + Duration::from_millis(timeout_ms.max(1));
+        let busy_deadline = started_at + Duration::from_millis(timeout_ms.max(1));
+        let deadline = busy_deadline + Duration::from_millis(DEADLINE_GRACE_MS);
         Self {
             timeout_ms,
             started_at,
+            busy_deadline,
             deadline,
+            waited: AtomicBool::new(false),
             logs: Mutex::new(LogBuffer::default()),
             metrics: Mutex::new(Vec::new()),
             memory: Arc::new(MemoryTracker::new(memory_limit_bytes)),
@@ -393,10 +404,15 @@ impl HostRuntime {
         }
     }
 
-    /// Checks the wall-clock deadline and the memory the script holds, and
-    /// consumes `cost` fuel units.
+    /// Checks the deadlines and the memory the script holds, and consumes
+    /// `cost` fuel units.
     pub fn check_budget(&self, cost: u64) -> Result<(), SandboxError> {
-        if Instant::now() >= self.deadline {
+        let now = Instant::now();
+        if now >= self.deadline {
+            self.timers.cancel_all();
+            return Err(self.overall_timeout());
+        }
+        if now >= self.busy_deadline && !self.waited.load(Ordering::Relaxed) {
             self.timers.cancel_all();
             return Err(SandboxError::Timeout {
                 timeout_ms: self.timeout_ms,
@@ -406,7 +422,21 @@ impl HostRuntime {
         self.fuel.consume(cost)
     }
 
-    /// Remaining wall-clock duration until the deadline (`Duration::ZERO` if expired).
+    /// Notes that the script waits on the host, from when on only the
+    /// overall deadline bounds it.
+    pub fn begin_wait(&self) {
+        self.waited.store(true, Ordering::Relaxed);
+    }
+
+    /// The run past its overall deadline.
+    pub fn overall_timeout(&self) -> SandboxError {
+        SandboxError::OverallTimeout {
+            timeout_ms: self.timeout_ms,
+        }
+    }
+
+    /// Remaining wall-clock duration until the overall deadline
+    /// (`Duration::ZERO` if expired).
     pub fn remaining_duration(&self) -> Duration {
         self.deadline.saturating_duration_since(Instant::now())
     }
