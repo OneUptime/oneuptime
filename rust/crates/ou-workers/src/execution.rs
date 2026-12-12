@@ -1395,32 +1395,31 @@ pub async fn handle_unknown_worker_job(
         if !queue.is_schedule_claimed() {
             return UnknownJobAction::RetiredOrphanSchedule { removed_count: 0 };
         }
-        match registry.get_schedule_claim(queue, job_name).await {
-            Ok(Some(claimed_by)) => {
-                tracing::warn!(
-                    "Skipped unknown scheduled job '{job_name}' on {queue} (this={this_release}, claimed_by={claimed_by})"
-                );
-                return UnknownJobAction::SkippedClaimedByOtherRelease { claimed_by };
-            }
-            Ok(None) => {
-                let removed_count = registry
-                    .retire_schedule(queue, job_name, this_release)
-                    .await
-                    .unwrap_or(0);
-                if removed_count > 0 {
-                    tracing::info!(
-                        "Retired {removed_count} orphaned schedule(s) for '{job_name}' on {queue} (this={this_release})"
-                    );
-                }
-                return UnknownJobAction::RetiredOrphanSchedule { removed_count };
-            }
-            Err(err) => {
-                tracing::error!(
-                    "Skipped unknown scheduled job '{job_name}' on {queue}; process registry check failed: {err}"
-                );
-                return UnknownJobAction::SkippedRegistryUnavailable;
-            }
+        // `retireUnclaimedSchedule`: read the claim, then remove what nobody
+        // claims; either failing leaves the run skipped and unchecked.
+        let claimed_by = match registry.get_schedule_claim(queue, job_name).await {
+            Ok(claimed_by) => claimed_by,
+            Err(err) => return skipped_unchecked(queue, job_name, &err),
+        };
+        if let Some(claimed_by) = claimed_by {
+            tracing::warn!(
+                "Skipped unknown scheduled job '{job_name}' on {queue} (this={this_release}, claimed_by={claimed_by})"
+            );
+            return UnknownJobAction::SkippedClaimedByOtherRelease { claimed_by };
         }
+        let removed_count = match registry
+            .retire_schedule(queue, job_name, this_release)
+            .await
+        {
+            Ok(removed_count) => removed_count,
+            Err(err) => return skipped_unchecked(queue, job_name, &err),
+        };
+        if removed_count > 0 {
+            tracing::info!(
+                "Retired {removed_count} orphaned schedule(s) for '{job_name}' on {queue} (this={this_release})"
+            );
+        }
+        return UnknownJobAction::RetiredOrphanSchedule { removed_count };
     }
 
     // One-off data job: delay/requeue up to 30m so another release's replica claims it.
@@ -1442,6 +1441,15 @@ pub async fn handle_unknown_worker_job(
         delay.as_millis()
     );
     UnknownJobAction::DelayedForOtherReplica { delay }
+}
+
+/// A scheduled run skipped without knowing whether a running server still
+/// schedules its job (`skipScheduledRun` when `retireUnclaimedSchedule` throws).
+fn skipped_unchecked(queue: QueueName, job_name: &str, err: &str) -> UnknownJobAction {
+    tracing::error!(
+        "Skipped unknown scheduled job '{job_name}' on {queue}; could not check whether a running OneUptime server still schedules it: {err}"
+    );
+    UnknownJobAction::SkippedRegistryUnavailable
 }
 
 /// Retires an earlier release's schedule for a job now run by a dispatcher (e.g. owner notifications),
