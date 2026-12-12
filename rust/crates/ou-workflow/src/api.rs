@@ -689,22 +689,49 @@ async fn manual_run(
     let member = assert_project_member(&request, raw_query, headers)?;
     assert_may_run(&member)?;
     let wf = workflow_in_project(state, &member, workflow_id).await?;
-    if wf.is_archived {
-        return Err(json_err(
-            StatusCode::BAD_REQUEST,
-            "Archived workflows cannot run.",
-        ));
-    }
-    let data = request.body.get("data").cloned().unwrap_or_default();
-    let is_dry_run = request.body.get("isDryRun").and_then(Value::as_bool) == Some(true);
+    // `(req.body?.data as JSONObject) || {}`, and a dry run only when asked for with `true`.
+    // Not ported: resolveRunRecordValues, which looks up a record trigger's record when
+    // it is named by its number (INC-8), and failOnUnresolvedReferences, which
+    // ExecuteWorkflowRequest has no field for.
+    let data = request
+        .body
+        .get("data")
+        .filter(|data| crate::js::is_truthy(data));
     let run = ExecuteWorkflowRequest {
-        is_test_run: true,
-        is_dry_run,
-        started_by_user_id: Some(member.user_id),
-        ..run_request(wf.id, data)
+        is_dry_run: is_dry_run_asked(&request.body),
+        ..member_run(wf, member, data.cloned().unwrap_or(json!({})))?
     };
     enqueue_run(state, run).await?;
     Ok(scheduled())
+}
+
+/// `req.body?.isDryRun === true`.
+fn is_dry_run_asked(body: &Value) -> bool {
+    body.get("isDryRun") == Some(&Value::Bool(true))
+}
+
+/// `WORKFLOW_RUN_CANNOT_RUN_AGAIN_MESSAGE` (Common/Types/Workflow/WorkflowRunAgain.ts).
+const WORKFLOW_RUN_CANNOT_RUN_AGAIN_MESSAGE: &str = "This run cannot be run again, because what it started with was not kept. A test of one step, a run that started with too much to keep, and a run from before OneUptime kept these are not kept.";
+
+/// A run `member` starts of `wf` with `data`, past the gates of
+/// `QueueWorkflow.addWorkflowToQueue`: an archived workflow does not run, and one that is
+/// off runs as a test run - off pauses its trigger, not a person testing it.
+fn member_run(
+    wf: WorkflowDefinition,
+    member: AuthenticatedMember,
+    data: Value,
+) -> Result<ExecuteWorkflowRequest, Response> {
+    if wf.is_archived {
+        return Err(json_err(
+            StatusCode::BAD_REQUEST,
+            WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE,
+        ));
+    }
+    Ok(ExecuteWorkflowRequest {
+        is_test_run: !wf.is_enabled,
+        started_by_user_id: Some(member.user_id),
+        ..run_request(wf.id, data)
+    })
 }
 
 async fn handle_manual_run_again(
@@ -746,12 +773,15 @@ async fn run_again(
         .ok_or_else(not_authorized_for_project)?;
     assert_may_run(&member)?;
     let wf = workflow_in_project(state, &member, &run.workflow_id).await?;
-    let again = ExecuteWorkflowRequest {
-        is_test_run: true,
-        started_by_user_id: Some(member.user_id),
-        ..run_request(wf.id, run.trigger_values)
-    };
-    enqueue_run(state, again).await?;
+    // readTriggerValues: what a run started with is kept as an object, or not at all.
+    // (Node also refuses a run with no workflow, which a run here cannot be.)
+    if !run.trigger_values.is_object() {
+        return Err(json_err(
+            StatusCode::BAD_REQUEST,
+            WORKFLOW_RUN_CANNOT_RUN_AGAIN_MESSAGE,
+        ));
+    }
+    enqueue_run(state, member_run(wf, member, run.trigger_values)?).await?;
     Ok(scheduled())
 }
 
@@ -810,11 +840,10 @@ async fn run_step(
         .map(|outputs| outputs.clone().into_iter().collect())
         .unwrap_or_default();
     let step = ExecuteWorkflowRequest {
-        is_test_run: true,
+        is_dry_run: is_dry_run_asked(&request.body),
         run_only_component_id: Some(component_id.to_string()),
         pinned_step_outputs,
-        started_by_user_id: Some(member.user_id),
-        ..run_request(wf.id, json!({}))
+        ..member_run(wf, member, json!({}))?
     };
     enqueue_run(state, step).await?;
     Ok(scheduled())

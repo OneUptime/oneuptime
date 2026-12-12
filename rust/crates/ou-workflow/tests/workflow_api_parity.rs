@@ -1214,3 +1214,142 @@ async fn member_routes_refuse_as_nodes_middleware_does() -> TestResult {
     assert_eq!(refused.message()?, invalid_token);
     Ok(())
 }
+
+// App/FeatureSet/Workflow/API/Manual.ts and RunStep.ts, and the gates of
+// Services/QueueWorkflow.ts addWorkflowToQueue: what a run a member starts is
+// queued with.
+#[tokio::test]
+async fn member_runs_are_queued_as_node_queues_them() -> TestResult {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let models = Arc::new(InMemoryBaseModelStore::default());
+    store.upsert_workflow(make_wf(WF_1, "manual"));
+    let mut off = make_wf(WF_OTHER, "manual");
+    off.is_enabled = false;
+    store.upsert_workflow(off);
+    let mut archived = make_wf(WF_MISSING, "manual");
+    archived.is_archived = true;
+    store.upsert_workflow(archived);
+    store
+        .save_log(run_log(
+            "kept",
+            "proj-1",
+            WF_1,
+            serde_json::json!({ "a": 1 }),
+        ))
+        .await?;
+    store
+        .save_log(run_log("not-kept", "proj-1", WF_1, Value::Null))
+        .await?;
+    store
+        .save_log(run_log("listed", "proj-1", WF_1, serde_json::json!([1])))
+        .await?;
+    store
+        .save_log(run_log(
+            "of-archived",
+            "proj-1",
+            WF_MISSING,
+            serde_json::json!({}),
+        ))
+        .await?;
+    let app = build_router(Arc::new(member_state(&store, &queue, &models)));
+
+    let queued = |body: &str, uri: &str| -> Result<Request<Body>, Box<dyn std::error::Error>> {
+        member_post(uri, Some("tok-editor"), Some("proj-1"), body)
+    };
+    let run = format!("/workflow/manual/run/{WF_1}");
+    let expected: Vec<(Request<Body>, Value, bool, bool)> = vec![
+        // `data || {}`, and a dry run only for `true`.
+        (queued("", &run)?, serde_json::json!({}), false, false),
+        (
+            queued(r#"{"data":0,"isDryRun":"true"}"#, &run)?,
+            serde_json::json!({}),
+            false,
+            false,
+        ),
+        (
+            queued(r#"{"data":"x","isDryRun":true}"#, &run)?,
+            Value::from("x"),
+            false,
+            true,
+        ),
+        // A workflow that is off runs as a test run.
+        (
+            queued(
+                r#"{"data":{"b":2}}"#,
+                &format!("/workflow/manual/run/{WF_OTHER}"),
+            )?,
+            serde_json::json!({ "b": 2 }),
+            true,
+            false,
+        ),
+        (
+            queued("", "/workflow/manual/run-again/kept")?,
+            serde_json::json!({ "a": 1 }),
+            false,
+            false,
+        ),
+        (
+            queued(
+                r#"{"componentId":"t1","isDryRun":true}"#,
+                &format!("/workflow/run-step/{WF_OTHER}"),
+            )?,
+            serde_json::json!({}),
+            true,
+            true,
+        ),
+    ];
+    for (request, data, is_test_run, is_dry_run) in expected {
+        let uri = request.uri().to_string();
+        let answer = send(&app, request).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{uri} {:?}", answer.json());
+        let job = f_job(&queue)?;
+        assert_eq!(job.request.data, data, "{uri}");
+        assert_eq!(job.request.is_test_run, is_test_run, "{uri}");
+        assert_eq!(job.request.is_dry_run, is_dry_run, "{uri}");
+        assert_eq!(
+            job.request.started_by_user_id.as_deref(),
+            Some("user-3"),
+            "{uri}"
+        );
+    }
+
+    let cannot_run_again = "This run cannot be run again, because what it started with was not kept. A test of one step, a run that started with too much to keep, and a run from before OneUptime kept these are not kept.";
+    let refused = vec![
+        (
+            queued("", &format!("/workflow/manual/run/{WF_MISSING}"))?,
+            ARCHIVED,
+        ),
+        (
+            queued(
+                r#"{"componentId":"t1"}"#,
+                &format!("/workflow/run-step/{WF_MISSING}"),
+            )?,
+            ARCHIVED,
+        ),
+        (
+            queued("", "/workflow/manual/run-again/of-archived")?,
+            ARCHIVED,
+        ),
+        (
+            queued("", "/workflow/manual/run-again/not-kept")?,
+            cannot_run_again,
+        ),
+        (
+            queued("", "/workflow/manual/run-again/listed")?,
+            cannot_run_again,
+        ),
+    ];
+    for (request, sentence) in refused {
+        let uri = request.uri().to_string();
+        let answer = send(&app, request).await?;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(answer.message()?, sentence, "{uri}");
+    }
+    assert!(queue.queued_jobs().is_empty());
+    Ok(())
+}
+
+fn f_job(queue: &InMemoryWorkflowQueue) -> Result<ou_workflow::QueuedWorkflowJob, &'static str> {
+    queue.pop_front().ok_or("no run was queued")
+}

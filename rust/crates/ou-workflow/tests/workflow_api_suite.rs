@@ -206,7 +206,8 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .await?;
     assert_eq!(manual_ok.status(), StatusCode::OK);
     let q_job = queue.pop_front().ok_or("missing manual job")?;
-    assert!(q_job.request.is_test_run);
+    // The workflow is on, so this is a run, not a test run (QueueWorkflow: isTestRun = !isEnabled).
+    assert!(!q_job.request.is_test_run);
     assert!(q_job.request.is_dry_run);
     assert_eq!(q_job.request.data["x"], json!(1));
 
