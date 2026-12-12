@@ -10,10 +10,10 @@ use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::state::{
-    AlertRecord, CallSummaryStatus, EpisodeKind, EpisodeMemberRecord, EpisodeRecord, FileRecord,
-    InMemoryIncidentsStore, IncidentRecord, IncidentVideoCallRecord, IncidentsDomainState,
-    IncidentsStore, MonitorSummary, NoteKind, NoteRecord, PrivacyScope, ProjectRecord,
-    RootCauseSuggestionStatus, StatusPageSummary,
+    AiActivityLogEntry, AlertRecord, CallSummaryStatus, EpisodeKind, EpisodeMemberRecord,
+    EpisodeRecord, FileRecord, InMemoryIncidentsStore, IncidentRecord, IncidentVideoCallRecord,
+    IncidentsDomainState, IncidentsStore, MonitorSummary, NoteKind, NoteRecord, PrivacyScope,
+    ProjectRecord, RootCauseSuggestionStatus, StatusPageSummary,
 };
 use ou_wire::{HEADER_API_KEY, HEADER_MULTI_TENANT};
 use serde_json::{json, Value};
@@ -228,6 +228,38 @@ fn suggesting_call(id: &str, incident_id: &str) -> IncidentVideoCallRecord {
         root_cause_suggestion_status: Some(RootCauseSuggestionStatus::Suggested),
         ..video_call(id, incident_id)
     }
+}
+
+fn ai_log(
+    id: &str,
+    subject: (&str, &str),
+    kind: &str,
+    outcome: &str,
+    created_at: DateTime<Utc>,
+) -> AiActivityLogEntry {
+    AiActivityLogEntry {
+        id: id.to_string(),
+        project_id: PROJ.to_string(),
+        subject_kind: subject.0.to_string(),
+        subject_id: subject.1.to_string(),
+        kind: kind.to_string(),
+        outcome: outcome.to_string(),
+        model: "gpt-4o".to_string(),
+        summary: "Found pool exhaustion".to_string(),
+        created_at,
+    }
+}
+
+/// The `id`s of a JSON list of records.
+fn ids_of(list: &Value) -> Vec<String> {
+    list.as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["id"].as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Who a request comes from: the headers it carries.
@@ -1366,5 +1398,135 @@ async fn who_was_told_takes_the_permission_to_read_the_record() -> TestResult {
     let uri = format!("/who-was-told/alert/{ALERT_1}");
     assert_refused(&w.get(&uri, &incident_viewer).await?, StatusCode::UNPROCESSABLE_ENTITY, &refusal("read", "alerts", "Project Owner, Project Admin, Project Member, Viewer, Alert Admin, Alert Member, Alert Viewer, Read Alert"));
     assert_eq!(w.get(&uri, &alert_viewer).await?.0, StatusCode::OK);
+    Ok(())
+}
+
+// ============================================================================
+// `IncidentAlertAiActivityAPI`
+// ============================================================================
+
+/// `parseLogsRequest` and `parseRecordsRequest` check a request against Node's lists:
+/// the log kinds (`INCIDENT_ALERT_AI_LOG_KINDS`), the parts and each part's outcomes
+/// (`AI_OUTCOMES_PARTS`, `AI_OUTCOMES_PART_OUTCOMES`), and `skip` as a JavaScript whole
+/// number from 0 to `AI_OUTCOMES_SCAN_LIMIT` (5000).
+#[tokio::test]
+async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> TestResult {
+    let w = World::new().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    w.store
+        .add_ai_activity_log(ai_log(
+            "ai-1",
+            ("incident", INC_1),
+            "Investigation",
+            "confirmed",
+            t0(),
+        ))
+        .await?;
+    w.store
+        .add_ai_activity_log(ai_log(
+            "ai-2",
+            ("incident", INC_1),
+            "FixTask",
+            "verified",
+            t0() - chrono::Duration::hours(1),
+        ))
+        .await?;
+    let owner = w.owner()?;
+
+    let answer = w
+        .post(
+            "/ai-activity/incident/logs",
+            &owner,
+            json!({ "kinds": ["investigation"] }),
+        )
+        .await?;
+    assert_refused(
+        &answer,
+        StatusCode::BAD_REQUEST,
+        "kinds must be a list of: Investigation, Fix, FixTask, Command.",
+    );
+    let (status, body) = w
+        .post(
+            "/ai-activity/incident/logs",
+            &owner,
+            json!({ "kinds": ["FixTask", "Command"] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids_of(&body["logs"]), vec!["ai-2"]);
+
+    let uri = "/ai-activity/outcomes/records";
+    let answer = w
+        .post(
+            uri,
+            &owner,
+            json!({ "part": "investigations", "outcome": "confirmed" }),
+        )
+        .await?;
+    assert_refused(&answer, StatusCode::BAD_REQUEST, "The part must be one of: pages, remediationFixes, pullRequestFixes, rootCauses, dataSecurityAnalyses, dataSecurityChanges, dataSecurityProposals, issueVerdicts, leaks.");
+    for (part, outcome) in [
+        ("rootCauses", "confirmedRootCause"),
+        ("pages", "confirmed"),
+        ("leaks", ""),
+    ] {
+        let answer = w
+            .post(uri, &owner, json!({ "part": part, "outcome": outcome }))
+            .await?;
+        assert_refused(
+            &answer,
+            StatusCode::BAD_REQUEST,
+            &format!("The outcome must be one of the outcomes of {part}, as the page counts them."),
+        );
+    }
+    for (part, outcome) in [
+        ("pages", "holding"),
+        ("remediationFixes", "skipped"),
+        ("pullRequestFixes", "awaitingDeploy"),
+        ("rootCauses", "wrong"),
+        ("dataSecurityAnalyses", "analyzed"),
+        ("dataSecurityChanges", "undone"),
+        ("dataSecurityProposals", "dismissed"),
+        ("issueVerdicts", "cannotTell"),
+        ("leaks", "foundAfter"),
+    ] {
+        let (status, body) = w
+            .post(uri, &owner, json!({ "part": part, "outcome": outcome }))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{part}");
+        assert_eq!(
+            body,
+            json!({ "part": part, "outcome": outcome, "records": [] })
+        );
+    }
+
+    let not_a_skip = "The skip field must be a whole number from 0 to 5000.";
+    for skip in [json!(5001), json!(2.5), json!(-1), json!("1")] {
+        let answer = w
+            .post(
+                uri,
+                &owner,
+                json!({ "part": "rootCauses", "outcome": "confirmed", "skip": skip }),
+            )
+            .await?;
+        assert_refused(&answer, StatusCode::BAD_REQUEST, not_a_skip);
+    }
+    let (status, body) = w
+        .post(
+            uri,
+            &owner,
+            json!({ "part": "rootCauses", "outcome": "confirmed", "skip": 0.0 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids_of(&body["records"]), vec!["ai-1"]);
+    let (status, body) = w
+        .post(
+            uri,
+            &owner,
+            json!({ "part": "rootCauses", "outcome": "confirmed", "skip": 5000 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["records"], json!([]));
     Ok(())
 }

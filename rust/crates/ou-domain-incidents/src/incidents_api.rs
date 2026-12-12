@@ -36,11 +36,64 @@ pub const MAX_SUBSCRIBER_AUDIENCE_IDS: usize = 100;
 /// Maximum accepted root cause length from a video call suggestion (`50,000`).
 pub const MAX_ACCEPTED_ROOT_CAUSE_LENGTH: usize = 50_000;
 /// Valid AI log kinds (`INCIDENT_ALERT_AI_LOG_KINDS`).
-pub const AI_LOG_KINDS: &[&str] = &["investigation", "fix", "pullRequest", "command"];
+pub const AI_LOG_KINDS: &[&str] = &["Investigation", "Fix", "FixTask", "Command"];
 /// Valid AI outcomes parts (`AI_OUTCOMES_PARTS`).
-pub const AI_OUTCOMES_PARTS: &[&str] = &["heldPages", "fixes", "pullRequests", "investigations"];
-/// Maximum `skip` value accepted by `POST /ai-activity/outcomes/records`.
-pub const AI_OUTCOMES_SCAN_LIMIT: u64 = 10_000;
+pub const AI_OUTCOMES_PARTS: &[&str] = &[
+    "pages",
+    "remediationFixes",
+    "pullRequestFixes",
+    "rootCauses",
+    "dataSecurityAnalyses",
+    "dataSecurityChanges",
+    "dataSecurityProposals",
+    "issueVerdicts",
+    "leaks",
+];
+/// The outcomes a records request may name for each part, as the part's counts are keyed
+/// (`AI_OUTCOMES_PART_OUTCOMES`).
+pub const AI_OUTCOMES_PART_OUTCOMES: &[(&str, &[&str])] = &[
+    (
+        "pages",
+        &[
+            "resolvedByAi",
+            "recoveredOnItsOwn",
+            "handledByPerson",
+            "handedOff",
+            "holdTimeRanOut",
+            "pageNowPressed",
+            "holding",
+        ],
+    ),
+    (
+        "remediationFixes",
+        &["verified", "failed", "pending", "skipped"],
+    ),
+    (
+        "pullRequestFixes",
+        &[
+            "verified",
+            "regressed",
+            "watching",
+            "awaitingDeploy",
+            "unverifiable",
+        ],
+    ),
+    ("rootCauses", &["confirmed", "partial", "wrong"]),
+    ("dataSecurityAnalyses", &["analyzed"]),
+    (
+        "dataSecurityChanges",
+        &["proven", "waiting", "undone", "failed"],
+    ),
+    ("dataSecurityProposals", &["approved", "dismissed"]),
+    (
+        "issueVerdicts",
+        &["agreed", "disagreed", "waiting", "cannotTell"],
+    ),
+    ("leaks", &["fixed", "open", "foundAfter"]),
+];
+/// Maximum `skip` value accepted by `POST /ai-activity/outcomes/records`
+/// (`AI_OUTCOMES_SCAN_LIMIT`).
+pub const AI_OUTCOMES_SCAN_LIMIT: u64 = 5000;
 
 /// Who may see an incident's subscriber audience
 /// (`IncidentSubscriberAudienceBuilder.PERMISSIONS`).
@@ -2778,10 +2831,15 @@ async fn ai_activity_outcomes_records(
             ))
         })?;
 
+    // `isAiOutcomesPartOutcome`: one of the outcomes the part counts.
+    let part_outcomes: &[&str] = AI_OUTCOMES_PART_OUTCOMES
+        .iter()
+        .find(|(name, _)| *name == part)
+        .map_or(&[], |(_, outcomes)| outcomes);
     let outcome = body_map
         .get("outcome")
         .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
+        .filter(|o| part_outcomes.contains(o))
         .ok_or_else(|| {
             DomainError::BadData(format!(
                 "The outcome must be one of the outcomes of {part}, as the page counts them."
@@ -2808,9 +2866,10 @@ async fn ai_activity_outcomes_records(
     let skip: usize = match body_map.get("skip") {
         None | Some(Value::Null) => 0,
         Some(v) => {
+            // A JavaScript whole number (`Number.isInteger`): `10.0` is one.
             let n = v
-                .as_u64()
-                .filter(|&n| n <= AI_OUTCOMES_SCAN_LIMIT)
+                .as_f64()
+                .filter(|n| n.fract() == 0.0 && (0.0..=AI_OUTCOMES_SCAN_LIMIT as f64).contains(n))
                 .ok_or_else(|| {
                     DomainError::BadData(format!(
                         "The skip field must be a whole number from 0 to {AI_OUTCOMES_SCAN_LIMIT}."

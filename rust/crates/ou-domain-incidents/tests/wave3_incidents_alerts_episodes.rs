@@ -1283,7 +1283,7 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
         ("/ai-activity/outcomes", json!({})),
         (
             "/ai-activity/outcomes/records",
-            json!({ "part": "investigations", "outcome": "confirmedRootCause", "skip": 0, "limit": 10 }),
+            json!({ "part": "rootCauses", "outcome": "confirmed", "skip": 0, "limit": 10 }),
         ),
         (
             "/incident-public-note/approval/notes",
