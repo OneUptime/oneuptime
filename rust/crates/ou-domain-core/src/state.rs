@@ -4,6 +4,7 @@
 use crate::reauthentication::{InMemoryReauthenticationStore, ReauthenticationStore};
 use crate::DomainError;
 use async_trait::async_trait;
+use ou_auth::account_mail::{AccountMailer, UndeliveredAccountMailer};
 use ou_auth::passkeys::{ChallengeStore, InMemoryChallengeStore};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
@@ -3604,6 +3605,9 @@ pub struct CoreDomainState {
     pub probe_notifier: Arc<dyn ProbeNotifier>,
     /// GitHub App OAuth & installation client.
     pub github_client: Arc<dyn GitHubClient>,
+    /// How the emails about an account - a password link - reach its
+    /// mailbox. Nothing is delivered until a deployment wires its delivery.
+    pub account_mailer: Arc<dyn AccountMailer>,
     /// Network controller prober.
     pub controller_prober: Arc<dyn ControllerProber>,
     /// Cloud connection & Resource AI Agent client.
@@ -3656,6 +3660,7 @@ impl CoreDomainState {
             ai_converter: Arc::new(InMemoryAiQueryConverter),
             probe_notifier: Arc::new(InMemoryProbeNotifier::default()),
             github_client: Arc::new(InMemoryGitHubClient),
+            account_mailer: Arc::new(UndeliveredAccountMailer),
             controller_prober: Arc::new(InMemoryControllerProber),
             cloud_client: Arc::new(InMemoryCloudConnectionClient),
             monitor_locks: Arc::new(MonitorLockRegistry::default()),

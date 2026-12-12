@@ -5,6 +5,8 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
+use ou_auth::account_links::hash_link_token;
+use ou_auth::account_mail::{AccountMailKind, InMemoryAccountMailer};
 use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, hash_backup_code};
 use ou_auth::HttpProtocol;
 use ou_base_api::UserSessionClaims;
@@ -19,6 +21,7 @@ use ou_domain_core::{
     UserWebAuthnCredential,
 };
 use serde_json::json;
+use std::sync::Arc;
 
 const PASSWORD: &str = "correct horse battery";
 const NOBODY: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
@@ -492,6 +495,80 @@ async fn an_administrator_sets_a_password_of_at_least_eight_characters() -> Test
     Ok(())
 }
 
+/// A master admin emails somebody the link `/forgot-password` sends (Node's
+/// `UserService.sendPasswordResetLink`): to reset their password, for a day,
+/// or - with no password yet - to set their first, for a week, on this
+/// server's own address. The server keeps only the token's hash, as the
+/// reset page reads it, and answers where the link went.
+#[tokio::test]
+async fn an_administrator_emails_a_user_a_link_to_choose_their_password() -> TestResult {
+    let mailer = Arc::new(InMemoryAccountMailer::new());
+    let outbox = Arc::clone(&mailer);
+    let fx = Fixture::build(
+        CoreDomainConfig {
+            host: "status.acme.example:8443".to_string(),
+            http_protocol: HttpProtocol::Https,
+            ..CoreDomainConfig::default()
+        },
+        |state| state.account_mailer = mailer,
+    )?;
+    let uri = format!("/api/user/{MEMBER}/send-password-reset-link");
+    let day = 24 * 60 * 60 * 1000;
+    let mut member = user(&fx, MEMBER).await?;
+    member.password_hash = Some("a-hash".to_string());
+    fx.store.insert_user(member);
+    for (page, kind, subject, days) in [
+        (
+            "reset-password",
+            AccountMailKind::ForgotPassword,
+            "Password Reset Request for OneUptime",
+            1,
+        ),
+        (
+            "set-password",
+            AccountMailKind::SetPassword,
+            "Set Your Password for OneUptime",
+            7,
+        ),
+    ] {
+        let reply = fx.post(&uri).by_master().send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, json!({ "email": "member@acme.test" }));
+        let mail = outbox.sent().pop().ok_or("no email")?;
+        assert_eq!(
+            (mail.kind, mail.to.as_str(), mail.subject.as_str()),
+            (kind, "member@acme.test", subject)
+        );
+        let link = mail.link.unwrap_or_default();
+        let prefix = format!("https://status.acme.example:8443/accounts/{page}/");
+        let token = link.strip_prefix(&prefix).ok_or(link.clone())?;
+        uuid::Uuid::parse_str(token)?;
+        let saved = user(&fx, MEMBER).await?;
+        assert_eq!(
+            saved.reset_password_token_hash,
+            Some(hash_link_token(token, &fx.state.config.encryption_secret))
+        );
+        assert_eq!(
+            saved.reset_password_expires_at_ms,
+            Some(START_MS as i64 + days * day)
+        );
+        // Next, an account with no password yet.
+        let mut without = saved;
+        without.password_hash = Some(String::new());
+        fx.store.insert_user(without);
+    }
+    assert_eq!(outbox.sent().len(), 2);
+
+    fx.store
+        .insert_user(UserRecord::new(MEMBER, " ", "Milo Member"));
+    fx.post(&uri).by_master().send().await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "This user has no email address, so a password link cannot be sent to them.",
+    );
+    assert_eq!(outbox.sent().len(), 2);
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_administrator_gets_a_reset_or_set_password_link_for_a_user() -> TestResult {
     let fx = Fixture::new()?;
@@ -502,10 +579,7 @@ async fn an_administrator_gets_a_reset_or_set_password_link_for_a_user() -> Test
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "userId": MEMBER, "email": "member@acme.test", "sent": true })
-    );
+    assert_eq!(reply.json, json!({ "email": "member@acme.test" }));
 
     for uri in [
         format!("/api/user/{NOBODY}/send-password-reset-link"),

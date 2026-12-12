@@ -23,11 +23,13 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use ou_auth::account_links::{hash_link_token, RESET_PASSWORD_LINK_EXPIRY_DAYS};
+use ou_auth::account_mail::{AccountMail, AccountMailKind, PRODUCT_NAME};
 use ou_auth::crypto_tokens::{
     generate_backup_codes, verify_totp_code, MasterAdminTwoFactorRequirement,
     TwoFactorRequirementAccount,
 };
-use ou_crypto::{generate_password_salt, hash_password, legacy_hash_bare, timing_safe_equal};
+use ou_crypto::{generate_password_salt, hash_password, timing_safe_equal};
 use rand::Rng;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -922,6 +924,11 @@ async fn admin_set_password(
     })))
 }
 
+/// A master admin emails somebody a link to choose their own password
+/// (Node's `UserService.sendPasswordResetLink`): the link `/forgot-password`
+/// sends - to reset a password, for a day - or, for an account with no
+/// password yet, one to set its first, for a week. It answers where the link
+/// went.
 async fn admin_send_password_reset_link(
     State(state): State<Arc<CoreDomainState>>,
     Path(user_id): Path<String>,
@@ -931,12 +938,42 @@ async fn admin_send_password_reset_link(
     let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
-    let user = require_user(&state, &target_uid).await?;
-    Ok(Json(json!({
-        "userId": user.id,
-        "email": user.email,
-        "sent": true,
-    })))
+    let mut user = require_user(&state, &target_uid).await?;
+    if user.email.trim().is_empty() {
+        return Err(DomainError::BadData(
+            "This user has no email address, so a password link cannot be sent to them."
+                .to_string(),
+        ));
+    }
+    let has_password = user
+        .password_hash
+        .as_deref()
+        .is_some_and(|hash| !hash.is_empty());
+    let (kind, mail_kind, subject) = if has_password {
+        (
+            PasswordLink::ResetPassword,
+            AccountMailKind::ForgotPassword,
+            format!("Password Reset Request for {PRODUCT_NAME}"),
+        )
+    } else {
+        (
+            PasswordLink::SetFirstPassword,
+            AccountMailKind::SetPassword,
+            format!("Set Your Password for {PRODUCT_NAME}"),
+        )
+    };
+    let link = mint_password_link(&state, &mut user, kind);
+    state.store.upsert_user(user.clone()).await?;
+    state
+        .account_mailer
+        .send(AccountMail {
+            kind: mail_kind,
+            to: user.email.clone(),
+            subject,
+            link: Some(link),
+        })
+        .await;
+    Ok(Json(json!({ "email": user.email })))
 }
 
 async fn admin_set_password_link(
@@ -979,12 +1016,15 @@ async fn admin_set_password_link(
 enum PasswordLink {
     /// Set the first password of an account with none (`/set-password`).
     SetFirstPassword,
+    /// Choose a new password (`/reset-password`), as `/forgot-password`'s.
+    ResetPassword,
 }
 
 /// Mints the link a password link carries (Node's
 /// `UserService.mintPasswordLink`): a fresh random token, of which `user`
-/// keeps only the hash and when it stops working, on this server's own
-/// address - its configured protocol and host.
+/// keeps only the hash and when it stops working - as the accounts' reset
+/// page reads them - on this server's own address, its configured protocol
+/// and host.
 fn mint_password_link(
     state: &CoreDomainState,
     user: &mut UserRecord,
@@ -993,9 +1033,9 @@ fn mint_password_link(
     let token = generate_random_secret_uuid();
     let (route, days) = match kind {
         PasswordLink::SetFirstPassword => ("set-password", SET_PASSWORD_LINK_EXPIRY_DAYS),
+        PasswordLink::ResetPassword => ("reset-password", RESET_PASSWORD_LINK_EXPIRY_DAYS),
     };
-    user.reset_password_token_hash =
-        Some(legacy_hash_bare(&token, &state.config.encryption_secret));
+    user.reset_password_token_hash = Some(hash_link_token(&token, &state.config.encryption_secret));
     user.reset_password_expires_at_ms = Some(state.now_ms() + days * 24 * 60 * 60 * 1000);
     format!(
         "{}{}/accounts/{route}/{token}",
