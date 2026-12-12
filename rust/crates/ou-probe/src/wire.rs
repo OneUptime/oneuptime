@@ -66,12 +66,11 @@ pub fn decode_uri_component(input: &str) -> Option<String> {
     if input.is_empty() {
         return None;
     }
-    let decoded = percent_decode_str(input).decode_utf8().ok()?.into_owned();
-    if decoded.is_empty() {
-        None
-    } else {
-        Some(decoded)
-    }
+    // Percent-decoding never turns a non-empty input into an empty string.
+    percent_decode_str(input)
+        .decode_utf8()
+        .ok()
+        .map(std::borrow::Cow::into_owned)
 }
 
 /// Builds `x-oneuptime-probe-id` and `x-oneuptime-probe-key` headers (URL-encoded).
@@ -2194,5 +2193,98 @@ mod tests {
         let ssl_json = serde_json::to_value(&ssl)?;
         assert_eq!(ssl_json["createdAt"], json!("2026-01-01T00:00:00.000Z"));
         Ok(())
+    }
+
+    #[test]
+    fn uri_component_decoding_rejects_empty_and_non_utf8_input() {
+        assert_eq!(decode_uri_component(""), None);
+        assert_eq!(decode_uri_component("%FF"), None);
+        assert_eq!(decode_uri_component("a%20b").as_deref(), Some("a b"));
+    }
+
+    #[test]
+    fn iso8601_codecs_reject_values_that_are_not_dates() {
+        for bad in [json!("not a date"), json!(42), json!({ "value": 7 })] {
+            assert!(iso8601_utc::deserialize(bad.clone()).is_err(), "{bad}");
+            assert!(iso8601_utc_opt::deserialize(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn optional_iso8601_codec_round_trips_null_and_dates() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let at = Utc
+            .with_ymd_and_hms(2026, 12, 11, 22, 0, 0)
+            .single()
+            .ok_or("date")?;
+        assert_eq!(
+            iso8601_utc_opt::serialize(&None, serde_json::value::Serializer)?,
+            Value::Null
+        );
+        assert_eq!(
+            iso8601_utc_opt::serialize(&Some(at), serde_json::value::Serializer)?,
+            json!("2026-12-11T22:00:00.000Z")
+        );
+        assert_eq!(iso8601_utc_opt::deserialize(Value::Null)?, None);
+        assert_eq!(
+            iso8601_utc_opt::deserialize(
+                json!({ "_type": "DateTime", "value": "2026-12-11T22:00:00Z" })
+            )?,
+            Some(at)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn tagged_object_id_accepts_strings_and_wire_objects_only() {
+        let parse = |v: Value| serde_json::from_value::<TaggedObjectId>(v);
+        assert_eq!(
+            parse(json!("abc")).ok(),
+            Some(TaggedObjectId("abc".to_string()))
+        );
+        assert_eq!(
+            parse(json!({ "_type": "ObjectID", "value": "abc" })).ok(),
+            Some(TaggedObjectId("abc".to_string()))
+        );
+        assert!(parse(json!({ "_type": "ObjectID" })).is_err());
+        assert!(parse(json!(12)).is_err());
+    }
+
+    #[test]
+    fn tagged_destination_requires_a_known_type_and_a_string_value() {
+        let parse = |v: Value| serde_json::from_value::<TaggedDestination>(v);
+        assert_eq!(
+            parse(json!({ "_type": "URL", "value": "https://a" })).ok(),
+            Some(TaggedDestination::Url("https://a".to_string()))
+        );
+        assert_eq!(
+            parse(json!({ "_type": "IP", "value": "10.0.0.1" })).ok(),
+            Some(TaggedDestination::Ip("10.0.0.1".to_string()))
+        );
+        assert_eq!(
+            parse(json!({ "_type": "Hostname", "value": "db" })).ok(),
+            Some(TaggedDestination::Hostname("db".to_string()))
+        );
+        assert!(parse(json!("https://a")).is_err());
+        assert!(parse(json!({ "_type": "URL" })).is_err());
+        assert!(parse(json!({ "_type": "Email", "value": "x" })).is_err());
+    }
+
+    #[test]
+    fn tagged_port_accepts_numbers_and_numeric_strings_in_range() {
+        let parse = |v: Value| serde_json::from_value::<TaggedPort>(v).ok();
+        assert_eq!(parse(json!(443)), Some(TaggedPort(443)));
+        assert_eq!(parse(json!(70_000)), None);
+        assert_eq!(
+            parse(json!({ "_type": "Port", "value": 8080 })),
+            Some(TaggedPort(8080))
+        );
+        assert_eq!(
+            parse(json!({ "_type": "Port", "value": "8443" })),
+            Some(TaggedPort(8443))
+        );
+        assert_eq!(parse(json!({ "_type": "Port", "value": "https" })), None);
+        assert_eq!(parse(json!({ "_type": "Port", "value": true })), None);
+        assert_eq!(parse(json!("443")), None);
     }
 }

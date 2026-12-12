@@ -79,3 +79,24 @@ pub(crate) async fn spawn_ingest_collector(
     )));
     Ok((base_url, items))
 }
+
+/// Serves `app` on an ephemeral loopback port for the rest of the test.
+pub(crate) async fn serve(app: axum::Router) -> std::io::Result<std::net::SocketAddr> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(std::future::IntoFuture::into_future(axum::serve(
+        listener, app,
+    )));
+    Ok(addr)
+}
+
+/// SSRF policy that lets monitors reach local fakes on `127.0.0.1`.
+pub(crate) fn loopback_ssrf_policy() -> ou_http_kit::SsrfPolicy {
+    ou_http_kit::SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: ou_http_kit::AllowlistEntry::parse("127.0.0.1/32")
+            .into_iter()
+            .collect(),
+        ..ou_http_kit::SsrfPolicy::default()
+    }
+}

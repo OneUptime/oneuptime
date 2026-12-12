@@ -185,9 +185,8 @@ fn tokenize(src: &str) -> Result<Vec<Token>, SandboxError> {
                 i += 1;
             }
             let num_str: String = chars[start..i].iter().collect();
-            let val = num_str
-                .parse::<f64>()
-                .map_err(|_| SandboxError::Syntax(format!("invalid number '{num_str}'")))?;
+            // A `digits[.digits]` lexeme always parses (overflow saturates to infinity).
+            let val = num_str.parse::<f64>().unwrap_or_default();
             out.push(Token::Number(val));
             continue;
         }
@@ -372,6 +371,11 @@ enum Expr {
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },
+    Logical {
+        op: LogicalOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
     Member {
         obj: Box<Expr>,
         prop: String,
@@ -405,6 +409,12 @@ enum BinOp {
     Lte,
     Gt,
     Gte,
+}
+
+/// Short-circuiting `&&` / `||`, kept apart from `BinOp` because the right-hand
+/// side is only evaluated when needed.
+#[derive(Debug, Clone, Copy)]
+enum LogicalOp {
     And,
     Or,
 }
@@ -430,9 +440,7 @@ impl Parser {
 
     fn bump(&mut self) -> Token {
         let tok = self.peek().clone();
-        if self.pos < self.tokens.len() {
-            self.pos += 1;
-        }
+        self.pos = (self.pos + 1).min(self.tokens.len());
         tok
     }
 
@@ -606,8 +614,8 @@ impl Parser {
         while self.peek() == &Token::OrOr {
             self.bump();
             let rhs = self.parse_and()?;
-            lhs = Expr::Binary {
-                op: BinOp::Or,
+            lhs = Expr::Logical {
+                op: LogicalOp::Or,
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
             };
@@ -620,8 +628,8 @@ impl Parser {
         while self.peek() == &Token::AndAnd {
             self.bump();
             let rhs = self.parse_eq()?;
-            lhs = Expr::Binary {
-                op: BinOp::And,
+            lhs = Expr::Logical {
+                op: LogicalOp::And,
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
             };
@@ -928,7 +936,7 @@ impl EvalContext {
                             .and_then(Value::as_str)
                             .map(ToString::to_string)
                             .unwrap_or_else(|| val.to_string()),
-                        other => other.to_string(),
+                        other => format_js_value(&other),
                     };
                     Err(SandboxError::Thrown(msg))
                 }
@@ -1013,23 +1021,16 @@ impl EvalContext {
                 }
                 Expr::Binary { op, lhs, rhs } => {
                     let l = self.eval_expr(lhs).await?;
-                    match op {
-                        BinOp::And => {
-                            if !is_truthy(&l) {
-                                return Ok(l);
-                            }
-                            return self.eval_expr(rhs).await;
-                        }
-                        BinOp::Or => {
-                            if is_truthy(&l) {
-                                return Ok(l);
-                            }
-                            return self.eval_expr(rhs).await;
-                        }
-                        _ => {}
-                    }
                     let r = self.eval_expr(rhs).await?;
                     eval_binary(*op, l, r, &mut self.alloc_bytes, self.max_memory_bytes)
+                }
+                Expr::Logical { op, lhs, rhs } => {
+                    let l = self.eval_expr(lhs).await?;
+                    // `&&` stops at a falsy left side, `||` at a truthy one.
+                    if is_truthy(&l) == matches!(op, LogicalOp::Or) {
+                        return Ok(l);
+                    }
+                    self.eval_expr(rhs).await
                 }
                 Expr::Member { obj, prop } => {
                     let target = self.eval_expr(obj).await?;
@@ -1207,8 +1208,8 @@ impl EvalContext {
                         return Ok(v);
                     }
                     ("JSON", "stringify") => {
-                        let s = serde_json::to_string(args.first().unwrap_or(&Value::Null))
-                            .unwrap_or_else(|_| "null".to_string());
+                        // `Value`'s Display is its compact JSON encoding.
+                        let s = args.first().unwrap_or(&Value::Null).to_string();
                         self.charge_memory(s.len())?;
                         return Ok(Value::String(s));
                     }
@@ -1363,7 +1364,6 @@ fn eval_binary(
         BinOp::Gte => Ok(Value::Bool(
             lhs.as_f64().unwrap_or(0.0) >= rhs.as_f64().unwrap_or(0.0),
         )),
-        BinOp::And | BinOp::Or => Ok(Value::Null),
     }
 }
 
@@ -1388,7 +1388,8 @@ fn format_js_value(v: &Value) -> String {
     match v {
         Value::Null => "null".to_string(),
         Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
+        // Script numbers are doubles; like JavaScript, print `42`, not `42.0`.
+        Value::Number(n) => n.as_f64().unwrap_or_default().to_string(),
         Value::String(s) => s.clone(),
         other => other.to_string(),
     }
@@ -1456,14 +1457,16 @@ pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonit
         totp,
     };
 
-    let run_res = tokio::time::timeout(options.timeout, ctx.exec_block(&ast)).await;
+    // The evaluator checks the deadline itself; the outer timeout only catches an
+    // await that overruns it, and reports it as the same `Timeout`.
+    let run_res = tokio::time::timeout(options.timeout, ctx.exec_block(&ast))
+        .await
+        .unwrap_or(Err(SandboxError::Timeout));
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
 
     let (result, script_error) = match run_res {
-        Ok(Ok(val)) => (Some(val), None),
-        Ok(Err(SandboxError::Return(val))) => (Some(val), None),
-        Ok(Err(err)) => (None, Some(err.to_string())),
-        Err(_) => (None, Some("script timed out".to_string())),
+        Ok(val) | Err(SandboxError::Return(val)) => (Some(val), None),
+        Err(err) => (None, Some(err.to_string())),
     };
 
     // Redact any issued TOTP codes from logs, metrics, return value, and error!
@@ -1499,9 +1502,17 @@ pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonit
 mod tests {
     use super::*;
     use crate::monitors::totp::TotpAlgorithm;
+    use crate::test_support::serve;
     use axum::{routing::get, Json, Router};
     use ou_http_kit::AllowlistEntry;
-    use tokio::net::TcpListener;
+
+    async fn run(script: &str) -> CustomCodeMonitorResponse {
+        execute_custom_code(&CustomCodeOptions {
+            script: script.to_string(),
+            ..CustomCodeOptions::default()
+        })
+        .await
+    }
 
     #[tokio::test]
     async fn sandbox_executes_http_metrics_logs_totp_and_enforces_limits(
@@ -1510,11 +1521,7 @@ mod tests {
             "/health",
             get(|| async { Json(json!({ "ok": true, "latency": 12.5 })) }),
         );
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let addr = serve(app).await?;
 
         let mut secrets = BTreeMap::new();
         secrets.insert(
@@ -1776,5 +1783,144 @@ mod tests {
         assert!(bare_ret.script_error.is_none());
         assert_eq!(bare_ret.result, Some(Value::Null));
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn strict_equality_and_short_circuiting_follow_javascript() {
+        // `missing()` would fail if the short-circuited side were evaluated.
+        let res = run(
+            r#"return [1 === 1, 1 === 2, false && missing(), 0 || "fallback", "x" || missing()];"#,
+        )
+        .await;
+        assert_eq!(res.script_error, None);
+        assert_eq!(
+            res.result,
+            Some(json!([true, false, false, "fallback", "x"]))
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_statements_and_blocks_are_ignored() {
+        let only_semicolons = run(";  ;").await;
+        assert_eq!(only_semicolons.script_error, None);
+        assert_eq!(only_semicolons.result, Some(Value::Null));
+        let empty_block = run("if (true) { ; } return 1;").await;
+        assert_eq!(empty_block.result, Some(json!(1.0)));
+    }
+
+    #[tokio::test]
+    async fn syntax_errors_name_what_was_expected() {
+        for (script, expected) in [
+            ("return a.1;", "expected property name after '.'"),
+            ("return { 1: 2 };", "expected object key"),
+            ("return );", "unexpected token RParen"),
+        ] {
+            let err = run(script).await.script_error.unwrap_or_default();
+            assert!(
+                err.starts_with("syntax error:") && err.contains(expected),
+                "{script}: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_catch_clause_with_a_non_identifier_binding_still_catches() {
+        let res = run(r#"try { throw "x"; } catch (1) { return "caught"; }"#).await;
+        assert_eq!(res.result, Some(json!("caught")));
+    }
+
+    #[tokio::test]
+    async fn thrown_values_without_a_message_are_reported_as_json() {
+        let object = run("throw { code: 7 };").await;
+        assert_eq!(
+            object.script_error.as_deref(),
+            Some(r#"script threw: {"code":7.0}"#)
+        );
+        let number = run("throw 42;").await;
+        assert_eq!(number.script_error.as_deref(), Some("script threw: 42"));
+    }
+
+    #[tokio::test]
+    async fn loops_and_try_blocks_complete_and_return_passes_through_catch() {
+        let res = run("let i = 0; while (i < 3) { i = i + 1; } let r = 0; \
+             try { r = i; } catch (e) { r = -1; } return r;")
+        .await;
+        assert_eq!(res.result, Some(json!(3.0)));
+        let early = run(r#"try { return "early"; } catch (e) { return "caught"; }"#).await;
+        assert_eq!(early.result, Some(json!("early")));
+    }
+
+    #[tokio::test]
+    async fn member_and_index_access_on_unsupported_types_yield_null() {
+        let res = run(r#"return [[1].foo, (5).x, "abc"[0], { a: 1 }[0], Number(2.5)];"#).await;
+        assert_eq!(res.script_error, None);
+        assert_eq!(res.result, Some(json!([null, null, null, null, 2.5])));
+    }
+
+    #[tokio::test]
+    async fn log_and_metric_capture_stop_at_their_caps() {
+        let res = run("let i = 0; while (i < 600) { console.log(i); \
+             if (i < 250) { oneuptime.captureMetric('m', i); } i = i + 1; } return i;")
+        .await;
+        assert_eq!(res.script_error, None);
+        assert_eq!(res.result, Some(json!(600.0)));
+        assert_eq!(res.log_messages.len(), DEFAULT_MAX_LOG_MESSAGES);
+        assert_eq!(res.log_messages.last().map(String::as_str), Some("499"));
+        assert_eq!(res.captured_metrics.last().map(|m| m.value), Some(199.0));
+        assert_eq!(res.captured_metrics.len(), DEFAULT_MAX_CAPTURED_METRICS);
+    }
+
+    #[tokio::test]
+    async fn string_methods_work_on_variables_and_other_calls_are_rejected() {
+        let trimmed = run(r#"let s = " Hi "; return s.trim();"#).await;
+        assert_eq!(trimmed.result, Some(json!("Hi")));
+        for script in ["let a = [1]; a.push(2);", "(1)(2);"] {
+            let err = run(script).await.script_error.unwrap_or_default();
+            assert_eq!(
+                err, "runtime error: unsupported function call in custom code sandbox",
+                "{script}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_deadline_stops_the_script_before_its_first_statement() {
+        let res = execute_custom_code(&CustomCodeOptions {
+            script: "console.log('never');".to_string(),
+            timeout: Duration::ZERO,
+            ..CustomCodeOptions::default()
+        })
+        .await;
+        assert_eq!(res.script_error.as_deref(), Some("script timed out"));
+        assert!(res.log_messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn sandbox_http_refuses_to_start_a_request_after_the_deadline() {
+        let mut ctx = EvalContext {
+            vars: BTreeMap::new(),
+            logs: Vec::new(),
+            metrics: Vec::new(),
+            steps: 0,
+            max_steps: DEFAULT_SANDBOX_MAX_STEPS,
+            alloc_bytes: 0,
+            max_memory_bytes: DEFAULT_SANDBOX_MAX_MEMORY_BYTES,
+            deadline: Instant::now(),
+            ssrf_policy: SsrfPolicy::default(),
+            totp: TotpCodeIssuer::default(),
+        };
+        let res = ctx
+            .sandbox_http_request("GET", "http://127.0.0.1:1/", None, None)
+            .await;
+        assert!(matches!(res, Err(SandboxError::Timeout)));
+    }
+
+    #[tokio::test]
+    async fn numbers_print_like_javascript_in_logs_and_strings() {
+        // Regression: integral numbers were printed as `3.0`.
+        let res =
+            run(r#"console.log(1 + 2, 0.5, -4); return "n=" + 3 + "/" + String(10 / 4);"#).await;
+        assert_eq!(res.log_messages, vec!["3 0.5 -4".to_string()]);
+        assert_eq!(res.result, Some(json!("n=3/2.5")));
     }
 }

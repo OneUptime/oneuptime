@@ -4,6 +4,7 @@
 
 use chrono::Utc;
 use data_encoding::BASE32_NOPAD;
+use hmac::digest::KeyInit;
 use hmac::{Hmac, Mac};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -95,48 +96,38 @@ pub fn generate_totp_code(
         .decode(cleaned.as_bytes())
         .map_err(|e| TotpError::InvalidSecret(e.to_string()))?;
 
-    let counter = unix_timestamp_secs / spec.period;
-    let counter_bytes = counter.to_be_bytes();
-
-    let digest: Vec<u8> = match spec.algorithm {
-        TotpAlgorithm::Sha1 => {
-            let mut mac = Hmac::<Sha1>::new_from_slice(&key)
-                .map_err(|e| TotpError::InvalidSecret(e.to_string()))?;
-            mac.update(&counter_bytes);
-            mac.finalize().into_bytes().to_vec()
-        }
-        TotpAlgorithm::Sha256 => {
-            let mut mac = Hmac::<Sha256>::new_from_slice(&key)
-                .map_err(|e| TotpError::InvalidSecret(e.to_string()))?;
-            mac.update(&counter_bytes);
-            mac.finalize().into_bytes().to_vec()
-        }
-        TotpAlgorithm::Sha512 => {
-            let mut mac = Hmac::<Sha512>::new_from_slice(&key)
-                .map_err(|e| TotpError::InvalidSecret(e.to_string()))?;
-            mac.update(&counter_bytes);
-            mac.finalize().into_bytes().to_vec()
-        }
+    let counter_bytes = (unix_timestamp_secs / spec.period).to_be_bytes();
+    let digest = match spec.algorithm {
+        TotpAlgorithm::Sha1 => hmac_digest::<Hmac<Sha1>>(&key, &counter_bytes),
+        TotpAlgorithm::Sha256 => hmac_digest::<Hmac<Sha256>>(&key, &counter_bytes),
+        TotpAlgorithm::Sha512 => hmac_digest::<Hmac<Sha512>>(&key, &counter_bytes),
     };
 
-    let last = *digest
-        .last()
-        .ok_or_else(|| TotpError::InvalidSecret("empty HMAC output".to_string()))?;
-    let offset = usize::from(last & 0x0f);
-    if offset + 4 > digest.len() {
-        return Err(TotpError::InvalidSecret(
-            "HMAC output too short".to_string(),
-        ));
-    }
-    let binary = (u32::from(digest[offset] & 0x7f) << 24)
-        | (u32::from(digest[offset + 1]) << 16)
-        | (u32::from(digest[offset + 2]) << 8)
-        | u32::from(digest[offset + 3]);
-
     let modulo = 10u32.pow(spec.digits);
-    let code = binary % modulo;
+    let code = dynamic_truncate(&digest) % modulo;
     let width = usize::try_from(spec.digits).unwrap_or(6);
     Ok(format!("{code:0width$}"))
+}
+
+/// HMAC of `message` under `key`. HMAC accepts keys of any length, so keying
+/// cannot fail and the empty fallback is never produced.
+fn hmac_digest<M: Mac + KeyInit>(key: &[u8], message: &[u8]) -> Vec<u8> {
+    <M as Mac>::new_from_slice(key)
+        .map(|mac| mac.chain_update(message).finalize().into_bytes().to_vec())
+        .unwrap_or_default()
+}
+
+/// RFC 4226 §5.3 dynamic truncation: the 31-bit big-endian integer starting at
+/// the offset named by the low nibble of the digest's last byte. Every supported
+/// digest is at least 20 bytes, so the four bytes are always present.
+fn dynamic_truncate(digest: &[u8]) -> u32 {
+    let offset = digest.last().map_or(0, |b| usize::from(b & 0x0f));
+    let word = digest
+        .iter()
+        .skip(offset)
+        .take(4)
+        .fold(0u32, |acc, b| (acc << 8) | u32::from(*b));
+    word & 0x7fff_ffff
 }
 
 /// Stateful TOTP code issuer and redactor for a single monitor check execution.
@@ -206,11 +197,9 @@ impl TotpCodeIssuer {
     /// Masks every issued TOTP code in `text` with asterisks of matching length.
     pub fn redact_str(&self, text: &str) -> String {
         let mut out = text.to_string();
+        // Issued codes are always 6-8 digits, never empty.
         for code in &self.issued_codes {
-            if !code.is_empty() {
-                let mask = "*".repeat(code.len());
-                out = out.replace(code, &mask);
-            }
+            out = out.replace(code, &"*".repeat(code.len()));
         }
         out
     }
@@ -383,5 +372,38 @@ mod tests {
         assert!(!expanded.contains("{{random}}"));
         assert_eq!(expand_dynamic_placeholders("plain"), "plain");
         Ok(())
+    }
+
+    #[test]
+    fn filling_issues_codes_only_for_the_secrets_a_template_uses(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let spec = |secret: &str| TotpSecretSpec {
+            secret: secret.to_string(),
+            algorithm: TotpAlgorithm::Sha1,
+            digits: 6,
+            period: 30,
+        };
+        let mut issuer = TotpCodeIssuer::new(BTreeMap::from([
+            ("UNUSED".to_string(), spec("GEZDGNBVGY3TQOJQ")),
+            ("USED".to_string(), spec("JBSWY3DPEHPK3PXP")),
+        ]));
+        let filled = issuer.fill_at("code={{monitorSecrets.USED}}", 59)?;
+        let expected = generate_totp_code(&spec("JBSWY3DPEHPK3PXP"), 59)?;
+        assert_eq!(filled, format!("code={expected}"));
+        assert_eq!(issuer.issued_codes, vec![expected]);
+        Ok(())
+    }
+
+    #[test]
+    fn dynamic_truncation_masks_the_sign_bit_at_the_nibble_offset() {
+        // RFC 4226 §5.4 example digest: offset 0xa, value 0x50ef7f19.
+        let digest = [
+            0x1f, 0x86, 0x98, 0x69, 0x0e, 0x02, 0xca, 0x16, 0x61, 0x85, 0x50, 0xef, 0x7f, 0x19,
+            0xda, 0x8e, 0x94, 0x5b, 0x55, 0x5a,
+        ];
+        assert_eq!(dynamic_truncate(&digest), 0x50ef_7f19);
+        let mut high_bit = digest;
+        high_bit[10] = 0xd0;
+        assert_eq!(dynamic_truncate(&high_bit), 0x50ef_7f19);
     }
 }
