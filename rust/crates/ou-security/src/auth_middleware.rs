@@ -148,15 +148,12 @@ fn json_error(status: StatusCode, message: impl Into<String>) -> Response<Body> 
         .into_response()
 }
 
-fn is_64_hex_chars(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn ct_eq_hex32(provided_hex: &str, expected_bytes: &[u8; 32]) -> bool {
-    let Ok(provided) = hex::decode(provided_hex) else {
-        return false;
-    };
-    provided.len() == 32 && bool::from(provided.ct_eq(expected_bytes))
+/// The 32 bytes a digest of 64 hex characters (`/^[a-f0-9]{64}$/i`) spells, or
+/// `None` for any other value.
+fn hex_digest(value: &str) -> Option<[u8; 32]> {
+    let mut digest = [0u8; 32];
+    hex::decode_to_slice(value, &mut digest).ok()?;
+    Some(digest)
 }
 
 // ============================================================================
@@ -201,15 +198,13 @@ impl ClusterKeyAuthorization {
     /// Returns the raw installation cluster key (configured secret if non-shipped,
     /// otherwise `HMAC-SHA256(token_signing_key, "oneuptime-installation-cluster-key")` hex).
     pub fn installation_cluster_key(&self) -> String {
-        if !is_shipped_secret_value(self.configured_secret.as_deref()) {
-            if let Some(ref secret) = self.configured_secret {
-                return secret.clone();
-            }
+        match self.configured_secret.as_deref() {
+            Some(secret) if !is_shipped_secret_value(Some(secret)) => secret.to_string(),
+            _ => hex::encode(derive_purpose_key(
+                &self.token_signing_key,
+                INSTALLATION_CLUSTER_KEY_LABEL,
+            )),
         }
-        hex::encode(derive_purpose_key(
-            &self.token_signing_key,
-            INSTALLATION_CLUSTER_KEY_LABEL,
-        ))
     }
 
     /// Returns the wire-encoded cluster key (`encodeURIComponent(installation_cluster_key)`).
@@ -848,18 +843,12 @@ impl SlackAuthorization {
             .get("x-slack-signature")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        let Some(provided_hex) = sig_raw.strip_prefix("v0=") else {
+        let Some(provided) = sig_raw.strip_prefix("v0=").and_then(hex_digest) else {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "Slack Signature Verification Failed.",
             );
         };
-        if !is_64_hex_chars(provided_hex) {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "Slack Signature Verification Failed.",
-            );
-        }
 
         let Ok(raw_body) = to_bytes(body, MAX_WEBHOOK_VERIFY_BODY_BYTES).await else {
             return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large.");
@@ -868,7 +857,7 @@ impl SlackAuthorization {
         let mut base = format!("v0:{ts_raw}:").into_bytes();
         base.extend_from_slice(&raw_body);
         let expected_bytes = hmac_sha256_bytes(secret.as_bytes(), &base);
-        if !ct_eq_hex32(provided_hex, &expected_bytes) {
+        if !bool::from(provided.ct_eq(&expected_bytes)) {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "Slack Signature Verification Failed.",
@@ -965,18 +954,12 @@ impl WhatsAppAuthorization {
             );
         };
 
-        let Some(provided_hex) = sig_raw.strip_prefix("sha256=") else {
+        let Some(provided) = sig_raw.strip_prefix("sha256=").and_then(hex_digest) else {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "WhatsApp webhook signature verification failed.",
             );
         };
-        if !is_64_hex_chars(provided_hex) {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "WhatsApp webhook signature verification failed.",
-            );
-        }
 
         let Some(ref secret) = self.app_secret else {
             return json_error(
@@ -990,7 +973,7 @@ impl WhatsAppAuthorization {
         };
 
         let expected_bytes = hmac_sha256_bytes(secret.as_bytes(), &raw_body);
-        if !ct_eq_hex32(provided_hex, &expected_bytes) {
+        if !bool::from(provided.ct_eq(&expected_bytes)) {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "WhatsApp webhook signature verification failed.",

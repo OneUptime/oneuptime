@@ -161,10 +161,11 @@ pub fn normalize_ip_candidate(candidate: Option<&str>) -> Option<String> {
     }
 
     // `203.0.113.7:51234` — only strip when there is exactly one colon and a dot
-    if value.contains('.') && value.bytes().filter(|&b| b == b':').count() == 1 {
-        if let Some((host, _port)) = value.split_once(':') {
-            value = host;
-        }
+    let host_and_port = value
+        .split_once(':')
+        .filter(|(_, port)| value.contains('.') && !port.contains(':'));
+    if let Some((host, _port)) = host_and_port {
+        value = host;
     }
 
     // Strip `::ffff:` prefix (case-insensitive) when followed by a dotted IPv4 literal.

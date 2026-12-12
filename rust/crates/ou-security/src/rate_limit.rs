@@ -369,22 +369,16 @@ fn insert_distinct_value(
     now_ms: u64,
     ttl_ms: u64,
 ) -> u64 {
-    if let Some(entry) = guard.get_mut(key) {
-        if entry.expires_at_ms > now_ms {
-            entry.values.insert(value.to_string());
-            return u64::try_from(entry.values.len()).unwrap_or(u64::MAX);
-        }
-    }
-    let mut values = HashSet::new();
-    values.insert(value.to_string());
-    guard.insert(
-        key.to_string(),
-        DistinctSetEntry {
-            values,
+    // A set whose window has ended is dropped first, so the value opens a new one.
+    live_distinct_len(guard, key, now_ms);
+    let entry = guard
+        .entry(key.to_string())
+        .or_insert_with(|| DistinctSetEntry {
+            values: HashSet::new(),
             expires_at_ms: now_ms.saturating_add(ttl_ms),
-        },
-    );
-    1
+        });
+    entry.values.insert(value.to_string());
+    u64::try_from(entry.values.len()).unwrap_or(u64::MAX)
 }
 
 // ============================================================================
@@ -397,10 +391,26 @@ struct StoredCounter {
     expires_at_ms: u64,
 }
 
+impl StoredCounter {
+    /// The JSON the cache holds. Written through `serde_json::Value`, whose text
+    /// cannot fail, rather than `to_string` on the struct, whose signature can.
+    fn encode(&self) -> String {
+        serde_json::json!({ "count": self.count, "expires_at_ms": self.expires_at_ms }).to_string()
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct StoredDistinctSet {
     values: Vec<String>,
     expires_at_ms: u64,
+}
+
+impl StoredDistinctSet {
+    /// The JSON the cache holds (see [`StoredCounter::encode`]).
+    fn encode(&self) -> String {
+        serde_json::json!({ "values": self.values, "expires_at_ms": self.expires_at_ms })
+            .to_string()
+    }
 }
 
 /// Multi-replica HA `RateLimitStore` backed by `ou-cache` (`LocalCacheBackend` or
@@ -513,10 +523,8 @@ impl CacheRateLimitStore {
             stored.values.push(value.to_string());
         }
         let remaining_ms = stored.expires_at_ms.saturating_sub(now_ms).max(1);
-        let serialized = serde_json::to_string(&stored)
-            .map_err(|e| RateLimitStoreError::Unavailable(e.to_string()))?;
         self.cache
-            .set(key, serialized, Duration::from_millis(remaining_ms))
+            .set(key, stored.encode(), Duration::from_millis(remaining_ms))
             .await?;
         Ok(u64::try_from(stored.values.len()).unwrap_or(u64::MAX))
     }
@@ -569,11 +577,11 @@ impl RateLimitStore for CacheRateLimitStore {
             };
 
             let remaining_ms = expires_at_ms.saturating_sub(now).max(1);
-            let encoded = serde_json::to_string(&StoredCounter {
+            let encoded = StoredCounter {
                 count: new_count,
                 expires_at_ms,
-            })
-            .map_err(|e| RateLimitStoreError::Unavailable(e.to_string()))?;
+            }
+            .encode();
             self.cache
                 .set(key, encoded, Duration::from_millis(remaining_ms))
                 .await?;
@@ -612,11 +620,11 @@ impl RateLimitStore for CacheRateLimitStore {
                 _ => (0, now.saturating_add(ttl_ms)),
             };
             let remaining_ms = expires_at_ms.saturating_sub(now).max(1);
-            let encoded = serde_json::to_string(&StoredCounter {
+            let encoded = StoredCounter {
                 count: new_count,
                 expires_at_ms,
-            })
-            .map_err(|e| RateLimitStoreError::Unavailable(e.to_string()))?;
+            }
+            .encode();
             self.cache
                 .set(key, encoded, Duration::from_millis(remaining_ms))
                 .await?;
@@ -741,7 +749,7 @@ impl<S> ClientCounterSpec<S> {
 
     fn effective_network_limit(&self) -> u64 {
         self.ipv6_network_limit
-            .unwrap_or_else(|| get_ipv6_network_rate_limit(self.limit))
+            .unwrap_or(get_ipv6_network_rate_limit(self.limit))
     }
 }
 
@@ -926,9 +934,8 @@ pub fn build_rate_limit_response(
 ) -> Response<Body> {
     let mut resp = (status, Json(serde_json::json!({ "message": message }))).into_response();
     if let Some(secs) = retry_after_seconds {
-        if let Ok(val) = HeaderValue::from_str(&secs.max(1).to_string()) {
-            resp.headers_mut().insert(header::RETRY_AFTER, val);
-        }
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(secs.max(1)));
     }
     resp
 }

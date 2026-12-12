@@ -324,6 +324,12 @@ impl LimitedDecompressWriter {
             exceeded: None,
         }
     }
+
+    /// Why writing through the decoder failed: the limit this writer refused at, or
+    /// else a stream that is not valid gzip.
+    fn failure(&mut self) -> GzipBodyError {
+        self.exceeded.take().unwrap_or(GzipBodyError::CorruptGzip)
+    }
 }
 
 impl io::Write for LimitedDecompressWriter {
@@ -390,24 +396,18 @@ impl GzipRequestBody {
         // Feed in 16 KiB slices so decompression bombs abort immediately without allocating full output.
         for chunk in compressed.chunks(16 * 1024) {
             if decoder.write_all(chunk).is_err() {
-                if let Some(err) = decoder.get_mut().exceeded.take() {
-                    return Err(err);
-                }
-                return Err(GzipBodyError::CorruptGzip);
+                return Err(decoder.get_mut().failure());
             }
         }
+        Self::finish(decoder)
+    }
 
+    /// Ends the stream (checking gzip's trailer) and hands back what it inflated to.
+    fn finish(mut decoder: GzDecoder<LimitedDecompressWriter>) -> Result<Vec<u8>, GzipBodyError> {
         if decoder.try_finish().is_err() {
-            if let Some(err) = decoder.get_mut().exceeded.take() {
-                return Err(err);
-            }
-            return Err(GzipBodyError::CorruptGzip);
+            return Err(decoder.get_mut().failure());
         }
-
-        match decoder.finish() {
-            Ok(writer) => Ok(writer.buf),
-            Err(_) => Err(GzipBodyError::CorruptGzip),
-        }
+        Ok(std::mem::take(&mut decoder.get_mut().buf))
     }
 
     /// Streams an Axum HTTP `Body`, enforcing compressed cap, decompressed cap, and
@@ -434,12 +434,8 @@ impl GzipRequestBody {
             let Ok(frame) = frame_res else {
                 return Err(GzipBodyError::CorruptGzip);
             };
-            let Ok(chunk) = frame.into_data() else {
-                continue;
-            };
-            if chunk.is_empty() {
-                continue;
-            }
+            // A trailers frame holds no data: it inflates to nothing, as an empty chunk does.
+            let chunk = frame.into_data().unwrap_or_default();
             compressed_bytes = compressed_bytes.saturating_add(chunk.len());
             if compressed_bytes > self.limit.bytes {
                 return Err(GzipBodyError::TooLarge {
@@ -447,28 +443,14 @@ impl GzipRequestBody {
                 });
             }
             if decoder.write_all(&chunk).is_err() {
-                if let Some(err) = decoder.get_mut().exceeded.take() {
-                    return Err(err);
-                }
-                return Err(GzipBodyError::CorruptGzip);
+                return Err(decoder.get_mut().failure());
             }
         }
 
         if compressed_bytes == 0 {
             return Ok(Vec::new());
         }
-
-        if decoder.try_finish().is_err() {
-            if let Some(err) = decoder.get_mut().exceeded.take() {
-                return Err(err);
-            }
-            return Err(GzipBodyError::CorruptGzip);
-        }
-
-        match decoder.finish() {
-            Ok(writer) => Ok(writer.buf),
-            Err(_) => Err(GzipBodyError::CorruptGzip),
-        }
+        Self::finish(decoder)
     }
 
     /// Axum middleware transparently inflating `Content-Encoding: gzip` request bodies
@@ -500,9 +482,9 @@ impl GzipRequestBody {
         match self.inflate_body(body, declared_len, is_json).await {
             Ok(inflated) => {
                 parts.headers.remove(header::CONTENT_ENCODING);
-                if let Ok(len_val) = HeaderValue::from_str(&inflated.len().to_string()) {
-                    parts.headers.insert(header::CONTENT_LENGTH, len_val);
-                }
+                parts
+                    .headers
+                    .insert(header::CONTENT_LENGTH, HeaderValue::from(inflated.len()));
                 let rebuilt = Request::from_parts(parts, Body::from(inflated));
                 next.run(rebuilt).await
             }
@@ -977,19 +959,16 @@ impl CaptchaVerifier {
         let client = reqwest::Client::builder()
             .timeout(self.timeout)
             .build()
-            .map_err(|_| CaptchaError::VerificationFailed)?;
+            .map_err(verification_failed)?;
 
         let resp = client
             .post(&self.verify_url)
             .form(&form)
             .send()
             .await
-            .map_err(|_| CaptchaError::VerificationFailed)?;
+            .map_err(verification_failed)?;
 
-        let body: HCaptchaSiteVerifyResponse = resp
-            .json()
-            .await
-            .map_err(|_| CaptchaError::VerificationFailed)?;
+        let body: HCaptchaSiteVerifyResponse = resp.json().await.map_err(verification_failed)?;
 
         if body.success {
             Ok(())
@@ -997,6 +976,12 @@ impl CaptchaVerifier {
             Err(CaptchaError::VerificationFailed)
         }
     }
+}
+
+/// hCaptcha could not be asked, or did not answer: `Captcha.ts` refuses with its
+/// generic message, whatever went wrong.
+fn verification_failed(_: reqwest::Error) -> CaptchaError {
+    CaptchaError::VerificationFailed
 }
 
 // ============================================================================
@@ -1061,20 +1046,13 @@ impl SameOriginRequest {
             return true;
         }
 
-        let Some(req_origin) = origin_of(&origin) else {
+        let Some(origin_url) = http_origin_url(&origin) else {
             return true;
         };
         let Some(target_host) = hostname.map(str::trim).filter(|s| !s.is_empty()) else {
             return true;
         };
-
-        let Ok(parsed) = Url::parse(&req_origin) else {
-            return true;
-        };
-        let Some(origin_host) = parsed.host_str() else {
-            return true;
-        };
-        !origin_host.eq_ignore_ascii_case(target_host)
+        !origin_url.host.eq_ignore_ascii_case(target_host)
     }
 
     /// Returns `true` iff `headers` carries header `name` with exact value `expected_value`
@@ -1111,14 +1089,29 @@ fn joined_header_value(headers: &HeaderMap, name: &str) -> String {
     joined.trim().to_string()
 }
 
-fn origin_of(raw_url: &str) -> Option<String> {
+/// An `http` or `https` URL's scheme, host and explicit port.
+struct HttpOriginUrl {
+    scheme: String,
+    host: String,
+    port: Option<u16>,
+}
+
+fn http_origin_url(raw_url: &str) -> Option<HttpOriginUrl> {
     let parsed = Url::parse(raw_url).ok()?;
     let scheme = parsed.scheme();
     if scheme != "http" && scheme != "https" {
         return None;
     }
-    let host = parsed.host_str()?;
-    match parsed.port() {
+    Some(HttpOriginUrl {
+        scheme: scheme.to_string(),
+        host: parsed.host_str()?.to_string(),
+        port: parsed.port(),
+    })
+}
+
+fn origin_of(raw_url: &str) -> Option<String> {
+    let HttpOriginUrl { scheme, host, port } = http_origin_url(raw_url)?;
+    match port {
         Some(port) => Some(format!("{scheme}://{host}:{port}")),
         None => Some(format!("{scheme}://{host}")),
     }
@@ -1240,9 +1233,10 @@ impl CorsConfig {
                     HeaderValue::from_static("Access-Control-Request-Headers"),
                 );
             }
-            if let Ok(age) = HeaderValue::from_str(&self.max_age_seconds.to_string()) {
-                h.insert(header::ACCESS_CONTROL_MAX_AGE, age);
-            }
+            h.insert(
+                header::ACCESS_CONTROL_MAX_AGE,
+                HeaderValue::from(self.max_age_seconds),
+            );
             if let Ok(exposed) = HeaderValue::from_str(&self.exposed_headers) {
                 h.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, exposed);
             }
@@ -1390,5 +1384,18 @@ impl RedirectTarget {
         }
         let sep = if target.contains('?') { '&' } else { '?' };
         format!("{target}{sep}{query}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_inflating_writer_keeps_what_it_was_given_when_flushed() {
+        let mut writer = LimitedDecompressWriter::new(RequestBodyLimit::ordinary(), false);
+        assert_eq!(writer.write(b"abc").ok(), Some(3));
+        assert!(writer.flush().is_ok());
+        assert_eq!(writer.buf, b"abc");
     }
 }
