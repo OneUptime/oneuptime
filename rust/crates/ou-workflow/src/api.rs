@@ -13,7 +13,7 @@ use crate::engine::{
     WorkflowStore,
 };
 use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
-use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition};
+use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError};
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, RawQuery, State},
@@ -1343,6 +1343,11 @@ const HUNTRESS_INVALID_JSON_MESSAGE: &str = "The request body is not valid JSON.
 const HUNTRESS_DUPLICATE_MESSAGE: &str =
     "Received before. This event already started the workflow, so it starts nothing more.";
 
+/// `HUNTRESS_NOT_STARTED_MESSAGE`: a run that could not be queued for a reason Node does
+/// not put in words.
+const HUNTRESS_NOT_STARTED_MESSAGE: &str =
+    "The workflow could not be started. Huntress sends the event again.";
+
 /// The longest secret key Node looks a Huntress workflow up by (`MAX_KEY_LENGTH`).
 const HUNTRESS_MAX_KEY_LENGTH: usize = 500;
 
@@ -1430,7 +1435,10 @@ async fn handle_huntress_webhook(
 
     // Each delivery starts the workflow once: Huntress sends again what it is not sure arrived.
     let delivery_key = format!("{}:{message_id}", wf.id);
-    let is_first = state.seen_huntress_deliveries.lock().insert(delivery_key);
+    let is_first = state
+        .seen_huntress_deliveries
+        .lock()
+        .insert(delivery_key.clone());
     if !is_first {
         return (
             StatusCode::OK,
@@ -1465,7 +1473,13 @@ async fn handle_huntress_webhook(
         })
         .await
     {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+        // Forgotten, so the delivery Huntress sends again starts the run (forgetDelivery).
+        state.seen_huntress_deliveries.lock().remove(&delivery_key);
+        let sentence = match e {
+            WorkflowError::BadData(sentence) => sentence,
+            _ => HUNTRESS_NOT_STARTED_MESSAGE.to_string(),
+        };
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &sentence);
     }
 
     (

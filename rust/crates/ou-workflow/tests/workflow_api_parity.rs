@@ -686,3 +686,89 @@ async fn huntress_requests_are_answered_as_node_answers_them() -> TestResult {
     assert!(f.queue.queued_jobs().is_empty());
     Ok(())
 }
+
+/// A queue that fails each enqueue with the next of `failures`, then takes jobs.
+#[derive(Debug, Default)]
+struct ScriptedQueue {
+    failures: parking_lot::Mutex<Vec<ou_workflow::WorkflowError>>,
+    jobs: parking_lot::Mutex<Vec<ou_workflow::QueuedWorkflowJob>>,
+}
+
+#[async_trait::async_trait]
+impl ou_workflow::WorkflowQueue for ScriptedQueue {
+    async fn enqueue(
+        &self,
+        job: ou_workflow::QueuedWorkflowJob,
+    ) -> Result<(), ou_workflow::WorkflowError> {
+        if let Some(error) = self.failures.lock().pop() {
+            return Err(error);
+        }
+        self.jobs.lock().push(job);
+        Ok(())
+    }
+}
+
+fn state_with(
+    store: Arc<dyn ou_workflow::WorkflowStore>,
+    queue: Arc<dyn ou_workflow::WorkflowQueue>,
+    models: Arc<dyn ou_workflow::BaseModelStore>,
+) -> Arc<WorkflowState> {
+    let engine = ou_workflow::WorkflowEngine::in_memory(Arc::clone(&store), Arc::clone(&queue));
+    Arc::new(WorkflowState {
+        cluster_key: TEST_CLUSTER_KEY.to_string(),
+        workflows_product_enabled: true,
+        store,
+        queue,
+        model_store: models,
+        engine: Arc::new(engine),
+        schedule_reconciler: parking_lot::Mutex::new(Default::default()),
+        seen_huntress_deliveries: parking_lot::Mutex::new(Default::default()),
+        member_tokens: parking_lot::Mutex::new(Default::default()),
+    })
+}
+
+// HuntressWebhookHandler.handle: a delivery whose run could not be queued is
+// forgotten (forgetDelivery), so Huntress's next try starts the run; and the
+// answer is the refusal's own sentence for a BadDataException, else
+// HUNTRESS_NOT_STARTED_MESSAGE.
+#[tokio::test]
+async fn a_huntress_delivery_that_was_not_queued_is_forgotten() -> TestResult {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    store.upsert_workflow(huntress_workflow("h"));
+    let queue = Arc::new(ScriptedQueue::default());
+    queue.failures.lock().extend([
+        ou_workflow::WorkflowError::Internal("connection refused".to_string()),
+        ou_workflow::WorkflowError::BadData("Workflow not found".to_string()),
+    ]);
+    let app = build_router(state_with(
+        store,
+        Arc::clone(&queue) as Arc<dyn ou_workflow::WorkflowQueue>,
+        Arc::new(InMemoryBaseModelStore::default()),
+    ));
+
+    let body = r#"{"event_type":"incident_report.created","report":{"id":9}}"#;
+    let now = chrono::Utc::now().timestamp().to_string();
+    let delivery = || -> Result<Request<Body>, Box<dyn std::error::Error>> {
+        Ok(post("/workflow/huntress/sec-h")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("svix-id", "msg_retry")
+            .header("svix-timestamp", now.as_str())
+            .header("svix-signature", svix_signature("msg_retry", &now, body)?)
+            .body(Body::from(body))?)
+    };
+
+    let bad_data = send(&app, delivery()?).await?;
+    assert_eq!(bad_data.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(bad_data.message()?, "Workflow not found");
+    let internal = send(&app, delivery()?).await?;
+    assert_eq!(internal.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        internal.message()?,
+        "The workflow could not be started. Huntress sends the event again."
+    );
+    let retried = send(&app, delivery()?).await?;
+    assert_eq!(retried.status, StatusCode::OK);
+    assert_eq!(retried.json()?["status"], Value::from("Scheduled"));
+    assert_eq!(queue.jobs.lock().len(), 1);
+    Ok(())
+}
