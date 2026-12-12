@@ -4,18 +4,21 @@
 
 use async_trait::async_trait;
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease};
+use ou_config::EnvSource;
 use ou_ee::license::{
     build_license_server_router, InMemoryLicenseInputsLoader, LicenseApiState, LicenseInputs,
     LicenseProvider, LicenseServerRateLimitBucket, LicenseServerRateLimitScope,
     LicenseServerRateLimiter, TrustedLicenseKeyRing,
 };
-use ou_security::{CacheRateLimitStore, ManualClock, RateLimitDecision};
+use ou_security::{CacheRateLimitStore, ClientIpResolver, ManualClock, RateLimitDecision};
 use parking_lot::RwLock;
 use serde_json::json;
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinSet;
@@ -82,14 +85,30 @@ async fn validate(
     forwarded_for: &str,
     license_key: &str,
 ) -> Result<StatusCode, BoxError> {
-    let request = Request::builder()
+    validate_from(router, Some(forwarded_for), None, license_key).await
+}
+
+/// Posts to `/enterprise-license/validate` naming `license_key`, over a connection
+/// from `peer`, with `forwarded_for` as `X-Forwarded-For`.
+async fn validate_from(
+    router: Router,
+    forwarded_for: Option<&str>,
+    peer: Option<SocketAddr>,
+    license_key: &str,
+) -> Result<StatusCode, BoxError> {
+    let mut request = Request::builder()
         .method(Method::POST)
         .uri("/enterprise-license/validate")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header("x-forwarded-for", forwarded_for)
-        .body(Body::from(
-            json!({ "licenseKey": license_key, "instanceId": "instance-1" }).to_string(),
-        ))?;
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(forwarded_for) = forwarded_for {
+        request = request.header("x-forwarded-for", forwarded_for);
+    }
+    let mut request = request.body(Body::from(
+        json!({ "licenseKey": license_key, "instanceId": "instance-1" }).to_string(),
+    ))?;
+    if let Some(peer) = peer {
+        request.extensions_mut().insert(ConnectInfo(peer));
+    }
     Ok(router.oneshot(request).await?.status())
 }
 
@@ -296,4 +315,104 @@ async fn no_address_and_no_key_each_share_one_bucket() -> TestResult {
         RateLimitDecision::Allowed
     );
     Ok(())
+}
+
+/// Posts `count` validate calls naming `LICENSE-A` over a connection from `peer`
+/// with `forwarded_for`, returning how many were refused.
+async fn refused_from(
+    router: &Router,
+    count: usize,
+    forwarded_for: Option<&str>,
+    peer: Option<&str>,
+) -> Result<usize, BoxError> {
+    let peer = peer.map(str::parse::<SocketAddr>).transpose()?;
+    let mut refused = 0;
+    for _ in 0..count {
+        let status = validate_from(router.clone(), forwarded_for, peer, "LICENSE-A").await?;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            refused += 1;
+        }
+    }
+    Ok(refused)
+}
+
+/// A request that came straight in, with no `X-Forwarded-For`, is counted by its
+/// socket peer, as `resolveTrustedClientIp` counts it; one with no peer either is
+/// the shared `unknown` client. All such requests used to share one bucket
+/// (`127.0.0.1`), so one client could lock the others out.
+#[tokio::test]
+async fn a_request_with_no_forwarded_address_is_counted_by_its_peer() -> TestResult {
+    let router = local_server();
+    assert_eq!(
+        refused_from(&router, 31, None, Some("192.0.2.1:5000")).await?,
+        1
+    );
+    assert_eq!(
+        refused_from(&router, 30, None, Some("192.0.2.2:5000")).await?,
+        0
+    );
+    assert_eq!(refused_from(&router, 31, None, None).await?, 1);
+    Ok(())
+}
+
+/// The trusted proxy's entry is read as Node's `normalizeIpCandidate` reads it: an
+/// address with a port, in brackets or quotes, is that address. Such entries used
+/// to be unreadable, and every client written so shared one bucket.
+#[tokio::test]
+async fn a_forwarded_address_with_a_port_is_that_address() -> TestResult {
+    let router = local_server();
+    let first = Some("198.51.100.7:1111");
+    assert_eq!(refused_from(&router, 31, first, None).await?, 1);
+    assert_eq!(
+        refused_from(&router, 1, Some("198.51.100.7"), None).await?,
+        1
+    );
+    assert_eq!(
+        refused_from(&router, 30, Some("198.51.100.8:2222"), None).await?,
+        0
+    );
+    let bracketed = Some("\"[2001:db8::7]:443\"");
+    assert_eq!(refused_from(&router, 30, bracketed, None).await?, 0);
+    assert_eq!(
+        refused_from(&router, 1, Some("2001:db8::7"), None).await?,
+        1
+    );
+    Ok(())
+}
+
+/// Behind `TRUSTED_PROXY_HOPS` proxies the client is the entry the outermost one
+/// wrote, that many from the end; the license server read the last entry
+/// whatever `TRUSTED_PROXY_HOPS` said, so behind two proxies every client was
+/// counted as the inner proxy.
+#[tokio::test]
+async fn the_client_is_read_trusted_proxy_hops_from_the_end() -> TestResult {
+    let env = EnvSource::from_pairs([("TRUSTED_PROXY_HOPS", "2")]);
+    let limiter =
+        LicenseServerRateLimiter::new(Arc::new(LocalCacheBackend::new(10_000)), WINDOW_SECS)
+            .with_client_ip_resolver(ClientIpResolver::from_env(&env));
+    let router = server(limiter);
+    let first = Some("203.0.113.50, 198.51.100.7, 10.0.0.2");
+    assert_eq!(refused_from(&router, 31, first, None).await?, 1);
+    let second = Some("198.51.100.8, 10.0.0.2");
+    assert_eq!(refused_from(&router, 30, second, None).await?, 0);
+    // With fewer entries than proxies, the peer is the client.
+    let peer = Some("192.0.2.9:5000");
+    assert_eq!(refused_from(&router, 30, Some("10.0.0.2"), peer).await?, 0);
+    Ok(())
+}
+
+/// `from_env` reads `TRUSTED_PROXY_HOPS` as Node does: a whole number from 0,
+/// and 1 when unset or unreadable.
+#[test]
+fn from_env_reads_trusted_proxy_hops() {
+    let hops = |value: Option<&str>| {
+        let env = EnvSource::from_pairs(value.map(|value| ("TRUSTED_PROXY_HOPS", value)));
+        let limiter =
+            LicenseServerRateLimiter::from_env(Arc::new(LocalCacheBackend::new(16)), &env);
+        format!("{limiter:?}")
+    };
+    assert!(hops(Some("0")).ends_with("client_ip: ClientIpResolver { trusted_proxy_hops: 0 } }"));
+    assert!(hops(Some("3")).ends_with("client_ip: ClientIpResolver { trusted_proxy_hops: 3 } }"));
+    assert!(hops(Some("-1")).ends_with("client_ip: ClientIpResolver { trusted_proxy_hops: 1 } }"));
+    assert!(hops(None).ends_with("client_ip: ClientIpResolver { trusted_proxy_hops: 1 } }"));
 }

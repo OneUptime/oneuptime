@@ -4,7 +4,8 @@
 
 use async_trait::async_trait;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Path as AxumPath, State};
+use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -13,17 +14,19 @@ use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use ou_cache::{CacheBackend, DistributedLock};
+use ou_config::EnvSource;
 use ou_security::{
     count_client_request, sanitize_key_segment, seconds_until_window_end, window_index_for,
-    CacheRateLimitStore, ClientCounterSpec, RateLimitDecision, RateLimitStore,
+    CacheRateLimitStore, ClientCounterSpec, ClientIpResolver, RateLimitDecision, RateLimitStore,
     RATE_LIMIT_TTL_MULTIPLIER,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::convert::Infallible;
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 use thiserror::Error;
@@ -1585,15 +1588,22 @@ pub enum LicenseServerRateLimitScope {
 /// and `license-server:rl:<bucket>:i:<client>:<window>`. Each increment is atomic
 /// (the store's lock), and a store that fails lets the request through, as Node's
 /// limiter fails open.
+///
+/// The client is read from `X-Forwarded-For` as `resolveTrustedClientIp` reads it:
+/// the entry the outermost of `TRUSTED_PROXY_HOPS` proxies wrote (1 unless set),
+/// never one the caller wrote, so a forged header buys no fresh budget; the socket
+/// peer when the header holds fewer entries (or with `TRUSTED_PROXY_HOPS` 0).
 pub struct LicenseServerRateLimiter {
     store: Arc<dyn RateLimitStore>,
     configs: [LicenseServerRateLimitConfig; 3],
+    client_ip: ClientIpResolver,
 }
 
 impl fmt::Debug for LicenseServerRateLimiter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LicenseServerRateLimiter")
             .field("configs", &self.configs)
+            .field("client_ip", &self.client_ip)
             .finish()
     }
 }
@@ -1606,6 +1616,16 @@ impl LicenseServerRateLimiter {
         B: CacheBackend + DistributedLock + 'static,
     {
         Self::from_store(Arc::new(CacheRateLimitStore::new(backend)), window_secs)
+    }
+
+    /// The limiter Node's license server runs: counting in `backend`, with Node's
+    /// windows and limits, and the client read through `TRUSTED_PROXY_HOPS` proxies
+    /// as `env` sets it.
+    pub fn from_env<B>(backend: Arc<B>, env: &EnvSource) -> Self
+    where
+        B: CacheBackend + DistributedLock + 'static,
+    {
+        Self::new(backend, 15 * 60).with_client_ip_resolver(ClientIpResolver::from_env(env))
     }
 
     /// A limiter counting in `store`, with Node's limits and every bucket's window
@@ -1622,7 +1642,22 @@ impl LicenseServerRateLimiter {
                 config(LicenseServerRateLimitBucket::ReportUserCount),
                 config(LicenseServerRateLimitBucket::LicensePage),
             ],
+            client_ip: ClientIpResolver::default(),
         }
+    }
+
+    /// The limiter reading its client through `resolver`'s proxies.
+    pub fn with_client_ip_resolver(self, resolver: ClientIpResolver) -> Self {
+        Self {
+            client_ip: resolver,
+            ..self
+        }
+    }
+
+    /// The client address a request is counted against, as
+    /// `resolveTrustedClientIp` reads it from `headers` and the socket `peer`.
+    pub fn resolve_client_ip(&self, headers: &HeaderMap, peer: Option<IpAddr>) -> Option<String> {
+        self.client_ip.resolve(headers, peer)
     }
 
     /// The window and limits `bucket` is counted with.
@@ -1784,20 +1819,19 @@ fn is_master_admin(headers: &HeaderMap) -> bool {
         .is_some_and(|v| v == "true")
 }
 
-/// The address a license-server request is counted against: the entry the
-/// one trusted proxy appended to `X-Forwarded-For` (the last, with repeated
-/// headers joined in order), as `resolveTrustedClientIp` reads it with
-/// `TRUSTED_PROXY_HOPS` 1, never an entry the caller wrote, so a forged header
-/// buys no fresh budget. Requests with no readable address share one bucket.
-fn client_ip_from_headers(headers: &HeaderMap) -> IpAddr {
-    headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .next_back()
-        .and_then(|v| v.to_str().ok())
-        .and_then(|raw| raw.rsplit(',').next())
-        .and_then(|s| s.trim().parse::<IpAddr>().ok())
-        .unwrap_or_else(|| IpAddr::from([127, 0, 0, 1]))
+/// The transport peer's address, when the server is served with connect info:
+/// the client `resolveTrustedClientIp` falls back to when `X-Forwarded-For` holds
+/// fewer entries than the trusted proxies write (all of it, with
+/// `TRUSTED_PROXY_HOPS` 0).
+struct ClientPeer(Option<IpAddr>);
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientPeer {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Infallible> {
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+        Ok(Self(peer.map(|ConnectInfo(address)| address.ip())))
+    }
 }
 
 /// Counts a license-server request as `LicenseServerRateLimit.getMiddleware` does:
@@ -1807,11 +1841,12 @@ async fn license_server_refusal(
     bucket: LicenseServerRateLimitBucket,
     credential: Option<&str>,
     headers: &HeaderMap,
+    peer: Option<IpAddr>,
 ) -> Option<Response> {
-    let client_ip = client_ip_from_headers(headers).to_string();
-    match state
-        .rate_limiter
-        .consume(bucket, credential, Some(&client_ip))
+    let limiter = &state.rate_limiter;
+    let client_ip = limiter.resolve_client_ip(headers, peer);
+    match limiter
+        .consume(bucket, credential, client_ip.as_deref())
         .await
     {
         RateLimitDecision::RateLimited { .. } => {
@@ -2006,6 +2041,7 @@ struct ValidateLicenseBody {
 async fn validate_license_key(
     State(state): State<Arc<LicenseApiState>>,
     headers: HeaderMap,
+    ClientPeer(peer): ClientPeer,
     Json(body): Json<ValidateLicenseBody>,
 ) -> Response {
     if !state.is_billing_enabled {
@@ -2017,6 +2053,7 @@ async fn validate_license_key(
         LicenseServerRateLimitBucket::Validate,
         Some(&body.license_key),
         &headers,
+        peer,
     )
     .await
     {
@@ -2097,6 +2134,7 @@ struct ReportUserCountBody {
 async fn report_license_user_count(
     State(state): State<Arc<LicenseApiState>>,
     headers: HeaderMap,
+    ClientPeer(peer): ClientPeer,
     Json(body): Json<ReportUserCountBody>,
 ) -> Response {
     if !state.is_billing_enabled {
@@ -2108,6 +2146,7 @@ async fn report_license_user_count(
         LicenseServerRateLimitBucket::ReportUserCount,
         Some(&body.license_key),
         &headers,
+        peer,
     )
     .await
     {
@@ -2309,6 +2348,7 @@ fn no_store_json(status: StatusCode, body: serde_json::Value) -> Response {
 async fn license_page_details(
     State(state): State<Arc<LicenseApiState>>,
     headers: HeaderMap,
+    ClientPeer(peer): ClientPeer,
     Json(body): Json<PortalTokenBody>,
 ) -> Response {
     if !state.is_billing_enabled {
@@ -2319,6 +2359,7 @@ async fn license_page_details(
         LicenseServerRateLimitBucket::LicensePage,
         Some(&body.token),
         &headers,
+        peer,
     )
     .await
     {
@@ -2350,6 +2391,7 @@ async fn license_page_details(
 async fn license_page_key(
     State(state): State<Arc<LicenseApiState>>,
     headers: HeaderMap,
+    ClientPeer(peer): ClientPeer,
     Json(body): Json<PortalTokenBody>,
 ) -> Response {
     if !state.is_billing_enabled {
@@ -2360,6 +2402,7 @@ async fn license_page_key(
         LicenseServerRateLimitBucket::LicensePage,
         Some(&body.token),
         &headers,
+        peer,
     )
     .await
     {
@@ -2385,6 +2428,7 @@ async fn license_page_key(
 async fn license_page_offline_token(
     State(state): State<Arc<LicenseApiState>>,
     headers: HeaderMap,
+    ClientPeer(peer): ClientPeer,
     Json(body): Json<PortalTokenBody>,
 ) -> Response {
     if !state.is_billing_enabled {
@@ -2396,6 +2440,7 @@ async fn license_page_offline_token(
         LicenseServerRateLimitBucket::LicensePage,
         Some(&body.token),
         &headers,
+        peer,
     )
     .await
     {
@@ -2468,6 +2513,7 @@ struct RequestLinkBody {
 async fn license_page_request_link(
     State(state): State<Arc<LicenseApiState>>,
     headers: HeaderMap,
+    ClientPeer(peer): ClientPeer,
     Json(_body): Json<RequestLinkBody>,
 ) -> Response {
     if !state.is_billing_enabled {
@@ -2478,6 +2524,7 @@ async fn license_page_request_link(
         LicenseServerRateLimitBucket::LicensePage,
         None,
         &headers,
+        peer,
     )
     .await
     {
