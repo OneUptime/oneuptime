@@ -805,7 +805,7 @@ pub struct DnsRecordResponse {
 }
 
 /// DNS monitor result payload (`DnsMonitorResponse.ts`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DnsMonitorResponse {
     /// Whether DNS resolution succeeded.
@@ -910,7 +910,7 @@ pub struct DnssecNameserverCheck {
 }
 
 /// DNSSEC monitor response payload (`DnssecMonitorResponse.ts`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DnssecMonitorResponse {
     /// Whether the check succeeded.
@@ -1491,7 +1491,7 @@ pub struct SnmpTableResult {
 }
 
 /// SNMP poll response (`SnmpMonitorResponse.ts`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnmpMonitorResponse {
     /// Whether the SNMP poll succeeded.

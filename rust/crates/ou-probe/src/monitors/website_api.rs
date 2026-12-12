@@ -858,7 +858,11 @@ mod tests {
                     )
                 }),
             )
-            .route("/echo", post(|body: AxumBytes| async move { body }))
+            .route(
+                "/echo",
+                post(|body: AxumBytes| async move { body })
+                    .get(|body: AxumBytes| async move { format!("{} body bytes", body.len()) }),
+            )
             .route("/no-location", get(|| async { StatusCode::FOUND }))
             .route(
                 "/odd-header",
@@ -958,6 +962,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn get_requests_never_carry_the_configured_body() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let base = spawn_edge_case_http().await?;
+        let cfg = api(
+            format!("{base}/echo"),
+            Method::GET,
+            &[],
+            ApiRequestBody::Text("payload".to_string()),
+        );
+        let res = execute_http_monitor(&cfg).await;
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.response_body, Some(json!("0 body bytes")));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_307_redirect_keeps_the_method_and_body() -> Result<(), Box<dyn std::error::Error>> {
         let base = spawn_edge_case_http().await?;
         let cfg = api(
@@ -1012,7 +1032,8 @@ mod tests {
     #[tokio::test]
     async fn a_body_cut_short_is_reported_as_a_network_error(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let addr = serve_raw_http(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\npartial").await?;
+        let (addr, server) =
+            serve_raw_http(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\npartial").await?;
         let res = execute_http_monitor(&api(
             format!("http://{addr}/"),
             Method::GET,
@@ -1025,6 +1046,7 @@ mod tests {
         let details = res.request_failed_details.ok_or("missing details")?;
         assert_eq!(details.failed_phase, RequestFailedPhase::NetworkError);
         assert_eq!(details.error_code, None);
+        assert!(server.await??.starts_with(b"GET / HTTP/1.1\r\n"));
         Ok(())
     }
 }

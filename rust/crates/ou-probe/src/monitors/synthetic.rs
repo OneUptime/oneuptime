@@ -727,7 +727,7 @@ mod tests {
     #[tokio::test]
     async fn a_truncated_http_response_from_the_runner_is_an_error(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let addr =
+        let (addr, server) =
             serve_raw_http(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"result\"").await?;
         let client = BrowserRunnerClient::new(
             Some(BrowserRunnerEndpoint::Http(format!("http://{addr}"))),
@@ -737,6 +737,8 @@ mod tests {
         let res = run_once(&client, "return 1;").await;
         let err = res.script_error.unwrap_or_default();
         assert!(err.starts_with("browser runner read failed"), "{err}");
+        drop(client);
+        assert!(server.await??.starts_with(b"POST /run HTTP/1.1\r\n"));
         Ok(())
     }
 

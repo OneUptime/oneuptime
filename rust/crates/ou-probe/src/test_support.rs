@@ -101,15 +101,18 @@ pub(crate) fn loopback_ssrf_policy() -> ou_http_kit::SsrfPolicy {
     }
 }
 
+/// A raw fake's task: resolves to the request bytes it read.
+pub(crate) type RawHttpServer = tokio::task::JoinHandle<std::io::Result<Vec<u8>>>;
+
 /// Starts a bare TCP server that answers one connection with the raw bytes in
-/// `response`, for exercising malformed or truncated HTTP responses.
+/// `response`, for exercising malformed or truncated HTTP responses. Await the
+/// returned task to get the request it read once the client has hung up.
 pub(crate) async fn serve_raw_http(
     response: &'static [u8],
-) -> std::io::Result<std::net::SocketAddr> {
+) -> std::io::Result<(std::net::SocketAddr, RawHttpServer)> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    tokio::spawn(answer_raw_http_once(listener, response));
-    Ok(addr)
+    Ok((addr, tokio::spawn(answer_raw_http_once(listener, response))))
 }
 
 /// Reads the request, writes `response`, closes the write side and drains the
@@ -117,13 +120,14 @@ pub(crate) async fn serve_raw_http(
 async fn answer_raw_http_once(
     listener: tokio::net::TcpListener,
     response: &'static [u8],
-) -> std::io::Result<()> {
+) -> std::io::Result<Vec<u8>> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (mut stream, _) = listener.accept().await?;
-    let mut request = [0u8; 8192];
-    let _ = stream.read(&mut request).await?;
+    let mut request = vec![0u8; 8192];
+    let n = stream.read(&mut request).await?;
+    request.truncate(n);
     stream.write_all(response).await?;
     stream.shutdown().await?;
     let _ = stream.read_to_end(&mut Vec::new()).await;
-    Ok(())
+    Ok(request)
 }
