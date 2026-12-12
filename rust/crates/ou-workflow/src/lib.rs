@@ -4,6 +4,7 @@
 
 pub mod api;
 mod approval;
+mod base_model;
 mod child_workflow;
 pub mod components;
 mod condition;
