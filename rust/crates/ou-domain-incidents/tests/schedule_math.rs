@@ -5,9 +5,10 @@
 
 use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
 use ou_domain_incidents::schedule_math::{
-    LayerConfig, LayerInput, RestrictionTimes, RestrictionType, RotationInterval, RotationUnit,
-    ScheduleEvent, ScheduleLayersSaveUtil, ScheduleLayersState, ScheduleLayersStateLayer,
-    ScheduleLayersStateLayerUser, ScheduleResolution, SimulationCaps, TimeLogStint,
+    DailyRestriction, LayerConfig, LayerInput, RestrictionTimes, RestrictionType, RotationInterval,
+    RotationUnit, ScheduleEvent, ScheduleLayersSaveUtil, ScheduleLayersState,
+    ScheduleLayersStateLayer, ScheduleLayersStateLayerUser, ScheduleResolution, SimulationCaps,
+    TimeLogStint, WallClockTime,
 };
 use std::collections::HashMap;
 
@@ -98,6 +99,18 @@ fn rotating(
         },
         holidays: Vec::new(),
     })
+}
+
+/// On call each day from `from` to `to`, `(hour, minute, second)` on the layer's clock.
+fn daily(from: (u32, u32, u32), to: (u32, u32, u32)) -> RestrictionTimes {
+    RestrictionTimes {
+        restriction_type: RestrictionType::Daily,
+        day_restriction_times: Some(DailyRestriction {
+            start_time: WallClockTime::new(from.0, from.1, from.2),
+            end_time: WallClockTime::new(to.0, to.1, to.2),
+        }),
+        weekly_restriction_times: Vec::new(),
+    }
 }
 
 /// Who is on call over `[from, to)`, as the schedule resolves it with no overrides.
@@ -453,6 +466,49 @@ fn a_daily_restriction_with_no_window_is_on_call_at_no_time() -> TestResult {
             "2026-06-03T00:00:00Z"
         )?,
         rows(&[(C, "2026-06-01T00:00:00.000Z", "2026-06-03T00:00:00.000Z")])
+    );
+    Ok(())
+}
+
+#[test]
+fn an_overnight_daily_restriction_is_two_shifts_a_night_split_at_midnight() -> TestResult {
+    // Layer.ts getEventsByDailyRestriction: each night from the window's
+    // start to the end of the day (23:59:59.999), and from the start of the
+    // next day to the window's end.
+    let mut nights = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    nights.config.restriction_times = daily((23, 0, 0), (11, 0, 0));
+    assert_eq!(
+        resolve(
+            std::slice::from_ref(&nights),
+            "2026-06-01T00:00:00Z",
+            "2026-06-03T00:00:00Z"
+        )?,
+        rows(&[
+            (A, "2026-06-01T00:00:00.000Z", "2026-06-01T11:00:00.000Z"),
+            (A, "2026-06-01T23:00:00.000Z", "2026-06-01T23:59:59.999Z"),
+            (A, "2026-06-02T00:00:00.000Z", "2026-06-02T11:00:00.000Z"),
+            (A, "2026-06-02T23:00:00.000Z", "2026-06-02T23:59:59.999Z"),
+        ])
+    );
+
+    // On the layer's own clock: 22:00 to 06:00 in New York.
+    nights.config.restriction_times = daily((22, 0, 0), (6, 0, 0));
+    nights.config.timezone = Some("America/New_York".to_string());
+    assert_eq!(
+        resolve(&[nights], "2026-06-01T00:00:00Z", "2026-06-03T00:00:00Z")?,
+        rows(&[
+            (A, "2026-06-01T02:00:00.000Z", "2026-06-01T03:59:59.999Z"),
+            (A, "2026-06-01T04:00:00.000Z", "2026-06-01T10:00:00.000Z"),
+            (A, "2026-06-02T02:00:00.000Z", "2026-06-02T03:59:59.999Z"),
+            (A, "2026-06-02T04:00:00.000Z", "2026-06-02T10:00:00.000Z"),
+        ])
     );
     Ok(())
 }

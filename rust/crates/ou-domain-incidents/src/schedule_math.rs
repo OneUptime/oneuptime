@@ -896,23 +896,70 @@ pub fn apply_restrictions(
     }
 }
 
+/// The last moment of a day, as moment's `endOf("day")` gives it.
+const END_OF_DAY: NaiveTime = match NaiveTime::from_hms_milli_opt(23, 59, 59, 999) {
+    Some(time) => time,
+    None => NaiveTime::MIN,
+};
+
 /// A layer's turn `[start, end)` cut to its restriction times, as Node's
-/// `LayerUtil.trimStartAndEndTimesBasedOnRestrictionTimes` (Layer.ts) cuts it: a Daily
-/// restriction with no window of the day leaves nothing - the layer is on call at no
-/// time, and the layers below it take its time - where working hours read it as open
-/// (`apply_restrictions`).
+/// `LayerUtil.trimStartAndEndTimesBasedOnRestrictionTimes` (Layer.ts) cuts it, where
+/// working hours read the same restriction otherwise (`apply_restrictions`):
+///
+/// - a Daily restriction with no window of the day leaves nothing: the layer is on call
+///   at no time, and the layers below it take its time;
+/// - an overnight Daily window (it ends before it starts, 23:00 to 11:00) is two shifts
+///   a night: from its start to the end of the day (23:59:59.999), and from the start of
+///   the next day to its end (`getEventsByDailyRestriction`).
 fn trim_turn(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     restrictions: &RestrictionTimes,
     tz: Tz,
 ) -> Vec<UtcInterval> {
-    if restrictions.restriction_type == RestrictionType::Daily
-        && restrictions.day_restriction_times.is_none()
-    {
-        return Vec::new();
+    match (
+        restrictions.restriction_type,
+        restrictions.day_restriction_times,
+    ) {
+        (RestrictionType::Daily, None) => Vec::new(),
+        (RestrictionType::Daily, Some(window)) if window.end_time < window.start_time => {
+            overnight_turn(start, end, window, tz)
+        }
+        _ => apply_restrictions(start, end, restrictions, tz),
     }
-    apply_restrictions(start, end, restrictions, tz)
+}
+
+/// An overnight Daily window cut out of `[start, end)` night by night, from the night
+/// before the day `start` falls on, on `tz`'s clock.
+fn overnight_turn(
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    window: DailyRestriction,
+    tz: Tz,
+) -> Vec<UtcInterval> {
+    let mut pieces = Vec::new();
+    let mut day = start.with_timezone(&tz).date_naive() - Duration::days(1);
+    let last_day = end.with_timezone(&tz).date_naive();
+    while day <= last_day {
+        let next_day = day + Duration::days(1);
+        let night = (
+            resolve_local_in_tz(tz, day.and_time(window.start_time.to_naive_time())),
+            resolve_local_in_tz(tz, day.and_time(END_OF_DAY)),
+        );
+        let morning = (
+            resolve_local_in_tz(tz, next_day.and_time(NaiveTime::MIN)),
+            resolve_local_in_tz(tz, next_day.and_time(window.end_time.to_naive_time())),
+        );
+        for (piece_start, piece_end) in [night, morning] {
+            let piece_start = piece_start.max(start);
+            let piece_end = piece_end.min(end);
+            if piece_end > piece_start {
+                pieces.push((piece_start, piece_end));
+            }
+        }
+        day = next_day;
+    }
+    pieces
 }
 
 /// Subtracts `holidays` from `intervals`. Holidays are cut *after* restriction trimming
