@@ -925,24 +925,18 @@ impl KubectlArgvGuard {
         }
 
         if OBJECT_REPLACING_LONG_FLAGS.contains(&normalized.as_str()) {
-            return Some(format!(
-                "the --{name} flag is not allowed on this Runner (object-replacing override)"
-            ));
+            return Some(describe_object_replacing_flag(&format!("--{name}")));
         }
 
         if KUBECTL_DENIED_LONG_FLAGS.contains(&normalized.as_str()) || normalized.starts_with("as-")
         {
-            return Some(format!(
-                "the --{name} flag is not allowed on this Runner (host file/credential/identity/raw API protection)"
-            ));
+            return Some(describe_denied_flag(&format!("--{name}")));
         }
 
         if normalized == "output" {
             let value = eq.map_or(next, |idx| &stripped[idx + 1..]);
             if is_file_backed_output_format(value) {
-                return Some(format!(
-                    "the output format \"{value}\" reads a template file from the Runner's host; only inline output formats are allowed"
-                ));
+                return Some(describe_file_backed_output(value));
             }
         }
 
@@ -956,9 +950,7 @@ impl KubectlArgvGuard {
                 break;
             }
             if DENIED_SHORT_FLAGS.contains(&ch) {
-                return Some(format!(
-                    "the -{ch} flag is not allowed on this Runner (host file/credential/verbosity protection)"
-                ));
+                return Some(describe_denied_flag(&format!("-{ch}")));
             }
             if ch == 'p' && verb == Some("patch") {
                 break;
@@ -975,15 +967,34 @@ impl KubectlArgvGuard {
                     value = next;
                 }
                 if ch == 'o' && is_file_backed_output_format(value) {
-                    return Some(format!(
-                        "the output format \"{value}\" reads a template file from the Runner's host; only inline output formats are allowed"
-                    ));
+                    return Some(describe_file_backed_output(value));
                 }
                 break;
             }
         }
         None
     }
+}
+
+/// Node's `describeDeniedFlag` (Runner/Utils/KubectlArgvGuard.ts).
+fn describe_denied_flag(flag: &str) -> String {
+    format!(
+        "the {flag} flag is not allowed on this Runner (OneUptime AI may only use the cluster access this Runner was given, and kubectl may never read or write files on the Runner's host, use another identity, or issue raw API requests)"
+    )
+}
+
+/// Node's `describeObjectReplacingFlag`.
+fn describe_object_replacing_flag(flag: &str) -> String {
+    format!(
+        "the {flag} flag is not allowed on this Runner (it replaces the object kubectl creates with whatever its value describes — any kind, in any namespace — so what the command changes cannot be known before it runs)"
+    )
+}
+
+/// Node's `describeFileBackedOutput`.
+fn describe_file_backed_output(value: &str) -> String {
+    format!(
+        "the output format \"{value}\" reads a template file from the Runner's host and echoes its contents; only inline output formats (json, yaml, wide, name, jsonpath=..., custom-columns=..., go-template=...) are allowed"
+    )
 }
 
 fn normalize_kubectl_long_flag(name: &str) -> String {
