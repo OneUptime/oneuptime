@@ -392,3 +392,134 @@ fn a_write_is_held_to_the_namespaces_it_really_changes() -> TestResult {
     );
     Ok(())
 }
+
+/// An argv, the Runner's pod namespace and write namespaces, whether it
+/// runs with a credential's kubeconfig, and why Node refuses it.
+type ScopedWrite = (
+    Vec<&'static str>,
+    Option<&'static str>,
+    &'static [&'static str],
+    bool,
+    String,
+);
+
+#[test]
+fn a_write_scope_judges_namespace_objects_and_namespaces_as_nodes_does() -> TestResult {
+    let allowed = r#"This Runner only lets OneUptime AI change "allowed" (ONEUPTIME_KUBECTL_WRITE_NAMESPACES, from aiAccess.remediation.namespaces on the Kubernetes agent chart)."#;
+    let own = r#"It never changes its own namespace "oneuptime" (ONEUPTIME_RUNNER_POD_NAMESPACE)."#;
+    let reads = "Reads are not restricted.";
+    // Each refusal as Node's KubectlWriteScope.getRefusal words it for the
+    // same argv, scope and kubeconfig.
+    let cases: Vec<ScopedWrite> = vec![
+        (
+            vec!["label", "namespaces", "-l", "team=x", "a=b"],
+            None,
+            &["allowed"],
+            false,
+            format!(
+                r#""kubectl label namespaces -l team=x a=b" would change Namespace objects without naming them (a selector, --all or no name at all), so this Runner cannot tell whether one of them is outside the namespaces it lets OneUptime AI change. {allowed} {reads} Name each Namespace object."#
+            ),
+        ),
+        (
+            vec!["label", "namespace", "oneuptime", "a=b"],
+            Some("oneuptime"),
+            &["allowed"],
+            false,
+            format!(
+                r#""kubectl label namespace oneuptime a=b" would change the Namespace object "oneuptime" — the namespace this Runner itself runs in; a change there could reconfigure the Kubernetes agent or this Runner, so OneUptime AI never makes one. {allowed} {own} {reads}"#
+            ),
+        ),
+        (
+            vec!["label", "namespace", "oneuptime", "a=b"],
+            Some("oneuptime"),
+            &[],
+            false,
+            format!(
+                r#""kubectl label namespace oneuptime a=b" would change the Namespace object "oneuptime" — the namespace this Runner itself runs in; a change there could reconfigure the Kubernetes agent or this Runner, so OneUptime AI never makes one. {own} {reads}"#
+            ),
+        ),
+        (
+            vec!["delete", "clusterrole/a", "clusterrole/b", "-n", "allowed"],
+            Some("oneuptime"),
+            &["allowed"],
+            false,
+            format!(
+                r#""kubectl delete clusterrole/a clusterrole/b -n allowed" changes clusterrole objects, which are cluster-scoped: they live outside every namespace, so outside the namespaces this Runner lets OneUptime AI change, whatever -n says. {allowed} {own} {reads}"#
+            ),
+        ),
+        (
+            vec!["delete", "--all", "-n", "kube-system"],
+            Some("oneuptime"),
+            &["allowed"],
+            false,
+            format!(
+                r#""kubectl delete --all -n kube-system" would change namespace "kube-system", which is outside the namespaces this Runner lets OneUptime AI change. {allowed} {own} {reads}"#
+            ),
+        ),
+        (
+            vec!["delete", "pod", "web", "-n", "kube-system", "--"],
+            Some("oneuptime"),
+            &["allowed"],
+            false,
+            format!(
+                r#""kubectl delete pod web -n kube-system --" would change namespace "kube-system", which is outside the namespaces this Runner lets OneUptime AI change. {allowed} {own} {reads}"#
+            ),
+        ),
+        (
+            vec!["delete", "pod", "web", "--", "-n", "kube-system"],
+            Some("oneuptime"),
+            &["allowed"],
+            false,
+            format!(
+                r#"this Runner cannot tell for certain which namespace "kubectl delete pod web -- -n kube-system" changes ("-n" comes after "--", where kubectl does not read it as a flag). {allowed} {own} {reads} Put the namespace first so it cannot be misread: kubectl -n <namespace> ..."#
+            ),
+        ),
+        (
+            vec!["scale", "deployment/web", "--replicas=2", "-n", "oneuptime"],
+            Some("oneuptime"),
+            &["allowed"],
+            false,
+            format!(
+                r#""kubectl scale deployment/web --replicas=2 -n oneuptime" would change namespace "oneuptime", the namespace this Runner itself runs in — a change there could scale away or reconfigure the Kubernetes agent or this Runner, so OneUptime AI never makes one. {allowed} {own} {reads}"#
+            ),
+        ),
+        (
+            vec!["scale", "deployment/web", "--replicas=2"],
+            None,
+            &["allowed"],
+            true,
+            format!(
+                r#""kubectl scale deployment/web --replicas=2" names no namespace, so kubectl would run it in "default", which is outside the namespaces this Runner lets OneUptime AI change. {allowed} {reads} Name the target namespace with -n <namespace>."#
+            ),
+        ),
+        (
+            vec!["scale", "deployment/web", "--replicas=2"],
+            None,
+            &["allowed"],
+            false,
+            format!(
+                r#""kubectl scale deployment/web --replicas=2" names no namespace and this Runner cannot tell which one it would change. {allowed} {reads} Name the namespace with -n <namespace>."#
+            ),
+        ),
+    ];
+    for (tokens, pod_namespace, write_namespaces, uses_credential, reason) in cases {
+        let evaluated = evaluate_kubectl_argv(
+            &argv(&tokens),
+            RunnerJobOrigin::AiRemediation,
+            &in_cluster(pod_namespace, write_namespaces),
+            uses_credential,
+        );
+        assert_eq!(refusal(evaluated), reason, "{tokens:?}");
+    }
+    // A write with no object named, in a namespace the scope lets it change.
+    assert_eq!(
+        evaluate_kubectl_argv(
+            &argv(&["delete", "--all", "-n", "allowed"]),
+            RunnerJobOrigin::AiRemediation,
+            &in_cluster(Some("oneuptime"), &["allowed"]),
+            false,
+        ),
+        Ok(KubectlCommandTier::Write)
+    );
+    Ok(())
+}

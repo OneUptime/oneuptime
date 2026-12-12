@@ -403,15 +403,13 @@ fn may_take_next_token(token: &str) -> bool {
     false
 }
 
-/// Whether the token is a flag known to take the next token as its value.
-fn takes_next_token_as_value(token: &str) -> bool {
-    if !is_flag_token(token) {
-        return false;
-    }
-    if let Some((name, value)) = long_flag(token) {
+/// Whether a flag token (`is_flag_token`) is known to take the next token
+/// as its value.
+fn takes_next_token_as_value(flag: &str) -> bool {
+    if let Some((name, value)) = long_flag(flag) {
         return value.is_none() && VALUE_LONG_FLAGS.contains(&name.as_str());
     }
-    let body = &token[1..];
+    let body = flag.get(1..).unwrap_or_default();
     for (at, letter) in body.char_indices() {
         if BOOLEAN_SHORT_FLAGS.contains(&letter) {
             continue;
