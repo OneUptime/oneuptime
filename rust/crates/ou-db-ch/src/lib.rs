@@ -11,6 +11,7 @@ pub mod settings;
 pub mod statement;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod tls;
 pub mod wal;
 
 pub use client::{
