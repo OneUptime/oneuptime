@@ -18,7 +18,6 @@ const PATH_SEGMENT_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'.')
     .remove(b'~');
-use regex_automata::meta::Regex as LinearRegex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -789,7 +788,7 @@ impl ComponentRegistry {
             "json-to-text" => crate::json_steps::run_json_to_text(args),
             "text-to-json" => crate::json_steps::run_text_to_json(args, ctx.logs),
             "merge-json" => crate::json_steps::run_merge_json(args),
-            "transform-data" => execute_transform_data(args),
+            "transform-data" => Ok(crate::transform::run_transform_data(args, ctx.logs)),
 
             // --- 11 Messaging / On-Call + 8 AI / Integration Components ---
             "send-email"
@@ -1490,20 +1489,6 @@ pub fn base_model_descriptors_for_table(table: &PgTableDescriptor) -> Vec<Compon
     out
 }
 
-/// Whether Transform Data's Default operation falls back.
-fn is_empty_condition_value(val: Option<&Value>) -> bool {
-    match val {
-        None | Some(Value::Null) => true,
-        Some(Value::String(s)) => {
-            let t = s.trim();
-            t.is_empty() || (t.starts_with("{{") && t.ends_with("}}")) || t == "[]" || t == "{}"
-        }
-        Some(Value::Array(a)) => a.is_empty(),
-        Some(Value::Object(m)) => m.is_empty(),
-        _ => false,
-    }
-}
-
 // ============================================================================
 // Sleep (<= 30 days) & RequestApproval (SoD, fingerprint, re-enter on resume)
 // ============================================================================
@@ -1955,204 +1940,6 @@ async fn execute_javascript_check(
 // ============================================================================
 // Pure Data Transformation Components
 // ============================================================================
-
-fn execute_transform_data(args: &Map<String, Value>) -> Result<ComponentRunOutcome, WorkflowError> {
-    let op = args
-        .get("operation")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "default".to_string());
-    let input = args.get("input");
-
-    match op.as_str() {
-        "default" => {
-            let empty = is_empty_condition_value(input);
-            let fallback = args
-                .get("fallback")
-                .cloned()
-                .unwrap_or(Value::String(String::new()));
-            let res = if empty {
-                fallback
-            } else {
-                input.cloned().unwrap_or(Value::Null)
-            };
-            Ok(ComponentRunOutcome::ok(
-                "success",
-                json!({ "result": res, "matched": !empty }),
-            ))
-        }
-        "format-date" => {
-            let dt = input.and_then(parse_date_input);
-            let Some(dt) = dt else {
-                return Ok(ComponentRunOutcome::ok(
-                    "error",
-                    json!({ "result": "", "matched": false, "error": "Invalid date input." }),
-                ));
-            };
-            let fmt = args
-                .get("date-format")
-                .and_then(Value::as_str)
-                .unwrap_or("iso")
-                .to_ascii_lowercase();
-            let formatted: Value = match fmt.as_str() {
-                "date-only" => Value::String(dt.format("%Y-%m-%d").to_string()),
-                "time-only" => Value::String(dt.format("%H:%M:%S").to_string()),
-                "unix-seconds" => json!(dt.timestamp()),
-                "unix-ms" => json!(dt.timestamp_millis()),
-                _ => Value::String(dt.to_rfc3339()),
-            };
-            Ok(ComponentRunOutcome::ok(
-                "success",
-                json!({ "result": formatted, "matched": true }),
-            ))
-        }
-        "regex-extract" => {
-            let pattern = args.get("pattern").and_then(Value::as_str).unwrap_or("");
-            let text = input.map(value_to_plain_text).unwrap_or_default();
-            if pattern.is_empty()
-                || pattern.len() > TRANSFORM_MAX_REGEX_PATTERN_LEN
-                || text.len() > TRANSFORM_MAX_REGEX_INPUT_LEN
-            {
-                return Ok(ComponentRunOutcome::ok(
-                    "error",
-                    json!({ "result": "", "matched": false, "error": "Invalid regex pattern or input length." }),
-                ));
-            }
-            let Ok(re) = LinearRegex::new(pattern) else {
-                return Ok(ComponentRunOutcome::ok(
-                    "error",
-                    json!({ "result": "", "matched": false, "error": "Invalid regular expression." }),
-                ));
-            };
-            let mut caps = re.create_captures();
-            re.captures(&text, &mut caps);
-            if !caps.is_match() {
-                return Ok(ComponentRunOutcome::ok(
-                    "success",
-                    json!({ "result": "", "matched": false }),
-                ));
-            }
-            let group_idx = args
-                .get("group")
-                .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
-                .map(|g| g as usize)
-                .unwrap_or_else(|| if caps.group_len() > 1 { 1 } else { 0 });
-            let extracted = caps
-                .get_group(group_idx)
-                .and_then(|sp| text.get(sp.start..sp.end))
-                .unwrap_or("");
-            Ok(ComponentRunOutcome::ok(
-                "success",
-                json!({ "result": extracted, "matched": true }),
-            ))
-        }
-        "replace" => {
-            let search = args.get("search").and_then(Value::as_str).unwrap_or("");
-            let replacement = args
-                .get("replacement")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let text = input.map(value_to_plain_text).unwrap_or_default();
-            if search.is_empty() {
-                return Ok(ComponentRunOutcome::ok(
-                    "error",
-                    json!({ "result": text, "matched": false, "error": "Search text is required." }),
-                ));
-            }
-            let matched = text.contains(search);
-            Ok(ComponentRunOutcome::ok(
-                "success",
-                json!({ "result": text.replace(search, replacement), "matched": matched }),
-            ))
-        }
-        "split" => {
-            let text = input.map(value_to_plain_text).unwrap_or_default();
-            let delim = args
-                .get("delimiter")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(crate::for_each::unescape_delimiter)
-                .unwrap_or_else(|| ",".to_string());
-            let parts: Vec<String> = if text.is_empty() {
-                Vec::new()
-            } else {
-                text.split(&delim).map(|p| p.trim().to_string()).collect()
-            };
-            let matched = !parts.is_empty();
-            Ok(ComponentRunOutcome::ok(
-                "success",
-                json!({ "result": parts, "matched": matched }),
-            ))
-        }
-        "join" => {
-            let delim = args
-                .get("join-delimiter")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(crate::for_each::unescape_delimiter)
-                .unwrap_or_else(|| ", ".to_string());
-            let items: Vec<String> = match input {
-                Some(Value::Array(arr)) => arr.iter().map(value_to_plain_text).collect(),
-                Some(other) => vec![value_to_plain_text(other)],
-                None => Vec::new(),
-            };
-            let matched = !items.is_empty();
-            Ok(ComponentRunOutcome::ok(
-                "success",
-                json!({ "result": items.join(&delim), "matched": matched }),
-            ))
-        }
-        "lowercase" => {
-            let t = input.map(value_to_plain_text).unwrap_or_default();
-            Ok(ComponentRunOutcome::ok(
-                "success",
-                json!({ "result": t.to_lowercase(), "matched": !t.is_empty() }),
-            ))
-        }
-        "uppercase" => {
-            let t = input.map(value_to_plain_text).unwrap_or_default();
-            Ok(ComponentRunOutcome::ok(
-                "success",
-                json!({ "result": t.to_uppercase(), "matched": !t.is_empty() }),
-            ))
-        }
-        "trim" => {
-            let t = input.map(value_to_plain_text).unwrap_or_default();
-            Ok(ComponentRunOutcome::ok(
-                "success",
-                json!({ "result": t.trim(), "matched": !t.is_empty() }),
-            ))
-        }
-        other => Ok(ComponentRunOutcome::ok(
-            "error",
-            json!({ "result": "", "matched": false, "error": format!("Unsupported transform operation: {other}") }),
-        )),
-    }
-}
-
-fn parse_date_input(val: &Value) -> Option<DateTime<Utc>> {
-    match val {
-        Value::Number(n) => {
-            let v = n.as_i64()?;
-            if v.abs() < 100_000_000_000 {
-                DateTime::from_timestamp(v, 0)
-            } else {
-                DateTime::from_timestamp_millis(v)
-            }
-        }
-        Value::String(s) => {
-            let t = s.trim();
-            if let Ok(num) = t.parse::<i64>() {
-                return parse_date_input(&json!(num));
-            }
-            DateTime::parse_from_rfc3339(t)
-                .ok()
-                .map(|d| d.with_timezone(&Utc))
-        }
-        _ => None,
-    }
-}
 
 // ============================================================================
 // Integration & Dynamic BaseModel Components

@@ -237,6 +237,39 @@ pub(crate) fn is_truthy(value: &Value) -> bool {
     }
 }
 
+/// `value?.toString()`: JavaScript's `toString()`; None for null or nothing.
+pub(crate) fn to_string_unless_null(value: Option<&Value>) -> Option<String> {
+    value.filter(|value| !value.is_null()).map(value_to_string)
+}
+
+/// `value ? value.toString() : ""`.
+pub(crate) fn truthy_to_string(value: Option<&Value>) -> String {
+    value
+        .filter(|value| is_truthy(value))
+        .map(value_to_string)
+        .unwrap_or_default()
+}
+
+/// `toText` and `formatValueAsText` of Node's steps: nothing as "", text as
+/// itself, numbers and true or false as JavaScript writes them, anything
+/// else as JSON.
+pub(crate) fn to_text(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(value @ (Value::Bool(_) | Value::Number(_))) => value_to_string(value),
+        Some(value) => json_stringify(value),
+    }
+}
+
+/// `unescapeDelimiter` of Node's steps: `\n`, `\r` and `\t` written out
+/// become the characters.
+pub(crate) fn unescape_delimiter(raw: &str) -> String {
+    raw.replace("\\n", "\n")
+        .replace("\\r", "\r")
+        .replace("\\t", "\t")
+}
+
 /// `JSON.stringify(value)`, numbers written as JavaScript writes them
 /// (`5`, not `5.0`; `1e+21`). Keys are in `serde_json`'s order (see the
 /// module documentation).
@@ -406,6 +439,28 @@ mod tests {
         for truthy in [json!(true), json!(1), json!("0"), json!([]), json!({})] {
             assert!(is_truthy(&truthy), "{truthy}");
         }
+    }
+
+    #[test]
+    fn step_arguments_read_as_text_as_node_reads_them() {
+        assert_eq!(to_string_unless_null(None), None);
+        assert_eq!(to_string_unless_null(Some(&json!(null))), None);
+        assert_eq!(
+            to_string_unless_null(Some(&json!(0))),
+            Some("0".to_string())
+        );
+        assert_eq!(truthy_to_string(Some(&json!(0))), "");
+        assert_eq!(truthy_to_string(Some(&json!(7))), "7");
+        assert_eq!(to_text(None), "");
+        assert_eq!(to_text(Some(&json!(null))), "");
+        assert_eq!(to_text(Some(&json!("a"))), "a");
+        assert_eq!(to_text(Some(&json!(2.0))), "2");
+        assert_eq!(to_text(Some(&json!(false))), "false");
+        assert_eq!(
+            to_text(Some(&json!([1, { "a": null }]))),
+            "[1,{\"a\":null}]"
+        );
+        assert_eq!(unescape_delimiter("\\t|\\n|\\r|\\x"), "\t|\n|\r|\\x");
     }
 
     #[test]

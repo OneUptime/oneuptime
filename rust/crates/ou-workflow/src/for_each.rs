@@ -82,17 +82,6 @@ fn read_item_path(item: &Value, path: &str) -> Option<Value> {
     Some(current.clone())
 }
 
-/// `formatValueAsText`: nothing as "", text as itself, numbers and true or
-/// false as JavaScript writes them, anything else as JSON.
-fn format_value_as_text(value: Option<&Value>) -> String {
-    match value {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => text.clone(),
-        Some(value @ (Value::Bool(_) | Value::Number(_))) => js::value_to_string(value),
-        Some(value) => js::json_stringify(value),
-    }
-}
-
 /// `renderItemTemplate`: each `{{ name }}` (no braces inside, something
 /// between them) becomes `@index`, the item (`this`) or a path into it.
 fn render_item_template(template: &str, item: &Value, index: usize) -> String {
@@ -111,22 +100,14 @@ fn render_item_template(template: &str, item: &Value, index: usize) -> String {
         let key = js::js_trim(&after[..inner_len]);
         let text = match key {
             "@index" => index.to_string(),
-            "this" => format_value_as_text(Some(item)),
-            path => format_value_as_text(read_item_path(item, path).as_ref()),
+            "this" => js::to_text(Some(item)),
+            path => js::to_text(read_item_path(item, path).as_ref()),
         };
         out.push_str(&text);
         rest = &after[inner_len + 2..];
     }
     out.push_str(rest);
     out
-}
-
-/// `unescapeDelimiter`: `\n`, `\r` and `\t` written out become the
-/// characters.
-pub(crate) fn unescape_delimiter(raw: &str) -> String {
-    raw.replace("\\n", "\n")
-        .replace("\\r", "\r")
-        .replace("\\t", "\t")
 }
 
 /// `Number(max-items)`, floored into 1 to 1000; nothing, NaN or an infinity
@@ -142,19 +123,14 @@ fn max_items(raw: Option<&Value>) -> usize {
     number.floor().clamp(1.0, FOREACH_HARD_MAX_ITEMS as f64) as usize
 }
 
-/// `value?.toString()` with JavaScript's `toString()`; nothing for null.
+/// `value?.toString()`.
 fn text_arg(args: &Map<String, Value>, key: &str) -> Option<String> {
-    args.get(key)
-        .filter(|value| !value.is_null())
-        .map(js::value_to_string)
+    js::to_string_unless_null(args.get(key))
 }
 
 /// `value ? value.toString().trim() : ""`.
 fn trimmed_truthy_arg(args: &Map<String, Value>, key: &str) -> String {
-    args.get(key)
-        .filter(|value| js::is_truthy(value))
-        .map(|value| js::js_trim(&js::value_to_string(value)).to_string())
-        .unwrap_or_default()
+    js::js_trim(&js::truthy_to_string(args.get(key))).to_string()
 }
 
 fn failed(message: String) -> ComponentRunOutcome {
@@ -217,7 +193,7 @@ pub(crate) fn run_for_each(
                     } else {
                         read_item_path(item, &filter_field)
                     };
-                    format_value_as_text(candidate.as_ref()) == expected
+                    js::to_text(candidate.as_ref()) == expected
                 })
                 .collect()
         }
@@ -229,9 +205,9 @@ pub(crate) fn run_for_each(
         .unwrap_or_else(|| "\n".to_string());
     let joined = results
         .iter()
-        .map(|entry| format_value_as_text(Some(entry)))
+        .map(|entry| js::to_text(Some(entry)))
         .collect::<Vec<_>>()
-        .join(&unescape_delimiter(&delimiter));
+        .join(&js::unescape_delimiter(&delimiter));
     let port = if results.is_empty() {
         "empty"
     } else {

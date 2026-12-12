@@ -12,6 +12,7 @@ mod json_steps;
 pub mod redaction;
 mod sleep;
 pub mod template;
+mod transform;
 pub mod types;
 
 pub use api::{
