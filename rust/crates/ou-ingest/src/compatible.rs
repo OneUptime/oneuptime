@@ -49,7 +49,7 @@ pub fn router(state: TelemetryState) -> Router {
         .route("/datadog/api/v0.2/stats", post(datadog_accept_stats))
         .route(
             "/datadog/v0.3/traces",
-            post(datadog_tracer_traces).put(datadog_tracer_traces),
+            post(datadog_tracer_traces_v03).put(datadog_tracer_traces_v03),
         )
         .route(
             "/datadog/v0.4/traces",
@@ -1760,12 +1760,51 @@ async fn datadog_accept_stats(
     Ok((StatusCode::OK, Json(json!({}))).into_response())
 }
 
+/// Which traces route a request came in on: what it may authenticate with
+/// and how a batch taken is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DatadogTracesRoute {
+    /// `/api/v0.2/traces`, the Agent's: DD-API-KEY only.
+    Agent,
+    /// `/v0.3/traces`, a tracer's: answered with "OK\n".
+    TracerV03,
+    /// `/v0.4/traces` and `/v0.5/traces`: answered with the sampling rates
+    /// by service, none.
+    Tracer,
+}
+
+impl DatadogTracesRoute {
+    /// Node's answer to a batch taken (DatadogIngestService).
+    fn taken(self) -> Response {
+        match self {
+            Self::Agent => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
+            Self::TracerV03 => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                "OK\n",
+            )
+                .into_response(),
+            Self::Tracer => {
+                (StatusCode::OK, Json(json!({ "rate_by_service": {} }))).into_response()
+            }
+        }
+    }
+}
+
 async fn datadog_agent_traces(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    handle_datadog_traces(state, headers, body, false).await
+    handle_datadog_traces(state, headers, body, DatadogTracesRoute::Agent).await
+}
+
+async fn datadog_tracer_traces_v03(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    handle_datadog_traces(state, headers, body, DatadogTracesRoute::TracerV03).await
 }
 
 async fn datadog_tracer_traces(
@@ -1773,15 +1812,20 @@ async fn datadog_tracer_traces(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    handle_datadog_traces(state, headers, body, true).await
+    handle_datadog_traces(state, headers, body, DatadogTracesRoute::Tracer).await
 }
 
+/// Datadog traces, read from JSON only. Tracers send v0.3-v0.5 as msgpack,
+/// and the Agent v0.2 as protobuf; Node decodes both (DatadogTraces), Rust
+/// does not yet, so such a batch is answered as taken and nothing of it is
+/// stored (a follow-up).
 async fn handle_datadog_traces(
     state: TelemetryState,
     headers: HeaderMap,
     body: Bytes,
-    allow_tracer_auth: bool,
+    route: DatadogTracesRoute,
 ) -> Result<Response, Response> {
+    let allow_tracer_auth = route != DatadogTracesRoute::Agent;
     if state.shedding.is_ingestion_disabled() {
         return Ok((StatusCode::OK, Json(json!({}))).into_response());
     }
@@ -1853,7 +1897,7 @@ async fn handle_datadog_traces(
 
     write_rows_http(state.ingest_buffer.as_ref(), "SpanItemV3", &span_rows).await?;
 
-    Ok((StatusCode::OK, Json(json!({}))).into_response())
+    Ok(route.taken())
 }
 
 /// A series' attributes from its tags, as Node's `parseTags` and

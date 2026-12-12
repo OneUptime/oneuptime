@@ -493,7 +493,15 @@ async fn datadog_all_14_endpoints_and_root_dd_api_key_guard() -> TestResult {
             .uri(uri)
             .header(auth_hdr, auth_val)
             .body(Body::from(trace_body))?;
-        assert_eq!(send(&app, req).await?.0, StatusCode::OK);
+        // Node's answers: the Agent's 202, v0.3's "OK", and v0.4/v0.5's
+        // sampling rates by service.
+        let (status, _, answer) = send(&app, req).await?;
+        let expected: (StatusCode, &[u8]) = match uri {
+            "/datadog/api/v0.2/traces" => (StatusCode::ACCEPTED, b"{}"),
+            "/datadog/v0.3/traces" => (StatusCode::OK, b"OK\n"),
+            _ => (StatusCode::OK, br#"{"rate_by_service":{}}"#),
+        };
+        assert_eq!((status, answer.as_slice()), expected, "{uri}");
     }
     assert_eq!(buffer.rows_for_table("SpanItemV3").len(), 7);
 
@@ -859,7 +867,7 @@ async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::ACCEPTED
     );
     assert_eq!(
         send(
@@ -1716,5 +1724,28 @@ async fn datadog_series_are_read_as_node_reads_them() -> TestResult {
             json!({"errors": [said]})
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn datadog_trace_batches_that_are_not_json_are_answered_and_not_stored() -> TestResult {
+    // Tracers send msgpack (here an array of one empty trace); Node decodes
+    // it, Rust does not yet (handle_datadog_traces says so): the batch is
+    // answered as taken, and nothing of it is stored.
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "dd-key"));
+    let app = compatible::router(state);
+    let req = Request::builder()
+        .method(Method::PUT)
+        .uri("/datadog/v0.4/traces")
+        .header("dd-api-key", "dd-key")
+        .header("content-type", "application/msgpack")
+        .body(Body::from(vec![0x91_u8, 0x90]))?;
+    let (status, _, answer) = send(&app, req).await?;
+    assert_eq!(
+        (status, answer.as_slice()),
+        (StatusCode::OK, &br#"{"rate_by_service":{}}"#[..])
+    );
+    assert!(buffer.rows_for_table("SpanItemV3").is_empty());
     Ok(())
 }
