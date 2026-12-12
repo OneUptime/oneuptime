@@ -1,0 +1,223 @@
+//! TLS to ClickHouse as the Node release sets it up
+//! (`packages/Common/Server/Infrastructure/ClickhouseConfig.ts`). With a CA,
+//! the server's certificate is checked against that CA alone, as Node's `ca`
+//! option replaces the public CAs; with a certificate and key as well, they
+//! are presented to the server.
+
+use crate::{ClickHouseConfig, ClickHouseError};
+use reqwest::{Certificate, ClientBuilder, Identity};
+
+/// `builder`, set up for the TLS `config` asks for.
+pub(crate) fn with_tls(
+    builder: ClientBuilder,
+    config: &ClickHouseConfig,
+) -> Result<ClientBuilder, ClickHouseError> {
+    let Some(ca) = &config.tls_ca_pem else {
+        return Ok(builder);
+    };
+    let authorities = Certificate::from_pem_bundle(ca.as_bytes())?;
+    if authorities.is_empty() {
+        return Err(ClickHouseError::Http(
+            "CLICKHOUSE_TLS_CA holds no PEM certificate".to_string(),
+        ));
+    }
+    let builder = authorities.into_iter().fold(
+        builder.tls_built_in_root_certs(false),
+        ClientBuilder::add_root_certificate,
+    );
+    match &config.tls_client_pem {
+        Some((cert, key)) => {
+            Ok(builder.identity(Identity::from_pem(format!("{cert}\n{key}").as_bytes())?))
+        }
+        None => Ok(builder),
+    }
+}
+
+/// A CA, a certificate it signs for `127.0.0.1` and one it signs for a
+/// client, made when a test asks, and a server that answers ClickHouse's
+/// `/ping` with them: TLS to ClickHouse tested without keys in the
+/// repository or a ClickHouse that speaks it.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
+    use rcgen::{
+        BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
+        KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
+    };
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use rustls::server::WebPkiClientVerifier;
+    use rustls::{RootCertStore, ServerConfig};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+
+    /// Why the certificates or the server could not be set up.
+    pub type TestTlsError = Box<dyn std::error::Error + Send + Sync>;
+
+    /// What an install would be configured with, and the server's side.
+    #[derive(Debug)]
+    pub struct TestTls {
+        /// The CA's certificate (`CLICKHOUSE_TLS_CA`).
+        pub ca_pem: String,
+        /// The client's certificate (`CLICKHOUSE_TLS_CERT`).
+        pub client_cert_pem: String,
+        /// The client's key (`CLICKHOUSE_TLS_KEY`).
+        pub client_key_pem: String,
+        ca: CertificateDer<'static>,
+        server: CertificateDer<'static>,
+        server_key: Vec<u8>,
+    }
+
+    impl TestTls {
+        /// A new CA and the certificates it signs.
+        pub fn generate() -> Result<Self, TestTlsError> {
+            let ca_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+            let mut ca = CertificateParams::new(Vec::<String>::new())?;
+            ca.distinguished_name
+                .push(DnType::CommonName, "OneUptime test ClickHouse CA");
+            ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+            let ca_cert = ca.self_signed(&ca_key)?;
+            let issuer = Issuer::new(ca, ca_key);
+
+            let server_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+            let mut server = CertificateParams::new(vec!["127.0.0.1".to_string()])?;
+            server.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+            let server_cert = server.signed_by(&server_key, &issuer)?;
+
+            let client_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+            let mut client = CertificateParams::new(Vec::<String>::new())?;
+            client
+                .distinguished_name
+                .push(DnType::CommonName, "oneuptime");
+            client.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+            let client_cert = client.signed_by(&client_key, &issuer)?;
+
+            Ok(Self {
+                ca_pem: ca_cert.pem(),
+                client_cert_pem: client_cert.pem(),
+                client_key_pem: client_key.serialize_pem(),
+                ca: ca_cert.der().clone(),
+                server: server_cert.der().clone(),
+                server_key: server_key.serialize_der(),
+            })
+        }
+
+        /// The URL of a server on 127.0.0.1 that answers one connection's
+        /// `GET /ping` as ClickHouse does, over TLS with the certificate the
+        /// CA signed. With `client_certificate`, it asks for the client's and
+        /// refuses a connection without one the CA signed.
+        pub async fn serve_once(&self, client_certificate: bool) -> Result<String, TestTlsError> {
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            let versions = ServerConfig::builder_with_provider(Arc::clone(&provider))
+                .with_safe_default_protocol_versions()?;
+            let mut roots = RootCertStore::empty();
+            roots.add(self.ca.clone())?;
+            let config = if client_certificate {
+                let verifier =
+                    WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
+                        .build()?;
+                versions.with_client_cert_verifier(verifier)
+            } else {
+                versions.with_no_client_auth()
+            };
+            let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.server_key.clone()));
+            let config = config.with_single_cert(vec![self.server.clone()], key)?;
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let url = format!("https://127.0.0.1:{}", listener.local_addr()?.port());
+            tokio::spawn(answer_once(TlsAcceptor::from(Arc::new(config)), listener));
+            Ok(url)
+        }
+    }
+
+    /// ClickHouse's answer to `GET /ping`, on a connection it then closes.
+    const PONG: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nOk.\n";
+
+    /// Answers the first connection. Written and flushed in one poll, so the
+    /// task ends before the client has its answer and a test that stops
+    /// then cuts nothing off.
+    async fn answer_once(acceptor: TlsAcceptor, listener: TcpListener) -> std::io::Result<()> {
+        let (tcp, _) = listener.accept().await?;
+        let mut tls = acceptor.accept(tcp).await?;
+        let mut request = [0_u8; 1024];
+        let _ = tls.read(&mut request).await?;
+        tls.write_all(PONG).await?;
+        tls.flush().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{TestTls, TestTlsError};
+    use crate::{ClickHouseClient, ClickHouseConfig};
+
+    /// A client of `url` as an install with `tls` configured would make it.
+    fn client(url: &str, ca: Option<&TestTls>, identity: Option<&TestTls>) -> ClickHouseConfig {
+        let mut config = ClickHouseConfig::new(url);
+        config.tls_ca_pem = ca.map(|tls| tls.ca_pem.clone());
+        config.tls_client_pem =
+            identity.map(|tls| (tls.client_cert_pem.clone(), tls.client_key_pem.clone()));
+        config
+    }
+
+    async fn pings(config: ClickHouseConfig) -> Result<bool, TestTlsError> {
+        Ok(ClickHouseClient::new(config)?.ping().await.is_ok())
+    }
+
+    #[tokio::test]
+    async fn a_private_ca_is_trusted_when_it_is_given() -> Result<(), TestTlsError> {
+        let tls = TestTls::generate()?;
+        // The public CAs do not sign it.
+        assert!(!pings(client(&tls.serve_once(false).await?, None, None)).await?);
+        assert!(pings(client(&tls.serve_once(false).await?, Some(&tls), None)).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_the_given_ca_is_trusted() -> Result<(), TestTlsError> {
+        let (tls, other) = (TestTls::generate()?, TestTls::generate()?);
+        let url = other.serve_once(false).await?;
+        assert!(!pings(client(&url, Some(&tls), None)).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_client_certificate_goes_with_the_ca() -> Result<(), TestTlsError> {
+        let tls = TestTls::generate()?;
+        assert!(!pings(client(&tls.serve_once(true).await?, Some(&tls), None)).await?);
+        let both = client(&tls.serve_once(true).await?, Some(&tls), Some(&tls));
+        assert!(pings(both).await?);
+        Ok(())
+    }
+
+    #[test]
+    fn pem_that_holds_no_certificate_or_key_is_refused() -> Result<(), TestTlsError> {
+        let mut no_ca = ClickHouseConfig::new("https://127.0.0.1:1");
+        no_ca.tls_ca_pem = Some("not a certificate".to_string());
+        let refused = ClickHouseClient::new(no_ca)
+            .err()
+            .map(|err| err.to_string());
+        assert_eq!(
+            refused.as_deref(),
+            Some("ClickHouse HTTP error: CLICKHOUSE_TLS_CA holds no PEM certificate")
+        );
+
+        let tls = TestTls::generate()?;
+        let mut no_key = client("https://127.0.0.1:1", Some(&tls), None);
+        no_key.tls_client_pem = Some((tls.client_cert_pem.clone(), String::new()));
+        assert!(ClickHouseClient::new(no_key).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn debug_output_names_no_secret() -> Result<(), TestTlsError> {
+        let tls = TestTls::generate()?;
+        let mut config = client("https://ch.internal:8443", Some(&tls), Some(&tls));
+        config.password = "s3cret-password".to_string();
+        let shown = format!("{config:?}");
+        assert!(shown.contains("tls_client_pem: true"), "{shown}");
+        assert!(!shown.contains("s3cret-password"), "{shown}");
+        assert!(!shown.contains("PRIVATE KEY"), "{shown}");
+        Ok(())
+    }
+}

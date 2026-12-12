@@ -9,7 +9,7 @@ workspace = true
 
 [features]
 # Test fixtures (`ou_db_ch::testing`) for the crates above this one.
-testing = ["dep:ou-testkit"]
+testing = ["dep:ou-testkit", "dep:rcgen", "dep:rustls", "dep:tokio-rustls"]
 
 [dependencies]
 async-trait.workspace = true
@@ -23,12 +23,15 @@ ou-testkit = { workspace = true, optional = true }
 ou-wire.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
+rcgen = { workspace = true, optional = true }
 reqwest.workspace = true
+rustls = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The integration tests use the fixtures, which only the feature builds.

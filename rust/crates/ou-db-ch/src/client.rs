@@ -71,7 +71,7 @@ impl From<reqwest::Error> for ClickHouseError {
 }
 
 /// Configuration for ClickHouse read/ingest/migration HTTP pools.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ClickHouseConfig {
     /// Base HTTP URL (e.g. `http://127.0.0.1:8123`).
     pub url: String,
@@ -83,6 +83,28 @@ pub struct ClickHouseConfig {
     pub password: String,
     /// Per-request timeout.
     pub request_timeout: Duration,
+    /// PEM of the CA the server's certificate is checked against, the only
+    /// one trusted, as with the Node release (`CLICKHOUSE_TLS_CA`); without
+    /// it, the public CAs.
+    pub tls_ca_pem: Option<String>,
+    /// PEM of the certificate and the key presented to the server, with the
+    /// CA only, as the Node release presents them (`CLICKHOUSE_TLS_CERT`,
+    /// `CLICKHOUSE_TLS_KEY`).
+    pub tls_client_pem: Option<(String, String)>,
+}
+
+impl std::fmt::Debug for ClickHouseConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClickHouseConfig")
+            .field("url", &self.url)
+            .field("database", &self.database)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("request_timeout", &self.request_timeout)
+            .field("tls_ca_pem", &self.tls_ca_pem.is_some())
+            .field("tls_client_pem", &self.tls_client_pem.is_some())
+            .finish()
+    }
 }
 
 impl ClickHouseConfig {
@@ -94,6 +116,8 @@ impl ClickHouseConfig {
             username: "default".to_string(),
             password: String::new(),
             request_timeout: Duration::from_secs(58),
+            tls_ca_pem: None,
+            tls_client_pem: None,
         }
     }
 }
@@ -181,7 +205,9 @@ impl std::fmt::Debug for ClickHouseClient {
 impl ClickHouseClient {
     /// Creates a new `ClickHouseClient`.
     pub fn new(config: ClickHouseConfig) -> Result<Self, ClickHouseError> {
-        let http = Client::builder().timeout(config.request_timeout).build()?;
+        let http =
+            crate::tls::with_tls(Client::builder().timeout(config.request_timeout), &config)?
+                .build()?;
         Ok(Self {
             config,
             http,

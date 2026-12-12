@@ -4,10 +4,13 @@
 
 pub mod datastores;
 
-pub use datastores::{ClickHouseSettings, DatastoreConfig, PostgresSettings, PostgresTls};
+pub use datastores::{
+    ClickHouseSettings, ClickHouseTls, DatastoreConfig, PostgresSettings, PostgresTls,
+};
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -73,9 +76,23 @@ impl EnvSource {
 
     /// Reads the current process environment and expands any `*_FILE` entries.
     pub fn from_process_env() -> Result<Self, ConfigError> {
-        let mut source = Self::from_pairs(std::env::vars());
+        let mut source = Self::from_os_pairs(std::env::vars_os());
         source.expand_secret_files()?;
         Ok(source)
+    }
+
+    /// `from_pairs` for names and values as the operating system holds them.
+    /// One that is not UTF-8 is read with U+FFFD for the bytes that are not,
+    /// as Node's `process.env` reads it, instead of ending the process.
+    pub fn from_os_pairs<I>(pairs: I) -> Self
+    where
+        I: IntoIterator<Item = (OsString, OsString)>,
+    {
+        Self::from_pairs(
+            pairs
+                .into_iter()
+                .map(|(name, value)| (lossy(&name), lossy(&value))),
+        )
     }
 
     /// Loads key=value pairs from a `config.env`-style file (ignoring blank lines and `#` comments).
@@ -724,9 +741,29 @@ impl AppConfig {
     }
 }
 
+/// `text`, with U+FFFD for the bytes that are not UTF-8.
+fn lossy(text: &OsStr) -> String {
+    text.to_string_lossy().into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn names_and_values_that_are_not_utf8_are_read_as_node_reads_them() {
+        use std::os::unix::ffi::OsStringExt;
+        let env = EnvSource::from_os_pairs([
+            (
+                OsString::from("HOST"),
+                OsString::from_vec(b"ex\xffample".to_vec()),
+            ),
+            (OsString::from_vec(b"X\xfe".to_vec()), OsString::from("1")),
+        ]);
+        assert_eq!(env.get("HOST"), Some("ex\u{fffd}ample"));
+        assert_eq!(env.get("X\u{fffd}"), Some("1"));
+    }
     use tempfile::tempdir;
 
     #[test]

@@ -89,6 +89,30 @@ pub struct ClickHouseSettings {
     pub cluster: String,
     /// `CLICKHOUSE_SHARDING_KEY`: replaces every table's own sharding key.
     pub sharding_key: Option<String>,
+    /// TLS with a CA of the install's own (`CLICKHOUSE_TLS_*`).
+    #[serde(skip)]
+    pub tls: Option<ClickHouseTls>,
+}
+
+/// TLS to ClickHouse beyond the public CAs, as the Node release sets it up
+/// (`Server/Infrastructure/ClickhouseConfig.ts`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClickHouseTls {
+    /// PEM of the CA ClickHouse's certificate is checked against, and the
+    /// only one trusted (`CLICKHOUSE_TLS_CA`).
+    pub ca_pem: String,
+    /// PEM of the certificate and the key presented to ClickHouse
+    /// (`CLICKHOUSE_TLS_CERT`, `CLICKHOUSE_TLS_KEY`): only with the CA, as
+    /// the Node release presents them.
+    pub client_pem: Option<(String, String)>,
+}
+
+impl fmt::Debug for ClickHouseTls {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClickHouseTls")
+            .field("client_certificate", &self.client_pem.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl fmt::Debug for ClickHouseSettings {
@@ -100,6 +124,7 @@ impl fmt::Debug for ClickHouseSettings {
             .field("database", &self.database)
             .field("cluster", &self.cluster)
             .field("sharding_key", &self.sharding_key)
+            .field("tls", &self.tls)
             .finish()
     }
 }
@@ -171,11 +196,13 @@ impl DatastoreConfig {
                 .unsigned_abs(),
         };
 
+        let tls_ca = env.get_non_empty("CLICKHOUSE_TLS_CA");
+        let tls_cert = env.get_non_empty("CLICKHOUSE_TLS_CERT");
+        let tls_key = env.get_non_empty("CLICKHOUSE_TLS_KEY");
         let https = env.parse_bool("CLICKHOUSE_IS_HOST_HTTPS", false, false, &mut warnings)
             || env.parse_bool("CLICKHOUSE_TLS_ENABLED", false, false, &mut warnings)
-            || env.get_non_empty("CLICKHOUSE_TLS_CA").is_some()
-            || (env.get_non_empty("CLICKHOUSE_TLS_CERT").is_some()
-                && env.get_non_empty("CLICKHOUSE_TLS_KEY").is_some());
+            || tls_ca.is_some()
+            || (tls_cert.is_some() && tls_key.is_some());
         let clickhouse = ClickHouseSettings {
             url: format!(
                 "{}://{}:{}",
@@ -192,6 +219,10 @@ impl DatastoreConfig {
                 .to_string(),
             cluster: text("CLICKHOUSE_CLUSTER_NAME", "oneuptime"),
             sharding_key: env.get_non_empty("CLICKHOUSE_SHARDING_KEY"),
+            tls: tls_ca.map(|ca_pem| ClickHouseTls {
+                ca_pem,
+                client_pem: tls_cert.zip(tls_key),
+            }),
         };
 
         Self {
@@ -330,13 +361,46 @@ mod tests {
     }
 
     #[test]
+    fn a_private_ca_and_a_client_certificate_are_read_as_node_reads_them() {
+        let tls = |pairs: &[(&str, &str)]| DatastoreConfig::from_env(&env(pairs)).clickhouse.tls;
+        // The public CAs, as with Node.
+        assert_eq!(tls(&[("CLICKHOUSE_TLS_ENABLED", "true")]), None);
+        assert_eq!(
+            tls(&[("CLICKHOUSE_TLS_CA", "CA"), ("CLICKHOUSE_TLS_CERT", "C")]),
+            Some(ClickHouseTls {
+                ca_pem: "CA".to_string(),
+                client_pem: None
+            })
+        );
+        assert_eq!(
+            tls(&[
+                ("CLICKHOUSE_TLS_CA", "CA"),
+                ("CLICKHOUSE_TLS_CERT", "C"),
+                ("CLICKHOUSE_TLS_KEY", "K")
+            ]),
+            Some(ClickHouseTls {
+                ca_pem: "CA".to_string(),
+                client_pem: Some(("C".to_string(), "K".to_string()))
+            })
+        );
+        // Node presents a certificate only with the CA: it speaks HTTPS, and
+        // trusts the public CAs.
+        let no_ca = &[("CLICKHOUSE_TLS_CERT", "C"), ("CLICKHOUSE_TLS_KEY", "K")];
+        assert_eq!(tls(no_ca), None);
+    }
+
+    #[test]
     fn secrets_stay_out_of_logs_and_reports() -> Result<(), serde_json::Error> {
         let config = DatastoreConfig::from_env(&env(&[
             ("DATABASE_PASSWORD", "pg-secret"),
             ("CLICKHOUSE_PASSWORD", "ch-secret"),
             ("DATABASE_SSL_KEY", "KEY-PEM"),
             ("DATABASE_SSL_CERT", "CERT-PEM"),
+            ("CLICKHOUSE_TLS_CA", "CH-CA-PEM"),
+            ("CLICKHOUSE_TLS_CERT", "CH-CERT-PEM"),
+            ("CLICKHOUSE_TLS_KEY", "CH-KEY-PEM"),
         ]));
+        assert!(config.clickhouse.tls.is_some());
         let debug = format!("{config:?}");
         assert!(!debug.contains("pg-secret"));
         assert!(!debug.contains("ch-secret"));
