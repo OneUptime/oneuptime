@@ -287,6 +287,13 @@ fn delayed_split_metric_job_name_and_worker_config_env() {
     assert_eq!(cfg.concurrency_for(QueueName::Runbook), 25); // fell back on invalid int
     assert_eq!(cfg.concurrency_for(QueueName::MarketingEvent), 10);
     assert_eq!(cfg.warnings.len(), 1);
+    // A queue the configuration has no number for runs at its policy's default.
+    let mut unconfigured = cfg.clone();
+    unconfigured.concurrencies.remove(&QueueName::Telemetry);
+    assert_eq!(
+        unconfigured.concurrency_for(QueueName::Telemetry),
+        QueueName::Telemetry.policy().default_concurrency
+    );
 
     // Community override beats IS_ENTERPRISE_EDITION
     let comm_env = EnvSource::from_pairs([

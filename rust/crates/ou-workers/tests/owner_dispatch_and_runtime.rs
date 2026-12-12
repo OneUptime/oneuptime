@@ -1078,3 +1078,23 @@ async fn a_one_off_job_fails_on_its_report_or_its_time_limit() -> TestResult {
     }
     Ok(())
 }
+
+/// Expiring the lease of a job the backend does not hold changes nothing.
+#[tokio::test]
+async fn expiring_an_unknown_jobs_lease_changes_nothing() -> TestResult {
+    let backend = InMemoryQueueBackend::new();
+    let id = backend
+        .enqueue(&EnqueueJob::new(
+            QueueName::Worker.as_str(),
+            json!({"jobName": "Job:A"}),
+        ))
+        .await?
+        .ok_or("queued")?;
+    backend.expire_lease_now(id + 1);
+    assert!(backend.get_job(id + 1).is_none());
+    assert_eq!(
+        backend.get_job(id).map(|row| row.status),
+        Some(InMemoryJobStatus::Queued)
+    );
+    Ok(())
+}
