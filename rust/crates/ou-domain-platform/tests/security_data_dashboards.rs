@@ -6,10 +6,11 @@
 
 mod common;
 
+use async_trait::async_trait;
 use axum::http::{Method, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use common::{api_key_headers, send, send_json, user_headers, TestResult};
 use ou_domain_platform::build_router;
 use ou_domain_platform::security_data::{
@@ -17,12 +18,17 @@ use ou_domain_platform::security_data::{
     SELF_APPROVAL_REFUSED_MESSAGE,
 };
 use ou_domain_platform::state::{
-    BlocklistFeedEntry, DashboardRecord, DataSourceRecord, PlatformDomainState, PlaybookRunStatus,
-    PlaybookStepResult, PlaybookStepTarget, SecurityBlocklistFeedRecord, SecurityCaseRecord,
-    SecurityPlaybookRunRecord,
+    BlocklistFeedEntry, CalendarFeedKind, CalendarFeedRecord, CalendarShiftEvent, DashboardRecord,
+    DataSourceRecord, FormFollowUpRecord, FormRecord, InMemoryDataSourceExecutor,
+    InMemoryHealthProbe, InMemoryImporterClient, InMemoryOAuthProvider, InMemoryPlatformStore,
+    PlatformConfig, PlatformDomainState, PlatformStore, PlaybookRunStatus, PlaybookStepResult,
+    PlaybookStepTarget, ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord,
+    SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
+    SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageRecord, StatusPageSubscriberRecord,
+    ToolImportRunRecord,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -2302,5 +2308,329 @@ async fn approving_a_run_whose_step_is_missing_is_refused_in_nodes_words() -> Te
         missing_step.json()?["message"],
         "The step waiting for approval is missing."
     );
+    Ok(())
+}
+
+/// A store whose playbook-run reads can be scripted: each read takes the
+/// next scripted answer before it reads the store, so a test can hand a
+/// handler a copy that is already out of date - what a decision or an undo
+/// that loses a race to another one reads.
+#[derive(Debug, Default)]
+struct ScriptedRunReads {
+    inner: InMemoryPlatformStore,
+    reads: parking_lot::Mutex<VecDeque<Option<SecurityPlaybookRunRecord>>>,
+}
+
+impl ScriptedRunReads {
+    fn script(&self, reads: impl IntoIterator<Item = Option<SecurityPlaybookRunRecord>>) {
+        self.reads.lock().extend(reads);
+    }
+}
+
+#[async_trait]
+impl PlatformStore for ScriptedRunReads {
+    async fn get_slo(&self, project_id: &str, slo_id: &str) -> Option<SloRecord> {
+        self.inner.get_slo(project_id, slo_id).await
+    }
+
+    async fn list_slos(&self, project_id: &str) -> Vec<SloRecord> {
+        self.inner.list_slos(project_id).await
+    }
+
+    async fn upsert_slo(&self, slo: SloRecord) {
+        self.inner.upsert_slo(slo).await
+    }
+
+    async fn list_burn_rate_rules(&self, slo_id: &str) -> Vec<SloBurnRateRuleRecord> {
+        self.inner.list_burn_rate_rules(slo_id).await
+    }
+
+    async fn add_burn_rate_rules(&self, rules: Vec<SloBurnRateRuleRecord>) {
+        self.inner.add_burn_rate_rules(rules).await
+    }
+
+    async fn list_policy_tiers(&self, slo_id: &str) -> Vec<SloErrorBudgetPolicyTierRecord> {
+        self.inner.list_policy_tiers(slo_id).await
+    }
+
+    async fn add_policy_tiers(&self, tiers: Vec<SloErrorBudgetPolicyTierRecord>) {
+        self.inner.add_policy_tiers(tiers).await
+    }
+
+    async fn find_status_page(&self, id_or_domain: &str) -> Option<StatusPageRecord> {
+        self.inner.find_status_page(id_or_domain).await
+    }
+
+    async fn upsert_status_page(&self, page: StatusPageRecord) {
+        self.inner.upsert_status_page(page).await
+    }
+
+    async fn get_subscriber(&self, subscriber_id: &str) -> Option<StatusPageSubscriberRecord> {
+        self.inner.get_subscriber(subscriber_id).await
+    }
+
+    async fn list_subscribers(&self, status_page_id: &str) -> Vec<StatusPageSubscriberRecord> {
+        self.inner.list_subscribers(status_page_id).await
+    }
+
+    async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord) {
+        self.inner.upsert_subscriber(subscriber).await
+    }
+
+    async fn get_scheduled_maintenance(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> Option<ScheduledMaintenanceRecord> {
+        self.inner.get_scheduled_maintenance(project_id, id).await
+    }
+
+    async fn list_scheduled_maintenances(
+        &self,
+        project_id: &str,
+    ) -> Vec<ScheduledMaintenanceRecord> {
+        self.inner.list_scheduled_maintenances(project_id).await
+    }
+
+    async fn upsert_scheduled_maintenance(&self, record: ScheduledMaintenanceRecord) {
+        self.inner.upsert_scheduled_maintenance(record).await
+    }
+
+    async fn set_monitors_paused(&self, monitor_ids: &[String], paused: bool) {
+        self.inner.set_monitors_paused(monitor_ids, paused).await
+    }
+
+    async fn paused_monitors(&self) -> HashSet<String> {
+        self.inner.paused_monitors().await
+    }
+
+    async fn find_form_by_share_key(&self, share_key: &str) -> Option<FormRecord> {
+        self.inner.find_form_by_share_key(share_key).await
+    }
+
+    async fn find_form_by_custom_domain(&self, domain: &str) -> Option<FormRecord> {
+        self.inner.find_form_by_custom_domain(domain).await
+    }
+
+    async fn get_form(&self, form_id: &str) -> Option<FormRecord> {
+        self.inner.get_form(form_id).await
+    }
+
+    async fn upsert_form(&self, form: FormRecord) {
+        self.inner.upsert_form(form).await
+    }
+
+    async fn get_follow_up(
+        &self,
+        record_type: &str,
+        record_id: &str,
+    ) -> Option<FormFollowUpRecord> {
+        self.inner.get_follow_up(record_type, record_id).await
+    }
+
+    async fn list_follow_ups_for_email(
+        &self,
+        form_id: &str,
+        email: &str,
+    ) -> Vec<FormFollowUpRecord> {
+        self.inner.list_follow_ups_for_email(form_id, email).await
+    }
+
+    async fn upsert_follow_up(&self, record: FormFollowUpRecord) {
+        self.inner.upsert_follow_up(record).await
+    }
+
+    async fn get_security_case(
+        &self,
+        project_id: &str,
+        case_id: &str,
+    ) -> Option<SecurityCaseRecord> {
+        self.inner.get_security_case(project_id, case_id).await
+    }
+
+    async fn list_security_cases(&self, project_id: &str) -> Vec<SecurityCaseRecord> {
+        self.inner.list_security_cases(project_id).await
+    }
+
+    async fn upsert_security_case(&self, record: SecurityCaseRecord) {
+        self.inner.upsert_security_case(record).await
+    }
+
+    async fn get_playbook_run(
+        &self,
+        project_id: &str,
+        run_id: &str,
+    ) -> Option<SecurityPlaybookRunRecord> {
+        let scripted = self.reads.lock().pop_front();
+        match scripted {
+            Some(read) => read,
+            None => self.inner.get_playbook_run(project_id, run_id).await,
+        }
+    }
+
+    async fn cas_playbook_run(
+        &self,
+        expected_version: u64,
+        expected_status: PlaybookRunStatus,
+        updated: SecurityPlaybookRunRecord,
+    ) -> bool {
+        self.inner
+            .cas_playbook_run(expected_version, expected_status, updated)
+            .await
+    }
+
+    async fn upsert_playbook_run(&self, record: SecurityPlaybookRunRecord) {
+        self.inner.upsert_playbook_run(record).await
+    }
+
+    async fn get_blocklist_feed(&self, feed_id: &str) -> Option<SecurityBlocklistFeedRecord> {
+        self.inner.get_blocklist_feed(feed_id).await
+    }
+
+    async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) {
+        self.inner.upsert_blocklist_feed(record).await
+    }
+
+    async fn record_blocklist_feed_fetch(&self, feed_id: &str, fetched_at: DateTime<Utc>) {
+        self.inner
+            .record_blocklist_feed_fetch(feed_id, fetched_at)
+            .await
+    }
+
+    async fn get_data_source(&self, project_id: &str, id: &str) -> Option<DataSourceRecord> {
+        self.inner.get_data_source(project_id, id).await
+    }
+
+    async fn upsert_data_source(&self, record: DataSourceRecord) {
+        self.inner.upsert_data_source(record).await
+    }
+
+    async fn find_dashboard(&self, id_or_domain: &str) -> Option<DashboardRecord> {
+        self.inner.find_dashboard(id_or_domain).await
+    }
+
+    async fn upsert_dashboard(&self, record: DashboardRecord) {
+        self.inner.upsert_dashboard(record).await
+    }
+
+    async fn find_calendar_feed_by_token_hash(
+        &self,
+        kind: CalendarFeedKind,
+        token_hash: &str,
+    ) -> Option<(CalendarFeedRecord, bool)> {
+        self.inner
+            .find_calendar_feed_by_token_hash(kind, token_hash)
+            .await
+    }
+
+    async fn find_calendar_feed_by_scope(
+        &self,
+        kind: CalendarFeedKind,
+        project_id: &str,
+        user_id: Option<&str>,
+        schedule_id: Option<&str>,
+    ) -> Option<CalendarFeedRecord> {
+        self.inner
+            .find_calendar_feed_by_scope(kind, project_id, user_id, schedule_id)
+            .await
+    }
+
+    async fn upsert_calendar_feed(&self, feed: CalendarFeedRecord) {
+        self.inner.upsert_calendar_feed(feed).await
+    }
+
+    async fn list_calendar_shifts(
+        &self,
+        project_id: &str,
+        user_id: Option<&str>,
+        schedule_id: Option<&str>,
+    ) -> Vec<CalendarShiftEvent> {
+        self.inner
+            .list_calendar_shifts(project_id, user_id, schedule_id)
+            .await
+    }
+
+    async fn set_calendar_shifts(&self, project_id: &str, shifts: Vec<CalendarShiftEvent>) {
+        self.inner.set_calendar_shifts(project_id, shifts).await
+    }
+
+    async fn find_short_link(&self, short_id: &str) -> Option<ShortLinkRecord> {
+        self.inner.find_short_link(short_id).await
+    }
+
+    async fn upsert_short_link(&self, record: ShortLinkRecord) {
+        self.inner.upsert_short_link(record).await
+    }
+
+    async fn delete_short_link(&self, short_id: &str) {
+        self.inner.delete_short_link(short_id).await
+    }
+
+    async fn list_tool_import_runs(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> Vec<ToolImportRunRecord> {
+        self.inner.list_tool_import_runs(project_id, limit).await
+    }
+
+    async fn get_tool_import_run(
+        &self,
+        project_id: &str,
+        run_id: &str,
+    ) -> Option<ToolImportRunRecord> {
+        self.inner.get_tool_import_run(project_id, run_id).await
+    }
+
+    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) {
+        self.inner.upsert_tool_import_run(record).await
+    }
+}
+
+fn state_over(store: Arc<ScriptedRunReads>) -> Arc<PlatformDomainState> {
+    Arc::new(PlatformDomainState::with_components(
+        PlatformConfig::default(),
+        store,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+        Arc::new(InMemoryImporterClient::default()),
+    ))
+}
+
+/// A decision that loses its compare-and-set to another decides nothing
+/// and is answered as decide() answers it: 400, "Somebody decided on this
+/// step a moment ago. Refresh to see what they chose."
+#[tokio::test]
+async fn a_decision_that_loses_the_race_is_refused_in_nodes_words() -> TestResult {
+    let store = Arc::new(ScriptedRunReads::default());
+    let state = state_over(Arc::clone(&store));
+    let project_id = Uuid::new_v4().to_string();
+    let run = run_waiting(&project_id);
+    let run_id = run.id.clone();
+    let mut stale = run.clone();
+    stale.version = 0;
+    state.store.upsert_playbook_run(run).await;
+    store.script([Some(stale)]);
+    let router = build_router(Arc::clone(&state));
+    let lost = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_id}/approve"),
+        &user_headers("approver-bob", &project_id),
+        &json!({}),
+    )
+    .await?;
+    assert_eq!(lost.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        lost.json()?["message"],
+        "Somebody decided on this step a moment ago. Refresh to see what they chose."
+    );
+    let stored = state
+        .store
+        .get_playbook_run(&project_id, &run_id)
+        .await
+        .ok_or("run missing")?;
+    assert_eq!(stored.status, PlaybookRunStatus::WaitingForApproval);
     Ok(())
 }

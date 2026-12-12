@@ -1153,8 +1153,8 @@ async fn decide_playbook_run(
         )
         .await;
     if !swapped {
-        return Err(PlatformError::Conflict(
-            "This run is not waiting for an approval: somebody may have decided already."
+        return Err(PlatformError::BadData(
+            "Somebody decided on this step a moment ago. Refresh to see what they chose."
                 .to_string(),
         ));
     }
