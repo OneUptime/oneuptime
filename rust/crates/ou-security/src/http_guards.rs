@@ -7,6 +7,7 @@
 //! - `StatusPageContentSecurityPolicy`
 //! - `RedirectTarget` (same-origin redirect validation + raw query preservation)
 
+use crate::node_env::{parse_boolean, parse_whole_number, Least};
 use axum::body::Body;
 use axum::http::{
     header, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode,
@@ -67,6 +68,33 @@ impl RequestBodyLimit {
         }
     }
 
+    /// The ordinary route limit as Node's `ORDINARY_REQUEST_BODY_LIMIT` sets it:
+    /// `REQUEST_BODY_MAX_BYTES` and `REQUEST_BODY_MAX_JSON_VALUES` raise or lower
+    /// [`RequestBodyLimit::ordinary`]'s 1 MiB and 100,000 values, read as
+    /// `parseClampedIntegerFromEnv` reads them: a whole number above 0, held to what
+    /// a large route takes (50 MiB and a million values). Anything else keeps the
+    /// default, with Node's warning. They change no other route's limit.
+    pub fn ordinary_from_env(env: &EnvSource) -> Self {
+        // In Node's order, so their warnings are said in it.
+        let bytes = parse_clamped(
+            env,
+            "REQUEST_BODY_MAX_BYTES",
+            DEFAULT_REQUEST_BODY_BYTES,
+            LARGE_REQUEST_BODY_BYTES,
+        );
+        let values = parse_clamped(
+            env,
+            "REQUEST_BODY_MAX_JSON_VALUES",
+            DEFAULT_REQUEST_BODY_JSON_VALUES,
+            LARGE_REQUEST_BODY_JSON_VALUES,
+        );
+        Self {
+            bytes,
+            values,
+            objects_arrays_and_strings: values,
+        }
+    }
+
     /// Large route limit: `50 MiB` and `1_000_000` JSON values.
     pub const fn large() -> Self {
         Self {
@@ -75,6 +103,13 @@ impl RequestBodyLimit {
             objects_arrays_and_strings: LARGE_REQUEST_BODY_JSON_VALUES,
         }
     }
+}
+
+/// `parseClampedIntegerFromEnv(name, default, ceiling)`: the whole number above 0
+/// that `name` is set to, at most `ceiling`.
+fn parse_clamped(env: &EnvSource, name: &str, default: usize, ceiling: usize) -> usize {
+    let value = parse_whole_number(env, name, default as u64, Least::MoreThanZero);
+    usize::try_from(value).map_or(ceiling, |value| value.min(ceiling))
 }
 
 /// Which JSON element ceiling was exceeded.
@@ -269,26 +304,79 @@ pub fn is_json_body_content_type(content_type: Option<&str>) -> bool {
         || (media_type.starts_with("application/") && media_type.ends_with("+json"))
 }
 
-/// Errors produced while inflating a `Content-Encoding: gzip` request body.
+/// Errors produced while inflating a `Content-Encoding: gzip` request body, each
+/// said in the words `RequestBodyRefusal.ts` gives it.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum GzipBodyError {
     /// Compressed or decompressed payload exceeded `RequestBodyLimit.bytes` (`413`).
-    #[error("Request body exceeds the maximum allowed size of {limit} bytes.")]
+    #[error("{}", too_large_message(*limit))]
     TooLarge {
         /// Configured byte cap.
         limit: usize,
     },
-    /// Decompressed JSON body exceeded `RequestBodyLimit` value cap (`413`).
-    #[error(
-        "The request holds more than {limit} JSON values (objects, arrays, strings and numbers)."
-    )]
+    /// Decompressed JSON body exceeded a `RequestBodyLimit` value cap (`413`).
+    #[error("{}", too_many_json_values_message(*passed, *limit))]
     TooManyJsonValues {
-        /// Configured JSON value cap.
+        /// Which of the two ceilings it passed.
+        passed: JsonElementLimit,
+        /// That ceiling.
         limit: usize,
     },
     /// Invalid or truncated gzip stream (`400`).
-    #[error("The gzip request body could not be decompressed.")]
+    #[error(
+        "The request body is not the gzip or deflate data its Content-Encoding header says it is, so this did not finish. Compress the body as the header says, or send it uncompressed without the header."
+    )]
     CorruptGzip,
+}
+
+/// Node's `NO_BREAK_SPACE`, between a number and its unit.
+const NO_BREAK_SPACE: char = '\u{a0}';
+
+/// What a body over `limit` bytes is told: `tooLargeForOneUptime` at the App's own
+/// 50 MiB, and `getTooLargeForRouteMessage` below it.
+fn too_large_message(limit: usize) -> String {
+    if limit == LARGE_REQUEST_BODY_BYTES {
+        return "What was sent is larger than the 50 MB OneUptime takes in one request, so this did not finish. Try again with less at once, such as a smaller file.".to_string();
+    }
+    format!(
+        "What was sent is larger than the {} OneUptime takes in one request to this address, so this did not finish. Try again with less at once.",
+        describe_body_limit(limit)
+    )
+}
+
+/// `describeBodyLimit`: mebibytes to one decimal place without a trailing `.0`,
+/// or else whole kibibytes, at least one.
+fn describe_body_limit(bytes: usize) -> String {
+    const MIB: usize = 1024 * 1024;
+    if bytes >= MIB {
+        // `Number((bytes / MIB).toFixed(1))`: tenths, a half rounded up. Ten times a
+        // byte count over a power of two is exact, so this rounds as `toFixed` does.
+        let tenths = (bytes as f64 * 10.0 / MIB as f64).round();
+        return format!("{}{NO_BREAK_SPACE}MB", tenths / 10.0);
+    }
+    format!(
+        "{}{NO_BREAK_SPACE}KB",
+        (bytes.saturating_add(512) / 1024).max(1)
+    )
+}
+
+/// `getTooManyJsonValuesMessage`, with `describeCount`'s `en-US` digit grouping.
+fn too_many_json_values_message(passed: JsonElementLimit, limit: usize) -> String {
+    let what = match passed {
+        JsonElementLimit::ObjectsArraysAndStrings => "JSON objects, arrays and strings",
+        JsonElementLimit::Values => "JSON values (objects, arrays, strings and numbers)",
+    };
+    let digits = limit.to_string();
+    let mut grouped = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    format!(
+        "The request body holds more than {grouped} {what}, the most OneUptime reads in one request to this address, so this did not finish. Send less in each request."
+    )
 }
 
 impl IntoResponse for GzipBodyError {
@@ -324,6 +412,12 @@ impl LimitedDecompressWriter {
             exceeded: None,
         }
     }
+
+    /// Why writing through the decoder failed: the limit this writer refused at, or
+    /// else a stream that is not valid gzip.
+    fn failure(&mut self) -> GzipBodyError {
+        self.exceeded.take().unwrap_or(GzipBodyError::CorruptGzip)
+    }
 }
 
 impl io::Write for LimitedDecompressWriter {
@@ -336,13 +430,14 @@ impl io::Write for LimitedDecompressWriter {
         }
         if let Some(ref mut tally) = self.tally {
             if !tally.add(data) {
-                let limit = match tally.count().passed {
-                    Some(JsonElementLimit::ObjectsArraysAndStrings) => {
-                        tally.max_objects_arrays_and_strings
-                    }
-                    _ => tally.max_values,
+                let (passed, limit) = match tally.count().passed {
+                    Some(JsonElementLimit::ObjectsArraysAndStrings) => (
+                        JsonElementLimit::ObjectsArraysAndStrings,
+                        tally.max_objects_arrays_and_strings,
+                    ),
+                    _ => (JsonElementLimit::Values, tally.max_values),
                 };
-                self.exceeded = Some(GzipBodyError::TooManyJsonValues { limit });
+                self.exceeded = Some(GzipBodyError::TooManyJsonValues { passed, limit });
                 return Err(io::Error::other("json value limit exceeded"));
             }
         }
@@ -390,24 +485,18 @@ impl GzipRequestBody {
         // Feed in 16 KiB slices so decompression bombs abort immediately without allocating full output.
         for chunk in compressed.chunks(16 * 1024) {
             if decoder.write_all(chunk).is_err() {
-                if let Some(err) = decoder.get_mut().exceeded.take() {
-                    return Err(err);
-                }
-                return Err(GzipBodyError::CorruptGzip);
+                return Err(decoder.get_mut().failure());
             }
         }
+        Self::finish(decoder)
+    }
 
+    /// Ends the stream (checking gzip's trailer) and hands back what it inflated to.
+    fn finish(mut decoder: GzDecoder<LimitedDecompressWriter>) -> Result<Vec<u8>, GzipBodyError> {
         if decoder.try_finish().is_err() {
-            if let Some(err) = decoder.get_mut().exceeded.take() {
-                return Err(err);
-            }
-            return Err(GzipBodyError::CorruptGzip);
+            return Err(decoder.get_mut().failure());
         }
-
-        match decoder.finish() {
-            Ok(writer) => Ok(writer.buf),
-            Err(_) => Err(GzipBodyError::CorruptGzip),
-        }
+        Ok(std::mem::take(&mut decoder.get_mut().buf))
     }
 
     /// Streams an Axum HTTP `Body`, enforcing compressed cap, decompressed cap, and
@@ -434,12 +523,8 @@ impl GzipRequestBody {
             let Ok(frame) = frame_res else {
                 return Err(GzipBodyError::CorruptGzip);
             };
-            let Ok(chunk) = frame.into_data() else {
-                continue;
-            };
-            if chunk.is_empty() {
-                continue;
-            }
+            // A trailers frame holds no data: it inflates to nothing, as an empty chunk does.
+            let chunk = frame.into_data().unwrap_or_default();
             compressed_bytes = compressed_bytes.saturating_add(chunk.len());
             if compressed_bytes > self.limit.bytes {
                 return Err(GzipBodyError::TooLarge {
@@ -447,38 +532,29 @@ impl GzipRequestBody {
                 });
             }
             if decoder.write_all(&chunk).is_err() {
-                if let Some(err) = decoder.get_mut().exceeded.take() {
-                    return Err(err);
-                }
-                return Err(GzipBodyError::CorruptGzip);
+                return Err(decoder.get_mut().failure());
             }
         }
 
         if compressed_bytes == 0 {
             return Ok(Vec::new());
         }
-
-        if decoder.try_finish().is_err() {
-            if let Some(err) = decoder.get_mut().exceeded.take() {
-                return Err(err);
-            }
-            return Err(GzipBodyError::CorruptGzip);
-        }
-
-        match decoder.finish() {
-            Ok(writer) => Ok(writer.buf),
-            Err(_) => Err(GzipBodyError::CorruptGzip),
-        }
+        Self::finish(decoder)
     }
 
     /// Axum middleware transparently inflating `Content-Encoding: gzip` request bodies
     /// with decompression-bomb protection (`413` + `Connection: close`, or `400` on corrupt gzip).
+    ///
+    /// A body is gzip as Node's `isGzip` (`AppBodyParsers.ts`) reads it: the
+    /// `Content-Encoding` Node's HTTP parser hands over, every value joined with
+    /// `", "`, *includes* `gzip`, case and all. So `x-gzip` and `gzip, br` are
+    /// inflated, and `GZIP` is not.
     pub async fn handle(self, req: Request<Body>, next: Next) -> Response<Body> {
         let is_gzip = req
             .headers()
-            .get(header::CONTENT_ENCODING)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("gzip"));
+            .get_all(header::CONTENT_ENCODING)
+            .iter()
+            .any(|value| value.as_bytes().windows(4).any(|word| word == b"gzip"));
 
         if !is_gzip {
             return next.run(req).await;
@@ -500,9 +576,9 @@ impl GzipRequestBody {
         match self.inflate_body(body, declared_len, is_json).await {
             Ok(inflated) => {
                 parts.headers.remove(header::CONTENT_ENCODING);
-                if let Ok(len_val) = HeaderValue::from_str(&inflated.len().to_string()) {
-                    parts.headers.insert(header::CONTENT_LENGTH, len_val);
-                }
+                parts
+                    .headers
+                    .insert(header::CONTENT_LENGTH, HeaderValue::from(inflated.len()));
                 let rebuilt = Request::from_parts(parts, Body::from(inflated));
                 next.run(rebuilt).await
             }
@@ -614,15 +690,26 @@ pub enum MultipartError {
         /// Exact Multer-compatible limit code (e.g. `LIMIT_FILE_SIZE`, `LIMIT_FILE_COUNT`).
         code: &'static str,
     },
-    /// Malformed `Content-Type`, missing boundary, invalid headers, or truncated body (`400`).
-    #[error("Malformed multipart request: {0}")]
+    /// The whole body is over the route's byte limit (`413`), refused as the body
+    /// reader in front of multer refuses it, in `RequestBodyRefusal.ts`'s words.
+    #[error("{}", too_large_message(*limit))]
+    TooLarge {
+        /// The route's byte limit.
+        limit: usize,
+    },
+    /// Malformed `Content-Type`, missing boundary, invalid headers, or truncated body
+    /// (`400`): busboy's own words for what went wrong, which Node keeps out of its
+    /// answer and answers with `multipartMalformed` instead.
+    #[error(
+        "The request body is not the multipart form its Content-Type header says it is, so this did not finish. Check the body and the boundary its Content-Type names, then send the request again."
+    )]
     Malformed(String),
 }
 
 impl IntoResponse for MultipartError {
     fn into_response(self) -> Response<Body> {
         let status = match self {
-            Self::LimitExceeded { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::LimitExceeded { .. } | Self::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Malformed(_) => StatusCode::BAD_REQUEST,
         };
         (
@@ -652,13 +739,13 @@ impl MultipartFormData {
         content_type: Option<&str>,
         body: &[u8],
     ) -> Result<ParsedMultipart, MultipartError> {
-        let boundary = extract_multipart_boundary(content_type)?;
-
+        // The body is read, and held to its limit, before busboy reads its boundary.
         if body.len() > self.limits.max_body_bytes {
-            return Err(MultipartError::LimitExceeded {
-                code: "LIMIT_BODY_SIZE",
+            return Err(MultipartError::TooLarge {
+                limit: self.limits.max_body_bytes,
             });
         }
+        let boundary = extract_multipart_boundary(content_type)?;
 
         let delim = format!("--{boundary}");
         let delim_bytes = delim.as_bytes();
@@ -756,10 +843,10 @@ impl MultipartFormData {
                         code: "LIMIT_FIELD_VALUE",
                     });
                 }
-                let val = String::from_utf8(part_body.to_vec()).map_err(|_| {
-                    MultipartError::Malformed("Field is not valid UTF-8".to_string())
-                })?;
-                parsed.fields.push(MultipartField { name, value: val });
+                // busboy decodes a field as UTF-8 the way `Buffer#utf8Slice` does:
+                // what is not UTF-8 becomes U+FFFD, and the form is still read.
+                let value = String::from_utf8_lossy(part_body).into_owned();
+                parsed.fields.push(MultipartField { name, value });
             }
         }
 
@@ -784,8 +871,8 @@ impl MultipartFormData {
 
         let (mut parts, body) = req.into_parts();
         let Ok(raw) = axum::body::to_bytes(body, self.limits.max_body_bytes).await else {
-            return MultipartError::LimitExceeded {
-                code: "LIMIT_BODY_SIZE",
+            return MultipartError::TooLarge {
+                limit: self.limits.max_body_bytes,
             }
             .into_response();
         };
@@ -914,6 +1001,10 @@ pub struct CaptchaVerifier {
 
 impl CaptchaVerifier {
     /// Creates a new `CaptchaVerifier` targeting the default hCaptcha endpoint with a 5s timeout.
+    ///
+    /// The secret is trimmed, unlike Node's `CAPTCHA_SECRET_KEY`, which is sent as
+    /// written: whitespace around it is no part of the key hCaptcha issued, and
+    /// sending it would only fail every verification.
     pub fn new(enabled: bool, secret_key: Option<String>) -> Self {
         Self {
             enabled,
@@ -926,9 +1017,12 @@ impl CaptchaVerifier {
     }
 
     /// Loads `CAPTCHA_ENABLED` and `CAPTCHA_SECRET_KEY` from `env`.
+    ///
+    /// `CAPTCHA_ENABLED` is read as `parseBooleanEnvVar` reads it: `true` or `false`
+    /// in any case, whitespace around it ignored. Anything else, `1` and `yes`
+    /// included, keeps the default, off, and is logged with Node's warning.
     pub fn from_env(env: &EnvSource) -> Self {
-        let mut warnings = Vec::new();
-        let enabled = env.parse_bool("CAPTCHA_ENABLED", false, false, &mut warnings);
+        let enabled = parse_boolean(env, "CAPTCHA_ENABLED", false);
         let secret = env.get_non_empty("CAPTCHA_SECRET_KEY");
         Self::new(enabled, secret)
     }
@@ -977,19 +1071,16 @@ impl CaptchaVerifier {
         let client = reqwest::Client::builder()
             .timeout(self.timeout)
             .build()
-            .map_err(|_| CaptchaError::VerificationFailed)?;
+            .map_err(verification_failed)?;
 
         let resp = client
             .post(&self.verify_url)
             .form(&form)
             .send()
             .await
-            .map_err(|_| CaptchaError::VerificationFailed)?;
+            .map_err(verification_failed)?;
 
-        let body: HCaptchaSiteVerifyResponse = resp
-            .json()
-            .await
-            .map_err(|_| CaptchaError::VerificationFailed)?;
+        let body: HCaptchaSiteVerifyResponse = resp.json().await.map_err(verification_failed)?;
 
         if body.success {
             Ok(())
@@ -997,6 +1088,12 @@ impl CaptchaVerifier {
             Err(CaptchaError::VerificationFailed)
         }
     }
+}
+
+/// hCaptcha could not be asked, or did not answer: `Captcha.ts` refuses with its
+/// generic message, whatever went wrong.
+fn verification_failed(_: reqwest::Error) -> CaptchaError {
+    CaptchaError::VerificationFailed
 }
 
 // ============================================================================
@@ -1061,20 +1158,13 @@ impl SameOriginRequest {
             return true;
         }
 
-        let Some(req_origin) = origin_of(&origin) else {
+        let Some(origin_url) = http_origin_url(&origin) else {
             return true;
         };
         let Some(target_host) = hostname.map(str::trim).filter(|s| !s.is_empty()) else {
             return true;
         };
-
-        let Ok(parsed) = Url::parse(&req_origin) else {
-            return true;
-        };
-        let Some(origin_host) = parsed.host_str() else {
-            return true;
-        };
-        !origin_host.eq_ignore_ascii_case(target_host)
+        !origin_url.host.eq_ignore_ascii_case(target_host)
     }
 
     /// Returns `true` iff `headers` carries header `name` with exact value `expected_value`
@@ -1088,15 +1178,16 @@ impl SameOriginRequest {
 
     /// Returns `true` iff `Content-Type` has media type `"application/json"` (with or
     /// without parameters such as `; charset=utf-8`).
+    ///
+    /// Node's HTTP parser keeps the first `Content-Type` a request sends and
+    /// drops the rest, so `isJsonContentType` reads only that one.
     pub fn is_json_content_type(headers: &HeaderMap) -> bool {
-        let raw = joined_header_value(headers, "content-type");
-        let media = raw
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        media == "application/json"
+        let first = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("");
+        let media = first.split(';').next().unwrap_or("").trim();
+        media.eq_ignore_ascii_case("application/json")
     }
 }
 
@@ -1111,14 +1202,29 @@ fn joined_header_value(headers: &HeaderMap, name: &str) -> String {
     joined.trim().to_string()
 }
 
-fn origin_of(raw_url: &str) -> Option<String> {
+/// An `http` or `https` URL's scheme, host and explicit port.
+struct HttpOriginUrl {
+    scheme: String,
+    host: String,
+    port: Option<u16>,
+}
+
+fn http_origin_url(raw_url: &str) -> Option<HttpOriginUrl> {
     let parsed = Url::parse(raw_url).ok()?;
     let scheme = parsed.scheme();
     if scheme != "http" && scheme != "https" {
         return None;
     }
-    let host = parsed.host_str()?;
-    match parsed.port() {
+    Some(HttpOriginUrl {
+        scheme: scheme.to_string(),
+        host: parsed.host_str()?.to_string(),
+        port: parsed.port(),
+    })
+}
+
+fn origin_of(raw_url: &str) -> Option<String> {
+    let HttpOriginUrl { scheme, host, port } = http_origin_url(raw_url)?;
+    match port {
         Some(port) => Some(format!("{scheme}://{host}:{port}")),
         None => Some(format!("{scheme}://{host}")),
     }
@@ -1172,10 +1278,14 @@ impl Default for CorsConfig {
 impl CorsConfig {
     /// Returns `true` for a CloudEvents `OPTIONS` validation handshake
     /// (`WebHook-Request-Origin` present and `Access-Control-Request-Method` absent).
+    ///
+    /// Present means sent at all, as `WebhookVerification.isCloudEventsValidation`
+    /// reads it: Node's HTTP parser hands it an empty value as `""` and a repeated
+    /// one joined into one string, and neither is `null`.
     pub fn is_cloud_events_validation(method: &Method, headers: &HeaderMap) -> bool {
         method == Method::OPTIONS
-            && single_header(headers, CLOUD_EVENTS_REQUEST_ORIGIN_HEADER).is_some()
-            && single_header(headers, "access-control-request-method").is_none()
+            && headers.contains_key(CLOUD_EVENTS_REQUEST_ORIGIN_HEADER)
+            && !headers.contains_key("access-control-request-method")
     }
 
     /// Builds the CloudEvents 1.0 `OPTIONS` validation `200 OK` response echoing a
@@ -1240,9 +1350,10 @@ impl CorsConfig {
                     HeaderValue::from_static("Access-Control-Request-Headers"),
                 );
             }
-            if let Ok(age) = HeaderValue::from_str(&self.max_age_seconds.to_string()) {
-                h.insert(header::ACCESS_CONTROL_MAX_AGE, age);
-            }
+            h.insert(
+                header::ACCESS_CONTROL_MAX_AGE,
+                HeaderValue::from(self.max_age_seconds),
+            );
             if let Ok(exposed) = HeaderValue::from_str(&self.exposed_headers) {
                 h.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, exposed);
             }
@@ -1298,10 +1409,17 @@ fn is_valid_hostname(host: &str) -> bool {
 pub const STATUS_PAGE_FALLBACK_CSP: &str =
     "script-src 'self' 'unsafe-inline' https:; script-src-attr 'none'; object-src 'none'; base-uri 'none'";
 
-/// Fallback status-page Content-Security-Policy guard (applies ONLY to `/status-page`,
-/// `/status-page/`, and `/status-page/*`).
+/// Fallback status-page Content-Security-Policy guard (applies ONLY to the index
+/// document a status page renders at `/status-page`, `/status-page/`, and
+/// `/status-page/*`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StatusPageContentSecurityPolicy;
+
+/// Marks a response as the index document a status page renders, the one Node
+/// renders through `getVariablesToRenderIndexPage`. Only a response carrying it
+/// is given the fallback policy by [`StatusPageContentSecurityPolicy::handle`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StatusPageIndexDocument;
 
 impl StatusPageContentSecurityPolicy {
     /// Returns `true` iff `path` is `/status-page`, `/status-page/`, or `/status-page/*`.
@@ -1312,15 +1430,27 @@ impl StatusPageContentSecurityPolicy {
             || normalized.starts_with("/status-page/")
     }
 
-    /// Axum middleware attaching `Content-Security-Policy` ONLY to `/status-page*` fallback paths.
-    pub async fn handle(req: Request<Body>, next: Next) -> Response<Body> {
-        let should_apply = Self::is_fallback_document_path(req.uri().path());
-        let mut resp = next.run(req).await;
-        if should_apply {
-            resp.headers_mut().insert(
+    /// Sets the fallback policy on the index document rendered for `path`, as
+    /// `applyStatusPageContentSecurityPolicy` does: Node calls it only while it
+    /// renders a status page's index document, so its feed, `llms.txt`, assets and
+    /// API answers never carry the policy.
+    pub fn apply(path: &str, headers: &mut HeaderMap) {
+        if Self::is_fallback_document_path(path) {
+            headers.insert(
                 header::CONTENT_SECURITY_POLICY,
                 HeaderValue::from_static(STATUS_PAGE_FALLBACK_CSP),
             );
+        }
+    }
+
+    /// Axum middleware giving the fallback policy to the index document a status
+    /// page renders (a response marked [`StatusPageIndexDocument`]) at a
+    /// `/status-page*` path, and to nothing else.
+    pub async fn handle(req: Request<Body>, next: Next) -> Response<Body> {
+        let path = req.uri().path().to_string();
+        let mut resp = next.run(req).await;
+        if resp.extensions().get::<StatusPageIndexDocument>().is_some() {
+            Self::apply(&path, resp.headers_mut());
         }
         resp
     }
@@ -1390,5 +1520,18 @@ impl RedirectTarget {
         }
         let sep = if target.contains('?') { '&' } else { '?' };
         format!("{target}{sep}{query}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_inflating_writer_keeps_what_it_was_given_when_flushed() {
+        let mut writer = LimitedDecompressWriter::new(RequestBodyLimit::ordinary(), false);
+        assert_eq!(writer.write(b"abc").ok(), Some(3));
+        assert!(writer.flush().is_ok());
+        assert_eq!(writer.buf, b"abc");
     }
 }

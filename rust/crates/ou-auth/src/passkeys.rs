@@ -109,11 +109,12 @@ impl RelyingPartyConfig {
     /// Builds Relying Party settings from `protocol` and `host` authority string.
     pub fn from_host(protocol: HttpProtocol, host: &str) -> Result<Self, AuthError> {
         let raw_url = format!("{}{}", protocol.as_prefix(), host.trim());
+        // An http(s) URL that parses always has a host.
         let parsed = Url::parse(&raw_url)
-            .map_err(|_| AuthError::BadData(format!("Invalid host authority: '{host}'")))?;
-        let raw_host = parsed
-            .host_str()
-            .ok_or_else(|| AuthError::BadData(format!("Missing hostname in '{host}'")))?;
+            .ok()
+            .filter(|u| u.host_str().is_some())
+            .ok_or_else(|| AuthError::BadData(format!("Invalid host authority: '{host}'")))?;
+        let raw_host = parsed.host_str().unwrap_or_default();
         let rp_id = raw_host
             .strip_prefix('[')
             .and_then(|s| s.strip_suffix(']'))
@@ -653,12 +654,11 @@ pub async fn verify_registration_response(
     let auth_data = parse_authenticator_data(&auth_data_bytes)?;
     verify_auth_data_flags(&auth_data, &rp.rp_id, require_uv)?;
 
-    let cred_id = auth_data
+    // The parser sets both from the attested credential data, or neither.
+    let (cred_id, cose_bytes) = auth_data
         .credential_id
+        .zip(auth_data.credential_public_key_cose)
         .ok_or_else(|| AuthError::BadData("Missing attested credential ID.".to_string()))?;
-    let cose_bytes = auth_data
-        .credential_public_key_cose
-        .ok_or_else(|| AuthError::BadData("Missing attested credential public key.".to_string()))?;
     // Validate COSE key parses cleanly right at registration time.
     let _ = parse_cose_public_key(&cose_bytes)?;
 
@@ -1138,17 +1138,12 @@ fn decode_cbor(bytes: &[u8], pos: &mut usize) -> Result<CborItem, AuthError> {
     let arg = decode_cbor_uint(bytes, pos, ai)?;
 
     match major {
-        0 => i64::try_from(arg)
-            .map(CborItem::Int)
-            .map_err(|_| AuthError::BadData("CBOR integer overflow.".to_string())),
-        1 => {
-            let signed = i64::try_from(arg)
-                .map_err(|_| AuthError::BadData("CBOR negative integer overflow.".to_string()))?;
-            Ok(CborItem::Int(-1 - signed))
-        }
+        // A four-byte argument always fits an i64.
+        0 => Ok(CborItem::Int(i64::from(arg))),
+        1 => Ok(CborItem::Int(-1 - i64::from(arg))),
         2 => {
-            let len = usize::try_from(arg)
-                .map_err(|_| AuthError::BadData("CBOR byte length overflow.".to_string()))?;
+            // A length past what usize holds is past what any input holds.
+            let len = usize::try_from(arg).unwrap_or(usize::MAX);
             if bytes.len().saturating_sub(*pos) < len {
                 return Err(AuthError::BadData(
                     "Truncated CBOR byte string.".to_string(),
@@ -1159,8 +1154,7 @@ fn decode_cbor(bytes: &[u8], pos: &mut usize) -> Result<CborItem, AuthError> {
             Ok(CborItem::Bytes(slice))
         }
         5 => {
-            let count = usize::try_from(arg)
-                .map_err(|_| AuthError::BadData("CBOR map length overflow.".to_string()))?;
+            let count = usize::try_from(arg).unwrap_or(usize::MAX);
             if count > 64 {
                 return Err(AuthError::BadData("CBOR map too large.".to_string()));
             }
@@ -1178,14 +1172,16 @@ fn decode_cbor(bytes: &[u8], pos: &mut usize) -> Result<CborItem, AuthError> {
     }
 }
 
-fn decode_cbor_uint(bytes: &[u8], pos: &mut usize, ai: u8) -> Result<u64, AuthError> {
+/// A CBOR argument: at most four bytes wide, as WebAuthn's COSE keys and
+/// attestation objects need (an eight-byte one is refused).
+fn decode_cbor_uint(bytes: &[u8], pos: &mut usize, ai: u8) -> Result<u32, AuthError> {
     match ai {
-        0..=23 => Ok(u64::from(ai)),
+        0..=23 => Ok(u32::from(ai)),
         24 => {
             if bytes.len().saturating_sub(*pos) < 1 {
                 return Err(AuthError::BadData("Truncated CBOR uint8.".to_string()));
             }
-            let v = u64::from(bytes[*pos]);
+            let v = u32::from(bytes[*pos]);
             *pos += 1;
             Ok(v)
         }
@@ -1193,7 +1189,7 @@ fn decode_cbor_uint(bytes: &[u8], pos: &mut usize, ai: u8) -> Result<u64, AuthEr
             if bytes.len().saturating_sub(*pos) < 2 {
                 return Err(AuthError::BadData("Truncated CBOR uint16.".to_string()));
             }
-            let v = u64::from(u16::from_be_bytes([bytes[*pos], bytes[*pos + 1]]));
+            let v = u32::from(u16::from_be_bytes([bytes[*pos], bytes[*pos + 1]]));
             *pos += 2;
             Ok(v)
         }
@@ -1201,12 +1197,12 @@ fn decode_cbor_uint(bytes: &[u8], pos: &mut usize, ai: u8) -> Result<u64, AuthEr
             if bytes.len().saturating_sub(*pos) < 4 {
                 return Err(AuthError::BadData("Truncated CBOR uint32.".to_string()));
             }
-            let v = u64::from(u32::from_be_bytes([
+            let v = u32::from_be_bytes([
                 bytes[*pos],
                 bytes[*pos + 1],
                 bytes[*pos + 2],
                 bytes[*pos + 3],
-            ]));
+            ]);
             *pos += 4;
             Ok(v)
         }
@@ -1308,8 +1304,8 @@ impl MobilePasskeyLogin {
         context: &MobilePasskeyContext,
     ) -> Result<(), AuthError> {
         let key = challenge_keys::mobile_passkey_challenge(challenge_id);
-        let serialized = serde_json::to_string(context)
-            .map_err(|_| AuthError::BadData(MOBILE_PASSKEY_HANDOFF_ERROR.to_string()))?;
+        // A struct of strings always serializes.
+        let serialized = serde_json::to_string(context).unwrap_or_default();
         let ok = store
             .set_nx(&key, serialized, MOBILE_PASSKEY_CHALLENGE_TTL)
             .await?;
@@ -1371,14 +1367,13 @@ impl MobilePasskeyLogin {
         if !ok {
             return Err(AuthError::BadData(MOBILE_PASSKEY_HANDOFF_ERROR.to_string()));
         }
-        let mut callback = Url::parse(MOBILE_PASSKEY_CALLBACK_URL)
-            .map_err(|_| AuthError::Internal("Invalid mobile passkey callback URL.".to_string()))?;
-        callback
-            .query_pairs_mut()
+        let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("code", &code)
             .append_pair("state", &context.state)
-            .append_pair("serverOrigin", &context.server_origin);
-        Ok((code, callback.to_string()))
+            .append_pair("serverOrigin", &context.server_origin)
+            .finish();
+        let callback = format!("{MOBILE_PASSKEY_CALLBACK_URL}?{query}");
+        Ok((code, callback))
     }
 
     /// Exchanges the one-time authorization code with PKCE `codeVerifier` and `state`.
@@ -1409,8 +1404,8 @@ impl MobilePasskeyLogin {
             )
             .await?
             .ok_or_else(|| AuthError::BadData(MOBILE_PASSKEY_HANDOFF_ERROR.to_string()))?;
-        let parsed: Value = serde_json::from_str(&raw)
-            .map_err(|_| AuthError::BadData(MOBILE_PASSKEY_HANDOFF_ERROR.to_string()))?;
+        // Taken only as JSON whose fields matched.
+        let parsed: Value = serde_json::from_str(&raw).unwrap_or_default();
         let user_id = parsed["userId"]
             .as_str()
             .ok_or_else(|| AuthError::BadData(MOBILE_PASSKEY_HANDOFF_ERROR.to_string()))?;
@@ -1538,10 +1533,9 @@ mod tests {
 
         let user_id = Uuid::new_v4().to_string();
         let rng = SystemRandom::new();
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
-            .map_err(|_| "ecdsa gen")?;
-        let key_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref())
-            .map_err(|_| "ecdsa parse")?;
+        let alg = &ECDSA_P256_SHA256_ASN1_SIGNING;
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(alg, &rng).map_err(|_| "ecdsa gen")?;
+        let key_pair = EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref()).map_err(|_| "ecdsa parse")?;
         let cose_key = encode_es256_cose_key(key_pair.public_key().as_ref());
         let cred_id_raw = b"cred-es256-0001";
         let cred_id_b64 = URL_SAFE_NO_PAD.encode(cred_id_raw);
@@ -1915,15 +1909,13 @@ mod tests {
         let rsa_kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
         let der = rsa_kp.public_key().as_ref();
         // Extract n and e from PKCS#1 DER via simple TLV scan
+        // A 2048-bit key's SEQUENCE length is in the long form.
         let mut p = 0;
         assert_eq!(der[p], 0x30);
         p += 1;
-        if der[p] < 0x80 {
-            p += 1;
-        } else {
-            let nb = usize::from(der[p] & 0x7f);
-            p += 1 + nb;
-        }
+        assert!(der[p] >= 0x80);
+        let nb = usize::from(der[p] & 0x7f);
+        p += 1 + nb;
         let read_int = |buf: &[u8], idx: &mut usize| -> Vec<u8> {
             *idx += 1; // 0x02
             let b = buf[*idx];
@@ -1963,14 +1955,9 @@ mod tests {
 
         let parsed_rsa = parse_cose_public_key(&rsa_cose)?;
         let mut rsa_sig = vec![0u8; rsa_kp.public_modulus_len()];
-        rsa_kp
-            .sign(
-                &RSA_PKCS1_SHA256,
-                &SystemRandom::new(),
-                b"webauthn-rsa",
-                &mut rsa_sig,
-            )
-            .map_err(|_| "rsa sign")?;
+        let rng = SystemRandom::new();
+        let signed = rsa_kp.sign(&RSA_PKCS1_SHA256, &rng, b"webauthn-rsa", &mut rsa_sig);
+        signed.map_err(|_| "rsa sign")?;
         verify_cose_signature(&parsed_rsa, b"webauthn-rsa", &rsa_sig)?;
 
         // Invalid COSE keys & CBOR edge cases

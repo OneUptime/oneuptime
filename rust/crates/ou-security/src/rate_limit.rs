@@ -5,6 +5,8 @@
 use crate::client_ip::{
     get_ipv6_network_rate_limit, is_private_network_address, ClientIpResolver, RateLimitClient,
 };
+use crate::node_env::{parse_int, parse_whole_number, Least};
+use crate::node_text::{is_hyphenated_uuid, js_trim};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Request, Response, StatusCode};
@@ -21,7 +23,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
-use uuid::Uuid;
 
 /// Fixed-window TTL multiplier so boundary requests never observe a prematurely evicted key.
 pub const RATE_LIMIT_TTL_MULTIPLIER: u64 = 2;
@@ -369,22 +370,16 @@ fn insert_distinct_value(
     now_ms: u64,
     ttl_ms: u64,
 ) -> u64 {
-    if let Some(entry) = guard.get_mut(key) {
-        if entry.expires_at_ms > now_ms {
-            entry.values.insert(value.to_string());
-            return u64::try_from(entry.values.len()).unwrap_or(u64::MAX);
-        }
-    }
-    let mut values = HashSet::new();
-    values.insert(value.to_string());
-    guard.insert(
-        key.to_string(),
-        DistinctSetEntry {
-            values,
+    // A set whose window has ended is dropped first, so the value opens a new one.
+    live_distinct_len(guard, key, now_ms);
+    let entry = guard
+        .entry(key.to_string())
+        .or_insert_with(|| DistinctSetEntry {
+            values: HashSet::new(),
             expires_at_ms: now_ms.saturating_add(ttl_ms),
-        },
-    );
-    1
+        });
+    entry.values.insert(value.to_string());
+    u64::try_from(entry.values.len()).unwrap_or(u64::MAX)
 }
 
 // ============================================================================
@@ -397,10 +392,26 @@ struct StoredCounter {
     expires_at_ms: u64,
 }
 
+impl StoredCounter {
+    /// The JSON the cache holds. Written through `serde_json::Value`, whose text
+    /// cannot fail, rather than `to_string` on the struct, whose signature can.
+    fn encode(&self) -> String {
+        serde_json::json!({ "count": self.count, "expires_at_ms": self.expires_at_ms }).to_string()
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct StoredDistinctSet {
     values: Vec<String>,
     expires_at_ms: u64,
+}
+
+impl StoredDistinctSet {
+    /// The JSON the cache holds (see [`StoredCounter::encode`]).
+    fn encode(&self) -> String {
+        serde_json::json!({ "values": self.values, "expires_at_ms": self.expires_at_ms })
+            .to_string()
+    }
 }
 
 /// Multi-replica HA `RateLimitStore` backed by `ou-cache` (`LocalCacheBackend` or
@@ -513,10 +524,8 @@ impl CacheRateLimitStore {
             stored.values.push(value.to_string());
         }
         let remaining_ms = stored.expires_at_ms.saturating_sub(now_ms).max(1);
-        let serialized = serde_json::to_string(&stored)
-            .map_err(|e| RateLimitStoreError::Unavailable(e.to_string()))?;
         self.cache
-            .set(key, serialized, Duration::from_millis(remaining_ms))
+            .set(key, stored.encode(), Duration::from_millis(remaining_ms))
             .await?;
         Ok(u64::try_from(stored.values.len()).unwrap_or(u64::MAX))
     }
@@ -569,11 +578,11 @@ impl RateLimitStore for CacheRateLimitStore {
             };
 
             let remaining_ms = expires_at_ms.saturating_sub(now).max(1);
-            let encoded = serde_json::to_string(&StoredCounter {
+            let encoded = StoredCounter {
                 count: new_count,
                 expires_at_ms,
-            })
-            .map_err(|e| RateLimitStoreError::Unavailable(e.to_string()))?;
+            }
+            .encode();
             self.cache
                 .set(key, encoded, Duration::from_millis(remaining_ms))
                 .await?;
@@ -612,11 +621,11 @@ impl RateLimitStore for CacheRateLimitStore {
                 _ => (0, now.saturating_add(ttl_ms)),
             };
             let remaining_ms = expires_at_ms.saturating_sub(now).max(1);
-            let encoded = serde_json::to_string(&StoredCounter {
+            let encoded = StoredCounter {
                 count: new_count,
                 expires_at_ms,
-            })
-            .map_err(|e| RateLimitStoreError::Unavailable(e.to_string()))?;
+            }
+            .encode();
             self.cache
                 .set(key, encoded, Duration::from_millis(remaining_ms))
                 .await?;
@@ -741,7 +750,7 @@ impl<S> ClientCounterSpec<S> {
 
     fn effective_network_limit(&self) -> u64 {
         self.ipv6_network_limit
-            .unwrap_or_else(|| get_ipv6_network_rate_limit(self.limit))
+            .unwrap_or(get_ipv6_network_rate_limit(self.limit))
     }
 }
 
@@ -801,20 +810,23 @@ pub fn seconds_until_window_end(now_ms: u64, window_seconds: u64) -> u64 {
     remaining_ms.div_ceil(1000).max(1)
 }
 
-/// Sanitizes a caller-influenced Redis key segment to `<= 64` chars with safe ASCII charset.
+/// Sanitizes a caller-influenced Redis key segment as each Node limiter's
+/// `sanitizeKeySegment` does: the first 64 UTF-16 code units, each one outside
+/// `[a-zA-Z0-9._:%\-[\]]` (and `@` where allowed) written as `_`. A character past
+/// the Basic Multilingual Plane is two code units in JavaScript, so it is two `_`.
 pub fn sanitize_key_segment(value: &str, allow_at_sign: bool) -> String {
     value
-        .chars()
+        .encode_utf16()
         .take(MAX_KEY_SEGMENT_LENGTH)
-        .map(|c| {
-            let ok = c.is_ascii_alphanumeric()
-                || matches!(c, '.' | '_' | ':' | '%' | '-' | '[' | ']')
-                || (allow_at_sign && c == '@');
-            if ok {
+        .map(|unit| match u8::try_from(unit).map(char::from) {
+            Ok(c)
+                if c.is_ascii_alphanumeric()
+                    || matches!(c, '.' | '_' | ':' | '%' | '-' | '[' | ']')
+                    || (allow_at_sign && c == '@') =>
+            {
                 c
-            } else {
-                '_'
             }
+            _ => '_',
         })
         .collect()
 }
@@ -904,31 +916,37 @@ pub async fn count_client_request<S: Copy>(
     Ok(None)
 }
 
-/// Builds a standardized HTTP 429 (`Retry-After`) or 503 JSON error response.
+/// The token of an `Authorization` value `/^Bearer\s+(.+)$/i` matches, trimmed, as
+/// `McpOAuthRateLimit.resolveCredentialKey` reads it; `None` for any other value.
+fn bearer_token(authorization: &str) -> Option<&str> {
+    let scheme = authorization.get(..6)?;
+    let rest = authorization.get(6..)?;
+    let token = rest.trim();
+    (scheme.eq_ignore_ascii_case("bearer")
+        && rest.starts_with(char::is_whitespace)
+        && !token.is_empty())
+    .then_some(token)
+}
+
+/// Builds a standardized HTTP 429 (`Retry-After`) or 503 JSON error response, in the
+/// envelope `Response.sendErrorResponse` answers a rate limiter's refusal with:
+/// `{ "message": ... }`.
 pub fn build_rate_limit_response(
     status: StatusCode,
     message: &str,
     retry_after_seconds: Option<u64>,
 ) -> Response<Body> {
-    let mut resp = (status, Json(serde_json::json!({ "error": message }))).into_response();
+    let mut resp = (status, Json(serde_json::json!({ "message": message }))).into_response();
     if let Some(secs) = retry_after_seconds {
-        if let Ok(val) = HeaderValue::from_str(&secs.max(1).to_string()) {
-            resp.headers_mut().insert(header::RETRY_AFTER, val);
-        }
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(secs.max(1)));
     }
     resp
 }
 
+/// A limiter's setting, read as Node's limiters read theirs, with `parseIntEnvVar`.
 fn parse_pos_u64(env: &EnvSource, key: &str, default: u64) -> u64 {
-    let mut warnings = Vec::new();
-    let parsed = env.parse_int(
-        key,
-        i64::try_from(default).unwrap_or(i64::MAX),
-        Some(1),
-        None,
-        &mut warnings,
-    );
-    u64::try_from(parsed).unwrap_or(default)
+    parse_int(env, key, default)
 }
 
 fn parse_pos_u64_fallback(env: &EnvSource, primary: &str, fallback_key: &str, default: u64) -> u64 {
@@ -1005,9 +1023,11 @@ impl IdentityRateLimitBucket {
                 "Too many sign-up attempts. Please try again later.",
                 "Unable to sign you up right now. Please try again shortly.",
             ),
+            // `REAUTHENTICATION_MESSAGES` (`Types/Accounts/Reauthentication.ts`), whose
+            // text is also the key the UI translates by.
             Self::Reauthentication => (
-                "Too many confirmation attempts. Please try again later.",
-                "Unable to confirm your identity right now. Please try again shortly.",
+                "Too many attempts to confirm it's you. Try again in a few minutes.",
+                "We could not confirm it's you right now. Try again in a minute.",
             ),
             Self::RefreshToken => (
                 "Too many session refresh requests. Please try again later.",
@@ -1221,10 +1241,12 @@ impl IdentityRateLimit {
     /// Extracts and normalizes an account email key from JSON request bodies (supporting
     /// both `data.email` and top-level `email`, as bare strings or `{ _type: "Email", value }`).
     pub fn resolve_account_key(body: &serde_json::Value) -> String {
+        // `data?.["email"] ?? body?.["email"]`: a null address falls through too.
         let field = body
             .get("data")
             .and_then(|d| d.as_object())
             .and_then(|d| d.get("email"))
+            .filter(|email| !email.is_null())
             .or_else(|| body.get("email"));
 
         let raw = match field {
@@ -1233,8 +1255,8 @@ impl IdentityRateLimit {
             _ => None,
         };
 
-        match raw.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(email) => sanitize_key_segment(&email.to_ascii_lowercase(), true),
+        match raw.map(js_trim).filter(|s| !s.is_empty()) {
+            Some(email) => sanitize_key_segment(&email.to_lowercase(), true),
             None => "none".to_string(),
         }
     }
@@ -1473,10 +1495,10 @@ impl FormRateLimit {
 
     /// Normalizes a form share key or form ID into `k:<uuid>`, `"none"`, or `"invalid"`.
     pub fn resolve_form_key(raw: Option<&str>) -> String {
-        let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(trimmed) = raw.map(js_trim).filter(|s| !s.is_empty()) else {
             return "none".to_string();
         };
-        if Uuid::parse_str(trimmed).is_ok() {
+        if is_hyphenated_uuid(trimmed) {
             format!("k:{}", trimmed.to_ascii_lowercase())
         } else {
             "invalid".to_string()
@@ -1485,13 +1507,10 @@ impl FormRateLimit {
 
     /// Normalizes a custom-domain host into `d:<host>` or `"invalid"`.
     pub fn resolve_custom_domain_key(hostname: Option<&str>) -> String {
-        let Some(trimmed) = hostname.map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(trimmed) = hostname.map(js_trim).filter(|s| !s.is_empty()) else {
             return "invalid".to_string();
         };
-        format!(
-            "d:{}",
-            sanitize_key_segment(&trimmed.to_ascii_lowercase(), false)
-        )
+        format!("d:{}", sanitize_key_segment(&trimmed.to_lowercase(), false))
     }
 
     /// Consumes one request against per-form+IP and per-IP counters.
@@ -1773,21 +1792,13 @@ impl McpOAuthRateLimit {
                 .map(ToString::to_string)
         };
 
-        let credential = single("x-api-key")
-            .or_else(|| single("apikey"))
-            .or_else(|| {
-                single("authorization").map(|auth| {
-                    if auth.len() > 7 && auth[..7].eq_ignore_ascii_case("bearer ") {
-                        auth[7..].trim().to_string()
-                    } else {
-                        auth
-                    }
-                })
-            })?;
-
-        if credential.is_empty() {
-            return None;
-        }
+        let credential = match single("x-api-key").or_else(|| single("apikey")) {
+            Some(key) => key,
+            None => {
+                let auth = single("authorization")?;
+                bearer_token(&auth).unwrap_or(&auth).to_string()
+            }
+        };
         let digest = hex::encode(Sha256::digest(credential.as_bytes()));
         Some(digest[..32].to_string())
     }
@@ -1834,7 +1845,20 @@ impl McpOAuthRateLimit {
         }
     }
 
-    /// Enforces the bucket (`Register` fails closed `503`; all others fail open).
+    /// Enforces the bucket (`Register` fails closed `503`; all others fail open),
+    /// refusing as the route Node mounts the bucket on refuses
+    /// (`McpOAuthRateLimit.getMiddleware`'s `onRejected`):
+    ///
+    /// - `Authorize`: the authorization page's plain text, never stored
+    ///   (`rejectAuthorization` in `OAuthRoutes.ts`);
+    /// - `Token`, `Register`, `Revoke`: the OAuth back-channel's
+    ///   `{ error, error_description }`, never stored (`rejectAsOAuthError`);
+    /// - `Consent`: the API's own `{ message }` (`rejectAsApiError`);
+    /// - `McpRequest`: a JSON-RPC error (`RouteHandler.ts`).
+    ///
+    /// A `429` carries `Retry-After`, which Node's middleware sets before the
+    /// route refuses. Only `Register` fails closed, and its route refuses as the
+    /// OAuth back-channel does.
     pub async fn enforce(
         &self,
         bucket: McpOAuthRateLimitBucket,
@@ -1846,24 +1870,86 @@ impl McpOAuthRateLimit {
             RateLimitDecision::RateLimited {
                 retry_after_seconds,
                 ..
-            } => Some(build_rate_limit_response(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Too many requests. Please try again later.",
-                Some(retry_after_seconds),
-            )),
-            RateLimitDecision::CounterUnavailable => {
-                if bucket.fails_closed() {
-                    Some(build_rate_limit_response(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Service temporarily unavailable. Please try again later.",
-                        None,
-                    ))
-                } else {
-                    None
-                }
+            } => {
+                let mut refusal = mcp_oauth_too_many_requests(bucket);
+                refusal.headers_mut().insert(
+                    header::RETRY_AFTER,
+                    HeaderValue::from(retry_after_seconds.max(1)),
+                );
+                Some(refusal)
             }
+            RateLimitDecision::CounterUnavailable => bucket.fails_closed().then(|| {
+                mcp_oauth_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "temporarily_unavailable",
+                    "The authorization server is temporarily unavailable. Please try again later.",
+                )
+            }),
         }
     }
+}
+
+/// What every MCP OAuth route says when it refuses for too many requests
+/// (`TOO_MANY_REQUESTS_DESCRIPTION` in `OAuthRoutes.ts`).
+const MCP_OAUTH_TOO_MANY_REQUESTS: &str = "Too many requests. Please try again later.";
+
+/// The `429` the route `bucket` is mounted on answers in Node, without its
+/// `Retry-After`.
+fn mcp_oauth_too_many_requests(bucket: McpOAuthRateLimitBucket) -> Response<Body> {
+    match bucket {
+        McpOAuthRateLimitBucket::Authorize => {
+            let mut refusal = (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                MCP_OAUTH_TOO_MANY_REQUESTS,
+            )
+                .into_response();
+            set_oauth_no_store(refusal.headers_mut());
+            refusal
+        }
+        McpOAuthRateLimitBucket::Token
+        | McpOAuthRateLimitBucket::Register
+        | McpOAuthRateLimitBucket::Revoke => mcp_oauth_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_requests",
+            MCP_OAUTH_TOO_MANY_REQUESTS,
+        ),
+        McpOAuthRateLimitBucket::Consent => build_rate_limit_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            MCP_OAUTH_TOO_MANY_REQUESTS,
+            None,
+        ),
+        McpOAuthRateLimitBucket::McpRequest => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({
+                "jsonrpc": "2.0",
+                "error": {
+                    "code": -32000,
+                    "message": "Too many MCP requests. Please try again later.",
+                },
+                "id": null,
+            })),
+        )
+            .into_response(),
+    }
+}
+
+/// An OAuth back-channel error as `OAuthHttp.sendError` answers it: its
+/// `{ error, error_description }`, never stored.
+fn mcp_oauth_error(status: StatusCode, error: &str, description: &str) -> Response<Body> {
+    let mut refusal = (
+        status,
+        Json(serde_json::json!({ "error": error, "error_description": description })),
+    )
+        .into_response();
+    set_oauth_no_store(refusal.headers_mut());
+    refusal
+}
+
+/// `OAuthHttp.setNoStore`.
+fn set_oauth_no_store(headers: &mut HeaderMap) {
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
 }
 
 // ============================================================================
@@ -1897,24 +1983,16 @@ impl Default for OnCallCalendarFeedRateLimitConfig {
 }
 
 impl OnCallCalendarFeedRateLimitConfig {
-    /// Parses `ON_CALL_CALENDAR_FEED_RATE_LIMIT_*` overrides from `env`.
+    /// Parses `ON_CALL_CALENDAR_FEED_RATE_LIMIT_*` overrides from `env`, as
+    /// `EnvironmentConfig` reads them with `parsePositiveIntegerFromEnv`: a whole
+    /// number above 0, as `Number()` reads it, so `1e2` is 100.
     pub fn from_env(env: &EnvSource) -> Self {
+        let read =
+            |key: &str, default: u64| parse_whole_number(env, key, default, Least::MoreThanZero);
         Self {
-            window_seconds: parse_pos_u64(
-                env,
-                "ON_CALL_CALENDAR_FEED_RATE_LIMIT_WINDOW_SECONDS",
-                60,
-            ),
-            per_token_limit: parse_pos_u64(
-                env,
-                "ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW",
-                60,
-            ),
-            per_ip_limit: parse_pos_u64(
-                env,
-                "ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_IP_PER_WINDOW",
-                3000,
-            ),
+            window_seconds: read("ON_CALL_CALENDAR_FEED_RATE_LIMIT_WINDOW_SECONDS", 60),
+            per_token_limit: read("ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW", 60),
+            per_ip_limit: read("ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_IP_PER_WINDOW", 3000),
         }
     }
 }
@@ -1944,7 +2022,7 @@ impl OnCallCalendarFeedRateLimit {
     /// Validates token shape `^[A-Za-z0-9_-]{43}$` and returns `t:<sha256_hex[..16]>`,
     /// `"none"` when missing/blank, or `"invalid"` for malformed tokens.
     pub fn resolve_token_key(raw_token: Option<&str>) -> String {
-        let Some(trimmed) = raw_token.map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(trimmed) = raw_token.map(js_trim).filter(|s| !s.is_empty()) else {
             return "none".to_string();
         };
         if Self::is_valid_feed_token(trimmed) {
@@ -2197,10 +2275,10 @@ impl PublicDashboardRateLimit {
 
     /// Normalizes a dashboard id or domain into `id:<uuid>`, `dom:<domain>`, `"none"`, or `"invalid"`.
     pub fn resolve_dashboard_key(raw: Option<&str>) -> String {
-        let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(trimmed) = raw.map(js_trim).filter(|s| !s.is_empty()) else {
             return "none".to_string();
         };
-        if Uuid::parse_str(trimmed).is_ok() {
+        if is_hyphenated_uuid(trimmed) {
             return format!("id:{}", trimmed.to_ascii_lowercase());
         }
         if is_valid_domain_name(trimmed) {
@@ -2211,10 +2289,10 @@ impl PublicDashboardRateLimit {
 
     /// Normalizes a status page id into `id:<uuid>`, `"none"`, or `"invalid"`.
     pub fn resolve_status_page_key(raw: Option<&str>) -> String {
-        let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(trimmed) = raw.map(js_trim).filter(|s| !s.is_empty()) else {
             return "none".to_string();
         };
-        if Uuid::parse_str(trimmed).is_ok() {
+        if is_hyphenated_uuid(trimmed) {
             format!("id:{}", trimmed.to_ascii_lowercase())
         } else {
             "invalid".to_string()
@@ -2314,7 +2392,7 @@ impl PublicDashboardRateLimit {
                 if bucket.fails_closed() {
                     Some(build_rate_limit_response(
                         StatusCode::SERVICE_UNAVAILABLE,
-                        "Password verification is temporarily unavailable. Please try again shortly.",
+                        "Unable to verify the password right now. Please try again shortly.",
                         None,
                     ))
                 } else {
@@ -2357,7 +2435,7 @@ pub fn resolve_subscriber_notification_user_key(user_id: Option<&str>) -> String
     let Some(trimmed) = user_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return "anonymous".to_string();
     };
-    if Uuid::parse_str(trimmed).is_ok() {
+    if is_hyphenated_uuid(trimmed) {
         trimmed.to_ascii_lowercase()
     } else {
         "invalid".to_string()
@@ -2694,10 +2772,10 @@ impl VerificationCodeRateLimit {
 
     /// Normalizes a channel row `itemId` (`<uuid>` lowercase, `"none"`, or `"invalid"`).
     pub fn resolve_item_key(item_id: Option<&str>) -> String {
-        let Some(trimmed) = item_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(trimmed) = item_id.map(js_trim).filter(|s| !s.is_empty()) else {
             return "none".to_string();
         };
-        if Uuid::parse_str(trimmed).is_ok() {
+        if is_hyphenated_uuid(trimmed) {
             trimmed.to_ascii_lowercase()
         } else {
             "invalid".to_string()
@@ -2706,12 +2784,9 @@ impl VerificationCodeRateLimit {
 
     /// Formats the channel+project key for `Add` (`add{channel}:{project_or_none}`).
     pub fn resolve_channel_key(channel: &str, project_id: Option<&str>) -> String {
-        let chan = sanitize_key_segment(
-            &format!("add{}", channel.trim().to_ascii_lowercase()),
-            false,
-        );
-        let proj = match project_id.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(id) => sanitize_key_segment(&id.to_ascii_lowercase(), false),
+        let chan = sanitize_key_segment(&format!("add{}", js_trim(channel).to_lowercase()), false);
+        let proj = match project_id.map(js_trim).filter(|s| !s.is_empty()) {
+            Some(id) => sanitize_key_segment(&id.to_lowercase(), false),
             None => "none".to_string(),
         };
         format!("{chan}:{proj}")

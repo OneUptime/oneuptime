@@ -1,0 +1,370 @@
+//! Edges of the guards, limiters and middlewares the broad suite in
+//! `security_suite.rs` does not reach.
+
+use axum::body::{to_bytes, Body, Bytes};
+use axum::extract::ConnectInfo;
+use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
+use axum::middleware::from_fn;
+use axum::routing::post;
+use axum::Router;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use ou_security::*;
+use sha2::{Digest as _, Sha256};
+use std::io::Write as _;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tower::ServiceExt as _;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn gzip(input: &[u8]) -> Result<Vec<u8>, std::io::Error> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(input)?;
+    encoder.finish()
+}
+
+fn limit(bytes: usize) -> RequestBodyLimit {
+    RequestBodyLimit {
+        bytes,
+        ..RequestBodyLimit::ordinary()
+    }
+}
+
+#[test]
+fn an_unparseable_entry_holds_its_place_in_x_forwarded_for() -> TestResult {
+    let mut headers = HeaderMap::new();
+    headers.append("x-forwarded-for", HeaderValue::from_bytes(b"\xff")?);
+    headers.append("x-forwarded-for", HeaderValue::from_static("203.0.113.5"));
+    assert_eq!(
+        resolve_client_ip(&headers, None, 1).as_deref(),
+        Some("203.0.113.5")
+    );
+    // The entry the second proxy wrote cannot be read, so there is no client.
+    assert_eq!(resolve_client_ip(&headers, None, 2), None);
+    Ok(())
+}
+
+#[test]
+fn a_single_zero_group_is_written_out_not_compressed() {
+    // RFC 5952 4.2.2: "::" never stands for one 16-bit 0 field.
+    assert_eq!(
+        canonicalize_ip("2001:DB8:0:1:1:1:1:1"),
+        "2001:db8:0:1:1:1:1:1"
+    );
+    assert_eq!(canonicalize_ip("2001:db8:0:0:1:0:0:1"), "2001:db8::1:0:0:1");
+}
+
+#[test]
+fn a_presented_key_that_is_not_url_encoded_text_is_not_a_shipped_one() {
+    assert!(!ClusterKeyAuthorization::is_shipped_presented_key("%FF%FE"));
+    assert!(ClusterKeyAuthorization::is_shipped_presented_key(
+        "%73ecret"
+    ));
+    assert!(ClusterKeyAuthorization::is_shipped_presented_key("secret"));
+}
+
+/// `hmac_sha256` as RFC 2104 defines it, for tokens signed by hand.
+fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut block = [0u8; 64];
+    block[..key.len()].copy_from_slice(key);
+    let inner = Sha256::new()
+        .chain_update(block.map(|b| b ^ 0x36))
+        .chain_update(data)
+        .finalize();
+    Sha256::new()
+        .chain_update(block.map(|b| b ^ 0x5c))
+        .chain_update(inner)
+        .finalize()
+        .to_vec()
+}
+
+#[test]
+fn a_delegation_token_of_another_version_is_refused() -> TestResult {
+    let now_ms: i64 = 1_800_000_000_000;
+    let token_for = |version: u8| {
+        let payload = serde_json::json!({
+            "v": version,
+            "c": {
+                "u": "550e8400-e29b-41d4-a716-446655440000",
+                "e": "someone@example.com",
+                "n": "Someone",
+                "p": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+                "g": "6ba7b811-9dad-11d1-80b4-00c04fd430c8",
+                "ci": "client-1",
+                "cn": "Client",
+                "w": true
+            },
+            "i": now_ms,
+            "x": now_ms + 60_000
+        });
+        let payload_b64 = URL_SAFE_NO_PAD.encode(payload.to_string());
+        let key = ou_crypto::derive_purpose_key("signing-key", MCP_DELEGATION_KEY_LABEL);
+        let signature = hmac_sha256(&key, format!("v1.{payload_b64}").as_bytes());
+        format!("v1.{payload_b64}.{}", URL_SAFE_NO_PAD.encode(signature))
+    };
+    let claims = verify_mcp_delegation_token(&token_for(1), "signing-key", now_ms)
+        .ok_or("a version 1 token signed by hand did not verify")?;
+    assert!(claims.can_write);
+    assert_eq!(
+        verify_mcp_delegation_token(&token_for(2), "signing-key", now_ms),
+        None
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_inflated_body_reaches_the_route_with_its_own_length() -> TestResult {
+    let guard = GzipRequestBody::new(limit(1024));
+    let app = Router::new()
+        .route(
+            "/ingest",
+            post(|headers: HeaderMap, body: Bytes| async move {
+                let length = headers
+                    .get(header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("none")
+                    .to_string();
+                let encoding = headers.contains_key(header::CONTENT_ENCODING);
+                format!("{length} {encoding} {}", String::from_utf8_lossy(&body))
+            }),
+        )
+        .layer(from_fn(move |req, next| guard.handle(req, next)));
+    let response = app
+        .oneshot(
+            Request::post("/ingest")
+                .header(header::CONTENT_ENCODING, "gzip")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(gzip(b"{\"ok\":true}")?))?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1024).await?;
+    assert_eq!(&body[..], b"11 false {\"ok\":true}");
+    Ok(())
+}
+
+const BOUNDARY: &str = "XyZ";
+
+fn multipart_body(parts: &[&str]) -> Vec<u8> {
+    let mut body = String::new();
+    for part in parts {
+        body.push_str(&format!("--{BOUNDARY}\r\n{part}\r\n"));
+    }
+    body.push_str(&format!("--{BOUNDARY}--\r\n"));
+    body.into_bytes()
+}
+
+#[test]
+fn multipart_reads_the_parameters_and_headers_it_knows_and_passes_over_the_rest() -> TestResult {
+    let parser = MultipartFormData::new(MultipartLimits::default());
+    let body = multipart_body(&[
+        "Content-Disposition: form-data; name=\"title\"; flag; size=5\r\nContent-Transfer-Encoding: 8bit\r\n\r\nhello",
+        "Content-Disposition: form-data; name=\"upload\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nfile",
+    ]);
+    for content_type in [
+        format!("multipart/form-data; boundary={BOUNDARY}"),
+        format!("multipart/form-data; charset=utf-8; flag; boundary=\"\"; boundary={BOUNDARY}"),
+    ] {
+        let parsed = parser.parse(Some(&content_type), &body)?;
+        assert_eq!(
+            parsed.fields,
+            vec![MultipartField {
+                name: "title".to_string(),
+                value: "hello".to_string(),
+            }]
+        );
+        assert_eq!(parsed.files.len(), 1);
+        assert_eq!(parsed.files[0].file_name, "a.txt");
+        assert_eq!(parsed.files[0].content_type, "text/plain");
+        assert_eq!(&parsed.files[0].data[..], b"file");
+    }
+
+    let too_long = format!("multipart/form-data; boundary={}", "b".repeat(71));
+    assert_eq!(
+        parser.parse(Some(&too_long), &body),
+        Err(MultipartError::Malformed(
+            "Multipart: Boundary not found".to_string()
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn an_origin_on_a_custom_domain_is_compared_by_its_host() {
+    let with_origin = |origin: &'static str| {
+        let mut headers = HeaderMap::new();
+        headers.insert("origin", HeaderValue::from_static(origin));
+        headers
+    };
+    let host = Some("status.example.com");
+    assert!(!SameOriginRequest::is_foreign_page_request_to_host(
+        &with_origin("https://STATUS.example.com:8443"),
+        host
+    ));
+    assert!(SameOriginRequest::is_foreign_page_request_to_host(
+        &with_origin("https://other.example.com"),
+        host
+    ));
+    assert!(SameOriginRequest::is_foreign_page_request_to_host(
+        &with_origin("ftp://status.example.com"),
+        host
+    ));
+    assert!(SameOriginRequest::is_foreign_page_request_to_host(
+        &with_origin("https://status.example.com"),
+        None
+    ));
+}
+
+#[tokio::test]
+async fn every_path_of_the_dual_tier_counter_under_one_scope_type() -> TestResult {
+    let store = InMemoryRateLimitStore::new();
+    let fixed = |key: &str, limit: u64| FixedCounterSpec {
+        scope: "fixed",
+        key: key.to_string(),
+        limit,
+    };
+    let client = |limit: u64, network: Option<u64>| ClientCounterSpec {
+        scope: "client",
+        limit,
+        ipv6_network_limit: network,
+        key_prefix: "edge:rl:".to_string(),
+        window_index: 7,
+    };
+
+    // IPv4: the fixed counter refuses first, and says it is the first refusal.
+    let fixed_specs = [fixed("edge:fixed:7", 1)];
+    let client_specs = [client(5, None)];
+    assert_eq!(
+        count_client_request(&store, "198.51.100.1", 60, &fixed_specs, &client_specs).await?,
+        None
+    );
+    assert_eq!(
+        count_client_request(&store, "198.51.100.1", 60, &fixed_specs, &client_specs).await?,
+        Some(CounterRefusal {
+            scope: "fixed",
+            ipv6_network_64: None,
+            is_first_refusal_in_window: true,
+        })
+    );
+    assert_eq!(
+        count_client_request(&store, "198.51.100.1", 60, &fixed_specs, &client_specs).await?,
+        Some(CounterRefusal {
+            scope: "fixed",
+            ipv6_network_64: None,
+            is_first_refusal_in_window: false,
+        })
+    );
+    // With no fixed counter, the address counter refuses the third request.
+    let per_address_of_two = [client(2, None)];
+    for _ in 0..2 {
+        assert_eq!(
+            count_client_request(&store, "198.51.100.2", 60, &[], &per_address_of_two).await?,
+            None
+        );
+    }
+    assert_eq!(
+        count_client_request(&store, "198.51.100.2", 60, &[], &per_address_of_two).await?,
+        Some(CounterRefusal {
+            scope: "client",
+            ipv6_network_64: None,
+            is_first_refusal_in_window: true,
+        })
+    );
+
+    // IPv6: each address is within its limit; the /64 (default 10 x 1) refuses the 11th.
+    let per_address = [client(1, None)];
+    for host in 1..=10 {
+        assert_eq!(
+            count_client_request(
+                &store,
+                &format!("2001:db8:1:2::{host:x}"),
+                60,
+                &[],
+                &per_address
+            )
+            .await?,
+            None
+        );
+    }
+    let network_refusal = Some(CounterRefusal {
+        scope: "client",
+        ipv6_network_64: Some("2001:db8:1:2::/64".to_string()),
+        is_first_refusal_in_window: true,
+    });
+    assert_eq!(
+        count_client_request(&store, "2001:db8:1:2::b", 60, &[], &per_address).await?,
+        network_refusal
+    );
+    // From then on the /64 is refused before any address is counted.
+    assert_eq!(
+        count_client_request(&store, "2001:db8:1:2::c", 60, &[], &per_address).await?,
+        Some(CounterRefusal {
+            scope: "client",
+            ipv6_network_64: Some("2001:db8:1:2::/64".to_string()),
+            is_first_refusal_in_window: false,
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_distinct_set_whose_window_ended_starts_again() -> TestResult {
+    let clock = Arc::new(ManualClock::new(1_000_000));
+    let store = InMemoryRateLimitStore::with_clock(clock.clone());
+    let add = |value: &'static str| {
+        store.check_and_add_distinct("edge:set", None, Some(value), 1, 10, 60)
+    };
+    assert_eq!(add("a").await?, DistinctRefusal::Allowed);
+    assert_eq!(
+        add("b").await?,
+        DistinctRefusal::Address {
+            first_in_window: true
+        }
+    );
+    clock.advance_ms(61_000);
+    assert_eq!(add("c").await?, DistinctRefusal::Allowed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_mcp_oauth_middleware_bills_a_request_with_no_address_to_unknown() -> TestResult {
+    let limiter = Arc::new(McpOAuthRateLimit::new(
+        Arc::new(InMemoryRateLimitStore::new()),
+        McpOAuthRateLimitConfig::default(),
+    ));
+    let app = Router::new()
+        .route("/oauth/register", post(|| async { "registered" }))
+        .layer(from_fn(move |req, next| {
+            mcp_oauth_rate_limit_middleware(
+                limiter.clone(),
+                McpOAuthRateLimitBucket::Register,
+                ClientIpResolver::new(0),
+                req,
+                next,
+            )
+        }));
+    for _ in 0..60 {
+        let response = app
+            .clone()
+            .oneshot(Request::post("/oauth/register").body(Body::empty())?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let refused = app
+        .clone()
+        .oneshot(Request::post("/oauth/register").body(Body::empty())?)
+        .await?;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(refused.headers().contains_key(header::RETRY_AFTER));
+
+    // A request from an address of its own is billed to that address.
+    let mut from_peer = Request::post("/oauth/register").body(Body::empty())?;
+    from_peer
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([198, 51, 100, 7], 4000))));
+    assert_eq!(app.oneshot(from_peer).await?.status(), StatusCode::OK);
+    Ok(())
+}

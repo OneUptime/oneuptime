@@ -515,7 +515,14 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let reset_tok = fp["resetPasswordToken"].as_str().ok_or("reset tok")?;
+    assert_eq!(fp, json!({}));
+    // The token goes to the inbox only; the test reads it where the mail would.
+    let reset_tok = app
+        .store
+        .find_user_by_email("bob@example.com")
+        .await?
+        .and_then(|u| u.reset_password_token)
+        .ok_or("reset tok")?;
     let (st, _, _) = app
         .post_json(
             "/api/identity/reset-password",
@@ -533,7 +540,13 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let ml_tok = ml["magicLinkToken"].as_str().ok_or("magic link tok")?;
+    assert_eq!(ml, json!({}));
+    let ml_tok = app
+        .store
+        .find_user_by_email("bob@example.com")
+        .await?
+        .and_then(|u| u.magic_link_token)
+        .ok_or("magic link tok")?;
     let (st, _, ml_login) = app
         .post_json(
             "/api/identity/login-with-magic-link",
@@ -564,7 +577,13 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(su["emailVerificationRequired"], true);
-    let ver_tok = su["verificationToken"].as_str().ok_or("ver tok")?;
+    assert!(su.get("verificationToken").is_none());
+    let ver_tok = hosted_app
+        .store
+        .find_user_by_email("unverified@example.com")
+        .await?
+        .and_then(|u| u.email_verification_token)
+        .ok_or("ver tok")?;
     let (st, _, _) = hosted_app
         .post_json("/api/identity/verify-email", json!({"token": ver_tok}), &[])
         .await?;
@@ -631,7 +650,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     assert_eq!(st, StatusCode::OK);
 
     app.store
-        .seed_reseller("res-1", "partner", "ResellerPass1!", &app.secret)?;
+        .seed_reseller("res-1", "partner", "ResellerPass1!");
     let (st, _, res_auth) = app
         .post_json(
             "/api/identity/reseller/auth/res-1",
@@ -640,7 +659,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert!(res_auth["token"].is_string());
+    assert!(res_auth["access"].is_string());
 
     let (st, _, cert_bytes) = app
         .get_req("/api/identity/saml-signing-certificate", &[])
@@ -735,7 +754,7 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(ver_reg["backupCodes"].as_array().map(Vec::len), Some(8));
+    assert_eq!(ver_reg["backupCodes"].as_array().map(Vec::len), Some(10));
 
     // Security key sign-in options + verify-webauthn-auth (2FA with UV=0 allowed!)
     let (st, _, sk_opts) = app
@@ -922,6 +941,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
         is_enabled: true,
         sign_on_url: "https://idp.example.com/sso".to_string(),
         sign_out_url: Some("https://idp.example.com/slo".to_string()),
+        sign_out_of_identity_provider: true,
         issuer_url: "https://idp.example.com".to_string(),
         public_certificate_pem: idp_cert.clone(),
         default_team_ids: vec![team_id.clone()],
@@ -936,6 +956,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
         is_enabled: true,
         sign_on_url: "https://idp.example.com/sso".to_string(),
         sign_out_url: Some("https://idp.example.com/slo".to_string()),
+        sign_out_of_identity_provider: true,
         issuer_url: "https://idp.example.com".to_string(),
         public_certificate_pem: idp_cert.clone(),
         default_team_ids: vec![],
@@ -981,6 +1002,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
             is_enabled: true,
             sign_on_url: "https://idp.example.com/sso".to_string(),
             sign_out_url: None,
+            sign_out_of_identity_provider: false,
             issuer_url: "https://idp.example.com".to_string(),
             public_certificate_pem: idp_cert.clone(),
             default_team_ids: vec![],
@@ -1252,6 +1274,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
         is_enabled: true,
         sign_on_url: "https://idp.example.com/sso".to_string(),
         sign_out_url: None,
+        sign_out_of_identity_provider: false,
         issuer_url: "https://idp.example.com".to_string(),
         public_certificate_pem: idp_cert.clone(),
         default_team_ids: vec![team_id.clone()],
@@ -1677,10 +1700,21 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(sp_fp, json!({}));
+    let sp_reset_tok = app
+        .store
+        .find_private_user_by_email(
+            PrivateResourceKind::StatusPage,
+            &sp_id,
+            "priv-sp@example.com",
+        )
+        .await?
+        .and_then(|u| u.reset_password_token)
+        .ok_or("sp reset tok")?;
     let (st, _, _) = app
         .post_json(
             "/status-page/reset-password",
-            json!({"resetPasswordToken": sp_fp["resetPasswordToken"], "password": "NewPrivate2!"}),
+            json!({"resetPasswordToken": sp_reset_tok, "password": "NewPrivate2!"}),
             &[],
         )
         .await?;
@@ -1693,23 +1727,40 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(sp_ml, json!({}));
+    let sp_ml_tok = app
+        .store
+        .find_private_user_by_email(
+            PrivateResourceKind::StatusPage,
+            &sp_id,
+            "priv-sp@example.com",
+        )
+        .await?
+        .and_then(|u| u.magic_link_token)
+        .ok_or("sp magic link tok")?;
     let (st, _, _) = app
         .post_json(
             &format!("/status-page/login-with-magic-link/{sp_id}"),
-            json!({"token": sp_ml["magicLinkToken"]}),
+            json!({"token": sp_ml_tok}),
             &[],
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
 
     // Dashboard & Form private auth
-    for (prefix, res_id, email) in [
+    for (prefix, res_id, email, kind) in [
         (
             "/api/dashboard/private-user",
             &dash_id,
             "priv-dash@example.com",
+            PrivateResourceKind::Dashboard,
         ),
-        ("/api/form/private-user", &form_id, "priv-form@example.com"),
+        (
+            "/api/form/private-user",
+            &form_id,
+            "priv-form@example.com",
+            PrivateResourceKind::Form,
+        ),
     ] {
         let (st, _, methods) = app
             .post_json(
@@ -1755,10 +1806,17 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             )
             .await?;
         assert_eq!(st, StatusCode::OK);
+        assert_eq!(fp, json!({}));
+        let reset_tok = app
+            .store
+            .find_private_user_by_email(kind, res_id, email)
+            .await?
+            .and_then(|u| u.reset_password_token)
+            .ok_or("private reset tok")?;
         let (st, _, _) = app
             .post_json(
                 &format!("{prefix}/reset-password/{res_id}"),
-                json!({"resetPasswordToken": fp["resetPasswordToken"], "password": "NewPrivate3!"}),
+                json!({"resetPasswordToken": reset_tok, "password": "NewPrivate3!"}),
                 &[],
             )
             .await?;
@@ -1955,6 +2013,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         is_enabled: true,
         sign_on_url: "https://idp.example.com/sso".to_string(),
         sign_out_url: None,
+        sign_out_of_identity_provider: false,
         issuer_url: "https://idp.example.com".to_string(),
         public_certificate_pem: idp_cert.clone(),
         default_team_ids: vec![team_full.clone()],
@@ -2047,7 +2106,8 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         description: "".to_string(),
         is_enabled: true,
         sign_on_url: "https://idp-slo.example.com/sso".to_string(),
-        sign_out_url: None,
+        sign_out_url: Some("https://idp.example.com/slo".to_string()),
+        sign_out_of_identity_provider: true,
         issuer_url: "https://idp-slo.example.com".to_string(),
         public_certificate_pem: idp_slo_key.certificate_pem.clone(),
         default_team_ids: vec![],
@@ -2082,7 +2142,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::SEE_OTHER);
 
     // Global OIDC with mobile PKCE hand-off!
     let rng = SystemRandom::new();
@@ -2488,6 +2548,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         )
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Node answers every invitation SSO sign-in alike, a wrong token included.
     let (st, _, _) = app
         .post_json(
             "/api/identity/invitation-sso-sign-in",
@@ -2495,7 +2556,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(st, StatusCode::OK);
 
     // Invitation for an EXISTING user updates password & grants consent
     let inv_proj = Uuid::new_v4().to_string();
@@ -2514,6 +2575,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
+    // An account that exists already is never taken over by an invitation.
     let (st, _, _) = app
         .post_json(
             "/api/identity/sign-up-invitation",
@@ -2521,7 +2583,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // Unknown emails on forgot-password / send-magic-link, invalid reset/verify tokens
     let (st, _, _) = app
@@ -3017,6 +3079,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         is_enabled: false,
         sign_on_url: "https://idp.edge/sso".into(),
         sign_out_url: None,
+        sign_out_of_identity_provider: false,
         issuer_url: "https://idp.edge".into(),
         public_certificate_pem: idp_cert.clone(),
         default_team_ids: vec![],
@@ -3094,7 +3157,8 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         description: "".into(),
         is_enabled: true,
         sign_on_url: "https://idp.edge/sso".into(),
-        sign_out_url: None,
+        sign_out_url: Some("https://idp.example.com/slo".to_string()),
+        sign_out_of_identity_provider: true,
         issuer_url: "https://idp.edge".into(),
         public_certificate_pem: idp_cert.clone(),
         default_team_ids: vec![team_e.clone()],
@@ -3233,6 +3297,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         is_enabled: true,
         sign_on_url: "https://idp.edge/sso".into(),
         sign_out_url: None,
+        sign_out_of_identity_provider: false,
         issuer_url: "https://idp.edge".into(),
         public_certificate_pem: idp_cert.clone(),
         default_team_ids: vec![],
@@ -3272,6 +3337,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         is_enabled: true,
         sign_on_url: "https://idp.edge/sso".into(),
         sign_out_url: None,
+        sign_out_of_identity_provider: false,
         issuer_url: "https://idp.edge".into(),
         public_certificate_pem: idp_cert.clone(),
         default_team_ids: vec![],

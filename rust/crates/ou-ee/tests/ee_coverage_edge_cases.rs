@@ -43,6 +43,26 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+/// A marketplace that knows every token: each names the purchase of that id.
+#[derive(Debug)]
+struct EveryTokenResolves;
+
+#[async_trait::async_trait]
+impl ou_ee::marketplace::MarketplacePurchaseResolver for EveryTokenResolves {
+    async fn resolve(
+        &self,
+        _marketplace: ou_ee::marketplace::CloudMarketplaceKind,
+        token: &str,
+    ) -> Result<
+        ou_ee::marketplace::ResolvedMarketplacePurchase,
+        ou_ee::marketplace::MarketplaceTokenRefusal,
+    > {
+        Ok(ou_ee::marketplace::ResolvedMarketplacePurchase {
+            external_subscription_id: token.to_string(),
+        })
+    }
+}
+
 #[derive(Debug)]
 struct StubBillingProvider;
 
@@ -597,6 +617,7 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
         vercel_oidc_token: "vc".to_string(),
         vercel_webhook_secret: "ws".to_string(),
         require_two_factor_for_master_admins: false,
+        purchase_resolver: Arc::new(EveryTokenResolves),
         claims: RwLock::new(HashMap::new()),
         project_usage: RwLock::new(HashMap::new()),
         vercel_installations: RwLock::new(HashMap::new()),
@@ -653,7 +674,9 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
                     .uri("/marketplace/azure/webhook")
                     .header(header::AUTHORIZATION, "Bearer az")
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(r#"{"action":"Renew"}"#))?
+                    .body(Body::from(
+                        r#"{"id":"op-1","subscriptionId":"sub-1","action":"Renew"}"#
+                    ))?
             )
             .await?
             .status(),
@@ -1002,6 +1025,7 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
         Some(cm),
         scim_api,
         gov,
+        ou_ee::EeAuth::new(Arc::new(ou_base_api::InMemoryAuthResolver::default())),
     );
     assert!(cloud_mod.billing_provider().is_some());
     let jobs = cloud_mod.register_worker_jobs().await;

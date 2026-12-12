@@ -4,29 +4,42 @@
 
 use async_trait::async_trait;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Path as AxumPath, State};
+use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::Extension;
 use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, DistributedLock};
+use ou_config::EnvSource;
+use ou_security::{
+    build_rate_limit_response, count_client_request, sanitize_key_segment,
+    seconds_until_window_end, window_index_for, CacheRateLimitStore, ClientCounterSpec,
+    ClientIpResolver, RateLimitDecision, RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
+};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::convert::Infallible;
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 use thiserror::Error;
-use uuid::Uuid;
+
+use crate::caller::{with_callers, Caller, EeAuth};
 
 /// Hard upper bound on a compact Ed25519 license token (bytes).
 pub const LICENSE_TOKEN_MAX_LENGTH: usize = 4096;
+
+/// `alg` of the licenses issued before signed ones: recognised by its header
+/// alone and never verifiable offline (`LEGACY_LICENSE_TOKEN_ALGORITHM` in `LicenseToken.ts`).
+pub const LEGACY_LICENSE_TOKEN_ALGORITHM: &str = "HS256";
 
 /// Required JWS `iss` claim.
 pub const LICENSE_TOKEN_ISSUER: &str = "https://oneuptime.com";
@@ -61,6 +74,13 @@ pub const LICENSE_SNAPSHOT_REUSE_MS: i64 = 1_000;
 /// Maximum distinct instances allowed per license key on the license server.
 pub const MAX_INSTANCES_PER_LICENSE: usize = 100;
 
+/// Installations a license page link may issue offline tokens for on its own
+/// (`MAX_SELF_SERVED_OFFLINE_INSTALLATIONS`); another one takes a word with sales.
+pub const MAX_SELF_SERVED_OFFLINE_INSTALLATIONS: usize = 10;
+
+/// Activity recording the installation an offline token was issued for.
+const OFFLINE_TOKEN_ISSUED_ACTIVITY: &str = "OfflineTokenIssued:instance=";
+
 /// Forbidden JWS protected header parameters (immediate reject).
 pub const FORBIDDEN_JWS_HEADERS: &[&str] = &["crit", "jku", "jwk", "x5u", "x5c"];
 
@@ -75,9 +95,13 @@ pub enum LicenseError {
     /// Compact token exceeds maximum length or is malformed.
     #[error("malformed license token: {0}")]
     MalformedToken(String),
-    /// Header contains a forbidden parameter, wrong `alg`, or missing `kid`.
+    /// Header contains a forbidden parameter or no `kid`.
     #[error("invalid JWS header: {0}")]
     InvalidHeader(String),
+    /// Header's `alg` is not `EdDSA` (a legacy `HS256` license carries this, see
+    /// `LEGACY_LICENSE_TOKEN_ALGORITHM`).
+    #[error("unsupported license token algorithm: {0}")]
+    UnsupportedAlgorithm(String),
     /// Trusted key configuration is invalid (private key supplied or thumbprint mismatch).
     #[error("invalid trusted public key: {0}")]
     InvalidTrustedKey(String),
@@ -208,6 +232,29 @@ pub fn gated_feature_for_table(table_name: &str) -> Option<EnterpriseFeature> {
     }
 }
 
+/// The resource tables whose telemetry retention can be overridden
+/// (`TELEMETRY_RETENTION_RESOURCE_TABLE_NAMES` in `EnterpriseEdition.ts`). Other
+/// tables with a retention column, such as `TelemetryUsageBilling`, are not gated.
+const TELEMETRY_RETENTION_RESOURCE_TABLE_NAMES: &[&str] = &[
+    "Service",
+    "Host",
+    "DockerHost",
+    "PodmanHost",
+    "DockerSwarmCluster",
+    "KubernetesCluster",
+    "ProxmoxCluster",
+    "OpenStackCloud",
+    "CephCluster",
+    "StorageArray",
+    "VMwareVCenter",
+    "XcpNgPool",
+    "IoTFleet",
+    "CloudResource",
+    "ServerlessFunction",
+    "DatabaseServer",
+    "RumApplication",
+];
+
 /// Returns the required `EnterpriseFeature` if setting a non-null/non-empty value on
 /// `(table_name, column_name)` requires an Enterprise feature. Clearing a column is ALWAYS allowed.
 pub fn gated_feature_for_column(
@@ -219,9 +266,12 @@ pub fn gated_feature_for_column(
         return None;
     }
     match (table_name, column_name) {
-        ("Project", "telemetryRetentionConfig")
-        | (_, "retainTelemetryDataForDays")
-        | (_, "telemetryRetentionConfig") => Some(EnterpriseFeature::TelemetryRetention),
+        ("Project", "telemetryRetentionConfig") => Some(EnterpriseFeature::TelemetryRetention),
+        (table, "retainTelemetryDataForDays" | "telemetryRetentionConfig")
+            if TELEMETRY_RETENTION_RESOURCE_TABLE_NAMES.contains(&table) =>
+        {
+            Some(EnterpriseFeature::TelemetryRetention)
+        }
         ("StatusPage" | "Dashboard" | "Form", "ipWhitelist") => {
             Some(EnterpriseFeature::IpAllowlists)
         }
@@ -306,6 +356,11 @@ pub fn encode_ed25519_spki_pem(raw_pub: &[u8; 32]) -> String {
 /// Computes the RFC 7638 JWK SHA-256 base64url thumbprint of an Ed25519 public key:
 /// `base64url(SHA-256({"crv":"Ed25519","kty":"OKP","x":"<b64url_32bytes>"}))`.
 pub fn compute_ed25519_jwk_thumbprint(raw_pub: &[u8; 32]) -> String {
+    jwk_thumbprint(raw_pub)
+}
+
+/// `compute_ed25519_jwk_thumbprint` over the raw key as a key pair hands it out.
+fn jwk_thumbprint(raw_pub: &[u8]) -> String {
     let x = BASE64_URL.encode(raw_pub);
     let canonical_jwk = format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#);
     let digest = Sha256::digest(canonical_jwk.as_bytes());
@@ -409,27 +464,36 @@ pub struct LicenseTokenClaims {
     pub can_be_white_labelled: Option<bool>,
 }
 
-/// Decodes a canonical unpadded base64url segment, verifying strict byte-for-byte
-/// re-encoding equality to reject non-canonical trailing bits.
-fn decode_canonical_base64url(segment: &str, label: &str) -> Result<Vec<u8>, LicenseError> {
-    if segment.is_empty()
-        || !segment
+/// Whether `segment` is non-empty unpadded base64url (`BASE64URL_SEGMENT` in `LicenseToken.ts`).
+fn is_base64url_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Err(LicenseError::MalformedToken(format!(
-            "invalid base64url characters in {label}"
-        )));
-    }
-    let decoded = BASE64_URL
+}
+
+/// Decodes a segment `is_base64url_segment` accepted. Only the canonical
+/// encoding decodes: the `URL_SAFE_NO_PAD` engine refuses padding and a last
+/// character carrying stray trailing bits, so no other spelling of the same
+/// bytes gets through.
+fn decode_canonical_base64url(segment: &str, label: &str) -> Result<Vec<u8>, LicenseError> {
+    BASE64_URL
         .decode(segment.as_bytes())
-        .map_err(|e| LicenseError::MalformedToken(format!("base64url decode {label}: {e}")))?;
-    if BASE64_URL.encode(&decoded) != segment {
-        return Err(LicenseError::MalformedToken(format!(
-            "non-canonical base64url encoding in {label}"
-        )));
+        .map_err(|e| LicenseError::MalformedToken(format!("base64url decode {label}: {e}")))
+}
+
+/// Decodes a canonical segment holding a JSON object (`LicenseToken.decodeJsonSegment`).
+fn decode_json_object_segment(
+    segment: &str,
+    label: &str,
+) -> Result<serde_json::Map<String, serde_json::Value>, LicenseError> {
+    let bytes = decode_canonical_base64url(segment, label)?;
+    match serde_json::from_slice(&bytes) {
+        Ok(serde_json::Value::Object(object)) => Ok(object),
+        _ => Err(LicenseError::MalformedToken(format!(
+            "{label} is not a JSON object"
+        ))),
     }
-    Ok(decoded)
 }
 
 /// Strictly parses and cryptographically verifies an Ed25519 compact JWS license token.
@@ -450,40 +514,30 @@ pub fn verify_license_token(
             LICENSE_TOKEN_MAX_LENGTH
         )));
     }
-    let mut parts = token.split('.');
-    let Some(hdr_b64) = parts.next() else {
-        return Err(LicenseError::MalformedToken("missing header".to_string()));
-    };
-    let Some(pay_b64) = parts.next() else {
-        return Err(LicenseError::MalformedToken("missing payload".to_string()));
-    };
-    let Some(sig_b64) = parts.next() else {
-        return Err(LicenseError::MalformedToken(
-            "missing signature".to_string(),
-        ));
-    };
-    if parts.next().is_some() {
+    let segments: Vec<&str> = token.split('.').collect();
+    let [hdr_b64, pay_b64, sig_b64] = segments.as_slice() else {
         return Err(LicenseError::MalformedToken(
             "expected exactly 3 JWS segments".to_string(),
         ));
+    };
+    if !segments.iter().all(|segment| is_base64url_segment(segment)) {
+        return Err(LicenseError::MalformedToken(
+            "every segment must be non-empty base64url".to_string(),
+        ));
     }
 
-    let hdr_bytes = decode_canonical_base64url(hdr_b64, "header")?;
-    let pay_bytes = decode_canonical_base64url(pay_b64, "payload")?;
-    let sig_bytes = decode_canonical_base64url(sig_b64, "signature")?;
-    if sig_bytes.len() != 64 {
-        return Err(LicenseError::MalformedToken(format!(
-            "expected 64-byte Ed25519 signature, got {}",
-            sig_bytes.len()
-        )));
+    // The header alone decides whether this is a license this build can
+    // verify at all: a legacy HS256 one is recognised before anything else
+    // about it is judged (`LicenseToken.decodeHeader`).
+    let hdr_obj = decode_json_object_segment(hdr_b64, "header")?;
+    let Some(alg) = hdr_obj.get("alg").and_then(|v| v.as_str()) else {
+        return Err(LicenseError::MalformedToken(
+            "header has no string alg".to_string(),
+        ));
+    };
+    if alg != "EdDSA" {
+        return Err(LicenseError::UnsupportedAlgorithm(alg.to_string()));
     }
-
-    let hdr_json: serde_json::Value = serde_json::from_slice(&hdr_bytes)
-        .map_err(|e| LicenseError::InvalidHeader(format!("header JSON parse: {e}")))?;
-    let hdr_obj = hdr_json
-        .as_object()
-        .ok_or_else(|| LicenseError::InvalidHeader("header must be a JSON object".to_string()))?;
-
     for &forbidden in FORBIDDEN_JWS_HEADERS {
         if hdr_obj.contains_key(forbidden) {
             return Err(LicenseError::InvalidHeader(format!(
@@ -491,17 +545,19 @@ pub fn verify_license_token(
             )));
         }
     }
-    if hdr_obj.get("alg").and_then(|v| v.as_str()) != Some("EdDSA") {
-        return Err(LicenseError::InvalidHeader(
-            "JWS alg must be EdDSA".to_string(),
-        ));
-    }
     let kid = hdr_obj
         .get("kid")
         .and_then(|v| v.as_str())
-        .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| LicenseError::InvalidHeader("missing non-empty kid".to_string()))?;
+    let pay_obj = decode_json_object_segment(pay_b64, "payload")?;
+    let sig_bytes = decode_canonical_base64url(sig_b64, "signature")?;
+    if sig_bytes.len() != 64 {
+        return Err(LicenseError::MalformedToken(format!(
+            "expected 64-byte Ed25519 signature, got {}",
+            sig_bytes.len()
+        )));
+    }
 
     let pub_key = key_ring
         .get(kid)
@@ -511,12 +567,6 @@ pub fn verify_license_token(
     UnparsedPublicKey::new(&ED25519, pub_key.as_slice())
         .verify(signing_input.as_bytes(), &sig_bytes)
         .map_err(|_| LicenseError::InvalidSignature)?;
-
-    let pay_json: serde_json::Value = serde_json::from_slice(&pay_bytes)
-        .map_err(|e| LicenseError::InvalidClaims(format!("payload JSON parse: {e}")))?;
-    let pay_obj = pay_json
-        .as_object()
-        .ok_or_else(|| LicenseError::InvalidClaims("payload must be a JSON object".to_string()))?;
 
     let iss = pay_obj
         .get("iss")
@@ -532,16 +582,17 @@ pub fn verify_license_token(
     if aud != LICENSE_TOKEN_AUDIENCE {
         return Err(LicenseError::InvalidClaims(format!("unexpected aud {aud}")));
     }
+    // The claims as `LicenseToken.validateClaims` judges them.
     let sub = pay_obj
         .get("sub")
         .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| LicenseError::InvalidClaims("missing non-empty sub".to_string()))?
         .to_string();
     let license_key = pay_obj
         .get("licenseKey")
         .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| LicenseError::InvalidClaims("missing non-empty licenseKey".to_string()))?
         .to_string();
     let company_name = pay_obj
@@ -549,20 +600,20 @@ pub fn verify_license_token(
         .and_then(|v| v.as_str())
         .ok_or_else(|| LicenseError::InvalidClaims("missing companyName".to_string()))?
         .to_string();
+    // Required, null meaning no limit. A fractional limit is a valid claim,
+    // but no seat limit is enforced from it (`parseUserLimit` wants a whole number).
     let user_limit = match pay_obj.get("userLimit") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::Number(n)) => {
-            if let Some(u) = n.as_u64() {
-                Some(u)
-            } else {
-                return Err(LicenseError::InvalidClaims(
-                    "userLimit must be a non-negative integer or null".to_string(),
-                ));
-            }
+        Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Number(n)) if n.as_f64().is_some_and(|limit| limit >= 0.0) => {
+            n.as_u64().or_else(|| {
+                n.as_f64()
+                    .filter(|limit| limit.fract() == 0.0)
+                    .map(|limit| limit as u64)
+            })
         }
         _ => {
             return Err(LicenseError::InvalidClaims(
-                "userLimit must be a non-negative integer or null".to_string(),
+                "userLimit must be a non-negative number or null".to_string(),
             ));
         }
     };
@@ -581,14 +632,18 @@ pub fn verify_license_token(
                 .ok_or_else(|| LicenseError::InvalidClaims("feature must be string".to_string()))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // Unlike Node, which takes any finite number, exp (and the informational
+    // iat) must be whole seconds: LicenseTokenClaims carries them as integers,
+    // and every license server writes them so (`toSeconds` in LicenseSigner.ts).
     let exp = pay_obj
         .get("exp")
         .and_then(|v| v.as_i64())
         .ok_or_else(|| LicenseError::InvalidClaims("missing integer exp".to_string()))?;
     let iat = pay_obj.get("iat").and_then(|v| v.as_i64());
+    // Absent means unbound; anything present must be a non-empty string (null too).
     let instance_id = match pay_obj.get("instanceId") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+        None => None,
+        Some(serde_json::Value::String(s)) if !s.is_empty() => Some(s.clone()),
         _ => {
             return Err(LicenseError::InvalidClaims(
                 "instanceId must be a non-empty string if present".to_string(),
@@ -632,34 +687,40 @@ pub fn verify_license_token(
     ))
 }
 
-/// Signs and issues a compact Ed25519 JWS license token using `key_pair`.
+/// Signs and issues a compact Ed25519 JWS license token using `key_pair`,
+/// returning its `kid` and the token.
 /// Omits `canBeWhiteLabelled` unless literal `true` so standard tokens never mention it.
 pub fn issue_license_token(
     key_pair: &Ed25519KeyPair,
-    mut claims: LicenseTokenClaims,
+    claims: LicenseTokenClaims,
 ) -> Result<(String, String), LicenseError> {
+    Ok(sign_license_token(key_pair, claims))
+}
+
+/// `issue_license_token`, which cannot fail: an Ed25519 key pair's public key
+/// is its 32 raw bytes, and a header and claims of plain strings, numbers and
+/// booleans always serialise.
+fn sign_license_token(
+    key_pair: &Ed25519KeyPair,
+    mut claims: LicenseTokenClaims,
+) -> (String, String) {
     if claims.can_be_white_labelled != Some(true) {
         claims.can_be_white_labelled = None;
     }
-    let pub_bytes: [u8; 32] =
-        key_pair.public_key().as_ref().try_into().map_err(|_| {
-            LicenseError::Signing("unexpected Ed25519 public key length".to_string())
-        })?;
-    let kid = compute_ed25519_jwk_thumbprint(&pub_bytes);
-
+    let kid = jwk_thumbprint(key_pair.public_key().as_ref());
     let header = serde_json::json!({
         "alg": "EdDSA",
         "typ": "JWT",
         "kid": kid
     });
-    let hdr_b64 = BASE64_URL
-        .encode(serde_json::to_vec(&header).map_err(|e| LicenseError::Signing(e.to_string()))?);
-    let pay_b64 = BASE64_URL
-        .encode(serde_json::to_vec(&claims).map_err(|e| LicenseError::Signing(e.to_string()))?);
-    let signing_input = format!("{hdr_b64}.{pay_b64}");
+    let signing_input = format!(
+        "{}.{}",
+        BASE64_URL.encode(header.to_string()),
+        BASE64_URL.encode(serde_json::json!(claims).to_string())
+    );
     let sig = key_pair.sign(signing_input.as_bytes());
     let sig_b64 = BASE64_URL.encode(sig.as_ref());
-    Ok((kid, format!("{signing_input}.{sig_b64}")))
+    (kid, format!("{signing_input}.{sig_b64}"))
 }
 
 // ============================================================================
@@ -686,7 +747,8 @@ pub enum LicenseTokenSource {
 pub enum LicenseVerification {
     /// Cryptographically verified by a trusted Ed25519 public key.
     Verified,
-    /// Legacy unverified token accepted via `ACCEPT_UNVERIFIED_LEGACY_LICENSES`.
+    /// A token this build cannot verify (legacy `HS256`, or a key it does not know):
+    /// usable only from the database with `ACCEPT_UNVERIFIED_LEGACY_LICENSES`.
     UnverifiedLegacy,
     /// Cryptographically unverified / rejected / absent.
     None,
@@ -711,12 +773,16 @@ pub enum LicenseStatus {
 }
 
 impl LicenseStatus {
-    /// Numeric ranking for comparing a token license against a marketplace license.
+    /// Rank for choosing between a token license and a marketplace license
+    /// (`STATUS_RANK` in `LicenseRanking.ts`). The trial ranks as the grace it
+    /// is in Node (`grace`, `graceReason` `"unlicensed"`). `Missing` ranks below
+    /// `Invalid`, where Node has it above: a marketplace snapshot is `Missing`
+    /// exactly where `MarketplaceLicense.classify` finds no license at all,
+    /// which must never replace the token's.
     pub fn rank(self) -> u8 {
         match self {
-            Self::Valid => 5,
-            Self::Grace => 4,
-            Self::Trial => 3,
+            Self::Valid => 4,
+            Self::Grace | Self::Trial => 3,
             Self::Expired => 2,
             Self::Invalid => 1,
             Self::Missing => 0,
@@ -746,8 +812,8 @@ pub struct LicenseInputs {
     pub db_legacy_company_name: Option<String>,
     /// Stored legacy DB user limit.
     pub db_legacy_user_limit: Option<u64>,
-    /// Stored legacy DB features.
-    pub db_legacy_features: Vec<String>,
+    /// Stored legacy DB evaluation flag (`GlobalConfig.enterpriseLicenseIsEvaluation`).
+    pub db_legacy_is_evaluation: bool,
     /// Timestamp when Enterprise Edition was first observed (for 14d trial).
     pub enterprise_edition_first_seen_at: Option<DateTime<Utc>>,
     /// Whether `ACCEPT_UNVERIFIED_LEGACY_LICENSES=true` (ignored for declarative env/file!).
@@ -815,17 +881,33 @@ impl LicenseSnapshot {
     }
 }
 
+/// Whitespace as JavaScript's `\s` and `String.prototype.trim` know it: Unicode
+/// white space except U+0085, plus the byte order mark U+FEFF a token file
+/// saved by a Windows editor starts with.
+fn is_js_whitespace(c: char) -> bool {
+    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+}
+
+/// A declared token with every whitespace character removed (`normalizeToken`).
+fn strip_js_whitespace(value: &str) -> String {
+    value.chars().filter(|&c| !is_js_whitespace(c)).collect()
+}
+
 /// Resolves the highest-precedence token source (`File` > `Env` > `Database` > `None`).
-/// Strips all whitespace from file contents; never logs raw token bytes.
+/// A declared token (file or env) loses all its whitespace, as
+/// `readDeclarativeLicenseToken` does; a stored one is only trimmed, as
+/// `LicenseInputsUtil.fromGlobalConfig` does. Never logs raw token bytes.
 pub fn resolve_token_from_inputs(
     inputs: &LicenseInputs,
 ) -> Result<(LicenseTokenSource, Option<String>), &'static str> {
     if let Some(ref path_str) = inputs.token_file_path {
-        let trimmed_path = path_str.trim();
+        let trimmed_path = path_str.trim_matches(is_js_whitespace);
         if !trimmed_path.is_empty() {
-            let content = std::fs::read_to_string(Path::new(trimmed_path))
-                .map_err(|_| "declarative-read-error")?;
-            let stripped: String = content.chars().filter(|c| !c.is_whitespace()).collect();
+            // Read as `readFileSync(path, "utf8")` reads: bytes that are not
+            // UTF-8 become U+FFFD rather than a read error.
+            let content =
+                std::fs::read(Path::new(trimmed_path)).map_err(|_| "declarative-read-error")?;
+            let stripped = strip_js_whitespace(&String::from_utf8_lossy(&content));
             if stripped.is_empty() {
                 return Err("declarative-read-error");
             }
@@ -833,43 +915,83 @@ pub fn resolve_token_from_inputs(
         }
     }
     if let Some(ref env_tok) = inputs.env_token {
-        let stripped: String = env_tok.chars().filter(|c| !c.is_whitespace()).collect();
+        let stripped = strip_js_whitespace(env_tok);
         if !stripped.is_empty() {
             return Ok((LicenseTokenSource::Env, Some(stripped)));
         }
     }
     if let Some(ref db_tok) = inputs.db_token {
-        let stripped: String = db_tok.chars().filter(|c| !c.is_whitespace()).collect();
-        if !stripped.is_empty() {
-            return Ok((LicenseTokenSource::Database, Some(stripped)));
+        let trimmed = db_tok.trim_matches(is_js_whitespace);
+        if !trimmed.is_empty() {
+            return Ok((LicenseTokenSource::Database, Some(trimmed.to_string())));
         }
     }
     Ok((LicenseTokenSource::None, None))
 }
 
+/// The first instant after `now` at which classifying the same inputs could
+/// give another verdict, capped at `LICENSE_SNAPSHOT_REUSE_MS` from now: a
+/// license is valid until `expires_at` and in grace up to and including
+/// `grace_ends_at` (`getSnapshotReusableUntilInMs`).
 fn compute_snapshot_valid_until_ms(
     now: DateTime<Utc>,
     expires_at: Option<DateTime<Utc>>,
     grace_ends_at: Option<DateTime<Utc>>,
 ) -> i64 {
     let now_ms = now.timestamp_millis();
-    let mut ceiling = now_ms.saturating_add(LICENSE_SNAPSHOT_REUSE_MS);
-    if let Some(exp) = expires_at {
-        let exp_ms = exp.timestamp_millis();
-        if exp_ms >= now_ms {
-            ceiling = ceiling.min(exp_ms.saturating_add(1));
-        }
-    }
-    if let Some(grace) = grace_ends_at {
-        let grace_ms = grace.timestamp_millis();
-        if grace_ms >= now_ms {
-            ceiling = ceiling.min(grace_ms.saturating_add(1));
-        }
-    }
-    ceiling
+    [
+        expires_at.map(|exp| exp.timestamp_millis()),
+        grace_ends_at.map(|grace| grace.timestamp_millis().saturating_add(1)),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|&boundary| boundary > now_ms)
+    .fold(now_ms.saturating_add(LICENSE_SNAPSHOT_REUSE_MS), i64::min)
 }
 
-/// Evaluates a point-in-time `LicenseSnapshot` from `inputs` at instant `now`.
+/// `judgeExpiry`: valid while `now < expires_at`, in grace up to and including
+/// `GRACE_PERIOD_DAYS` after it, expired after that. A grace end past the end
+/// of time is none, and a license expiring there is still valid.
+fn judge_expiry(
+    expires_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> (LicenseStatus, Option<DateTime<Utc>>) {
+    let grace_ends_at = expires_at.checked_add_signed(ChronoDuration::days(GRACE_PERIOD_DAYS));
+    let status = if now < expires_at {
+        LicenseStatus::Valid
+    } else if grace_ends_at.is_some_and(|grace| now <= grace) {
+        LicenseStatus::Grace
+    } else {
+        LicenseStatus::Expired
+    };
+    (status, grace_ends_at)
+}
+
+/// An `Invalid` snapshot naming why, in `LicenseToken.ts`'s reason codes.
+fn invalid_snapshot(
+    source: LicenseTokenSource,
+    reason: &str,
+    verification: LicenseVerification,
+    now: DateTime<Utc>,
+) -> LicenseSnapshot {
+    LicenseSnapshot {
+        status: LicenseStatus::Invalid,
+        verification,
+        source,
+        reason: Some(reason.to_string()),
+        company_name: None,
+        user_limit: None,
+        is_evaluation: false,
+        features: BTreeSet::new(),
+        expires_at: None,
+        grace_ends_at: None,
+        can_be_white_labelled: false,
+        valid_until_ms: now.timestamp_millis() + LICENSE_SNAPSHOT_REUSE_MS,
+    }
+}
+
+/// Evaluates a point-in-time `LicenseSnapshot` from `inputs` at instant `now`
+/// (`classifyLicenseToken` and `LicenseInputsUtil.classify`).
 pub fn classify_license(
     inputs: &LicenseInputs,
     key_ring: &TrustedLicenseKeyRing,
@@ -878,20 +1000,12 @@ pub fn classify_license(
     let (source, token_opt) = match resolve_token_from_inputs(inputs) {
         Ok(pair) => pair,
         Err(reason) => {
-            return LicenseSnapshot {
-                status: LicenseStatus::Invalid,
-                verification: LicenseVerification::None,
-                source: LicenseTokenSource::File,
-                reason: Some(reason.to_string()),
-                company_name: None,
-                user_limit: None,
-                is_evaluation: false,
-                features: BTreeSet::new(),
-                expires_at: None,
-                grace_ends_at: None,
-                can_be_white_labelled: false,
-                valid_until_ms: now.timestamp_millis() + LICENSE_SNAPSHOT_REUSE_MS,
-            };
+            return invalid_snapshot(
+                LicenseTokenSource::File,
+                reason,
+                LicenseVerification::None,
+                now,
+            );
         }
     };
 
@@ -905,41 +1019,26 @@ pub fn classify_license(
         Ok((_kid, claims)) => {
             // Declarative sources (env/file) MUST carry a verified instanceId binding!
             if is_declarative && claims.instance_id.is_none() {
-                return LicenseSnapshot {
-                    status: LicenseStatus::Invalid,
-                    verification: LicenseVerification::None,
+                return invalid_snapshot(
                     source,
-                    reason: Some("instance-mismatch".to_string()),
-                    company_name: None,
-                    user_limit: None,
-                    is_evaluation: false,
-                    features: BTreeSet::new(),
-                    expires_at: None,
-                    grace_ends_at: None,
-                    can_be_white_labelled: false,
-                    valid_until_ms: now.timestamp_millis() + LICENSE_SNAPSHOT_REUSE_MS,
-                };
+                    "instance-mismatch",
+                    LicenseVerification::Verified,
+                    now,
+                );
             }
 
-            let expires_at = Utc
-                .timestamp_opt(claims.exp, 0)
-                .single()
-                .unwrap_or(now - ChronoDuration::seconds(1));
-            let grace_ends_at = expires_at + ChronoDuration::days(GRACE_PERIOD_DAYS);
-            let status = if now <= expires_at {
-                LicenseStatus::Valid
-            } else if now <= grace_ends_at {
-                LicenseStatus::Grace
-            } else {
-                LicenseStatus::Expired
+            let expires_at = Utc.timestamp_opt(claims.exp, 0).single();
+            let (status, grace_ends_at) = match expires_at {
+                Some(expires_at) => judge_expiry(expires_at, now),
+                // Past the end of time, as `new Date(exp * 1000)` is: expired.
+                None => (LicenseStatus::Expired, None),
             };
             let features: BTreeSet<EnterpriseFeature> = claims
                 .features
                 .iter()
                 .filter_map(|s| EnterpriseFeature::parse(s))
                 .collect();
-            let valid_until_ms =
-                compute_snapshot_valid_until_ms(now, Some(expires_at), Some(grace_ends_at));
+            let valid_until_ms = compute_snapshot_valid_until_ms(now, expires_at, grace_ends_at);
 
             LicenseSnapshot {
                 status,
@@ -950,88 +1049,93 @@ pub fn classify_license(
                 user_limit: claims.user_limit,
                 is_evaluation: claims.is_evaluation,
                 features,
-                expires_at: Some(expires_at),
-                grace_ends_at: Some(grace_ends_at),
+                expires_at,
+                grace_ends_at,
                 can_be_white_labelled: claims.can_be_white_labelled == Some(true),
                 valid_until_ms,
             }
         }
-        Err(LicenseError::InstanceMismatch) => LicenseSnapshot {
-            status: LicenseStatus::Invalid,
-            verification: LicenseVerification::None,
-            source,
-            reason: Some("instance-mismatch".to_string()),
-            company_name: None,
-            user_limit: None,
-            is_evaluation: false,
-            features: BTreeSet::new(),
-            expires_at: None,
-            grace_ends_at: None,
-            can_be_white_labelled: false,
-            valid_until_ms: now.timestamp_millis() + LICENSE_SNAPSHOT_REUSE_MS,
-        },
-        Err(err) => {
-            // Legacy unverified acceptance applies ONLY to DB tokens when explicitly enabled.
-            if !is_declarative
-                && inputs.accept_unverified_legacy
-                && matches!(
-                    err,
-                    LicenseError::UnknownKeyId(_) | LicenseError::InvalidHeader(_)
-                )
-            {
-                if let Some(legacy_exp) = inputs.db_legacy_expires_at {
-                    let grace_ends_at = legacy_exp + ChronoDuration::days(GRACE_PERIOD_DAYS);
-                    let status = if now <= legacy_exp {
-                        LicenseStatus::Valid
-                    } else if now <= grace_ends_at {
-                        LicenseStatus::Grace
-                    } else {
-                        LicenseStatus::Expired
-                    };
-                    let features: BTreeSet<EnterpriseFeature> = inputs
-                        .db_legacy_features
-                        .iter()
-                        .filter_map(|s| EnterpriseFeature::parse(s))
-                        .collect();
-                    let valid_until_ms =
-                        compute_snapshot_valid_until_ms(now, Some(legacy_exp), Some(grace_ends_at));
-                    return LicenseSnapshot {
-                        status,
-                        verification: LicenseVerification::UnverifiedLegacy,
-                        source,
-                        reason: Some("unverified-legacy-accepted".to_string()),
-                        company_name: inputs.db_legacy_company_name.clone(),
-                        user_limit: inputs.db_legacy_user_limit,
-                        is_evaluation: false,
-                        features,
-                        expires_at: Some(legacy_exp),
-                        grace_ends_at: Some(grace_ends_at),
-                        can_be_white_labelled: false,
-                        valid_until_ms,
-                    };
-                }
-                return classify_trial_or_missing(
-                    inputs,
-                    now,
-                    Some("unverified-without-expiry-unlicensed".to_string()),
-                );
-            }
-
-            LicenseSnapshot {
-                status: LicenseStatus::Invalid,
-                verification: LicenseVerification::None,
-                source,
-                reason: Some(err.to_string()),
-                company_name: None,
-                user_limit: None,
-                is_evaluation: false,
-                features: BTreeSet::new(),
-                expires_at: None,
-                grace_ends_at: None,
-                can_be_white_labelled: false,
-                valid_until_ms: now.timestamp_millis() + LICENSE_SNAPSHOT_REUSE_MS,
-            }
+        // A token this build cannot verify: a legacy HS256 license, recognised
+        // by its header alone, or an EdDSA one signed by a key it does not know.
+        Err(LicenseError::UnknownKeyId(_)) => {
+            classify_unverified(inputs, source, is_declarative, now)
         }
+        Err(LicenseError::UnsupportedAlgorithm(alg)) if alg == LEGACY_LICENSE_TOKEN_ALGORITHM => {
+            classify_unverified(inputs, source, is_declarative, now)
+        }
+        Err(LicenseError::UnsupportedAlgorithm(_)) => invalid_snapshot(
+            source,
+            "unsupported-algorithm",
+            LicenseVerification::None,
+            now,
+        ),
+        Err(LicenseError::InvalidSignature) => {
+            invalid_snapshot(source, "bad-signature", LicenseVerification::Verified, now)
+        }
+        Err(LicenseError::InvalidClaims(_)) => {
+            invalid_snapshot(source, "bad-claims", LicenseVerification::Verified, now)
+        }
+        Err(LicenseError::InstanceMismatch) => invalid_snapshot(
+            source,
+            "instance-mismatch",
+            LicenseVerification::Verified,
+            now,
+        ),
+        Err(_) => invalid_snapshot(source, "malformed", LicenseVerification::None, now),
+    }
+}
+
+/// A token this build cannot verify (`classifyUnverified`): accepted only from
+/// the database and only with `ACCEPT_UNVERIFIED_LEGACY_LICENSES`, judged by
+/// the stored expiry.
+fn classify_unverified(
+    inputs: &LicenseInputs,
+    source: LicenseTokenSource,
+    is_declarative: bool,
+    now: DateTime<Utc>,
+) -> LicenseSnapshot {
+    if is_declarative || !inputs.accept_unverified_legacy {
+        return invalid_snapshot(
+            source,
+            "unverified-not-accepted",
+            LicenseVerification::UnverifiedLegacy,
+            now,
+        );
+    }
+    let Some(legacy_exp) = inputs.db_legacy_expires_at else {
+        // No stored expiry is this product's bookkeeping failing, not an
+        // entitlement ending: the unlicensed trial and lapse, still describing
+        // the license that is installed, but never enforcing its seat limit
+        // (`classifyUnverifiedWithoutExpiry`).
+        return LicenseSnapshot {
+            verification: LicenseVerification::UnverifiedLegacy,
+            source,
+            company_name: inputs.db_legacy_company_name.clone(),
+            is_evaluation: inputs.db_legacy_is_evaluation,
+            ..classify_trial_or_missing(
+                inputs,
+                now,
+                Some("unverified-without-expiry-unlicensed".to_string()),
+            )
+        };
+    };
+    let (status, grace_ends_at) = judge_expiry(legacy_exp, now);
+    let valid_until_ms = compute_snapshot_valid_until_ms(now, Some(legacy_exp), grace_ends_at);
+    LicenseSnapshot {
+        status,
+        verification: LicenseVerification::UnverifiedLegacy,
+        source,
+        reason: Some("unverified".to_string()),
+        company_name: inputs.db_legacy_company_name.clone(),
+        user_limit: inputs.db_legacy_user_limit,
+        is_evaluation: inputs.db_legacy_is_evaluation,
+        // Nothing unverified can name features, so a license accepted
+        // unverified grants them all, as Node's does.
+        features: BTreeSet::from([EnterpriseFeature::All]),
+        expires_at: Some(legacy_exp),
+        grace_ends_at,
+        can_be_white_labelled: false,
+        valid_until_ms,
     }
 }
 
@@ -1052,16 +1156,14 @@ fn classify_trial_or_missing(
                 reason,
                 company_name: None,
                 user_limit: None,
-                is_evaluation: true,
+                // A trial is no license at all, let alone an evaluation one.
+                is_evaluation: false,
                 features,
-                expires_at: Some(trial_ends),
+                // The trial has no expiry, only its end (Node's `graceEndsAt`).
+                expires_at: None,
                 grace_ends_at: Some(trial_ends),
                 can_be_white_labelled: false,
-                valid_until_ms: compute_snapshot_valid_until_ms(
-                    now,
-                    Some(trial_ends),
-                    Some(trial_ends),
-                ),
+                valid_until_ms: compute_snapshot_valid_until_ms(now, None, Some(trial_ends)),
             };
         }
         return LicenseSnapshot {
@@ -1294,18 +1396,44 @@ impl LicenseProvider {
     }
 }
 
-/// Compares a signed token license against a self-hosted marketplace license:
-/// marketplace wins **only** if strictly higher rank (ties keep the signed token
-/// to preserve signed claims and custom-branding entitlements).
+/// `MarketplaceLicense.pickBetter`: the self-hosted marketplace license
+/// replaces the token's only when it ranks strictly higher
+/// (`LicenseRanking.compare`), so a tie keeps the token and the terms only a
+/// token carries (a seat limit, a verified token's white-label right).
+///
+/// Status ranks first. On equal status verification decides, and a
+/// marketplace license is never verified (`verification: "none"`), whatever
+/// its snapshot says: it overtakes only a token as unverified as itself, the
+/// unlicensed trial, and then only while both are usable and its entitlement
+/// ends later.
 pub fn pick_better_license(
     token: LicenseSnapshot,
     marketplace: LicenseSnapshot,
 ) -> LicenseSnapshot {
-    if marketplace.status.rank() > token.status.rank() {
+    let marketplace_wins = match marketplace.status.rank().cmp(&token.status.rank()) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => {
+            token.verification == LicenseVerification::None
+                && token.status.is_usable()
+                && marketplace.status.is_usable()
+                && matches!(
+                    (effective_end(&marketplace), effective_end(&token)),
+                    (Some(marketplace_end), Some(token_end)) if marketplace_end > token_end
+                )
+        }
+    };
+    if marketplace_wins {
         marketplace
     } else {
         token
     }
+}
+
+/// When a usable license stops entitling the installation (`effectiveEndsAt`):
+/// the end of its grace or trial when it has one, else its expiry.
+fn effective_end(snapshot: &LicenseSnapshot) -> Option<DateTime<Utc>> {
+    snapshot.grace_ends_at.or(snapshot.expires_at)
 }
 
 // ============================================================================
@@ -1398,40 +1526,194 @@ pub fn evaluate_seat_limit(
 // License Server Rate Limiter (Fail-Open on Cache Outage)
 // ============================================================================
 
-/// Fixed-window rate limiter matching `LicenseServerRateLimit.ts`.
-/// Keys: `license-server:rl:<bucket>:{k:<sha256_32hex>|i}:<clientIp_or_ipv6_64>:<windowIdx>`,
-/// TTL = `2 * window`, failing **open** if cache backend fails.
+/// A license-server route group `LicenseServerRateLimit.ts` counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LicenseServerRateLimitBucket {
+    /// `POST /enterprise-license/validate`: activation and refresh.
+    Validate,
+    /// `POST /enterprise-license/report-user-count`: the daily usage report.
+    ReportUserCount,
+    /// The license page's routes that take a link's token, counted by the token.
+    LicensePage,
+}
+
+impl LicenseServerRateLimitBucket {
+    /// The bucket's name in its counter keys.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Validate => "validate",
+            Self::ReportUserCount => "report-user-count",
+            Self::LicensePage => "license-page",
+        }
+    }
+
+    /// Node's window and limits for the bucket (`BUCKET_DEFAULTS`).
+    pub fn default_config(self) -> LicenseServerRateLimitConfig {
+        let (per_license_key_limit, per_ip_limit) = match self {
+            Self::Validate => (30, 120),
+            Self::ReportUserCount => (150, 300),
+            Self::LicensePage => (60, 120),
+        };
+        LicenseServerRateLimitConfig {
+            window_seconds: 15 * 60,
+            per_license_key_limit,
+            per_ip_limit,
+        }
+    }
+
+    /// The prefix of the bucket's environment variables (`envPrefix`).
+    fn env_prefix(self) -> &'static str {
+        match self {
+            Self::Validate => "ENTERPRISE_LICENSE_VALIDATE_RATE_LIMIT",
+            Self::ReportUserCount => "ENTERPRISE_LICENSE_REPORT_USER_COUNT_RATE_LIMIT",
+            Self::LicensePage => "ENTERPRISE_LICENSE_PAGE_RATE_LIMIT",
+        }
+    }
+}
+
+/// One bucket's window and limits (`LicenseServerRateLimitBucketConfig`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LicenseServerRateLimitConfig {
+    /// Seconds in each fixed window.
+    pub window_seconds: u64,
+    /// Requests one license key (or link token) may make from one address in a window.
+    pub per_license_key_limit: u64,
+    /// Requests one address may make in a window, whatever key they name.
+    pub per_ip_limit: u64,
+}
+
+impl LicenseServerRateLimitConfig {
+    /// `bucket`'s window and limits as Node's `getBucketConfig` reads them from `env`:
+    /// `<prefix>_WINDOW_SECONDS`, `<prefix>_PER_LICENSE_KEY_PER_WINDOW` and
+    /// `<prefix>_PER_IP_PER_WINDOW`, each a whole number of at least 1
+    /// (`parseIntEnvVar`); anything else is logged and the default kept.
+    pub fn from_env(bucket: LicenseServerRateLimitBucket, env: &EnvSource) -> Self {
+        let defaults = bucket.default_config();
+        let prefix = bucket.env_prefix();
+        let read = |suffix: &str, default: u64| {
+            let mut warnings = Vec::new();
+            let key = format!("{prefix}_{suffix}");
+            let default_value = i64::try_from(default).unwrap_or(i64::MAX);
+            let value = env.parse_int(&key, default_value, Some(1), None, &mut warnings);
+            for warning in warnings {
+                tracing::warn!(key = %warning.key, "{}", warning.message);
+            }
+            u64::try_from(value).unwrap_or(default)
+        };
+        Self {
+            window_seconds: read("WINDOW_SECONDS", defaults.window_seconds),
+            per_license_key_limit: read(
+                "PER_LICENSE_KEY_PER_WINDOW",
+                defaults.per_license_key_limit,
+            ),
+            per_ip_limit: read("PER_IP_PER_WINDOW", defaults.per_ip_limit),
+        }
+    }
+}
+
+/// Which counter refused a request (`LicenseServerRateLimitScope`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LicenseServerRateLimitScope {
+    /// One license key, from one client address.
+    LicenseKey,
+    /// One client address, across every license key.
+    Ip,
+}
+
+/// Fixed-window limiter for the license server's anonymous routes, counted as
+/// `LicenseServerRateLimit.ts` counts them, through ou-security's port of
+/// `ClientRateLimitCounter`: a counter per (key, client address) and one per client
+/// address, both incremented on every request, and for an IPv6 client both again for
+/// its `/64`, with room for ten addresses. Its keys are Node's:
+/// `license-server:rl:<bucket>:k:<sha256 of the key, 32 hex | none>:<client>:<window>`
+/// and `license-server:rl:<bucket>:i:<client>:<window>`. Each increment is atomic
+/// (the store's lock), and a store that fails lets the request through, as Node's
+/// limiter fails open.
+///
+/// The client is read from `X-Forwarded-For` as `resolveTrustedClientIp` reads it:
+/// the entry the outermost of `TRUSTED_PROXY_HOPS` proxies wrote (1 unless set),
+/// never one the caller wrote, so a forged header buys no fresh budget; the socket
+/// peer when the header holds fewer entries (or with `TRUSTED_PROXY_HOPS` 0).
 pub struct LicenseServerRateLimiter {
-    cache: Arc<dyn CacheBackend>,
-    window_secs: u64,
+    store: Arc<dyn RateLimitStore>,
+    configs: [LicenseServerRateLimitConfig; 3],
+    client_ip: ClientIpResolver,
 }
 
 impl fmt::Debug for LicenseServerRateLimiter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LicenseServerRateLimiter")
-            .field("window_secs", &self.window_secs)
+            .field("configs", &self.configs)
+            .field("client_ip", &self.client_ip)
             .finish()
     }
 }
 
 impl LicenseServerRateLimiter {
-    /// Creates a new fixed-window rate limiter (default 15-minute window = `900s`).
-    pub fn new(cache: Arc<dyn CacheBackend>, window_secs: u64) -> Self {
+    /// A limiter counting in `backend`, with Node's limits and every bucket's window
+    /// `window_secs` long (Node's default is 900).
+    pub fn new<B>(backend: Arc<B>, window_secs: u64) -> Self
+    where
+        B: CacheBackend + DistributedLock + 'static,
+    {
+        Self::from_store(Arc::new(CacheRateLimitStore::new(backend)), window_secs)
+    }
+
+    /// The limiter Node's license server runs: counting in `backend`, each bucket's
+    /// window and limits read from `env` as Node reads them
+    /// ([`LicenseServerRateLimitConfig::from_env`]), and the client read through
+    /// `TRUSTED_PROXY_HOPS` proxies as `env` sets it.
+    pub fn from_env<B>(backend: Arc<B>, env: &EnvSource) -> Self
+    where
+        B: CacheBackend + DistributedLock + 'static,
+    {
+        let config = |bucket| LicenseServerRateLimitConfig::from_env(bucket, env);
         Self {
-            cache,
-            window_secs: window_secs.max(1),
+            store: Arc::new(CacheRateLimitStore::new(backend)),
+            configs: [
+                config(LicenseServerRateLimitBucket::Validate),
+                config(LicenseServerRateLimitBucket::ReportUserCount),
+                config(LicenseServerRateLimitBucket::LicensePage),
+            ],
+            client_ip: ClientIpResolver::from_env(env),
         }
     }
 
-    /// Normalizes an IP address (exact IPv4 or `/64` IPv6 prefix).
-    pub fn normalize_client_ip(ip: IpAddr) -> String {
-        match ip {
-            IpAddr::V4(v4) => v4.to_string(),
-            IpAddr::V6(v6) => {
-                let s = v6.segments();
-                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
-            }
+    /// A limiter counting in `store`, with Node's limits and every bucket's window
+    /// `window_secs` long.
+    pub fn from_store(store: Arc<dyn RateLimitStore>, window_secs: u64) -> Self {
+        let config = |bucket: LicenseServerRateLimitBucket| LicenseServerRateLimitConfig {
+            window_seconds: window_secs.max(1),
+            ..bucket.default_config()
+        };
+        Self {
+            store,
+            configs: [
+                config(LicenseServerRateLimitBucket::Validate),
+                config(LicenseServerRateLimitBucket::ReportUserCount),
+                config(LicenseServerRateLimitBucket::LicensePage),
+            ],
+            client_ip: ClientIpResolver::default(),
         }
+    }
+
+    /// The limiter reading its client through `resolver`'s proxies.
+    pub fn with_client_ip_resolver(self, resolver: ClientIpResolver) -> Self {
+        Self {
+            client_ip: resolver,
+            ..self
+        }
+    }
+
+    /// The client address a request is counted against, as
+    /// `resolveTrustedClientIp` reads it from `headers` and the socket `peer`.
+    pub fn resolve_client_ip(&self, headers: &HeaderMap, peer: Option<IpAddr>) -> Option<String> {
+        self.client_ip.resolve(headers, peer)
+    }
+
+    /// The window and limits `bucket` is counted with.
+    pub fn config(&self, bucket: LicenseServerRateLimitBucket) -> LicenseServerRateLimitConfig {
+        self.configs[bucket as usize]
     }
 
     /// Computes a 32-hex-char SHA-256 hash of a key/token for rate-limit keys.
@@ -1440,49 +1722,69 @@ impl LicenseServerRateLimiter {
         hex::encode(&digest[..16])
     }
 
-    /// Checks and increments both key-scoped and IP-scoped counters; fails open on backend error.
-    pub async fn check(
+    /// Counts a request to `bucket` that names `credential` (the license key, or the
+    /// link's token), from `client_ip` as resolved: `None` when the request has no
+    /// readable address, all of which share Node's `unknown` bucket. The key is
+    /// counted trimmed, and a request naming none (or a blank one) shares the `none`
+    /// key bucket, as `resolveLicenseKeyHash` counts it.
+    pub async fn consume(
         &self,
-        bucket: &str,
-        key_opt: Option<&str>,
-        key_limit: u64,
-        client_ip: IpAddr,
-        ip_limit: u64,
-        now_secs: u64,
-    ) -> bool {
-        let window_idx = now_secs / self.window_secs;
-        let ttl = Duration::from_secs(self.window_secs.saturating_mul(2));
-        let norm_ip = Self::normalize_client_ip(client_ip);
-
-        let ip_key = format!("license-server:rl:{bucket}:i:{norm_ip}:{window_idx}");
-        if !self.increment_within_limit(&ip_key, ip_limit, ttl).await {
-            return false;
-        }
-        if let Some(secret) = key_opt {
-            let kh = Self::hash_key(secret);
-            let scoped_key = format!("license-server:rl:{bucket}:k:{kh}:{norm_ip}:{window_idx}");
-            if !self
-                .increment_within_limit(&scoped_key, key_limit, ttl)
-                .await
-            {
-                return false;
+        bucket: LicenseServerRateLimitBucket,
+        credential: Option<&str>,
+        client_ip: Option<&str>,
+    ) -> RateLimitDecision<LicenseServerRateLimitScope> {
+        let config = self.config(bucket);
+        let now_ms = self.store.now_ms();
+        let window_index = window_index_for(now_ms, config.window_seconds);
+        let client = client_ip.map_or_else(
+            || "unknown".to_string(),
+            |ip| sanitize_key_segment(ip, false),
+        );
+        let credential = credential
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map_or_else(|| "none".to_string(), Self::hash_key);
+        let name = bucket.as_str();
+        let counters = [
+            ClientCounterSpec {
+                scope: LicenseServerRateLimitScope::LicenseKey,
+                limit: config.per_license_key_limit,
+                ipv6_network_limit: None,
+                key_prefix: format!("license-server:rl:{name}:k:{credential}:"),
+                window_index,
+            },
+            ClientCounterSpec {
+                scope: LicenseServerRateLimitScope::Ip,
+                limit: config.per_ip_limit,
+                ipv6_network_limit: None,
+                key_prefix: format!("license-server:rl:{name}:i:"),
+                window_index,
+            },
+        ];
+        let ttl_seconds = config
+            .window_seconds
+            .saturating_mul(RATE_LIMIT_TTL_MULTIPLIER);
+        match count_client_request(self.store.as_ref(), &client, ttl_seconds, &[], &counters).await
+        {
+            Ok(None) => RateLimitDecision::Allowed,
+            Ok(Some(refusal)) => {
+                if refusal.is_first_refusal_in_window {
+                    tracing::warn!(
+                        bucket = name,
+                        client = %client,
+                        network = ?refusal.ipv6_network_64,
+                        "LicenseServerRateLimit: rejecting requests over the limit"
+                    );
+                }
+                RateLimitDecision::RateLimited {
+                    scope: refusal.scope,
+                    retry_after_seconds: seconds_until_window_end(now_ms, config.window_seconds),
+                    ipv6_network_64: refusal.ipv6_network_64,
+                    is_first_rejection_in_window: refusal.is_first_refusal_in_window,
+                }
             }
+            Err(_) => RateLimitDecision::CounterUnavailable,
         }
-        true
-    }
-
-    async fn increment_within_limit(&self, key: &str, limit: u64, ttl: Duration) -> bool {
-        let current = match self.cache.get(key).await {
-            Ok(Some(raw)) => raw.parse::<u64>().unwrap_or(0),
-            Ok(None) => 0,
-            Err(_) => return true, // Fail open when Valkey is down
-        };
-        if current >= limit {
-            return false;
-        }
-        let next = current.saturating_add(1).to_string();
-        let _ = self.cache.set(key, next, ttl).await;
-        true
     }
 }
 
@@ -1561,38 +1863,73 @@ impl fmt::Debug for LicenseApiState {
     }
 }
 
-fn is_master_admin(headers: &HeaderMap) -> bool {
-    headers
-        .get("x-master-admin")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == "true")
+/// The transport peer's address, when the server is served with connect info:
+/// the client `resolveTrustedClientIp` falls back to when `X-Forwarded-For` holds
+/// fewer entries than the trusted proxies write (all of it, with
+/// `TRUSTED_PROXY_HOPS` 0).
+struct ClientPeer(Option<IpAddr>);
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientPeer {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Infallible> {
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+        Ok(Self(peer.map(|ConnectInfo(address)| address.ip())))
+    }
 }
 
-fn client_ip_from_headers(headers: &HeaderMap) -> IpAddr {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|raw| raw.split(',').next())
-        .and_then(|s| s.trim().parse::<IpAddr>().ok())
-        .unwrap_or_else(|| IpAddr::from([127, 0, 0, 1]))
+/// What the license server answers a request over its limits with, as
+/// `LicenseServerRateLimit` throws it (`TooManyRequestsException`).
+pub const LICENSE_SERVER_RATE_LIMIT_MESSAGE: &str =
+    "Too many license requests from this address. Please try again later.";
+
+/// Counts a license-server request as `LicenseServerRateLimit.getMiddleware` does:
+/// `Some` refusal when it is over a limit, Node's 429 with `Retry-After` (the
+/// seconds left in the window) and `{"message"}`; a store that fails lets it through.
+async fn license_server_refusal(
+    state: &LicenseApiState,
+    bucket: LicenseServerRateLimitBucket,
+    credential: Option<&str>,
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+) -> Option<Response> {
+    let limiter = &state.rate_limiter;
+    let client_ip = limiter.resolve_client_ip(headers, peer);
+    match limiter
+        .consume(bucket, credential, client_ip.as_deref())
+        .await
+    {
+        RateLimitDecision::RateLimited {
+            retry_after_seconds,
+            ..
+        } => Some(build_rate_limit_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            LICENSE_SERVER_RATE_LIMIT_MESSAGE,
+            Some(retry_after_seconds),
+        )),
+        RateLimitDecision::Allowed | RateLimitDecision::CounterUnavailable => None,
+    }
 }
 
 /// Builds the self-hosted License Client router (mounted under `/api`).
-/// Every route enforces its own auth/mode check inline (never a blanket `.layer`).
-pub fn build_license_client_router(state: Arc<LicenseApiState>) -> Router {
-    Router::new()
+/// Every route enforces its own mode check inline, and takes its master admin
+/// from the session through the caller layer `auth` backs.
+pub fn build_license_client_router(state: Arc<LicenseApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
         .route("/global-config/license", post(set_global_config_license))
         .route(
             "/global-config/license/refresh",
             post(refresh_global_config_license),
         )
-        .with_state(state)
+        .with_state(state);
+    with_callers(router, auth)
 }
 
 /// Builds the Cloud License Server & Customer Portal router (mounted under `/api`).
-/// Every route enforces its own auth/mode/rate-limit check inline (never a blanket `.layer`).
-pub fn build_license_server_router(state: Arc<LicenseApiState>) -> Router {
-    Router::new()
+/// Every route enforces its own mode/rate-limit check inline; the master admin
+/// routes take theirs from the session through the caller layer `auth` backs.
+pub fn build_license_server_router(state: Arc<LicenseApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
         .route(
             "/enterprise-license/{id}/active-usage",
             get(get_license_active_usage),
@@ -1630,7 +1967,8 @@ pub fn build_license_server_router(state: Arc<LicenseApiState>) -> Router {
             "/enterprise-license-page/request-link",
             post(license_page_request_link),
         )
-        .with_state(state)
+        .with_state(state);
+    with_callers(router, auth)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1642,18 +1980,14 @@ struct SetLicenseBody {
 
 async fn set_global_config_license(
     State(state): State<Arc<LicenseApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
     Json(body): Json<SetLicenseBody>,
 ) -> Response {
     if state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !is_master_admin(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({"error": "MasterAdmin access required"})),
-        )
-            .into_response();
+    if let Err(refused) = caller.master_admin().await {
+        return refused;
     }
     let has_key = body
         .license_key
@@ -1684,17 +2018,13 @@ async fn set_global_config_license(
 
 async fn refresh_global_config_license(
     State(state): State<Arc<LicenseApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
     if state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !is_master_admin(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({"error": "MasterAdmin access required"})),
-        )
-            .into_response();
+    if let Err(refused) = caller.master_admin().await {
+        return refused;
     }
     state.provider.invalidate();
     let snap = state.provider.get_snapshot(Utc::now()).await;
@@ -1704,13 +2034,13 @@ async fn refresh_global_config_license(
 async fn get_license_active_usage(
     State(state): State<Arc<LicenseApiState>>,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refused) = caller.master_admin().await {
+        return refused;
     }
     let guard = state.licenses.read();
     let Some(rec) = guard.get(&id) else {
@@ -1762,26 +2092,23 @@ struct ValidateLicenseBody {
 async fn validate_license_key(
     State(state): State<Arc<LicenseApiState>>,
     headers: HeaderMap,
+    ClientPeer(peer): ClientPeer,
     Json(body): Json<ValidateLicenseBody>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let ip = client_ip_from_headers(&headers);
     let now = Utc::now();
-    if !state
-        .rate_limiter
-        .check(
-            "validate",
-            Some(&body.license_key),
-            30,
-            ip,
-            120,
-            now.timestamp().max(0) as u64,
-        )
-        .await
+    if let Some(refusal) = license_server_refusal(
+        &state,
+        LicenseServerRateLimitBucket::Validate,
+        Some(&body.license_key),
+        &headers,
+        peer,
+    )
+    .await
     {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+        return refusal;
     }
 
     let mut guard = state.licenses.write();
@@ -1795,6 +2122,14 @@ async fn validate_license_key(
         )
             .into_response();
     };
+    // An expired license registers no instance and is handed no token.
+    if !is_license_live(rec.expires_at, now) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "License key has expired"})),
+        )
+            .into_response();
+    }
     if !rec.instances.contains_key(&body.instance_id)
         && rec.instances.len() >= MAX_INSTANCES_PER_LICENSE
     {
@@ -1850,26 +2185,23 @@ struct ReportUserCountBody {
 async fn report_license_user_count(
     State(state): State<Arc<LicenseApiState>>,
     headers: HeaderMap,
+    ClientPeer(peer): ClientPeer,
     Json(body): Json<ReportUserCountBody>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let ip = client_ip_from_headers(&headers);
     let now = Utc::now();
-    if !state
-        .rate_limiter
-        .check(
-            "report-user-count",
-            Some(&body.license_key),
-            150,
-            ip,
-            300,
-            now.timestamp().max(0) as u64,
-        )
-        .await
+    if let Some(refusal) = license_server_refusal(
+        &state,
+        LicenseServerRateLimitBucket::ReportUserCount,
+        Some(&body.license_key),
+        &headers,
+        peer,
+    )
+    .await
     {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+        return refusal;
     }
 
     let mut guard = state.licenses.write();
@@ -1879,6 +2211,17 @@ async fn report_license_user_count(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // A report registers its instance as validation does, under the same cap
+    // (`upsertLicenseInstance` serves both routes).
+    if !rec.instances.contains_key(&body.instance_id)
+        && rec.instances.len() >= MAX_INSTANCES_PER_LICENSE
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "Maximum instances per license reached"})),
+        )
+            .into_response();
+    }
     let entry = rec
         .instances
         .entry(body.instance_id.clone())
@@ -1911,17 +2254,13 @@ async fn report_license_user_count(
         dedup.len() as u64
     };
 
-    // Return `null` token if license is already expired!
-    let token = if now <= rec.expires_at {
-        sign_record_token(
-            state.signing_key.as_deref(),
-            rec,
-            Some(body.instance_id),
-            now,
-        )
-    } else {
-        None
-    };
+    // Unlike validation, an expired license still reports, but gets a null token.
+    let token = sign_record_token(
+        state.signing_key.as_deref(),
+        rec,
+        Some(body.instance_id),
+        now,
+    );
 
     (
         StatusCode::OK,
@@ -1946,55 +2285,46 @@ struct OfflineTokenBody {
 async fn issue_offline_token_handler(
     State(state): State<Arc<LicenseApiState>>,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
     Json(body): Json<OfflineTokenBody>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refused) = caller.master_admin().await {
+        return refused;
     }
-    if Uuid::parse_str(&body.instance_id).is_err() {
+    let Some(instance_id) = parse_instance_id(&body.instance_id) else {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": "instanceId must be a valid UUID"})),
         )
             .into_response();
-    }
+    };
+    let Some(kp) = state.signing_key.as_deref() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": OFFLINE_TOKEN_UNAVAILABLE_ERROR })),
+        )
+            .into_response();
+    };
     let mut guard = state.licenses.write();
     let Some(rec) = guard.get_mut(&id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(ref kp) = state.signing_key else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
     let now = Utc::now();
-    let claims = LicenseTokenClaims {
-        iss: LICENSE_TOKEN_ISSUER.to_string(),
-        aud: LICENSE_TOKEN_AUDIENCE.to_string(),
-        sub: rec.id.clone(),
-        license_key: rec.license_key.clone(),
-        company_name: rec.company_name.clone(),
-        user_limit: rec.user_limit,
-        is_evaluation: rec.is_evaluation,
-        features: rec.features.clone(),
-        exp: rec.expires_at.timestamp(),
-        iat: Some(now.timestamp()),
-        instance_id: Some(body.instance_id.clone()),
-        environment: body.environment,
-        can_be_white_labelled: if rec.can_be_white_labelled {
-            Some(true)
-        } else {
-            None
-        },
-    };
-    let Ok((_kid, token)) = issue_license_token(kp, claims) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
+    if !is_license_live(rec.expires_at, now) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": OFFLINE_TOKEN_EXPIRED_ERROR })),
+        )
+            .into_response();
+    }
+    let claims = record_claims(rec, Some(instance_id.clone()), body.environment, now);
+    let (_kid, token) = sign_license_token(kp, claims);
     // Record OfflineTokenIssued activity without logging the raw token!
     rec.activity_log
-        .push(format!("OfflineTokenIssued:instance={}", body.instance_id));
+        .push(format!("{OFFLINE_TOKEN_ISSUED_ACTIVITY}{instance_id}"));
 
     (
         StatusCode::OK,
@@ -2007,13 +2337,13 @@ async fn issue_offline_token_handler(
 async fn send_license_email_handler(
     State(state): State<Arc<LicenseApiState>>,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refused) = caller.master_admin().await {
+        return refused;
     }
     let mut guard = state.licenses.write();
     let Some(rec) = guard.get_mut(&id) else {
@@ -2026,13 +2356,13 @@ async fn send_license_email_handler(
 async fn revoke_page_links_handler(
     State(state): State<Arc<LicenseApiState>>,
     AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !is_master_admin(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Err(refused) = caller.master_admin().await {
+        return refused;
     }
     let mut guard = state.licenses.write();
     let Some(rec) = guard.get_mut(&id) else {
@@ -2069,25 +2399,22 @@ fn no_store_json(status: StatusCode, body: serde_json::Value) -> Response {
 async fn license_page_details(
     State(state): State<Arc<LicenseApiState>>,
     headers: HeaderMap,
+    ClientPeer(peer): ClientPeer,
     Json(body): Json<PortalTokenBody>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let now = Utc::now();
-    if !state
-        .rate_limiter
-        .check(
-            "license-page",
-            Some(&body.token),
-            60,
-            client_ip_from_headers(&headers),
-            120,
-            now.timestamp().max(0) as u64,
-        )
-        .await
+    if let Some(refusal) = license_server_refusal(
+        &state,
+        LicenseServerRateLimitBucket::LicensePage,
+        Some(&body.token),
+        &headers,
+        peer,
+    )
+    .await
     {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+        return refusal;
     }
     let token_hash = LicenseServerRateLimiter::hash_key(&body.token);
     let guard = state.licenses.read();
@@ -2115,25 +2442,22 @@ async fn license_page_details(
 async fn license_page_key(
     State(state): State<Arc<LicenseApiState>>,
     headers: HeaderMap,
+    ClientPeer(peer): ClientPeer,
     Json(body): Json<PortalTokenBody>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let now = Utc::now();
-    if !state
-        .rate_limiter
-        .check(
-            "license-page",
-            Some(&body.token),
-            60,
-            client_ip_from_headers(&headers),
-            120,
-            now.timestamp().max(0) as u64,
-        )
-        .await
+    if let Some(refusal) = license_server_refusal(
+        &state,
+        LicenseServerRateLimitBucket::LicensePage,
+        Some(&body.token),
+        &headers,
+        peer,
+    )
+    .await
     {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+        return refusal;
     }
     let token_hash = LicenseServerRateLimiter::hash_key(&body.token);
     let guard = state.licenses.read();
@@ -2155,42 +2479,40 @@ async fn license_page_key(
 async fn license_page_offline_token(
     State(state): State<Arc<LicenseApiState>>,
     headers: HeaderMap,
+    ClientPeer(peer): ClientPeer,
     Json(body): Json<PortalTokenBody>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
     let now = Utc::now();
-    if !state
-        .rate_limiter
-        .check(
-            "license-page",
-            Some(&body.token),
-            60,
-            client_ip_from_headers(&headers),
-            120,
-            now.timestamp().max(0) as u64,
-        )
-        .await
+    if let Some(refusal) = license_server_refusal(
+        &state,
+        LicenseServerRateLimitBucket::LicensePage,
+        Some(&body.token),
+        &headers,
+        peer,
+    )
+    .await
     {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+        return refusal;
     }
-    let Some(ref inst_id) = body.instance_id else {
+    let Some(ref raw_instance_id) = body.instance_id else {
         return no_store_json(
             StatusCode::BAD_REQUEST,
             serde_json::json!({"error": "instanceId is required"}),
         );
     };
-    if Uuid::parse_str(inst_id).is_err() {
+    let Some(inst_id) = parse_instance_id(raw_instance_id) else {
         return no_store_json(
             StatusCode::BAD_REQUEST,
             serde_json::json!({"error": "instanceId must be a valid UUID"}),
         );
-    }
+    };
     let token_hash = LicenseServerRateLimiter::hash_key(&body.token);
-    let guard = state.licenses.read();
+    let mut guard = state.licenses.write();
     let Some(rec) = guard
-        .values()
+        .values_mut()
         .find(|r| r.portal_tokens.get(&token_hash) == Some(&false))
     else {
         return no_store_json(
@@ -2198,12 +2520,38 @@ async fn license_page_offline_token(
             serde_json::json!({"error": "Not found"}),
         );
     };
-    let tok = sign_record_token(
-        state.signing_key.as_deref(),
-        rec,
-        Some(inst_id.clone()),
-        now,
-    );
+    // `assertMaySelfServeInstance`: the installations offline tokens were
+    // issued for, by anyone, bound how many more the link can add.
+    let installations: BTreeSet<&str> = rec
+        .activity_log
+        .iter()
+        .filter_map(|entry| entry.strip_prefix(OFFLINE_TOKEN_ISSUED_ACTIVITY))
+        .collect();
+    let known = installations.contains(inst_id.as_str());
+    let count = installations.len();
+    if !known && count >= MAX_SELF_SERVED_OFFLINE_INSTALLATIONS {
+        return no_store_json(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "error": format!(
+                "This license has offline license tokens for {count} installations already. To add another installation, write to sales@oneuptime.com."
+            ) }),
+        );
+    }
+    let Some(kp) = state.signing_key.as_deref() else {
+        return no_store_json(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "error": OFFLINE_TOKEN_UNAVAILABLE_ERROR }),
+        );
+    };
+    if !is_license_live(rec.expires_at, now) {
+        return no_store_json(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "error": OFFLINE_TOKEN_EXPIRED_ERROR }),
+        );
+    }
+    let (_kid, tok) = sign_license_token(kp, record_claims(rec, Some(inst_id.clone()), None, now));
+    rec.activity_log
+        .push(format!("{OFFLINE_TOKEN_ISSUED_ACTIVITY}{inst_id}"));
     no_store_json(StatusCode::OK, serde_json::json!({ "licenseToken": tok }))
 }
 
@@ -2216,25 +2564,22 @@ struct RequestLinkBody {
 async fn license_page_request_link(
     State(state): State<Arc<LicenseApiState>>,
     headers: HeaderMap,
+    ClientPeer(peer): ClientPeer,
     Json(_body): Json<RequestLinkBody>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let now = Utc::now();
-    if !state
-        .rate_limiter
-        .check(
-            "license-page",
-            None,
-            60,
-            client_ip_from_headers(&headers),
-            120,
-            now.timestamp().max(0) as u64,
-        )
-        .await
+    if let Some(refusal) = license_server_refusal(
+        &state,
+        LicenseServerRateLimitBucket::LicensePage,
+        None,
+        &headers,
+        peer,
+    )
+    .await
     {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+        return refusal;
     }
     // Always respond identically regardless of email presence (anti-enumeration).
     no_store_json(
@@ -2245,14 +2590,52 @@ async fn license_page_request_link(
     )
 }
 
+/// An installation's instance id as `parseInstanceId` reads it: trimmed and
+/// lower-cased, and only in the hyphenated form `GlobalConfig.instanceId`
+/// takes, so a token is bound to exactly the id the installation compares.
+fn parse_instance_id(raw: &str) -> Option<String> {
+    let id = raw.trim_matches(is_js_whitespace).to_ascii_lowercase();
+    let well_formed = id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
+    well_formed.then_some(id)
+}
+
+/// Whether a license may still be handed a token: at least one whole second
+/// of it is left (`LicenseSigner.getLiveExpiry`).
+fn is_license_live(expires_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    expires_at.signed_duration_since(now) >= ChronoDuration::seconds(1)
+}
+
+/// What `LicenseSigner.signOfflineToken` refuses a license that is not live with.
+const OFFLINE_TOKEN_EXPIRED_ERROR: &str =
+    "This license has expired or has no expiry date. Renew it before issuing an offline license token.";
+
+/// What `LicenseSigner.getOfflineUnavailableMessage` answers when this server
+/// has no signing key: the legacy token cannot be verified offline.
+const OFFLINE_TOKEN_UNAVAILABLE_ERROR: &str = "Offline license tokens need EdDSA license signing, which is not configured on this server: ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY is not set. Set ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY to an Ed25519 key that this release trusts.";
+
+/// A token for `rec`, or none without a signing key or once the license is not live.
 fn sign_record_token(
     signing_key: Option<&Ed25519KeyPair>,
     rec: &ManagedLicenseRecord,
     instance_id: Option<String>,
     now: DateTime<Utc>,
 ) -> Option<String> {
-    let kp = signing_key?;
-    let claims = LicenseTokenClaims {
+    let kp = signing_key.filter(|_| is_license_live(rec.expires_at, now))?;
+    Some(sign_license_token(kp, record_claims(rec, instance_id, None, now)).1)
+}
+
+/// The claims a token for `rec` carries (`LicenseSigner.buildClaims`).
+fn record_claims(
+    rec: &ManagedLicenseRecord,
+    instance_id: Option<String>,
+    environment: Option<LicenseEnvironment>,
+    now: DateTime<Utc>,
+) -> LicenseTokenClaims {
+    LicenseTokenClaims {
         iss: LICENSE_TOKEN_ISSUER.to_string(),
         aud: LICENSE_TOKEN_AUDIENCE.to_string(),
         sub: rec.id.clone(),
@@ -2264,12 +2647,11 @@ fn sign_record_token(
         exp: rec.expires_at.timestamp(),
         iat: Some(now.timestamp()),
         instance_id,
-        environment: None,
+        environment,
         can_be_white_labelled: if rec.can_be_white_labelled {
             Some(true)
         } else {
             None
         },
-    };
-    issue_license_token(kp, claims).ok().map(|(_, tok)| tok)
+    }
 }

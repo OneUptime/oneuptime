@@ -2,24 +2,27 @@
 //! and Self-Hosted Kubernetes Marketplaces (EKS, AKS, GKE) with crash-safe
 //! claim-before-send hourly usage reporting and 72h+30d license classification (`#13754`).
 
+use crate::billing::holds_any_of;
 use crate::license::{
     EnterpriseFeature, LicenseSnapshot, LicenseStatus, LicenseTokenSource, LicenseVerification,
     GRACE_PERIOD_DAYS, LICENSE_SNAPSHOT_REUSE_MS,
 };
 use async_trait::async_trait;
+use aws_lc_rs::{digest, hmac};
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use base64::alphabet;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
-use hmac::{Hmac, Mac};
 use ou_cache::DistributedLock;
 use ou_config::EnvSource;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
@@ -46,6 +49,13 @@ pub const SELF_HOSTED_USAGE_LOCK_TTL: Duration = Duration::from_secs(600);
 /// HttpOnly cookie carrying the buyer marketplace claim token (never placed in URL!).
 pub const MARKETPLACE_CLAIM_COOKIE: &str = "MarketplaceClaimToken";
 
+/// How long a buyer's claim on a purchase answers (`MARKETPLACE_PURCHASE_TTL_IN_HOURS`).
+pub const MARKETPLACE_PURCHASE_TTL_HOURS: i64 = 24;
+
+/// The header the EventBridge API destination sends the AWS events secret in
+/// (`AWS_EVENTS_SECRET_HEADER`; the operator configures it by this name).
+pub const AWS_EVENTS_SECRET_HEADER: &str = "x-oneuptime-marketplace-secret";
+
 /// Cloud marketplace worker jobs.
 pub const CLOUD_MARKETPLACE_JOBS: &[(&str, &str)] = &[
     ("SyncMarketplacePurchases", "cron"),
@@ -55,6 +65,17 @@ pub const CLOUD_MARKETPLACE_JOBS: &[(&str, &str)] = &[
 
 /// Self-hosted marketplace worker job.
 pub const SELF_HOSTED_MARKETPLACE_JOB: (&str, &str) = ("EnterpriseMarketplace:ReportUsage", "cron");
+
+/// Who reads a project's marketplace usage: Project Owner, Project Admin, Manage Billing
+/// and the three billing roles (`PROJECT_USAGE_READ_PERMISSIONS`, `ProjectBilling.ts`).
+pub const PROJECT_USAGE_READ_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ManageProjectBilling",
+    "BillingAdmin",
+    "BillingMember",
+    "BillingViewer",
+];
 
 /// Errors raised by Cloud or Self-Hosted marketplace adapters and endpoints.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -169,41 +190,46 @@ pub trait MarketplaceAdapter: Send + Sync + fmt::Debug {
     ) -> Result<MarketplaceSubscriptionStatus, MarketplaceError>;
 }
 
-/// Constant-time shared-secret check (used by AWS Events & Vercel webhooks).
+/// Constant-time shared-secret check (AWS events secret, inbound bearer tokens). It
+/// compares the SHA-256 digests of both, which are always 32 bytes, so the time it
+/// takes does not even tell the secret's length (`isEventsSecretValid`). With no secret
+/// configured, or none presented, nothing matches.
 pub fn constant_time_secret_eq(presented: &str, expected: &str) -> bool {
-    if expected.is_empty() {
+    if expected.is_empty() || presented.is_empty() {
         return false;
     }
-    let a = presented.as_bytes();
-    let b = expected.as_bytes();
-    a.len() == b.len() && bool::from(a.ct_eq(b))
+    let presented = digest::digest(&digest::SHA256, presented.as_bytes());
+    let expected = digest::digest(&digest::SHA256, expected.as_bytes());
+    bool::from(presented.as_ref().ct_eq(expected.as_ref()))
 }
 
-/// Verifies a Vercel raw-body HMAC-SHA1/SHA256 `x-vercel-signature` header in constant time.
+/// Verifies Vercel's `x-vercel-signature` header, the HMAC-SHA1 of the raw body in hex
+/// (either case, surrounding whitespace ignored) keyed with the integration's client
+/// secret, in constant time (`VercelSignature.isValid`).
 pub fn verify_vercel_webhook_signature(raw_body: &[u8], presented_hex: &str, secret: &str) -> bool {
-    if secret.is_empty() || presented_hex.is_empty() {
+    if secret.is_empty() {
         return false;
     }
-    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {
-        return false;
-    };
-    mac.update(raw_body);
-    let expected = mac.finalize().into_bytes();
     let Ok(decoded) = hex::decode(presented_hex.trim()) else {
         return false;
     };
-    decoded.len() == expected.len() && bool::from(decoded.ct_eq(expected.as_slice()))
+    let expected = vercel_signature(raw_body, secret);
+    decoded.len() == expected.as_ref().len() && bool::from(decoded.ct_eq(expected.as_ref()))
 }
 
-/// Computes a Vercel HMAC-SHA256 webhook signature hex string.
+/// Computes Vercel's webhook signature of `raw_body`: HMAC-SHA1, lowercase hex
+/// (`VercelSignature.sign`). Never fails.
 pub fn sign_vercel_webhook_payload(
     raw_body: &[u8],
     secret: &str,
 ) -> Result<String, MarketplaceError> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
-        .map_err(|e| MarketplaceError::Configuration(e.to_string()))?;
-    mac.update(raw_body);
-    Ok(hex::encode(mac.finalize().into_bytes()))
+    Ok(hex::encode(vercel_signature(raw_body, secret)))
+}
+
+/// HMAC-SHA1 is what Vercel signs with; it is not a choice made here.
+fn vercel_signature(raw_body: &[u8], secret: &str) -> hmac::Tag {
+    let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret.as_bytes());
+    hmac::sign(&key, raw_body)
 }
 
 // ============================================================================
@@ -223,20 +249,20 @@ pub enum SelfHostedMarketplaceKind {
 }
 
 /// Validated self-hosted Kubernetes marketplace configuration (`IsBillingEnabled == false`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum SelfHostedMarketplaceConfig {
     /// AWS EKS configuration.
     Aws {
         /// Product code validated against `AWS_SELF_HOSTED_PRODUCT_CODES`.
         product_code: String,
-        /// AWS region from `ENTERPRISE_MARKETPLACE_AWS_REGION` or `AWS_REGION`.
+        /// The Region the pod runs in, the only one AWS takes its usage in.
         region: String,
         /// IRSA web-identity token file path (`AWS_WEB_IDENTITY_TOKEN_FILE`).
         web_identity_token_file: String,
     },
     /// Azure AKS configuration.
     Azure {
-        /// Managed application/cluster resource ID starting with `/subscriptions/`.
+        /// ARM resource ID of the Kubernetes application (`/subscriptions/...`, any case).
         resource_id: String,
         /// Azure Marketplace plan ID.
         plan_id: String,
@@ -249,11 +275,50 @@ pub enum SelfHostedMarketplaceConfig {
         service_name: String,
         /// Consumer ID (`project_number:...`).
         consumer_id: String,
-        /// Reporting key.
+        /// Reporting key: the service account key, as JSON or base64 of it, as given.
         reporting_key: String,
-        /// Entitlement ID.
-        entitlement_id: String,
+        /// Entitlement ID, when the reporting secret has one (shown only).
+        entitlement_id: Option<String>,
     },
+}
+
+/// Never prints the Google reporting key: it holds a service account's private key.
+impl fmt::Debug for SelfHostedMarketplaceConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Aws {
+                product_code,
+                region,
+                web_identity_token_file,
+            } => f
+                .debug_struct("Aws")
+                .field("product_code", product_code)
+                .field("region", region)
+                .field("web_identity_token_file", web_identity_token_file)
+                .finish(),
+            Self::Azure {
+                resource_id,
+                plan_id,
+                client_id,
+            } => f
+                .debug_struct("Azure")
+                .field("resource_id", resource_id)
+                .field("plan_id", plan_id)
+                .field("client_id", client_id)
+                .finish(),
+            Self::GoogleCloud {
+                service_name,
+                consumer_id,
+                entitlement_id,
+                ..
+            } => f
+                .debug_struct("GoogleCloud")
+                .field("service_name", service_name)
+                .field("consumer_id", consumer_id)
+                .field("entitlement_id", entitlement_id)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 impl SelfHostedMarketplaceConfig {
@@ -281,28 +346,22 @@ impl SelfHostedMarketplaceConfig {
                         "AWS product code '{product_code}' is not in compiled-in allowlist"
                     )));
                 }
-                let region = env
-                    .get("ENTERPRISE_MARKETPLACE_AWS_REGION")
-                    .or_else(|| env.get("AWS_REGION"))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        MarketplaceError::Configuration(
-                            "ENTERPRISE_MARKETPLACE_AWS_REGION or AWS_REGION is required"
-                                .to_string(),
-                        )
-                    })?
-                    .to_string();
-                let web_identity_token_file = env
-                    .get("AWS_WEB_IDENTITY_TOKEN_FILE")
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        MarketplaceError::Configuration(
-                            "AWS self-hosted marketplace requires IRSA web-identity credentials (AWS_WEB_IDENTITY_TOKEN_FILE)".to_string(),
-                        )
-                    })?
-                    .to_string();
+                // AWS takes usage from EKS only when it is signed with IAM roles for
+                // service accounts: the role ARN and the web-identity token file
+                // together (`MarketplaceAwsCredentials`), not Pod Identity or keys.
+                let (Some(_), Some(web_identity_token_file)) = (
+                    env.get_non_empty("AWS_ROLE_ARN"),
+                    env.get_non_empty("AWS_WEB_IDENTITY_TOKEN_FILE"),
+                ) else {
+                    return Err(MarketplaceError::Configuration(
+                        "OneUptime's Kubernetes service account has no IAM role (IAM roles for service accounts). AWS Marketplace takes usage only from a pod with one: create the role with the AWSMarketplaceMeteringFullAccess policy and annotate the service account with eks.amazonaws.com/role-arn.".to_string(),
+                    ));
+                };
+                let region = aws_pod_region(env).ok_or_else(|| {
+                    MarketplaceError::Configuration(
+                        "The pod has no AWS Region (AWS_REGION). EKS sets it on pods whose service account has an IAM role; ENTERPRISE_MARKETPLACE_AWS_REGION can name it instead.".to_string(),
+                    )
+                })?;
                 Ok(Some(Self::Aws {
                     product_code: product_code.to_string(),
                     region,
@@ -312,10 +371,13 @@ impl SelfHostedMarketplaceConfig {
             "azure" | "microsoft" => {
                 let resource_id =
                     require_non_placeholder(env, "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID")?;
-                if !resource_id.starts_with("/subscriptions/") {
+                // ARM resource IDs are case-insensitive.
+                if !resource_id
+                    .to_ascii_lowercase()
+                    .starts_with("/subscriptions/")
+                {
                     return Err(MarketplaceError::Configuration(
-                        "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID must start with /subscriptions/"
-                            .to_string(),
+                        "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID must be the ARM resource ID of the OneUptime Kubernetes application.".to_string(),
                     ));
                 }
                 let plan_id = require_non_placeholder(env, "ENTERPRISE_MARKETPLACE_AZURE_PLAN_ID")?;
@@ -328,22 +390,31 @@ impl SelfHostedMarketplaceConfig {
                 }))
             }
             "google-cloud" | "gcp" => {
-                let service_name = require_non_placeholder(
-                    env,
-                    "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_SERVICE_NAME",
-                )?;
-                let consumer_id = require_non_placeholder(
-                    env,
-                    "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_CONSUMER_ID",
-                )?;
-                let reporting_key = require_non_placeholder(
-                    env,
-                    "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY",
-                )?;
-                let entitlement_id = require_non_placeholder(
-                    env,
-                    "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_ENTITLEMENT_ID",
-                )?;
+                let service_name = env
+                    .get_non_empty("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_SERVICE_NAME")
+                    .ok_or_else(|| {
+                        MarketplaceError::Configuration(
+                            "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_SERVICE_NAME (the product's Service Control service) is not set.".to_string(),
+                        )
+                    })?;
+                let consumer_id = env
+                    .get_non_empty("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_CONSUMER_ID")
+                    .ok_or_else(|| {
+                        MarketplaceError::Configuration(
+                            "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_CONSUMER_ID is not set: mount the reporting secret Google Cloud Marketplace created for this deployment (its consumer-id key).".to_string(),
+                        )
+                    })?;
+                let reporting_key = env
+                    .get_non_empty("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY")
+                    .filter(|key| is_service_account_key(key))
+                    .ok_or_else(|| {
+                        MarketplaceError::Configuration(
+                            "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY is not a service account key: mount the reporting secret's reporting-key.".to_string(),
+                        )
+                    })?;
+                // Shown only: a report is billed without it.
+                let entitlement_id =
+                    env.get_non_empty("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_ENTITLEMENT_ID");
                 Ok(Some(Self::GoogleCloud {
                     service_name,
                     consumer_id,
@@ -366,6 +437,68 @@ impl SelfHostedMarketplaceConfig {
             _ => None,
         }
     }
+}
+
+/// The AWS Region the pod runs in: `AWS_REGION`, then `AWS_DEFAULT_REGION`, as EKS sets
+/// them, and `ENTERPRISE_MARKETPLACE_AWS_REGION` only when neither names a Region
+/// (`MarketplaceAwsCredentials.getRegion`).
+fn aws_pod_region(env: &EnvSource) -> Option<String> {
+    [
+        "AWS_REGION",
+        "AWS_DEFAULT_REGION",
+        "ENTERPRISE_MARKETPLACE_AWS_REGION",
+    ]
+    .into_iter()
+    .filter_map(|name| env.get(name))
+    .map(|value| value.trim().to_ascii_lowercase())
+    .find(|value| is_aws_region(value))
+}
+
+/// Whether `value` is written as an AWS Region code is: two or three lower-case words
+/// and a number of one or two digits, joined by `-`, at most 25 characters (`isAwsRegion`).
+fn is_aws_region(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('-').collect();
+    (3..=4).contains(&parts.len())
+        && value.len() <= 25
+        && parts.iter().enumerate().all(|(index, part)| {
+            if index + 1 == parts.len() {
+                (1..=2).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit())
+            } else {
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase())
+            }
+        })
+}
+
+/// Whether `raw` is a Google service account key, as its JSON or base64 of it: an object
+/// with a `client_email` and a `private_key` that is one (`parseServiceAccountKey`).
+fn is_service_account_key(raw: &str) -> bool {
+    let json = if raw.starts_with('{') {
+        raw.as_bytes().to_vec()
+    } else {
+        decode_base64_leniently(raw)
+    };
+    let Ok(serde_json::Value::Object(key)) = serde_json::from_slice(&json) else {
+        return false;
+    };
+    let client_email = key.get("client_email").and_then(serde_json::Value::as_str);
+    let private_key = key.get("private_key").and_then(serde_json::Value::as_str);
+    client_email.is_some_and(|email| !email.is_empty())
+        && private_key.is_some_and(|private_key| private_key.contains("PRIVATE KEY"))
+}
+
+/// Base64 as Node's `Buffer.from(text, "base64")` takes it: either alphabet, padding or
+/// none, whitespace ignored. Anything else decodes to nothing.
+fn decode_base64_leniently(text: &str) -> Vec<u8> {
+    const LENIENT: GeneralPurposeConfig = GeneralPurposeConfig::new()
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+        .with_decode_allow_trailing_bits(true);
+    const STANDARD: GeneralPurpose = GeneralPurpose::new(&alphabet::STANDARD, LENIENT);
+    const URL_SAFE: GeneralPurpose = GeneralPurpose::new(&alphabet::URL_SAFE, LENIENT);
+    let compact: String = text.split_ascii_whitespace().collect();
+    STANDARD
+        .decode(&compact)
+        .or_else(|_| URL_SAFE.decode(&compact))
+        .unwrap_or_default()
 }
 
 fn require_non_placeholder(env: &EnvSource, key: &str) -> Result<String, MarketplaceError> {
@@ -504,7 +637,7 @@ pub async fn run_self_hosted_usage_job(
 
 /// Classifies a self-hosted Kubernetes marketplace license (`MarketplaceLicense.ts`):
 /// - Immediate `Expired` (`reason = "marketplace-refused"`) when `refused_at >= verified_at` (or refused with no verification).
-/// - `Valid` for `72h` after `verified_at`, then `30d` `Grace`, then `Expired`.
+/// - `Valid` until `72h` after `verified_at` (not at it), then `30d` `Grace`, then `Expired`.
 pub fn classify_marketplace_license(
     state: &SelfHostedUsageState,
     now: DateTime<Utc>,
@@ -514,7 +647,7 @@ pub fn classify_marketplace_license(
         if state.verified_at.is_none_or(|ver| refused >= ver) {
             return LicenseSnapshot {
                 status: LicenseStatus::Expired,
-                verification: LicenseVerification::Verified,
+                verification: LicenseVerification::None,
                 source: LicenseTokenSource::None,
                 reason: Some("marketplace-refused".to_string()),
                 company_name: Some("Marketplace Subscription".to_string()),
@@ -548,7 +681,8 @@ pub fn classify_marketplace_license(
 
     let expires_at = verified + ChronoDuration::hours(MARKETPLACE_LICENSE_RENEWAL_HOURS);
     let grace_ends_at = expires_at + ChronoDuration::days(GRACE_PERIOD_DAYS);
-    let status = if now <= expires_at {
+    // Valid before the renewal deadline, not at it; grace through its last instant.
+    let status = if now < expires_at {
         LicenseStatus::Valid
     } else if now <= grace_ends_at {
         LicenseStatus::Grace
@@ -562,9 +696,10 @@ pub fn classify_marketplace_license(
 
     LicenseSnapshot {
         status,
-        verification: LicenseVerification::Verified,
+        // The marketplace's word, not a license key: nothing was verified.
+        verification: LicenseVerification::None,
         source: LicenseTokenSource::None,
-        reason: None,
+        reason: Some("marketplace".to_string()),
         company_name: Some("Marketplace Subscription".to_string()),
         user_limit: None,
         is_evaluation: false,
@@ -614,10 +749,69 @@ pub struct VercelResourceRecord {
 pub struct PendingMarketplaceClaim {
     /// Marketplace source.
     pub marketplace: CloudMarketplaceKind,
-    /// External customer/subscription reference.
+    /// The marketplace's id for the purchase, as it resolved the buyer's token
+    /// (`externalSubscriptionId`): AWS's license ARN, Azure's SaaS subscription id,
+    /// Google's account id.
     pub external_id: String,
     /// Whether claimed or dismissed.
     pub completed: bool,
+    /// When the claim stops answering (`claimTokenExpiresAt`).
+    pub expires_at: DateTime<Utc>,
+}
+
+/// A purchase as the marketplace that sold it resolved a buyer's token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedMarketplacePurchase {
+    /// The marketplace's id for the purchase (`externalSubscriptionId`): AWS's
+    /// license ARN, Azure's SaaS subscription id, Google's account id.
+    pub external_subscription_id: String,
+}
+
+/// Why a marketplace did not resolve a buyer's token to a purchase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarketplaceTokenRefusal {
+    /// The token is not live: expired, forged or not this marketplace's (AWS's
+    /// `ExpiredToken` or `InvalidToken`, a Google token that does not verify).
+    NotLive,
+    /// The marketplace named a purchase OneUptime cannot take, in words for the
+    /// buyer (`AwsInboundError`).
+    Refused(&'static str),
+    /// The marketplace could not be asked, or its answer was not understood.
+    Failed,
+}
+
+/// Resolves a buyer's token with the marketplace that issued it, before anything
+/// is stored for it: AWS's `ResolveCustomer`, Azure's SaaS Fulfillment `resolve`,
+/// Google's signed sign-up token (`AwsMarketplaceInbound.registerBuyer`,
+/// `AzureMarketplaceInbound.resolveLandingToken`,
+/// `GoogleCloudMarketplaceInbound.verifySignupToken`).
+///
+/// A resolver holds the credentials it asks the marketplace with: its `Debug`
+/// must not print them, as [`CloudMarketplaceState`]'s prints none of its secrets.
+#[async_trait]
+pub trait MarketplacePurchaseResolver: Send + Sync + fmt::Debug {
+    /// The purchase `token` is for, as `marketplace` says.
+    async fn resolve(
+        &self,
+        marketplace: CloudMarketplaceKind,
+        token: &str,
+    ) -> Result<ResolvedMarketplacePurchase, MarketplaceTokenRefusal>;
+}
+
+/// The resolver for a server whose marketplace clients are not ported yet: it
+/// resolves no token, real or not, so no buyer's arrival leaves anything behind.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UnportedMarketplaceResolver;
+
+#[async_trait]
+impl MarketplacePurchaseResolver for UnportedMarketplaceResolver {
+    async fn resolve(
+        &self,
+        _marketplace: CloudMarketplaceKind,
+        _token: &str,
+    ) -> Result<ResolvedMarketplacePurchase, MarketplaceTokenRefusal> {
+        Err(MarketplaceTokenRefusal::Failed)
+    }
 }
 
 /// Shared state for Cloud Marketplace API + Vercel Provider API + Vercel SSO.
@@ -642,14 +836,17 @@ pub struct CloudMarketplaceState {
     pub vercel_webhook_secret: String,
     /// Whether master admins are globally required to complete 2FA (`MasterAdminTwoFactorRequirement`).
     pub require_two_factor_for_master_admins: bool,
-    /// Pending claim records keyed by claim token.
+    /// Resolves a buyer's marketplace token before anything is stored for it.
+    pub purchase_resolver: Arc<dyn MarketplacePurchaseResolver>,
+    /// Pending claims keyed by their claim token's [`marketplace_claim_key`]
+    /// (`claimTokenHash`): at most one per purchase a marketplace resolved.
     pub claims: RwLock<HashMap<String, PendingMarketplaceClaim>>,
     /// Project usage summaries (`project_id -> JSON`).
     pub project_usage: RwLock<HashMap<String, serde_json::Value>>,
     /// Vercel installations (`installation_id -> record`).
     pub vercel_installations: RwLock<HashMap<String, VercelInstallationRecord>>,
-    /// Vercel resource creation idempotency cache (`idempotency_key -> resource`).
-    pub vercel_idempotency: RwLock<HashMap<String, VercelResourceRecord>>,
+    /// Resources provisioned under an Idempotency-Key: `(installation_id, key) -> resource id`.
+    pub vercel_idempotency: RwLock<HashMap<(String, String), String>>,
 }
 
 impl fmt::Debug for CloudMarketplaceState {
@@ -740,14 +937,47 @@ pub fn build_cloud_marketplace_identity_router(state: Arc<CloudMarketplaceState>
         .with_state(state)
 }
 
-fn check_same_origin(headers: &HeaderMap, expected_origin: &str) -> bool {
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        return origin.eq_ignore_ascii_case(expected_origin);
+/// What `Sec-Fetch-Site` says of a request this instance's own page, or the visitor
+/// (address bar, bookmark), made.
+const SAME_ORIGIN_FETCH_SITES: [&str; 2] = ["same-origin", "none"];
+
+/// Whether a browser sent the request from a page that is not this instance's own
+/// (`SameOriginRequest.isForeignPageRequest`): `Sec-Fetch-Site` names another page, or
+/// the `Origin` is not `instance_origin`'s origin (an opaque `null`, or anything when the
+/// instance has no origin, never is). A request carrying neither header is not refused:
+/// over plain HTTP a browser sends no `Sec-Fetch-Site`, and every POST carries its
+/// `Origin`. The `Referer` is not read.
+fn is_foreign_page_request(headers: &HeaderMap, instance_origin: &str) -> bool {
+    let fetch_site = joined_header(headers, "sec-fetch-site").to_ascii_lowercase();
+    if !fetch_site.is_empty() && !SAME_ORIGIN_FETCH_SITES.contains(&fetch_site.as_str()) {
+        return true;
     }
-    if let Some(referer) = headers.get(header::REFERER).and_then(|v| v.to_str().ok()) {
-        return referer.starts_with(expected_origin);
+    let origin = joined_header(headers, "origin");
+    if origin.is_empty() {
+        return false;
     }
-    false
+    match (origin_of(&origin), origin_of(instance_origin)) {
+        (Some(request_origin), Some(ours)) => request_origin != ours,
+        _ => true,
+    }
+}
+
+/// A header as one string, `""` when it was not sent. A header sent twice is joined
+/// with `,`, so it matches no accepted value: in an access decision every doubt is a no.
+fn joined_header(headers: &HeaderMap, name: &str) -> String {
+    let values: Vec<String> = headers
+        .get_all(name)
+        .iter()
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+        .collect();
+    values.join(",").trim().to_string()
+}
+
+/// The origin an http(s) URL names, written as a browser writes an `Origin` header:
+/// scheme and host in lower case, an IDN in punycode, the scheme's default port left out.
+fn origin_of(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    matches!(parsed.scheme(), "http" | "https").then(|| parsed.origin().ascii_serialization())
 }
 
 fn extract_claim_cookie(headers: &HeaderMap) -> Option<String> {
@@ -762,11 +992,87 @@ fn extract_claim_cookie(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-fn claim_cookie_header(token: &str) -> Option<HeaderValue> {
-    HeaderValue::from_str(&format!(
-        "{MARKETPLACE_CLAIM_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Secure"
-    ))
-    .ok()
+/// The key a claim token's claim is stored under: its SHA-256, in hex, as Node
+/// stores `claimTokenHash` (`MarketplaceClaimToken.hash`). `None` for a value that
+/// is no claim token (`MarketplaceClaimToken.isToken`: 64 lowercase hex digits).
+pub fn marketplace_claim_key(token: &str) -> Option<String> {
+    let is_token = token.len() == 64
+        && token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    is_token.then(|| hex::encode(digest::digest(&digest::SHA256, token.as_bytes())))
+}
+
+/// The key of the claim the request's cookie holds, if it holds a claim token.
+fn claim_key(headers: &HeaderMap) -> Option<String> {
+    marketplace_claim_key(&extract_claim_cookie(headers)?)
+}
+
+/// Records a claim on the purchase a marketplace resolved, and answers its token
+/// (`MarketplacePurchases.issueClaimToken`). A purchase keeps one claim, the
+/// latest, so the store holds at most one per resolved purchase; claims past
+/// their [`MARKETPLACE_PURCHASE_TTL_HOURS`] are dropped as it is written.
+///
+/// The token is 64 lowercase hex digits, as Node's 32 random bytes are written;
+/// two v4 UUIDs give it 244 random bits.
+fn issue_claim(
+    state: &CloudMarketplaceState,
+    marketplace: CloudMarketplaceKind,
+    purchase: ResolvedMarketplacePurchase,
+) -> String {
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let key = hex::encode(digest::digest(&digest::SHA256, token.as_bytes()));
+    let now = Utc::now();
+    let mut claims = state.claims.write();
+    claims.retain(|_, claim| {
+        claim.expires_at > now
+            && (claim.marketplace, claim.external_id.as_str())
+                != (marketplace, purchase.external_subscription_id.as_str())
+    });
+    claims.insert(
+        key,
+        PendingMarketplaceClaim {
+            marketplace,
+            external_id: purchase.external_subscription_id,
+            completed: false,
+            expires_at: now + ChronoDuration::hours(MARKETPLACE_PURCHASE_TTL_HOURS),
+        },
+    );
+    token
+}
+
+/// Node's message page (`MarketplaceAPI.renderMessage`) for a buyer whose token a
+/// marketplace did not resolve: `400`, with a way back to OneUptime.
+fn refused_arrival(title: &str, message: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        format!(
+            "<html><body><h1>{title}</h1><p>{message}</p><p><a href=\"/\">Go to OneUptime</a></p></body></html>"
+        ),
+    )
+        .into_response()
+}
+
+/// Sends the buyer's browser on to `location`, holding the claim's cookie.
+fn redirect_with_claim_cookie(claim_id: &str, location: &str) -> Response {
+    (
+        StatusCode::SEE_OTHER,
+        [
+            (
+                header::SET_COOKIE,
+                format!(
+                    "{MARKETPLACE_CLAIM_COOKIE}={claim_id}; Path=/; HttpOnly; SameSite=Lax; Secure"
+                ),
+            ),
+            (header::LOCATION, location.to_string()),
+        ],
+    )
+        .into_response()
 }
 
 async fn aws_register_get_instructions(
@@ -783,40 +1089,62 @@ async fn aws_register_get_instructions(
         .into_response()
 }
 
-#[derive(Debug, Deserialize)]
-struct AwsRegisterBody {
-    #[serde(rename = "x-amzn-marketplace-token")]
-    token: String,
+/// The marketplace's token from what the buyer's browser posted: the HTML form AWS and
+/// Google send it with (urlencoded), or a JSON body, as Node's body parsers read either.
+/// `None` when the field is missing, blank, or the body is neither.
+fn posted_token(headers: &HeaderMap, body: &[u8], field: &str) -> Option<String> {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let token = match media_type.as_str() {
+        "application/x-www-form-urlencoded" => url::form_urlencoded::parse(body)
+            .find(|(key, _)| key == field)?
+            .1
+            .into_owned(),
+        "application/json" => serde_json::from_slice::<serde_json::Value>(body)
+            .ok()?
+            .get(field)?
+            .as_str()?
+            .to_string(),
+        _ => return None,
+    };
+    (!token.trim().is_empty()).then_some(token)
 }
 
 async fn aws_register_post(
     State(state): State<Arc<CloudMarketplaceState>>,
-    Json(body): Json<AwsRegisterBody>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if body.token.trim().is_empty() {
+    let Some(token) = posted_token(&headers, &body, "x-amzn-marketplace-token") else {
         return StatusCode::BAD_REQUEST.into_response();
-    }
-    let claim_id = format!("aws-claim-{}", uuid::Uuid::new_v4());
-    state.claims.write().insert(
-        claim_id.clone(),
-        PendingMarketplaceClaim {
-            marketplace: CloudMarketplaceKind::Aws,
-            external_id: body.token,
-            completed: false,
-        },
-    );
-    let mut headers = HeaderMap::new();
-    if let Some(cookie) = claim_cookie_header(&claim_id) {
-        headers.insert(header::SET_COOKIE, cookie);
-    }
-    headers.insert(
-        header::LOCATION,
-        HeaderValue::from_static("/accounts/marketplace"),
-    );
-    (StatusCode::SEE_OTHER, headers).into_response()
+    };
+    let marketplace = CloudMarketplaceKind::Aws;
+    let purchase = match state.purchase_resolver.resolve(marketplace, &token).await {
+        Ok(purchase) => purchase,
+        Err(refusal) => {
+            return refused_arrival(
+                "We could not set up your AWS Marketplace subscription",
+                match refusal {
+                    MarketplaceTokenRefusal::Refused(words) => words,
+                    MarketplaceTokenRefusal::NotLive => "This link from AWS Marketplace has expired. Open the subscription in AWS Marketplace and choose Set up your account again.",
+                    MarketplaceTokenRefusal::Failed => "Something went wrong while we were reading your subscription from AWS. Please open the subscription in AWS Marketplace and choose Set up your account again.",
+                },
+            )
+        }
+    };
+    let claim_token = issue_claim(&state, marketplace, purchase);
+    redirect_with_claim_cookie(&claim_token, "/accounts/marketplace")
 }
 
 async fn aws_events_handler(
@@ -827,7 +1155,7 @@ async fn aws_events_handler(
         return StatusCode::NOT_FOUND.into_response();
     }
     let presented = headers
-        .get("x-aws-marketplace-secret")
+        .get(AWS_EVENTS_SECRET_HEADER)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     if !constant_time_secret_eq(presented, &state.aws_events_secret) {
@@ -840,7 +1168,8 @@ async fn aws_events_handler(
         .into_response()
 }
 
-#[derive(Debug, Deserialize)]
+/// No `Debug`: the token is the buyer's purchase, and nothing should print it.
+#[derive(Deserialize)]
 struct AzureLandingQuery {
     token: Option<String>,
 }
@@ -856,27 +1185,21 @@ async fn azure_landing_handler(
     let Some(token) = q.token.filter(|t| !t.trim().is_empty()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let claim_id = format!("azure-claim-{}", uuid::Uuid::new_v4());
-    state.claims.write().insert(
-        claim_id.clone(),
-        PendingMarketplaceClaim {
-            marketplace: CloudMarketplaceKind::Azure,
-            external_id: token,
-            completed: false,
-        },
-    );
+    let marketplace = CloudMarketplaceKind::Azure;
+    let Ok(purchase) = state.purchase_resolver.resolve(marketplace, &token).await else {
+        return refused_arrival(
+            "We couldn't identify this purchase",
+            "Reopen this SaaS subscription in the Azure portal or in Microsoft 365 Admin Center and select Configure Account or Manage Account again.",
+        );
+    };
+    let claim_token = issue_claim(&state, marketplace, purchase);
     let is_signed_in = headers.contains_key("x-user-id");
     let target = if !is_signed_in && state.microsoft_sign_in_configured {
         "/identity/microsoft/sign-in"
     } else {
         "/accounts/marketplace"
     };
-    let mut resp_headers = HeaderMap::new();
-    if let Some(cookie) = claim_cookie_header(&claim_id) {
-        resp_headers.insert(header::SET_COOKIE, cookie);
-    }
-    resp_headers.insert(header::LOCATION, HeaderValue::from_static(target));
-    (StatusCode::SEE_OTHER, resp_headers).into_response()
+    redirect_with_claim_cookie(&claim_token, target)
 }
 
 async fn azure_webhook_handler(
@@ -895,18 +1218,33 @@ async fn azure_webhook_handler(
     if !constant_time_secret_eq(bearer, &state.azure_webhook_bearer) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if body.get("simulateTransientError").and_then(|v| v.as_bool()) == Some(true) {
+    if !is_azure_webhook_call(&body) {
         return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "message": "Please retry." })),
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "message": "Not a Microsoft Marketplace webhook." })),
         )
             .into_response();
     }
+    // A call is acknowledged without being acted on: reconciling it with the SaaS
+    // Fulfillment API and the purchase it names (`AzureMarketplaceInbound.handleWebhook`)
+    // is not ported yet.
     (
         StatusCode::OK,
         Json(serde_json::json!({ "received": true })),
     )
         .into_response()
+}
+
+/// Whether `body` is a Microsoft Marketplace webhook call as Node's
+/// `AzureMarketplaceInbound.parseWebhookBody` reads one: an object whose operation
+/// `id`, `subscriptionId` and `action` are each a non-empty string. Nothing else in
+/// it changes the answer.
+fn is_azure_webhook_call(body: &serde_json::Value) -> bool {
+    ["id", "subscriptionId", "action"].iter().all(|key| {
+        body.get(key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| !value.is_empty())
+    })
 }
 
 async fn gcp_signup_get_instructions(State(state): State<Arc<CloudMarketplaceState>>) -> Response {
@@ -921,40 +1259,33 @@ async fn gcp_signup_get_instructions(State(state): State<Arc<CloudMarketplaceSta
         .into_response()
 }
 
-#[derive(Debug, Deserialize)]
-struct GcpSignupBody {
-    #[serde(rename = "x-gcp-marketplace-token")]
-    token: String,
-}
-
 async fn gcp_signup_post(
     State(state): State<Arc<CloudMarketplaceState>>,
-    Json(body): Json<GcpSignupBody>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if body.token.trim().is_empty() {
+    let Some(token) = posted_token(&headers, &body, "x-gcp-marketplace-token") else {
         return StatusCode::BAD_REQUEST.into_response();
-    }
-    let claim_id = format!("gcp-claim-{}", uuid::Uuid::new_v4());
-    state.claims.write().insert(
-        claim_id.clone(),
-        PendingMarketplaceClaim {
-            marketplace: CloudMarketplaceKind::GoogleCloud,
-            external_id: body.token,
-            completed: false,
-        },
-    );
-    let mut headers = HeaderMap::new();
-    if let Some(cookie) = claim_cookie_header(&claim_id) {
-        headers.insert(header::SET_COOKIE, cookie);
-    }
-    headers.insert(
-        header::LOCATION,
-        HeaderValue::from_static("/accounts/marketplace"),
-    );
-    (StatusCode::SEE_OTHER, headers).into_response()
+    };
+    let marketplace = CloudMarketplaceKind::GoogleCloud;
+    let purchase = match state.purchase_resolver.resolve(marketplace, &token).await {
+        Ok(purchase) => purchase,
+        Err(refusal) => {
+            return refused_arrival(
+                "We could not set up your Google Cloud Marketplace purchase",
+                if refusal == MarketplaceTokenRefusal::NotLive {
+                    "This link from Google Cloud Marketplace has expired. Open the product in Google Cloud Marketplace and choose Sign up with OneUptime again."
+                } else {
+                    "Something went wrong while we were reading your purchase from Google Cloud. Open the product in Google Cloud Marketplace and choose Sign up with OneUptime again."
+                },
+            )
+        }
+    };
+    let claim_token = issue_claim(&state, marketplace, purchase);
+    redirect_with_claim_cookie(&claim_token, "/accounts/marketplace")
 }
 
 async fn gcp_events_handler(
@@ -990,16 +1321,23 @@ async fn purchase_details_handler(
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !check_same_origin(&headers, &state.public_origin) {
+    if is_foreign_page_request(&headers, &state.public_origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if !headers.contains_key("x-user-id") {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Some(token) = extract_claim_cookie(&headers) else {
+    let Some(key) = claim_key(&headers) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(claim) = state.claims.read().get(&token).cloned() else {
+    let now = Utc::now();
+    let Some(claim) = state
+        .claims
+        .read()
+        .get(&key)
+        .filter(|claim| claim.expires_at > now)
+        .cloned()
+    else {
         return StatusCode::NOT_FOUND.into_response();
     };
     (StatusCode::OK, Json(claim)).into_response()
@@ -1012,17 +1350,18 @@ async fn purchase_complete_handler(
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !check_same_origin(&headers, &state.public_origin) {
+    if is_foreign_page_request(&headers, &state.public_origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if !headers.contains_key("x-user-id") {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Some(token) = extract_claim_cookie(&headers) else {
+    let Some(key) = claim_key(&headers) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let now = Utc::now();
     let mut guard = state.claims.write();
-    let Some(claim) = guard.get_mut(&token) else {
+    let Some(claim) = guard.get_mut(&key).filter(|claim| claim.expires_at > now) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     claim.completed = true;
@@ -1040,14 +1379,14 @@ async fn purchase_dismiss_handler(
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !check_same_origin(&headers, &state.public_origin) {
+    if is_foreign_page_request(&headers, &state.public_origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if !headers.contains_key("x-user-id") {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if let Some(token) = extract_claim_cookie(&headers) {
-        state.claims.write().remove(&token);
+    if let Some(key) = claim_key(&headers) {
+        state.claims.write().remove(&key);
     }
     (
         StatusCode::OK,
@@ -1067,10 +1406,7 @@ async fn project_usage_handler(
         .get("x-master-admin")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v == "true");
-    let has_perm = headers
-        .get("x-project-permissions")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|p| p.split(',').any(|tok| tok.trim() == "ReadProjectBilling"));
+    let has_perm = holds_any_of(&headers, PROJECT_USAGE_READ_PERMISSIONS);
     if !is_master && !has_perm {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -1285,16 +1621,25 @@ async fn vercel_create_resource(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
-    if let Some(ref k) = idem_key {
-        if let Some(existing) = state.vercel_idempotency.read().get(k).cloned() {
-            return (StatusCode::OK, Json(existing)).into_response();
-        }
-    }
-
     let mut guard = state.vercel_installations.write();
     let Some(inst) = guard.get_mut(&installation_id) else {
         return vercel_error(StatusCode::NOT_FOUND, "not_found", "Installation not found");
     };
+    // A retry (same Idempotency-Key, same installation) answers for the resource the
+    // first provisioning made, as it is now, while it exists.
+    let earlier = idem_key
+        .as_ref()
+        .and_then(|key| {
+            state
+                .vercel_idempotency
+                .read()
+                .get(&(installation_id.clone(), key.clone()))
+                .cloned()
+        })
+        .and_then(|resource_id| inst.resources.get(&resource_id).cloned());
+    if let Some(existing) = earlier {
+        return (StatusCode::OK, Json(existing)).into_response();
+    }
     let resource = VercelResourceRecord {
         id: format!("res_{}", uuid::Uuid::new_v4()),
         product_id: body.product_id,
@@ -1303,8 +1648,11 @@ async fn vercel_create_resource(
         secret_version: 1,
     };
     inst.resources.insert(resource.id.clone(), resource.clone());
-    if let Some(k) = idem_key {
-        state.vercel_idempotency.write().insert(k, resource.clone());
+    if let Some(key) = idem_key {
+        state
+            .vercel_idempotency
+            .write()
+            .insert((installation_id, key), resource.id.clone());
     }
     (StatusCode::OK, Json(resource)).into_response()
 }
@@ -1459,7 +1807,9 @@ pub fn is_two_factor_required_for_sign_in(
         || (user_is_master_admin && global_require_two_factor_for_master_admins)
 }
 
-#[derive(Debug, Deserialize)]
+/// No `Debug`: `code` is an OAuth authorization code and `state` its CSRF guard,
+/// and nothing should print them.
+#[derive(Deserialize)]
 struct VercelSsoQuery {
     mode: Option<String>,
     code: Option<String>,

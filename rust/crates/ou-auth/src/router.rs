@@ -40,12 +40,13 @@ use crate::passkeys::{
     UserVerificationPolicy,
 };
 use crate::saml::{
-    create_saml_request_url, filter_project_teams, verify_saml_response, GlobalSsoProvisioning,
-    ProjectSsoGateOutcome, ProjectSsoGateUser, ProjectSsoIdentityBinding, ProjectSsoSignInGate,
-    SamlAssertionOneTimeUse, SamlProviderKind, SamlServiceProvider, SamlSingleLogout,
-    SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS,
-    PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE, PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE,
-    PROJECT_SSO_IDENTITY_MISMATCH_ERROR, PROJECT_SSO_SIGN_IN_REFUSED_TITLE, SAML_STATUS_SUCCESS,
+    create_saml_request_url, filter_project_teams, is_usable_single_logout_url,
+    verify_saml_response, GlobalSsoProvisioning, ProjectSsoGateOutcome, ProjectSsoGateUser,
+    ProjectSsoIdentityBinding, ProjectSsoSignInGate, SamlAssertionOneTimeUse, SamlProviderKind,
+    SamlServiceProvider, SamlSingleLogout, SsoTeamMembershipOutcome,
+    PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS, PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
+    PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE, PROJECT_SSO_IDENTITY_MISMATCH_ERROR,
+    PROJECT_SSO_SIGN_IN_REFUSED_TITLE, SAML_STATUS_SUCCESS,
 };
 use crate::{AuthConfig, AuthError};
 use axum::extract::{Path, Query, RawQuery, State};
@@ -405,17 +406,29 @@ fn request_cookies(headers: &HeaderMap) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
+/// Adds `cookies` as `Set-Cookie` headers; values are percent-encoded where
+/// they need it, so each makes a header value (one that could not is left
+/// out).
 fn attach_cookies(mut resp: Response, cookies: &[BuiltCookie]) -> Response {
-    for c in cookies {
-        if let Ok(val) = HeaderValue::from_str(&c.to_header_value()) {
-            resp.headers_mut().append(http::header::SET_COOKIE, val);
-        }
+    let values = cookies
+        .iter()
+        .filter_map(|c| HeaderValue::from_str(&c.to_header_value()).ok());
+    for val in values {
+        resp.headers_mut().append(http::header::SET_COOKIE, val);
     }
     resp
 }
 
 fn json_with_cookies(status: StatusCode, body: Value, cookies: &[BuiltCookie]) -> Response {
     attach_cookies((status, Json(body)).into_response(), cookies)
+}
+
+/// Node's `Response.sendEmptySuccessResponse`: `200` with `{}`. What a reset
+/// or sign-in link request answers for every address, the token going to the
+/// account's inbox only: in the answer, it would let anyone sign in as
+/// anyone (`Authentication.ts` `/forgot-password`, `/send-magic-link`).
+fn empty_success() -> Response {
+    (StatusCode::OK, Json(json!({}))).into_response()
 }
 
 fn redirect_with_cookies(location: &str, cookies: &[BuiltCookie]) -> Response {
@@ -753,7 +766,6 @@ async fn handle_signup(
 
     let salt = PasswordHash::generate_salt();
     let hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
-    let verify_token = generate_opaque_token();
     let user = state
         .store
         .upsert_user(UserRecord {
@@ -772,7 +784,7 @@ async fn handle_signup(
             totp_secret: None,
             pending_totp_secret: None,
             backup_code_hashes: Vec::new(),
-            email_verification_token: Some(verify_token.clone()),
+            email_verification_token: Some(generate_opaque_token()),
             reset_password_token: None,
             magic_link_token: None,
         })
@@ -784,7 +796,6 @@ async fn handle_signup(
             Json(json!({
                 "user": { "id": user.id, "email": user.email },
                 "emailVerificationRequired": true,
-                "verificationToken": verify_token,
             })),
         )
             .into_response());
@@ -865,42 +876,41 @@ async fn handle_sign_up_invitation(
 
     let password = CredentialGuard::assert_present(field_str(data, "password"), "Password", None)?;
     let name = field_str(data, "name").unwrap_or("Invited User");
+
+    // The token proves the invited mailbox, not the right to an account
+    // that is there already: that one signs in as it always does, and its
+    // password is never replaced here (Node's invitation routes set none).
+    if state.store.find_user_by_email(&inv.email).await?.is_some() {
+        return Err(AuthError::BadData(
+            "An account with this email already exists. Sign in to accept the invitation."
+                .to_string(),
+        ));
+    }
     let salt = PasswordHash::generate_salt();
     let hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
-
-    let user = match state.store.find_user_by_email(&inv.email).await? {
-        Some(mut existing) => {
-            existing.password_hash = hash;
-            existing.password_salt = Some(salt);
-            existing.is_email_verified = true;
-            state.store.upsert_user(existing).await?
-        }
-        None => {
-            state
-                .store
-                .upsert_user(UserRecord {
-                    id: Uuid::new_v4().to_string(),
-                    email: inv.email.to_ascii_lowercase(),
-                    name: name.to_string(),
-                    timezone: None,
-                    profile_pic_id: None,
-                    password_hash: hash,
-                    password_salt: Some(salt),
-                    is_password_generated: false,
-                    is_email_verified: true,
-                    is_blocked: false,
-                    is_master_admin: false,
-                    enable_two_factor_auth: false,
-                    totp_secret: None,
-                    pending_totp_secret: None,
-                    backup_code_hashes: Vec::new(),
-                    email_verification_token: None,
-                    reset_password_token: None,
-                    magic_link_token: None,
-                })
-                .await?
-        }
-    };
+    let user = state
+        .store
+        .upsert_user(UserRecord {
+            id: Uuid::new_v4().to_string(),
+            email: inv.email.to_ascii_lowercase(),
+            name: name.to_string(),
+            timezone: None,
+            profile_pic_id: None,
+            password_hash: hash,
+            password_salt: Some(salt),
+            is_password_generated: false,
+            is_email_verified: true,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            totp_secret: None,
+            pending_totp_secret: None,
+            backup_code_hashes: Vec::new(),
+            email_verification_token: None,
+            reset_password_token: None,
+            magic_link_token: None,
+        })
+        .await?;
     state.store.accept_invitation(inv_token, &user.id).await?;
     finish_login_response(&state, &user, &headers).await
 }
@@ -940,32 +950,61 @@ async fn handle_sign_up_invitation_sso(
         .into_response())
 }
 
+/// `POST /invitation-sso-sign-in`, answered as Node's route answers every
+/// request: the same empty success, never cached, whatever came of it. A token
+/// that is missing, wrong or spent, an account that is blocked or nobody's, and
+/// a confirmation are one answer, so asking tells nobody whether a token is live,
+/// which project it is for, or whether its address has an account.
+///
+/// Unlike Node, which logs a failure and still answers `{}`, a store that fails
+/// is answered as this router answers any store failure: that tells nothing of
+/// the token either.
 async fn handle_invitation_sso_sign_in(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    let data = payload_data(&body);
-    let inv_token = CredentialGuard::assert_present(
-        field_str(data, "token").or_else(|| field_str(data, "invitationToken")),
-        "Invitation Token",
-        None,
-    )?;
-    let inv = state
-        .store
-        .find_invitation(inv_token)
-        .await?
-        .ok_or_else(|| AuthError::BadData("Invalid invitation token.".to_string()))?;
-    if let Some(user) = state.store.find_user_by_email(&inv.email).await? {
-        state
-            .store
-            .grant_project_sso_consent(&inv.project_id, &user.id)
-            .await?;
+    confirm_invitation_sso_sign_in(&state, payload_data(&body)).await?;
+    let mut response = empty_success();
+    let headers = response.headers_mut();
+    headers.insert(
+        http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    headers.insert(http::header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(http::header::EXPIRES, HeaderValue::from_static("0"));
+    Ok(response)
+}
+
+/// Takes a live invitation's token as its mailbox's consent to its project's
+/// single sign-on, as `InvitationSsoSignIn.confirm` does: only where that
+/// consent is asked for at all (OneUptime Cloud, Node's
+/// `ProjectSsoSignInConfirmation.isRequired`), and never for what
+/// `confirmProjectSsoForAccount` turns away: an invitation already accepted, or
+/// a blocked or administrator's account.
+async fn confirm_invitation_sso_sign_in(
+    state: &IdentityAppState,
+    data: &Value,
+) -> Result<(), AuthError> {
+    if !state.config.is_billing_enabled {
+        return Ok(());
     }
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "confirmed": true, "projectId": inv.project_id })),
-    )
-        .into_response())
+    let Some(token) = field_str(data, "token").or_else(|| field_str(data, "invitationToken"))
+    else {
+        return Ok(());
+    };
+    let Some(invitation) = state.store.find_invitation(token).await? else {
+        return Ok(());
+    };
+    let Some(user) = state.store.find_user_by_email(&invitation.email).await? else {
+        return Ok(());
+    };
+    if invitation.accepted || user.is_blocked || user.is_master_admin {
+        return Ok(());
+    }
+    state
+        .store
+        .grant_project_sso_consent(&invitation.project_id, &user.id)
+        .await
 }
 
 async fn handle_forgot_password(
@@ -974,21 +1013,11 @@ async fn handle_forgot_password(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    let mut reset_token_for_test: Option<String> = None;
     if let Some(mut user) = state.store.find_user_by_email(email).await? {
-        let tok = generate_opaque_token();
-        user.reset_password_token = Some(tok.clone());
+        user.reset_password_token = Some(generate_opaque_token());
         let _ = state.store.upsert_user(user).await?;
-        reset_token_for_test = Some(tok);
     }
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "message": "If an account exists for that email, a password reset link has been sent.",
-            "resetPasswordToken": reset_token_for_test,
-        })),
-    )
-        .into_response())
+    Ok(empty_success())
 }
 
 async fn handle_reset_password(
@@ -1026,21 +1055,11 @@ async fn handle_send_magic_link(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    let mut tok_out = None;
     if let Some(mut user) = state.store.find_user_by_email(email).await? {
-        let tok = generate_opaque_token();
-        user.magic_link_token = Some(tok.clone());
+        user.magic_link_token = Some(generate_opaque_token());
         let _ = state.store.upsert_user(user).await?;
-        tok_out = Some(tok);
     }
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "message": "If an account exists for that email, a sign-in link has been sent.",
-            "magicLinkToken": tok_out,
-        })),
-    )
-        .into_response())
+    Ok(empty_success())
 }
 
 async fn handle_verify_email(
@@ -1231,7 +1250,7 @@ async fn handle_verify_totp_auth(
         .totp_secret
         .as_deref()
         .ok_or_else(|| AuthError::BadData("Authenticator app is not configured.".to_string()))?;
-    if !verify_totp_code(secret, code, Utc::now().timestamp() as u64)? {
+    if !verify_totp_code(secret, code, Utc::now().timestamp() as u64) {
         return Err(AuthError::BadData("Invalid two-factor code.".to_string()));
     }
     let (session, access_token, cookies) =
@@ -1259,12 +1278,12 @@ async fn handle_verify_totp_enrolment(
         .pending_totp_secret
         .clone()
         .ok_or_else(|| AuthError::BadData("No pending TOTP enrolment found.".to_string()))?;
-    if !verify_totp_code(&pending, code, Utc::now().timestamp() as u64)? {
+    if !verify_totp_code(&pending, code, Utc::now().timestamp() as u64) {
         return Err(AuthError::BadData(
             "Invalid TOTP enrolment code.".to_string(),
         ));
     }
-    let generated_codes = generate_backup_codes(8);
+    let generated_codes = generate_backup_codes(&user.id, &state.config.encryption_secret);
     let display_codes: Vec<String> = generated_codes.iter().map(|(d, _)| d.clone()).collect();
     user.totp_secret = Some(pending);
     user.pending_totp_secret = None;
@@ -1297,7 +1316,7 @@ async fn handle_verify_backup_code(
         "Backup Code",
         None,
     )?;
-    let presented_hash = hash_backup_code(code);
+    let presented_hash = hash_backup_code(code, &user.id, &state.config.encryption_secret);
     let idx = user
         .backup_code_hashes
         .iter()
@@ -1468,7 +1487,7 @@ async fn handle_verify_security_key_enrolment(
         })
         .await?;
 
-    let generated = generate_backup_codes(8);
+    let generated = generate_backup_codes(&user.id, &state.config.encryption_secret);
     let display: Vec<String> = generated.iter().map(|(d, _)| d.clone()).collect();
     user.enable_two_factor_auth = true;
     user.backup_code_hashes = generated.into_iter().map(|(_, h)| h).collect();
@@ -1688,40 +1707,39 @@ async fn handle_send_sso_sign_in_links(
         .into_response())
 }
 
+/// Node's `Reseller.ts`: a reseller partner signs in with the username and
+/// password OneUptime staff set for it, and gets a token that names it, for a
+/// year, as `access`. Every wrong answer is the same refusal.
 async fn handle_reseller_auth(
     State(state): State<Arc<IdentityAppState>>,
     Path(reseller_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    let data = payload_data(&body);
-    let username = CredentialGuard::assert_present(field_str(data, "username"), "Username", None)?;
-    let password = CredentialGuard::assert_present(field_str(data, "password"), "Password", None)?;
+    const REFUSED: &str = "Reseller not found or username and password is incorrect";
+    const RESELLER_TOKEN_LIFETIME_SECONDS: i64 = 365 * 24 * 60 * 60;
+    let present = |key: &str| field_str(&body, key).filter(|s| !s.is_empty());
+    let username =
+        present("username").ok_or_else(|| AuthError::BadData("Username not found".to_string()))?;
+    let password =
+        present("password").ok_or_else(|| AuthError::BadData("Password not found".to_string()))?;
     let reseller = state
         .store
         .find_reseller(&reseller_id)
         .await?
-        .filter(|r| r.username == username)
-        .ok_or_else(|| AuthError::BadData("Invalid reseller credentials.".to_string()))?;
-    let ok = PasswordHash::verify(
-        password,
-        &reseller.password_hash,
-        reseller.password_salt.as_deref(),
-        &state.config.encryption_secret,
-    )?;
-    if !ok {
-        return Err(AuthError::BadData(
-            "Invalid reseller credentials.".to_string(),
-        ));
+        .filter(|r| r.username == username && !r.password.is_empty())
+        .ok_or_else(|| AuthError::BadData(REFUSED.to_string()))?;
+    if !PasswordHash::timing_safe_equal(password, &reseller.password) {
+        return Err(AuthError::BadData(REFUSED.to_string()));
     }
     let token = JsonWebToken::sign_reseller_token(
         &state.config.token_signing_key,
         &ResellerClaims {
             reseller_id: reseller.id,
         },
-        24 * 3600,
+        RESELLER_TOKEN_LIFETIME_SECONDS,
         None,
     )?;
-    Ok((StatusCode::OK, Json(json!({ "token": token }))).into_response())
+    Ok((StatusCode::OK, Json(json!({ "access": token }))).into_response())
 }
 
 async fn handle_mobile_sso_exchange(
@@ -1900,20 +1918,9 @@ fn build_provider_state_cookie(
         mobile_flow_id: None,
         sign_in_again_requested_at: None,
     };
-    let obj = match serde_json::to_value(&payload) {
-        Ok(Value::Object(m)) => m,
-        _ => {
-            return Err(AuthError::Internal(
-                "State serialization failed.".to_string(),
-            ))
-        }
-    };
-    let signed = JsonWebToken::sign_json_payload(
-        &state.config.token_signing_key,
-        obj,
-        OIDC_STATE_COOKIE_TTL_SECONDS,
-        None,
-    )?;
+    let key = &state.config.token_signing_key;
+    let claims = crate::crypto_tokens::to_claim_map(&payload)?;
+    let signed = JsonWebToken::sign_json_payload(key, claims, OIDC_STATE_COOKIE_TTL_SECONDS, None)?;
     Ok(BuiltCookie::new(
         format!("oneuptime-{provider_path}-sign-in"),
         signed,
@@ -2040,14 +2047,14 @@ async fn finish_social_provider_sign_in(
         }),
     );
 
-    let user = match decision {
-        ProviderSignInDecision::Refuse { title, message } => {
-            return Err(AuthError::Forbidden(format!("{title} {message}")));
-        }
-        ProviderSignInDecision::SignInExisting => {
-            existing.ok_or_else(|| AuthError::Internal("Expected existing user.".to_string()))?
-        }
-        ProviderSignInDecision::CreateAndSignIn => {
+    if let ProviderSignInDecision::Refuse { title, message } = decision {
+        return Err(AuthError::Forbidden(format!("{title} {message}")));
+    }
+    // Past the gate, an address with an account signs in as it
+    // (SignInExisting) and one with none gets one (CreateAndSignIn).
+    let user = match existing {
+        Some(existing) => existing,
+        None => {
             let salt = PasswordHash::generate_salt();
             let hash = PasswordHash::hash(
                 &generate_opaque_token(),
@@ -2346,6 +2353,12 @@ async fn handle_project_saml_acs(
     )
     .await?;
 
+    let saml_sign_in = SamlSessionSignIn {
+        provider_type: "ProjectSSO".to_string(),
+        provider_id: provider_id.clone(),
+        name_id: verified.name_id.value.clone(),
+        session_index: verified.session_index.clone(),
+    };
     complete_project_sso_login(
         &state,
         &project_id,
@@ -2359,6 +2372,7 @@ async fn handle_project_saml_acs(
         &headers,
         form.relay_state.as_deref(),
         None,
+        Some(saml_sign_in),
     )
     .await
 }
@@ -2431,6 +2445,12 @@ async fn handle_global_saml_acs(
     )
     .await?;
 
+    let saml_sign_in = SamlSessionSignIn {
+        provider_type: "GlobalSSO".to_string(),
+        provider_id: provider_id.clone(),
+        name_id: verified.name_id.value.clone(),
+        session_index: verified.session_index.clone(),
+    };
     complete_global_sso_login(
         &state,
         &provider_id,
@@ -2442,6 +2462,7 @@ async fn handle_global_saml_acs(
         &headers,
         form.relay_state.as_deref(),
         None,
+        Some(saml_sign_in),
     )
     .await
 }
@@ -2461,6 +2482,7 @@ async fn handle_project_saml_slo_get(
         &state,
         "ProjectSSO",
         &provider_id,
+        Some(&project_id),
         &sp,
         raw_query.as_deref(),
         None,
@@ -2479,7 +2501,16 @@ async fn handle_project_saml_slo_post(
         &project_id,
         &provider_id,
     );
-    handle_saml_slo_common(&state, "ProjectSSO", &provider_id, &sp, None, Some(form)).await
+    handle_saml_slo_common(
+        &state,
+        "ProjectSSO",
+        &provider_id,
+        Some(&project_id),
+        &sp,
+        None,
+        Some(form),
+    )
+    .await
 }
 
 async fn handle_global_saml_slo_get(
@@ -2496,6 +2527,7 @@ async fn handle_global_saml_slo_get(
         &state,
         "GlobalSSO",
         &provider_id,
+        None,
         &sp,
         raw_query.as_deref(),
         None,
@@ -2513,28 +2545,121 @@ async fn handle_global_saml_slo_post(
         &state.config.host,
         &provider_id,
     );
-    handle_saml_slo_common(&state, "GlobalSSO", &provider_id, &sp, None, Some(form)).await
+    handle_saml_slo_common(
+        &state,
+        "GlobalSSO",
+        &provider_id,
+        None,
+        &sp,
+        None,
+        Some(form),
+    )
+    .await
 }
 
+/// Ends the sessions of the person a provider's verified sign-out request
+/// names that a browser sign-in through that provider gave, and that the
+/// request names (Node's `SamlSingleLogoutEndpoint.endSessionsNamedBy`):
+/// never the person's other sessions, so a provider can end no session
+/// another sign-in gave.
+async fn end_sessions_named_by(
+    state: &IdentityAppState,
+    provider_type: &str,
+    provider_id: &str,
+    request: &crate::saml::VerifiedLogoutRequest,
+) -> Result<(), AuthError> {
+    let Some(user) = state.store.find_user_by_email(&request.name_id).await? else {
+        return Ok(());
+    };
+    let named = state
+        .store
+        .list_user_sessions(&user.id)
+        .await?
+        .into_iter()
+        .filter(|session| {
+            session.saml_sign_in.as_ref().is_some_and(|sign_in| {
+                sign_in.is_named_by(
+                    provider_type,
+                    provider_id,
+                    &request.name_id,
+                    &request.session_indexes,
+                )
+            })
+        });
+    for session in named {
+        state
+            .store
+            .revoke_session(&session.id, Some(&user.id))
+            .await?;
+    }
+    Ok(())
+}
+
+/// Whether `id` is an ID in the hyphenated UUID form, any case (Node's
+/// `ObjectID.isValidUUID`).
+fn is_object_id(id: &str) -> bool {
+    id.len() == 36 && Uuid::try_parse(id).is_ok()
+}
+
+/// The SAML provider a sign-out message at its Single Logout URL is for, and
+/// its Sign Out URL, trimmed, as Node's
+/// `IdentityProviderSignOut.findSamlProviderThatSignsOut` finds it: the path
+/// names it by UUIDs, and it is on, the path's project's own (or global),
+/// with "Sign Out of the Identity Provider Too" on, a Sign Out URL a browser
+/// may be sent to, an Issuer and a certificate. A provider set up without
+/// the switch takes no sign-out.
+async fn find_saml_provider_that_signs_out(
+    state: &IdentityAppState,
+    provider_id: &str,
+    owner_id: Option<&str>,
+) -> Result<Option<(SamlProviderConfig, String)>, AuthError> {
+    if !is_object_id(provider_id) || owner_id.is_some_and(|id| !is_object_id(id)) {
+        return Ok(None);
+    }
+    Ok(state
+        .store
+        .find_saml_provider(provider_id)
+        .await?
+        .and_then(|provider| {
+            let sign_out_url = provider
+                .sign_out_url
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            (provider.is_enabled
+                && provider.owner_id.as_deref() == owner_id
+                && provider.sign_out_of_identity_provider
+                && is_usable_single_logout_url(&sign_out_url)
+                && !provider.issuer_url.is_empty()
+                && !provider.public_certificate_pem.is_empty())
+            .then_some((provider, sign_out_url))
+        }))
+}
+
+/// Takes a SAML sign-out message for the provider `provider_id` of the project
+/// `owner_id` (`None` for a global provider), only while that provider signs
+/// people out (`find_saml_provider_that_signs_out`): any other is answered as
+/// one that does not exist.
 async fn handle_saml_slo_common(
     state: &IdentityAppState,
     provider_type: &str,
     provider_id: &str,
+    owner_id: Option<&str>,
     sp: &SamlServiceProvider,
     raw_query: Option<&str>,
     post_form: Option<SamlSloForm>,
 ) -> Result<Response, AuthError> {
-    let provider = state
-        .store
-        .find_saml_provider(provider_id)
-        .await?
-        .ok_or_else(|| AuthError::NotFound("SAML provider not found.".to_string()))?;
+    let (provider, idp_sign_out_url) =
+        find_saml_provider_that_signs_out(state, provider_id, owner_id)
+            .await?
+            .ok_or_else(|| AuthError::NotFound("SAML provider not found.".to_string()))?;
     let sp_key = state.config.saml_signing_key.as_ref().ok_or_else(|| {
         AuthError::ServiceUnavailable("SAML signing key not configured.".to_string())
     })?;
-    let slo_url = sp.single_logout_url.as_deref().ok_or_else(|| {
-        AuthError::BadData("Single Logout not supported on this scope.".to_string())
-    })?;
+    // Project and global providers, the only ones signed out here, always
+    // have a Single Logout URL.
+    let slo_url = sp.single_logout_url.as_deref().unwrap_or_default();
     let now = Utc::now();
 
     let verified = match post_form {
@@ -2565,26 +2690,17 @@ async fn handle_saml_slo_common(
     let clear = build_user_logout_cookies(state.config.protocol);
     match verified {
         Ok(req) => {
-            if let Some(user) = state.store.find_user_by_email(&req.name_id).await? {
-                let _ = state.store.revoke_all_sessions(&user.id).await;
-            }
-            if let Some(idp_slo) = provider.sign_out_url.as_deref() {
-                let url = SamlSingleLogout::build_logout_response_url(
-                    idp_slo,
-                    &sp.entity_id,
-                    &req.id,
-                    SAML_STATUS_SUCCESS,
-                    req.relay_state.as_deref(),
-                    sp_key,
-                    now,
-                )?;
-                return Ok(redirect_with_cookies(&url, &clear));
-            }
-            Ok(json_with_cookies(
-                StatusCode::OK,
-                json!({ "loggedOut": true, "inResponseTo": req.id }),
-                &clear,
-            ))
+            end_sessions_named_by(state, provider_type, provider_id, &req).await?;
+            let url = SamlSingleLogout::build_logout_response_url(
+                &idp_sign_out_url,
+                &sp.entity_id,
+                &req.id,
+                SAML_STATUS_SUCCESS,
+                req.relay_state.as_deref(),
+                sp_key,
+                now,
+            )?;
+            Ok(redirect_with_cookies(&url, &clear))
         }
         Err(resp) => Ok(json_with_cookies(
             StatusCode::OK,
@@ -2801,25 +2917,16 @@ async fn start_oidc_redirect(
         None
     };
 
-    let state_cookie = build_oidc_state_cookie(
-        &state.config.token_signing_key,
-        scope,
-        &provider.id,
-        &OidcStateCookiePayload {
-            state: params.state.clone(),
-            nonce: params.nonce.clone(),
-            code_verifier: params.code_verifier.clone(),
-            is_mobile,
-            mobile_flow_id,
-            sign_in_again_requested_at: if is_again {
-                Some(Utc::now().timestamp_millis())
-            } else {
-                None
-            },
-        },
-        state.config.protocol,
-        None,
-    )?;
+    let payload = OidcStateCookiePayload {
+        state: params.state.clone(),
+        nonce: params.nonce.clone(),
+        code_verifier: params.code_verifier.clone(),
+        is_mobile,
+        mobile_flow_id,
+        sign_in_again_requested_at: is_again.then(|| Utc::now().timestamp_millis()),
+    };
+    let (key, protocol) = (&state.config.token_signing_key, state.config.protocol);
+    let state_cookie = build_oidc_state_cookie(key, scope, &provider.id, &payload, protocol, None)?;
 
     let auth_url = build_oidc_authorization_url(
         &provider.authorization_endpoint,
@@ -2958,11 +3065,8 @@ async fn handle_project_oidc_callback(
         None,
         &headers,
         None,
-        if stored.is_mobile {
-            Some(stored.mobile_flow_id.as_deref())
-        } else {
-            None
-        },
+        stored.is_mobile.then_some(stored.mobile_flow_id.as_deref()),
+        None,
     )
     .await
 }
@@ -3036,11 +3140,8 @@ async fn handle_global_oidc_callback(
         outcome.name.as_deref(),
         &headers,
         None,
-        if stored.is_mobile {
-            Some(stored.mobile_flow_id.as_deref())
-        } else {
-            None
-        },
+        stored.is_mobile.then_some(stored.mobile_flow_id.as_deref()),
+        None,
     )
     .await
 }
@@ -3213,6 +3314,7 @@ async fn complete_project_sso_login(
     headers: &HeaderMap,
     relay_state: Option<&str>,
     oidc_mobile_flow: Option<Option<&str>>,
+    saml_sign_in: Option<SamlSessionSignIn>,
 ) -> Result<Response, AuthError> {
     let existing = state.store.find_user_by_email(email).await?;
     if let Some(ref u) = existing {
@@ -3221,9 +3323,7 @@ async fn complete_project_sso_login(
             .get_project_sso_binding(provider_id, &u.id)
             .await?;
         if ProjectSsoIdentityBinding::is_bound_to_another_person(bound.as_deref(), object_id) {
-            return Err(AuthError::Forbidden(
-                PROJECT_SSO_IDENTITY_MISMATCH_ERROR.to_string(),
-            ));
+            return Err(project_sso_identity_mismatch());
         }
     }
 
@@ -3286,7 +3386,15 @@ async fn complete_project_sso_login(
         ProjectSsoGateOutcome::SignIn => {}
     }
 
-    let mut user = if decision.should_provision_new_user {
+    // Past the gate, an account that exists signs in as itself and an
+    // address with none gets one (should_provision_new_user).
+    let mut user = if let Some(mut u) = existing {
+        if !u.is_email_verified {
+            u.is_email_verified = true;
+            u = state.store.upsert_user(u).await?;
+        }
+        u
+    } else {
         let salt = PasswordHash::generate_salt();
         let hash = PasswordHash::hash(
             &generate_opaque_token(),
@@ -3316,43 +3424,24 @@ async fn complete_project_sso_login(
                 magic_link_token: None,
             })
             .await?
-    } else {
-        let mut u = existing
-            .ok_or_else(|| AuthError::Internal("Expected existing SSO user.".to_string()))?;
-        if !u.is_email_verified {
-            u.is_email_verified = true;
-            u = state.store.upsert_user(u).await?;
-        }
-        u
     };
 
     if let Some(oid) = object_id {
-        if !state
-            .store
-            .bind_project_sso_identity(provider_id, &user.id, oid)
-            .await?
-        {
-            return Err(AuthError::Forbidden(
-                PROJECT_SSO_IDENTITY_MISMATCH_ERROR.to_string(),
-            ));
-        }
+        // Bound by now to this object id, unless another sign-in bound it
+        // to another one in the meantime.
+        let store = &state.store;
+        let binding = store.bind_project_sso_identity(provider_id, &user.id, oid);
+        let bound = binding.await?;
+        bound
+            .then_some(())
+            .ok_or_else(project_sso_identity_mismatch)?;
     }
 
     let user_projects = state.store.user_projects(&user.id).await?;
     if !user_projects.contains(project_id) {
-        match state
-            .store
-            .add_user_to_project_teams(project_id, &user.id, &joinable_teams)
-            .await?
-        {
-            SsoTeamMembershipOutcome::Added => {}
-            SsoTeamMembershipOutcome::NoRoom => {
-                return Err(AuthError::Forbidden("No room in this project.".to_string()));
-            }
-            SsoTeamMembershipOutcome::NoTeams => {
-                return Err(AuthError::BadData("No teams added.".to_string()));
-            }
-        }
+        let store = &state.store;
+        let added = store.add_user_to_project_teams(project_id, &user.id, &joinable_teams);
+        team_membership_result(added.await?)?;
     }
 
     user = state.store.find_user_by_id(&user.id).await?.unwrap_or(user);
@@ -3398,6 +3487,13 @@ async fn complete_project_sso_login(
         return Ok(resp);
     }
 
+    // A browser's sign-in, which the provider's own sign-out may end.
+    if let Some(sign_in) = saml_sign_in {
+        state
+            .store
+            .record_session_saml_sign_in(&session.id, sign_in)
+            .await?;
+    }
     cookies.push(build_project_sso_cookie(
         project_id,
         &sso_token,
@@ -3408,6 +3504,23 @@ async fn complete_project_sso_login(
         &format!("/dashboard/{project_id}"),
         &cookies,
     ))
+}
+
+/// The refusal of a project SSO sign-in whose person the provider bound to
+/// another identity.
+fn project_sso_identity_mismatch() -> AuthError {
+    AuthError::Forbidden(PROJECT_SSO_IDENTITY_MISMATCH_ERROR.to_string())
+}
+
+/// Whether joining the project's SSO teams let the person in.
+fn team_membership_result(outcome: SsoTeamMembershipOutcome) -> Result<(), AuthError> {
+    match outcome {
+        SsoTeamMembershipOutcome::Added => Ok(()),
+        SsoTeamMembershipOutcome::NoRoom => {
+            Err(AuthError::Forbidden("No room in this project.".to_string()))
+        }
+        SsoTeamMembershipOutcome::NoTeams => Err(AuthError::BadData("No teams added.".to_string())),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3422,6 +3535,7 @@ async fn complete_global_sso_login(
     headers: &HeaderMap,
     relay_state: Option<&str>,
     oidc_mobile_flow: Option<Option<&str>>,
+    saml_sign_in: Option<SamlSessionSignIn>,
 ) -> Result<Response, AuthError> {
     let user = match state.store.find_user_by_email(email).await? {
         Some(u) => {
@@ -3527,6 +3641,13 @@ async fn complete_global_sso_login(
         return Ok(resp);
     }
 
+    // A browser's sign-in, which the provider's own sign-out may end.
+    if let Some(sign_in) = saml_sign_in {
+        state
+            .store
+            .record_session_saml_sign_in(&session.id, sign_in)
+            .await?;
+    }
     cookies.push(build_global_sso_cookie(
         &global_sso_token,
         SSO_SIGN_IN_LIFETIME_SECONDS,
@@ -3922,22 +4043,15 @@ async fn private_forgot_password_common(
     data: &Value,
 ) -> Result<Response, AuthError> {
     let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    let mut tok_out = None;
     if let Some(mut user) = state
         .store
         .find_private_user_by_email(kind, resource_id, email)
         .await?
     {
-        let tok = generate_opaque_token();
-        user.reset_password_token = Some(tok.clone());
+        user.reset_password_token = Some(generate_opaque_token());
         let _ = state.store.upsert_private_user(user).await?;
-        tok_out = Some(tok);
     }
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "resetPasswordToken": tok_out })),
-    )
-        .into_response())
+    Ok(empty_success())
 }
 
 async fn private_reset_password_common(
@@ -4074,18 +4188,15 @@ async fn handle_sp_send_magic_link(
     let sp_id =
         CredentialGuard::assert_present(field_str(data, "statusPageId"), "Status Page ID", None)?;
     let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    let mut tok_out = None;
     if let Some(mut user) = state
         .store
         .find_private_user_by_email(PrivateResourceKind::StatusPage, sp_id, email)
         .await?
     {
-        let tok = generate_opaque_token();
-        user.magic_link_token = Some(tok.clone());
+        user.magic_link_token = Some(generate_opaque_token());
         let _ = state.store.upsert_private_user(user).await?;
-        tok_out = Some(tok);
     }
-    Ok((StatusCode::OK, Json(json!({ "magicLinkToken": tok_out }))).into_response())
+    Ok(empty_success())
 }
 
 async fn handle_sp_login_magic_link(
@@ -4356,7 +4467,7 @@ async fn handle_webauthn_verify_reg(
         .await?;
 
     let backup_codes: Vec<String> = if user.backup_code_hashes.is_empty() {
-        let generated = generate_backup_codes(8);
+        let generated = generate_backup_codes(&user.id, &state.config.encryption_secret);
         let disp: Vec<String> = generated.iter().map(|(d, _)| d.clone()).collect();
         user.backup_code_hashes = generated.into_iter().map(|(_, h)| h).collect();
         let _ = state.store.upsert_user(user).await?;
@@ -4366,4 +4477,18 @@ async fn handle_webauthn_verify_reg(
     };
 
     Ok((StatusCode::OK, Json(json!({ "backupCodes": backup_codes }))).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joining_the_teams_lets_in_only_when_added() {
+        assert!(team_membership_result(SsoTeamMembershipOutcome::Added).is_ok());
+        let no_room = team_membership_result(SsoTeamMembershipOutcome::NoRoom);
+        assert!(matches!(no_room, Err(AuthError::Forbidden(_))));
+        let no_teams = team_membership_result(SsoTeamMembershipOutcome::NoTeams);
+        assert!(matches!(no_teams, Err(AuthError::BadData(_))));
+    }
 }

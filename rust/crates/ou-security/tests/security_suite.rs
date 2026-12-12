@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use axum::body::{to_bytes, Body};
+use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::middleware::from_fn;
@@ -8,6 +8,7 @@ use axum::routing::{get, options, post};
 use axum::{Extension, Router};
 use flate2::write::GzEncoder;
 use flate2::Compression;
+use http_body_util::{BodyExt as _, Full, Limited};
 use ou_cache::{CacheBackend, CacheError, DistributedLock as _, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_http_kit::CLUSTER_KEY_HEADER;
@@ -741,13 +742,24 @@ async fn all_eight_rate_limiters_and_wrong_cluster_key_limit(
         .enforce(McpOAuthRateLimitBucket::Authorize, "203.0.113.1", None)
         .await
         .is_none());
+    // Only registration fails closed, and refuses as the OAuth back-channel does.
+    let unavailable = mcp_fail
+        .enforce(McpOAuthRateLimitBucket::Register, "203.0.113.1", None)
+        .await
+        .ok_or("503")?;
+    assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(unavailable.headers().get("retry-after").is_none());
     assert_eq!(
-        mcp_fail
-            .enforce(McpOAuthRateLimitBucket::Register, "203.0.113.1", None)
-            .await
-            .ok_or("503")?
-            .status(),
-        StatusCode::SERVICE_UNAVAILABLE
+        unavailable.headers().get("cache-control"),
+        Some(&HeaderValue::from_static("no-store"))
+    );
+    let body = axum::body::to_bytes(unavailable.into_body(), 1 << 16).await?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body)?,
+        serde_json::json!({
+            "error": "temporarily_unavailable",
+            "error_description": "The authorization server is temporarily unavailable. Please try again later.",
+        })
     );
 
     // 4. OnCallCalendarFeedRateLimit
@@ -1500,6 +1512,7 @@ async fn mcp_delegation_slack_whatsapp_and_telemetry_disabled_middleware(
                     .uri("/slack/events")
                     .header("x-slack-request-timestamp", ts.to_string())
                     .header("x-slack-signature", &uv_sig)
+                    .header("content-type", "application/json")
                     .body(Body::from(uv_body.as_slice()))?,
             )
             .await?;
@@ -1767,7 +1780,10 @@ async fn gzip_request_body_and_json_element_tally() -> Result<(), Box<dyn std::e
     let json_bomb_gz = gzip_compress(format!("[{}]", vec!["[]"; 30].join(",")).as_bytes())?;
     assert_eq!(
         tight.inflate_bytes(&json_bomb_gz, true),
-        Err(GzipBodyError::TooManyJsonValues { limit: 10 })
+        Err(GzipBodyError::TooManyJsonValues {
+            passed: JsonElementLimit::Values,
+            limit: 10
+        })
     );
 
     // Axum middleware end-to-end
@@ -2295,13 +2311,18 @@ async fn captcha_same_origin_cors_csp_and_redirect_guards() -> Result<(), Box<dy
         .await?;
     assert_eq!(bad_ce.status(), StatusCode::BAD_REQUEST);
 
-    // 4. StatusPageContentSecurityPolicy
+    // 4. StatusPageContentSecurityPolicy, on the index documents status pages render
+    let document = || async {
+        let mut rendered = StatusCode::OK.into_response();
+        rendered.extensions_mut().insert(StatusPageIndexDocument);
+        rendered
+    };
     let csp_app = Router::new()
-        .route("/status-page", get(|| async { StatusCode::OK }))
-        .route("/status-page/", get(|| async { StatusCode::OK }))
-        .route("/status-page/{slug}", get(|| async { StatusCode::OK }))
-        .route("/status-pages", get(|| async { StatusCode::OK }))
-        .route("/dashboard", get(|| async { StatusCode::OK }))
+        .route("/status-page", get(document))
+        .route("/status-page/", get(document))
+        .route("/status-page/{slug}", get(document))
+        .route("/status-pages", get(document))
+        .route("/dashboard", get(document))
         .layer(from_fn(StatusPageContentSecurityPolicy::handle));
 
     for path in ["/status-page", "/status-page/", "/status-page/my-org"] {
@@ -2490,7 +2511,10 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
     let num_bomb_gz = gzip_compress(b"[1,2,3,4,5,6]")?;
     assert_eq!(
         tight.inflate_bytes(&num_bomb_gz, true),
-        Err(GzipBodyError::TooManyJsonValues { limit: 4 })
+        Err(GzipBodyError::TooManyJsonValues {
+            passed: JsonElementLimit::Values,
+            limit: 4
+        })
     );
     let truncated_gz = &gzip_compress(b"hello world")?[..8];
     assert_eq!(
@@ -2535,9 +2559,7 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
     let ct = Some("multipart/form-data; boundary=B");
     assert_eq!(
         mp.parse(ct, &vec![b'x'; 250]),
-        Err(MultipartError::LimitExceeded {
-            code: "LIMIT_BODY_SIZE"
-        })
+        Err(MultipartError::TooLarge { limit: 200 })
     );
     assert!(matches!(
         mp.parse(
@@ -2553,10 +2575,14 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
     let mut bad_utf8_mp = b"--B\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\n".to_vec();
     bad_utf8_mp.extend_from_slice(&[0xff, 0xfe]);
     bad_utf8_mp.extend_from_slice(b"\r\n--B--\r\n");
-    assert!(matches!(
-        mp.parse(ct, &bad_utf8_mp),
-        Err(MultipartError::Malformed(_))
-    ));
+    // busboy reads a field that is not UTF-8 with U+FFFD in place of what it cannot read.
+    assert_eq!(
+        mp.parse(ct, &bad_utf8_mp)?.fields,
+        vec![MultipartField {
+            name: "f".to_string(),
+            value: "\u{FFFD}\u{FFFD}".to_string(),
+        }]
+    );
 
     // 5. CaptchaVerifier network error & non-JSON response
     let bad_hcaptcha = Router::new().route("/bad", post(|| async { (StatusCode::OK, "not-json") }));
@@ -2594,7 +2620,9 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
     let mut repeated_origin = HeaderMap::new();
     repeated_origin.append("webhook-request-origin", HeaderValue::from_static("a.com"));
     repeated_origin.append("webhook-request-origin", HeaderValue::from_static("b.com"));
-    assert!(!CorsConfig::is_cloud_events_validation(
+    // Node joins a repeated header into one string: still a handshake, but its
+    // "a.com, b.com" is no host name, so it is not answered.
+    assert!(CorsConfig::is_cloud_events_validation(
         &Method::OPTIONS,
         &repeated_origin
     ));
@@ -2644,7 +2672,10 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
         tiny_gz
             .inflate_body(Body::from(obj_bomb_gz.clone()), None, true)
             .await,
-        Err(GzipBodyError::TooManyJsonValues { limit: 1 })
+        Err(GzipBodyError::TooManyJsonValues {
+            passed: JsonElementLimit::ObjectsArraysAndStrings,
+            limit: 1
+        })
     );
     // Multi-chunk gzip (>16 KiB compressed) hitting decompressed cap during write_all loop
     let medium_gz = GzipRequestBody::new(RequestBodyLimit {
@@ -2855,5 +2886,149 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
         Err(GzipBodyError::CorruptGzip)
     );
 
+    Ok(())
+}
+
+// ============================================================================
+// Edges of the gzip body and CORS middlewares, kept in this binary: their async
+// bodies are compiled into each test binary, and coverage counts one copy.
+// ============================================================================
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn gzip_limit(bytes: usize) -> RequestBodyLimit {
+    RequestBodyLimit {
+        bytes,
+        ..RequestBodyLimit::ordinary()
+    }
+}
+
+#[tokio::test]
+async fn streamed_gzip_bodies_are_held_to_their_limits() -> TestResult {
+    let json = br#"{"a":[1,2,3]}"#;
+    let compressed = gzip_compress(json)?;
+    let guard = GzipRequestBody::new(gzip_limit(1024));
+
+    // A declared length within the limit is read.
+    let inflated = guard
+        .inflate_body(Body::from(compressed.clone()), Some(compressed.len()), true)
+        .await?;
+    assert_eq!(inflated, json);
+
+    // Trailers after the data hold nothing to inflate.
+    let with_trailers = Full::new(Bytes::from(compressed.clone())).with_trailers(async {
+        let mut trailers = HeaderMap::new();
+        trailers.insert("x-checksum", HeaderValue::from_static("1"));
+        Some(Ok(trailers))
+    });
+    let inflated = guard
+        .inflate_body(Body::new(with_trailers), None, false)
+        .await?;
+    assert_eq!(inflated, json);
+
+    // A body that fails part way is not gzip that can be read.
+    let failing = Limited::new(Full::new(Bytes::from(compressed.clone())), 4);
+    assert_eq!(
+        guard.inflate_body(Body::new(failing), None, false).await,
+        Err(GzipBodyError::CorruptGzip)
+    );
+
+    // Inflating past the limit stops as the data streams in.
+    let bomb = gzip_compress(&vec![b'a'; 64 * 1024])?;
+    assert!(bomb.len() < 1024);
+    assert_eq!(
+        guard
+            .inflate_body(Body::from(bomb.clone()), None, false)
+            .await,
+        Err(GzipBodyError::TooLarge { limit: 1024 })
+    );
+    assert_eq!(
+        guard.inflate_bytes(&bomb, false),
+        Err(GzipBodyError::TooLarge { limit: 1024 })
+    );
+
+    // Bytes that are not gzip, streamed or whole.
+    assert_eq!(
+        guard
+            .inflate_body(Body::from(&b"not gzip at all"[..]), None, false)
+            .await,
+        Err(GzipBodyError::CorruptGzip)
+    );
+    let truncated = &compressed[..compressed.len() - 4];
+    assert_eq!(
+        guard.inflate_bytes(truncated, false),
+        Err(GzipBodyError::CorruptGzip)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_expose_headers_list_that_is_no_header_value_is_left_out() -> TestResult {
+    let cors = CorsConfig {
+        exposed_headers: "x-one\nx-two".to_string(),
+        ..CorsConfig::default()
+    };
+    let app = Router::new()
+        .route("/api", get(|| async { "ok" }))
+        .layer(from_fn(move |req, next| cors.clone().handle(req, next)));
+    let preflight = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::OPTIONS)
+                .uri("/api")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        preflight.headers().get(header::ACCESS_CONTROL_MAX_AGE),
+        Some(&HeaderValue::from(CORS_PREFLIGHT_MAX_AGE_SECONDS))
+    );
+    assert!(!preflight
+        .headers()
+        .contains_key(header::ACCESS_CONTROL_EXPOSE_HEADERS));
+
+    let answer = app
+        .oneshot(Request::get("/api").body(Body::empty())?)
+        .await?;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(
+        answer.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+        Some(&HeaderValue::from_static("*"))
+    );
+    assert!(!answer
+        .headers()
+        .contains_key(header::ACCESS_CONTROL_EXPOSE_HEADERS));
+    Ok(())
+}
+
+/// `PublicDashboardRateLimit` refuses a master password it cannot count with
+/// `ServiceUnavailableException("Unable to verify the password right now. Please
+/// try again shortly.")`, sent by `sendErrorResponse`.
+#[tokio::test]
+async fn an_uncounted_master_password_is_refused_in_nodes_words() -> TestResult {
+    let limiter = PublicDashboardRateLimit::new(
+        Arc::new(FailingRateLimitStore),
+        PublicDashboardRateLimitConfig::default(),
+    );
+    for bucket in [
+        PublicDashboardRateLimitBucket::MasterPassword,
+        PublicDashboardRateLimitBucket::StatusPageMasterPassword,
+    ] {
+        let refused = limiter
+            .enforce(bucket, "id:x", "203.0.113.6")
+            .await
+            .ok_or("an uncounted master password was let through")?;
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(refused.into_body(), 1024).await?)?;
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "message": "Unable to verify the password right now. Please try again shortly."
+            })
+        );
+    }
     Ok(())
 }

@@ -2,7 +2,7 @@
 //! (`InMemoryIdentityStore`) for end-to-end Identity, Session, SSO/OIDC, Passkey,
 //! and StatusPage/Dashboard/Form Private User routes.
 
-use crate::crypto_tokens::{generate_opaque_token, PasswordHash};
+use crate::crypto_tokens::generate_opaque_token;
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::saml::{GlobalSsoAttachment, SsoTeamMembershipOutcome};
 use crate::AuthError;
@@ -95,6 +95,46 @@ pub struct UserSessionRecord {
     pub last_active_at: DateTime<Utc>,
     /// Whether session recently confirmed re-authentication.
     pub reauthenticated_at: Option<DateTime<Utc>>,
+    /// The SAML sign-in that gave this session, when one did in a browser.
+    #[serde(default)]
+    pub saml_sign_in: Option<SamlSessionSignIn>,
+}
+
+/// What a browser sign-in through a SAML provider named the person and
+/// their session at the provider by, kept on the session it gave, so that
+/// provider's own sign-out ends that session and no other (Node keeps it as
+/// the session's `identityProviderSignOut`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SamlSessionSignIn {
+    /// `ProjectSSO` or `GlobalSSO`.
+    pub provider_type: String,
+    /// The provider's id.
+    pub provider_id: String,
+    /// The assertion's `<NameID>`.
+    pub name_id: String,
+    /// The assertion's `SessionIndex`, when it had one.
+    pub session_index: Option<String>,
+}
+
+impl SamlSessionSignIn {
+    /// Whether `provider_type`'s `provider_id` gave this sign-in, and its
+    /// sign-out request (naming `name_id` and, when it names any,
+    /// `session_indexes`) names it (Node's `SamlSingleLogout.isNamedBy`).
+    pub fn is_named_by(
+        &self,
+        provider_type: &str,
+        provider_id: &str,
+        name_id: &str,
+        session_indexes: &[String],
+    ) -> bool {
+        let from_provider = self.provider_type == provider_type
+            && self.provider_id.eq_ignore_ascii_case(provider_id);
+        let names_session = match (&self.session_index, session_indexes.is_empty()) {
+            (Some(index), false) => session_indexes.contains(index),
+            _ => true,
+        };
+        from_provider && self.name_id == name_id && names_session
+    }
 }
 
 /// Team invitation record for `/sign-up-invitation` & `/invitation-sso-sign-in`.
@@ -129,6 +169,12 @@ pub struct SamlProviderConfig {
     pub sign_on_url: String,
     /// Optional IdP Single Logout URL.
     pub sign_out_url: Option<String>,
+    /// "Sign Out of the Identity Provider Too" (Node's
+    /// `signOutOfIdentityProvider`, off unless turned on): only a provider
+    /// with it on takes the identity provider's sign-out messages at
+    /// `/idp-logout` and `/global-idp-logout`.
+    #[serde(default)]
+    pub sign_out_of_identity_provider: bool,
     /// IdP Issuer URI.
     pub issuer_url: String,
     /// IdP X.509 signing certificate PEM.
@@ -174,17 +220,16 @@ pub struct OidcProviderConfig {
     pub global_attachments: Vec<GlobalSsoAttachment>,
 }
 
-/// Reseller partner credential record.
+/// Reseller partner credential record (`Reseller` in Node).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResellerRecord {
-    /// Reseller UUID / ID.
+    /// The reseller's id in its sign-in route (`Reseller.resellerId`).
     pub id: String,
     /// Username.
     pub username: String,
-    /// Plain/hashed password check (stored hashed via `PasswordHash`).
-    pub password_hash: String,
-    /// Salt.
-    pub password_salt: Option<String>,
+    /// The password as Node keeps it (`Reseller.password`, text OneUptime
+    /// staff set), compared in constant time at sign-in.
+    pub password: String,
 }
 
 /// Private-access resource scope (StatusPage, Dashboard, or Form).
@@ -311,8 +356,14 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         user_id: &str,
         except_session_id: &str,
     ) -> Result<usize, AuthError>;
-    /// Revokes all active sessions of `user_id` (e.g. password reset, SAML SLO).
+    /// Revokes all active sessions of `user_id` (e.g. password reset).
     async fn revoke_all_sessions(&self, user_id: &str) -> Result<usize, AuthError>;
+    /// Keeps on session `session_id` the SAML sign-in that gave it.
+    async fn record_session_saml_sign_in(
+        &self,
+        session_id: &str,
+        sign_in: SamlSessionSignIn,
+    ) -> Result<(), AuthError>;
 
     /// Lists WebAuthn credentials for `user_id`.
     async fn list_webauthn_credentials(
@@ -517,26 +568,16 @@ impl InMemoryIdentityStore {
             .insert(invitation.token.clone(), invitation);
     }
 
-    /// Seeds a reseller account with a hashed password.
-    pub fn seed_reseller(
-        &self,
-        id: &str,
-        username: &str,
-        plain_password: &str,
-        secret: &str,
-    ) -> Result<(), AuthError> {
-        let salt = PasswordHash::generate_salt();
-        let hash = PasswordHash::hash(plain_password, &salt, secret)?;
+    /// Seeds a reseller account.
+    pub fn seed_reseller(&self, id: &str, username: &str, password: &str) {
         self.inner.write().resellers.insert(
             id.to_string(),
             ResellerRecord {
                 id: id.to_string(),
                 username: username.to_string(),
-                password_hash: hash,
-                password_salt: Some(salt),
+                password: password.to_string(),
             },
         );
-        Ok(())
     }
 
     /// Seeds a StatusPage, Dashboard, or Form private-access resource.
@@ -651,12 +692,26 @@ impl IdentityStore for InMemoryIdentityStore {
             created_at: now,
             last_active_at: now,
             reauthenticated_at: None,
+            saml_sign_in: None,
         };
         self.inner
             .write()
             .sessions
             .insert(rec.id.clone(), rec.clone());
         Ok(rec)
+    }
+
+    async fn record_session_saml_sign_in(
+        &self,
+        session_id: &str,
+        sign_in: SamlSessionSignIn,
+    ) -> Result<(), AuthError> {
+        self.inner
+            .write()
+            .sessions
+            .entry(session_id.to_string())
+            .and_modify(|s| s.saml_sign_in = Some(sign_in));
+        Ok(())
     }
 
     async fn find_session_by_id(

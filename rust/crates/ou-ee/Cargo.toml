@@ -16,12 +16,13 @@ base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 hex.workspace = true
-hmac.workspace = true
 http.workspace = true
 http-body-util.workspace = true
+ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-http-kit.workspace = true
+ou-security.workspace = true
 parking_lot.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -36,4 +37,5 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+hmac.workspace = true
 tempfile.workspace = true

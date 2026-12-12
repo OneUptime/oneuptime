@@ -11,10 +11,9 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha1::Sha1;
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use std::collections::BTreeMap;
 use subtle::ConstantTimeEq;
-use uuid::Uuid;
 
 // ============================================================================
 // 1. TokenSigningKey
@@ -773,14 +772,18 @@ impl JsonWebToken {
     pub fn is_for(claims: &Map<String, Value>, purpose: JsonWebTokenPurpose) -> bool {
         let claimed_purpose = claims.get("purpose").and_then(Value::as_str);
         let has_purpose_claim = claims.contains_key("purpose");
-        let names_status_page = is_truthy_string(claims.get("statusPageId"));
-        let names_session = is_truthy_string(claims.get("sessionId"));
-        let names_sso_provider = is_truthy_string(claims.get("ssoProviderType"))
-            || is_truthy_string(claims.get("ssoProviderId"));
+        let names_status_page = is_truthy(claims.get("statusPageId"));
+        let names_session = is_truthy(claims.get("sessionId"));
+        let names_sso_provider =
+            is_truthy(claims.get("ssoProviderType")) || is_truthy(claims.get("ssoProviderId"));
 
         match purpose {
             JsonWebTokenPurpose::UserSession => {
-                if names_status_page || names_sso_provider {
+                if names_status_page
+                    || names_sso_provider
+                    || !is_uuid_claim(claims.get("userId"))
+                    || !is_uuid_claim(claims.get("sessionId"))
+                {
                     return false;
                 }
                 if claimed_purpose == Some(JsonWebTokenPurpose::UserSession.as_str()) {
@@ -846,13 +849,13 @@ impl JsonWebToken {
                     && !names_status_page
                     && !names_session
                     && !names_sso_provider
-                    && is_truthy_string(claims.get("resellerId"))
+                    && is_truthy(claims.get("resellerId"))
             }
             JsonWebTokenPurpose::ProjectSsoConfirmation => {
                 claimed_purpose == Some(JsonWebTokenPurpose::ProjectSsoConfirmation.as_str())
                     && !names_status_page
                     && !names_session
-                    && is_truthy_string(claims.get("email"))
+                    && is_truthy(claims.get("email"))
                     && is_uuid_claim(claims.get("projectId"))
                     && is_uuid_claim(claims.get("providerId"))
             }
@@ -880,8 +883,17 @@ impl JsonWebToken {
     }
 }
 
-fn to_claim_map<T: Serialize>(value: &T) -> Result<Map<String, Value>, AuthError> {
-    match serde_json::to_value(value) {
+/// The JSON object a claims (or state) struct serializes to.
+pub(crate) fn to_claim_map<T: Serialize>(value: &T) -> Result<Map<String, Value>, AuthError> {
+    claim_map_of(serde_json::to_value(value))
+}
+
+/// The claims of a serialized claims struct: always an object for the
+/// structs signed here, refused otherwise.
+fn claim_map_of(
+    serialized: Result<Value, serde_json::Error>,
+) -> Result<Map<String, Value>, AuthError> {
+    match serialized {
         Ok(Value::Object(map)) => Ok(map),
         _ => Err(AuthError::Internal(
             "Failed to serialize JWT claims object.".to_string(),
@@ -889,14 +901,30 @@ fn to_claim_map<T: Serialize>(value: &T) -> Result<Map<String, Value>, AuthError
     }
 }
 
-fn is_truthy_string(val: Option<&Value>) -> bool {
-    val.and_then(Value::as_str)
-        .is_some_and(|s| !s.trim().is_empty())
+/// Whether a claim is truthy as JavaScript reads it (`Boolean(value)` in
+/// `JSONWebToken.isFor`): any text but `""`, any number but `0`, `true`, and
+/// every array and object.
+fn is_truthy(val: Option<&Value>) -> bool {
+    match val {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(_) | Value::Object(_)) => true,
+    }
 }
 
+/// `JSONWebToken.isId`: text in the hyphenated UUID form, any case
+/// (`ObjectID.isValidUUID`). `Uuid::parse_str` also takes the bare, braced
+/// and `urn:uuid:` forms, which Node refuses.
 fn is_uuid_claim(val: Option<&Value>) -> bool {
-    val.and_then(Value::as_str)
-        .is_some_and(|s| Uuid::parse_str(s).is_ok())
+    val.and_then(Value::as_str).is_some_and(|s| {
+        s.len() == 36
+            && s.char_indices().all(|(i, c)| match i {
+                8 | 13 | 18 | 23 => c == '-',
+                _ => c.is_ascii_hexdigit(),
+            })
+    })
 }
 
 fn lives_at_most(claims: &Map<String, Value>, max_seconds: i64) -> bool {
@@ -1520,75 +1548,170 @@ pub fn generate_totp_secret() -> String {
     BASE32_NOPAD.encode(&bytes)
 }
 
-/// Computes a 6-digit RFC 6238 TOTP code for `secret_base32` at Unix timestamp `unix_seconds`.
-pub fn generate_totp_code(secret_base32: &str, unix_seconds: u64) -> Result<String, AuthError> {
+/// Steps either side of now whose code is taken (`TotpAuth.ts`
+/// `TotpValidationWindow`): three steps of 30 seconds.
+pub const TOTP_VALIDATION_WINDOW: i64 = 3;
+
+/// The HMAC an authenticator code is computed with (`SupportedTotpAlgorithms`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TotpAlgorithm {
+    /// HMAC-SHA-1, which the URIs OneUptime shows ask for (`DefaultTotpAlgorithm`).
+    Sha1,
+    /// HMAC-SHA-256.
+    Sha256,
+}
+
+/// The algorithms a code is tried with, in Node's order.
+const TOTP_ALGORITHMS: [TotpAlgorithm; 2] = [TotpAlgorithm::Sha1, TotpAlgorithm::Sha256];
+
+/// The key a base 32 secret holds, read as otpauth reads it: spaces and
+/// trailing `=` dropped, any case.
+fn decode_totp_secret(secret_base32: &str) -> Option<Vec<u8>> {
     let normalized = secret_base32
         .trim()
         .trim_end_matches('=')
         .replace(' ', "")
         .to_ascii_uppercase();
-    let key = BASE32_NOPAD
-        .decode(normalized.as_bytes())
-        .map_err(|_| AuthError::BadData("Invalid TOTP secret.".to_string()))?;
-    let counter = unix_seconds / 30;
-    let mut mac = HmacSha1::new_from_slice(&key)
-        .map_err(|_| AuthError::BadData("Invalid TOTP secret length.".to_string()))?;
+    BASE32_NOPAD.decode(normalized.as_bytes()).ok()
+}
+
+/// `HMAC(key, counter)` with `M`, which takes keys of any length.
+fn totp_digest<M: Mac + hmac::digest::KeyInit>(key: &[u8], counter: u64) -> Option<Vec<u8>> {
+    let mut mac = <M as hmac::digest::KeyInit>::new_from_slice(key).ok()?;
     mac.update(&counter.to_be_bytes());
-    let hash = mac.finalize().into_bytes();
-    let offset = usize::from(hash[19] & 0x0f);
-    let binary = ((u32::from(hash[offset]) & 0x7f) << 24)
-        | (u32::from(hash[offset + 1]) << 16)
-        | (u32::from(hash[offset + 2]) << 8)
-        | u32::from(hash[offset + 3]);
-    Ok(format!("{:06}", binary % 1_000_000))
+    Some(mac.finalize().into_bytes().to_vec())
 }
 
-/// Verifies a 6-digit TOTP code against `secret_base32` with a ±1 step (30s) window in constant time.
-pub fn verify_totp_code(
+/// The six-digit code of `counter` (RFC 4226 dynamic truncation).
+fn totp_code_at(key: &[u8], counter: u64, algorithm: TotpAlgorithm) -> Option<String> {
+    let digest = match algorithm {
+        TotpAlgorithm::Sha1 => totp_digest::<HmacSha1>(key, counter)?,
+        TotpAlgorithm::Sha256 => totp_digest::<Hmac<Sha256>>(key, counter)?,
+    };
+    let offset = usize::from(digest[digest.len() - 1] & 0x0f);
+    let binary = u32::from_be_bytes([
+        digest[offset] & 0x7f,
+        digest[offset + 1],
+        digest[offset + 2],
+        digest[offset + 3],
+    ]);
+    Some(format!("{:06}", binary % 1_000_000))
+}
+
+/// Computes the 6-digit RFC 6238 code (SHA-1, 30-second steps) for
+/// `secret_base32` at Unix time `unix_seconds`.
+pub fn generate_totp_code(secret_base32: &str, unix_seconds: u64) -> Result<String, AuthError> {
+    generate_totp_code_with(secret_base32, unix_seconds, TotpAlgorithm::Sha1)
+}
+
+/// Computes the 6-digit RFC 6238 code with `algorithm`.
+pub fn generate_totp_code_with(
     secret_base32: &str,
-    code: &str,
-    now_unix_seconds: u64,
-) -> Result<bool, AuthError> {
-    let trimmed = code.trim();
-    if trimmed.len() != 6 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return Ok(false);
-    }
-    for delta in [-30i64, 0, 30] {
-        let ts = now_unix_seconds.saturating_add_signed(delta);
-        let expected = generate_totp_code(secret_base32, ts)?;
-        if bool::from(expected.as_bytes().ct_eq(trimmed.as_bytes())) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    unix_seconds: u64,
+    algorithm: TotpAlgorithm,
+) -> Result<String, AuthError> {
+    decode_totp_secret(secret_base32)
+        .and_then(|key| totp_code_at(&key, unix_seconds / 30, algorithm))
+        .ok_or_else(|| AuthError::BadData("Invalid TOTP secret.".to_string()))
 }
 
-/// Generates `count` 8-character uppercase alphanumeric backup codes and returns `(display, sha256_hex)`.
-pub fn generate_backup_codes(count: usize) -> Vec<(String, String)> {
-    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let mut out = Vec::with_capacity(count);
-    for _ in 0..count {
-        let mut raw = [0u8; 8];
+/// Whether `code` is the authenticator code of `secret_base32`, as Node's
+/// `TotpAuth.verifyToken` decides: only its digits are read ("123 456" is
+/// "123456"), it must have six, and it may be the code of any step within
+/// `TOTP_VALIDATION_WINDOW` of now, computed with SHA-1 or SHA-256 (an app
+/// given a SHA-256 URI). An empty or unreadable secret verifies nothing.
+/// Each comparison is in constant time.
+pub fn verify_totp_code(secret_base32: &str, code: &str, now_unix_seconds: u64) -> bool {
+    let digits: String = code.chars().filter(char::is_ascii_digit).collect();
+    if secret_base32.is_empty() || digits.len() != 6 {
+        return false;
+    }
+    let Some(key) = decode_totp_secret(secret_base32) else {
+        return false;
+    };
+    let now_counter = now_unix_seconds / 30;
+    TOTP_ALGORITHMS.iter().any(|&algorithm| {
+        (-TOTP_VALIDATION_WINDOW..=TOTP_VALIDATION_WINDOW).any(|delta| {
+            now_counter
+                .checked_add_signed(delta)
+                .and_then(|counter| totp_code_at(&key, counter, algorithm))
+                .is_some_and(|expected| bool::from(expected.as_bytes().ct_eq(digits.as_bytes())))
+        })
+    })
+}
+
+/// The characters of a backup code (`TwoFactorBackupCode.ts`
+/// `BackupCodeAlphabet`): Crockford's base 32, with no `I`, `L`, `O` or `U`.
+pub const BACKUP_CODE_ALPHABET: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// Characters in a backup code (`BackupCodeLength`): 50 bits.
+pub const BACKUP_CODE_LENGTH: usize = 10;
+
+/// Backup codes in a set (`BackupCodeSetSize`).
+pub const BACKUP_CODE_SET_SIZE: usize = 10;
+
+/// Characters between the dashes of a code as it is shown.
+const BACKUP_CODE_DISPLAY_GROUP_LENGTH: usize = 5;
+
+/// Generates a set of `BACKUP_CODE_SET_SIZE` distinct codes for `user_id`, as
+/// `(shown, hash)`: the code in groups of five (`ABCDE-FGHJK`), and its
+/// `hash_backup_code` under `encryption_secret` (`generateCodeSet`).
+pub fn generate_backup_codes(user_id: &str, encryption_secret: &str) -> Vec<(String, String)> {
+    let alphabet = BACKUP_CODE_ALPHABET.as_bytes();
+    let mut codes: Vec<String> = Vec::with_capacity(BACKUP_CODE_SET_SIZE);
+    while codes.len() < BACKUP_CODE_SET_SIZE {
+        let mut raw = [0u8; BACKUP_CODE_LENGTH];
         rand::rngs::OsRng.fill_bytes(&mut raw);
+        // 256 is a multiple of the alphabet's 32 characters: no bias.
         let code: String = raw
             .iter()
-            .map(|b| ALPHABET[usize::from(*b) % ALPHABET.len()] as char)
+            .map(|b| char::from(alphabet[usize::from(*b) % alphabet.len()]))
             .collect();
-        let display = format!("{}-{}", &code[..4], &code[4..]);
-        let hash = hash_backup_code(&code);
-        out.push((display, hash));
+        // A set, as Node's: a code drawn twice is kept once.
+        let is_new = !codes.contains(&code);
+        codes.extend(is_new.then_some(code));
     }
-    out
+    codes
+        .into_iter()
+        .map(|code| {
+            let hash = hash_backup_code(&code, user_id, encryption_secret);
+            let shown = code
+                .as_bytes()
+                .chunks(BACKUP_CODE_DISPLAY_GROUP_LENGTH)
+                .map(String::from_utf8_lossy)
+                .collect::<Vec<_>>()
+                .join("-");
+            (shown, hash)
+        })
+        .collect()
 }
 
-/// Normalizes and hashes a backup code with SHA-256 hex.
-pub fn hash_backup_code(code: &str) -> String {
-    let normalized: String = code
+/// A typed backup code as it is hashed (`normalizeCode`): upper case, `I`
+/// and `L` read as `1` and `O` as `0`, and every character outside the
+/// alphabet (dashes, spaces) dropped.
+pub fn normalize_backup_code(raw: &str) -> String {
+    raw.to_uppercase()
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_uppercase())
+        .map(|c| match c {
+            'I' | 'L' => '1',
+            'O' => '0',
+            other => other,
+        })
+        .filter(|c| BACKUP_CODE_ALPHABET.contains(*c))
+        .collect()
+}
+
+/// A backup code's stored hash, as Node's `TwoFactorBackupCode.hashCode`
+/// writes it: HMAC-SHA256 keyed by `ENCRYPTION_SECRET` over the scheme, the
+/// account and the normalized code, each as `<length>:<text>`. Keyed, so a
+/// copy of the table does not give the codes away to a 2^50 search; bound to
+/// the account, so one user's code is no other's.
+pub fn hash_backup_code(code: &str, user_id: &str, encryption_secret: &str) -> String {
+    let message: String = ["v1", user_id, &normalize_backup_code(code)]
+        .iter()
+        .map(|part| format!("{}:{part}", part.len()))
         .collect();
-    hex::encode(Sha256::digest(normalized.as_bytes()))
+    hex::encode(ou_crypto::derive_purpose_key(encryption_secret, &message))
 }
 
 /// Generates a CSPRNG opaque token encoded as 64 lowercase hex chars.
@@ -1602,6 +1725,7 @@ pub fn generate_opaque_token() -> String {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use uuid::Uuid;
 
     #[test]
     fn token_signing_key_uses_operator_secret_or_bootstraps_installation_key(
@@ -2238,72 +2362,78 @@ mod tests {
         ])
         .is_err());
 
-        // MasterAdminTwoFactorRequirement (fail-closed!)
-        let regular_user = TwoFactorRequirementAccount {
-            is_master_admin: false,
-            enable_two_factor_auth: false,
-            is_password_generated: false,
+        // A token is good from its nbf until its exp; acceptExpired takes an
+        // expired one, and a token with neither is good at any time.
+        let at = |seconds: i64| DecodeOptions {
+            accept_expired: false,
+            now: Utc.timestamp_opt(seconds, 0).single(),
         };
-        assert!(!MasterAdminTwoFactorRequirement::is_required_of(
-            regular_user,
-            || { Err(AuthError::ServiceUnavailable("db down".to_string())) }
-        )?);
+        let times = |key: &str| {
+            let mut claims = Map::new();
+            claims.insert(key.to_string(), Value::from(100));
+            claims
+        };
+        assert!(JsonWebToken::check_time_claims(&times("nbf"), at(50)).is_err());
+        assert!(JsonWebToken::check_time_claims(&times("nbf"), at(150)).is_ok());
+        assert!(JsonWebToken::check_time_claims(&times("exp"), at(150)).is_err());
+        assert!(JsonWebToken::check_time_claims(&times("exp"), at(50)).is_ok());
+        let expired_taken = DecodeOptions {
+            accept_expired: true,
+            ..at(150)
+        };
+        assert!(JsonWebToken::check_time_claims(&times("exp"), expired_taken).is_ok());
+        assert!(JsonWebToken::check_time_claims(&Map::new(), at(0)).is_ok());
 
-        let sso_admin = TwoFactorRequirementAccount {
-            is_master_admin: true,
-            enable_two_factor_auth: false,
-            is_password_generated: true,
-        };
-        assert!(!MasterAdminTwoFactorRequirement::is_covered(sso_admin));
-        assert!(!MasterAdminTwoFactorRequirement::is_required_of(
-            sso_admin,
-            || { Err(AuthError::ServiceUnavailable("db down".to_string())) }
-        )?);
+        // Claims are signed only from an object.
+        assert!(claim_map_of(Ok(serde_json::json!({ "userId": "u" }))).is_ok());
+        assert!(matches!(
+            claim_map_of(Ok(Value::Null)),
+            Err(AuthError::Internal(_))
+        ));
 
-        let own_2fa_user = TwoFactorRequirementAccount {
-            is_master_admin: false,
-            enable_two_factor_auth: true,
-            is_password_generated: false,
+        // MasterAdminTwoFactorRequirement (fail-closed!): the server's switch is
+        // read only for a covered master admin, and an outage reading it refuses.
+        fn outage() -> Result<bool, AuthError> {
+            Err(AuthError::ServiceUnavailable(
+                "config unavailable".to_string(),
+            ))
+        }
+        let account = |is_master_admin, enable_two_factor_auth, is_password_generated| {
+            TwoFactorRequirementAccount {
+                is_master_admin,
+                enable_two_factor_auth,
+                is_password_generated,
+            }
         };
-        assert!(MasterAdminTwoFactorRequirement::is_required_of(
-            own_2fa_user,
-            || { Err(AuthError::ServiceUnavailable("db down".to_string())) }
-        )?);
-
-        let covered_admin = TwoFactorRequirementAccount {
-            is_master_admin: true,
-            enable_two_factor_auth: false,
-            is_password_generated: false,
-        };
-        assert!(MasterAdminTwoFactorRequirement::is_required_of(
-            covered_admin,
-            || Ok(true)
-        )?);
-        assert!(!MasterAdminTwoFactorRequirement::is_required_of(
-            covered_admin,
-            || Ok(false)
-        )?);
-        assert!(
-            MasterAdminTwoFactorRequirement::is_required_of(covered_admin, || {
-                Err(AuthError::ServiceUnavailable(
-                    "config unavailable".to_string(),
-                ))
-            })
-            .is_err()
-        );
+        let regular_user = account(false, false, false);
+        let sso_admin = account(true, false, true);
+        let own_2fa_user = account(false, true, false);
+        let covered_admin = account(true, false, false);
+        use MasterAdminTwoFactorRequirement as Requirement;
+        let with_outage = |a| Requirement::is_required_of(a, outage);
+        assert!(!Requirement::is_covered(sso_admin));
+        assert!(!with_outage(regular_user)?);
+        assert!(!with_outage(sso_admin)?);
+        assert!(with_outage(own_2fa_user)?);
+        assert!(with_outage(covered_admin).is_err());
+        assert!(Requirement::is_required_of(covered_admin, || Ok(true))?);
+        assert!(!Requirement::is_required_of(covered_admin, || Ok(false))?);
 
         // TOTP & Backup codes
         let secret = generate_totp_secret();
         let code = generate_totp_code(&secret, 1_700_000_000)?;
         assert_eq!(code.len(), 6);
-        assert!(verify_totp_code(&secret, &code, 1_700_000_000)?);
-        assert!(verify_totp_code(&secret, &code, 1_700_000_030)?); // +1 step skew
-        assert!(!verify_totp_code(&secret, "000000", 1_700_000_999)?);
-        assert!(!verify_totp_code(&secret, "bad", 1_700_000_000)?);
+        assert!(verify_totp_code(&secret, &code, 1_700_000_000));
+        assert!(verify_totp_code(&secret, &code, 1_700_000_030)); // +1 step skew
+        assert!(!verify_totp_code(&secret, "000000", 1_700_000_999));
+        assert!(!verify_totp_code(&secret, "bad", 1_700_000_000));
 
-        let codes = generate_backup_codes(4);
-        assert_eq!(codes.len(), 4);
-        assert_eq!(hash_backup_code(&codes[0].0), codes[0].1);
+        let codes = generate_backup_codes("user-1", "secret-1");
+        assert_eq!(codes.len(), BACKUP_CODE_SET_SIZE);
+        assert_eq!(
+            hash_backup_code(&codes[0].0, "user-1", "secret-1"),
+            codes[0].1
+        );
         assert_eq!(generate_opaque_token().len(), 64);
 
         // Additional edge branches: parse_cookie_header, CredentialGuard arrays/objects/all_present ok,

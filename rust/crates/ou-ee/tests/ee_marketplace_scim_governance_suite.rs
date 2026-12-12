@@ -55,6 +55,26 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+/// A marketplace that knows every token: each names the purchase of that id.
+#[derive(Debug)]
+struct EveryTokenResolves;
+
+#[async_trait::async_trait]
+impl ou_ee::marketplace::MarketplacePurchaseResolver for EveryTokenResolves {
+    async fn resolve(
+        &self,
+        _marketplace: ou_ee::marketplace::CloudMarketplaceKind,
+        token: &str,
+    ) -> Result<
+        ou_ee::marketplace::ResolvedMarketplacePurchase,
+        ou_ee::marketplace::MarketplaceTokenRefusal,
+    > {
+        Ok(ou_ee::marketplace::ResolvedMarketplacePurchase {
+            external_subscription_id: token.to_string(),
+        })
+    }
+}
+
 #[derive(Debug)]
 struct RecordingUsageStore {
     state: RwLock<SelfHostedUsageState>,
@@ -207,6 +227,7 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
             AWS_SELF_HOSTED_PRODUCT_CODES[0],
         ),
         ("AWS_REGION", "us-east-1"),
+        ("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/metering"),
         ("AWS_WEB_IDENTITY_TOKEN_FILE", "/var/run/token"),
     ]))?
     .ok_or("aws cfg")?;
@@ -256,7 +277,10 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
             "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_CONSUMER_ID",
             "project_number:123",
         ),
-        ("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY", "rk"),
+        (
+            "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY",
+            r#"{"client_email":"rk@p.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----"}"#,
+        ),
         (
             "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_ENTITLEMENT_ID",
             "ent-1",
@@ -331,6 +355,7 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
         vercel_oidc_token: "vc-oidc".to_string(),
         vercel_webhook_secret: "vc-wh-sec".to_string(),
         require_two_factor_for_master_admins: true,
+        purchase_resolver: Arc::new(EveryTokenResolves),
         claims: RwLock::new(HashMap::new()),
         project_usage: RwLock::new(HashMap::new()),
         vercel_installations: RwLock::new(HashMap::new()),
@@ -411,14 +436,14 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
         );
     }
 
-    // AWS Events, Azure Landing/Webhook (200 & 503 transient), GCP Signup/Events (200 & 204 non-mkt), Usage
+    // AWS Events, Azure Landing/Webhook (200 & 400 not a webhook call), GCP Signup/Events (200 & 204 non-mkt), Usage
     assert_eq!(
         api.clone()
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
                     .uri("/marketplace/aws/events")
-                    .header("x-aws-marketplace-secret", "aws-sec")
+                    .header("x-oneuptime-marketplace-secret", "aws-sec")
                     .body(Body::empty())?
             )
             .await?
@@ -453,7 +478,7 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
             )
             .await?
             .status(),
-        StatusCode::SERVICE_UNAVAILABLE
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         api.clone()
@@ -1511,8 +1536,15 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
         users: RwLock::new(HashMap::new()),
         groups: RwLock::new(HashMap::new()),
     });
-    let module =
-        DefaultEnterpriseServerModule::new(false, lic_api, None, None, scim_api, gov_state);
+    let module = DefaultEnterpriseServerModule::new(
+        false,
+        lic_api,
+        None,
+        None,
+        scim_api,
+        gov_state,
+        ou_ee::EeAuth::new(Arc::new(ou_base_api::InMemoryAuthResolver::default())),
+    );
     assert!(module.init().await.is_ok());
     assert!(module.register_worker_jobs().await.is_ok());
     assert!(module.product_branding().await.is_some());

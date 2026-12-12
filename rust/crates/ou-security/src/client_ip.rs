@@ -5,6 +5,7 @@
 //! `packages/Common/Utils/IpCanonicalUtil.ts`, and
 //! `packages/Common/Server/Utils/PrivateNetworkAddress.ts`.
 
+use crate::node_env::{parse_whole_number, Least};
 use axum::extract::ConnectInfo;
 use http::HeaderMap;
 use ou_config::EnvSource;
@@ -73,18 +74,20 @@ impl ClientIpResolver {
         Self { trusted_proxy_hops }
     }
 
-    /// Reads `TRUSTED_PROXY_HOPS` from `env` (default `1`, non-negative integer).
+    /// Reads `TRUSTED_PROXY_HOPS` from `env` as Node's
+    /// `parseNumberEnvVar("TRUSTED_PROXY_HOPS", 1, { min: 0, isInteger: true })` does:
+    /// any whole number from 0 up that JavaScript's `Number()` reads, so `2.0` and
+    /// `0x2` are 2. Unset or blank keeps the default, 1; anything else keeps it too,
+    /// and is logged with Node's warning.
     pub fn from_env(env: &EnvSource) -> Self {
-        let mut warnings = Vec::new();
-        let hops = env.parse_int(
+        let hops = parse_whole_number(
+            env,
             "TRUSTED_PROXY_HOPS",
-            i64::try_from(DEFAULT_TRUSTED_PROXY_HOPS).unwrap_or(1),
-            Some(0),
-            Some(100),
-            &mut warnings,
+            DEFAULT_TRUSTED_PROXY_HOPS as u64,
+            Least::Zero,
         );
         Self {
-            trusted_proxy_hops: usize::try_from(hops).unwrap_or(DEFAULT_TRUSTED_PROXY_HOPS),
+            trusted_proxy_hops: usize::try_from(hops).unwrap_or(usize::MAX),
         }
     }
 
@@ -161,18 +164,24 @@ pub fn normalize_ip_candidate(candidate: Option<&str>) -> Option<String> {
     }
 
     // `203.0.113.7:51234` — only strip when there is exactly one colon and a dot
-    if value.contains('.') && value.bytes().filter(|&b| b == b':').count() == 1 {
-        if let Some((host, _port)) = value.split_once(':') {
-            value = host;
-        }
+    let host_and_port = value
+        .split_once(':')
+        .filter(|(_, port)| value.contains('.') && !port.contains(':'));
+    if let Some((host, _port)) = host_and_port {
+        value = host;
     }
 
-    // Strip `::ffff:` prefix (case-insensitive) when followed by a dotted IPv4 literal
-    if value.len() > 7 && value[..7].eq_ignore_ascii_case("::ffff:") {
-        let tail = &value[7..];
-        if tail.parse::<Ipv4Addr>().is_ok() {
-            value = tail;
-        }
+    // Strip `::ffff:` prefix (case-insensitive) when followed by a dotted IPv4 literal.
+    // Compared as bytes: the candidate may hold any text, and slicing it as a `str`
+    // at byte 7 would panic inside a multi-byte character.
+    let mapped_v4 = value
+        .as_bytes()
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case(b"::ffff:"))
+        .and_then(|_| value.get(7..))
+        .filter(|tail| tail.parse::<Ipv4Addr>().is_ok());
+    if let Some(tail) = mapped_v4 {
+        value = tail;
     }
 
     if value.is_empty()

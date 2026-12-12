@@ -1,0 +1,432 @@
+//! A SAML identity provider's own sign-out (`/idp-logout`), as Node's
+//! `SamlSingleLogoutEndpoint` takes it: it ends the sessions of the person
+//! it names that a sign-in through that provider gave, and nothing else.
+
+mod f5_common;
+
+use aws_lc_rs::rsa::{KeyPair as RsaKeyPair, KeySize};
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use chrono::{Duration, Utc};
+use f5_common::{user, App, TestResult, HOST, SECRET};
+use ou_auth::router::{IdentityStore, SamlProviderConfig};
+use ou_auth::saml::{
+    cert_pem_to_raw_b64, SamlServiceProvider, SamlSigningKey, SAML2_ASSERTION_NS,
+    SAML_BEARER_METHOD, SAML_PROTOCOL_NS, SAML_STATUS_SUCCESS,
+};
+use ou_auth::xml_dsig::{build_enveloped_rsa_sha256_signature_xml, build_self_signed_rsa_x509_pem};
+use ou_auth::{AuthConfig, HttpProtocol};
+use serde_json::json;
+
+const PROJECT: &str = "5d0f4a6b-7c8e-4f9a-8b1c-2d3e4f5a6b7c";
+const TEAM: &str = "6e1a5b7c-8d9f-4a0b-9c2d-3e4f5a6b7c8d";
+const PROVIDER: &str = "7f2b6c8d-9e0a-4b1c-ad3e-4f5a6b7c8d9e";
+const ISSUER: &str = "https://idp.example.com";
+
+struct Idp {
+    key: RsaKeyPair,
+    cert: String,
+}
+
+fn form(fields: &[(&str, &str)]) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(fields)
+        .finish()
+}
+
+impl Idp {
+    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let key = RsaKeyPair::generate(KeySize::Rsa2048)?;
+        let cert = build_self_signed_rsa_x509_pem(&key, "idp.example.com")?;
+        Ok(Self { key, cert })
+    }
+
+    /// A signed response naming `email`, with `SessionIndex="_si_1"`.
+    fn response(
+        &self,
+        sp: &SamlServiceProvider,
+        email: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        let (nb, noa, at) = (
+            (now - Duration::seconds(30)).to_rfc3339(),
+            (now + Duration::seconds(300)).to_rfc3339(),
+            now.to_rfc3339(),
+        );
+        let assertion_id = format!("_a_{}", now.timestamp_nanos_opt().unwrap_or_default());
+        let assertion = format!(
+            r#"<saml:Assertion xmlns:saml="{SAML2_ASSERTION_NS}" ID="{assertion_id}" Version="2.0" IssueInstant="{at}"><saml:Issuer>{ISSUER}</saml:Issuer><saml:Subject><saml:NameID>{email}</saml:NameID><saml:SubjectConfirmation Method="{SAML_BEARER_METHOD}"><saml:SubjectConfirmationData Recipient="{}" NotOnOrAfter="{noa}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="{nb}" NotOnOrAfter="{noa}"><saml:AudienceRestriction><saml:Audience>{}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement AuthnInstant="{at}" SessionIndex="_si_1"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement></saml:Assertion>"#,
+            sp.reply_url, sp.entity_id
+        );
+        let signature = build_enveloped_rsa_sha256_signature_xml(
+            &assertion,
+            &assertion_id,
+            &self.key,
+            Some(&cert_pem_to_raw_b64(&self.cert)?),
+        )?;
+        let assertion = assertion.replace("</saml:Issuer>", &format!("</saml:Issuer>{signature}"));
+        Ok(format!(
+            r#"<samlp:Response xmlns:samlp="{SAML_PROTOCOL_NS}" ID="_r_{assertion_id}" Version="2.0" IssueInstant="{at}" Destination="{}"><saml:Issuer xmlns:saml="{SAML2_ASSERTION_NS}">{ISSUER}</saml:Issuer><samlp:Status><samlp:StatusCode Value="{SAML_STATUS_SUCCESS}"/></samlp:Status>{assertion}</samlp:Response>"#,
+            sp.reply_url
+        ))
+    }
+
+    /// A signed `<LogoutRequest>` naming `email` (and `session_index`).
+    fn logout_request(
+        &self,
+        sp: &SamlServiceProvider,
+        id: &str,
+        email: &str,
+        session_index: Option<&str>,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let destination = sp.single_logout_url.as_deref().ok_or("single logout url")?;
+        let index = session_index
+            .map(|i| format!("<samlp:SessionIndex>{i}</samlp:SessionIndex>"))
+            .unwrap_or_default();
+        let request = format!(
+            r#"<samlp:LogoutRequest xmlns:samlp="{SAML_PROTOCOL_NS}" xmlns:saml="{SAML2_ASSERTION_NS}" ID="{id}" Version="2.0" IssueInstant="{}" Destination="{destination}"><saml:Issuer>{ISSUER}</saml:Issuer><saml:NameID>{email}</saml:NameID>{index}</samlp:LogoutRequest>"#,
+            Utc::now().to_rfc3339()
+        );
+        let signature = build_enveloped_rsa_sha256_signature_xml(&request, id, &self.key, None)?;
+        Ok(request.replace("</saml:Issuer>", &format!("</saml:Issuer>{signature}")))
+    }
+}
+
+async fn post_form(
+    app: &App,
+    uri: &str,
+    fields: &[(&str, &str)],
+) -> Result<StatusCode, Box<dyn std::error::Error>> {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form(fields)))?;
+    Ok(app.send(request).await?.0)
+}
+
+async fn live_sessions(app: &App, email: &str) -> Result<usize, Box<dyn std::error::Error>> {
+    let account = app
+        .store
+        .find_user_by_email(email)
+        .await?
+        .ok_or("account")?;
+    Ok(app.store.list_user_sessions(&account.id).await?.len())
+}
+
+#[tokio::test]
+async fn a_providers_sign_out_ends_only_the_sessions_it_gave() -> TestResult {
+    let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+    config.saml_signing_key = Some(SamlSigningKey::generate(HOST)?);
+    let app = App::with_config(config)?;
+    let idp = Idp::new()?;
+    app.store
+        .seed_project(PROJECT, vec![TEAM.to_string()], Some(10));
+    app.store.seed_saml_provider(SamlProviderConfig {
+        id: PROVIDER.to_string(),
+        owner_id: Some(PROJECT.to_string()),
+        name: "Project IdP".to_string(),
+        description: "A project's own identity provider".to_string(),
+        is_enabled: true,
+        sign_on_url: format!("{ISSUER}/sso"),
+        sign_out_url: Some(format!("{ISSUER}/slo")),
+        sign_out_of_identity_provider: true,
+        issuer_url: ISSUER.to_string(),
+        public_certificate_pem: idp.cert.clone(),
+        default_team_ids: vec![TEAM.to_string()],
+        disable_sign_up_with_sso: false,
+        global_attachments: vec![],
+    });
+    let sp = SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, PROJECT, PROVIDER);
+    let logout = format!("/api/identity/idp-logout/{PROJECT}/{PROVIDER}");
+
+    // Someone who never signed in through this provider: its sign-out
+    // naming them ends nothing of theirs.
+    app.store
+        .upsert_user(user("admin@example.com", "Admin-Password-1")?)
+        .await?;
+    let (status, _, _) = app
+        .post(
+            "/api/identity/login",
+            json!({ "data": { "email": "admin@example.com", "password": "Admin-Password-1" } }),
+            &[],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let request = idp.logout_request(&sp, "_lo_admin", "admin@example.com", None)?;
+    let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(live_sessions(&app, "admin@example.com").await?, 1);
+
+    // Someone who did: the session this provider gave ends, the one their
+    // password gave does not.
+    let response = idp.response(&sp, "member@example.com")?;
+    let acs = format!("/api/identity/idp-login/{PROJECT}/{PROVIDER}");
+    let status = post_form(&app, &acs, &[("SAMLResponse", &STANDARD.encode(response))]).await?;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let mut member = app
+        .store
+        .find_user_by_email("member@example.com")
+        .await?
+        .ok_or("member")?;
+    member.password_hash =
+        ou_auth::crypto_tokens::PasswordHash::hash("Member-Password-1", "member-salt", SECRET)?;
+    member.password_salt = Some("member-salt".to_string());
+    member.is_password_generated = false;
+    app.store.upsert_user(member).await?;
+    let (status, _, _) = app
+        .post(
+            "/api/identity/login",
+            json!({ "data": { "email": "member@example.com", "password": "Member-Password-1" } }),
+            &[],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(live_sessions(&app, "member@example.com").await?, 2);
+
+    // Another of the person's sessions at the provider names none of ours.
+    let other = idp.logout_request(&sp, "_lo_other", "member@example.com", Some("_si_9"))?;
+    let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(other))]).await?;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(live_sessions(&app, "member@example.com").await?, 2);
+
+    let ours = idp.logout_request(&sp, "_lo_ours", "member@example.com", Some("_si_1"))?;
+    let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(ours))]).await?;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(live_sessions(&app, "member@example.com").await?, 1);
+
+    // Nobody by that name: nothing to end.
+    let nobody = idp.logout_request(&sp, "_lo_nobody", "nobody@example.com", None)?;
+    let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(nobody))]).await?;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    Ok(())
+}
+
+fn provider(id: &str, owner_id: Option<&str>, idp: &Idp, teams: &[&str]) -> SamlProviderConfig {
+    SamlProviderConfig {
+        id: id.to_string(),
+        owner_id: owner_id.map(str::to_string),
+        name: format!("IdP {id}"),
+        description: "An identity provider".to_string(),
+        is_enabled: true,
+        sign_on_url: format!("{ISSUER}/sso"),
+        sign_out_url: Some(format!("{ISSUER}/slo")),
+        sign_out_of_identity_provider: true,
+        issuer_url: ISSUER.to_string(),
+        public_certificate_pem: idp.cert.clone(),
+        default_team_ids: teams.iter().map(|t| t.to_string()).collect(),
+        disable_sign_up_with_sso: false,
+        global_attachments: vec![],
+    }
+}
+
+fn saml_app(is_billing_enabled: bool) -> Result<App, Box<dyn std::error::Error>> {
+    let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+    config.saml_signing_key = Some(SamlSigningKey::generate(HOST)?);
+    config.is_billing_enabled = is_billing_enabled;
+    App::with_config(config)
+}
+
+#[tokio::test]
+async fn saml_sign_ins_reach_each_outcome() -> TestResult {
+    use ou_auth::router::{PrivateResourceConfig, PrivateResourceKind};
+    use ou_auth::saml::GlobalSsoAttachment;
+    const GLOBAL: &str = "8a3c7d9e-0f1b-4c2d-9e4f-5a6b7c8d9e01";
+    const FULL: &str = "9b4d8e0f-1a2c-4d3e-8f5a-6b7c8d9e0f12";
+    const FULL_SSO: &str = "0c5e9f1a-2b3d-4e4f-9a6b-7c8d9e0f1a23";
+    const STATUS_PAGE: &str = "1d6f0a2b-3c4e-4f5a-8b7c-8d9e0f1a2b34";
+    const STATUS_PAGE_SSO: &str = "2e7a1b3c-4d5f-4a6b-9c8d-9e0f1a2b3c45";
+    let app = saml_app(false)?;
+    let idp = Idp::new()?;
+
+    // A global provider's browser sign-in, and its sign-out ending it.
+    app.store
+        .seed_project(PROJECT, vec![TEAM.to_string()], Some(10));
+    let mut global = provider(GLOBAL, None, &idp, &[]);
+    global.global_attachments = vec![GlobalSsoAttachment {
+        project_id: PROJECT.to_string(),
+        is_enabled: true,
+        valid_team_ids: vec![TEAM.to_string()],
+    }];
+    app.store.seed_saml_provider(global);
+    app.store
+        .upsert_user(user("global@example.com", "Global-Password-1")?)
+        .await?;
+    let sp = SamlServiceProvider::for_global_sso(HttpProtocol::Https, HOST, GLOBAL);
+    let response = STANDARD.encode(idp.response(&sp, "global@example.com")?);
+    let acs = format!("/api/identity/global-idp-login/{GLOBAL}");
+    let status = post_form(&app, &acs, &[("SAMLResponse", &response)]).await?;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(live_sessions(&app, "global@example.com").await?, 1);
+    let request = idp.logout_request(&sp, "_lo_global", "global@example.com", None)?;
+    let logout = format!("/api/identity/global-idp-logout/{GLOBAL}");
+    let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(live_sessions(&app, "global@example.com").await?, 0);
+
+    // A member who agreed to the project's provider signs in with it: a
+    // RelayState that asks for the mobile app but names no hand-off is a
+    // browser's sign-in.
+    app.store
+        .seed_saml_provider(provider(PROVIDER, Some(PROJECT), &idp, &[TEAM]));
+    let member = app
+        .store
+        .find_user_by_email("global@example.com")
+        .await?
+        .ok_or("member")?;
+    app.store
+        .grant_project_sso_consent(PROJECT, &member.id)
+        .await?;
+    let sp = SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, PROJECT, PROVIDER);
+    let response = STANDARD.encode(idp.response(&sp, "global@example.com")?);
+    let acs = format!("/api/identity/idp-login/{PROJECT}/{PROVIDER}");
+    let fields = [
+        ("SAMLResponse", response.as_str()),
+        ("RelayState", "mobile"),
+    ];
+    let status = post_form(&app, &acs, &fields).await?;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+
+    // A project with no seat left lets no newcomer in.
+    app.store
+        .seed_project(FULL, vec![TEAM.to_string()], Some(0));
+    app.store
+        .seed_saml_provider(provider(FULL_SSO, Some(FULL), &idp, &[TEAM]));
+    let sp = SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, FULL, FULL_SSO);
+    let response = STANDARD.encode(idp.response(&sp, "newcomer@example.com")?);
+    let acs = format!("/api/identity/idp-login/{FULL}/{FULL_SSO}");
+    let status = post_form(&app, &acs, &[("SAMLResponse", &response)]).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // A status page's provider: refused while the status page is not set
+    // up, then the person it names signs in with a code on its page.
+    app.store
+        .seed_saml_provider(provider(STATUS_PAGE_SSO, Some(STATUS_PAGE), &idp, &[]));
+    let sp = SamlServiceProvider::for_status_page_sso(
+        HttpProtocol::Https,
+        HOST,
+        STATUS_PAGE,
+        STATUS_PAGE_SSO,
+    );
+    let acs = format!("/api/identity/status-page-idp-login/{STATUS_PAGE}/{STATUS_PAGE_SSO}");
+    let response = STANDARD.encode(idp.response(&sp, "viewer@example.com")?);
+    let status = post_form(&app, &acs, &[("SAMLResponse", &response)]).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    app.store.seed_private_resource(PrivateResourceConfig {
+        kind: PrivateResourceKind::StatusPage,
+        resource_id: STATUS_PAGE.to_string(),
+        require_sign_in: true,
+        allow_password_sign_in: true,
+        public_url: "https://status.example.com/?page=1".to_string(),
+    });
+    let viewer = f5_common::private_user(
+        PrivateResourceKind::StatusPage,
+        STATUS_PAGE,
+        "viewer@example.com",
+        "Viewer-Password-1",
+    )?;
+    app.store.upsert_private_user(viewer).await?;
+    let response = STANDARD.encode(idp.response(&sp, "viewer@example.com")?);
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(&acs)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form(&[("SAMLResponse", &response)])))?;
+    let (status, headers, _) = app.send(request).await?;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let location = headers
+        .get(header::LOCATION)
+        .and_then(|l| l.to_str().ok())
+        .unwrap_or_default();
+    assert!(location.starts_with("https://status.example.com/?page=1&loginCode="));
+
+    // On OneUptime's cloud, a master admin is asked to confirm by email,
+    // and is sent nothing.
+    let cloud = saml_app(true)?;
+    cloud
+        .store
+        .seed_project(PROJECT, vec![TEAM.to_string()], Some(10));
+    cloud
+        .store
+        .seed_saml_provider(provider(PROVIDER, Some(PROJECT), &idp, &[TEAM]));
+    let mut admin = user("boss@example.com", "Boss-Password-1")?;
+    admin.is_master_admin = true;
+    cloud.store.upsert_user(admin).await?;
+    let sp = SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, PROJECT, PROVIDER);
+    let response = STANDARD.encode(idp.response(&sp, "boss@example.com")?);
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/identity/idp-login/{PROJECT}/{PROVIDER}"))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form(&[("SAMLResponse", &response)])))?;
+    let (status, _, body) = cloud.send(request).await?;
+    assert_eq!(status, StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_slice(&body)?;
+    assert!(body["confirmationToken"].is_null());
+    Ok(())
+}
+
+/// Node's sign-out endpoint acts only for a provider that is on and is the
+/// project's own in its path (`IdentityProviderSignOut.findSamlProviderThatSignsOut`),
+/// as every other SAML route here holds it: a provider that is off, another
+/// project's, or a project's under the global route is answered as one that
+/// does not exist, and ends nothing.
+#[tokio::test]
+async fn a_sign_out_is_taken_only_for_an_enabled_provider_of_its_own_project() -> TestResult {
+    const OTHER_PROJECT: &str = "8a3c7d9e-0f1b-4c2d-be4f-5a6b7c8d9e0f";
+    let app = saml_app(false)?;
+    let idp = Idp::new()?;
+    app.store
+        .seed_project(PROJECT, vec![TEAM.to_string()], Some(10));
+    app.store
+        .seed_project(OTHER_PROJECT, vec![TEAM.to_string()], Some(10));
+    app.store
+        .seed_saml_provider(provider(PROVIDER, Some(PROJECT), &idp, &[TEAM]));
+    let sp = SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, PROJECT, PROVIDER);
+    let response = idp.response(&sp, "member@example.com")?;
+    let acs = format!("/api/identity/idp-login/{PROJECT}/{PROVIDER}");
+    let status = post_form(&app, &acs, &[("SAMLResponse", &STANDARD.encode(response))]).await?;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(live_sessions(&app, "member@example.com").await?, 1);
+
+    // Each message is signed by the provider and names the address it is sent to.
+    let elsewhere =
+        SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, OTHER_PROJECT, PROVIDER);
+    let global = SamlServiceProvider::for_global_sso(HttpProtocol::Https, HOST, PROVIDER);
+    for (route, sp, id) in [
+        (
+            format!("/api/identity/idp-logout/{OTHER_PROJECT}/{PROVIDER}"),
+            &elsewhere,
+            "_lo_elsewhere",
+        ),
+        (
+            format!("/api/identity/global-idp-logout/{PROVIDER}"),
+            &global,
+            "_lo_global",
+        ),
+    ] {
+        let request = idp.logout_request(sp, id, "member@example.com", Some("_si_1"))?;
+        let status = post_form(&app, &route, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{route}");
+    }
+    assert_eq!(live_sessions(&app, "member@example.com").await?, 1);
+
+    let logout = format!("/api/identity/idp-logout/{PROJECT}/{PROVIDER}");
+    let mut off = provider(PROVIDER, Some(PROJECT), &idp, &[TEAM]);
+    off.is_enabled = false;
+    app.store.seed_saml_provider(off);
+    let request = idp.logout_request(&sp, "_lo_off", "member@example.com", Some("_si_1"))?;
+    let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(live_sessions(&app, "member@example.com").await?, 1);
+
+    app.store
+        .seed_saml_provider(provider(PROVIDER, Some(PROJECT), &idp, &[TEAM]));
+    let request = idp.logout_request(&sp, "_lo_on", "member@example.com", Some("_si_1"))?;
+    let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(live_sessions(&app, "member@example.com").await?, 0);
+    Ok(())
+}

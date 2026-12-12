@@ -13,7 +13,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::DistributedLock;
-use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
+use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -70,9 +70,9 @@ pub enum SniffedImageKind {
     Gif,
     /// WebP (`RIFF....WEBP`).
     Webp,
-    /// SVG (sanitized XML starting with `<svg` or `<?xml`).
+    /// SVG (text starting with `<` that has an `<svg` element, sanitized).
     Svg,
-    /// ICO (`\x00\x00\x01\x00`, favicon only).
+    /// ICO (`\x00\x00\x01\x00` and a non-zero image count, favicon only).
     Ico,
 }
 
@@ -129,26 +129,39 @@ pub fn sniff_image_magic(bytes: &[u8]) -> Option<SniffedImageKind> {
     if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return Some(SniffedImageKind::Webp);
     }
-    if bytes.len() >= 4 && &bytes[..4] == b"\x00\x00\x01\x00" {
+    // An icon directory that names at least one image.
+    if bytes.len() >= 6 && &bytes[..4] == b"\x00\x00\x01\x00" && bytes[4..6] != [0, 0] {
         return Some(SniffedImageKind::Ico);
     }
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        let trimmed = text.trim_start_matches('\u{feff}').trim_start();
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with("<svg") || (lower.starts_with("<?xml") && lower.contains("<svg")) {
-            return Some(SniffedImageKind::Svg);
-        }
-    }
-    None
+    is_svg_text(bytes).then_some(SniffedImageKind::Svg)
+}
+
+/// Whether `bytes` are an SVG as Node's `readSvgText` reads one: UTF-8, any
+/// byte that is not replaced, that once the byte-order marks and whitespace
+/// JavaScript's `trimStart` drops are gone starts with `<` and has an `<svg` in
+/// it (a comment, a doctype or an XML declaration may come first).
+fn is_svg_text(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let trimmed =
+        text.trim_start_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'));
+    trimmed.starts_with('<') && trimmed.to_lowercase().contains("<svg")
 }
 
 /// Rejects dangerous SVG constructs: `<script>`, `on*=` event handlers, `<foreignObject>`,
-/// `javascript:` URIs, and embedded HTML (`<html`, `<iframe`, `<object`, `<embed`).
+/// `javascript:` URIs, embedded HTML (`<html`, `<iframe`, `<object`, `<embed`), entity
+/// declarations (`<!ENTITY`) and stylesheets pulled in by `<?xml-stylesheet`.
+///
+/// Deliberately stricter than Node's `isUnsafeSvg`, which it otherwise follows:
+/// - a NUL refuses the SVG: XML allows none, and an SVG in UTF-16 (its markup
+///   NUL-separated) would hide a `<script>` from a check that reads UTF-8;
+/// - so do `<html`, `<body` and `data:text/html`, embedded HTML Node lets by;
+/// - an event handler counts after any ASCII whitespace (a form feed too) and
+///   at the very start, where Node looks only after a space, tab, CR, LF or `/`.
 pub fn is_safe_svg(bytes: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(bytes) else {
+    if bytes.contains(&0) {
         return false;
-    };
-    let lower = text.to_ascii_lowercase();
+    }
+    let lower = String::from_utf8_lossy(bytes).to_lowercase();
     for forbidden in [
         "<script",
         "<foreignobject",
@@ -159,6 +172,10 @@ pub fn is_safe_svg(bytes: &[u8]) -> bool {
         "<body",
         "javascript:",
         "data:text/html",
+        // Entity expansion and external entities (`isUnsafeSvg`).
+        "<!entity",
+        // A stylesheet (CSS or XSLT) from anywhere (`isUnsafeSvg`).
+        "<?xml-stylesheet",
     ] {
         if lower.contains(forbidden) {
             return false;
@@ -551,7 +568,10 @@ where
 
     let outcome = (|| {
         let batch = select_exportable_audit_batch(entries, cfg, now);
-        let Some(batch_id) = deterministic_audit_batch_id(&cfg.id, &batch) else {
+        // Both or neither: an empty batch has no id and no last entry.
+        let (Some(batch_id), Some(last)) =
+            (deterministic_audit_batch_id(&cfg.id, &batch), batch.last())
+        else {
             return Ok(None);
         };
         let expected_gen = cfg.cursor_generation;
@@ -580,13 +600,11 @@ where
 
         cfg.consecutive_failures = 0;
         cfg.failing_since = None;
-        if let Some(last) = batch.last() {
-            let next_cursor = AuditExportCursor {
-                created_at: last.created_at,
-                id: last.id.clone(),
-            };
-            cfg.advance_cursor_cas(expected_gen, next_cursor);
-        }
+        let next_cursor = AuditExportCursor {
+            created_at: last.created_at,
+            id: last.id.clone(),
+        };
+        cfg.advance_cursor_cas(expected_gen, next_cursor);
         Ok(Some(batch_id))
     })();
 
@@ -917,13 +935,21 @@ async fn audit_export_project_lost_at(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if !headers.contains_key("projectid") {
+    let Some(project_id) = headers
+        .get("projectid")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
+    // Only the caller's project's entries: a project learns nothing of
+    // another's audit log (Node reads the project's own export).
     let oldest = state
         .audit_recorder
         .entries()
         .into_iter()
+        .filter(|e| e.project_id.as_deref() == Some(project_id))
         .map(|e| e.retention_date)
         .min();
     (
@@ -1185,9 +1211,8 @@ async fn custom_channel_send_handler(
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    if is_shipped_secret_value(Some(&state.internal_service_secret)) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+    // A shipped or empty secret (the only one that does not encode)
+    // authenticates nobody.
     let Ok(expected) = encode_cluster_key_header_value(&state.internal_service_secret) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
@@ -1195,8 +1220,14 @@ async fn custom_channel_send_handler(
         .get(CLUSTER_KEY_HEADER)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let ok = presented.len() == expected.len()
-        && bool::from(presented.as_bytes().ct_eq(expected.as_bytes()));
+    // As Node's ClusterKeyAuthorization: the keys' SHA-256 digests, always 32
+    // bytes, compared in constant time, so the time taken says nothing of how
+    // long the expected key is or where a guess first differs.
+    let ok = bool::from(
+        Sha256::digest(presented.as_bytes())
+            .as_slice()
+            .ct_eq(Sha256::digest(expected.as_bytes()).as_slice()),
+    );
     if !ok {
         return StatusCode::UNAUTHORIZED.into_response();
     }

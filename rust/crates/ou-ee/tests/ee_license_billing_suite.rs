@@ -1,5 +1,8 @@
 //! Exhaustive integration & security tests for `ou_ee::license` and `ou_ee::billing` (`#13753`).
 
+#[path = "support/identity.rs"]
+mod identity;
+
 use async_trait::async_trait;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -11,7 +14,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
-use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
+use identity::Identities;
+use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease};
 use ou_ee::billing::{
     build_billing_router, sign_stripe_webhook_payload, verify_stripe_webhook_signature,
     BillingApiState, BillingError, BillingProvider, StripeBillingProvider, SubscriptionItemSpec,
@@ -24,16 +28,17 @@ use ou_ee::license::{
     gated_feature_for_column, gated_feature_for_table, issue_license_token, parse_ed25519_spki_pem,
     pick_better_license, verify_license_token, EnterpriseFeature, InMemoryLicenseInputsLoader,
     LicenseApiState, LicenseEnvironment, LicenseError, LicenseInputs, LicenseProvider,
-    LicenseServerRateLimiter, LicenseSnapshot, LicenseStatus, LicenseTokenClaims,
-    LicenseTokenSource, LicenseVerification, ManagedLicenseRecord, ReportedInstanceUsage,
-    TrustedLicenseKeyRing, GRACE_PERIOD_DAYS, LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
-    LICENSE_TOKEN_MAX_LENGTH, MAX_INSTANCES_PER_LICENSE, PRODUCTION_LICENSE_KEY_ID,
-    PRODUCTION_LICENSE_PUBLIC_KEY_PEM, TRIAL_PERIOD_DAYS,
+    LicenseServerRateLimitBucket, LicenseServerRateLimitScope, LicenseServerRateLimiter,
+    LicenseSnapshot, LicenseStatus, LicenseTokenClaims, LicenseTokenSource, LicenseVerification,
+    ManagedLicenseRecord, ReportedInstanceUsage, TrustedLicenseKeyRing, GRACE_PERIOD_DAYS,
+    LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER, LICENSE_TOKEN_MAX_LENGTH,
+    MAX_INSTANCES_PER_LICENSE, PRODUCTION_LICENSE_KEY_ID, PRODUCTION_LICENSE_PUBLIC_KEY_PEM,
+    TRIAL_PERIOD_DAYS,
 };
+use ou_security::RateLimitDecision;
 use parking_lot::RwLock;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,6 +61,16 @@ impl CacheBackend for FailingCacheBackend {
         Err(CacheError::Backend("valkey down".to_string()))
     }
     async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+        Err(CacheError::Backend("valkey down".to_string()))
+    }
+}
+
+#[async_trait]
+impl DistributedLock for FailingCacheBackend {
+    async fn acquire(&self, _key: &str, _ttl: Duration) -> Result<Option<LockLease>, CacheError> {
+        Err(CacheError::Backend("valkey down".to_string()))
+    }
+    async fn release(&self, _lease: &LockLease) -> Result<bool, CacheError> {
         Err(CacheError::Backend("valkey down".to_string()))
     }
 }
@@ -244,7 +259,11 @@ async fn license_token_crypto_boundaries_declarative_seats_and_rate_limit() -> T
         token_file_path: Some(tok_file.to_string_lossy().to_string()),
         ..Default::default()
     };
-    let s_valid = classify_license(&file_inputs, &ring, exp_time);
+    let s_valid = classify_license(
+        &file_inputs,
+        &ring,
+        exp_time - ChronoDuration::milliseconds(1),
+    );
     assert_eq!(s_valid.status, LicenseStatus::Valid);
     assert_eq!(s_valid.source, LicenseTokenSource::File);
     assert!(s_valid.is_white_label_allowed(false));
@@ -298,7 +317,6 @@ async fn license_token_crypto_boundaries_declarative_seats_and_rate_limit() -> T
         )),
         accept_unverified_legacy: true,
         db_legacy_expires_at: Some(now + ChronoDuration::days(5)),
-        db_legacy_features: vec!["scim".to_string()],
         ..Default::default()
     };
     let s_legacy = classify_license(&legacy_inputs, &ring, now);
@@ -386,21 +404,29 @@ async fn license_token_crypto_boundaries_declarative_seats_and_rate_limit() -> T
     assert!(!seats_billing.enforced);
     assert!(seats_billing.has_seat_for_new_user);
 
-    // 6. Rate limiter (IPv4 + IPv6 /64 normalization + fail-open on Valkey outage)
-    assert_eq!(
-        LicenseServerRateLimiter::normalize_client_ip(IpAddr::V6(
-            "2001:db8:abcd:1234::99".parse::<Ipv6Addr>()?
-        )),
-        "2001:db8:abcd:1234::/64"
-    );
+    // 6. Rate limiter (30 requests per key and address, fail-open on Valkey outage)
     let rl = LicenseServerRateLimiter::new(Arc::new(LocalCacheBackend::new(1024)), 900);
-    let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
-    assert!(rl.check("validate", Some("K1"), 2, ip, 5, 1000).await);
-    assert!(rl.check("validate", Some("K1"), 2, ip, 5, 1000).await);
-    assert!(!rl.check("validate", Some("K1"), 2, ip, 5, 1000).await);
+    let validate = LicenseServerRateLimitBucket::Validate;
+    let ip = Some("198.51.100.1");
+    for _ in 0..30 {
+        assert_eq!(
+            rl.consume(validate, Some("K1"), ip).await,
+            RateLimitDecision::Allowed
+        );
+    }
+    assert!(matches!(
+        rl.consume(validate, Some("K1"), ip).await,
+        RateLimitDecision::RateLimited {
+            scope: LicenseServerRateLimitScope::LicenseKey,
+            ..
+        }
+    ));
 
     let rl_down = LicenseServerRateLimiter::new(Arc::new(FailingCacheBackend), 900);
-    assert!(rl_down.check("validate", Some("K1"), 1, ip, 1, 1000).await);
+    assert_eq!(
+        rl_down.consume(validate, Some("K1"), ip).await,
+        RateLimitDecision::CounterUnavailable
+    );
 
     Ok(())
 }
@@ -425,8 +451,10 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
         client_stored_key: RwLock::new(None),
         client_stored_token: RwLock::new(None),
     });
-    let client_app = build_license_client_router(client_state);
-    // Forbidden without MasterAdmin
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+    let client_app = build_license_client_router(client_state, ids.auth());
+    // Refused without a master admin's session
     assert_eq!(
         client_app
             .clone()
@@ -439,7 +467,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
             )
             .await?
             .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::UNAUTHORIZED
     );
     // Both key and token -> 400
     assert_eq!(
@@ -449,7 +477,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
                 Request::builder()
                     .method(Method::POST)
                     .uri("/global-config/license")
-                    .header("x-master-admin", "true")
+                    .header(admin.0, admin.1)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(r#"{"licenseKey":"K1","licenseToken":"T1"}"#))?
             )
@@ -464,7 +492,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
                 Request::builder()
                     .method(Method::POST)
                     .uri("/global-config/license")
-                    .header("x-master-admin", "true")
+                    .header(admin.0, admin.1)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(r#"{"licenseKey":"K1"}"#))?
             )
@@ -478,7 +506,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
                 Request::builder()
                     .method(Method::POST)
                     .uri("/global-config/license/refresh")
-                    .header("x-master-admin", "true")
+                    .header(admin.0, admin.1)
                     .body(Body::empty())?
             )
             .await?
@@ -518,7 +546,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
         client_stored_key: RwLock::new(None),
         client_stored_token: RwLock::new(None),
     });
-    let srv_app = build_license_server_router(Arc::clone(&srv_state));
+    let srv_app = build_license_server_router(Arc::clone(&srv_state), ids.auth());
 
     // Validate -> issues token, NEVER echoes canBeWhiteLabelled in JSON!
     let inst1 = Uuid::new_v4().to_string();
@@ -587,7 +615,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
         .oneshot(
             Request::builder()
                 .uri("/enterprise-license/lic-1/active-usage")
-                .header("x-master-admin", "true")
+                .header(admin.0, admin.1)
                 .body(Body::empty())?,
         )
         .await?;
@@ -603,7 +631,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
                 Request::builder()
                     .method(Method::POST)
                     .uri("/enterprise-license/lic-1/offline-token")
-                    .header("x-master-admin", "true")
+                    .header(admin.0, admin.1)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(json!({"instanceId": inst1}).to_string()))?
             )
@@ -618,7 +646,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
                 Request::builder()
                     .method(Method::POST)
                     .uri("/enterprise-license/lic-1/send-license-email")
-                    .header("x-master-admin", "true")
+                    .header(admin.0, admin.1)
                     .body(Body::empty())?
             )
             .await?
@@ -668,7 +696,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
             Request::builder()
                 .method(Method::POST)
                 .uri("/enterprise-license/lic-1/revoke-page-links")
-                .header("x-master-admin", "true")
+                .header(admin.0, admin.1)
                 .body(Body::empty())?,
         )
         .await?;
@@ -911,6 +939,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
                 Request::builder()
                     .uri("/billing/pay-as-you-go-status")
                     .header("x-user-id", "u1")
+                    .header("x-project-permissions", "ProjectMember")
                     .header("projectid", "proj-1")
                     .body(Body::empty())?
             )
@@ -923,7 +952,7 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
             .oneshot(
                 Request::builder()
                     .uri("/billing/customer-balance")
-                    .header("x-project-permissions", "ReadProjectBilling")
+                    .header("x-project-permissions", "BillingViewer")
                     .header("projectid", "proj-1")
                     .body(Body::empty())?
             )

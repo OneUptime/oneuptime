@@ -7,6 +7,7 @@
 //! - `TelemetryIngestionDisabled` (`200` short-circuit when ingestion is disabled)
 
 use crate::client_ip::ClientIpResolver;
+use crate::node_text::{is_hyphenated_uuid, is_javascript_space};
 use crate::rate_limit::{
     build_rate_limit_response, Clock, RateLimitStore, SystemClock, WrongClusterKeyLimit,
 };
@@ -26,7 +27,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
-use uuid::Uuid;
 
 /// Key derivation label for fallback installation cluster keys (`ClusterKeyAuthorization.ts`).
 pub const INSTALLATION_CLUSTER_KEY_LABEL: &str = "oneuptime-installation-cluster-key";
@@ -56,6 +56,57 @@ const MAX_WEBHOOK_VERIFY_BODY_BYTES: usize = 50 * 1024 * 1024;
 const MULTI_TENANT_QUERY_HEADER: &str = "is-multi-tenant-query";
 const API_KEY_HEADER: &str = "apikey";
 
+/// Whether one `name=value` pair of a query string names the cluster key, as
+/// `namesClusterKey` (`ClusterKeyAuthorization.ts`) judges the top-level name `qs`
+/// gives it: lower-cased, without `-`, `_` and JavaScript's `\s` characters.
+fn query_name_names_cluster_key(pair: &str) -> bool {
+    let pair = pair
+        .replace("%5B", "[")
+        .replace("%5b", "[")
+        .replace("%5D", "]")
+        .replace("%5d", "]");
+    let raw_name = match pair.find("]=") {
+        Some(at) => &pair[..=at],
+        None => pair.split('=').next().unwrap_or_default(),
+    };
+    let decoded = percent_decode_str(&raw_name.replace('+', " "))
+        .decode_utf8_lossy()
+        .into_owned();
+    let normalized: String = top_level_query_name(&decoded)
+        .to_lowercase()
+        .chars()
+        .filter(|&c| !matches!(c, '-' | '_') && !is_javascript_space(c))
+        .collect();
+    normalized == CLUSTER_KEY_HEADER || normalized == format!("x{CLUSTER_KEY_HEADER}")
+}
+
+/// The top-level key `qs` makes of a decoded name: what comes before its first
+/// `[`, or, for a name that opens with a bracket group, what that group holds.
+fn top_level_query_name(name: &str) -> &str {
+    match name.find('[') {
+        Some(0) => first_bracket_group(name).unwrap_or(name),
+        Some(at) => &name[..at],
+        None => name,
+    }
+}
+
+/// What the balanced bracket group `name` opens with holds, or `None` when it is
+/// never closed.
+fn first_bracket_group(name: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    for (at, c) in name.char_indices() {
+        depth = match c {
+            '[' => depth + 1,
+            ']' => depth - 1,
+            _ => depth,
+        };
+        if depth == 0 {
+            return Some(&name[1..at]);
+        }
+    }
+    None
+}
+
 /// Infallible RFC 2104 HMAC-SHA256 helper (accepts keys of any length).
 fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut block = [0u8; 64];
@@ -84,19 +135,21 @@ fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
     out
 }
 
+/// A refusal as `Response.sendErrorResponse` sends it: `{ "message": ... }`.
 fn json_error(status: StatusCode, message: impl Into<String>) -> Response<Body> {
-    (status, Json(serde_json::json!({ "error": message.into() }))).into_response()
+    (
+        status,
+        Json(serde_json::json!({ "message": message.into() })),
+    )
+        .into_response()
 }
 
-fn is_64_hex_chars(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn ct_eq_hex32(provided_hex: &str, expected_bytes: &[u8; 32]) -> bool {
-    let Ok(provided) = hex::decode(provided_hex) else {
-        return false;
-    };
-    provided.len() == 32 && bool::from(provided.ct_eq(expected_bytes))
+/// The 32 bytes a digest of 64 hex characters (`/^[a-f0-9]{64}$/i`) spells, or
+/// `None` for any other value.
+fn hex_digest(value: &str) -> Option<[u8; 32]> {
+    let mut digest = [0u8; 32];
+    hex::decode_to_slice(value, &mut digest).ok()?;
+    Some(digest)
 }
 
 // ============================================================================
@@ -141,15 +194,13 @@ impl ClusterKeyAuthorization {
     /// Returns the raw installation cluster key (configured secret if non-shipped,
     /// otherwise `HMAC-SHA256(token_signing_key, "oneuptime-installation-cluster-key")` hex).
     pub fn installation_cluster_key(&self) -> String {
-        if !is_shipped_secret_value(self.configured_secret.as_deref()) {
-            if let Some(ref secret) = self.configured_secret {
-                return secret.clone();
-            }
+        match self.configured_secret.as_deref() {
+            Some(secret) if !is_shipped_secret_value(Some(secret)) => secret.to_string(),
+            _ => hex::encode(derive_purpose_key(
+                &self.token_signing_key,
+                INSTALLATION_CLUSTER_KEY_LABEL,
+            )),
         }
-        hex::encode(derive_purpose_key(
-            &self.token_signing_key,
-            INSTALLATION_CLUSTER_KEY_LABEL,
-        ))
     }
 
     /// Returns the wire-encoded cluster key (`encodeURIComponent(installation_cluster_key)`).
@@ -173,38 +224,32 @@ impl ClusterKeyAuthorization {
 
     /// Returns `true` if the URI query string carries a parameter naming the cluster key
     /// (any case, ignoring `-`, `_`, and whitespace separators).
+    ///
+    /// A name is read as Express's query parser (`qs`) reads it, so that every name
+    /// `carriesClusterKeyInUrl` refuses is refused here too: `+` is a space, `%5B`
+    /// and `%5D` are brackets, and `clusterkey[x]` or `[clusterkey]` name
+    /// `clusterkey`. Unlike `qs`, every parameter is read, not only the first 1000.
+    /// Node also refuses a route's path parameter named for the key; no Rust route
+    /// has one.
     pub fn carries_cluster_key_in_url(uri: &Uri) -> bool {
-        let Some(query) = uri.query() else {
-            return false;
-        };
-        let prefixed = format!("x{CLUSTER_KEY_HEADER}");
-        for pair in query.split('&') {
-            let raw_name = pair.split('=').next().unwrap_or("");
-            let decoded = percent_decode_str(raw_name).decode_utf8_lossy();
-            let normalized: String = decoded
-                .chars()
-                .filter(|c| !matches!(c, '-' | '_') && !c.is_whitespace())
-                .map(|c| c.to_ascii_lowercase())
-                .collect();
-            if normalized == CLUSTER_KEY_HEADER || normalized == prefixed {
-                return true;
-            }
-        }
-        false
+        uri.query()
+            .is_some_and(|query| query.split('&').any(query_name_names_cluster_key))
     }
 
     /// Reads the cluster key from request headers only (`CLUSTER_KEY_HEADER` or
-    /// `x-{CLUSTER_KEY_HEADER}`). Returns `None` if absent, `Some(None)` if repeated
-    /// or non-UTF-8, or `Some(Some(val))` if a single string header was presented.
+    /// `x-{CLUSTER_KEY_HEADER}`, the first that holds a value: an empty header is no
+    /// key, as in `getPresentedClusterKey`). Returns `None` if absent, `Some(None)` if
+    /// repeated or non-UTF-8, or `Some(Some(val))` if a single string header was
+    /// presented.
     pub fn presented_cluster_key(headers: &HeaderMap) -> Option<Option<String>> {
         let prefixed = Self::prefixed_header_name();
         for name in [CLUSTER_KEY_HEADER, prefixed.as_str()] {
             let values: Vec<&HeaderValue> = headers.get_all(name).iter().collect();
-            if !values.is_empty() {
-                if values.len() > 1 {
-                    return Some(None);
-                }
-                return Some(values[0].to_str().ok().map(ToString::to_string));
+            match values.as_slice() {
+                [] => {}
+                [only] if only.is_empty() => {}
+                [only] => return Some(only.to_str().ok().map(ToString::to_string)),
+                _ => return Some(None),
             }
         }
         None
@@ -488,10 +533,10 @@ pub fn verify_mcp_delegation_token(
     }
 
     let c = envelope.c;
-    if Uuid::parse_str(&c.u).is_err()
-        || Uuid::parse_str(&c.p).is_err()
-        || Uuid::parse_str(&c.g).is_err()
-        || !is_plausible_email(&c.e)
+    if !is_hyphenated_uuid(&c.u)
+        || !is_hyphenated_uuid(&c.p)
+        || !is_hyphenated_uuid(&c.g)
+        || !is_valid_email(&c.e)
         || c.ci.is_empty()
     {
         return None;
@@ -521,15 +566,65 @@ fn is_base64url(s: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn is_plausible_email(email: &str) -> bool {
-    let trimmed = email.trim();
-    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
+/// `Email.isValid` (`Types/Email.ts`): at most 254 characters, and one address as its
+/// `ONE_EMAIL_ADDRESS` pattern reads one: a dot-atom or quoted local part, then a
+/// host of two or more labels or a bracketed literal.
+fn is_valid_email(email: &str) -> bool {
+    let bytes = email.as_bytes();
+    if bytes.is_empty() || bytes.len() > 254 {
         return false;
     }
-    let Some((local, domain)) = trimmed.split_once('@') else {
-        return false;
-    };
-    !local.is_empty() && !domain.is_empty() && !domain.contains('@') && domain.contains('.')
+    local_part_length(bytes)
+        .is_some_and(|at| bytes.get(at) == Some(&b'@') && is_email_domain(&bytes[at + 1..]))
+}
+
+/// How many bytes the local part `address` opens with takes, if it opens with one.
+fn local_part_length(address: &[u8]) -> Option<usize> {
+    if address.first() == Some(&b'"') {
+        let mut at = 1;
+        loop {
+            match *address.get(at)? {
+                b'"' => return Some(at + 1),
+                b'\\' if matches!(address.get(at + 1)?, 0x01..=0x09 | 0x0b | 0x0c | 0x0e..=0x7f) => {
+                    at += 2;
+                }
+                0x01..=0x08 | 0x0b | 0x0c | 0x0e..=0x1f | 0x21 | 0x23..=0x5b | 0x5d..=0x7f => {
+                    at += 1
+                }
+                _ => return None,
+            }
+        }
+    }
+    let atom_text = |b: &u8| b.is_ascii_alphanumeric() || b"!#$%&'*+/=?^_`{|}~-".contains(b);
+    let length = address
+        .iter()
+        .position(|b| !atom_text(b) && *b != b'.')
+        .unwrap_or(address.len());
+    let local = &address[..length];
+    local
+        .split(|b| *b == b'.')
+        .all(|atom| !atom.is_empty())
+        .then_some(length)
+}
+
+/// A host of two or more labels (letters, digits and inner hyphens), or a literal
+/// of 1 to 64 letters, digits, `:`, `.`, `_` and `-` in brackets.
+fn is_email_domain(domain: &[u8]) -> bool {
+    if let Some(literal) = domain.strip_prefix(b"[").and_then(|d| d.strip_suffix(b"]")) {
+        return (1..=64).contains(&literal.len())
+            && literal
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'));
+    }
+    let mut labels = 0;
+    domain.split(|b| *b == b'.').all(|label| {
+        labels += 1;
+        label.first().is_some_and(u8::is_ascii_alphanumeric)
+            && label.last().is_some_and(u8::is_ascii_alphanumeric)
+            && label
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+    }) && labels >= 2
 }
 
 /// Axum middleware enforcing `x-oneuptime-mcp-delegation` authorization rules.
@@ -605,11 +700,17 @@ impl McpDelegationAuthorization {
         };
 
         if self.policy.is_user_blocked(&claims.user_id).await {
-            return json_error(StatusCode::UNAUTHORIZED, "User is blocked.");
+            return json_error(
+                StatusCode::UNAUTHORIZED,
+                "Your account has been blocked. Please contact your administrator.",
+            );
         }
 
         if self.policy.is_project_blocked(&claims.project_id).await {
-            return json_error(StatusCode::FORBIDDEN, "Project is blocked.");
+            return json_error(
+                StatusCode::FORBIDDEN,
+                "This project has been blocked. Please contact your administrator.",
+            );
         }
 
         if !self
@@ -658,6 +759,11 @@ pub struct SlackAuthorization {
 
 impl SlackAuthorization {
     /// Creates a new `SlackAuthorization` middleware.
+    ///
+    /// The secret is trimmed, unlike Node's `SLACK_APP_SIGNING_SECRET`, which is used
+    /// as written: whitespace around it, such as a mounted secret file's trailing
+    /// newline, is no part of the secret Slack signs with, and keeping it would only
+    /// refuse every genuine request.
     pub fn new(signing_secret: Option<String>, replay_store: Arc<dyn RateLimitStore>) -> Self {
         Self {
             signing_secret: signing_secret
@@ -729,18 +835,12 @@ impl SlackAuthorization {
             .get("x-slack-signature")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        let Some(provided_hex) = sig_raw.strip_prefix("v0=") else {
+        let Some(provided) = sig_raw.strip_prefix("v0=").and_then(hex_digest) else {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "Slack Signature Verification Failed.",
             );
         };
-        if !is_64_hex_chars(provided_hex) {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "Slack Signature Verification Failed.",
-            );
-        }
 
         let Ok(raw_body) = to_bytes(body, MAX_WEBHOOK_VERIFY_BODY_BYTES).await else {
             return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large.");
@@ -749,7 +849,7 @@ impl SlackAuthorization {
         let mut base = format!("v0:{ts_raw}:").into_bytes();
         base.extend_from_slice(&raw_body);
         let expected_bytes = hmac_sha256_bytes(secret.as_bytes(), &base);
-        if !ct_eq_hex32(provided_hex, &expected_bytes) {
+        if !bool::from(provided.ct_eq(&expected_bytes)) {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "Slack Signature Verification Failed.",
@@ -758,14 +858,7 @@ impl SlackAuthorization {
 
         let is_options_load = parts.uri.path() == "/slack/options-load"
             || parts.uri.path().ends_with("/slack/options-load");
-        let is_url_verification = serde_json::from_slice::<serde_json::Value>(&raw_body)
-            .ok()
-            .and_then(|v| {
-                v.get("type")
-                    .and_then(|t| t.as_str())
-                    .map(|s| s == "url_verification")
-            })
-            .unwrap_or(false);
+        let is_url_verification = is_slack_url_verification(&parts.headers, &raw_body);
 
         if !is_options_load && !is_url_verification {
             let expected_hex = hex::encode(expected_bytes);
@@ -798,6 +891,36 @@ impl SlackAuthorization {
     }
 }
 
+/// Whether the body Node's parsers read is Slack's `url_verification`
+/// (`req.body?.["type"] === "url_verification"`): the JSON parser reads an
+/// `application/json` body, the extended form parser (qs) an
+/// `application/x-www-form-urlencoded` one, and no other body has a `type`.
+/// qs makes a `type` sent twice, or in brackets, an array or object, which is no
+/// `"url_verification"`.
+fn is_slack_url_verification(headers: &axum::http::HeaderMap, raw_body: &[u8]) -> bool {
+    let media_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .map(|media| media.trim().to_ascii_lowercase());
+    match media_type.as_deref() {
+        Some("application/json") => serde_json::from_slice::<serde_json::Value>(raw_body)
+            .ok()
+            .is_some_and(|body| {
+                body.get("type").and_then(|t| t.as_str()) == Some("url_verification")
+            }),
+        Some("application/x-www-form-urlencoded") => {
+            let mut types = url::form_urlencoded::parse(raw_body)
+                .filter(|(key, _)| key.split('[').next() == Some("type"));
+            matches!(
+                (types.next(), types.next()),
+                (Some((key, value)), None) if key == "type" && value == "url_verification"
+            )
+        }
+        _ => false,
+    }
+}
+
 // ============================================================================
 // 4. WhatsAppAuthorization
 // ============================================================================
@@ -810,6 +933,9 @@ pub struct WhatsAppAuthorization {
 
 impl WhatsAppAuthorization {
     /// Creates a new `WhatsAppAuthorization` verifier.
+    ///
+    /// The secret is trimmed, unlike Node's, for the reason `SlackAuthorization::new`
+    /// gives: whitespace around it is no part of the secret Meta signs with.
     pub fn new(app_secret: Option<String>) -> Self {
         Self {
             app_secret: app_secret
@@ -846,18 +972,12 @@ impl WhatsAppAuthorization {
             );
         };
 
-        let Some(provided_hex) = sig_raw.strip_prefix("sha256=") else {
+        let Some(provided) = sig_raw.strip_prefix("sha256=").and_then(hex_digest) else {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "WhatsApp webhook signature verification failed.",
             );
         };
-        if !is_64_hex_chars(provided_hex) {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "WhatsApp webhook signature verification failed.",
-            );
-        }
 
         let Some(ref secret) = self.app_secret else {
             return json_error(
@@ -871,7 +991,7 @@ impl WhatsAppAuthorization {
         };
 
         let expected_bytes = hmac_sha256_bytes(secret.as_bytes(), &raw_body);
-        if !ct_eq_hex32(provided_hex, &expected_bytes) {
+        if !bool::from(provided.ct_eq(&expected_bytes)) {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "WhatsApp webhook signature verification failed.",
@@ -887,7 +1007,7 @@ impl WhatsAppAuthorization {
 // 5. TelemetryIngestionDisabled
 // ============================================================================
 
-/// Short-circuit middleware returning `200 OK` empty body when telemetry ingestion is
+/// Short-circuit middleware returning `200 OK` and `{}` when telemetry ingestion is
 /// disabled (`DISABLE_TELEMETRY_INGESTION=true`), preventing client retries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TelemetryIngestionDisabled {
@@ -901,18 +1021,22 @@ impl TelemetryIngestionDisabled {
         Self { disabled }
     }
 
-    /// Parses `DISABLE_TELEMETRY_INGESTION` from `env` (exact `"true"`).
+    /// Parses `DISABLE_TELEMETRY_INGESTION` from `env` as `parseBooleanEnvVar` does:
+    /// trimmed and in any case, `"true"` disables ingestion; anything else, `"false"`
+    /// or a value it refuses (such as `"1"`), leaves the default, enabled.
     pub fn from_env(env: &EnvSource) -> Self {
-        let mut warnings = Vec::new();
         Self {
-            disabled: env.parse_bool("DISABLE_TELEMETRY_INGESTION", false, true, &mut warnings),
+            disabled: env
+                .get("DISABLE_TELEMETRY_INGESTION")
+                .is_some_and(|raw| raw.trim().eq_ignore_ascii_case("true")),
         }
     }
 
-    /// Axum middleware that short-circuits with `200 OK` empty response when disabled.
+    /// Axum middleware that short-circuits with `200 OK` and `{}` when disabled, as
+    /// `Response.sendEmptySuccessResponse` does.
     pub async fn handle(self, req: Request<Body>, next: Next) -> Response<Body> {
         if self.disabled {
-            return (StatusCode::OK, Body::empty()).into_response();
+            return (StatusCode::OK, Json(serde_json::json!({}))).into_response();
         }
         next.run(req).await
     }
