@@ -51,6 +51,20 @@ impl Reply {
     }
 }
 
+/// A failure answered as Node answers an `Error` it does not explain: `500`, its
+/// sentence, and the request's reference, the provider's own words left out.
+pub fn assert_unexplained(reply: &Reply) -> Result<(), BoxError> {
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    let answer = reply.json()?;
+    let reference = answer["reference"].as_str().ok_or("no reference")?;
+    assert_eq!(reference.len(), 8);
+    assert_eq!(
+        answer["error"],
+        format!("The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: {reference}.")
+    );
+    Ok(())
+}
+
 pub fn router(state: NotificationRouterState) -> Router {
     keyed_router(Arc::new(state))
 }

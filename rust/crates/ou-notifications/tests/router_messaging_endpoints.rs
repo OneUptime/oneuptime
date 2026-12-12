@@ -11,8 +11,8 @@ use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient, WhatsAppD
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::voice_sms::TwilioClient;
 use router_support::{
-    keyed_router, post_json, router, send, serve, FakeProvider, RecordingMailTransport, Reply,
-    TestResult,
+    assert_unexplained, keyed_router, post_json, router, send, serve, FakeProvider,
+    RecordingMailTransport, Reply, TestResult,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -53,7 +53,7 @@ async fn telegram_send_posts_to_the_bot_and_answers_the_message_id() -> TestResu
 }
 
 #[tokio::test]
-async fn telegram_send_answers_502_with_telegrams_description() -> TestResult {
+async fn telegram_send_answers_500_with_telegrams_description() -> TestResult {
     let telegram = FakeProvider::start(
         StatusCode::BAD_REQUEST,
         r#"{"ok":false,"description":"Bad Request: chat not found"}"#,
@@ -66,11 +66,7 @@ async fn telegram_send_answers_502_with_telegrams_description() -> TestResult {
 
     let reply = post_json(&app, "/telegram/send", &telegram_send_body()).await?;
 
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert_eq!(
-        reply.error()?,
-        "Telegram returned HTTP 400: Bad Request: chat not found"
-    );
+    assert_unexplained(&reply)?;
     Ok(())
 }
 
@@ -206,7 +202,7 @@ async fn whatsapp_send_authenticates_with_the_access_token_at_the_phone_number_i
 }
 
 #[tokio::test]
-async fn whatsapp_send_answers_502_when_meta_refuses() -> TestResult {
+async fn whatsapp_send_answers_500_when_meta_refuses() -> TestResult {
     let meta = FakeProvider::start(
         StatusCode::BAD_REQUEST,
         r#"{"error":{"message":"(#132001) Template name does not exist"}}"#,
@@ -219,10 +215,7 @@ async fn whatsapp_send_answers_502_when_meta_refuses() -> TestResult {
 
     let reply = post_json(&app, "/whatsapp/send", &whatsapp_send_body()).await?;
 
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    let error = reply.error()?;
-    assert!(error.starts_with("WhatsApp returned HTTP 400"), "{error}");
-    assert!(error.contains("132001"));
+    assert_unexplained(&reply)?;
     Ok(())
 }
 
@@ -527,7 +520,7 @@ async fn a_whatsapp_send_meta_refused_is_no_longer_on_its_way() -> TestResult {
     });
     let app = keyed_router(Arc::clone(&state));
     let refused = post_json(&app, "/whatsapp/send", &whatsapp_send_body()).await?;
-    assert_eq!(refused.status, StatusCode::BAD_GATEWAY);
+    assert_unexplained(&refused)?;
 
     let body = statuses_now(&[("wamid.unknown", "failed")]);
     let reply = post_whatsapp_event(&state, &body, signed(&body)).await?;
@@ -743,7 +736,7 @@ async fn server_test_email_is_sent_with_the_message_html_escaped() -> TestResult
 }
 
 #[tokio::test]
-async fn server_test_email_answers_502_with_the_transport_failure() -> TestResult {
+async fn server_test_email_answers_500_with_the_transport_failure() -> TestResult {
     let transport = Arc::new(RecordingMailTransport::failing_for(&["admin@example.com"]));
     let app = router(NotificationRouterState {
         mail_transport: Some(Arc::clone(&transport) as _),
@@ -757,11 +750,7 @@ async fn server_test_email_answers_502_with_the_transport_failure() -> TestResul
     )
     .await?;
 
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert_eq!(
-        reply.error()?,
-        "email transport error: mailbox admin@example.com is unavailable"
-    );
+    assert_unexplained(&reply)?;
     Ok(())
 }
 
@@ -795,7 +784,7 @@ async fn server_test_sms_is_sent_with_the_default_message() -> TestResult {
 }
 
 #[tokio::test]
-async fn server_test_sms_answers_502_when_twilio_refuses() -> TestResult {
+async fn server_test_sms_answers_500_when_twilio_refuses() -> TestResult {
     let twilio = FakeProvider::start(StatusCode::BAD_REQUEST, r#"{"code":21211}"#).await?;
     let app = router(NotificationRouterState {
         twilio_client: Some(Arc::new(TwilioClient::new(
@@ -814,8 +803,7 @@ async fn server_test_sms_answers_502_when_twilio_refuses() -> TestResult {
     )
     .await?;
 
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert!(reply.error()?.starts_with("Twilio returned HTTP 400"));
+    assert_unexplained(&reply)?;
     Ok(())
 }
 

@@ -14,7 +14,9 @@ use ou_notifications::voice_sms::{
     compute_twilio_signature, sign_keypad_token, verify_keypad_token, CallAndSmsGatewayClient,
     TwilioClient,
 };
-use router_support::{post_json, router, send, FakeProvider, Reply, TestResult};
+use router_support::{
+    assert_unexplained, post_json, router, send, FakeProvider, Reply, TestResult,
+};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -88,7 +90,7 @@ async fn sms_send_posts_the_message_to_twilio_and_answers_its_sid() -> TestResul
 }
 
 #[tokio::test]
-async fn sms_send_answers_502_with_twilios_refusal() -> TestResult {
+async fn sms_send_answers_500_with_twilios_refusal() -> TestResult {
     let twilio = twilio_answering(
         StatusCode::BAD_REQUEST,
         r#"{"code":21211,"message":"The 'To' number is not a valid phone number."}"#,
@@ -98,10 +100,7 @@ async fn sms_send_answers_502_with_twilios_refusal() -> TestResult {
 
     let reply = post_json(&app, "/sms/send", &json!({ "to": "+1", "body": "hi" })).await?;
 
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    let error = reply.error()?;
-    assert!(error.starts_with("Twilio returned HTTP 400"), "{error}");
-    assert!(error.contains("21211"));
+    assert_unexplained(&reply)?;
     Ok(())
 }
 
@@ -181,7 +180,7 @@ async fn make_call_places_the_call_with_answering_machine_detection_by_default()
 }
 
 #[tokio::test]
-async fn make_call_answers_502_when_twilio_refuses_the_call() -> TestResult {
+async fn make_call_answers_500_when_twilio_refuses_the_call() -> TestResult {
     let twilio = twilio_answering(
         StatusCode::UNAUTHORIZED,
         r#"{"code":20003,"message":"Authenticate"}"#,
@@ -196,8 +195,7 @@ async fn make_call_answers_502_when_twilio_refuses_the_call() -> TestResult {
     )
     .await?;
 
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert!(reply.error()?.starts_with("Twilio returned HTTP 401"));
+    assert_unexplained(&reply)?;
     Ok(())
 }
 
@@ -611,7 +609,7 @@ async fn gateway_send_posts_a_signed_payload_and_reports_delivery() -> TestResul
 }
 
 #[tokio::test]
-async fn gateway_send_answers_502_when_the_gateway_refuses() -> TestResult {
+async fn gateway_send_answers_500_when_the_gateway_refuses() -> TestResult {
     let gateway = FakeProvider::start(StatusCode::BAD_REQUEST, r#"{"error":"bad number"}"#).await?;
     let app = router(gateway_state(&gateway.base_url));
 
@@ -814,7 +812,7 @@ async fn phone_number_release_deletes_the_number_at_twilio() -> TestResult {
 }
 
 #[tokio::test]
-async fn phone_number_endpoints_answer_502_when_twilio_refuses() -> TestResult {
+async fn phone_number_endpoints_answer_500_when_twilio_refuses() -> TestResult {
     let twilio = twilio_answering(
         StatusCode::FORBIDDEN,
         r#"{"code":20008,"message":"Resource not accessible with Test Account Credentials"}"#,
@@ -834,13 +832,7 @@ async fn phone_number_endpoints_answer_502_when_twilio_refuses() -> TestResult {
     ];
     for (path, body) in requests {
         let reply = post_json(&app, path, &body).await?;
-        assert_eq!(reply.status, StatusCode::BAD_GATEWAY, "{path}");
-        let error = reply.error()?;
-        assert!(
-            error.starts_with("Twilio returned HTTP 403"),
-            "{path}: {error}"
-        );
-        assert!(error.contains("20008"), "{path}: {error}");
+        assert_unexplained(&reply)?;
     }
     Ok(())
 }

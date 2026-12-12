@@ -18,7 +18,9 @@ use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{
     BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
-use router_support::{post_json, router, send, FakeProvider, Reply, TestResult};
+use router_support::{
+    assert_unexplained, post_json, router, send, FakeProvider, Reply, TestResult,
+};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use std::sync::Arc;
@@ -222,7 +224,7 @@ async fn slack_send_posts_the_message_in_its_thread_and_answers_the_ts() -> Test
 }
 
 #[tokio::test]
-async fn slack_send_answers_502_with_slacks_error() -> TestResult {
+async fn slack_send_answers_500_with_slacks_error() -> TestResult {
     let slack = FakeProvider::start(
         StatusCode::OK,
         r#"{"ok":false,"error":"channel_not_found"}"#,
@@ -235,11 +237,7 @@ async fn slack_send_answers_502_with_slacks_error() -> TestResult {
 
     let reply = post_json(&app, "/api/slack/send", &slack_send_body()).await?;
 
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert_eq!(
-        reply.error()?,
-        "Slack API error (channel_not_found): channel_not_found"
-    );
+    assert_unexplained(&reply)?;
     Ok(())
 }
 
@@ -466,7 +464,7 @@ async fn teams_send_posts_an_adaptive_card_to_the_conversation() -> TestResult {
 }
 
 #[tokio::test]
-async fn teams_send_answers_502_when_teams_refuses() -> TestResult {
+async fn teams_send_answers_500_when_teams_refuses() -> TestResult {
     let teams = FakeProvider::start(
         StatusCode::FORBIDDEN,
         r#"{"error":{"code":"BotNotInConversationRoster","message":"The bot is not part of the conversation roster."}}"#,
@@ -481,13 +479,7 @@ async fn teams_send_answers_502_when_teams_refuses() -> TestResult {
     )
     .await?;
 
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    let error = reply.error()?;
-    assert!(
-        error.starts_with("Microsoft Teams API returned HTTP 403"),
-        "{error}"
-    );
-    assert!(error.contains("BotNotInConversationRoster"));
+    assert_unexplained(&reply)?;
     Ok(())
 }
 
@@ -503,14 +495,7 @@ async fn teams_send_to_a_service_url_off_microsofts_hosts_is_refused_unsent() ->
     )
     .await?;
 
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert_eq!(
-        reply.error()?,
-        format!(
-            "untrusted Microsoft Teams serviceUrl '{}'",
-            elsewhere.base_url
-        )
-    );
+    assert_unexplained(&reply)?;
     assert!(elsewhere.requests().is_empty());
     Ok(())
 }
@@ -543,7 +528,7 @@ async fn teams_webhook_posts_a_message_card() -> TestResult {
 }
 
 #[tokio::test]
-async fn teams_webhook_answers_502_when_refused_or_off_microsofts_hosts() -> TestResult {
+async fn teams_webhook_answers_500_when_refused_or_off_microsofts_hosts() -> TestResult {
     let webhook =
         FakeProvider::start(StatusCode::BAD_REQUEST, "Summary or Text is required.").await?;
     let body = json!({
@@ -558,11 +543,7 @@ async fn teams_webhook_answers_502_when_refused_or_off_microsofts_hosts() -> Tes
         &body,
     )
     .await?;
-    assert_eq!(refused.status, StatusCode::BAD_GATEWAY);
-    assert_eq!(
-        refused.error()?,
-        "Microsoft Teams API returned HTTP 400: Summary or Text is required."
-    );
+    assert_unexplained(&refused)?;
 
     let untrusted = post_json(
         &router(teams_state(true)),
@@ -570,10 +551,7 @@ async fn teams_webhook_answers_502_when_refused_or_off_microsofts_hosts() -> Tes
         &body,
     )
     .await?;
-    assert_eq!(untrusted.status, StatusCode::BAD_GATEWAY);
-    assert!(untrusted
-        .error()?
-        .starts_with("untrusted Microsoft Teams incoming webhook URL"));
+    assert_unexplained(&untrusted)?;
     assert_eq!(webhook.requests().len(), 1);
     Ok(())
 }

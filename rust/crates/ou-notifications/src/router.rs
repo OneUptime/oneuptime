@@ -330,6 +330,14 @@ fn workspace_routes(state: &Arc<NotificationRouterState>) -> Router<Arc<Notifica
     open.merge(internal)
 }
 
+/// A provider that failed to take a message, as Node answers an `Error` it does not
+/// explain (`next(err)`): `500` and the request's reference, the provider's own words
+/// kept to the log.
+fn provider_failure(headers: &HeaderMap, error: &dyn std::fmt::Display) -> Response {
+    tracing::error!("Notification provider failed: {error}");
+    answers::unexplained_answer(&answers::request_id(headers))
+}
+
 // ============================================================================
 // Email Handlers
 // ============================================================================
@@ -346,6 +354,7 @@ struct SendEmailRequest {
 
 async fn handle_email_send(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<SendEmailRequest>,
 ) -> Response {
     let Some(transport) = &state.mail_transport else {
@@ -374,12 +383,13 @@ async fn handle_email_send(
     };
     match send_even_without_images(transport.as_ref(), &msg, &[]).await {
         Ok(res) => (StatusCode::OK, Json(res)).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
 async fn handle_smtp_config_test(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<SendEmailRequest>,
 ) -> Response {
     let transport = state
@@ -409,7 +419,7 @@ async fn handle_smtp_config_test(
     };
     match send_even_without_images(transport.as_ref(), &msg, &[]).await {
         Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -584,6 +594,7 @@ struct SendSmsRequest {
 
 async fn handle_sms_send(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<SendSmsRequest>,
 ) -> Response {
     let Some(twilio) = &state.twilio_client else {
@@ -597,7 +608,7 @@ async fn handle_sms_send(
         .await
     {
         Ok(sid) => (StatusCode::OK, Json(json!({ "sid": sid }))).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -613,6 +624,7 @@ struct MakeCallRequest {
 
 async fn handle_call_make(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<MakeCallRequest>,
 ) -> Response {
     let Some(twilio) = &state.twilio_client else {
@@ -633,7 +645,7 @@ async fn handle_call_make(
         .await
     {
         Ok(sid) => (StatusCode::OK, Json(json!({ "sid": sid }))).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -867,6 +879,7 @@ struct PhoneSearchRequest {
 
 async fn handle_phone_number_search(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<PhoneSearchRequest>,
 ) -> Response {
     let Some(twilio) = &state.twilio_client else {
@@ -880,7 +893,7 @@ async fn handle_phone_number_search(
         .await
     {
         Ok(list) => (StatusCode::OK, Json(list)).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -892,6 +905,7 @@ struct PhonePurchaseRequest {
 
 async fn handle_phone_number_purchase(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<PhonePurchaseRequest>,
 ) -> Response {
     let Some(twilio) = &state.twilio_client else {
@@ -905,7 +919,7 @@ async fn handle_phone_number_purchase(
         .await
     {
         Ok(purchased) => (StatusCode::OK, Json(purchased)).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -916,6 +930,7 @@ struct PhoneReleaseRequest {
 
 async fn handle_phone_number_release(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<PhoneReleaseRequest>,
 ) -> Response {
     let Some(twilio) = &state.twilio_client else {
@@ -926,7 +941,7 @@ async fn handle_phone_number_release(
     };
     match twilio.release_number(&req.incoming_number_sid).await {
         Ok(released) => (StatusCode::OK, Json(json!({ "released": released }))).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -944,6 +959,7 @@ struct TelegramSendRequest {
 
 async fn handle_telegram_send(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<TelegramSendRequest>,
 ) -> Response {
     let Some(client) = &state.telegram_client else {
@@ -962,7 +978,7 @@ async fn handle_telegram_send(
         .await
     {
         Ok(msg_id) => (StatusCode::OK, Json(json!({ "message_id": msg_id }))).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -1015,6 +1031,7 @@ struct WhatsAppSendRequest {
 
 async fn handle_whatsapp_send(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<WhatsAppSendRequest>,
 ) -> Response {
     let Some(client) = &state.whatsapp_client else {
@@ -1046,7 +1063,7 @@ async fn handle_whatsapp_send(
                 .insert(id.clone(), WhatsAppDeliveryStatus::Sent);
             (StatusCode::OK, Json(json!({ "message_id": id }))).into_response()
         }
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -1244,6 +1261,7 @@ struct ServerTestSendRequest {
 
 async fn handle_server_test_send(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<ServerTestSendRequest>,
 ) -> Response {
     let msg_text = req
@@ -1279,7 +1297,7 @@ async fn handle_server_test_send(
                 Ok(res) => {
                     (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response()
                 }
-                Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+                Err(e) => provider_failure(&headers, &e),
             }
         }
         "sms" => {
@@ -1293,7 +1311,7 @@ async fn handle_server_test_send(
                 Ok(sid) => {
                     (StatusCode::OK, Json(json!({ "ok": true, "sid": sid }))).into_response()
                 }
-                Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+                Err(e) => provider_failure(&headers, &e),
             }
         }
         _ => json_error(StatusCode::BAD_REQUEST, "unsupported test send channel"),
@@ -1378,6 +1396,7 @@ struct SlackSendRequest {
 
 async fn handle_slack_send(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<SlackSendRequest>,
 ) -> Response {
     let Some(slack) = &state.slack_client else {
@@ -1406,7 +1425,7 @@ async fn handle_slack_send(
         .await
     {
         Ok(res) => (StatusCode::OK, Json(res)).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -1451,6 +1470,7 @@ struct TeamsSendRequest {
 
 async fn handle_teams_send(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<TeamsSendRequest>,
 ) -> Response {
     let Some(teams) = &state.teams_client else {
@@ -1472,7 +1492,7 @@ async fn handle_teams_send(
         .await
     {
         Ok(res) => (StatusCode::OK, Json(res)).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }
 
@@ -1485,6 +1505,7 @@ struct TeamsWebhookRequest {
 
 async fn handle_teams_webhook(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
     Json(req): Json<TeamsWebhookRequest>,
 ) -> Response {
     let Some(teams) = &state.teams_client else {
@@ -1498,6 +1519,6 @@ async fn handle_teams_webhook(
         .await
     {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => provider_failure(&headers, &e),
     }
 }

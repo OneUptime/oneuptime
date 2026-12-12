@@ -16,7 +16,9 @@ use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
-use router_support::{post_json, router, send, RecordingMailTransport, Reply, TestResult};
+use router_support::{
+    assert_unexplained, post_json, router, send, RecordingMailTransport, Reply, TestResult,
+};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use std::collections::HashMap;
@@ -132,7 +134,7 @@ async fn email_send_without_html_or_markdown_is_refused_unsent() -> TestResult {
 }
 
 #[tokio::test]
-async fn email_send_answers_502_with_the_transport_failure() -> TestResult {
+async fn email_send_answers_500_with_the_transport_failure() -> TestResult {
     let transport = Arc::new(RecordingMailTransport::failing_for(&["gone@example.com"]));
     let app = router(state_with_mail(&transport));
 
@@ -148,11 +150,7 @@ async fn email_send_answers_502_with_the_transport_failure() -> TestResult {
     )
     .await?;
 
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert_eq!(
-        reply.error()?,
-        "email transport error: mailbox gone@example.com is unavailable"
-    );
+    assert_unexplained(&reply)?;
     Ok(())
 }
 
@@ -197,11 +195,7 @@ async fn smtp_config_test_falls_back_to_the_mail_transport_and_reports_its_failu
     )
     .await?;
 
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert_eq!(
-        reply.error()?,
-        "email transport error: mailbox admin@example.com is unavailable"
-    );
+    assert_unexplained(&reply)?;
     Ok(())
 }
 
