@@ -1,0 +1,446 @@
+//! The world every behaviour test starts from: one project with an owner, a
+//! member and a master administrator in it, somebody who belongs to no
+//! project, the credentials that reach it, a clock the test moves by hand, and
+//! a request helper that answers with status, headers and body.
+
+use axum::body::{Body, Bytes};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use ou_base_api::{
+    InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
+    HEADER_MCP_DELEGATION, HEADER_PROJECT_ID,
+};
+use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_domain_core::{
+    build_router, CoreDomainConfig, CoreDomainState, CoreStore, InMemoryCoreStore,
+    NotificationChannelRecord, ProjectRecord, TeamMemberRecord, TeamRecord, UserRecord,
+    VerificationChannelKind,
+};
+use ou_security::ManualClock;
+use serde_json::Value;
+use std::sync::Arc;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
+pub type TestResult = Res<()>;
+
+pub const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
+pub const OTHER_PROJECT: &str = "22222222-2222-4222-8222-222222222222";
+pub const UNKNOWN_PROJECT: &str = "33333333-3333-4333-8333-333333333333";
+
+pub const MASTER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+pub const OWNER: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+pub const MEMBER: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+pub const OUTSIDER: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+
+pub const OWNERS_TEAM: &str = "0e000000-0000-4000-8000-000000000001";
+pub const OWNER_MEMBERSHIP: &str = "0e000000-0000-4000-8000-000000000002";
+pub const MEMBER_MEMBERSHIP: &str = "0e000000-0000-4000-8000-000000000003";
+
+/// A project API key for `PROJECT` holding `ProjectOwner`.
+pub const API_KEY: &str = "0a000000-0000-4000-8000-000000000001";
+pub const API_KEY_ID: &str = "0a000000-0000-4000-8000-0000000000a1";
+/// A read-only project API key for `PROJECT` holding `ProjectOwner`.
+pub const READ_ONLY_API_KEY: &str = "0a000000-0000-4000-8000-000000000002";
+/// The instance's master API key, which names no user.
+pub const MASTER_API_KEY: &str = "0a000000-0000-4000-8000-000000000003";
+/// An MCP delegation token for `OWNER` in `PROJECT` whose grant cannot write.
+pub const MCP_READ_ONLY_TOKEN: &str = "mcp-read-only-token";
+
+/// 2026-01-01T00:00:00Z, where every fixture's clock starts.
+pub const START_MS: u64 = 1_767_225_600_000;
+
+pub struct Fixture {
+    pub app: Router,
+    pub store: Arc<InMemoryCoreStore>,
+    pub resolver: Arc<InMemoryAuthResolver>,
+    pub clock: Arc<ManualClock>,
+    pub state: Arc<CoreDomainState>,
+    pub master: String,
+    pub owner: String,
+    pub member: String,
+    pub outsider: String,
+}
+
+impl Fixture {
+    /// The default configuration, with nothing changed.
+    pub fn new() -> Res<Self> {
+        Self::build(CoreDomainConfig::default(), |_| {})
+    }
+
+    /// The default world under `config`, with `customize` given the state
+    /// (its providers, say) before the router is built from it.
+    pub fn build(
+        config: CoreDomainConfig,
+        customize: impl FnOnce(&mut CoreDomainState),
+    ) -> Res<Self> {
+        let resolver = Arc::new(InMemoryAuthResolver::new("domain-core-test-jwt-secret"));
+        for project in [PROJECT, OTHER_PROJECT] {
+            resolver.add_project(ProjectAuthState {
+                project_id: project.to_string(),
+                is_blocked: false,
+                current_plan: Some(PlanType::Enterprise),
+                is_subscription_unpaid: false,
+                requires_sso: false,
+            });
+        }
+        for user in [MASTER, OWNER, MEMBER, OUTSIDER] {
+            resolver.set_user_global_permissions(
+                user,
+                UserGlobalAccessPermission {
+                    project_ids: if user == OUTSIDER {
+                        Vec::new()
+                    } else {
+                        vec![PROJECT.to_string()]
+                    },
+                    global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+                },
+            );
+        }
+        grant(&resolver, OWNER, PROJECT, &["ProjectOwner"]);
+        grant(&resolver, MEMBER, PROJECT, &["ProjectMember"]);
+        resolver.add_project_api_key(
+            Uuid::parse_str(API_KEY)?,
+            PROJECT,
+            API_KEY_ID,
+            "Automation",
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            false,
+        );
+        resolver.add_project_api_key(
+            Uuid::parse_str(READ_ONLY_API_KEY)?,
+            PROJECT,
+            "0a000000-0000-4000-8000-0000000000a2",
+            "Read only",
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            true,
+        );
+        resolver.set_master_api_key(Uuid::parse_str(MASTER_API_KEY)?, None);
+        resolver.set_mcp_oauth_enabled(true);
+        resolver.add_mcp_token(
+            MCP_READ_ONLY_TOKEN,
+            McpDelegationClaims {
+                grant_id: "0b000000-0000-4000-8000-000000000001".to_string(),
+                client_id: "mcp-client".to_string(),
+                client_name: "Read-only MCP client".to_string(),
+                user_id: OWNER.to_string(),
+                project_id: PROJECT.to_string(),
+                can_write: false,
+            },
+        );
+
+        let master = sign(&resolver, MASTER, true)?;
+        let owner = sign(&resolver, OWNER, false)?;
+        let member = sign(&resolver, MEMBER, false)?;
+        let outsider = sign(&resolver, OUTSIDER, false)?;
+
+        let store = Arc::new(InMemoryCoreStore::new());
+        store.insert_project(ProjectRecord::new(PROJECT, "Acme Prod"));
+        store.insert_project(ProjectRecord::new(OTHER_PROJECT, "Other Co"));
+        store.insert_team(TeamRecord {
+            id: OWNERS_TEAM.to_string(),
+            project_id: PROJECT.to_string(),
+            name: "Owners".to_string(),
+            should_have_at_least_one_member: true,
+        });
+        store.insert_team_member(membership(
+            OWNER_MEMBERSHIP,
+            OWNERS_TEAM,
+            OWNER,
+            "owner@acme.test",
+        ));
+        store.insert_team_member(membership(
+            MEMBER_MEMBERSHIP,
+            OWNERS_TEAM,
+            MEMBER,
+            "member@acme.test",
+        ));
+        let mut master_user = UserRecord::new(MASTER, "master@oneuptime.test", "Mara Master");
+        master_user.is_master_admin = true;
+        store.insert_user(master_user);
+        store.insert_user(UserRecord::new(OWNER, "owner@acme.test", "Olive Owner"));
+        store.insert_user(UserRecord::new(MEMBER, "member@acme.test", "Milo Member"));
+        store.insert_user(UserRecord::new(
+            OUTSIDER,
+            "outsider@else.test",
+            "Otto Outsider",
+        ));
+
+        let clock = Arc::new(ManualClock::new(START_MS));
+        let mut state = CoreDomainState::with_in_memory_providers(
+            config,
+            Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
+            Arc::clone(&store) as Arc<dyn CoreStore>,
+        );
+        state.clock = Arc::clone(&clock) as Arc<dyn ou_security::Clock>;
+        customize(&mut state);
+        let state = Arc::new(state);
+        let app = build_router(Arc::clone(&state));
+
+        Ok(Self {
+            app,
+            store,
+            resolver,
+            clock,
+            state,
+            master,
+            owner,
+            member,
+            outsider,
+        })
+    }
+
+    pub fn get(&self, uri: &str) -> Call<'_> {
+        Call::new(self, Method::GET, uri)
+    }
+
+    pub fn post(&self, uri: &str) -> Call<'_> {
+        Call::new(self, Method::POST, uri)
+    }
+
+    pub fn put(&self, uri: &str) -> Call<'_> {
+        Call::new(self, Method::PUT, uri)
+    }
+
+    pub fn delete(&self, uri: &str) -> Call<'_> {
+        Call::new(self, Method::DELETE, uri)
+    }
+
+    /// The clock's reading, as the handlers see it.
+    pub fn now_ms(&self) -> i64 {
+        self.state.now_ms()
+    }
+
+    /// Moves the clock on by `ms`.
+    pub fn advance_ms(&self, ms: u64) {
+        self.clock.advance_ms(ms);
+    }
+}
+
+/// Gives `user` exactly `permissions` in `project`.
+pub fn grant(resolver: &InMemoryAuthResolver, user: &str, project: &str, permissions: &[&str]) {
+    grant_rows(
+        resolver,
+        user,
+        project,
+        permissions
+            .iter()
+            .map(|p| UserPermission::allow(*p))
+            .collect(),
+    );
+}
+
+/// Gives `user` exactly these permission rows in `project`.
+pub fn grant_rows(
+    resolver: &InMemoryAuthResolver,
+    user: &str,
+    project: &str,
+    rows: Vec<UserPermission>,
+) {
+    resolver.set_user_tenant_permissions(
+        user,
+        project,
+        UserTenantAccessPermission {
+            permissions: rows,
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+}
+
+/// A session token for `user`.
+pub fn sign(resolver: &InMemoryAuthResolver, user: &str, is_master_admin: bool) -> Res<String> {
+    Ok(resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: user.to_string(),
+        session_id: Some(format!("session-{user}")),
+        is_master_admin,
+        exp: None,
+    })?)
+}
+
+/// An accepted membership of `team` in `PROJECT`.
+pub fn membership(id: &str, team: &str, user: &str, email: &str) -> TeamMemberRecord {
+    TeamMemberRecord {
+        id: id.to_string(),
+        project_id: PROJECT.to_string(),
+        team_id: team.to_string(),
+        user_id: Some(user.to_string()),
+        email: email.to_string(),
+        name: email.split('@').next().unwrap_or_default().to_string(),
+        has_accepted_invitation: true,
+        has_signed_up: true,
+        invitation_email_sent: true,
+        invitation_token: format!("invite-{id}"),
+    }
+}
+
+/// An unverified channel row of `kind` belonging to `user` in `PROJECT`,
+/// with no code issued on it.
+pub fn channel(kind: VerificationChannelKind, id: &str, user: &str) -> NotificationChannelRecord {
+    NotificationChannelRecord {
+        id: id.to_string(),
+        kind,
+        project_id: PROJECT.to_string(),
+        user_id: user.to_string(),
+        address: "+15551230100".to_string(),
+        is_verified: false,
+        verification_code_digest: None,
+        verification_code_expires_at_ms: None,
+        verification_failed_attempts: 0,
+        verification_code_sent_at_ms: None,
+        last_send_error: None,
+        referenced_by_rules_count: 0,
+    }
+}
+
+pub struct Call<'a> {
+    fx: &'a Fixture,
+    method: Method,
+    uri: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl<'a> Call<'a> {
+    fn new(fx: &'a Fixture, method: Method, uri: &str) -> Self {
+        Self {
+            fx,
+            method,
+            uri: uri.to_string(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
+    pub fn header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    pub fn bearer(self, token: &str) -> Self {
+        self.header("authorization", &format!("Bearer {token}"))
+    }
+
+    pub fn project(self, project: &str) -> Self {
+        self.header(HEADER_PROJECT_ID, project)
+    }
+
+    /// Signed in as the master administrator, in `PROJECT`.
+    pub fn as_master(self) -> Self {
+        let token = self.fx.master.clone();
+        self.bearer(&token).project(PROJECT)
+    }
+
+    /// Signed in as `PROJECT`'s owner, in `PROJECT`.
+    pub fn as_owner(self) -> Self {
+        let token = self.fx.owner.clone();
+        self.bearer(&token).project(PROJECT)
+    }
+
+    /// Signed in as a plain member of `PROJECT`, in `PROJECT`.
+    pub fn as_member(self) -> Self {
+        let token = self.fx.member.clone();
+        self.bearer(&token).project(PROJECT)
+    }
+
+    /// Signed in as somebody who is in no project, asking about `PROJECT`.
+    pub fn as_outsider(self) -> Self {
+        let token = self.fx.outsider.clone();
+        self.bearer(&token).project(PROJECT)
+    }
+
+    /// With `PROJECT`'s owner-level API key.
+    pub fn as_api_key(self) -> Self {
+        self.header("apikey", API_KEY)
+    }
+
+    /// With `PROJECT`'s read-only API key.
+    pub fn as_read_only_api_key(self) -> Self {
+        self.header("apikey", READ_ONLY_API_KEY)
+    }
+
+    /// With the instance's master API key, which names no user.
+    pub fn as_master_api_key(self) -> Self {
+        self.header("apikey", MASTER_API_KEY)
+    }
+
+    /// Through an MCP client whose grant for `OWNER` cannot write.
+    pub fn as_read_only_mcp(self) -> Self {
+        self.header(HEADER_MCP_DELEGATION, MCP_READ_ONLY_TOKEN)
+    }
+
+    pub fn json(mut self, value: Value) -> Self {
+        self.headers
+            .push(("content-type".to_string(), "application/json".to_string()));
+        self.body = value.to_string().into_bytes();
+        self
+    }
+
+    pub fn raw(mut self, bytes: &[u8]) -> Self {
+        self.body = bytes.to_vec();
+        self
+    }
+
+    pub async fn send(self) -> Res<Reply> {
+        let mut builder = Request::builder().method(self.method).uri(self.uri);
+        for (name, value) in &self.headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        let request = builder.body(Body::from(self.body))?;
+        let response = self.fx.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        Ok(Reply {
+            status,
+            headers,
+            bytes,
+            json,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Reply {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub bytes: Bytes,
+    pub json: Value,
+}
+
+impl Reply {
+    /// The error message of an error answer.
+    pub fn message(&self) -> &str {
+        self.json["message"].as_str().unwrap_or_default()
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).and_then(|v| v.to_str().ok())
+    }
+
+    /// Asserts the answer is `status` and says `message`.
+    #[track_caller]
+    pub fn assert_error(&self, status: StatusCode, message: &str) {
+        assert_eq!(
+            (self.status, self.message()),
+            (status, message),
+            "body: {}",
+            self.json
+        );
+    }
+
+    /// Asserts the answer is a 200.
+    #[track_caller]
+    pub fn assert_ok(&self) {
+        assert_eq!(self.status, StatusCode::OK, "body: {}", self.json);
+    }
+}

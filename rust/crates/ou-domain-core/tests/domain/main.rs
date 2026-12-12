@@ -1,0 +1,6 @@
+//! Behaviour tests for `ou-domain-core`, driven through the router the way a
+//! caller reaches it, or through the public store, engine and provider APIs.
+//! Where a route ports a Node route, the test pins what Node does.
+
+mod errors_and_guards;
+mod support;
