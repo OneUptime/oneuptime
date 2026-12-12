@@ -199,15 +199,19 @@ async fn a_server_that_stops_reading_the_message_fails_the_send_after_the_socket
         socket.listen(8)?
     };
     let port = listener.local_addr()?.port();
+    // When the message's first line came: the message was built by then.
+    let (writing, written_from) = tokio::sync::oneshot::channel::<Instant>();
     tokio::spawn(async move {
         if let Ok((stream, _)) = listener.accept().await {
             let mut conn = BufReader::new(stream);
             let answered = async {
                 conn.write_all(b"220 mock ESMTP\r\n").await?;
                 answer_until(&mut conn, "DATA").await?;
-                conn.write_all(b"354 go ahead\r\n").await
+                conn.write_all(b"354 go ahead\r\n").await?;
+                conn.read_line(&mut String::new()).await
             };
             if answered.await.is_ok() {
+                let _ = writing.send(Instant::now());
                 std::future::pending::<()>().await;
             }
         }
@@ -223,11 +227,17 @@ async fn a_server_that_stops_reading_the_message_fails_the_send_after_the_socket
     let result = transport(port, SmtpTlsMode::None, timeouts(PATIENT, PATIENT, SHORT))
         .send_mail(&email)
         .await;
+    let failed_at = Instant::now();
     assert_eq!(
         transport_error(&result),
         Some("SMTP write error: timed out")
     );
-    assert!(started.elapsed() < PROMPTLY * 2);
+    assert!(failed_at.duration_since(started) >= SHORT);
+    // Timed from the message's first line, not from the send: building a
+    // 20 MB message is no part of the wait, and takes seconds on a slow
+    // runner, more under coverage.
+    let waited = failed_at.duration_since(written_from.await?);
+    assert!(waited < PROMPTLY, "{waited:?}");
     Ok(())
 }
 
