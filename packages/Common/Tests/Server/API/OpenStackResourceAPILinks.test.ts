@@ -691,13 +691,13 @@ describe("a pool and Ceph", () => {
     jest
       .spyOn(ModelPermission, "checkUpdateQueryPermissions")
       .mockResolvedValue(narrowedQuery as never);
-    const findOneBySpy: SpyInstance = jest
-      .spyOn(OpenStackCloudService, "findOneBy")
-      .mockResolvedValue(null as never);
-    const confirm: SpyInstance = jest.spyOn(
-      OpenStackAcrossProducts,
-      "confirmStoragePoolCephLink",
-    );
+    const findOneBySpy: SpyInstance<typeof OpenStackCloudService.findOneBy> =
+      jest
+        .spyOn(OpenStackCloudService, "findOneBy")
+        .mockResolvedValue(null as never);
+    const confirm: SpyInstance<
+      typeof OpenStackAcrossProducts.confirmStoragePoolCephLink
+    > = jest.spyOn(OpenStackAcrossProducts, "confirmStoragePoolCephLink");
 
     await expect(
       api().confirmStoragePoolCeph(
