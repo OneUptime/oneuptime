@@ -535,7 +535,7 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
     let (state, store, queue, models) = setup_state();
     let app = build_router(Arc::clone(&state));
 
-    // 1. Huntress signed webhook (both /workflow/huntress-webhook/{k} and legacy /api/huntress/webhook/{k})
+    // 1. Huntress signed webhook (both /workflow/huntress/{k} and legacy /api/huntress/webhook/{k})
     let raw_key = [9u8; 32];
     let whsec = format!("whsec_{}", STANDARD.encode(raw_key));
     let mut h_wf = make_wf("wf-h", "huntress-incident-report");
@@ -556,7 +556,8 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/huntress-webhook/sec-wf-h")
+                .uri("/workflow/huntress/sec-wf-h")
+                .header(header::CONTENT_TYPE, "application/json")
                 .header("svix-id", "msg_abc")
                 .header("svix-timestamp", now_ts.to_string())
                 .header("svix-signature", "v1,AAAA")
@@ -571,7 +572,8 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/huntress-webhook/sec-wf-h")
+                .uri("/workflow/huntress/sec-wf-h")
+                .header(header::CONTENT_TYPE, "application/json")
                 .header("svix-id", "msg_abc")
                 .header("svix-timestamp", now_ts.to_string())
                 .header("svix-signature", sig_hdr.clone())
@@ -589,6 +591,7 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
             Request::builder()
                 .method(Method::POST)
                 .uri("/api/huntress/webhook/sec-wf-h")
+                .header(header::CONTENT_TYPE, "application/json")
                 .header("svix-id", "msg_abc")
                 .header("svix-timestamp", now_ts.to_string())
                 .header("svix-signature", sig_hdr)
@@ -611,6 +614,7 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
             Request::builder()
                 .method(Method::POST)
                 .uri("/api/huntress/webhook/sec-wf-h-sha")
+                .header(header::CONTENT_TYPE, "application/json")
                 .header("x-huntress-signature", sha_sig)
                 .body(Body::from(raw_payload.as_slice()))?,
         )

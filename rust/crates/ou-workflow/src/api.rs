@@ -36,7 +36,8 @@ use subtle::ConstantTimeEq;
 
 /// Maximum body size on `GET|POST|OPTIONS /workflow/trigger/{secretkey}` (`50 MiB`).
 pub const PUBLIC_WEBHOOK_MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
-/// Maximum body size on Huntress signed webhook routes (`5 MiB`).
+/// The longest body of a Huntress event, in UTF-16 code units as Node counts the raw
+/// body's length (`HUNTRESS_MAX_BODY_LENGTH`, `5 MiB`).
 pub const HUNTRESS_MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
 /// Maximum verification challenge token length (`512` chars).
 pub const MAX_VERIFICATION_TOKEN_LENGTH: usize = 512;
@@ -145,11 +146,11 @@ pub fn build_router(state: Arc<WorkflowState>) -> Router {
         )
         .layer(DefaultBodyLimit::max(PUBLIC_WEBHOOK_MAX_BODY_BYTES));
 
+    // The Huntress trigger's address (`HUNTRESS_TRIGGER_PATH`), and the one Huntress
+    // connections had before they became workflows (`HUNTRESS_WEBHOOK_ROUTE`). Their
+    // bodies are held to the App's own limit, as Node's JSON parser holds them: the
+    // handler refuses one larger than any Huntress event itself, with its own sentence.
     let huntress_router = Router::new()
-        .route(
-            "/workflow/huntress-webhook/{secretkey}",
-            post(handle_huntress_webhook),
-        )
         .route(
             "/workflow/huntress/{secretkey}",
             post(handle_huntress_webhook),
@@ -158,7 +159,7 @@ pub fn build_router(state: Arc<WorkflowState>) -> Router {
             "/api/huntress/webhook/{secretkey}",
             post(handle_huntress_webhook),
         )
-        .layer(DefaultBodyLimit::max(HUNTRESS_MAX_BODY_BYTES));
+        .layer(DefaultBodyLimit::max(PUBLIC_WEBHOOK_MAX_BODY_BYTES));
 
     Router::new()
         .route(
@@ -1318,24 +1319,71 @@ fn build_handshake_response(answer: WebhookHandshakeAnswer) -> Response {
 // 5. POST /workflow/huntress-webhook/{secretkey} & /api/huntress/webhook/{secretkey}
 // ============================================================================
 
+/// Node's answer when no Huntress workflow has the address (`HUNTRESS_NO_WORKFLOW_MESSAGE`).
+const HUNTRESS_NO_WORKFLOW_MESSAGE: &str = "No Huntress workflow has this address.";
+
+/// `HUNTRESS_NO_SIGNING_SECRET_MESSAGE` (Server/Utils/Huntress/HuntressWebhookHandler.ts).
+const HUNTRESS_NO_SIGNING_SECRET_MESSAGE: &str = "A request arrived but was refused, because no signing secret is saved for this workflow yet. In Huntress, open the endpoint's menu (\u{22ef}), choose View Signing Secret, and save it in the workflow's Huntress trigger. Huntress sends the refused request again.";
+
+/// `HUNTRESS_WORKFLOW_OFF_MESSAGE`.
+const HUNTRESS_WORKFLOW_OFF_MESSAGE: &str = "A request arrived while this workflow is off, so it started nothing. Turn the workflow on: Huntress sends the request again.";
+
+/// `HUNTRESS_NO_BODY_MESSAGE`.
+const HUNTRESS_NO_BODY_MESSAGE: &str =
+    "The request has no JSON body. Huntress sends every event as JSON.";
+
+/// `HUNTRESS_BODY_TOO_LARGE_MESSAGE`.
+const HUNTRESS_BODY_TOO_LARGE_MESSAGE: &str =
+    "The request body is larger than any Huntress event, so it was refused.";
+
+/// `HUNTRESS_INVALID_JSON_MESSAGE`.
+const HUNTRESS_INVALID_JSON_MESSAGE: &str = "The request body is not valid JSON.";
+
+/// `HUNTRESS_DUPLICATE_MESSAGE`.
+const HUNTRESS_DUPLICATE_MESSAGE: &str =
+    "Received before. This event already started the workflow, so it starts nothing more.";
+
+/// The longest secret key Node looks a Huntress workflow up by (`MAX_KEY_LENGTH`).
+const HUNTRESS_MAX_KEY_LENGTH: usize = 500;
+
+/// Node's `HuntressWebhookHandler.handle`, for both Huntress addresses.
+///
+/// Not ported: Node parses the verified event (`parseHuntressWebhook`), answers an event
+/// that is no incident report, or one from an organization the trigger does not watch,
+/// without starting the run, and hands the run the trigger's delivery values
+/// (`getHuntressDeliveryValues`), adding `event` and `reportId` to its answers; here the
+/// run gets the verified JSON as it came. Node also records each request's outcome on the
+/// workflow (`lastWebhookRequestAt`, `lastWebhookError`), and remembers deliveries in
+/// Valkey for seven days, where this keeps them in memory.
 async fn handle_huntress_webhook(
     State(state): State<Arc<WorkflowState>>,
     Path(secretkey): Path<String>,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
-    let wf = match state.store.find_workflow_by_webhook_key(&secretkey).await {
+    // Node's raw body is what StartServer's JSON parser keeps, and only that parser keeps
+    // one: it refuses JSON that does not parse before the handler runs.
+    let raw_text = String::from_utf8_lossy(&raw_body);
+    let raw_text = if media_type(&headers) == "application/json" {
+        if let Err(refusal) = strict_json_body(&raw_text) {
+            return refusal;
+        }
+        raw_text
+    } else {
+        Default::default()
+    };
+
+    let secret_key = crate::js::js_trim(&secretkey);
+    if secret_key.is_empty() || crate::js::utf16_len(secret_key) > HUNTRESS_MAX_KEY_LENGTH {
+        return json_err(StatusCode::NOT_FOUND, HUNTRESS_NO_WORKFLOW_MESSAGE);
+    }
+    let wf = match state.store.find_workflow_by_webhook_key(secret_key).await {
         Ok(Some(w))
             if !w.is_archived && w.trigger_id.as_deref() == Some("huntress-incident-report") =>
         {
             w
         }
-        Ok(_) => {
-            return json_err(
-                StatusCode::NOT_FOUND,
-                "No Huntress workflow has this address.",
-            )
-        }
+        Ok(_) => return json_err(StatusCode::NOT_FOUND, HUNTRESS_NO_WORKFLOW_MESSAGE),
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
 
@@ -1344,25 +1392,20 @@ async fn handle_huntress_webhook(
         .as_deref()
         .filter(|s| !s.is_empty())
     else {
-        return json_err(
-            StatusCode::UNAUTHORIZED,
-            "No signing secret is saved for this workflow.",
-        );
+        return json_err(StatusCode::UNAUTHORIZED, HUNTRESS_NO_SIGNING_SECRET_MESSAGE);
     };
 
-    if raw_body.is_empty() {
-        return json_err(StatusCode::BAD_REQUEST, "The request has no JSON body.");
+    if raw_text.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, HUNTRESS_NO_BODY_MESSAGE);
     }
-    if raw_body.len() > HUNTRESS_MAX_BODY_BYTES {
+    if crate::js::utf16_len(&raw_text) > HUNTRESS_MAX_BODY_BYTES {
         return json_err(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "The request body is larger than any Huntress event.",
+            HUNTRESS_BODY_TOO_LARGE_MESSAGE,
         );
     }
 
-    // Verify the raw body's signature before parsing it, as Node's
-    // StandardWebhookSignature.verify does.
-    let raw_text = String::from_utf8_lossy(&raw_body);
+    // The signature is checked over the raw body, before it is parsed.
     let message_id = match verify_huntress_signature(
         signing_secret,
         &headers,
@@ -1373,31 +1416,29 @@ async fn handle_huntress_webhook(
         Err(sentence) => return json_err(StatusCode::UNAUTHORIZED, sentence),
     };
 
-    // Parse strictly from the verified raw bytes.
-    let body: Value = match serde_json::from_slice(&raw_body) {
-        Ok(v) => v,
-        Err(_) => {
-            return json_err(
-                StatusCode::BAD_REQUEST,
-                "The request body is not valid JSON.",
-            );
-        }
+    // `JSON.parse(rawBody)`, which refuses the byte order mark the parser before it read past.
+    let Ok(body) = serde_json::from_str::<Value>(&raw_text) else {
+        return json_err(StatusCode::BAD_REQUEST, HUNTRESS_INVALID_JSON_MESSAGE);
     };
 
     if !wf.is_enabled {
         return json_err(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Workflow is off; Huntress will retry once enabled.",
+            HUNTRESS_WORKFLOW_OFF_MESSAGE,
         );
     }
 
-    // Deduplicate Svix retries by message ID.
-    let dedup_key = format!("{}:{message_id}", wf.id);
-    let is_first = state.seen_huntress_deliveries.lock().insert(dedup_key);
+    // Each delivery starts the workflow once: Huntress sends again what it is not sure arrived.
+    let delivery_key = format!("{}:{message_id}", wf.id);
+    let is_first = state.seen_huntress_deliveries.lock().insert(delivery_key);
     if !is_first {
         return (
             StatusCode::OK,
-            Json(json!({ "received": true, "duplicate": true })),
+            Json(json!({
+                "received": true,
+                "duplicate": true,
+                "message": HUNTRESS_DUPLICATE_MESSAGE
+            })),
         )
             .into_response();
     }

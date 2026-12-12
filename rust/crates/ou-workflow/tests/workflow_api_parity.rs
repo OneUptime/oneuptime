@@ -567,3 +567,122 @@ async fn huntress_requests_are_verified_as_node_verifies_them() -> TestResult {
     assert!(f.queue.queued_jobs().is_empty());
     Ok(())
 }
+
+// Common/Server/Utils/Huntress/HuntressWebhookHandler.ts handle: its addresses
+// (/workflow/huntress/<key>, and /api/huntress/webhook/<key> for the old
+// connections), the key trimmed, a body only for application/json - the raw
+// body is what StartServer's JSON parser keeps, after refusing JSON that does
+// not parse - and Node's sentences for every answer.
+#[tokio::test]
+async fn huntress_requests_are_answered_as_node_answers_them() -> TestResult {
+    let f = fixture();
+    f.store.upsert_workflow(huntress_workflow("h"));
+    let mut no_secret = huntress_workflow("h-nosecret");
+    no_secret.webhook_signing_secret = Some(String::new());
+    f.store.upsert_workflow(no_secret);
+    let mut off = huntress_workflow("h-off");
+    off.is_enabled = false;
+    f.store.upsert_workflow(off);
+
+    let body = r#"{"event_type":"incident_report.created","report":{"id":8}}"#;
+    let now = chrono::Utc::now().timestamp().to_string();
+    let signed =
+        |uri: &str, id: &str, body: &str| -> Result<Request<Body>, Box<dyn std::error::Error>> {
+            Ok(post(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("svix-id", id)
+                .header("svix-timestamp", now.as_str())
+                .header("svix-signature", svix_signature(id, &now, body)?)
+                .body(Body::from(body.to_string()))?)
+        };
+
+    // The key is trimmed; the old address answers as the trigger's own does.
+    let first = send(
+        &f.app,
+        signed("/workflow/huntress/%20sec-h%20", "m1", body)?,
+    )
+    .await?;
+    assert_eq!(first.status, StatusCode::OK);
+    assert_eq!(
+        first.json()?,
+        serde_json::json!({ "received": true, "status": "Scheduled" })
+    );
+    assert!(f.queue.pop_front().is_some());
+    let again = send(&f.app, signed("/api/huntress/webhook/sec-h", "m1", body)?).await?;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(
+        again.json()?,
+        serde_json::json!({
+            "received": true,
+            "duplicate": true,
+            "message": "Received before. This event already started the workflow, so it starts nothing more."
+        })
+    );
+    assert!(f.queue.queued_jobs().is_empty());
+
+    let no_workflow = "No Huntress workflow has this address.";
+    let cases: Vec<(Request<Body>, StatusCode, &str)> = vec![
+        // Not an address Node has.
+        (signed("/workflow/huntress-webhook/sec-h", "m2", body)?, StatusCode::NOT_FOUND, ""),
+        (signed("/workflow/huntress/%20", "m2", body)?, StatusCode::NOT_FOUND, no_workflow),
+        (signed(&format!("/workflow/huntress/{}", "k".repeat(501)), "m2", body)?, StatusCode::NOT_FOUND, no_workflow),
+        (
+            signed("/workflow/huntress/sec-h-nosecret", "m2", body)?,
+            StatusCode::UNAUTHORIZED,
+            "A request arrived but was refused, because no signing secret is saved for this workflow yet. In Huntress, open the endpoint's menu (\u{22ef}), choose View Signing Secret, and save it in the workflow's Huntress trigger. Huntress sends the refused request again.",
+        ),
+        (
+            post("/workflow/huntress/sec-h").header(header::CONTENT_TYPE, "text/plain").body(Body::from(body))?,
+            StatusCode::BAD_REQUEST,
+            "The request has no JSON body. Huntress sends every event as JSON.",
+        ),
+        (
+            signed("/workflow/huntress/sec-h", "m2", "")?,
+            StatusCode::BAD_REQUEST,
+            "The request has no JSON body. Huntress sends every event as JSON.",
+        ),
+        (
+            signed("/workflow/huntress/sec-h", "m2", "\u{feff}{\"a\":1}")?,
+            StatusCode::BAD_REQUEST,
+            "The request body is not valid JSON.",
+        ),
+        (
+            signed("/workflow/huntress/sec-h-off", "m2", body)?,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "A request arrived while this workflow is off, so it started nothing. Turn the workflow on: Huntress sends the request again.",
+        ),
+    ];
+    for (request, status, sentence) in cases {
+        let uri = request.uri().to_string();
+        let answer = send(&f.app, request).await?;
+        assert_eq!(answer.status, status, "{uri}");
+        if !sentence.is_empty() {
+            assert_eq!(answer.message()?, sentence, "{uri}");
+        }
+    }
+
+    // JSON that does not parse is refused by StartServer's parser, before the
+    // handler looks for the workflow.
+    let invalid = send(
+        &f.app,
+        post("/workflow/huntress/no-such-key")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{bad"))?,
+    )
+    .await?;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    assert!(invalid.json()?["error"]
+        .as_str()
+        .is_some_and(|e| e.starts_with("The request body is not valid JSON, so")));
+
+    // Larger than any Huntress event: refused by the handler, under the App's 50 MB.
+    let large = format!("[\"{}\"]", "x".repeat(5 * 1024 * 1024));
+    let too_large = send(&f.app, signed("/workflow/huntress/sec-h", "m3", &large)?).await?;
+    assert_eq!(too_large.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        too_large.message()?,
+        "The request body is larger than any Huntress event, so it was refused."
+    );
+    assert!(f.queue.queued_jobs().is_empty());
+    Ok(())
+}
