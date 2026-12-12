@@ -103,15 +103,12 @@ pub fn parse_scim_filter(raw: &str) -> Result<Vec<ScimFilterTerm>, ScimFilterErr
             // Value-path: attr[subAttr eq <json>]
             pos += 1;
             skip_ws(bytes, &mut pos);
-            let sub_raw = scan_identifier(bytes, &mut pos)?;
-            let sub_lower = sub_raw.to_ascii_lowercase();
-            if sub_lower.is_empty() {
-                return Err(ScimFilterError::InvalidFilter);
-            }
+            // Never empty: scan_identifier refuses an empty name.
+            let sub_lower = scan_identifier(bytes, &mut pos)?.to_ascii_lowercase();
             skip_ws(bytes, &mut pos);
             expect_eq_op(bytes, &mut pos)?;
             skip_ws(bytes, &mut pos);
-            let val = scan_json_scalar(bytes, &mut pos)?;
+            let val = scan_json_scalar(raw, &mut pos)?;
             skip_ws(bytes, &mut pos);
             if bytes.get(pos) != Some(&b']') {
                 return Err(ScimFilterError::InvalidFilter);
@@ -125,7 +122,7 @@ pub fn parse_scim_filter(raw: &str) -> Result<Vec<ScimFilterTerm>, ScimFilterErr
         } else {
             expect_eq_op(bytes, &mut pos)?;
             skip_ws(bytes, &mut pos);
-            let val = scan_json_scalar(bytes, &mut pos)?;
+            let val = scan_json_scalar(raw, &mut pos)?;
             ScimFilterTerm {
                 attribute: attr_lower,
                 sub_attribute: None,
@@ -208,7 +205,8 @@ fn expect_eq_op(bytes: &[u8], pos: &mut usize) -> Result<(), ScimFilterError> {
     Ok(())
 }
 
-fn scan_json_scalar(bytes: &[u8], pos: &mut usize) -> Result<serde_json::Value, ScimFilterError> {
+fn scan_json_scalar(raw: &str, pos: &mut usize) -> Result<serde_json::Value, ScimFilterError> {
+    let bytes = raw.as_bytes();
     if *pos >= bytes.len() {
         return Err(ScimFilterError::InvalidFilter);
     }
@@ -226,9 +224,9 @@ fn scan_json_scalar(bytes: &[u8], pos: &mut usize) -> Result<serde_json::Value, 
             if b == b'\\' {
                 escaped = true;
             } else if b == b'"' {
-                let slice = std::str::from_utf8(&bytes[start..*pos])
-                    .map_err(|_| ScimFilterError::InvalidFilter)?;
-                return serde_json::from_str(slice).map_err(|_| ScimFilterError::InvalidFilter);
+                // Both ends are ASCII quotes, so the slice is whole characters.
+                return serde_json::from_str(&raw[start..*pos])
+                    .map_err(|_| ScimFilterError::InvalidFilter);
             }
         }
         return Err(ScimFilterError::InvalidFilter);
@@ -241,12 +239,11 @@ fn scan_json_scalar(bytes: &[u8], pos: &mut usize) -> Result<serde_json::Value, 
     {
         *pos += 1;
     }
-    let token =
-        std::str::from_utf8(&bytes[start..*pos]).map_err(|_| ScimFilterError::InvalidFilter)?;
-    match token {
+    // It starts after ASCII and ends at ASCII or the end: whole characters.
+    match &raw[start..*pos] {
         "true" => Ok(serde_json::Value::Bool(true)),
         "false" => Ok(serde_json::Value::Bool(false)),
-        _ => token
+        token => token
             .parse::<i64>()
             .map(|n| serde_json::Value::Number(n.into()))
             .map_err(|_| ScimFilterError::InvalidFilter),
