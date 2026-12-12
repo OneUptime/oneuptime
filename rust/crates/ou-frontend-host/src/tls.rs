@@ -113,6 +113,14 @@ pub enum TlsError {
     ProxyProtocol(String),
 }
 
+/// A `map_err` that says what failed and then, after a colon, the error's own words, as
+/// `wrap` (a `TlsError` or `rustls::Error` variant) holds them. One closure for every such
+/// error, so one that cannot happen (a key that cannot be made, an HTTP client that cannot
+/// be set up) shares the code of the ones that do.
+fn failed<E: fmt::Display, F>(what: &'static str, wrap: fn(String) -> F) -> impl FnOnce(E) -> F {
+    move |error| wrap(format!("{what}: {error}"))
+}
+
 // ============================================================================
 // Custom Post-Quantum (`SecP384r1MLKEM1024`) & `secp521r1` rustls KxGroups
 // ============================================================================
@@ -229,10 +237,10 @@ impl SupportedKxGroup for SecP521r1Group {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, rustls::Error> {
         let rng = SystemRandom::new();
         let priv_key = EphemeralPrivateKey::generate(&agreement::ECDH_P521, &rng)
-            .map_err(|_| rustls::Error::General("P-521 key generation failed".to_string()))?;
-        let pub_key = priv_key.compute_public_key().map_err(|_| {
-            rustls::Error::General("P-521 public key computation failed".to_string())
-        })?;
+            .map_err(failed("P-521 key generation failed", rustls::Error::General))?;
+        let pub_key = priv_key
+            .compute_public_key()
+            .map_err(failed("P-521 public key computation failed", rustls::Error::General))?;
         Ok(Box::new(ActiveSecP521r1 {
             priv_key,
             pub_key: pub_key.as_ref().to_vec(),
@@ -565,12 +573,13 @@ pub struct TlsAccessLogFields {
 impl TlsAccessLogFields {
     /// Extracts TLS handshake metadata from a completed `rustls::ServerConnection`.
     pub fn from_server_connection(conn: &ServerConnection) -> Self {
+        // rustls negotiates TLS 1.2 or 1.3 alone: "-" until it has.
         let tls_proto = match conn.protocol_version() {
-            Some(ProtocolVersion::TLSv1_3) => "TLSv1.3".to_string(),
-            Some(ProtocolVersion::TLSv1_2) => "TLSv1.2".to_string(),
-            Some(other) => format!("{other:?}"),
-            None => "-".to_string(),
-        };
+            Some(ProtocolVersion::TLSv1_3) => "TLSv1.3",
+            Some(ProtocolVersion::TLSv1_2) => "TLSv1.2",
+            _ => "-",
+        }
+        .to_string();
         let tls_cipher = conn
             .negotiated_cipher_suite()
             .map_or_else(|| "-".to_string(), |cs| format!("{:?}", cs.suite()));
@@ -690,7 +699,7 @@ pub fn parse_pem_blocks(pem_text: &str) -> Vec<(String, Result<Vec<u8>, TlsError
         let b64: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect();
         let decoded = BASE64_STD
             .decode(b64.as_bytes())
-            .map_err(|e| TlsError::Certificate(format!("invalid PEM base64: {e}")));
+            .map_err(failed("invalid PEM base64", TlsError::Certificate));
         blocks.push((label, decoded));
         rest = &body_start[end_pos + end_marker.len()..];
     }
@@ -1026,19 +1035,6 @@ fn der_sequence(parts: &[Vec<u8>]) -> Vec<u8> {
     der_tlv(0x30, &body)
 }
 
-fn der_integer_positive(bytes: &[u8]) -> Vec<u8> {
-    let mut stripped = bytes;
-    while stripped.len() > 1 && stripped[0] == 0 {
-        stripped = &stripped[1..];
-    }
-    let mut body = Vec::with_capacity(stripped.len() + 1);
-    if stripped.first().is_some_and(|&b| b & 0x80 != 0) {
-        body.push(0x00);
-    }
-    body.extend_from_slice(stripped);
-    der_tlv(0x02, &body)
-}
-
 fn der_bit_string(bytes: &[u8]) -> Vec<u8> {
     let mut body = Vec::with_capacity(bytes.len() + 1);
     body.push(0x00);
@@ -1080,11 +1076,10 @@ fn der_rdn(oid: &[u8], value: &str) -> Vec<u8> {
 fn encode_pem(label: &str, der: &[u8]) -> String {
     let b64 = BASE64_STD.encode(der);
     let mut out = format!("-----BEGIN {label}-----\n");
+    // Base64 is ASCII: every 64-byte chunk is a whole line of text.
     for chunk in b64.as_bytes().chunks(64) {
-        if let Ok(line) = std::str::from_utf8(chunk) {
-            out.push_str(line);
-            out.push('\n');
-        }
+        out.push_str(&String::from_utf8_lossy(chunk));
+        out.push('\n');
     }
     out.push_str(&format!("-----END {label}-----\n"));
     out
@@ -1109,18 +1104,18 @@ pub fn generate_self_signed_with_window(
     not_after: DateTime<Utc>,
 ) -> Result<CertificatePairPem, TlsError> {
     let rng = SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
-        .map_err(|_| TlsError::Certificate("ECDSA P-256 key generation failed".to_string()))?;
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).map_err(
+        failed("ECDSA P-256 key generation failed", TlsError::Certificate),
+    )?;
     let key_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref())
-        .map_err(|_| TlsError::Certificate("ECDSA P-256 key load failed".to_string()))?;
+        .map_err(failed("ECDSA P-256 key load failed", TlsError::Certificate))?;
 
+    // A positive serial number of 16 random bytes whose first is 1..=127, so it is its own
+    // minimal DER INTEGER: no sign byte to add, no leading zero to strip.
     let mut serial = [0u8; 16];
     aws_lc_rs::rand::SecureRandom::fill(&rng, &mut serial)
-        .map_err(|_| TlsError::Certificate("CSPRNG failure".to_string()))?;
-    serial[0] &= 0x7f;
-    if serial[0] == 0 {
-        serial[0] = 1;
-    }
+        .map_err(failed("CSPRNG failure", TlsError::Certificate))?;
+    serial[0] = (serial[0] & 0x7f).max(1);
 
     // ecdsa-with-SHA256: 1.2.840.10045.4.3.2
     let ecdsa_sha256_alg = der_sequence(&[der_tlv(
@@ -1185,7 +1180,7 @@ pub fn generate_self_signed_with_window(
 
     let tbs = der_sequence(&[
         version_v3,
-        der_integer_positive(&serial),
+        der_tlv(0x02, &serial),
         ecdsa_sha256_alg.clone(),
         dn.clone(),
         validity,
@@ -1194,9 +1189,10 @@ pub fn generate_self_signed_with_window(
         ext_block,
     ]);
 
-    let sig = key_pair
-        .sign(&rng, &tbs)
-        .map_err(|_| TlsError::Certificate("self-signed certificate signing failed".to_string()))?;
+    let sig = key_pair.sign(&rng, &tbs).map_err(failed(
+        "self-signed certificate signing failed",
+        TlsError::Certificate,
+    ))?;
 
     let cert_der = der_sequence(&[tbs, ecdsa_sha256_alg, der_bit_string(sig.as_ref())]);
 
@@ -1320,9 +1316,9 @@ pub fn compile_certified_key(cert_pem: &str, key_pem: &str) -> Result<Arc<Certif
         ));
     }
     let key_der = parse_private_key_pem(key_pem)
-        .map_err(|code| TlsError::Certificate(format!("private key invalid: {code}")))?;
+        .map_err(failed("private key invalid", TlsError::Certificate))?;
     let signing_key = rustls_aws_lc::sign::any_supported_type(&key_der)
-        .map_err(|e| TlsError::Certificate(format!("unsupported private key: {e}")))?;
+        .map_err(failed("unsupported private key", TlsError::Certificate))?;
     let certified = CertifiedKey::new(certs, signing_key);
     certified.keys_match().map_err(|_| {
         TlsError::Certificate("private key does not match leaf certificate".to_string())
@@ -1715,7 +1711,7 @@ pub async fn fetch_certificates_ndjson(
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
         .build()
-        .map_err(|e| TlsError::Sync(e.to_string()))?;
+        .map_err(failed("HTTP client setup failed", TlsError::Sync))?;
 
     let mut req = client
         .get(endpoint_url)
@@ -2060,7 +2056,7 @@ impl AcmeConfig {
     /// Validates that the directory URL is HTTPS-only and EAB credentials are not half-configured.
     pub fn validate(&self) -> Result<Url, TlsError> {
         let parsed = Url::parse(self.directory_url.trim())
-            .map_err(|e| TlsError::Acme(format!("invalid ACME_DIRECTORY_URL: {e}")))?;
+            .map_err(failed("invalid ACME_DIRECTORY_URL", TlsError::Acme))?;
         if parsed.scheme() != "https" || parsed.host_str().is_none() {
             return Err(TlsError::Acme(
                 "ACME_DIRECTORY_URL must use https:// with a valid host".to_string(),
@@ -2168,7 +2164,7 @@ impl CloudflareDns01Provider {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()
-            .map_err(|e| TlsError::Acme(e.to_string()))?;
+            .map_err(failed("HTTP client setup failed", TlsError::Acme))?;
         Ok(Self {
             api_base: api_base
                 .unwrap_or_else(|| "https://api.cloudflare.com/client/v4".to_string()),
@@ -2196,7 +2192,7 @@ impl Dns01Provider for CloudflareDns01Provider {
             }))
             .send()
             .await
-            .map_err(|e| TlsError::Acme(format!("Cloudflare create TXT failed: {e}")))?;
+            .map_err(failed("Cloudflare create TXT failed", TlsError::Acme))?;
         if !resp.status().is_success() {
             return Err(TlsError::Acme(format!(
                 "Cloudflare create TXT HTTP {}",
@@ -2206,7 +2202,7 @@ impl Dns01Provider for CloudflareDns01Provider {
         let body: serde_json::Value = resp
             .json()
             .await
-            .map_err(|e| TlsError::Acme(format!("Cloudflare response JSON error: {e}")))?;
+            .map_err(failed("Cloudflare response JSON error", TlsError::Acme))?;
         let id = body["result"]["id"]
             .as_str()
             .ok_or_else(|| TlsError::Acme("Cloudflare response missing result.id".to_string()))?;
@@ -2225,14 +2221,14 @@ impl Dns01Provider for CloudflareDns01Provider {
             .bearer_auth(&self.api_token)
             .send()
             .await
-            .map_err(|e| TlsError::Acme(format!("Cloudflare verify TXT failed: {e}")))?;
+            .map_err(failed("Cloudflare verify TXT failed", TlsError::Acme))?;
         if !resp.status().is_success() {
             return Ok(false);
         }
         let body: serde_json::Value = resp
             .json()
             .await
-            .map_err(|e| TlsError::Acme(format!("Cloudflare verify JSON error: {e}")))?;
+            .map_err(failed("Cloudflare verify JSON error", TlsError::Acme))?;
         let found = body["result"]
             .as_array()
             .is_some_and(|arr| arr.iter().any(|r| r["content"].as_str() == Some(txt_value)));
@@ -2250,7 +2246,7 @@ impl Dns01Provider for CloudflareDns01Provider {
             .bearer_auth(&self.api_token)
             .send()
             .await
-            .map_err(|e| TlsError::Acme(format!("Cloudflare delete TXT failed: {e}")))?;
+            .map_err(failed("Cloudflare delete TXT failed", TlsError::Acme))?;
         if !resp.status().is_success() {
             return Err(TlsError::Acme(format!(
                 "Cloudflare delete TXT HTTP {}",
@@ -2282,7 +2278,7 @@ impl Route53Dns01Provider {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()
-            .map_err(|e| TlsError::Acme(e.to_string()))?;
+            .map_err(failed("HTTP client setup failed", TlsError::Acme))?;
         Ok(Self {
             endpoint_base: endpoint_base
                 .unwrap_or_else(|| "https://route53.amazonaws.com".to_string()),
@@ -2301,7 +2297,7 @@ impl Route53Dns01Provider {
 
     fn sign_header(&self, payload: &str) -> Result<String, TlsError> {
         let mut mac = Hmac::<Sha256>::new_from_slice(self.secret_access_key.as_bytes())
-            .map_err(|e| TlsError::Acme(format!("HMAC init failed: {e}")))?;
+            .map_err(failed("HMAC init failed", TlsError::Acme))?;
         mac.update(payload.as_bytes());
         let sig = hex::encode(mac.finalize().into_bytes());
         Ok(format!(
@@ -2329,7 +2325,7 @@ impl Dns01Provider for Route53Dns01Provider {
             .body(xml)
             .send()
             .await
-            .map_err(|e| TlsError::Acme(format!("Route53 UPSERT TXT failed: {e}")))?;
+            .map_err(failed("Route53 UPSERT TXT failed", TlsError::Acme))?;
         if !resp.status().is_success() {
             return Err(TlsError::Acme(format!(
                 "Route53 UPSERT TXT HTTP {}",
@@ -2352,14 +2348,14 @@ impl Dns01Provider for Route53Dns01Provider {
             .header(http::header::AUTHORIZATION, auth)
             .send()
             .await
-            .map_err(|e| TlsError::Acme(format!("Route53 list TXT failed: {e}")))?;
+            .map_err(failed("Route53 list TXT failed", TlsError::Acme))?;
         if !resp.status().is_success() {
             return Ok(false);
         }
         let body = resp
             .text()
             .await
-            .map_err(|e| TlsError::Acme(format!("Route53 body read error: {e}")))?;
+            .map_err(failed("Route53 body read error", TlsError::Acme))?;
         Ok(body.contains(&format!("\"{txt_value}\"")))
     }
 
@@ -2379,7 +2375,7 @@ impl Dns01Provider for Route53Dns01Provider {
             .body(xml)
             .send()
             .await
-            .map_err(|e| TlsError::Acme(format!("Route53 DELETE TXT failed: {e}")))?;
+            .map_err(failed("Route53 DELETE TXT failed", TlsError::Acme))?;
         if !resp.status().is_success() {
             return Err(TlsError::Acme(format!(
                 "Route53 DELETE TXT HTTP {}",
@@ -2467,18 +2463,17 @@ impl AcmeClient {
         };
         let key_bytes = BASE64_URL
             .decode(hmac_b64.as_bytes())
-            .map_err(|e| TlsError::Acme(format!("invalid ACME_EAB_HMAC_KEY base64url: {e}")))?;
+            .map_err(failed("invalid ACME_EAB_HMAC_KEY base64url", TlsError::Acme))?;
         let protected = serde_json::json!({
             "alg": "HS256",
             "kid": kid,
             "url": format!("{}/new-account", self.config.directory_url.trim_end_matches('/'))
         });
-        let protected_b64 = BASE64_URL
-            .encode(serde_json::to_vec(&protected).map_err(|e| TlsError::Acme(e.to_string()))?);
+        let protected_b64 = BASE64_URL.encode(protected.to_string());
         let payload_b64 = BASE64_URL.encode(account_jwk_json.as_bytes());
         let signing_input = format!("{protected_b64}.{payload_b64}");
         let mut mac = Hmac::<Sha256>::new_from_slice(&key_bytes)
-            .map_err(|e| TlsError::Acme(format!("EAB HMAC error: {e}")))?;
+            .map_err(failed("EAB HMAC error", TlsError::Acme))?;
         mac.update(signing_input.as_bytes());
         let signature_b64 = BASE64_URL.encode(mac.finalize().into_bytes());
         Ok(Some(serde_json::json!({
@@ -2531,7 +2526,7 @@ impl AcmeClient {
             .lock
             .acquire(&lock_key, Duration::from_secs(120))
             .await
-            .map_err(|e| TlsError::Acme(format!("ACME lock error: {e}")))?;
+            .map_err(failed("ACME lock error", TlsError::Acme))?;
         let Some(lease) = lease else {
             return Ok((AcmeOrderDecision::LockedByPeer, None));
         };
