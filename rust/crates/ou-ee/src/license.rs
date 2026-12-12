@@ -64,6 +64,13 @@ pub const LICENSE_SNAPSHOT_REUSE_MS: i64 = 1_000;
 /// Maximum distinct instances allowed per license key on the license server.
 pub const MAX_INSTANCES_PER_LICENSE: usize = 100;
 
+/// Installations a license page link may issue offline tokens for on its own
+/// (`MAX_SELF_SERVED_OFFLINE_INSTALLATIONS`); another one takes a word with sales.
+pub const MAX_SELF_SERVED_OFFLINE_INSTALLATIONS: usize = 10;
+
+/// Activity recording the installation an offline token was issued for.
+const OFFLINE_TOKEN_ISSUED_ACTIVITY: &str = "OfflineTokenIssued:instance=";
+
 /// Forbidden JWS protected header parameters (immediate reject).
 pub const FORBIDDEN_JWS_HEADERS: &[&str] = &["crit", "jku", "jwk", "x5u", "x5c"];
 
@@ -2130,7 +2137,7 @@ async fn issue_offline_token_handler(
     let (_kid, token) = sign_license_token(kp, claims);
     // Record OfflineTokenIssued activity without logging the raw token!
     rec.activity_log
-        .push(format!("OfflineTokenIssued:instance={instance_id}"));
+        .push(format!("{OFFLINE_TOKEN_ISSUED_ACTIVITY}{instance_id}"));
 
     (
         StatusCode::OK,
@@ -2324,9 +2331,9 @@ async fn license_page_offline_token(
         );
     };
     let token_hash = LicenseServerRateLimiter::hash_key(&body.token);
-    let guard = state.licenses.read();
+    let mut guard = state.licenses.write();
     let Some(rec) = guard
-        .values()
+        .values_mut()
         .find(|r| r.portal_tokens.get(&token_hash) == Some(&false))
     else {
         return no_store_json(
@@ -2340,7 +2347,33 @@ async fn license_page_offline_token(
             serde_json::json!({ "error": OFFLINE_TOKEN_EXPIRED_ERROR }),
         );
     }
-    let tok = sign_record_token(state.signing_key.as_deref(), rec, Some(inst_id), now);
+    // `assertMaySelfServeInstance`: the installations offline tokens were
+    // issued for, by anyone, bound how many more the link can add.
+    let installations: BTreeSet<&str> = rec
+        .activity_log
+        .iter()
+        .filter_map(|entry| entry.strip_prefix(OFFLINE_TOKEN_ISSUED_ACTIVITY))
+        .collect();
+    let known = installations.contains(inst_id.as_str());
+    let count = installations.len();
+    if !known && count >= MAX_SELF_SERVED_OFFLINE_INSTALLATIONS {
+        return no_store_json(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "error": format!(
+                "This license has offline license tokens for {count} installations already. To add another installation, write to sales@oneuptime.com."
+            ) }),
+        );
+    }
+    let tok = sign_record_token(
+        state.signing_key.as_deref(),
+        rec,
+        Some(inst_id.clone()),
+        now,
+    );
+    if tok.is_some() {
+        rec.activity_log
+            .push(format!("{OFFLINE_TOKEN_ISSUED_ACTIVITY}{inst_id}"));
+    }
     no_store_json(StatusCode::OK, serde_json::json!({ "licenseToken": tok }))
 }
 

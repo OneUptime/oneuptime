@@ -810,3 +810,49 @@ async fn offline_tokens_bind_the_instance_id_as_the_installation_stores_it() -> 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_license_page_link_self_serves_at_most_ten_installations() -> TestResult {
+    let (key, _) = signing_key()?;
+    let mut license = record("K", 0);
+    license.portal_tokens = HashMap::from([(LicenseServerRateLimiter::hash_key("live"), false)]);
+    // One installation already has a token, issued by an operator.
+    license
+        .activity_log
+        .push("OfflineTokenIssued:instance=00000000-0000-4000-8000-000000000000".to_string());
+    let (state, router) = server_with(vec![license], true, Some(key));
+    let installation = |n: usize| format!("00000000-0000-4000-8000-{n:012}");
+    let issue = |instance_id: String| {
+        let router = router.clone();
+        async move {
+            post(
+                &router,
+                "/enterprise-license-page/offline-token",
+                &["198.51.100.90"],
+                json!({"token": "live", "instanceId": instance_id}),
+            )
+            .await
+        }
+    };
+
+    for n in 1..10 {
+        let (status, _) = issue(installation(n)).await?;
+        assert_eq!(status, StatusCode::OK, "installation {n}");
+    }
+    let (status, body) = issue(installation(10)).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        "This license has offline license tokens for 10 installations already. To add another installation, write to sales@oneuptime.com."
+    );
+    // An installation that has one is served again, as often as it asks.
+    let (status, _) = issue(installation(0)).await?;
+    assert_eq!(status, StatusCode::OK);
+    let issued = state
+        .licenses
+        .read()
+        .get("id-K")
+        .map(|license| license.activity_log.len());
+    assert_eq!(issued, Some(11));
+    Ok(())
+}
