@@ -1362,7 +1362,8 @@ async fn loki_pushes_are_read_as_node_reads_them() -> TestResult {
     let body = json!({"streams": [
         {
             "stream": {"app": "web", "code": 200, "ratio": 1.0, "tiny": 1e-7,
-                       "big": 1e21, "ok": true, "none": null, "obj": {}},
+                       "big": 1e21, "ok": true, "none": null, "obj": {},
+                       "zero": 0, "neg": -2.5, "quarter": 0.25, "small": 1.5e-7},
             "values": [
                 ["1700000000000000000", "text time"],
                 [1_700_000_000_000_000_000_u64, "number time"],
@@ -1399,7 +1400,8 @@ async fn loki_pushes_are_read_as_node_reads_them() -> TestResult {
     );
     assert_eq!(
         rows[0]["attributes"],
-        json!({"app": "web", "code": "200", "ratio": "1", "tiny": "1e-7", "big": "1e+21", "ok": "true"})
+        json!({"app": "web", "code": "200", "ratio": "1", "tiny": "1e-7", "big": "1e+21", "ok": "true",
+               "zero": "0", "neg": "-2.5", "quarter": "0.25", "small": "1.5e-7"})
     );
     assert_eq!(rows[7]["attributes"], json!({}));
     let at = "2023-11-14T22:13:20+00:00";
@@ -1616,7 +1618,7 @@ async fn datadog_series_are_read_as_node_reads_them() -> TestResult {
             "tags": ["env:prod", "env:prod", "env:dev", "bare", "bare", ":x", " team : core ", ""],
             "points": [
                 [1_700_000_000, "12.5"], [0, 1], [null, 2], ["1700000000123", "3"],
-                [1_700_000_000.5, 4], ["abc", 5], [-1, 6], ["0", 7], ["5.", 8],
+                [1_700_000_000.5, 4], ["1700000000123456", 10], ["abc", 5], [-1, 6], ["0", 7], ["5.", 8],
                 ["12345678901234567890", 9], [1_700_000_000, null], [1_700_000_000, "NaN"],
                 [1_700_000_000, true], "not a pair", [1_700_000_000]
             ]
@@ -1645,9 +1647,12 @@ async fn datadog_series_are_read_as_node_reads_them() -> TestResult {
             ("cpu.user", 2.0),
             ("cpu.user", 3.0),
             ("cpu.user", 4.0),
+            ("cpu.user", 10.0),
             ("str.tags", 1.0)
         ]
     );
+    // Sixteen digits are microseconds.
+    assert_eq!(rows[5]["time"], "2023-11-14T22:13:20.123456+00:00");
     let at = "2023-11-14T22:13:20+00:00";
     assert_eq!(rows[0]["time"], at);
     assert_eq!(rows[3]["time"], "2023-11-14T22:13:20.123+00:00");
@@ -1664,7 +1669,7 @@ async fn datadog_series_are_read_as_node_reads_them() -> TestResult {
         json!({"host.name": "h1", "env": "prod,dev", "team": "core", "datadog.tags": "bare,:x"})
     );
     assert_eq!(
-        rows[5]["attributes"],
+        rows[6]["attributes"],
         json!({"a": "1,2", "datadog.tags": "b"})
     );
 
@@ -1687,7 +1692,7 @@ async fn datadog_series_are_read_as_node_reads_them() -> TestResult {
         json!({"errors": []})
     );
     let rows = buffer.rows_for_table("MetricItemV3");
-    let v2_rows = &rows[6..];
+    let v2_rows = &rows[7..];
     let values: Vec<f64> = v2_rows.iter().filter_map(|r| r["value"].as_f64()).collect();
     assert_eq!(values, [99.0, 1.5, 2.0]);
     assert_eq!(
@@ -1710,7 +1715,7 @@ async fn datadog_series_are_read_as_node_reads_them() -> TestResult {
     )
     .await?;
     assert_eq!(status, StatusCode::ACCEPTED);
-    assert_eq!(buffer.rows_for_table("MetricItemV3").len(), 10);
+    assert_eq!(buffer.rows_for_table("MetricItemV3").len(), 11);
     let not_series = r#"The body is not a Datadog series payload ({"series": [...]})."#;
     for (uri, body, said) in [
         (
