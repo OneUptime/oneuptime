@@ -531,6 +531,11 @@ impl KubectlExecutor {
     /// Validates every gate (`KubectlArgvGuard`, `KubectlPolicy`, origin/writes,
     /// `KubectlWriteScope`, cluster identifier, and mounted ServiceAccount) before execution.
     pub fn validate_job(&self, job: &ClaimedK8sJob) -> Result<Vec<String>, String> {
+        self.checked_job(job).map(|(args, _)| args)
+    }
+
+    /// [`Self::validate_job`], also handing back the in-cluster API server it proved is set.
+    fn checked_job(&self, job: &ClaimedK8sJob) -> Result<(Vec<String>, &(String, String)), String> {
         if let Some(refusal) = get_k8s_job_refusal(job) {
             return Err(refusal);
         }
@@ -594,24 +599,24 @@ impl KubectlExecutor {
                 self.cluster_name
             ));
         }
-        if self.api_server.is_none() {
+        let Some(api_server) = self.api_server.as_ref() else {
             return Err(format!(
                 "{REFUSED_PREFIX}: KUBERNETES_SERVICE_HOST / KUBERNETES_SERVICE_PORT are not set."
             ));
-        }
+        };
         if !self.service_account.token.is_file() || !self.service_account.ca.is_file() {
             return Err(format!(
                 "{REFUSED_PREFIX}: ServiceAccount token or CA is not mounted in this pod."
             ));
         }
-        Ok(args)
+        Ok((args, api_server))
     }
 
     /// Executes a validated kubectl job inside an ephemeral `0700` directory with an
     /// ephemeral `0600` kubeconfig and a closed environment allowlist.
     pub async fn execute(&self, job: &ClaimedK8sJob) -> KubectlExecResult {
-        let args = match self.validate_job(job) {
-            Ok(a) => a,
+        let (args, (api_host, api_port)) = match self.checked_job(job) {
+            Ok(checked) => checked,
             Err(refusal) => {
                 return KubectlExecResult {
                     success: false,
@@ -620,14 +625,6 @@ impl KubectlExecutor {
                     error_message: Some(refusal),
                 };
             }
-        };
-        let Some((ref api_host, ref api_port)) = self.api_server else {
-            return KubectlExecResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some("missing in-cluster API server".to_string()),
-            };
         };
 
         let parent = self.tmp_dir.join(JOB_DIR_PARENT_NAME);
@@ -799,27 +796,16 @@ impl K8sAiIngestClient {
         gzip_if_large: bool,
     ) -> IngestResponse {
         let url = format!("{}{path}", self.base_url);
-        let raw = match serde_json::to_vec(body) {
-            Ok(b) => b,
-            Err(e) => {
-                return IngestResponse {
-                    kind: IngestOutcomeKind::Other,
-                    status: None,
-                    body: None,
-                    message: format!("JSON serialize error: {e}"),
-                    retry_after_seconds: None,
-                };
-            }
-        };
-        let use_gzip = gzip_if_large && raw.len() > GZIP_MIN_PAYLOAD_BYTES;
-        let wire = if use_gzip {
-            match gzip_bytes(&raw) {
-                Ok(g) => g,
-                Err(_) => raw,
-            }
+        // A `Value` always serializes; its Display is the compact JSON encoding.
+        let raw = body.to_string().into_bytes();
+        let gzipped = if gzip_if_large && raw.len() > GZIP_MIN_PAYLOAD_BYTES {
+            gzip_bytes(&raw).ok()
         } else {
-            raw
+            None
         };
+        // Only claim `Content-Encoding: gzip` when the body really is gzipped.
+        let use_gzip = gzipped.is_some();
+        let wire = gzipped.unwrap_or(raw);
         let mut req = self
             .http
             .post(&url)
@@ -884,9 +870,7 @@ impl K8sAiIngestClient {
             "posture": posture,
         });
         if let Some(prev) = previous_agent_key {
-            if let Some(obj) = body.as_object_mut() {
-                obj.insert("previousAgentKey".to_string(), json!(prev));
-            }
+            body["previousAgentKey"] = json!(prev);
         }
         self.post_json("/register", &body, Some(&self.api_key), false)
             .await
@@ -919,9 +903,7 @@ impl K8sAiIngestClient {
             "agentKey": creds.agent_key,
         });
         if wait_seconds > 0 {
-            if let Some(obj) = body.as_object_mut() {
-                obj.insert("waitSeconds".to_string(), json!(wait_seconds));
-            }
+            body["waitSeconds"] = json!(wait_seconds);
         }
         self.post_json("/claim-next-job", &body, None, false).await
     }
@@ -1139,8 +1121,9 @@ impl Collector for K8sAiCollector {
             service_account: sa,
             kubectl_binary: self
                 .kubectl_binary_override
-                .clone()
-                .unwrap_or_else(|| "kubectl".to_string()),
+                .as_deref()
+                .unwrap_or("kubectl")
+                .to_string(),
             tmp_dir: std::env::temp_dir(),
             spawn_path: ctx
                 .env
@@ -1304,12 +1287,348 @@ mod tests {
     use axum::Router;
     use flate2::read::GzDecoder;
     use parking_lot::Mutex;
+    use std::future::IntoFuture;
     use std::io::Read;
+    use std::net::SocketAddr;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tempfile::tempdir;
     use tokio::net::TcpListener;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// Serves `app` on an ephemeral loopback port for the rest of the test.
+    async fn serve(app: Router) -> Result<SocketAddr, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(axum::serve(listener, app).into_future());
+        Ok(addr)
+    }
+
+    /// An executor for cluster `prod-k8s` whose ServiceAccount token and CA exist in `dir`.
+    fn executor_in(
+        dir: &Path,
+        kubectl: &Path,
+    ) -> Result<KubectlExecutor, Box<dyn std::error::Error>> {
+        let token = dir.join("token");
+        let ca = dir.join("ca.crt");
+        fs::write(&token, "t")?;
+        fs::write(&ca, "c")?;
+        Ok(KubectlExecutor {
+            cluster_name: "prod-k8s".to_string(),
+            allow_writes: false,
+            allow_node_operations: false,
+            write_namespaces: Vec::new(),
+            pod_namespace: None,
+            api_server: Some(("10.96.0.1".to_string(), "443".to_string())),
+            service_account: ServiceAccountPaths {
+                token,
+                ca,
+                namespace: dir.join("namespace"),
+            },
+            kubectl_binary: kubectl.to_string_lossy().to_string(),
+            tmp_dir: dir.to_path_buf(),
+            spawn_path: "/usr/bin:/bin".to_string(),
+        })
+    }
+
+    fn test_creds() -> K8sAiCredentials {
+        K8sAiCredentials {
+            agent_id: "a1".to_string(),
+            agent_key: "k1".to_string(),
+            cluster_id: None,
+        }
+    }
+
+    #[test]
+    fn classify_falls_back_to_the_status_when_the_body_has_no_message() {
+        let auth = classify_ingest_response(401, Some("application/json"), "{}", None, None);
+        assert_eq!(auth.kind, IngestOutcomeKind::Auth);
+        assert_eq!(auth.message, "HTTP 401");
+        let other = classify_ingest_response(422, Some("application/json"), "{}", None, None);
+        assert_eq!(other.kind, IngestOutcomeKind::Other);
+        assert_eq!(other.message, "OneUptime answered HTTP 422: HTTP 422");
+    }
+
+    #[test]
+    fn claimed_jobs_need_a_non_blank_job_id() {
+        assert!(
+            parse_claimed_k8s_job(&json!({"jobId": "   ", "origin": "AiInvestigation"})).is_none()
+        );
+        assert!(parse_claimed_k8s_job(&json!({"origin": "AiInvestigation"})).is_none());
+        assert!(parse_claimed_k8s_job(&json!(["not", "an", "object"])).is_none());
+    }
+
+    #[test]
+    fn output_truncation_never_splits_a_multibyte_character() {
+        // stderr keeps its last STDERR_MAX_BYTES, nudged forward onto a char boundary.
+        let stderr = format!("{}a", "\u{e9}".repeat(STDERR_MAX_BYTES / 2 + 50));
+        let out = format_kubectl_output("", &stderr, 100_000);
+        let kept = out.rsplit('\n').next().unwrap_or_default();
+        assert_eq!(kept.len(), STDERR_MAX_BYTES - 1);
+        assert!(kept.ends_with("\u{e9}a"));
+        // A 51-byte stdout budget would end inside a two-byte char, so the cut backs off to 50.
+        let out = format_kubectl_output(&"\u{e9}".repeat(100), "", "[stdout]\n".len() + 51);
+        assert_eq!(
+            out,
+            format!(
+                "[stdout]\n{}\n... [output truncated: stdout cut at 50 bytes]",
+                "\u{e9}".repeat(25)
+            )
+        );
+    }
+
+    #[test]
+    fn kubeconfig_omits_the_namespace_line_without_a_namespace() {
+        let sa = ServiceAccountPaths::default();
+        let kc = build_in_cluster_kubeconfig("10.0.0.1", "443", None, &sa);
+        assert!(kc.contains("server: \"https://10.0.0.1:443\""));
+        assert!(!kc.contains("namespace:"));
+        assert!(
+            !build_in_cluster_kubeconfig("10.0.0.1", "443", Some(""), &sa).contains("namespace:")
+        );
+    }
+
+    #[test]
+    fn adaptive_wait_ignores_failures_without_a_real_long_poll() {
+        let mut w = AdaptiveClaimWait::new(20);
+        let now = Instant::now();
+        w.note_failed(0, Duration::from_secs(30), now);
+        w.note_failed(20, Duration::from_secs(2), now);
+        assert_eq!(w.next_wait_seconds(now), 20);
+    }
+
+    #[test]
+    fn sweep_counts_only_the_job_directories_it_removed() -> TestResult {
+        let dir = tempdir()?;
+        let parent = dir.path().join(JOB_DIR_PARENT_NAME);
+        fs::create_dir_all(parent.join("job-orphan").join("home"))?;
+        fs::write(parent.join("stray-file"), "x")?;
+        let exec = executor_in(dir.path(), Path::new("kubectl"))?;
+        assert_eq!(exec.sweep_orphaned_job_dirs(), 1);
+        assert!(!parent.join("job-orphan").exists());
+        assert!(parent.join("stray-file").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn executor_keeps_an_explicit_request_timeout_and_reports_sandbox_setup_failures(
+    ) -> TestResult {
+        let dir = tempdir()?;
+        let kubectl = dir.path().join("echo-kubectl.sh");
+        fs::write(&kubectl, "#!/bin/sh\necho \"ARGS=$*\"\n")?;
+        fs::set_permissions(&kubectl, fs::Permissions::from_mode(0o755))?;
+        let exec = executor_in(dir.path(), &kubectl)?;
+        let job = parse_claimed_k8s_job(&json!({
+            "jobId": "j-timeout",
+            "origin": "AiInvestigation",
+            "stepType": "Kubectl",
+            "timeoutInMs": 10000,
+            "payload": {
+                "clusterIdentifier": "prod-k8s",
+                "args": ["--request-timeout=5s", "get", "pods", "-n", "app"]
+            }
+        }))
+        .ok_or("job")?;
+        let res = exec.execute(&job).await;
+        assert!(res.success, "{res:?}");
+        assert_eq!(
+            res.output.matches("--request-timeout").count(),
+            1,
+            "{}",
+            res.output
+        );
+        assert!(
+            res.output.contains("--request-timeout=5s get pods -n app"),
+            "{}",
+            res.output
+        );
+
+        // With tmp_dir pointing at a regular file the 0700 job directory cannot be created.
+        let blocker = dir.path().join("not-a-dir");
+        fs::write(&blocker, "x")?;
+        let blocked = KubectlExecutor {
+            tmp_dir: blocker,
+            ..exec.clone()
+        };
+        let res = blocked.execute(&job).await;
+        assert!(!res.success);
+        let msg = res.error_message.ok_or("setup error")?;
+        assert!(
+            msg.starts_with("could not prepare ephemeral kubeconfig:"),
+            "{msg}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ingest_client_surfaces_retry_after_redirects_and_omits_missing_exit_codes(
+    ) -> TestResult {
+        let results = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sink = results.clone();
+        let app = Router::new()
+            .route(
+                "/kubernetes-ai-agent-ingest/claim-next-job",
+                post(|| async {
+                    (
+                        axum::http::StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", "7")],
+                        axum::Json(json!({})),
+                    )
+                }),
+            )
+            .route(
+                "/kubernetes-ai-agent-ingest/heartbeat",
+                post(|| async {
+                    (
+                        axum::http::StatusCode::FOUND,
+                        [("location", "https://elsewhere.test/login")],
+                    )
+                }),
+            )
+            .route(
+                "/kubernetes-ai-agent-ingest/job/{id}/result",
+                post(move |axum::Json(body): axum::Json<Value>| {
+                    let sink = sink.clone();
+                    async move {
+                        sink.lock().push(body);
+                        axum::Json(json!({"ok": true}))
+                    }
+                }),
+            );
+        let base_url = format!("http://{}", serve(app).await?);
+        let client = K8sAiIngestClient::new(&base_url, "k", "1.0", None)?;
+        let creds = test_creds();
+
+        let throttled = client.claim_next_job(&creds, 0).await;
+        assert_eq!(throttled.kind, IngestOutcomeKind::Transient);
+        assert_eq!(throttled.retry_after_seconds, Some(7));
+
+        let posture = K8sAgentPosture {
+            cluster_identifier: "c1".to_string(),
+            in_cluster: false,
+            allow_writes: false,
+            allow_node_operations: false,
+            write_namespaces: Vec::new(),
+            pod_namespace: None,
+            kubectl_version: None,
+        };
+        let moved = client.heartbeat(&creds, "1.0", &posture).await;
+        assert_eq!(moved.kind, IngestOutcomeKind::Other);
+        assert_eq!(
+            moved.message,
+            "OneUptime answered with a redirect (HTTP 302 to https://elsewhere.test/login)"
+        );
+
+        let timed_out = KubectlExecResult {
+            success: false,
+            output: String::new(),
+            exit_code: None,
+            error_message: Some("kubectl timed out after 50ms".to_string()),
+        };
+        let stored = client.submit_job_result(&creds, "j/1", &timed_out).await;
+        assert_eq!(stored.kind, IngestOutcomeKind::Ok);
+        let body = results.lock().first().cloned().ok_or("result body")?;
+        assert_eq!(
+            body,
+            json!({
+                "agentId": "a1",
+                "agentKey": "k1",
+                "success": false,
+                "output": "",
+                "errorMessage": "kubectl timed out after 50ms"
+            })
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn collector_reports_kubectl_write_posture_and_claim_wait_from_env() -> TestResult {
+        let registered = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let claimed = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let (register_sink, claim_sink) = (registered.clone(), claimed.clone());
+        let app = Router::new()
+            .route(
+                "/kubernetes-ai-agent-ingest/register",
+                post(move |axum::Json(body): axum::Json<Value>| {
+                    let sink = register_sink.clone();
+                    async move {
+                        sink.lock().push(body);
+                        axum::Json(json!({"agentId": "a1", "agentKey": "k1"}))
+                    }
+                }),
+            )
+            .route(
+                "/kubernetes-ai-agent-ingest/claim-next-job",
+                post(move |axum::Json(body): axum::Json<Value>| {
+                    let sink = claim_sink.clone();
+                    async move {
+                        sink.lock().push(body);
+                        axum::Json(json!({"job": null}))
+                    }
+                }),
+            );
+        let base_url = format!("http://{}", serve(app).await?);
+        let env = Arc::new(EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base_url.as_str()),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+            ("CLUSTER_NAME", "c1"),
+            ("ONEUPTIME_KUBECTL_ALLOW_WRITES", "TRUE"),
+            ("ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS", "true"),
+            ("ONEUPTIME_KUBECTL_WRITE_NAMESPACES", "App, prod"),
+            ("ONEUPTIME_AI_AGENT_CLAIM_WAIT_SECONDS", "7"),
+            ("ONEUPTIME_AI_AGENT_POD_NAMESPACE", "OneUptime"),
+        ]));
+        let ctx = CollectorContext {
+            config: Arc::new(AgentRuntimeConfig::from_env(
+                vec![CollectorKind::K8sAi],
+                &env,
+            )?),
+            env,
+            otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(&base_url, "k"))?),
+            health: Arc::new(HealthState::new("test")),
+            http: build_http_client(None, Duration::from_secs(2), true)?,
+        };
+        let sa_dir = tempdir()?;
+        let col = K8sAiCollector::new().with_test_overrides(
+            Duration::from_millis(20),
+            Duration::from_secs(60),
+            ServiceAccountPaths {
+                token: sa_dir.path().join("token"),
+                ca: sa_dir.path().join("ca.crt"),
+                namespace: sa_dir.path().join("namespace"),
+            },
+            "kubectl",
+        );
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(async move { col.run(ctx, rx).await });
+        for _ in 0..100 {
+            if !claimed.lock().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tx.send(true)?;
+        run.await??;
+
+        let register = registered.lock().first().cloned().ok_or("register body")?;
+        assert_eq!(
+            register["posture"],
+            json!({
+                "clusterIdentifier": "c1",
+                "inCluster": false,
+                "allowWrites": true,
+                "allowNodeOperations": true,
+                "writeNamespaces": ["app", "prod"],
+                "podNamespace": "oneuptime"
+            })
+        );
+        let claim = claimed.lock().first().cloned().ok_or("claim body")?;
+        assert_eq!(claim["waitSeconds"], 7);
+        Ok(())
+    }
 
     #[test]
     fn classify_response_timeouts_kubeconfig_output_and_adaptive_wait_work() {
@@ -1436,16 +1755,13 @@ mod tests {
                 "kubeconfig": "secret-data"
             }
         }));
-        assert!(cred_job.is_some());
-        if let Some(j) = cred_job {
-            let res = exec.execute(&j).await;
-            assert!(!res.success);
-            assert!(res
-                .error_message
-                .as_deref()
-                .unwrap_or("")
-                .contains("credential"));
-        }
+        let res = exec.execute(&cred_job.ok_or("credential job")?).await;
+        assert!(!res.success);
+        assert!(res
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("credential"));
 
         // 2. Valid Read job executes inside ephemeral 0600 kubeconfig sandbox
         let ok_job = parse_claimed_k8s_job(&json!({
@@ -1458,15 +1774,12 @@ mod tests {
                 "args": ["get", "pods", "-n", "app"]
             }
         }));
-        assert!(ok_job.is_some());
-        if let Some(j) = ok_job {
-            let res = exec.execute(&j).await;
-            assert!(res.success, "expected success, got: {res:?}");
-            assert!(res.output.contains("KUBERC=off"));
-            assert!(res.output.contains("--kubeconfig"));
-            assert!(res.output.contains("--request-timeout="));
-            assert!(res.output.contains("get pods -n app"));
-        }
+        let res = exec.execute(&ok_job.ok_or("read job")?).await;
+        assert!(res.success, "expected success, got: {res:?}");
+        assert!(res.output.contains("KUBERC=off"));
+        assert!(res.output.contains("--kubeconfig"));
+        assert!(res.output.contains("--request-timeout="));
+        assert!(res.output.contains("get pods -n app"));
 
         // 3. Full collector loop: register -> claim -> job heartbeat -> gzip result fallback -> disconnect
         let events = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -1474,6 +1787,7 @@ mod tests {
         let ev2 = events.clone();
         let ev3 = events.clone();
         let ev4 = events.clone();
+        let ev5 = events.clone();
         let claim_count = Arc::new(AtomicUsize::new(0));
         let result_calls = Arc::new(AtomicUsize::new(0));
         let cc = claim_count.clone();
@@ -1494,7 +1808,13 @@ mod tests {
             )
             .route(
                 "/kubernetes-ai-agent-ingest/heartbeat",
-                post(|| async { axum::Json(json!({"status": "ok"})) }),
+                post(move || {
+                    let e = ev5.clone();
+                    async move {
+                        e.lock().push("heartbeat".to_string());
+                        axum::Json(json!({"status": "ok"}))
+                    }
+                }),
             )
             .route(
                 "/kubernetes-ai-agent-ingest/claim-next-job",
@@ -1565,12 +1885,7 @@ mod tests {
                 }),
             );
 
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        let base_url = format!("http://{addr}");
+        let base_url = format!("http://{}", serve(app).await?);
 
         // Test large gzipped result fallback directly too
         let client = K8sAiIngestClient::new(&base_url, "ing-key", "18.7.0", None)?;
@@ -1623,8 +1938,10 @@ mod tests {
         );
         let (tx, rx) = watch::channel(false);
         let h = tokio::spawn(async move { col.run(ctx, rx).await });
-        for _ in 0..50 {
-            if events.lock().iter().any(|e| e == "result") && events.lock().len() >= 3 {
+        // The 50ms heartbeat comes due while the 20ms claim loop keeps polling.
+        for _ in 0..100 {
+            let seen = events.lock().clone();
+            if seen.iter().any(|e| e == "result") && seen.iter().any(|e| e == "heartbeat") {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1636,6 +1953,7 @@ mod tests {
         assert!(ev.contains(&"register".to_string()));
         assert!(ev.contains(&"claim-job".to_string()));
         assert!(ev.contains(&"result".to_string()));
+        assert!(ev.contains(&"heartbeat".to_string()));
         assert!(ev.contains(&"disconnect".to_string()));
         Ok(())
     }
@@ -1853,11 +2171,7 @@ mod tests {
                 "/kubernetes-ai-agent-ingest/job/j1/heartbeat",
                 post(|| async { axum::Json(json!({"ok": true})) }),
             );
-        let l = TcpListener::bind("127.0.0.1:0").await?;
-        let a = l.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(l, fallback_app).await;
-        });
+        let a = serve(fallback_app).await?;
         let client = K8sAiIngestClient::new(&format!("http://{a}"), "k", "1.0", None)?;
         let creds = K8sAiCredentials {
             agent_id: "a1".to_string(),
@@ -2013,35 +2327,6 @@ mod tests {
         };
         let (_tx2, rx2) = watch::channel(true);
         assert!(def_col.run(ctx_nc, rx2).await.is_err());
-
-        // Full env flags (allow_writes, allow_node_operations, write_namespaces, CLAIM_WAIT_SECONDS) + immediate shutdown
-        let full_env = Arc::new(EnvSource::from_pairs([
-            ("ONEUPTIME_URL", format!("http://{a}").as_str()),
-            ("ONEUPTIME_INGESTION_KEY", "k"),
-            ("CLUSTER_NAME", "c1"),
-            ("ONEUPTIME_AI_ALLOW_WRITES", "true"),
-            ("ONEUPTIME_AI_ALLOW_NODE_OPERATIONS", "true"),
-            ("ONEUPTIME_AI_WRITE_NAMESPACES", "app,prod"),
-            ("CLAIM_WAIT_SECONDS", "5"),
-        ]));
-        let ctx_full = CollectorContext {
-            config: Arc::new(AgentRuntimeConfig::from_env(
-                vec![CollectorKind::K8sAi],
-                &full_env,
-            )?),
-            env: full_env,
-            otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
-                format!("http://{a}"),
-                "k",
-            ))?),
-            health: Arc::new(HealthState::new("test")),
-            http: build_http_client(None, Duration::from_secs(2), true)?,
-        };
-        let (tx3, rx3) = watch::channel(false);
-        let h3 = tokio::spawn(async move { def_col.run(ctx_full, rx3).await });
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        let _ = tx3.send(true);
-        h3.await??;
         Ok(())
     }
 }
