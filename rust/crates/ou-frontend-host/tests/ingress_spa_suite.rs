@@ -226,3 +226,32 @@ async fn only_the_failures_nginx_names_are_answered_from_a_stale_copy() -> TestR
     }
     Ok(())
 }
+
+/// `proxy_hide_header X-Request-Id`: the X-Request-Id of the App's answer never reaches the
+/// caller, even where the request's own cannot be written as a header.
+#[tokio::test]
+async fn the_apps_request_id_is_never_passed_on() -> TestResult {
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use bytes::Bytes;
+    use ou_frontend_host::ingress::StatusPageMicroCache;
+    use std::time::Instant;
+
+    let mut app_headers = HeaderMap::new();
+    app_headers.insert(
+        "x-request-id",
+        HeaderValue::from_static("deadbeef-filled-the-cache"),
+    );
+    let cache = StatusPageMicroCache::default();
+    let answer = cache
+        .get_or_fetch(
+            micro_key("/status-page-api/overview/request-id"),
+            true,
+            "bad\nrequest-id",
+            Instant::now(),
+            app_answers(Ok((StatusCode::OK, app_headers, Bytes::from_static(b"{}")))),
+        )
+        .await;
+    assert_eq!(header_of(&answer, "x-request-id"), None);
+    assert_eq!(header_of(&answer, "x-cache-status").as_deref(), Some("BYPASS"));
+    Ok(())
+}

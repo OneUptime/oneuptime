@@ -1095,9 +1095,14 @@ fn build_cached_response(
     request_id: &str,
     cache_status: CacheStatus,
 ) -> Response {
-    if let Ok(val) = HeaderValue::from_str(request_id) {
-        headers.insert(HEADER_X_REQUEST_ID.clone(), val);
-    }
+    // `proxy_hide_header X-Request-Id`: the App's never reaches the caller; the request's own
+    // does, where it can be a header (#12828).
+    headers.remove(&HEADER_X_REQUEST_ID);
+    headers.extend(
+        HeaderValue::from_str(request_id)
+            .ok()
+            .map(|id| (HEADER_X_REQUEST_ID.clone(), id)),
+    );
     headers.insert(
         HEADER_X_CACHE_STATUS.clone(),
         HeaderValue::from_static(cache_status.as_str()),
