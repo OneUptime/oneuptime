@@ -639,7 +639,7 @@ fn links_as_text(markdown: &str) -> String {
 /// other character; else the run of backticks alone.
 fn code_span_end(text: &str) -> usize {
     let run = text.bytes().take_while(|&b| b == b'`').count();
-    let mut at = run + 1;
+    let mut at = run + text[run..].chars().next().map_or(1, char::len_utf8);
     while let Some(found) = text.get(at..).and_then(|t| t.find('`')) {
         let start = at + found;
         let length = text[start..].bytes().take_while(|&b| b == b'`').count();

@@ -1318,3 +1318,24 @@ async fn a_name_that_is_no_lang_json_is_a_two_name_docs_address() -> TestResult 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_code_span_keeps_its_comment_whatever_its_first_character() -> TestResult {
+    use ou_frontend_host::docs::slugify_markdown_heading;
+    // MarkdownSlugify.ts CODE_SPAN: a comment in a code span is text on the page,
+    // whatever character the span starts with; a comment outside one is not.
+    assert_eq!(slugify_markdown_heading("`é<!-- x -->` y"), "é-x-y");
+    assert_eq!(slugify_markdown_heading("`a``b` <!-- c --> d"), "ab-d");
+    assert_eq!(slugify_markdown_heading("``a` <!-- c --> d"), "a-d");
+    assert_eq!(
+        slugify_markdown_heading("Keep \\<!-- x --> it"),
+        "keep-x-it"
+    );
+    assert_eq!(slugify_markdown_heading("Open <!-- x"), "open-x");
+    assert_eq!(slugify_markdown_heading("A & B; C &copy; D"), "a-b-c-d");
+    assert_eq!(
+        slugify_markdown_heading("![logo](x.png) [not a link] Title"),
+        "logo-not-a-link-title"
+    );
+    Ok(())
+}
