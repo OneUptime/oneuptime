@@ -2547,3 +2547,225 @@ fn llm_prices_are_looked_up_as_nodes_llm_cost_catalog_looks_them_up() {
         Some(0.003)
     );
 }
+
+type PairRules = std::collections::HashMap<(i32, i32), String>;
+
+/// Every call goes through this one loader type, so all of them exercise
+/// the same compiled copy of `get_or_load`.
+async fn load_pairs(
+    cache: &PipelineRuleCache<PairRules>,
+    fresh: Result<PairRules, String>,
+) -> Result<PairRules, String> {
+    cache
+        .get_or_load("proj-pairs", || async move { fresh })
+        .await
+}
+
+/// A pub/sub whose one subscription the test can close, as a broker
+/// connection that goes away closes it.
+#[derive(Default)]
+struct ClosablePubSub(parking_lot::Mutex<Option<tokio::sync::mpsc::Sender<String>>>);
+
+#[async_trait::async_trait]
+impl ou_cache::PubSubBackend for ClosablePubSub {
+    async fn publish(&self, _channel: &str, payload: String) -> Result<(), ou_cache::CacheError> {
+        let subscriber = self.0.lock().clone();
+        if let Some(tx) = subscriber {
+            let _ = tx.send(payload).await;
+        }
+        Ok(())
+    }
+
+    async fn subscribe(
+        &self,
+        _channel: &str,
+    ) -> Result<tokio::sync::mpsc::Receiver<String>, ou_cache::CacheError> {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        *self.0.lock() = Some(tx);
+        Ok(rx)
+    }
+}
+
+#[tokio::test]
+async fn rule_cache_skips_what_it_cannot_store_or_read_and_its_listener_ends_with_its_channel(
+) -> TestResult {
+    use ou_cache::CacheBackend;
+
+    let backend = Arc::new(LocalCacheBackend::new(100));
+    let pubsub = Arc::new(ClosablePubSub::default());
+    let cache = PipelineRuleCache::<PairRules>::new(
+        "pairs",
+        Duration::from_secs(60),
+        Arc::clone(&backend) as _,
+        Arc::clone(&pubsub) as _,
+    );
+    let listener = cache.spawn_invalidation_listener().await?;
+    let some_pairs: PairRules = [((1, 2), "x".to_string())].into_iter().collect();
+
+    // Rules JSON cannot hold (tuple keys) are returned but not cached...
+    assert_eq!(
+        load_pairs(&cache, Ok(some_pairs.clone())).await?,
+        some_pairs
+    );
+    assert_eq!(backend.get("telemetry:rules:pairs:proj-pairs").await?, None);
+    // ...while rules it can hold are cached and then served from the cache.
+    assert_eq!(
+        load_pairs(&cache, Ok(PairRules::new())).await?,
+        PairRules::new()
+    );
+    assert_eq!(
+        load_pairs(&cache, Ok(some_pairs.clone())).await?,
+        PairRules::new()
+    );
+
+    // A cached value that no longer reads as the rules is loaded afresh,
+    // and the loader's error is the caller's.
+    backend
+        .set(
+            "telemetry:rules:pairs:proj-pairs",
+            "[1]".into(),
+            Duration::from_secs(60),
+        )
+        .await?;
+    assert_eq!(
+        load_pairs(&cache, Err("store down".into())).await,
+        Err("store down".into())
+    );
+
+    // An invalidation evicts the cached rules; once the channel closes, the
+    // listener ends on its own.
+    assert_eq!(
+        load_pairs(&cache, Ok(PairRules::new())).await?,
+        PairRules::new()
+    );
+    cache.invalidate_and_broadcast("proj-pairs").await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(backend.get("telemetry:rules:pairs:proj-pairs").await?, None);
+    pubsub.0.lock().take();
+    tokio::time::timeout(Duration::from_secs(5), listener).await??;
+    Ok(())
+}
+
+#[test]
+fn filters_scrubs_processors_and_metric_rules_take_their_less_trodden_paths() -> TestResult {
+    // LIKE with `%` escapes the pattern's own regex characters.
+    let dotted = make_log("xa.by", "INFO", 9, &[]);
+    assert!(evaluate_filter(
+        &dotted,
+        &compile_filter("body LIKE '%a.b%'", false)
+    ));
+    let undotted = make_log("xaZby", "INFO", 9, &[]);
+    assert!(!evaluate_filter(
+        &undotted,
+        &compile_filter("body LIKE '%a.b%'", false)
+    ));
+    // A field the record does not have reads as empty text.
+    assert!(evaluate_filter(
+        &dotted,
+        &compile_filter("missing = ''", false)
+    ));
+    // A span's `attributes.` field falls back to its resource attribute.
+    let span = make_span("GET /", "SPAN_KIND_SERVER", &[("resource.env", "prod")]);
+    assert!(evaluate_filter(
+        &span,
+        &compile_filter("attributes.env = 'prod'", false)
+    ));
+
+    // Drop filters are kept in sort order.
+    let rule = |id: &str, sort_order: i32| DropFilterRule {
+        id: id.into(),
+        name: id.into(),
+        filter_query: "body = 'x'".into(),
+        action: DropFilterAction::Drop,
+        sample_percentage: None,
+        sort_order,
+    };
+    let compiled = LogDropFilterService::compile(vec![rule("late", 2), rule("early", 1)], false);
+    let order: Vec<&str> = compiled.iter().map(|f| f.rule.id.as_str()).collect();
+    assert_eq!(order, ["early", "late"]);
+
+    // Grok: a multi-byte literal, an unclosed `%{` (no macro, so the pattern
+    // is no regex either), and an optional group that took no part.
+    assert!(compile_grok_pattern("%{WORD").is_none());
+    let mut log = make_log("éabc", "INFO", 9, &[("keep", "1")]);
+    let pipelines = vec![LogPipeline {
+        id: "p".into(),
+        name: "p".into(),
+        filter_query: String::new(),
+        sort_order: 1,
+        processors: vec![
+            LogPipelineProcessor::GrokParser {
+                source: "body".into(),
+                pattern: "é%{WORD:w}(?: %{NUMBER:n})?".into(),
+                target_prefix: None,
+            },
+            LogPipelineProcessor::AttributeRemapper {
+                source_key: "keep".into(),
+                target_key: "kept".into(),
+                preserve_source: true,
+                override_on_conflict: true,
+            },
+        ],
+    }];
+    LogPipelineService::process_log(&mut log, &pipelines);
+    assert_eq!(log.attributes.get("w").map(String::as_str), Some("abc"));
+    assert!(!log.attributes.contains_key("n"));
+    assert_eq!(log.attributes.get("keep").map(String::as_str), Some("1"));
+    assert_eq!(log.attributes.get("kept").map(String::as_str), Some("1"));
+
+    // Metric rules: two service rules run in sort order; renaming or
+    // removing an attribute the row lacks changes nothing.
+    let mut first = metric_rule(MetricPipelineRuleType::AddAttribute, 2);
+    first.service_id = Some("svc-1".into());
+    first.add_attribute_key = Some("stage".into());
+    first.add_attribute_value = Some("second".into());
+    let mut second = metric_rule(MetricPipelineRuleType::AddAttribute, 1);
+    second.service_id = Some("svc-1".into());
+    second.add_attribute_key = Some("stage".into());
+    second.add_attribute_value = Some("first".into());
+    let mut rename = metric_rule(MetricPipelineRuleType::RenameAttribute, 3);
+    rename.rename_from_key = Some("absent".into());
+    rename.rename_to_key = Some("other".into());
+    let mut remove = metric_rule(MetricPipelineRuleType::RemoveAttribute, 4);
+    remove.add_attribute_key = Some("absent".into());
+    let out = MetricPipelineRuleService::apply_rules(
+        make_metric("m", "svc-1", &[]),
+        &[first, second, rename, remove],
+        || 0.0,
+    )
+    .ok_or("dropped")?;
+    assert_eq!(
+        out.attributes.get("stage").map(String::as_str),
+        Some("second")
+    );
+    assert!(!out.attributes.contains_key("other"));
+
+    // Built-in prefixes: a size suffix or a tag is no later version.
+    assert!(LlmModelPriceService::builtin_prefix_matches(
+        "gpt-4",
+        "gpt-4-32k"
+    ));
+    assert!(LlmModelPriceService::builtin_prefix_matches(
+        "gpt-4", "gpt-4:0"
+    ));
+
+    // LLM attributes: the first key holding text, or a finite number, wins.
+    let mut llm = make_span(
+        "chat",
+        "SPAN_KIND_CLIENT",
+        &[
+            ("gen_ai.system", "openai"),
+            ("gen_ai.request.model", "   "),
+            ("llm.model_name", "gpt-4o"),
+            ("gen_ai.usage.input_tokens", "inf"),
+            ("gen_ai.usage.prompt_tokens", "lots"),
+            ("llm.token_count.prompt", "120"),
+            ("gen_ai.usage.cost", "NaN"),
+            ("gen_ai.usage.cost_usd", "0.5"),
+        ],
+    );
+    LlmModelPriceService::enrich_span(&mut llm, &[]);
+    assert_eq!(llm.llm_request_model.as_deref(), Some("gpt-4o"));
+    assert_eq!(llm.llm_input_tokens, 120);
+    Ok(())
+}
