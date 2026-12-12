@@ -3258,3 +3258,99 @@ async fn active_incidents_are_those_in_a_state_not_resolved() -> TestResult {
     assert_eq!((status, body), (StatusCode::OK, json!({ "count": 2 })));
     Ok(())
 }
+
+/// `BaseAPI.getList`'s page: `skip` and `limit` from the query string, else from the body,
+/// read as `parseInt` reads them (no number, or 0: skip 0 and limit 10); a negative one is
+/// refused as `PositiveNumber` refuses it, and a limit over 10,000 as `getList` refuses it.
+#[tokio::test]
+async fn active_incident_pages_are_read_as_node_reads_them() -> TestResult {
+    let w = World::new().await?;
+    let created = incident_states(&w, PROJ).await?;
+    for n in 0..12 {
+        let mut inc = incident(&format!("d0000000-0000-4000-8000-{n:012}"));
+        inc.current_incident_state_id = created.clone();
+        inc.created_at = t0() + chrono::Duration::minutes(n);
+        w.store.upsert_incident(inc).await?;
+    }
+    let owner = w.owner()?;
+    let page = |body: &Value| {
+        (
+            body["skip"].clone(),
+            body["limit"].clone(),
+            body["count"].clone(),
+            body["data"].as_array().map_or(0, Vec::len),
+        )
+    };
+
+    for (uri, body, expected) in [
+        (
+            "/incident/active/get-list",
+            json!({}),
+            (json!(0), json!(10), json!(12), 10),
+        ),
+        (
+            "/incident/active/get-list?skip=10&limit=5",
+            json!({ "skip": 1, "limit": 1 }),
+            (json!(10), json!(5), json!(12), 2),
+        ),
+        (
+            "/incident/active/get-list",
+            json!({ "skip": "3 rows", "limit": 4.9 }),
+            (json!(3), json!(4), json!(12), 4),
+        ),
+        (
+            "/incident/active/get-list?skip=&limit=0",
+            json!({ "skip": "2" }),
+            (json!(2), json!(10), json!(12), 10),
+        ),
+        (
+            "/incident/active/get-list?limit=10000",
+            json!({ "skip": true, "limit": [3] }),
+            (json!(0), json!(10000), json!(12), 12),
+        ),
+    ] {
+        let (status, answer) = w.post(uri, &owner, body).await?;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(page(&answer), expected, "{uri}");
+    }
+    let (_, answer) = w
+        .post("/incident/active/get-list?limit=1", &owner, json!({}))
+        .await?;
+    assert_eq!(
+        answer["data"][0]["id"],
+        "d0000000-0000-4000-8000-000000000011"
+    );
+
+    for (uri, body, message) in [
+        (
+            "/incident/active/get-list?skip=-1",
+            json!({}),
+            "positiveNumber cannot be less than 0",
+        ),
+        (
+            "/incident/active/get-list",
+            json!({ "limit": " -5" }),
+            "positiveNumber cannot be less than 0",
+        ),
+        (
+            "/incident/active/get-list?limit=10001",
+            json!({}),
+            "Limit should be less than 10000",
+        ),
+    ] {
+        assert_refused(
+            &w.post(uri, &owner, body).await?,
+            StatusCode::BAD_REQUEST,
+            message,
+        );
+    }
+    let answer = w
+        .post(
+            "/incident/active/get-list?skip=-1",
+            &Caller::anonymous(),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(answer.0, StatusCode::UNAUTHORIZED);
+    Ok(())
+}

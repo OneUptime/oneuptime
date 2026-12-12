@@ -1134,6 +1134,57 @@ async fn collect_active_incidents(
     Ok(active)
 }
 
+/// `LIMIT_PER_PROJECT`: the most records one page of a list reads.
+const LIMIT_PER_PROJECT: usize = 10_000;
+
+/// JavaScript's `parseInt(text, 10)`: leading white space, a sign, then the digits up to the
+/// first that is not one; no digit at all is NaN (`None`).
+fn js_parse_int(text: &str) -> Option<i64> {
+    let text = text.trim_start();
+    let (negative, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let digits: String = unsigned.chars().take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let magnitude = digits.parse::<i64>().unwrap_or(i64::MAX);
+    Some(if negative { -magnitude } else { magnitude })
+}
+
+/// `BaseAPI.getList`'s page: `skip` and `limit` from the query string, else from the body,
+/// read by `parseInt` (no number, or 0, is 0 and `DEFAULT_LIMIT`, 10). A negative one is
+/// refused as `PositiveNumber` refuses it, and a limit over `LIMIT_PER_PROJECT` as `getList`
+/// refuses it. A body value that is neither text nor a number reads as no number (JavaScript
+/// would read an array by its text).
+fn list_page(
+    query: &HashMap<String, String>,
+    body: &Map<String, Value>,
+) -> Result<(usize, usize), DomainError> {
+    let read = |key: &str| match query.get(key).filter(|text| !text.is_empty()) {
+        Some(text) => js_parse_int(text),
+        None => match body.get(key) {
+            Some(Value::String(text)) => js_parse_int(text),
+            Some(Value::Number(number)) => js_parse_int(&number.to_string()),
+            _ => None,
+        },
+    };
+    let skip = read("skip").filter(|n| *n != 0).unwrap_or(0);
+    let limit = read("limit").filter(|n| *n != 0).unwrap_or(10);
+    let (Ok(skip), Ok(limit)) = (usize::try_from(skip), usize::try_from(limit)) else {
+        return Err(DomainError::BadData(
+            "positiveNumber cannot be less than 0".to_string(),
+        ));
+    };
+    if limit > LIMIT_PER_PROJECT {
+        return Err(DomainError::BadData(format!(
+            "Limit should be less than {LIMIT_PER_PROJECT}"
+        )));
+    }
+    Ok((skip, limit))
+}
+
 async fn list_active_incidents(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -1146,16 +1197,13 @@ async fn list_active_incidents(
         &headers,
         HashMap::new(),
         query.clone(),
-        Some(body_map),
+        Some(body_map.clone()),
     )
     .await?;
+    // `requireUserAuthentication` comes before `getList` reads the page.
+    assert_credentials_present(&props)?;
+    let (skip, limit) = list_page(&query, &body_map)?;
     let active = collect_active_incidents(&state, &props).await?;
-    let skip: usize = query.get("skip").and_then(|s| s.parse().ok()).unwrap_or(0);
-    let limit: usize = query
-        .get("limit")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(10)
-        .clamp(1, 100);
     let total = active.len();
     let page: Vec<_> = active.into_iter().skip(skip).take(limit).collect();
 
