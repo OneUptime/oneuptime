@@ -501,8 +501,6 @@ pub struct ProjectRecord {
     pub limit_incidents_to_one_episode: bool,
     /// Optional single-episode membership enforcement for alerts.
     pub limit_alerts_to_one_episode: bool,
-    /// Products turned off at server/project level (e.g. `"Incidents"`, `"Alerts"`, `"OnCall"`).
-    pub disabled_products: HashSet<String>,
     /// Atomic numbering counters per kind.
     pub sequences: HashMap<NumberKind, NumberSequenceConfig>,
     /// Whether on-call fallback to verified methods is enabled when no rule matches.
@@ -570,7 +568,6 @@ impl ProjectRecord {
             ai_context: None,
             limit_incidents_to_one_episode: false,
             limit_alerts_to_one_episode: false,
-            disabled_products: HashSet::new(),
             sequences,
             is_on_call_fallback_enabled: true,
             require_phone_method_for_on_call: false,
@@ -3462,7 +3459,8 @@ pub struct IncidentsDomainState {
     pub approval_engine: Arc<crate::postmortem::PublicNoteApprovalEngine>,
     /// Escalation execution & merged-page engine.
     pub escalation_engine: Arc<crate::escalation::EscalationEngine>,
-    /// Optional per-project disabled product overrides (mirrors `ServerProductRoutes`).
+    /// The products switched off on this server, by key (`ServerProducts`, read by
+    /// `ServerProductRoutes.refuseWhileOff`).
     pub server_disabled_products: RwLock<HashSet<String>>,
     /// Per-user test page rate tracking for basic abuse protection.
     pub extra_metadata: RwLock<BTreeMap<String, String>>,
@@ -3574,26 +3572,34 @@ impl IncidentsDomainState {
         )
     }
 
-    /// Checks whether a server/project product (`"Incidents"`, `"Alerts"`, `"OnCall"`) is enabled.
+    /// Refuses what cannot be done while `product` (`"Incidents"`, `"Alerts"`, `"OnCall"`,
+    /// `"ScheduledMaintenance"`) is switched off on this server, as Node's
+    /// `ServerProductRoutes.refuseWhileOff` does (`ServerProducts.assertProductIsOn`): a 403
+    /// (`ProductSwitchedOffException`) in `getProductOffMessage`'s words.
+    ///
+    /// A project switches no product off - its product settings only hide one from its
+    /// menus, and a hidden product still works - so the project is not asked.
     pub async fn assert_product_enabled(
         &self,
-        project_id: Option<&str>,
+        _project_id: Option<&str>,
         product: &str,
     ) -> Result<(), DomainError> {
         if self.server_disabled_products.read().contains(product) {
-            return Err(DomainError::BadData(format!(
-                "{product} is currently disabled on this server."
+            return Err(DomainError::Forbidden(format!(
+                "{} is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.",
+                product_title(product)
             )));
         }
-        if let Some(pid) = project_id {
-            if let Some(project) = self.incidents_store.get_project(pid).await? {
-                if project.disabled_products.contains(product) {
-                    return Err(DomainError::BadData(format!(
-                        "{product} is currently disabled for this project."
-                    )));
-                }
-            }
-        }
         Ok(())
+    }
+}
+
+/// A product's title, as Node's `getProductTitle` gives it, for the products this crate names
+/// by key.
+fn product_title(product: &str) -> &str {
+    match product {
+        "OnCall" => "On-Call",
+        "ScheduledMaintenance" => "Scheduled Maintenance",
+        other => other,
     }
 }

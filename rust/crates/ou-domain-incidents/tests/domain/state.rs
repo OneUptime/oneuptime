@@ -1304,35 +1304,43 @@ async fn teams_and_paging_ladders_are_kept_per_project_and_person() -> TestResul
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_product_turned_off_on_the_server_or_the_project_is_refused() -> TestResult {
+async fn a_product_switched_off_on_the_server_is_refused_as_node_refuses_it() -> TestResult {
     let (domain, store, ..) = in_memory();
     assert_eq!(
         domain.assert_product_enabled(Some(PROJ), "Incidents").await,
         Ok(())
     );
-    let mut project = ProjectRecord::new(PROJ, "Prod");
-    project.disabled_products.insert("Alerts".to_string());
-    store.upsert_project(project).await?;
-    assert_eq!(
-        domain.assert_product_enabled(Some(PROJ), "Incidents").await,
-        Ok(())
-    );
-    assert_eq!(domain.assert_product_enabled(None, "Alerts").await, Ok(()));
+    // ServerProducts.assertProductIsOn: ProductSwitchedOffException, a 403, in
+    // getProductOffMessage's words with the product's title.
+    for (product, title) in [
+        ("OnCall", "On-Call"),
+        ("ScheduledMaintenance", "Scheduled Maintenance"),
+        ("Incidents", "Incidents"),
+    ] {
+        domain
+            .server_disabled_products
+            .write()
+            .insert(product.to_string());
+        let refusal = domain.assert_product_enabled(Some(PROJ), product).await;
+        assert_eq!(
+            refusal,
+            Err(DomainError::Forbidden(format!(
+                "{title} is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+            )))
+        );
+        assert_eq!(
+            refusal.map_err(|e| e.status_code()),
+            Err(StatusCode::FORBIDDEN)
+        );
+    }
+    // A project switches no product off: its product settings only hide one from its
+    // menus, and a hidden product still works.
+    store
+        .upsert_project(ProjectRecord::new(PROJ, "Prod"))
+        .await?;
     assert_eq!(
         domain.assert_product_enabled(Some(PROJ), "Alerts").await,
-        Err(DomainError::BadData(
-            "Alerts is currently disabled for this project.".to_string()
-        ))
-    );
-    domain
-        .server_disabled_products
-        .write()
-        .insert("OnCall".to_string());
-    assert_eq!(
-        domain.assert_product_enabled(None, "OnCall").await,
-        Err(DomainError::BadData(
-            "OnCall is currently disabled on this server.".to_string()
-        ))
+        Ok(())
     );
     Ok(())
 }
