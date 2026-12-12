@@ -6519,6 +6519,9 @@ mod tests {
         assert!(!eval_scalar_cond(Some(&json!("Mon")), &multi));
         let bogus = json!({"_type": "NoSuchOperator", "value": "Mon"});
         assert!(!eval_scalar_cond(Some(&json!("Mon")), &bogus));
+        // An object with no operator is a JSON value, equal only to the same value.
+        assert!(eval_scalar_cond(Some(&json!({"a": 1})), &json!({"a": 1})));
+        assert!(!eval_scalar_cond(Some(&json!("a")), &json!({"a": 1})));
         assert!(scalar_eq(None, &Value::Null));
         assert!(!scalar_eq(None, &json!("x")));
 
@@ -6603,6 +6606,13 @@ mod tests {
         ];
         let swapped = compute_move_in_list(&kept, "x", "y", false, false)?;
         assert_eq!(swapped, order(&[("y", 1), ("x", 2)]));
+        // Without creation to break a tie, the ids do: a before b, then b moved before a.
+        let tied = vec![
+            ("b".to_string(), Some(1), Some("t0".to_string())),
+            ("a".to_string(), Some(1), Some("t1".to_string())),
+        ];
+        let by_id = compute_move_in_list(&tied, "b", "a", false, false)?;
+        assert_eq!(by_id, order(&[("a", 2)]));
 
         // Reads after a write: the writer, or anyone of the project on the table written,
         // read the primary; the project's other tables read the replica.
@@ -6619,6 +6629,10 @@ mod tests {
             router.decide(&colleague, "Monitor", Some(0)),
             ReadReplicaDecision::Replica
         );
+        // A caller of no project and no identity of its own is held to no one's writes.
+        let anyone = InteractionProps::root();
+        let read = router.decide(&anyone, "IncidentFeed", Some(0));
+        assert_eq!(read, ReadReplicaDecision::Replica);
         Ok(())
     }
 
@@ -6656,9 +6670,8 @@ mod tests {
         quiet.ignore_hooks = true;
         let root = InteractionProps::root();
         let id_of = |record: &PgRow| -> Result<Uuid, Box<dyn std::error::Error>> {
-            Ok(Uuid::parse_str(
-                record.get("_id").and_then(Value::as_str).ok_or("no _id")?,
-            )?)
+            let id = record.get("_id").and_then(Value::as_str).ok_or("no _id")?;
+            Ok(Uuid::parse_str(id)?)
         };
         let project = json!({"_id": P1, "name": "Acme"});
         exec.seed_row("Project", row_of(project));
@@ -6771,13 +6784,18 @@ mod tests {
             .await?;
         assert_eq!(grouped.groups.first().map(|g| g.count), Some(3));
 
-        // Failures of a read, an update and a delete: told to the table's hooks, and with
-        // no hooks, or hooks ignored, just answered.
+        // Failures of a create, a read, an update and a delete: told to the table's hooks,
+        // and with no hooks, or hooks ignored, just answered.
         let timeout = || PgDriverErrorInfo {
             code: Some("57014".into()),
             message: "timeout".into(),
             ..PgDriverErrorInfo::default()
         };
+        exec.inject_next_driver_error(timeout());
+        let create = service
+            .create(monitor, row_of(json!({"name": "x"})), &quiet, vec![])
+            .await;
+        assert_eq!(create.err().map(|e| e.http_status()), Some(504));
         for (table, props) in [(monitor, &owner), (label_tbl, &owner), (monitor, &quiet)] {
             exec.inject_next_driver_error(timeout());
             let read = service
