@@ -244,34 +244,47 @@ pub struct SessionFacts {
     pub is_sso_sign_in: bool,
 }
 
-/// Configurable server-wide session length ceilings (`SessionLengths`).
+/// How long a session may go unused when the server sets no idle timeout: 30 days
+/// (`DEFAULT_SESSION_IDLE_TIMEOUT_IN_MINUTES`).
+pub const DEFAULT_SESSION_IDLE_TIMEOUT_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// What one kind of sign-in is held to (`SessionLengthRule`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionLengthRule {
+    /// How long a session lasts from its sign-in, in milliseconds; `None` for no limit.
+    pub length_ms: Option<u64>,
+    /// How long a session may go unused, in milliseconds; `None` for the default
+    /// (`DEFAULT_SESSION_IDLE_TIMEOUT_MS`).
+    pub idle_timeout_ms: Option<u64>,
+}
+
+/// The server's session lengths (`SessionLengths`): a rule for sign-ins that are not SSO and
+/// one for SSO sign-ins, which is a copy of the first unless the server sets SSO's apart
+/// (`toSessionLengths`). The default sets neither: a session may then go 30 days unused.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionLengths {
-    /// Maximum total lifetime for standard sign-ins, in milliseconds.
-    pub max_session_lifetime_ms: Option<u64>,
-    /// Maximum idle time since `last_active_at_ms`, in milliseconds.
-    pub idle_timeout_ms: Option<u64>,
-    /// Maximum total lifetime for SSO sign-ins, in milliseconds.
-    pub sso_max_session_lifetime_ms: Option<u64>,
+    /// For a password, a passkey, Sign in with Microsoft: every sign-in that is not SSO.
+    pub standard: SessionLengthRule,
+    /// For an SSO sign-in.
+    pub sso: SessionLengthRule,
 }
 
 impl SessionLengths {
-    /// Computes the earliest millisecond timestamp at which a session with `facts` ends.
+    /// When a session with `facts` ends under these lengths (`getSessionEnd`): its rule's
+    /// length after its sign-in, or its idle timeout after its last use, whichever is first.
     pub fn session_end_ms(&self, facts: &SessionFacts) -> u64 {
-        let mut end = u64::MAX;
-        let lifetime = if facts.is_sso_sign_in {
-            self.sso_max_session_lifetime_ms
-                .or(self.max_session_lifetime_ms)
+        let rule = if facts.is_sso_sign_in {
+            self.sso
         } else {
-            self.max_session_lifetime_ms
+            self.standard
         };
-        if let Some(lt) = lifetime {
-            end = end.min(facts.signed_in_at_ms.saturating_add(lt));
-        }
-        if let Some(idle) = self.idle_timeout_ms {
-            end = end.min(facts.last_active_at_ms.saturating_add(idle));
-        }
-        end
+        let idle_ends_at = facts.last_active_at_ms.saturating_add(
+            rule.idle_timeout_ms
+                .unwrap_or(DEFAULT_SESSION_IDLE_TIMEOUT_MS),
+        );
+        rule.length_ms.map_or(idle_ends_at, |length| {
+            idle_ends_at.min(facts.signed_in_at_ms.saturating_add(length))
+        })
     }
 }
 
@@ -950,12 +963,11 @@ impl RealtimeSessions {
         false
     }
 
-    /// Re-evaluates all live sockets against updated server `SessionLengths`.
-    /// Returns socket IDs whose session has already ended under the shortened rules.
+    /// Re-evaluates all live sockets against updated server `SessionLengths` (`None`: none
+    /// set, so only the default idle timeout). Returns socket IDs whose session has already
+    /// ended under them.
     pub fn apply_session_lengths(&self, lengths: Option<SessionLengths>) -> Vec<String> {
-        let Some(lengths) = lengths else {
-            return Vec::new();
-        };
+        let lengths = lengths.unwrap_or_default();
         let now = self.clock.now_ms();
         let mut to_end = Vec::new();
 
@@ -1121,17 +1133,14 @@ impl RealtimeJoinAccess {
             return Err(JoinRefusal::AuthenticationRequired);
         }
 
+        // A session that says when it began ends under the server's lengths, the default
+        // idle timeout when none are set; one that does not ends with its token.
         if let Some(facts) = session.session_facts {
-            match self.provider.session_lengths().await {
-                Ok(Some(lengths)) => {
-                    session.expires_at_ms =
-                        session.expires_at_ms.min(lengths.session_end_ms(&facts));
-                    if session.expires_at_ms <= now {
-                        return Err(JoinRefusal::AuthenticationRequired);
-                    }
-                }
-                Ok(None) => {}
-                Err(_) => return Err(JoinRefusal::Failed),
+            let lengths = self.provider.session_lengths().await;
+            let lengths = lengths.map_err(JoinRefusal::failed)?.unwrap_or_default();
+            session.expires_at_ms = session.expires_at_ms.min(lengths.session_end_ms(&facts));
+            if session.expires_at_ms <= now {
+                return Err(JoinRefusal::AuthenticationRequired);
             }
         }
 

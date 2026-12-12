@@ -760,9 +760,14 @@ async fn access_credentials_readers_lru_audience_sessions_and_batcher(
     assert_eq!(sessions.live_count(), 1);
     // Apply idle timeout shorter than elapsed idle -> immediately ends s1
     let evicted = sessions.apply_session_lengths(Some(SessionLengths {
-        max_session_lifetime_ms: None,
-        idle_timeout_ms: Some(30_000),
-        sso_max_session_lifetime_ms: Some(500_000),
+        standard: SessionLengthRule {
+            length_ms: None,
+            idle_timeout_ms: Some(30_000),
+        },
+        sso: SessionLengthRule {
+            length_ms: Some(500_000),
+            idle_timeout_ms: Some(30_000),
+        },
     }));
     assert_eq!(evicted, vec!["s1".to_string()]);
     assert!(sessions.has_ended("s1"));
@@ -1624,10 +1629,13 @@ async fn realtime_edge_cases_in_memory_bus_global_rechecks_and_postmortem_refusa
     let clock = Arc::new(ManualRealtimeClock::new(1_700_000_000_000));
     clock.set_ms(1_700_000_010_000);
     assert_eq!(clock.now_ms(), 1_700_000_010_000);
-    let lengths = SessionLengths {
-        max_session_lifetime_ms: Some(10_000),
+    let standard = SessionLengthRule {
+        length_ms: Some(10_000),
         idle_timeout_ms: None,
-        sso_max_session_lifetime_ms: None,
+    };
+    let lengths = SessionLengths {
+        standard,
+        sso: standard,
     };
     let facts = SessionFacts {
         signed_in_at_ms: 1_700_000_005_000,
@@ -1970,9 +1978,11 @@ async fn realtime_edge_cases_in_memory_bus_global_rechecks_and_postmortem_refusa
         .await?;
     assert!(recv_text(&mut ws_len).await?.contains("Joined"));
     *provider.session_lengths.lock() = Some(SessionLengths {
-        max_session_lifetime_ms: Some(1_000),
-        idle_timeout_ms: None,
-        sso_max_session_lifetime_ms: None,
+        standard: SessionLengthRule {
+            length_ms: Some(1_000),
+            idle_timeout_ms: None,
+        },
+        sso: SessionLengthRule::default(),
     });
     srv.apply_access_change(AccessChange::SessionLengthsChanged)
         .await;
@@ -2098,9 +2108,11 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
     );
     assert!(small_sess
         .apply_session_lengths(Some(SessionLengths {
-            max_session_lifetime_ms: Some(1_000),
-            idle_timeout_ms: None,
-            sso_max_session_lifetime_ms: None,
+            standard: SessionLengthRule {
+                length_ms: Some(1_000),
+                idle_timeout_ms: None,
+            },
+            sso: SessionLengthRule::default(),
         }))
         .is_empty());
     // Trigger LRU eviction in ended (cap=2 -> insert 3 entries)
@@ -2133,9 +2145,11 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
     );
     // session_lengths() clamps session into the past -> AuthenticationRequired
     *provider.session_lengths.lock() = Some(SessionLengths {
-        max_session_lifetime_ms: Some(1_000),
-        idle_timeout_ms: None,
-        sso_max_session_lifetime_ms: None,
+        standard: SessionLengthRule {
+            length_ms: Some(1_000),
+            idle_timeout_ms: None,
+        },
+        sso: SessionLengthRule::default(),
     });
     assert_eq!(
         join_acc
@@ -2880,5 +2894,176 @@ async fn a_subscriber_that_falls_behind_keeps_its_subscription(
     assert_eq!(next, Some(usage_message(peer.node_id())));
     let next = tokio::time::timeout(Duration::from_secs(3), access.recv()).await?;
     assert_eq!(next, Some(AccessChange::SessionLengthsChanged));
+    Ok(())
+}
+
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+fn session_with_facts(now: u64, facts: Option<SessionFacts>) -> RealtimeSocketSession {
+    RealtimeSocketSession {
+        user_id: USER_1.to_string(),
+        is_master_admin: false,
+        session_id: None,
+        issued_at_ms: now,
+        expires_at_ms: now + 10 * 60 * 1000,
+        session_facts: facts,
+    }
+}
+
+#[test]
+fn with_no_session_lengths_a_session_still_ends_thirty_days_after_its_last_use() {
+    // getSessionEnd(facts, null): no rule, so the default idle timeout of 30 days.
+    let clock = Arc::new(ManualRealtimeClock::new(100 * DAY_MS));
+    let now = clock.now_ms();
+    let sessions = RealtimeSessions::with_config(60_000, 3_600_000, 10, clock.clone());
+    let idle_too_long = SessionFacts {
+        signed_in_at_ms: now - 40 * DAY_MS,
+        last_active_at_ms: now - 31 * DAY_MS,
+        is_sso_sign_in: false,
+    };
+    let in_use = SessionFacts {
+        last_active_at_ms: now - DAY_MS,
+        ..idle_too_long
+    };
+    sessions.begin("idle", session_with_facts(now, Some(idle_too_long)));
+    sessions.begin("in-use", session_with_facts(now, Some(in_use)));
+    assert_eq!(
+        sessions.apply_session_lengths(None),
+        vec!["idle".to_string()]
+    );
+    assert!(sessions.has_ended("idle"));
+    assert!(sessions.get_active_session("in-use").is_some());
+}
+
+/// A provider that lets every join in with one session, under fixed session lengths.
+#[derive(Debug)]
+struct FixedSessionProvider {
+    session: RealtimeSocketSession,
+    lengths: Option<SessionLengths>,
+}
+
+#[async_trait]
+impl RealtimeAuthProvider for FixedSessionProvider {
+    async fn authenticate_join(
+        &self,
+        _creds: &HandshakeCredentials,
+        _tenant_id: &str,
+        _model_name: Option<&str>,
+    ) -> Result<HandshakeAuthResult, AuthProviderError> {
+        Ok(HandshakeAuthResult::Allowed {
+            session: self.session.clone(),
+            can_read_model: true,
+        })
+    }
+
+    async fn load_reader(
+        &self,
+        _identity: &RealtimeReaderIdentity,
+        _project_id: &str,
+    ) -> Result<Option<RealtimeReader>, AuthProviderError> {
+        Ok(None)
+    }
+
+    async fn reads_every_record(&self, _reader: &RealtimeReader, _model_name: &str) -> bool {
+        false
+    }
+
+    async fn get_readable_ids(
+        &self,
+        _reader: &RealtimeReader,
+        _model_name: &str,
+        _model_ids: &[String],
+    ) -> Result<Vec<String>, AuthProviderError> {
+        Ok(Vec::new())
+    }
+
+    async fn session_lengths(&self) -> Result<Option<SessionLengths>, AuthProviderError> {
+        Ok(self.lengths)
+    }
+}
+
+#[tokio::test]
+async fn a_join_is_held_to_node_s_session_length_rules() -> Result<(), Box<dyn std::error::Error>> {
+    let clock = Arc::new(ManualRealtimeClock::new(100 * DAY_MS));
+    let now = clock.now_ms();
+    let join = |session: RealtimeSocketSession, lengths: Option<SessionLengths>| {
+        let sessions = Arc::new(RealtimeSessions::with_config(
+            60_000,
+            3_600_000,
+            10,
+            clock.clone(),
+        ));
+        let access = RealtimeJoinAccess::new(
+            Arc::new(FixedSessionProvider { session, lengths }),
+            sessions.clone(),
+        );
+        async move {
+            let outcome = access
+                .authorize_join("s", &HandshakeCredentials::default(), TENANT_1, None)
+                .await;
+            (outcome, sessions.get_active_session("s"))
+        }
+    };
+
+    // No lengths set: idle for 31 days is too long, as getSessionEnd(facts, null) says.
+    let idle = SessionFacts {
+        signed_in_at_ms: now - 40 * DAY_MS,
+        last_active_at_ms: now - 31 * DAY_MS,
+        is_sso_sign_in: false,
+    };
+    let (outcome, _) = join(session_with_facts(now, Some(idle)), None).await;
+    assert_eq!(outcome, JoinOutcome::AuthenticationRequired);
+
+    // A session whose token says nothing of it ends with its token.
+    let (outcome, kept) = join(session_with_facts(now, None), None).await;
+    assert_eq!(outcome, JoinOutcome::Joined);
+    assert_eq!(kept.map(|s| s.expires_at_ms), Some(now + 10 * 60 * 1000));
+
+    // Lengths that end the session after its token leave the token's end; earlier ones win.
+    let recent = SessionFacts {
+        signed_in_at_ms: now - 60_000,
+        last_active_at_ms: now - 1_000,
+        is_sso_sign_in: false,
+    };
+    let rule = |length_ms: Option<u64>, idle_timeout_ms: Option<u64>| SessionLengthRule {
+        length_ms,
+        idle_timeout_ms,
+    };
+    let standard_only = |standard| SessionLengths {
+        standard,
+        sso: SessionLengthRule::default(),
+    };
+    let (_, kept) = join(
+        session_with_facts(now, Some(recent)),
+        Some(standard_only(rule(Some(DAY_MS), None))),
+    )
+    .await;
+    assert_eq!(kept.map(|s| s.expires_at_ms), Some(now + 10 * 60 * 1000));
+    let (outcome, kept) = join(
+        session_with_facts(now, Some(recent)),
+        Some(standard_only(rule(Some(120_000), None))),
+    )
+    .await;
+    assert_eq!(outcome, JoinOutcome::Joined);
+    assert_eq!(kept.map(|s| s.expires_at_ms), Some(now + 60_000));
+
+    // An SSO sign-in follows the SSO rule alone: with no length of its own it has none,
+    // whatever the standard one says, and its own idle timeout applies.
+    let sso = SessionFacts {
+        is_sso_sign_in: true,
+        ..recent
+    };
+    let apart = SessionLengths {
+        standard: rule(Some(30_000), Some(30_000)),
+        sso: rule(None, Some(300_000)),
+    };
+    assert_eq!(apart.session_end_ms(&sso), now - 1_000 + 300_000);
+    assert_eq!(apart.session_end_ms(&recent), now - 60_000 + 30_000);
+    assert_eq!(
+        SessionLengths::default().session_end_ms(&recent),
+        now - 1_000 + DEFAULT_SESSION_IDLE_TIMEOUT_MS
+    );
+    let (outcome, _) = join(session_with_facts(now, Some(sso)), Some(apart)).await;
+    assert_eq!(outcome, JoinOutcome::Joined);
     Ok(())
 }

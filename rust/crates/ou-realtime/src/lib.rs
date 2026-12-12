@@ -13,10 +13,10 @@ pub use access::{
     HandshakeCredentials, ManualRealtimeClock, PostmortemAccess, RealtimeAudience,
     RealtimeAuthProvider, RealtimeClock, RealtimeJoinAccess, RealtimeReader,
     RealtimeReaderIdentity, RealtimeReaders, RealtimeSessions, RealtimeSocketSession, SessionFacts,
-    SessionLengths, SystemRealtimeClock, ACCESS_CHANGES_CHANNEL, AUDIENCE_MAX_RUNNING,
-    AUDIENCE_MAX_RUNNING_PER_PROJECT, MAX_SESSIONS_PER_MESSAGE, READER_CACHE_MAX_ENTRIES,
-    READER_CACHE_TTL_MS, SESSION_ENDED_MEMORY_MS, SESSION_MAX_ENDED_ENTRIES,
-    SESSION_RENEWAL_NOTICE_MS,
+    SessionLengthRule, SessionLengths, SystemRealtimeClock, ACCESS_CHANGES_CHANNEL,
+    AUDIENCE_MAX_RUNNING, AUDIENCE_MAX_RUNNING_PER_PROJECT, DEFAULT_SESSION_IDLE_TIMEOUT_MS,
+    MAX_SESSIONS_PER_MESSAGE, READER_CACHE_MAX_ENTRIES, READER_CACHE_TTL_MS,
+    SESSION_ENDED_MEMORY_MS, SESSION_MAX_ENDED_ENTRIES, SESSION_RENEWAL_NOTICE_MS,
 };
 pub use bus::{
     ActiveRoomRegistry, BatchKey, ClusterMessage, ModelEventBatcher, RealtimeBus,
