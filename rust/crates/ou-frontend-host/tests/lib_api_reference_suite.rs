@@ -801,3 +801,47 @@ fn the_listen_address_is_read_as_nginx_listen_reads_it() -> TestResult {
     }
     Ok(())
 }
+
+/// AcmeChallengeAPI.ts answers a token with its key authorization as Response.sendTextResponse
+/// sends text (plain, nosniff, nothing said about caching), and an unknown one with the
+/// NotFoundException Express's error handler answers in JSON. Each carries the request's id.
+#[tokio::test]
+async fn acme_challenges_are_answered_as_the_app_answers_them() -> TestResult {
+    let (state, app) = ingress(&[])?;
+    state.acme_challenges.set("tok-1", "tok-1.thumbprint");
+    let found = answer(
+        &app,
+        get(
+            "/.well-known/acme-challenge/tok-1",
+            &[("x-request-id", "0123abcd-req")],
+        )?,
+    )
+    .await?;
+    assert_eq!(found.status(), StatusCode::OK);
+    assert_eq!(
+        header_of(&found, "content-type"),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(header_of(&found, "x-content-type-options"), Some("nosniff"));
+    assert_eq!(header_of(&found, "cache-control"), None);
+    assert_eq!(header_of(&found, "x-request-id"), Some("0123abcd-req"));
+    assert_eq!(text_of(found).await?, "tok-1.thumbprint");
+
+    let missing = answer(&app, get("/.well-known/acme-challenge/tok-2", &[])?).await?;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        header_of(&missing, "content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    assert_eq!(header_of(&missing, "cache-control"), None);
+    let id = header_of(&missing, "x-request-id").ok_or("no request id")?;
+    assert!(
+        id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()),
+        "{id}"
+    );
+    assert_eq!(
+        text_of(missing).await?,
+        r#"{"error":"Challenge not found"}"#
+    );
+    Ok(())
+}

@@ -311,6 +311,22 @@ struct RouterContext {
     listener_is_tls: bool,
 }
 
+/// Sets the request's id on `response`, as the App does on every answer.
+fn with_request_id(mut response: Response, req_id: &str) -> Response {
+    // resolve_request_id gives letters, digits and `._:-` alone: always a header value.
+    let headers = response.headers_mut();
+    headers.remove(&HEADER_X_REQUEST_ID);
+    headers.extend(
+        HeaderValue::from_str(req_id)
+            .ok()
+            .map(|value| (HEADER_X_REQUEST_ID.clone(), value)),
+    );
+    response
+}
+
+/// AcmeChallengeAPI.ts: a token's key authorization as Response.sendTextResponse sends text
+/// (plain, nosniff), and an unknown token the NotFoundException Express's error handler answers
+/// in JSON.
 async fn acme_challenge_handler(
     State(ctx): State<Arc<RouterContext>>,
     AxumPath(token): AxumPath<String>,
@@ -321,27 +337,24 @@ async fn acme_challenge_handler(
             .get(&HEADER_X_REQUEST_ID)
             .and_then(|v| v.to_str().ok()),
     );
-    let mut resp = match ctx.state.acme_challenges.get(&token) {
+    let response = match ctx.state.acme_challenges.get(&token) {
         Some(key_auth) => (
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-                (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ],
             key_auth,
         )
             .into_response(),
         None => (
             StatusCode::NOT_FOUND,
-            [(header::CACHE_CONTROL, "no-store")],
-            "Not Found",
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            r#"{"error":"Challenge not found"}"#,
         )
             .into_response(),
     };
-    if let Ok(val) = HeaderValue::from_str(&req_id) {
-        resp.headers_mut().insert(HEADER_X_REQUEST_ID.clone(), val);
-    }
-    resp
+    with_request_id(response, &req_id)
 }
 
 /// nginx's `allow 127.0.0.1; allow ::1; deny all;` goes by the address the connection came
