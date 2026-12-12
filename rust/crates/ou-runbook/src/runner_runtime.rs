@@ -36,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fmt;
 use std::future::Future;
 use std::io::Write as _;
 use std::net::{IpAddr, SocketAddr};
@@ -137,7 +138,7 @@ pub struct RunnerLocalCapabilityOverrides {
 }
 
 /// Complete production Runner configuration loaded from environment variables.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunnerConfig {
     /// Base OneUptime URL (`ONEUPTIME_URL`).
@@ -182,6 +183,29 @@ pub struct RunnerConfig {
 
 fn default_runner_version() -> String {
     "1.0.0".to_string()
+}
+
+/// Its key is a secret: it is not printed.
+impl fmt::Debug for RunnerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunnerConfig")
+            .field("oneuptime_url", &self.oneuptime_url)
+            .field("runner_id", &self.runner_id)
+            .field("concurrency", &self.concurrency)
+            .field("poll_interval_ms", &self.poll_interval_ms)
+            .field("heartbeat_interval_ms", &self.heartbeat_interval_ms)
+            .field("job_heartbeat_interval_ms", &self.job_heartbeat_interval_ms)
+            .field("metrics_port", &self.metrics_port)
+            .field("local_overrides", &self.local_overrides)
+            .field("mcp_stdio_allowlist", &self.mcp_stdio_allowlist)
+            .field("sandbox_mode", &self.sandbox_mode)
+            .field("kubectl_posture", &self.kubectl_posture)
+            .field("is_global_runner", &self.is_global_runner)
+            .field("is_kubernetes_agent_mode", &self.is_kubernetes_agent_mode)
+            .field("cluster_identifier", &self.cluster_identifier)
+            .field("runner_version", &self.runner_version)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RunnerConfig {
@@ -512,7 +536,7 @@ fn parse_u16_env(env: &EnvSource, key: &str, default: u16) -> u16 {
 // ============================================================================
 
 /// A job payload received from `POST /runner-ingest/claim-next-job`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaimedRunnerJob {
     /// Unique job ID.
@@ -554,6 +578,24 @@ pub struct ClaimedRunnerJob {
 
 fn default_origin_runbook() -> RunnerJobOrigin {
     RunnerJobOrigin::Runbook
+}
+
+/// What the step runs and is handed (its script, payload, credential, inputs
+/// and the secrets' values) can hold secrets: only what names the job is
+/// printed.
+impl fmt::Debug for ClaimedRunnerJob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClaimedRunnerJob")
+            .field("job_id", &self.job_id)
+            .field("runbook_execution_id", &self.runbook_execution_id)
+            .field("origin", &self.origin)
+            .field("step_id", &self.step_id)
+            .field("step_type", &self.step_type)
+            .field("trigger", &self.trigger)
+            .field("timeout_in_ms", &self.timeout_in_ms)
+            .field("lease_expires_at", &self.lease_expires_at)
+            .finish_non_exhaustive()
+    }
 }
 
 fn default_job_timeout_ms() -> u64 {
@@ -668,7 +710,7 @@ fn retry_after_from(body: &Value, header: Option<&str>) -> Option<Duration> {
 }
 
 /// HTTP client talking to `/runner-ingest/*` with same-server redirect protection.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RunnerIngestClient {
     base_url: Url,
     runner_id: Uuid,
@@ -676,6 +718,16 @@ pub struct RunnerIngestClient {
     http: reqwest::Client,
     result_base_delay_ms: u64,
     result_max_delay_ms: u64,
+}
+
+/// Its key is a secret: it is not printed.
+impl fmt::Debug for RunnerIngestClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunnerIngestClient")
+            .field("base_url", &self.base_url.as_str())
+            .field("runner_id", &self.runner_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RunnerIngestClient {
@@ -1463,7 +1515,6 @@ fn hide_step_secrets(text: &str, secret_values: &[String], credentials: &[String
 }
 
 /// Step execution context passed to `RunnerStepExecutor`.
-#[derive(Debug)]
 pub struct RunnerStepExecutor {
     /// Runner config (posture, allowlists, mode flags).
     pub config: RunnerConfig,
@@ -1488,6 +1539,21 @@ pub struct RunnerStepExecutor {
     /// What OneUptime last told the Runner (its grants, whether it is
     /// global), shared with the loop that hears it.
     pub standing: Arc<RunnerStanding>,
+}
+
+/// The Runner's key, and the environment a Bash step is handed, are secrets:
+/// neither is printed.
+impl fmt::Debug for RunnerStepExecutor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunnerStepExecutor")
+            .field("config", &self.config)
+            .field("kubectl_binary", &self.kubectl_binary)
+            .field("service_account_dir", &self.service_account_dir)
+            .field("work_dir", &self.work_dir)
+            .field("mcp_ssrf_policy", &self.mcp_ssrf_policy)
+            .field("standing", &self.standing)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RunnerStepExecutor {

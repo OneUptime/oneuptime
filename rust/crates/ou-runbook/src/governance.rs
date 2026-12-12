@@ -11,6 +11,7 @@ use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fmt;
 use std::sync::LazyLock;
 use thiserror::Error;
 use uuid::Uuid;
@@ -1405,11 +1406,20 @@ fn redact_url_credential(found: &str) -> String {
 }
 
 /// Stateful per-run secret redactor for Runners and `InHouseCodeAgent`.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct SecretRedactor {
     /// Registered values and their labels, in the order first registered.
     registered: RwLock<Vec<(String, String)>>,
     runner_key: RwLock<Option<String>>,
+}
+
+/// What it redacts is secret: only how many values it holds is printed.
+impl fmt::Debug for SecretRedactor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecretRedactor")
+            .field("registered", &self.registered.read().len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl SecretRedactor {

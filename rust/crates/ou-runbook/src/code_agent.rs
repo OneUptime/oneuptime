@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::fs;
 use std::future::Future;
 use std::path::{Component, Path, PathBuf};
@@ -260,12 +261,22 @@ pub const MAX_FOLLOWED_REDIRECTS: usize = 21;
 ///
 /// Uses same-server-only redirect policy and attaches `{ aiAgentId, aiAgentKey, runnerCodeFixCapabilities }`
 /// to every request. NEVER holds LLM provider API keys.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CodeFixBackendClient {
     base_url: Url,
     agent_id: String,
     agent_key: String,
     http: reqwest::Client,
+}
+
+/// Its key is a secret: it is not printed.
+impl fmt::Debug for CodeFixBackendClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodeFixBackendClient")
+            .field("base_url", &self.base_url.as_str())
+            .field("agent_id", &self.agent_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl CodeFixBackendClient {
