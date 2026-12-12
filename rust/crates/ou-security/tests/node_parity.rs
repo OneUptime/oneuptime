@@ -1116,3 +1116,31 @@ async fn a_body_is_inflated_when_its_encoding_includes_gzip_as_node_reads_it() -
     }
     Ok(())
 }
+
+/// Node's HTTP parser keeps a request's first `Content-Type` and drops the
+/// rest, so `SameOriginRequest.isJsonContentType` reads only the first.
+#[test]
+fn only_the_first_content_type_is_read_as_node_keeps_it() -> TestResult {
+    use axum::http::{HeaderMap, HeaderValue};
+    let headers = |values: &[&'static str]| {
+        let mut map = HeaderMap::new();
+        for value in values {
+            map.append("content-type", HeaderValue::from_static(value));
+        }
+        map
+    };
+    assert!(SameOriginRequest::is_json_content_type(&headers(&[
+        "application/json",
+        "text/plain",
+    ])));
+    assert!(SameOriginRequest::is_json_content_type(&headers(&[
+        " Application/JSON ; charset=utf-8",
+        "application/json",
+    ])));
+    assert!(!SameOriginRequest::is_json_content_type(&headers(&[
+        "text/plain",
+        "application/json",
+    ])));
+    assert!(!SameOriginRequest::is_json_content_type(&headers(&[])));
+    Ok(())
+}

@@ -1146,15 +1146,16 @@ impl SameOriginRequest {
 
     /// Returns `true` iff `Content-Type` has media type `"application/json"` (with or
     /// without parameters such as `; charset=utf-8`).
+    ///
+    /// Node's HTTP parser keeps the first `Content-Type` a request sends and
+    /// drops the rest, so `isJsonContentType` reads only that one.
     pub fn is_json_content_type(headers: &HeaderMap) -> bool {
-        let raw = joined_header_value(headers, "content-type");
-        let media = raw
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        media == "application/json"
+        let first = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("");
+        let media = first.split(';').next().unwrap_or("").trim();
+        media.eq_ignore_ascii_case("application/json")
     }
 }
 
