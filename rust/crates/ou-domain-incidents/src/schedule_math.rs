@@ -14,7 +14,6 @@
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Default pre-window simulation cap (5,000,000 periods).
@@ -474,40 +473,93 @@ pub struct ScheduleLayersState {
 pub struct ScheduleLayersSaveUtil;
 
 impl ScheduleLayersSaveUtil {
-    /// Computes a deterministic SHA-256 hex version token over sorted layers & layer users.
+    /// The version of a schedule's layers and the people in them, exactly as Node's
+    /// `ScheduleLayersSaveUtil.getVersion` (Types/OnCallDutyPolicy/ScheduleLayersSave.ts)
+    /// writes it: the dashboard and Terraform send back the version Node gave them, and
+    /// a save is refused unless it is this string.
+    ///
+    /// `1-<layers>-<rows>-<cyrb53(text, 0)>-<cyrb53(text, 7919)>`, the hashes in base 36,
+    /// over the text `id:order` of each layer (by order, then id), `|`, then
+    /// `layerId:order:id:userId` of each row (the order padded to ten places with `0`),
+    /// sorted as text. Every id is read trimmed and lower-cased, as JavaScript does.
     pub fn get_version(state: &ScheduleLayersState) -> String {
-        let mut layers = state.layers.clone();
-        layers.sort_by(|a, b| a.order.cmp(&b.order).then(a.id.cmp(&b.id)));
-        let mut layer_users = state.layer_users.clone();
-        layer_users.sort_by(|a, b| {
-            a.layer_id
-                .cmp(&b.layer_id)
-                .then(a.order.cmp(&b.order))
-                .then(a.user_id.cmp(&b.user_id))
-                .then(a.id.cmp(&b.id))
-        });
+        let mut layers: Vec<(i32, String)> = state
+            .layers
+            .iter()
+            .map(|layer| (layer.order, normalize_id(&layer.id)))
+            .collect();
+        layers.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| compare_text(&a.1, &b.1)));
+        let layers: Vec<String> = layers
+            .into_iter()
+            .map(|(order, id)| format!("{id}:{order}"))
+            .collect();
 
-        let mut hasher = Sha256::new();
-        for l in &layers {
-            hasher.update(b"L:");
-            hasher.update(l.id.as_bytes());
-            hasher.update(b":");
-            hasher.update(l.order.to_string().as_bytes());
-            hasher.update(b"\n");
-        }
-        for u in &layer_users {
-            hasher.update(b"U:");
-            hasher.update(u.id.as_bytes());
-            hasher.update(b":");
-            hasher.update(u.layer_id.as_bytes());
-            hasher.update(b":");
-            hasher.update(u.user_id.as_bytes());
-            hasher.update(b":");
-            hasher.update(u.order.to_string().as_bytes());
-            hasher.update(b"\n");
-        }
-        hex::encode(hasher.finalize())
+        let mut rows: Vec<String> = state
+            .layer_users
+            .iter()
+            .map(|row| {
+                format!(
+                    "{}:{:0>10}:{}:{}",
+                    normalize_id(&row.layer_id),
+                    row.order,
+                    normalize_id(&row.id),
+                    normalize_id(&row.user_id)
+                )
+            })
+            .collect();
+        rows.sort_by(|a, b| compare_text(a, b));
+
+        let text = format!("{}|{}", layers.join(","), rows.join(","));
+        format!(
+            "1-{}-{}-{}-{}",
+            state.layers.len(),
+            state.layer_users.len(),
+            to_base36(cyrb53(&text, 0)),
+            to_base36(cyrb53(&text, 7919))
+        )
     }
+}
+
+/// An id as `normalizeId` reads it: `String.prototype.trim` (which trims a byte-order
+/// mark but not U+0085, unlike `str::trim`), then lower-cased.
+fn normalize_id(id: &str) -> String {
+    id.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+        .to_lowercase()
+}
+
+/// Two texts compared as JavaScript's `<` compares them: by UTF-16 code unit.
+fn compare_text(a: &str, b: &str) -> std::cmp::Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}
+
+/// cyrb53 (public domain, bryc) over the UTF-16 code units of `text`, as `hash53` in
+/// ScheduleLayersSave.ts works it out with `Math.imul` and `>>>`.
+fn cyrb53(text: &str, seed: u32) -> u64 {
+    let mut h1: u32 = 0xdead_beef ^ seed;
+    let mut h2: u32 = 0x41c6_ce57 ^ seed;
+    for code in text.encode_utf16() {
+        let code = u32::from(code);
+        h1 = (h1 ^ code).wrapping_mul(2_654_435_761);
+        h2 = (h2 ^ code).wrapping_mul(1_597_334_677);
+    }
+    h1 = (h1 ^ (h1 >> 16)).wrapping_mul(2_246_822_507);
+    h1 ^= (h2 ^ (h2 >> 13)).wrapping_mul(3_266_489_909);
+    h2 = (h2 ^ (h2 >> 16)).wrapping_mul(2_246_822_507);
+    h2 ^= (h1 ^ (h1 >> 13)).wrapping_mul(3_266_489_909);
+    4_294_967_296 * u64::from(2_097_151 & h2) + u64::from(h1)
+}
+
+/// A whole number in base 36, as `Number.prototype.toString(36)` writes it.
+fn to_base36(mut value: u64) -> String {
+    let mut digits = Vec::new();
+    loop {
+        digits.push(std::char::from_digit((value % 36) as u32, 36).unwrap_or('0'));
+        value /= 36;
+        if value == 0 {
+            break;
+        }
+    }
+    digits.iter().rev().collect()
 }
 
 /// Parses an optional IANA timezone name, defaulting to `Tz::UTC`.
