@@ -1983,6 +1983,10 @@ pub struct AgentLoopDetector {
     failure_counts: HashMap<String, usize>,
     rounds_without_progress: usize,
     nudged_this_streak: bool,
+    // A call failed the same way REPEATED_FAILURE_LIMIT times: the run is stuck, whatever
+    // it learns after, so every round with calls stops it from then on (Node's
+    // `repeatedFailure`).
+    repeated_failure: bool,
     stop_reason: Option<String>,
 }
 
@@ -2017,14 +2021,18 @@ impl AgentLoopDetector {
             if call.is_error {
                 let count = self.failure_counts.entry(key).or_insert(0);
                 *count += 1;
-                if *count >= REPEATED_FAILURE_LIMIT {
+                if *count >= REPEATED_FAILURE_LIMIT && !self.repeated_failure {
+                    self.repeated_failure = true;
                     self.stop_reason = Some(format!(
                         "tool `{}` failed identically {} times",
                         call.name, *count
                     ));
-                    return AgentLoopVerdict::Stop;
                 }
             }
+        }
+
+        if self.repeated_failure {
+            return AgentLoopVerdict::Stop;
         }
 
         if made_progress {
