@@ -1,0 +1,1457 @@
+use std::io::Write;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::body::Body;
+use base64::Engine;
+use bytes::Bytes;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use http::{Method, Request, StatusCode};
+use http_body_util::{BodyExt, Full};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use ou_db_ch::{IngestBuffer, WalConfig};
+use ou_telemetry::auth::{
+    BudgetLimits, BudgetSignal, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
+    InMemoryRpmLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
+    TelemetryIngestionSwitch, HEADER_ONEUPTIME_TOKEN, RETRY_INFO_TYPE_URL,
+};
+use ou_telemetry::decompress::build_raw_zstd_frame;
+use ou_telemetry::otlp_codec::{
+    encode_logs_protobuf, encode_metrics_protobuf, encode_profiles_protobuf,
+    encode_traces_protobuf, AnyValue, KeyValue, NumberDataPoint, NumberValue, OtlpLogRecord,
+    OtlpLogsRequest, OtlpMetric, OtlpMetricData, OtlpMetricsRequest, OtlpProfile,
+    OtlpProfileSample, OtlpProfilesRequest, OtlpResource, OtlpSpan, OtlpSpanEvent,
+    OtlpTracesRequest, ProfileFunction, ProfileLine, ProfileLocation, ProfileStack,
+    ProfileValueType, ProfilesDictionary, ProtoReader, ResourceLogs, ResourceMetrics,
+    ResourceProfiles, ResourceSpans, ScopeLogs, ScopeMetrics, ScopeProfiles, ScopeSpans,
+};
+use ou_telemetry::otlp_grpc::{
+    decode_grpc_frame, encode_grpc_frame, signal_for_grpc_path, spawn_otlp_grpc_server,
+    GRPC_PATH_LOGS, GRPC_PATH_METRICS, GRPC_PATH_PROFILES, GRPC_PATH_TRACES,
+    GRPC_STATUS_INVALID_ARGUMENT, GRPC_STATUS_OK, GRPC_STATUS_PERMISSION_DENIED,
+    GRPC_STATUS_RESOURCE_EXHAUSTED, GRPC_STATUS_UNAUTHENTICATED, GRPC_STATUS_UNAVAILABLE,
+    GRPC_STATUS_UNIMPLEMENTED,
+};
+use ou_telemetry::otlp_http::{
+    build_otlp_http_router, InMemoryPipelineConfigProvider, OtlpIngestService,
+    ProjectPipelineConfig,
+};
+use ou_telemetry::pipelines::{
+    InMemoryScrubRuleStore, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
+};
+use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
+use tokio::net::TcpStream;
+use tower::ServiceExt;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+struct TestHarness {
+    _dir: tempfile::TempDir,
+    switch: Arc<TelemetryIngestionSwitch>,
+    _keys: Arc<InMemoryKeyStore>,
+    _rpm: Arc<InMemoryRpmLimiter>,
+    shedder: Arc<InMemoryQueueShedder>,
+    budget: Arc<InMemoryBudgetGate>,
+    scrub_store: Arc<InMemoryScrubRuleStore>,
+    pipeline_cfg: Arc<InMemoryPipelineConfigProvider>,
+    wal: Arc<WalBatchWriter>,
+    service: Arc<OtlpIngestService>,
+}
+
+impl TestHarness {
+    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let mut wal_cfg = WalBatcherConfig::new(WalConfig::new(dir.path().join("wal")));
+        wal_cfg.max_batch_rows = 1; // flush immediately to WAL so tests can verify durability!
+        let wal = Arc::new(WalBatchWriter::open(wal_cfg)?);
+        let switch = Arc::new(TelemetryIngestionSwitch::new(false));
+        let keys = Arc::new(InMemoryKeyStore::new());
+        let rpm = Arc::new(InMemoryRpmLimiter::new());
+        let shedder = Arc::new(InMemoryQueueShedder::new());
+        let budget = Arc::new(InMemoryBudgetGate::new());
+        let scrub_store = Arc::new(InMemoryScrubRuleStore::new());
+        let pipeline_cfg = Arc::new(InMemoryPipelineConfigProvider::new());
+
+        keys.insert_policy(
+            "srv-token",
+            TelemetryIngestionKeyPolicy {
+                project_id: "proj-1".into(),
+                ingestion_key_id: "key-srv".into(),
+                key_type: TelemetryIngestionKeyType::Server,
+                is_enabled: true,
+                expires_at: None,
+                allowed_origins: vec![],
+                pinned_service_name: None,
+                requests_per_minute_limit: None,
+            },
+        );
+        keys.insert_policy(
+            "browser-token",
+            TelemetryIngestionKeyPolicy {
+                project_id: "proj-1".into(),
+                ingestion_key_id: "key-browser".into(),
+                key_type: TelemetryIngestionKeyType::Browser,
+                is_enabled: true,
+                expires_at: None,
+                allowed_origins: vec!["https://app.example.com".into()],
+                pinned_service_name: None,
+                requests_per_minute_limit: None,
+            },
+        );
+        keys.insert_policy(
+            "mobile-token",
+            TelemetryIngestionKeyPolicy {
+                project_id: "proj-1".into(),
+                ingestion_key_id: "key-mobile".into(),
+                key_type: TelemetryIngestionKeyType::Mobile,
+                is_enabled: true,
+                expires_at: None,
+                allowed_origins: vec![],
+                pinned_service_name: None,
+                requests_per_minute_limit: None,
+            },
+        );
+
+        let service = Arc::new(OtlpIngestService {
+            switch: Arc::clone(&switch),
+            key_lookup: Arc::clone(&keys) as _,
+            rpm_limiter: Arc::clone(&rpm) as _,
+            shedder: Arc::clone(&shedder) as _,
+            budget_gate: Arc::clone(&budget) as _,
+            scrub_store: Arc::clone(&scrub_store) as _,
+            pipeline_config: Arc::clone(&pipeline_cfg) as _,
+            wal_writer: Arc::clone(&wal),
+            encryption_secret: "test-secret".into(),
+            max_wire_bytes: 1024 * 1024,
+            max_decompressed_bytes: 2 * 1024 * 1024,
+        });
+
+        Ok(Self {
+            _dir: dir,
+            switch,
+            _keys: keys,
+            _rpm: rpm,
+            shedder,
+            budget,
+            scrub_store,
+            pipeline_cfg,
+            wal,
+            service,
+        })
+    }
+}
+
+fn sample_logs_pb() -> Vec<u8> {
+    encode_logs_protobuf(&OtlpLogsRequest {
+        resource_logs: vec![ResourceLogs {
+            resource: Some(OtlpResource {
+                attributes: vec![KeyValue {
+                    key: "service.name".into(),
+                    value: AnyValue::String("api".into()),
+                }],
+                dropped_attributes_count: 0,
+            }),
+            scope_logs: vec![ScopeLogs {
+                scope: None,
+                log_records: vec![OtlpLogRecord {
+                    time_unix_nano: 1_700_000_000_000_000_000,
+                    observed_time_unix_nano: 0,
+                    severity_number: 17,
+                    severity_text: "ERROR".into(),
+                    body: Some(AnyValue::String(
+                        "Failed for alice@example.com\n    at f (/app/src/a.ts:1:1)".into(),
+                    )),
+                    attributes: vec![
+                        KeyValue {
+                            key: "exception.type".into(),
+                            value: AnyValue::String("AppError".into()),
+                        },
+                        KeyValue {
+                            key: "exception.message".into(),
+                            value: AnyValue::String("Failed for alice@example.com".into()),
+                        },
+                    ],
+                    dropped_attributes_count: 0,
+                    flags: 0,
+                    trace_id: "aa".repeat(16),
+                    span_id: "bb".repeat(8),
+                    event_name: String::new(),
+                }],
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        }],
+    })
+}
+
+fn sample_traces_pb() -> Vec<u8> {
+    encode_traces_protobuf(&OtlpTracesRequest {
+        resource_spans: vec![ResourceSpans {
+            resource: Some(OtlpResource {
+                attributes: vec![KeyValue {
+                    key: "service.name".into(),
+                    value: AnyValue::String("checkout".into()),
+                }],
+                dropped_attributes_count: 0,
+            }),
+            scope_spans: vec![ScopeSpans {
+                scope: None,
+                spans: vec![OtlpSpan {
+                    trace_id: "11".repeat(16),
+                    span_id: "22".repeat(8),
+                    trace_state: String::new(),
+                    parent_span_id: String::new(),
+                    flags: 0,
+                    name: "POST /pay".into(),
+                    kind: 2,
+                    start_time_unix_nano: 100,
+                    end_time_unix_nano: 200,
+                    attributes: vec![KeyValue {
+                        key: "db.system.name".into(),
+                        value: AnyValue::String("postgresql".into()),
+                    }],
+                    dropped_attributes_count: 0,
+                    events: vec![OtlpSpanEvent {
+                        time_unix_nano: 150,
+                        name: "exception".into(),
+                        attributes: vec![KeyValue {
+                            key: "exception.type".into(),
+                            value: AnyValue::String("SqlError".into()),
+                        }],
+                        dropped_attributes_count: 0,
+                    }],
+                    links: vec![],
+                    status_code: 2,
+                    status_message: "err".into(),
+                }],
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        }],
+    })
+}
+
+fn sample_metrics_pb() -> Vec<u8> {
+    encode_metrics_protobuf(&OtlpMetricsRequest {
+        resource_metrics: vec![ResourceMetrics {
+            resource: Some(OtlpResource {
+                attributes: vec![KeyValue {
+                    key: "service.name".into(),
+                    value: AnyValue::String("worker".into()),
+                }],
+                dropped_attributes_count: 0,
+            }),
+            scope_metrics: vec![ScopeMetrics {
+                scope: None,
+                metrics: vec![OtlpMetric {
+                    name: "jobs.processed".into(),
+                    description: String::new(),
+                    unit: "1".into(),
+                    data: OtlpMetricData::Sum {
+                        data_points: vec![NumberDataPoint {
+                            attributes: vec![],
+                            start_time_unix_nano: 10,
+                            time_unix_nano: 20,
+                            value: Some(NumberValue::Int(5)),
+                            exemplars: vec![],
+                            flags: 0,
+                        }],
+                        aggregation_temporality: 2,
+                        is_monotonic: true,
+                    },
+                }],
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        }],
+    })
+}
+
+fn sample_profiles_pb() -> Vec<u8> {
+    encode_profiles_protobuf(&OtlpProfilesRequest {
+        dictionary: ProfilesDictionary {
+            string_table: vec![
+                String::new(),
+                "cpu".into(),
+                "ns".into(),
+                "run".into(),
+                "src/lib.rs".into(),
+            ],
+            mapping_table: vec![],
+            function_table: vec![ProfileFunction {
+                name_strindex: 3,
+                system_name_strindex: 3,
+                filename_strindex: 4,
+                start_line: 1,
+            }],
+            location_table: vec![ProfileLocation {
+                mapping_index: 0,
+                address: 0,
+                lines: vec![ProfileLine {
+                    function_index: 0,
+                    line: 10,
+                    column: 1,
+                }],
+                attribute_indices: vec![],
+            }],
+            link_table: vec![],
+            attribute_table: vec![],
+            stack_table: vec![ProfileStack {
+                location_indices: vec![0],
+            }],
+        },
+        resource_profiles: vec![ResourceProfiles {
+            resource: Some(OtlpResource {
+                attributes: vec![KeyValue {
+                    key: "service.name".into(),
+                    value: AnyValue::String("profiler".into()),
+                }],
+                dropped_attributes_count: 0,
+            }),
+            scope_profiles: vec![ScopeProfiles {
+                scope: None,
+                profiles: vec![OtlpProfile {
+                    sample_type: Some(ProfileValueType {
+                        type_strindex: 1,
+                        unit_strindex: 2,
+                    }),
+                    samples: vec![OtlpProfileSample {
+                        stack_index: 0,
+                        attribute_indices: vec![],
+                        link_index: 0,
+                        values: vec![100],
+                        timestamps_unix_nano: vec![1000],
+                    }],
+                    time_unix_nano: 1000,
+                    duration_nano: 100,
+                    period_type: None,
+                    period: 0,
+                    profile_id: "aa".repeat(16),
+                    dropped_attributes_count: 0,
+                    original_payload_format: "pprof".into(),
+                    attribute_indices: vec![],
+                }],
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        }],
+    })
+}
+
+async fn send_h2_grpc(
+    addr: SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> Result<(StatusCode, http::HeaderMap, http::HeaderMap, Bytes), Box<dyn std::error::Error>> {
+    let stream = TcpStream::connect(addr).await?;
+    let io = TokioIo::new(stream);
+    let (mut sender, conn) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), io).await?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let mut builder = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{addr}{path}"))
+        .header("content-type", "application/grpc")
+        .header("te", "trailers");
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
+    }
+    let req = builder.body(Full::new(Bytes::from(body)))?;
+    let resp = sender.send_request(req).await?;
+    let status = resp.status();
+    let resp_headers = resp.headers().clone();
+    let collected = resp.into_body().collect().await?;
+    let trailers = collected.trailers().cloned().unwrap_or_default();
+    let bytes = collected.to_bytes();
+    Ok((status, resp_headers, trailers, bytes))
+}
+
+#[tokio::test]
+async fn otlp_http_all_signals_prefixes_encodings_and_error_codes() -> TestResult {
+    let h = TestHarness::new()?;
+    h.scrub_store.set_log_rules(
+        "proj-1",
+        vec![ScrubRule {
+            id: "r1".into(),
+            name: "email".into(),
+            pattern_type: ScrubPatternType::Email,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 1,
+        }],
+    );
+    h.pipeline_cfg
+        .set_config("proj-1", ProjectPipelineConfig::default());
+
+    let app = build_otlp_http_router(Arc::clone(&h.service));
+
+    // 1. Both `/` and `/telemetry` prefixes work for all 4 signals + /validate
+    // Logs via `/otlp/v1/logs` with gzip + protobuf
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(&sample_logs_pb())?;
+    let gz_logs = gz.finish()?;
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/x-protobuf")
+                .header("content-encoding", "gzip")
+                .body(Body::from(gz_logs))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Traces via `/telemetry/otlp/v1/traces` with zstd + protobuf
+    let zstd_traces = build_raw_zstd_frame(&sample_traces_pb(), Some(16));
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/telemetry/otlp/v1/traces")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/x-protobuf")
+                .header("content-encoding", "zstd")
+                .body(Body::from(zstd_traces))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Metrics via `/telemetry/otlp/v1/metrics`
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/telemetry/otlp/v1/metrics")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(sample_metrics_pb()))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Profiles via `/otlp/v1/profiles`
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/profiles")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(sample_profiles_pb()))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Verify rows landed in WAL (logs + log exception + scrub count + traces + span exception + metrics + profile + sample + stack!)
+    let pending = h.wal.wal().read_pending().await?;
+    assert!(pending.iter().any(|r| r.table == "LogItemV3"));
+    assert!(pending.iter().any(|r| r.table == "SpanItemV3"));
+    assert!(pending.iter().any(|r| r.table == "MetricItemV3"));
+    assert!(pending.iter().any(|r| r.table == "ProfileItemV3"));
+    assert!(pending.iter().any(|r| r.table == "ExceptionItemV3"));
+
+    // 2. GET /otlp/v1/validate and /telemetry/otlp/v1/validate
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/telemetry/otlp/v1/validate")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 3. Unsupported Content-Encoding -> 415 + Accept-Encoding header
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-encoding", "br")
+                .body(Body::from("{}"))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert!(resp.headers().contains_key("accept-encoding"));
+
+    // 4. Oversized wire body -> 413
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-length", (2 * 1024 * 1024).to_string())
+                .body(Body::from("{}"))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 5. Invalid JSON payload -> 400
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/json")
+                .body(Body::from("{invalid-json"))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // 6. Fail-closed scrub store failure -> 503 + Retry-After: 5
+    h.scrub_store.set_unreadable("proj-1", true);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(sample_logs_pb()))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        resp.headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+    h.scrub_store.set_unreadable("proj-1", false);
+
+    // 7. Budget rate-limit -> 429 + Retry-After
+    h.budget.set_project_total_limits(
+        "proj-1",
+        BudgetLimits {
+            daily_bytes: None,
+            rate_bytes_per_sec: Some(1),
+        },
+    );
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(sample_logs_pb()))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(resp.headers().contains_key("retry-after"));
+
+    // 8. TelemetryIngestionDisabled switch short-circuits -> 200 {}
+    h.switch.set_disabled(true);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .body(Body::from("anything"))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    h.switch.set_disabled(false);
+
+    // Missing token -> 401
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .body(Body::from("{}"))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn otlp_grpc_real_http2_server_all_4_signals_and_status_codes() -> TestResult {
+    let h = TestHarness::new()?;
+    let handle = spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&h.service)).await?;
+    let addr = handle.local_addr;
+
+    assert_eq!(
+        signal_for_grpc_path(GRPC_PATH_TRACES),
+        Some(BudgetSignal::Traces)
+    );
+    assert_eq!(
+        signal_for_grpc_path(GRPC_PATH_LOGS),
+        Some(BudgetSignal::Logs)
+    );
+    assert_eq!(
+        signal_for_grpc_path(GRPC_PATH_METRICS),
+        Some(BudgetSignal::Metrics)
+    );
+    assert_eq!(
+        signal_for_grpc_path(GRPC_PATH_PROFILES),
+        Some(BudgetSignal::Profiles)
+    );
+    assert_eq!(signal_for_grpc_path("/unknown/Method"), None);
+
+    // Frame codec edge cases
+    assert!(decode_grpc_frame(&[0, 0, 0], 100).is_err());
+    assert!(decode_grpc_frame(&[2, 0, 0, 0, 0], 100).is_err());
+    assert!(decode_grpc_frame(&[0, 0, 0, 0, 10, 1, 2], 100).is_err());
+    assert!(decode_grpc_frame(&encode_grpc_frame(&[0u8; 20], false), 10).is_err());
+
+    // 1. All 4 Export RPCs succeed with GRPC_STATUS_OK (0)!
+    for (path, payload) in [
+        (GRPC_PATH_TRACES, sample_traces_pb()),
+        (GRPC_PATH_LOGS, sample_logs_pb()),
+        (GRPC_PATH_METRICS, sample_metrics_pb()),
+        (GRPC_PATH_PROFILES, sample_profiles_pb()),
+    ] {
+        let frame = encode_grpc_frame(&payload, false);
+        let (st, _hdrs, trailers, body) =
+            send_h2_grpc(addr, path, &[(HEADER_ONEUPTIME_TOKEN, "srv-token")], frame).await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            trailers.get("grpc-status").and_then(|v| v.to_str().ok()),
+            Some(GRPC_STATUS_OK.to_string().as_str())
+        );
+        // Empty 5-byte gRPC response frame
+        assert_eq!(body.as_ref(), &[0, 0, 0, 0, 0]);
+    }
+
+    // 2. Compressed gRPC frame (`grpc-encoding: gzip`) succeeds!
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(&sample_logs_pb())?;
+    let gz_frame = encode_grpc_frame(&gz.finish()?, true);
+    let (_st, _hdrs, trailers, _body) = send_h2_grpc(
+        addr,
+        GRPC_PATH_LOGS,
+        &[
+            (HEADER_ONEUPTIME_TOKEN, "srv-token"),
+            ("grpc-encoding", "gzip"),
+        ],
+        gz_frame,
+    )
+    .await?;
+    assert_eq!(
+        trailers.get("grpc-status").and_then(|v| v.to_str().ok()),
+        Some("0")
+    );
+
+    // 3. Unknown method -> UNIMPLEMENTED (12)
+    let (_st, hdrs, trailers, _) = send_h2_grpc(
+        addr,
+        "/opentelemetry.proto.collector.unknown.v1.Service/Export",
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        encode_grpc_frame(&[], false),
+    )
+    .await?;
+    let code = trailers
+        .get("grpc-status")
+        .or_else(|| hdrs.get("grpc-status"))
+        .and_then(|v| v.to_str().ok());
+    assert_eq!(code, Some(GRPC_STATUS_UNIMPLEMENTED.to_string().as_str()));
+
+    // 4. Missing token -> UNAUTHENTICATED (16)
+    let (_st, hdrs, trailers, _) = send_h2_grpc(
+        addr,
+        GRPC_PATH_LOGS,
+        &[],
+        encode_grpc_frame(&sample_logs_pb(), false),
+    )
+    .await?;
+    let code = trailers
+        .get("grpc-status")
+        .or_else(|| hdrs.get("grpc-status"))
+        .and_then(|v| v.to_str().ok());
+    assert_eq!(code, Some(GRPC_STATUS_UNAUTHENTICATED.to_string().as_str()));
+
+    // 5. Browser & Mobile keys REJECTED on gRPC with PERMISSION_DENIED (7)!
+    for pub_tok in ["browser-token", "mobile-token"] {
+        let (_st, hdrs, trailers, _) = send_h2_grpc(
+            addr,
+            GRPC_PATH_LOGS,
+            &[(HEADER_ONEUPTIME_TOKEN, pub_tok)],
+            encode_grpc_frame(&sample_logs_pb(), false),
+        )
+        .await?;
+        let code = trailers
+            .get("grpc-status")
+            .or_else(|| hdrs.get("grpc-status"))
+            .and_then(|v| v.to_str().ok());
+        assert_eq!(
+            code,
+            Some(GRPC_STATUS_PERMISSION_DENIED.to_string().as_str())
+        );
+    }
+
+    // 6. Rate-limited -> RESOURCE_EXHAUSTED (8) WITH grpc-status-details-bin containing RetryInfo!
+    h.shedder.shed_project("proj-1", BudgetSignal::Logs, 9);
+    let (_st, hdrs, trailers, _) = send_h2_grpc(
+        addr,
+        GRPC_PATH_LOGS,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        encode_grpc_frame(&sample_logs_pb(), false),
+    )
+    .await?;
+    let code = trailers
+        .get("grpc-status")
+        .or_else(|| hdrs.get("grpc-status"))
+        .and_then(|v| v.to_str().ok());
+    assert_eq!(
+        code,
+        Some(GRPC_STATUS_RESOURCE_EXHAUSTED.to_string().as_str())
+    );
+    let details_b64 = trailers
+        .get("grpc-status-details-bin")
+        .or_else(|| hdrs.get("grpc-status-details-bin"))
+        .and_then(|v| v.to_str().ok())
+        .ok_or("expected grpc-status-details-bin")?;
+    let details_raw = base64::engine::general_purpose::STANDARD_NO_PAD.decode(details_b64)?;
+    let mut r = ProtoReader::new(&details_raw);
+    let mut saw_retry_info = false;
+    while let Some((f, wt)) = r.next_tag()? {
+        if f == 3 && wt == 2 {
+            let any_bytes = r.read_bytes()?;
+            if std::str::from_utf8(any_bytes)
+                .unwrap_or("")
+                .contains(RETRY_INFO_TYPE_URL)
+                || any_bytes
+                    .windows(RETRY_INFO_TYPE_URL.len())
+                    .any(|w| w == RETRY_INFO_TYPE_URL.as_bytes())
+            {
+                saw_retry_info = true;
+            }
+        } else {
+            r.skip_field(wt)?;
+        }
+    }
+    assert!(saw_retry_info);
+    h.shedder.clear_project("proj-1", BudgetSignal::Logs);
+
+    // 7. Fail-closed scrub unreadable -> UNAVAILABLE (14) WITH RetryInfo!
+    h.scrub_store.set_unreadable("proj-1", true);
+    let (_st, hdrs, trailers, _) = send_h2_grpc(
+        addr,
+        GRPC_PATH_LOGS,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        encode_grpc_frame(&sample_logs_pb(), false),
+    )
+    .await?;
+    let code = trailers
+        .get("grpc-status")
+        .or_else(|| hdrs.get("grpc-status"))
+        .and_then(|v| v.to_str().ok());
+    assert_eq!(code, Some(GRPC_STATUS_UNAVAILABLE.to_string().as_str()));
+    assert!(trailers
+        .get("grpc-status-details-bin")
+        .or_else(|| hdrs.get("grpc-status-details-bin"))
+        .is_some());
+    h.scrub_store.set_unreadable("proj-1", false);
+
+    // 8. Corrupt gRPC frame -> INVALID_ARGUMENT (3)
+    let (_st, hdrs, trailers, _) = send_h2_grpc(
+        addr,
+        GRPC_PATH_LOGS,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        vec![0, 0],
+    )
+    .await?;
+    let code = trailers
+        .get("grpc-status")
+        .or_else(|| hdrs.get("grpc-status"))
+        .and_then(|v| v.to_str().ok());
+    assert_eq!(
+        code,
+        Some(GRPC_STATUS_INVALID_ARGUMENT.to_string().as_str())
+    );
+
+    // 9. Daily budget exhausted -> RESOURCE_EXHAUSTED (8) WITHOUT RetryInfo!
+    h.budget.set_project_signal_limits(
+        "proj-1",
+        BudgetSignal::Logs,
+        BudgetLimits {
+            daily_bytes: Some(1),
+            rate_bytes_per_sec: None,
+        },
+    );
+    let (_st, hdrs, trailers, _) = send_h2_grpc(
+        addr,
+        GRPC_PATH_LOGS,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        encode_grpc_frame(&sample_logs_pb(), false),
+    )
+    .await?;
+    let code = trailers
+        .get("grpc-status")
+        .or_else(|| hdrs.get("grpc-status"))
+        .and_then(|v| v.to_str().ok());
+    assert_eq!(
+        code,
+        Some(GRPC_STATUS_RESOURCE_EXHAUSTED.to_string().as_str())
+    );
+    assert!(trailers
+        .get("grpc-status-details-bin")
+        .or_else(|| hdrs.get("grpc-status-details-bin"))
+        .is_none());
+
+    // 10. Disabled switch short-circuits -> OK (0)
+    h.switch.set_disabled(true);
+    let (_st, _hdrs, trailers, _) =
+        send_h2_grpc(addr, GRPC_PATH_LOGS, &[], encode_grpc_frame(&[], false)).await?;
+    assert_eq!(
+        trailers.get("grpc-status").and_then(|v| v.to_str().ok()),
+        Some("0")
+    );
+
+    handle.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn otlp_http_and_grpc_edge_cases_json_deflate_pinned_drops_and_backpressure() -> TestResult {
+    let h = TestHarness::new()?;
+    assert!(format!("{:?}", h.service).contains("OtlpIngestService"));
+
+    // Add a service-pinned server key & a drop filter that drops debug logs & health traces
+    h._keys.insert_policy(
+        "pinned-token",
+        TelemetryIngestionKeyPolicy {
+            project_id: "proj-pin".into(),
+            ingestion_key_id: "key-pin".into(),
+            key_type: TelemetryIngestionKeyType::Server,
+            is_enabled: true,
+            expires_at: None,
+            allowed_origins: vec![],
+            pinned_service_name: Some("pinned-svc".into()),
+            requests_per_minute_limit: None,
+        },
+    );
+    h.pipeline_cfg.set_config(
+        "proj-pin",
+        ProjectPipelineConfig {
+            log_drop_filters: vec![ou_telemetry::pipelines::DropFilterRule {
+                id: "d1".into(),
+                name: "drop debug".into(),
+                filter_query: "severityText = 'DEBUG'".into(),
+                action: ou_telemetry::pipelines::DropFilterAction::Drop,
+                sample_percentage: None,
+                sort_order: 1,
+            }],
+            trace_drop_filters: vec![ou_telemetry::pipelines::DropFilterRule {
+                id: "t1".into(),
+                name: "drop health".into(),
+                filter_query: "name = 'GET /health'".into(),
+                action: ou_telemetry::pipelines::DropFilterAction::Drop,
+                sample_percentage: None,
+                sort_order: 1,
+            }],
+            metric_rules: vec![ou_telemetry::pipelines::MetricPipelineRule {
+                id: "m-drop".into(),
+                service_id: None,
+                rule_type: ou_telemetry::pipelines::MetricPipelineRuleType::Drop,
+                filter_condition: ou_telemetry::pipelines::MetricFilterCombinator::All,
+                filters: vec![ou_telemetry::pipelines::MetricRuleFilter {
+                    check_on: ou_telemetry::pipelines::MetricFilterCheckOn::MetricName,
+                    attribute_key: None,
+                    condition_type: ou_telemetry::pipelines::MetricFilterConditionType::Equals,
+                    value: Some("m.drop".into()),
+                }],
+                rename_from_key: None,
+                rename_to_key: None,
+                add_attribute_key: None,
+                add_attribute_value: None,
+                redact_replacement: None,
+                sample_percentage: None,
+                sort_order: 1,
+            }],
+            retention_days: 0, // exercises fallback to 15 days!
+            ..ProjectPipelineConfig::default()
+        },
+    );
+
+    let app = build_otlp_http_router(Arc::clone(&h.service));
+
+    // 1. JSON ingest across all 4 signals with pinned_service_name + drop filters + deflate encoding
+    let logs_json = serde_json::json!({
+        "resourceLogs": [{
+            "scopeLogs": [{
+                "logRecords": [
+                    { "severityNumber": 5, "body": { "stringValue": "dropped-debug" } },
+                    { "severityNumber": 9, "body": { "stringValue": "kept-info" } }
+                ]
+            }]
+        }]
+    });
+    let mut def = flate2::write::ZlibEncoder::new(Vec::new(), Compression::default());
+    def.write_all(&serde_json::to_vec(&logs_json)?)?;
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "pinned-token")
+                .header("content-type", "application/json")
+                .header("content-encoding", "deflate")
+                .body(Body::from(def.finish()?))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let traces_json = serde_json::json!({
+        "resourceSpans": [{
+            "scopeSpans": [{
+                "spans": [
+                    { "traceId": "aa".repeat(16), "spanId": "11".repeat(8), "name": "GET /health", "kind": 2 },
+                    { "traceId": "aa".repeat(16), "spanId": "22".repeat(8), "name": "POST /orders", "kind": 2 }
+                ]
+            }]
+        }]
+    });
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/traces")
+                .header(HEADER_ONEUPTIME_TOKEN, "pinned-token")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&traces_json)?))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let metrics_json = serde_json::json!({
+        "resourceMetrics": [{
+            "scopeMetrics": [{
+                "metrics": [
+                    {
+                        "name": "m.drop",
+                        "gauge": { "dataPoints": [{ "timeUnixNano": "10", "asDouble": 1.0 }] }
+                    },
+                    {
+                        "name": "m.pin",
+                        "gauge": { "dataPoints": [{ "timeUnixNano": "10", "asDouble": 1.0 }] }
+                    }
+                ]
+            }]
+        }]
+    });
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/metrics")
+                .header(HEADER_ONEUPTIME_TOKEN, "pinned-token")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&metrics_json)?))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let profiles_json = serde_json::json!({
+        "dictionary": { "stringTable": ["", "cpu", "ns"] },
+        "resourceProfiles": [{
+            "scopeProfiles": [{
+                "profiles": [{
+                    "sampleType": { "typeStrindex": 1, "unitStrindex": 2 },
+                    "profileId": "ab".repeat(16),
+                    "timeUnixNano": "10",
+                    "durationNano": "5",
+                    "samples": []
+                }]
+            }]
+        }]
+    });
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/telemetry/otlp/v1/profiles")
+                .header(HEADER_ONEUPTIME_TOKEN, "pinned-token")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&profiles_json)?))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 2. GET /otlp/v1/validate on root prefix
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/otlp/v1/validate")
+                .header(HEADER_ONEUPTIME_TOKEN, "pinned-token")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 3. Trace scrub store unreadable -> 503 + Retry-After: 5
+    h.scrub_store.set_unreadable("proj-pin", true);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/traces")
+                .header(HEADER_ONEUPTIME_TOKEN, "pinned-token")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&traces_json)?))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    h.scrub_store.set_unreadable("proj-pin", false);
+
+    // 4. Streaming body exceeding max_wire_bytes WITHOUT Content-Length header -> 413
+    let huge = vec![b' '; h.service.max_wire_bytes + 16];
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .body(Body::from(huge))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 5. WAL backpressure surfaced as HTTP 503 & gRPC UNAVAILABLE (14)
+    let bp_dir = tempfile::tempdir()?;
+    let mut bp_wal_cfg = WalBatcherConfig::new(WalConfig::new(bp_dir.path().join("wal-bp")));
+    bp_wal_cfg.max_in_memory_bytes = 4; // forces immediate backpressure
+    bp_wal_cfg.backpressure_status = 503;
+    let bp_wal = Arc::new(WalBatchWriter::open(bp_wal_cfg)?);
+    let bp_svc = Arc::new(OtlpIngestService {
+        switch: Arc::clone(&h.switch),
+        key_lookup: Arc::clone(&h._keys) as _,
+        rpm_limiter: Arc::clone(&h._rpm) as _,
+        shedder: Arc::clone(&h.shedder) as _,
+        budget_gate: Arc::clone(&h.budget) as _,
+        scrub_store: Arc::clone(&h.scrub_store) as _,
+        pipeline_config: Arc::clone(&h.pipeline_cfg) as _,
+        wal_writer: bp_wal,
+        encryption_secret: "test-secret".into(),
+        max_wire_bytes: 1024 * 1024,
+        max_decompressed_bytes: 2 * 1024 * 1024,
+    });
+    let bp_app = build_otlp_http_router(Arc::clone(&bp_svc));
+    let resp = bp_app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(sample_logs_pb()))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // 6. Real gRPC edge cases: deflate/zstd/unknown encoding, corrupt protobuf, WAL backpressure, Debug
+    let grpc_handle = spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&bp_svc)).await?;
+    assert!(format!("{grpc_handle:?}").contains("OtlpGrpcServerHandle"));
+    let gaddr = grpc_handle.local_addr;
+
+    // Backpressure on gRPC -> UNAVAILABLE (14) with RetryInfo
+    let (_st, hdrs, trailers, _) = send_h2_grpc(
+        gaddr,
+        GRPC_PATH_LOGS,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        encode_grpc_frame(&sample_logs_pb(), false),
+    )
+    .await?;
+    let code = trailers
+        .get("grpc-status")
+        .or_else(|| hdrs.get("grpc-status"))
+        .and_then(|v| v.to_str().ok());
+    assert_eq!(code, Some(GRPC_STATUS_UNAVAILABLE.to_string().as_str()));
+
+    // Unknown grpc-encoding -> INVALID_ARGUMENT (3)
+    let (_st, hdrs, trailers, _) = send_h2_grpc(
+        gaddr,
+        GRPC_PATH_LOGS,
+        &[
+            (HEADER_ONEUPTIME_TOKEN, "srv-token"),
+            ("grpc-encoding", "snappy"),
+        ],
+        encode_grpc_frame(&sample_logs_pb(), true),
+    )
+    .await?;
+    let code = trailers
+        .get("grpc-status")
+        .or_else(|| hdrs.get("grpc-status"))
+        .and_then(|v| v.to_str().ok());
+    assert_eq!(
+        code,
+        Some(GRPC_STATUS_INVALID_ARGUMENT.to_string().as_str())
+    );
+
+    // Corrupt protobuf on gRPC -> INVALID_ARGUMENT (3)
+    let (_st, hdrs, trailers, _) = send_h2_grpc(
+        gaddr,
+        GRPC_PATH_LOGS,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        encode_grpc_frame(&[0xff, 0xff, 0xff], false),
+    )
+    .await?;
+    let code = trailers
+        .get("grpc-status")
+        .or_else(|| hdrs.get("grpc-status"))
+        .and_then(|v| v.to_str().ok());
+    assert_eq!(
+        code,
+        Some(GRPC_STATUS_INVALID_ARGUMENT.to_string().as_str())
+    );
+
+    // map_auth_refusal_to_grpc status mapping coverage (402, 403 non-budget, 422, 429, 503)
+    for (http_st, expected_grpc) in [
+        (StatusCode::UNAUTHORIZED, GRPC_STATUS_UNAUTHENTICATED),
+        (StatusCode::PAYMENT_REQUIRED, GRPC_STATUS_PERMISSION_DENIED),
+        (StatusCode::FORBIDDEN, GRPC_STATUS_PERMISSION_DENIED),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            GRPC_STATUS_PERMISSION_DENIED,
+        ),
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            GRPC_STATUS_RESOURCE_EXHAUSTED,
+        ),
+        (StatusCode::SERVICE_UNAVAILABLE, GRPC_STATUS_UNAVAILABLE),
+    ] {
+        let refusal = ou_telemetry::auth::AuthRefusal {
+            status: http_st,
+            message: "test".into(),
+            retry_after_seconds: None,
+            budget_refusal: None,
+        };
+        let (gc, _, _) = ou_telemetry::otlp_grpc::map_auth_refusal_to_grpc(&refusal);
+        assert_eq!(gc, expected_grpc);
+    }
+
+    grpc_handle.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn otlp_http_decompressed_bomb_and_grpc_deflate_zstd_encodings() -> TestResult {
+    let h = TestHarness::new()?;
+
+    // 1. HTTP decompression bomb exceeding max_decompressed_bytes -> 413
+    let small_svc = Arc::new(OtlpIngestService {
+        switch: Arc::clone(&h.switch),
+        key_lookup: Arc::clone(&h._keys) as _,
+        rpm_limiter: Arc::clone(&h._rpm) as _,
+        shedder: Arc::clone(&h.shedder) as _,
+        budget_gate: Arc::clone(&h.budget) as _,
+        scrub_store: Arc::clone(&h.scrub_store) as _,
+        pipeline_config: Arc::clone(&h.pipeline_cfg) as _,
+        wal_writer: Arc::clone(&h.wal),
+        encryption_secret: "test-secret".into(),
+        max_wire_bytes: 1024 * 1024,
+        max_decompressed_bytes: 128, // tiny decompressed cap!
+    });
+    let mut gz = GzEncoder::new(Vec::new(), Compression::best());
+    gz.write_all(&[b'A'; 4096])?;
+    let resp = build_otlp_http_router(Arc::clone(&small_svc))
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-encoding", "gzip")
+                .body(Body::from(gz.finish()?))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 2. gRPC deflate & zstd `grpc-encoding` frames succeed!
+    let grpc = spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&h.service)).await?;
+    let addr = grpc.local_addr;
+
+    let mut def = flate2::write::ZlibEncoder::new(Vec::new(), Compression::default());
+    def.write_all(&sample_logs_pb())?;
+    let (_st, _h, trailers, _) = send_h2_grpc(
+        addr,
+        GRPC_PATH_LOGS,
+        &[
+            (HEADER_ONEUPTIME_TOKEN, "srv-token"),
+            ("grpc-encoding", "deflate"),
+        ],
+        encode_grpc_frame(&def.finish()?, true),
+    )
+    .await?;
+    assert_eq!(
+        trailers.get("grpc-status").and_then(|v| v.to_str().ok()),
+        Some("0")
+    );
+
+    let zstd_payload = build_raw_zstd_frame(&sample_logs_pb(), Some(16));
+    let (_st, _h, trailers, _) = send_h2_grpc(
+        addr,
+        GRPC_PATH_LOGS,
+        &[
+            (HEADER_ONEUPTIME_TOKEN, "srv-token"),
+            ("grpc-encoding", "zstd"),
+        ],
+        encode_grpc_frame(&zstd_payload, true),
+    )
+    .await?;
+    assert_eq!(
+        trailers.get("grpc-status").and_then(|v| v.to_str().ok()),
+        Some("0")
+    );
+
+    // gRPC identity with compressed=true flag succeeds cleanly
+    let (_st, _h, trailers, _) = send_h2_grpc(
+        addr,
+        GRPC_PATH_LOGS,
+        &[
+            (HEADER_ONEUPTIME_TOKEN, "srv-token"),
+            ("grpc-encoding", "identity"),
+        ],
+        encode_grpc_frame(&sample_logs_pb(), true),
+    )
+    .await?;
+    assert_eq!(
+        trailers.get("grpc-status").and_then(|v| v.to_str().ok()),
+        Some("0")
+    );
+
+    // gRPC corrupt compressed stream -> INVALID_ARGUMENT (3)
+    let (_st, hdrs, trailers, _) = send_h2_grpc(
+        addr,
+        GRPC_PATH_LOGS,
+        &[
+            (HEADER_ONEUPTIME_TOKEN, "srv-token"),
+            ("grpc-encoding", "gzip"),
+        ],
+        encode_grpc_frame(b"not-valid-gzip", true),
+    )
+    .await?;
+    let code = trailers
+        .get("grpc-status")
+        .or_else(|| hdrs.get("grpc-status"))
+        .and_then(|v| v.to_str().ok());
+    assert_eq!(
+        code,
+        Some(GRPC_STATUS_INVALID_ARGUMENT.to_string().as_str())
+    );
+
+    // gRPC unknown status fallback in map_auth_refusal_to_grpc (e.g. 500 -> UNAVAILABLE 14)
+    let other_ref = ou_telemetry::auth::AuthRefusal {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        message: "boom".into(),
+        retry_after_seconds: None,
+        budget_refusal: None,
+    };
+    let (gc, _, _) = ou_telemetry::otlp_grpc::map_auth_refusal_to_grpc(&other_ref);
+    assert_eq!(gc, GRPC_STATUS_UNAVAILABLE);
+
+    // Direct `ingest_decoded_signal` with SecurityEvents + host-only resource (no service.name)
+    let auth_direct = ou_telemetry::auth::AuthorizedIngest {
+        policy: TelemetryIngestionKeyPolicy {
+            project_id: "proj-1".into(),
+            ingestion_key_id: "key-srv".into(),
+            key_type: TelemetryIngestionKeyType::Server,
+            is_enabled: true,
+            expires_at: None,
+            allowed_origins: vec![],
+            pinned_service_name: None,
+            requests_per_minute_limit: None,
+        },
+        resolved_client_origin: None,
+    };
+    let sec_stats = h
+        .service
+        .ingest_decoded_signal(&auth_direct, BudgetSignal::SecurityEvents, false, b"{}")
+        .await?;
+    assert_eq!(sec_stats.accepted_rows, 0);
+
+    let host_only = serde_json::json!({
+        "resourceLogs": [{
+            "resource": { "attributes": [{ "key": "host.name", "value": { "stringValue": "vm-01" } }] },
+            "scopeLogs": [{ "logRecords": [{ "body": { "stringValue": "hi" } }] }]
+        }]
+    });
+    let host_stats = h
+        .service
+        .ingest_decoded_signal(
+            &auth_direct,
+            BudgetSignal::Logs,
+            false,
+            &serde_json::to_vec(&host_only)?,
+        )
+        .await?;
+    assert_eq!(host_stats.accepted_rows, 1);
+
+    grpc.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn otlp_grpc_oversized_frame_percent_encoding_and_budget_rate_limit() -> TestResult {
+    let h = TestHarness::new()?;
+
+    // 1. Oversized gRPC frame exceeding max_wire_bytes -> RESOURCE_EXHAUSTED (8)
+    let small_svc = Arc::new(OtlpIngestService {
+        switch: Arc::clone(&h.switch),
+        key_lookup: Arc::clone(&h._keys) as _,
+        rpm_limiter: Arc::clone(&h._rpm) as _,
+        shedder: Arc::clone(&h.shedder) as _,
+        budget_gate: Arc::clone(&h.budget) as _,
+        scrub_store: Arc::clone(&h.scrub_store) as _,
+        pipeline_config: Arc::clone(&h.pipeline_cfg) as _,
+        wal_writer: Arc::clone(&h.wal),
+        encryption_secret: "test-secret".into(),
+        max_wire_bytes: 64,          // tiny wire cap!
+        max_decompressed_bytes: 128, // tiny decompressed cap!
+    });
+    let grpc = spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&small_svc)).await?;
+    let addr = grpc.local_addr;
+
+    // Raw HTTP/2 body > max_wire_bytes + 5 -> RESOURCE_EXHAUSTED (8)
+    let (_st, hdrs, trailers, _) = send_h2_grpc(
+        addr,
+        GRPC_PATH_LOGS,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        encode_grpc_frame(&[0u8; 200], false),
+    )
+    .await?;
+    let code = trailers
+        .get("grpc-status")
+        .or_else(|| hdrs.get("grpc-status"))
+        .and_then(|v| v.to_str().ok());
+    assert_eq!(
+        code,
+        Some(GRPC_STATUS_RESOURCE_EXHAUSTED.to_string().as_str())
+    );
+
+    // Compressed bomb exceeding max_decompressed_bytes (128B) while wire fits in 64B -> RESOURCE_EXHAUSTED (8)
+    let mut gz = GzEncoder::new(Vec::new(), Compression::best());
+    gz.write_all(&[b'B'; 512])?;
+    let gz_bytes = gz.finish()?;
+    assert!(gz_bytes.len() <= 64);
+    let (_st, hdrs, trailers, _) = send_h2_grpc(
+        addr,
+        GRPC_PATH_LOGS,
+        &[
+            (HEADER_ONEUPTIME_TOKEN, "srv-token"),
+            ("grpc-encoding", "gzip"),
+        ],
+        encode_grpc_frame(&gz_bytes, true),
+    )
+    .await?;
+    let code = trailers
+        .get("grpc-status")
+        .or_else(|| hdrs.get("grpc-status"))
+        .and_then(|v| v.to_str().ok());
+    assert_eq!(
+        code,
+        Some(GRPC_STATUS_RESOURCE_EXHAUSTED.to_string().as_str())
+    );
+
+    // Message containing `%` / non-ASCII gets percent-encoded cleanly in grpc-message header!
+    h._keys.insert_outcome(
+        "tok-pct",
+        ou_telemetry::auth::KeyLookupOutcome::ProjectBlocked("100% blocked — café".into()),
+    );
+    let (_st, hdrs, trailers, _) = send_h2_grpc(
+        addr,
+        GRPC_PATH_LOGS,
+        &[(HEADER_ONEUPTIME_TOKEN, "tok-pct")],
+        encode_grpc_frame(&[], false),
+    )
+    .await?;
+    let msg_hdr = trailers
+        .get("grpc-message")
+        .or_else(|| hdrs.get("grpc-message"))
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(msg_hdr.contains("%25"));
+
+    // map_auth_refusal_to_grpc with RateLimited budget refusal carries retry_after_seconds
+    let rate_ref = ou_telemetry::auth::AuthRefusal {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        message: "rate".into(),
+        retry_after_seconds: Some(7),
+        budget_refusal: Some(ou_telemetry::auth::BudgetRefusal {
+            kind: ou_telemetry::auth::BudgetRefusalKind::RateLimited,
+            scope: ou_telemetry::auth::BudgetScope::ProjectTotal,
+            message: "rate limited".into(),
+            resets_at: chrono::Utc::now(),
+            retry_after_seconds: Some(7),
+        }),
+    };
+    let (gc, _, retry) = ou_telemetry::otlp_grpc::map_auth_refusal_to_grpc(&rate_ref);
+    assert_eq!(gc, GRPC_STATUS_RESOURCE_EXHAUSTED);
+    assert_eq!(retry, Some(7));
+
+    // Direct `ingest_decoded_signal` with SecurityEvents + host-only resource (no service.name)
+    let auth_direct = ou_telemetry::auth::AuthorizedIngest {
+        policy: TelemetryIngestionKeyPolicy {
+            project_id: "proj-1".into(),
+            ingestion_key_id: "key-srv".into(),
+            key_type: TelemetryIngestionKeyType::Server,
+            is_enabled: true,
+            expires_at: None,
+            allowed_origins: vec![],
+            pinned_service_name: None,
+            requests_per_minute_limit: None,
+        },
+        resolved_client_origin: None,
+    };
+    let sec_stats = h
+        .service
+        .ingest_decoded_signal(&auth_direct, BudgetSignal::SecurityEvents, false, b"{}")
+        .await?;
+    assert_eq!(sec_stats.accepted_rows, 0);
+
+    let host_only = serde_json::json!({
+        "resourceLogs": [{
+            "resource": { "attributes": [{ "key": "host.name", "value": { "stringValue": "vm-01" } }] },
+            "scopeLogs": [{ "logRecords": [{ "body": { "stringValue": "hi" } }] }]
+        }]
+    });
+    let host_stats = h
+        .service
+        .ingest_decoded_signal(
+            &auth_direct,
+            BudgetSignal::Logs,
+            false,
+            &serde_json::to_vec(&host_only)?,
+        )
+        .await?;
+    assert_eq!(host_stats.accepted_rows, 1);
+
+    grpc.shutdown().await;
+    Ok(())
+}
