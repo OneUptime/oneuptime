@@ -1000,8 +1000,9 @@ fn llm_model_price_catalog_overrides_and_17_genai_columns() -> TestResult {
         "gpt-4o", 1_000_000, 500_000, 200_000, 100_000, &custom,
     )
     .ok_or("expected computed cost")?;
-    // uncached = 700_000 * 1.0 + 200_000 * 0.5 + 100_000 * 1.5 + 500_000 * 2.0 = 1.95
-    assert!((cost - 1.95).abs() < 1e-6);
+    // An override's cached tokens cost its input price (Node keeps no cache
+    // prices of an override): 1_000_000 * 1.0 + 500_000 * 2.0 = 2.0
+    assert!((cost - 2.0).abs() < 1e-6);
 
     // Full 17-column GenAI enrichment & exclusion of downstream customer user keys
     let mut span = make_span(
@@ -2489,4 +2490,60 @@ fn metrics_renamed_into_oneuptime_names_are_dropped_as_node_drops_them() -> Test
     );
     assert!(is_reserved_metric_name("oneuptime.vmware.swap.rate"));
     Ok(())
+}
+
+#[test]
+fn llm_prices_are_looked_up_as_nodes_llm_cost_catalog_looks_them_up() {
+    // Expected costs are Node's LlmCostCatalogUtil.computeCostInUSD for the
+    // same model, tokens and project overrides.
+    let price = |prefix: &str, input: f64, output: f64, cache: Option<(f64, f64)>| LlmModelPrice {
+        model_prefix: prefix.to_string(),
+        input_price_per_million: input,
+        output_price_per_million: output,
+        cache_read_price_per_million: cache.map(|(read, _)| read),
+        cache_write_price_per_million: cache.map(|(_, write)| write),
+    };
+    let overrides = vec![
+        price("jamba", 2.0, 8.0, None),
+        price("my-model", 1.0, 2.0, Some((0.1, 5.0))),
+        price(" MODÈLE ", 3.0, 3.0, None),
+    ];
+    // "ai21." is a routing prefix, as "anthropic." is.
+    assert_eq!(
+        LlmModelPriceService::compute_cost_usd("ai21.jamba-1-5-large", 1000, 100, 0, 0, &overrides),
+        Some(0.0028)
+    );
+    // A project override is priced by input and output alone: its cached
+    // tokens cost the input price, whatever cache prices it carries.
+    assert_eq!(
+        LlmModelPriceService::compute_cost_usd("my-model-v1", 1000, 100, 500, 200, &overrides),
+        Some(0.0012)
+    );
+    // On equal length an override beats a built-in entry, even one found
+    // for an earlier candidate ("gpt-4o" matches the first, the override
+    // "gpt-4x" the last segment).
+    let tie = vec![price("gpt-4x", 7.0, 7.0, None)];
+    assert_eq!(
+        LlmModelPriceService::compute_cost_usd("gpt-4o/gpt-4x", 1000, 0, 0, 0, &tie),
+        Some(0.007)
+    );
+    // Routing prefixes and the last path segment are candidates; an empty
+    // remainder or segment is not.
+    assert_eq!(
+        LlmModelPriceService::normalized_candidates(" US.Anthropic.model-x.1/ "),
+        vec![
+            "us.anthropic.model-x.1/",
+            "anthropic.model-x.1/",
+            "model-x.1/"
+        ]
+    );
+    assert_eq!(
+        LlmModelPriceService::normalized_candidates("us."),
+        vec!["us."]
+    );
+    // Prefix and model are lowercased in full, not in ASCII alone.
+    assert_eq!(
+        LlmModelPriceService::compute_cost_usd("modèle-x", 1000, 0, 0, 0, &overrides),
+        Some(0.003)
+    );
 }

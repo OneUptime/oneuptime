@@ -2422,6 +2422,22 @@ pub struct LlmModelPrice {
     pub cache_write_price_per_million: Option<f64>,
 }
 
+/// JavaScript's `text.trim().toLowerCase()`.
+fn js_lowercase_trim(text: &str) -> String {
+    text.trim_matches(is_js_space).to_lowercase()
+}
+
+/// A string's length as JavaScript counts it, in UTF-16 units.
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn push_unique(cands: &mut Vec<String>, cand: String) {
+    if !cands.contains(&cand) {
+        cands.push(cand);
+    }
+}
+
 const ROUTING_PREFIX_TOKENS: &[&str] = &[
     "us",
     "eu",
@@ -2437,6 +2453,7 @@ const ROUTING_PREFIX_TOKENS: &[&str] = &[
     "mistral",
     "mistralai",
     "cohere",
+    "ai21",
     "deepseek",
     "xai",
     "azure",
@@ -2700,40 +2717,38 @@ pub struct LlmModelPriceService;
 
 impl LlmModelPriceService {
     /// Expands a decorated model ID (`us.anthropic.claude-3-5-sonnet-20241022-v2:0`,
-    /// `models/gemini-2.5-pro`, `anthropic/claude-sonnet-4.5`) into normalized candidates.
+    /// `models/gemini-2.5-pro`, `anthropic/claude-sonnet-4.5`) into normalized
+    /// candidates, as Node's `normalizedCandidates` does - except that a
+    /// dotted Claude ID is dashed here where Node canonicalizes it with
+    /// `ClaudeModelId` (not ported).
     pub fn normalized_candidates(model: &str) -> Vec<String> {
-        let norm = model.trim().to_ascii_lowercase();
+        let norm = js_lowercase_trim(model);
         if norm.is_empty() {
             return Vec::new();
         }
         let mut cands = vec![norm.clone()];
-        if let Some(last_seg) = norm.rsplit('/').next() {
-            if !last_seg.is_empty() && !cands.contains(&last_seg.to_string()) {
-                cands.push(last_seg.to_string());
-            }
+        let last_seg = norm
+            .rsplit_once('/')
+            .map_or(norm.as_str(), |(_, last)| last);
+        if !last_seg.is_empty() {
+            push_unique(&mut cands, last_seg.to_string());
         }
-        let bases = cands.clone();
-        for base in bases {
+        for base in cands.clone() {
             let mut rem = base.as_str();
-            while let Some(dot) = rem.find('.') {
-                let lead = &rem[..dot];
-                if !ROUTING_PREFIX_TOKENS.contains(&lead) {
+            while let Some(dot) = rem.find('.').filter(|&dot| dot > 0) {
+                if !ROUTING_PREFIX_TOKENS.contains(&&rem[..dot]) {
                     break;
                 }
                 rem = &rem[dot + 1..];
-                if !rem.is_empty() && !cands.contains(&rem.to_string()) {
-                    cands.push(rem.to_string());
+                if !rem.is_empty() {
+                    push_unique(&mut cands, rem.to_string());
                 }
             }
         }
         // Normalize dotted Claude 4.x minor version (e.g. `claude-sonnet-4.5` -> `claude-sonnet-4-5`)
-        let snap = cands.clone();
-        for c in snap {
+        for c in cands.clone() {
             if c.starts_with("claude-") && c.contains('.') {
-                let dashed = c.replace('.', "-");
-                if !cands.contains(&dashed) {
-                    cands.push(dashed);
-                }
+                push_unique(&mut cands, c.replace('.', "-"));
             }
         }
         cands
@@ -2779,65 +2794,59 @@ impl LlmModelPriceService {
         true
     }
 
-    /// Finds the best price entry across project custom overrides and the built-in catalog.
-    /// Longest prefix wins; on equal prefix length, project override beats built-in.
+    /// Finds the best price entry across project custom overrides and the
+    /// built-in catalog, as Node's `findPriceForModel`: the longest prefix
+    /// wins (in UTF-16 units); on equal length, a project override beats a
+    /// built-in entry.
     pub fn find_price(model: &str, overrides: &[LlmModelPrice]) -> Option<LlmModelPrice> {
-        let cands = Self::normalized_candidates(model);
-        let mut best: Option<(LlmModelPrice, bool)> = None;
-
-        for cand in &cands {
-            for ov in overrides {
-                let prefix = ov.model_prefix.trim().to_ascii_lowercase();
-                if prefix.is_empty()
-                    || !ov.input_price_per_million.is_finite()
-                    || ov.input_price_per_million < 0.0
-                    || !ov.output_price_per_million.is_finite()
-                    || ov.output_price_per_million < 0.0
+        let overrides = Self::sanitize_overrides(overrides);
+        let mut best: Option<(&LlmModelPrice, bool)> = None;
+        for cand in Self::normalized_candidates(model) {
+            for entry in &overrides {
+                if cand.starts_with(&entry.model_prefix)
+                    && best.is_none_or(|(b, is_override)| {
+                        let (len, best_len) =
+                            (utf16_len(&entry.model_prefix), utf16_len(&b.model_prefix));
+                        len > best_len || (len == best_len && !is_override)
+                    })
                 {
-                    continue;
-                }
-                if cand.starts_with(&prefix) {
-                    let take = match &best {
-                        None => true,
-                        Some((b, is_ov)) => {
-                            prefix.len() > b.model_prefix.len()
-                                || (prefix.len() == b.model_prefix.len() && !is_ov)
-                        }
-                    };
-                    if take {
-                        best = Some((
-                            LlmModelPrice {
-                                model_prefix: prefix,
-                                input_price_per_million: ov.input_price_per_million,
-                                output_price_per_million: ov.output_price_per_million,
-                                cache_read_price_per_million: ov
-                                    .cache_read_price_per_million
-                                    .filter(|v| v.is_finite() && *v >= 0.0),
-                                cache_write_price_per_million: ov
-                                    .cache_write_price_per_million
-                                    .filter(|v| v.is_finite() && *v >= 0.0),
-                            },
-                            true,
-                        ));
-                    }
+                    best = Some((entry, true));
                 }
             }
-
             for entry in builtin_llm_pricing_catalog() {
-                if !Self::builtin_prefix_matches(&entry.model_prefix, cand) {
-                    continue;
-                }
-                let take = match &best {
-                    None => true,
-                    Some((b, _)) => entry.model_prefix.len() > b.model_prefix.len(),
-                };
-                if take {
-                    best = Some((entry.clone(), false));
+                if Self::builtin_prefix_matches(&entry.model_prefix, &cand)
+                    && best.is_none_or(|(b, _)| {
+                        utf16_len(&entry.model_prefix) > utf16_len(&b.model_prefix)
+                    })
+                {
+                    best = Some((entry, false));
                 }
             }
         }
+        best.map(|(price, _)| price.clone())
+    }
 
-        best.map(|(p, _)| p)
+    /// Node's `sanitizeOverrides`: an override keeps its prefix, trimmed and
+    /// lowercased, and its input and output prices if both are finite and
+    /// not negative - and nothing else, so its cached tokens are priced as
+    /// input.
+    fn sanitize_overrides(overrides: &[LlmModelPrice]) -> Vec<LlmModelPrice> {
+        let usable = |price: f64| price.is_finite() && price >= 0.0;
+        overrides
+            .iter()
+            .map(|ov| LlmModelPrice {
+                model_prefix: js_lowercase_trim(&ov.model_prefix),
+                input_price_per_million: ov.input_price_per_million,
+                output_price_per_million: ov.output_price_per_million,
+                cache_read_price_per_million: None,
+                cache_write_price_per_million: None,
+            })
+            .filter(|ov| {
+                !ov.model_prefix.is_empty()
+                    && usable(ov.input_price_per_million)
+                    && usable(ov.output_price_per_million)
+            })
+            .collect()
     }
 
     /// Computes estimated USD cost rounded to 8 decimal places, or `None` if model unknown/0 tokens.
