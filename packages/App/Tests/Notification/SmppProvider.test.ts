@@ -756,8 +756,11 @@ describe("SmppSmsProvider live TCP & TLS SMSC integration", () => {
   let tcpSmsc: MockSmscServer;
   let tlsSmsc: MockSmscServer;
   let selfSignedCertPem: string;
+  let previousAllowlist: string | undefined;
 
   beforeAll(async () => {
+    previousAllowlist = process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+    process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"] = "127.0.0.1";
     tcpSmsc = new MockSmscServer();
     await tcpSmsc.start();
 
@@ -769,6 +772,11 @@ describe("SmppSmsProvider live TCP & TLS SMSC integration", () => {
   });
 
   afterAll(async () => {
+    if (previousAllowlist === undefined) {
+      delete process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+    } else {
+      process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"] = previousAllowlist;
+    }
     await SmppConnectionPool.closeAll();
     await tcpSmsc.stop();
     await tlsSmsc.stop();
@@ -1063,5 +1071,26 @@ describe("SmppSmsProvider live TCP & TLS SMSC integration", () => {
     });
     await session.sendEnquireLink();
     expect(tlsSmsc.enquireLinkCount).toBe(1);
+  });
+
+  test("blocks link-local / cloud IMDS targets via SSRFProtection before opening a socket", async () => {
+    await expect(
+      SmppSmsProvider.sendSms({
+        to: new Phone("+15551234567"),
+        message: "SSRF test",
+        config: {
+          providerType: CallAndSmsProviderType.Smpp,
+          providerConfig: {
+            host: "169.254.169.254",
+            port: 2775,
+            systemId: "oneuptime",
+          },
+          providerSecrets: {
+            password: "smpp-secret-pw",
+          },
+        },
+        isSensitive: false,
+      }),
+    ).rejects.toThrow(BadDataException);
   });
 });

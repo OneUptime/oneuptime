@@ -251,7 +251,7 @@ export default class MySqlConnector implements DataSourceConnector {
      * through this guard — the guard's ban on the SET keyword applies to
      * user queries, not to the connector's session setup.
      */
-    SqlQueryGuard.assertReadOnlyQuery(withMacros);
+    SqlQueryGuard.assertReadOnlyQuery(withMacros, { engine: "mysql" });
 
     /* Drop a trailing semicolon; the statement runs bare. */
     const finalSql: string = withMacros.replace(/;\s*$/, "");

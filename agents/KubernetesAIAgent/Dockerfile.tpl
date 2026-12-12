@@ -14,17 +14,17 @@
 # kubectl, downloaded and verified in its own stage so the download tool
 # never ships. Pinned by version AND sha256 per architecture, to the SAME
 # ARG KUBECTL_VERSION and digests as packages/Runner/Dockerfile.tpl (the docs
-# tests hold the two files together): v1.36.7 (go1.26.11) covers 1.35-1.37
-# servers. Bump KUBECTL_VERSION and both digests together, in both files, at
+# tests hold the two files together): v1.36.8 (go1.26.11, x/net 0.62.0,
+# x/text 0.43.0) covers 1.35-1.37 servers. Bump KUBECTL_VERSION and both digests together, in both files, at
 # least once per Kubernetes minor release (dl.k8s.io publishes
 # kubectl.sha256 next to each binary), and whenever a patch release clears
 # findings an image scan reports in it. What a bump must re-check is in
 # packages/Runner/Dockerfile.tpl.
 FROM public.ecr.aws/docker/library/node:26-alpine3.24 AS kubectl
 ARG TARGETARCH
-ARG KUBECTL_VERSION=v1.36.7
-ARG KUBECTL_SHA256_AMD64=b08f96b43904747897fe569b3c51056b00ddfc67847f6db1bf9fe0c9583a2d26
-ARG KUBECTL_SHA256_ARM64=4e83edb4cc75beae9dc7cfb42be71899d5397a7b6a2384fbe1ae163d4f544aaf
+ARG KUBECTL_VERSION=v1.36.8
+ARG KUBECTL_SHA256_AMD64=ce77dd448bc306a1dee7b5913fa805b2dd1d6039340b8032b17be1b1c0c79f4d
+ARG KUBECTL_SHA256_ARM64=3ad73beb978d0457a1f5368c79dd8bbc0b2205bce24ed74c7a14c305bb7b7beb
 RUN set -eu \
   && apk add --no-cache curl \
   && arch="${TARGETARCH:-amd64}" \

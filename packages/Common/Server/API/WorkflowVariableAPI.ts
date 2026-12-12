@@ -104,12 +104,39 @@ export default class WorkflowVariableAPI extends BaseAPI<
             throw new BadDataException(NOT_FOUND_MESSAGE);
           }
 
-          await ModelPermission.checkUpdateQueryPermissions(
-            WorkflowVariable,
-            { _id: variableId.toString() } as Query<WorkflowVariable>,
-            {},
+          const editableQuery: Query<WorkflowVariable> =
+            await ModelPermission.checkUpdateQueryPermissions(
+              WorkflowVariable,
+              { _id: variableId.toString() } as Query<WorkflowVariable>,
+              {},
+              props,
+            );
+
+          const editableVariable: WorkflowVariable | null =
+            await WorkflowVariableService.findOneBy({
+              query: editableQuery,
+              select: {
+                _id: true,
+                projectId: true,
+                workflowId: true,
+              },
+              props: {
+                isRoot: true,
+              },
+            });
+
+          if (!editableVariable) {
+            throw new BadDataException(NOT_FOUND_MESSAGE);
+          }
+
+          await ModelPermission.checkUpdatePermissionByModel({
+            modelType: WorkflowVariable,
+            fetchModelWithAccessControlIds:
+              async (): Promise<WorkflowVariable | null> => {
+                return editableVariable;
+              },
             props,
-          );
+          });
 
           if (!isOAuth2WorkflowVariable(variable.variableType)) {
             throw new BadDataException(

@@ -1,6 +1,9 @@
 import OneUptimeDate from "Common/Types/Date";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ResellerService from "Common/Server/Services/ResellerService";
+import IdentityRateLimit, {
+  IdentityRateLimitBucket,
+} from "Common/Server/Middleware/IdentityRateLimit";
 import Express, {
   ExpressRequest,
   ExpressResponse,
@@ -9,12 +12,22 @@ import Express, {
 } from "Common/Server/Utils/Express";
 import JSONWebToken from "Common/Server/Utils/JsonWebToken";
 import Response from "Common/Server/Utils/Response";
+import SecretKeyComparison from "Common/Server/Utils/SecretKeyComparison";
 import Reseller from "Common/Models/DatabaseModels/Reseller";
 
 const router: ExpressRouter = Express.getRouter();
 
+const resellerAuthRateLimit: (
+  req: ExpressRequest,
+  res: ExpressResponse,
+  next: NextFunction,
+) => Promise<void> = IdentityRateLimit.getMiddleware(
+  IdentityRateLimitBucket.Login,
+);
+
 router.post(
   "/reseller/auth/:resellerid",
+  resellerAuthRateLimit,
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -27,34 +40,48 @@ router.post(
         throw new BadDataException("Reseller ID not found");
       }
 
-      const username: string = req.body["username"];
-      const password: string = req.body["password"];
+      const rawUsername: unknown = req.body?.["username"];
+      const rawPassword: unknown = req.body?.["password"];
 
-      if (!username) {
+      /*
+       * Require scalar strings so JSON arrays/objects cannot be expanded into
+       * SQL IN (...) batch credential guesses by QueryUtil.
+       */
+      if (typeof rawUsername !== "string" || !rawUsername) {
         throw new BadDataException("Username not found");
       }
 
-      if (!password) {
+      if (typeof rawPassword !== "string" || !rawPassword) {
         throw new BadDataException("Password not found");
       }
 
-      // get the reseller user.
+      /*
+       * Look up by resellerId + username only, then verify the password in
+       * constant time so DB timing and query-operator injection cannot leak it.
+       */
       const reseller: Reseller | null = await ResellerService.findOneBy({
         query: {
           resellerId: resellerId,
-          username: username,
-          password: password,
+          username: rawUsername,
         },
         select: {
           _id: true,
           resellerId: true,
+          password: true,
         },
         props: {
           isRoot: true,
         },
       });
 
-      if (!reseller) {
+      const storedPassword: string =
+        typeof reseller?.password === "string" ? reseller.password : "";
+
+      if (
+        !reseller ||
+        !storedPassword ||
+        !SecretKeyComparison.timingSafeEqual(rawPassword, storedPassword)
+      ) {
         throw new BadDataException(
           "Reseller not found or username and password is incorrect",
         );

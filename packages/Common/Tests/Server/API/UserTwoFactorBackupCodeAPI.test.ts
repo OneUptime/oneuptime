@@ -1502,4 +1502,32 @@ describe("the input matrices themselves", () => {
 
     expect(violations).toEqual([]);
   });
+
+  test("rejects Master API Key and read-only credentials on /generate even when unused === 0", async () => {
+    const statusSpy: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+      UserTwoFactorBackupCodeService,
+      "getStatusForUser",
+    ).mockResolvedValue({
+      total: 0,
+      unused: 0,
+      generatedAt: null,
+    } as TwoFactorBackupCodeStatus);
+    const regenSpy: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+      UserTwoFactorBackupCodeService,
+      "regenerateForUser",
+    ).mockResolvedValue(PLAINTEXT_CODES);
+
+    const result: RouteCallResult = await callRoute({
+      method: "POST",
+      route: GENERATE_ROUTE,
+      authorization: {
+        apiKeyName: "Master API Key",
+        userAuthorization: { userId: CALLER_ID, isMasterAdmin: true },
+      },
+    });
+
+    expect(result.thrownToNext).toBeInstanceOf(NotAuthenticatedException);
+    expect(statusSpy).not.toHaveBeenCalled();
+    expect(regenSpy).not.toHaveBeenCalled();
+  });
 });

@@ -233,7 +233,7 @@ export default class SqlServerConnector implements DataSourceConnector {
       window.endDate,
     );
 
-    SqlQueryGuard.assertReadOnlyQuery(finalSql);
+    SqlQueryGuard.assertReadOnlyQuery(finalSql, { engine: "sqlserver" });
 
     return this.executeReadOnlySql(settings, finalSql, maxRows + 1);
   }

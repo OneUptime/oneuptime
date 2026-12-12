@@ -217,6 +217,18 @@ describe("CallAndSmsProviderConfig validation", () => {
         gatewayUrl: "http://sip-gateway.internal:3200",
       }),
     ).toEqual(["http://sip-gateway.internal:3200"]);
+
+    expect(
+      extractProviderOutboundUrls(CallAndSmsProviderType.Smpp, {
+        host: "169.254.169.254",
+      }),
+    ).toEqual(["https://169.254.169.254"]);
+
+    expect(
+      extractProviderOutboundUrls(CallAndSmsProviderType.Snpp, {
+        host: "::1",
+      }),
+    ).toEqual(["https://[::1]"]);
   });
 
   test("validates HttpTemplate OAuth2 client_credentials and custom-login token-exchange settings", () => {

@@ -255,8 +255,11 @@ describe("SnppSmsProvider live TCP & TLS SNPP server integration", () => {
   let tcpServer: MockSnppServer;
   let tlsServer: MockSnppServer;
   let selfSignedCertPem: string;
+  let previousAllowlist: string | undefined;
 
   beforeAll(async () => {
+    previousAllowlist = process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+    process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"] = "127.0.0.1";
     tcpServer = new MockSnppServer();
     await tcpServer.start();
 
@@ -268,6 +271,11 @@ describe("SnppSmsProvider live TCP & TLS SNPP server integration", () => {
   });
 
   afterAll(async () => {
+    if (previousAllowlist === undefined) {
+      delete process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+    } else {
+      process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"] = previousAllowlist;
+    }
     await tcpServer.stop();
     await tlsServer.stop();
   });
@@ -465,5 +473,32 @@ describe("SnppSmsProvider live TCP & TLS SNPP server integration", () => {
     expect(okRes.status).toBe(SmsStatus.Sent);
     expect(tlsServer.sessions).toHaveLength(1);
     expect(tlsServer.sessions[0]!.message).toBe("TLS encrypted pager alert");
+  });
+
+  test("blocks link-local / cloud IMDS targets via SSRFProtection and does not reflect raw banners", async () => {
+    await expect(
+      SnppSmsProvider.sendSms({
+        to: new Phone("+15557776666"),
+        message: "SSRF test",
+        config: {
+          providerType: CallAndSmsProviderType.Snpp,
+          providerConfig: {
+            host: "169.254.169.254",
+            port: 80,
+          },
+          providerSecrets: {},
+        },
+        isSensitive: false,
+      }),
+    ).rejects.toThrow(BadDataException);
+
+    expect(() => {
+      return parseSnppResponseLine("SSH-2.0-OpenSSH_9.6-internal-banner");
+    }).toThrow("SNPP: Malformed server response.");
+    try {
+      parseSnppResponseLine("SSH-2.0-OpenSSH_9.6-internal-banner");
+    } catch (err: unknown) {
+      expect((err as Error).message).not.toContain("OpenSSH");
+    }
   });
 });

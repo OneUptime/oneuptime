@@ -32,6 +32,7 @@ import DatabaseConfig from "Common/Server/DatabaseConfig";
 import CodeRepositoryUtil from "Common/Server/Utils/CodeRepository/CodeRepository";
 import logger from "Common/Server/Utils/Logger";
 import crypto from "crypto";
+import path from "path";
 
 // The "#" (or "##" ...) a README's title line starts with.
 const TITLE_MARKER: RegExp = /^#+/;
@@ -1088,7 +1089,27 @@ export default class BlogPostUtil {
   public static async getValidationSummaryHtml(
     fileName: string,
   ): Promise<string | null> {
-    const filePath: string = `${BlogRootPath}/posts/${fileName}/validation-summary.md`;
+    const safeSlugPattern: RegExp = /^[A-Za-z0-9._-]+$/;
+
+    if (
+      !fileName ||
+      fileName === "." ||
+      fileName === ".." ||
+      !safeSlugPattern.test(fileName)
+    ) {
+      return null;
+    }
+
+    const postsRoot: string = path.resolve(BlogRootPath, "posts");
+    const filePath: string = path.resolve(
+      postsRoot,
+      fileName,
+      "validation-summary.md",
+    );
+
+    if (!filePath.startsWith(`${postsRoot}${path.sep}`)) {
+      return null;
+    }
 
     try {
       if (!(await LocalFile.doesFileExist(filePath))) {

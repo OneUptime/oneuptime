@@ -201,6 +201,21 @@ pub fn parse_vm_rss_bytes(status_text: &str) -> u64 {
         .map_or(0, |kib| kib.saturating_mul(1024))
 }
 
+fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 fn no_store_response(mut resp: Response) -> Response {
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -321,9 +336,10 @@ pub async fn startup_gate_middleware(
             .is_some_and(|accept| accept.contains("text/html"));
 
     if wants_html {
+        let escaped_name = escape_html(state.gate.product_name());
         let html = format!(
             "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"5\"><title>{name} is starting</title></head><body><h1>{name} is starting</h1><p>Please try again in a few seconds.</p></body></html>",
-            name = state.gate.product_name()
+            name = escaped_name
         );
         let mut resp = (StatusCode::SERVICE_UNAVAILABLE, html).into_response();
         resp.headers_mut().insert(

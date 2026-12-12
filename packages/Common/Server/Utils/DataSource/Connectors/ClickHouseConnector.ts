@@ -267,7 +267,7 @@ export default class ClickHouseConnector implements DataSourceConnector {
       window.startDate,
       window.endDate,
     );
-    SqlQueryGuard.assertReadOnlyQuery(finalSql);
+    SqlQueryGuard.assertReadOnlyQuery(finalSql, { engine: "clickhouse" });
 
     /*
      * The client appends "FORMAT JSON" to the statement; a trailing

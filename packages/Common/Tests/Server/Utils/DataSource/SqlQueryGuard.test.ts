@@ -423,3 +423,45 @@ describe("SqlQueryGuard.applyTimeMacros", () => {
     expect(result).toBe("0");
   });
 });
+
+describe("SqlQueryGuard — cross-dialect smuggling protections", () => {
+  test("rejects MySQL conditional comments (/*! ... */)", () => {
+    expectRejected(
+      "SELECT 1 /*!50000 INTO OUTFILE '/tmp/pwn' */",
+      "conditional comments",
+    );
+  });
+
+  test("rejects nested block comments on MySQL (which closes at the first */)", () => {
+    expect(() => {
+      SqlQueryGuard.assertReadOnlyQuery(
+        "SELECT /* outer /* inner */ INTO OUTFILE '/tmp/pwn' -- */ 1",
+        { engine: "mysql" },
+      );
+    }).toThrow("Nested block comments");
+  });
+
+  test("rejects T-SQL / MySQL dollar-identifier smuggling when engine is sqlserver or mysql", () => {
+    expect(() => {
+      SqlQueryGuard.assertReadOnlyQuery(
+        "SELECT 1 AS $a$; DROP TABLE users -- $a$",
+        { engine: "sqlserver" },
+      );
+    }).toThrow(BadDataException);
+
+    expect(() => {
+      SqlQueryGuard.assertReadOnlyQuery(
+        "SELECT 1 AS $a$ INTO OUTFILE '/tmp/pwn' -- $a$",
+        { engine: "mysql" },
+      );
+    }).toThrow(BadDataException);
+  });
+
+  test("does not blank array expressions in brackets when engine is postgres", () => {
+    expect(() => {
+      SqlQueryGuard.assertReadOnlyQuery("SELECT ARRAY[1]; DROP TABLE x -- ]", {
+        engine: "postgres",
+      });
+    }).toThrow(BadDataException);
+  });
+});

@@ -7,10 +7,11 @@ import HostCollectionErrorCode from "Common/Types/HostCollection/HostCollectionE
 import { HostPresentedIdentity } from "Common/Types/HostCollection/HostProbeCollection";
 import { VMwarePresentedCertificate } from "Common/Types/VMware/VMwareProbeCollection";
 import HostIdentityFingerprint from "Common/Utils/HostCollection/HostIdentityFingerprint";
-import dns from "dns";
+import SSRFProtection, {
+  ValidatedWebhookTarget,
+} from "Common/Server/Utils/SSRFProtection";
 import http, { IncomingMessage } from "http";
 import https from "https";
-import net from "net";
 
 /*
  * Shared verified HTTPS/HTTP client for agentless host collectors that talk
@@ -137,21 +138,31 @@ export async function resolvePinnedAddresses(
   host: string,
 ): Promise<Array<string>> {
   const cleanHost: string = host.replace(/^\[|\]$/g, "").trim();
+  const formattedHost: string = cleanHost.includes(":")
+    ? `[${cleanHost}]`
+    : cleanHost;
 
-  if (net.isIP(cleanHost) !== 0) {
-    return [cleanHost];
-  }
-
-  const records: Array<dns.LookupAddress> = await dns.promises.lookup(
-    cleanHost,
-    { all: true },
-  );
+  /*
+   * Block loopback (127/8, ::1), link-local / cloud metadata (169.254/16,
+   * fe80::/10), unspecified, multicast, and IPv4-mapped IPv6 equivalents while
+   * allowing RFC-1918 private host targets (matching VMware/OpenStack/Storage
+   * probe collectors). Returns DNS-pinned addresses to prevent rebinding.
+   */
+  const resolved: ValidatedWebhookTarget =
+    await SSRFProtection.validateAndResolveWebhookTarget(
+      `https://${formattedHost}`,
+      {
+        allowPrivateNetworkTargets: true,
+        privateNetworkAccessIsAllowed: true,
+        targetLabel: "Host collection target",
+      },
+    );
 
   const unique: Array<string> = [];
 
-  for (const record of records) {
-    if (record.address && !unique.includes(record.address)) {
-      unique.push(record.address);
+  for (const entry of resolved.addresses) {
+    if (entry.address && !unique.includes(entry.address)) {
+      unique.push(entry.address);
     }
   }
 

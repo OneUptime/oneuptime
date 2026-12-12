@@ -1,6 +1,9 @@
 import net from "net";
 import tls from "tls";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import SSRFProtection, {
+  ValidatedWebhookTarget,
+} from "Common/Server/Utils/SSRFProtection";
 import ProviderHttpClient from "../../Utils/ProviderHttpClient";
 
 /*
@@ -27,6 +30,8 @@ import ProviderHttpClient from "../../Utils/ProviderHttpClient";
 export const DEFAULT_SNPP_PORT: number = 444;
 const DEFAULT_SNPP_TIMEOUT_MS: number = 15_000;
 const MAX_SNPP_ATTEMPTS: number = 2;
+const MAX_SNPP_LINE_BYTES: number = 4096;
+const MAX_SNPP_QUEUED_LINES: number = 64;
 const RESPONSE_LINE_PATTERN: RegExp = /^(\d{3})(?:\s+(.*))?$/;
 const CRLF_SPLIT_PATTERN: RegExp = /\r\n|\r|\n/;
 const SINGLE_LINE_UNSAFE_PATTERN: RegExp = /[\r\n\0]+/g;
@@ -97,10 +102,13 @@ export function parseSnppResponseLine(line: string): SnppResponse {
   const match: RegExpExecArray | null = RESPONSE_LINE_PATTERN.exec(trimmed);
 
   if (!match) {
-    throw new SnppProtocolError(
-      `SNPP: Malformed server response "${trimmed.slice(0, 120)}".`,
-      { isRetryable: false },
-    );
+    /*
+     * Do not echo arbitrary raw non-SNPP banners back to callers so an
+     * internal TCP endpoint cannot be fingerprinted via error messages.
+     */
+    throw new SnppProtocolError("SNPP: Malformed server response.", {
+      isRetryable: false,
+    });
   }
 
   return {
@@ -127,8 +135,40 @@ class SnppLineReader {
   private closedError: Error | null = null;
 
   public constructor(socket: net.Socket | tls.TLSSocket) {
+    const onClose: (err: Error) => void = (err: Error): void => {
+      if (!this.closedError) {
+        this.closedError = err;
+      }
+
+      if (this.waiter) {
+        const w: {
+          resolve: (line: string) => void;
+          reject: (err: Error) => void;
+          timer: ReturnType<typeof setTimeout>;
+        } = this.waiter;
+        this.waiter = null;
+        clearTimeout(w.timer);
+        w.reject(this.closedError);
+      }
+    };
+
     socket.on("data", (chunk: Buffer) => {
+      if (this.closedError) {
+        return;
+      }
+
       this.buffer += chunk.toString("utf8");
+
+      if (this.buffer.length > MAX_SNPP_LINE_BYTES) {
+        const overflowErr: SnppProtocolError = new SnppProtocolError(
+          "SNPP: Server response exceeded maximum line length.",
+          { isRetryable: false },
+        );
+        socket.destroy(overflowErr);
+        onClose(overflowErr);
+        return;
+      }
+
       let newlineIdx: number = this.buffer.indexOf("\n");
 
       while (newlineIdx !== -1) {
@@ -147,29 +187,21 @@ class SnppLineReader {
           clearTimeout(w.timer);
           w.resolve(line);
         } else {
+          if (this.queuedLines.length >= MAX_SNPP_QUEUED_LINES) {
+            const overflowErr: SnppProtocolError = new SnppProtocolError(
+              "SNPP: Server sent too many unsolicited response lines.",
+              { isRetryable: false },
+            );
+            socket.destroy(overflowErr);
+            onClose(overflowErr);
+            return;
+          }
           this.queuedLines.push(line);
         }
 
         newlineIdx = this.buffer.indexOf("\n");
       }
     });
-
-    const onClose: (err: Error) => void = (err: Error): void => {
-      if (!this.closedError) {
-        this.closedError = err;
-      }
-
-      if (this.waiter) {
-        const w: {
-          resolve: (line: string) => void;
-          reject: (err: Error) => void;
-          timer: ReturnType<typeof setTimeout>;
-        } = this.waiter;
-        this.waiter = null;
-        clearTimeout(w.timer);
-        w.reject(this.closedError);
-      }
-    };
 
     socket.on("error", (err: Error) => {
       onClose(err);
@@ -420,12 +452,29 @@ export default class SnppClient {
     }
   }
 
-  private static openSocket(
+  private static async openSocket(
     options: SnppSendOptions,
     port: number,
     timeoutMs: number,
     secrets: Array<string>,
   ): Promise<net.Socket | tls.TLSSocket> {
+    const cleanHost: string = options.host.replace(/^\[|\]$/g, "").trim();
+    const formattedHost: string = cleanHost.includes(":")
+      ? `[${cleanHost}]`
+      : cleanHost;
+    const resolved: ValidatedWebhookTarget =
+      await SSRFProtection.validateAndResolveWebhookTarget(
+        `https://${formattedHost}:${port}`,
+        {
+          allowPrivateNetworkTargets: true,
+          targetLabel: "SNPP server",
+        },
+      );
+    const pinnedHost: string | undefined = resolved.addresses[0]?.address;
+    if (!pinnedHost) {
+      throw new BadDataException("SNPP server could not be resolved safely.");
+    }
+
     return new Promise(
       (
         resolve: (sock: net.Socket | tls.TLSSocket) => void,
@@ -458,13 +507,13 @@ export default class SnppClient {
 
         if (options.useTls) {
           const tlsOptions: tls.ConnectionOptions = {
-            host: options.host,
+            host: pinnedHost,
             port,
             rejectUnauthorized: options.rejectUnauthorized !== false,
           };
 
-          if (net.isIP(options.host) === 0) {
-            tlsOptions.servername = options.host;
+          if (net.isIP(cleanHost) === 0) {
+            tlsOptions.servername = cleanHost;
           }
 
           if (options.customCaPem) {
@@ -480,7 +529,7 @@ export default class SnppClient {
             resolve(sock);
           });
         } else {
-          sock = net.connect({ host: options.host, port }, () => {
+          sock = net.connect({ host: pinnedHost, port }, () => {
             if (settled) {
               return;
             }

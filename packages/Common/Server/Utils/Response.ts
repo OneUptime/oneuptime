@@ -854,6 +854,7 @@ export default class Response {
 
     if (oneUptimeRequest.query["output-type"] === "csv") {
       const csv: string = JsonToCsv.ToCsv(listData.data);
+      Response.setCsvResponseHeaders(oneUptimeResponse);
       oneUptimeResponse.status(200).send(csv);
     } else {
       const serializedList: JSONObject = listData.toJSON();
@@ -880,6 +881,7 @@ export default class Response {
 
     if (oneUptimeRequest.query["output-type"] === "csv") {
       const csv: string = JsonToCsv.ToCsv([item as JSONObject]);
+      Response.setCsvResponseHeaders(oneUptimeResponse);
       oneUptimeResponse.status(200).send(csv);
 
       return;
@@ -1073,6 +1075,23 @@ export default class Response {
     Response.sendJsonObjectResponse(req, res, payload.jsonObject);
   }
 
+  /*
+   * Mark every ?output-type=csv response as a downloadable CSV rather than
+   * letting Express default a string body to text/html; charset=utf-8, which
+   * would let tenant-controlled text execute HTML/script on the primary origin.
+   */
+  private static setCsvResponseHeaders(res: OneUptimeResponse): void {
+    if (typeof res.setHeader === "function") {
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader("Content-Disposition", 'attachment; filename="export.csv"');
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader(
+        "Content-Security-Policy",
+        "sandbox; default-src 'none'; frame-ancestors 'none'",
+      );
+    }
+  }
+
   @CaptureSpan()
   public static sendTextResponse(
     _req: ExpressRequest,
@@ -1082,6 +1101,22 @@ export default class Response {
     const oneUptimeResponse: OneUptimeResponse = res as OneUptimeResponse;
 
     oneUptimeResponse.logBody = { text: text as string };
+
+    if (typeof oneUptimeResponse.setHeader === "function") {
+      const hasContentType: boolean =
+        typeof oneUptimeResponse.getHeader === "function" &&
+        Boolean(oneUptimeResponse.getHeader("Content-Type"));
+
+      if (!hasContentType) {
+        oneUptimeResponse.setHeader(
+          "Content-Type",
+          "text/plain; charset=utf-8",
+        );
+      }
+
+      oneUptimeResponse.setHeader("X-Content-Type-Options", "nosniff");
+    }
+
     oneUptimeResponse.status(200).send(text);
   }
 

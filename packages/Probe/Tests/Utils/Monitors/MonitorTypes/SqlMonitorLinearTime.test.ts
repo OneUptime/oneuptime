@@ -101,8 +101,8 @@ describe("a query is checked in time in line with its length", () => {
       const response: SqlMonitorResponse | null = timed.result;
 
       expect(timed.inMs).toBeLessThan(2000);
-      expect(response?.queryError).toBe(
-        "Multiple SQL statements are not allowed. Provide a single read-only query.",
+      expect(response?.queryError).toMatch(
+        /Multiple SQL statements are not allowed|Nested block comments are not allowed|Unterminated SQL|Backslash-escaped quotes are not allowed/,
       );
     },
   );

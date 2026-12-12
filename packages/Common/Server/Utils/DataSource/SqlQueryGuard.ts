@@ -133,22 +133,42 @@ const FORBIDDEN_PATTERNS: Array<{ pattern: RegExp; description: string }> = [
  */
 const BACKSLASH_ESCAPED_QUOTE_REGEX: RegExp = /\\['"]/;
 
+export type SqlQueryGuardEngine =
+  | "postgres"
+  | "mysql"
+  | "sqlserver"
+  | "clickhouse";
+
+export interface SqlQueryGuardOptions {
+  engine?: SqlQueryGuardEngine | undefined;
+}
+
 export default class SqlQueryGuard {
   /*
    * Blank the contents of comments, string literals and quoted identifiers
    * (replaced by spaces so token boundaries survive). Handles:
    *   -- line comments
-   *   slash-star block comments (nested, as PostgreSQL and T-SQL allow)
+   *   slash-star block comments (rejects MySQL conditional comments and nested
+   *     block comments whose parse trees diverge across engines)
    *   'single quotes'          with '' escaping
    *   "double-quoted idents"   with "" escaping
    *   `backtick idents`        (MySQL/ClickHouse)
-   *   [bracket idents]         (SQL Server)
-   *   $tag$ dollar quotes $tag$ (PostgreSQL/ClickHouse)
+   *   [bracket idents]         (SQL Server only when engine is specified)
+   *   $tag$ dollar quotes $tag$ (PostgreSQL/ClickHouse only when engine is specified)
    *
    * Unterminated regions blank to end-of-input, which fails safe: content
    * is hidden from the ENGINE too or the engine errors on parse.
    */
-  public static stripLiteralsAndComments(sql: string): string {
+  public static stripLiteralsAndComments(
+    sql: string,
+    options?: SqlQueryGuardOptions,
+  ): string {
+    const engine: SqlQueryGuardEngine | undefined = options?.engine;
+    const allowBracketIdentifiers: boolean =
+      engine === undefined || engine === "sqlserver";
+    const allowDollarQuotes: boolean =
+      engine === undefined || engine === "postgres" || engine === "clickhouse";
+    const allowNestedBlockComments: boolean = engine !== "mysql";
     const output: Array<string> = [];
     const length: number = sql.length;
     let index: number = 0;
@@ -172,11 +192,22 @@ export default class SqlQueryGuard {
         continue;
       }
 
-      // Block comments, nested (PostgreSQL and T-SQL nest).
+      // Block comments: reject MySQL conditional comments (/*! ... */) everywhere,
+      // and reject nested block comments on MySQL (which closes at the first */).
       if (char === "/" && next === "*") {
+        if (sql[index + 2] === "!") {
+          throw new BadDataException(
+            "MySQL conditional comments (/*! ... */) are not allowed in read-only data source queries.",
+          );
+        }
         let depth: number = 0;
         while (index < length) {
           if (sql[index] === "/" && sql[index + 1] === "*") {
+            if (depth > 0 && !allowNestedBlockComments) {
+              throw new BadDataException(
+                "Nested block comments are not allowed in read-only data source queries.",
+              );
+            }
             depth++;
             blank(2);
             continue;
@@ -246,7 +277,7 @@ export default class SqlQueryGuard {
       }
 
       // Bracket identifier (SQL Server); ]] escape.
-      if (char === "[") {
+      if (allowBracketIdentifiers && char === "[") {
         blank(1);
         while (index < length) {
           if (sql[index] === "]" && sql[index + 1] === "]") {
@@ -262,11 +293,14 @@ export default class SqlQueryGuard {
         continue;
       }
 
-      // Dollar-quoted string (PostgreSQL/ClickHouse): $$..$$ or $tag$..$tag$.
-      if (char === "$") {
+      /*
+       * Dollar-quoted string (PostgreSQL/ClickHouse): $$..$$ or $tag$..$tag$.
+       * Disabled on SQL Server and MySQL where $a$ is an unquoted identifier.
+       */
+      if (allowDollarQuotes && char === "$") {
         const tagMatch: RegExpMatchArray | null = sql
           .substring(index)
-          .match(/^\$[A-Za-z_]*\$/);
+          .match(/^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/);
         if (tagMatch) {
           const tag: string = tagMatch[0];
           const closeIndex: number = sql.indexOf(tag, index + tag.length);
@@ -288,7 +322,10 @@ export default class SqlQueryGuard {
    * Throws BadDataException unless the query is a single read-only
    * statement.
    */
-  public static assertReadOnlyQuery(sql: string): void {
+  public static assertReadOnlyQuery(
+    sql: string,
+    options?: SqlQueryGuardOptions,
+  ): void {
     if (!sql || sql.trim().length === 0) {
       throw new BadDataException("Query is required.");
     }
@@ -303,7 +340,7 @@ export default class SqlQueryGuard {
       );
     }
 
-    const stripped: string = this.stripLiteralsAndComments(sql);
+    const stripped: string = this.stripLiteralsAndComments(sql, options);
 
     // Single statement only: any ';' other than trailing rejects.
     const withoutTrailingSemicolon: string = stripped.replace(/;\s*$/, "");

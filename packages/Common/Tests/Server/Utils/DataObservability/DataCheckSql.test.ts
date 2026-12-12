@@ -328,4 +328,23 @@ describe("Dataverse's SQL endpoint", () => {
       params: [],
     });
   });
+
+  test("rejects quote-inside-comment smuggling and transaction-control keywords in Custom SQL", () => {
+    for (const smuggled of [
+      "SELECT 1 -- '\n; DROP TABLE orders; -- '",
+      "SELECT 1 /* ' */; COMMIT; DELETE FROM orders; /* ' */",
+      "SELECT 1 /*!50000 INTO OUTFILE '/tmp/pwn' */",
+      "SELECT 1 /* a /* b */ DROP TABLE orders */",
+      "SELECT 1; COMMIT",
+    ]) {
+      expect(() => {
+        return buildDataCheckStatement("postgresql", {
+          type: DataCheckType.CustomSql,
+          schemaName: "public",
+          tableName: "orders",
+          customSql: smuggled,
+        });
+      }).toThrow();
+    }
+  });
 });

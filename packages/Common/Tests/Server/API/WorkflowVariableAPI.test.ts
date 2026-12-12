@@ -183,9 +183,17 @@ describe("WorkflowVariableAPI refresh-oauth-token", () => {
       .spyOn(WorkflowVariableService, "findOneById")
       .mockResolvedValue(variable(WorkflowVariableType.OAuth2) as never);
 
+    jest
+      .spyOn(WorkflowVariableService, "findOneBy")
+      .mockResolvedValue(variable(WorkflowVariableType.OAuth2) as never);
+
     checkUpdate = jest
       .spyOn(ModelPermission, "checkUpdateQueryPermissions")
-      .mockResolvedValue({} as never);
+      .mockResolvedValue({ _id: VARIABLE_ID.toString() } as never);
+
+    jest
+      .spyOn(ModelPermission, "checkUpdatePermissionByModel")
+      .mockResolvedValue(undefined as never);
 
     getAccessToken = jest
       .spyOn(WorkflowVariableOAuthToken, "getAccessToken")
@@ -400,5 +408,42 @@ describe("WorkflowVariableAPI refresh-oauth-token", () => {
     expect(error.message).toBe(
       "Could not refresh the access token. Try again in a few minutes.",
     );
+  });
+
+  test("enforces narrowed editableQuery from checkUpdateQueryPermissions before refreshing", async () => {
+    const narrowedQuery: JSONObject = {
+      _id: VARIABLE_ID.toString(),
+      projectId: PROJECT_ID,
+      workflowId: "allowed-workflow-only",
+    };
+    checkUpdate.mockResolvedValue(narrowedQuery as never);
+    const findOneBySpy: jest.SpyInstance = jest
+      .spyOn(WorkflowVariableService, "findOneBy")
+      .mockResolvedValue(null as never);
+
+    const { next } = await callRoute(VARIABLE_ID.toString());
+
+    expect(findOneBySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: narrowedQuery,
+      }),
+    );
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(next.mock.calls[0]![0]).toBeInstanceOf(BadDataException);
+    expect(getAccessToken).not.toHaveBeenCalled();
+  });
+
+  test("refuses refresh when model-level update permission denies the variable", async () => {
+    jest
+      .spyOn(ModelPermission, "checkUpdatePermissionByModel")
+      .mockRejectedValue(
+        new NotAuthorizedException("Blocked by label") as never,
+      );
+
+    const { next } = await callRoute(VARIABLE_ID.toString());
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(next.mock.calls[0]![0]).toBeInstanceOf(NotAuthorizedException);
+    expect(getAccessToken).not.toHaveBeenCalled();
   });
 });

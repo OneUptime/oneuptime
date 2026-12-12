@@ -97,23 +97,29 @@ function timingSafeEqualStr(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+interface AzureEventGridAuthMatch {
+  account: NotificationProviderConfig;
+  projectId?: string | undefined;
+}
+
 /*
- * The account whose Event Grid subscription an event came in on, by the
+ * The account(s) whose Event Grid subscription an event came in on, by the
  * webhookSecret in its address: the installation's own Azure Communication
- * Services config, or a project's. Null when no config has the secret.
+ * Services config, or project config(s). Empty when no config has the secret.
  */
-async function findAzureEventGridTokenAccount(
+async function findAzureEventGridTokenMatches(
   token: string,
-): Promise<NotificationProviderConfig | null> {
+): Promise<Array<AzureEventGridAuthMatch>> {
   const clean: string = (token || "").trim();
 
   if (!clean) {
-    return null;
+    return [];
   }
 
   const candidates: Array<{
     secret: string;
     account: NotificationProviderConfig;
+    projectId?: string | undefined;
   }> = [];
   const globalSms: ResolvedCallAndSmsProviderConfig | null =
     await getGlobalChannelProviderConfig(TwilioMessageKind.SMS);
@@ -135,7 +141,7 @@ async function findAzureEventGridTokenAccount(
       query: {
         providerType: CallAndSmsProviderType.AzureCommunicationServices,
       },
-      select: { providerSecrets: true },
+      select: { projectId: true, providerSecrets: true },
       limit: LIMIT_MAX,
       skip: 0,
       props: { isRoot: true },
@@ -150,17 +156,51 @@ async function findAzureEventGridTokenAccount(
       candidates.push({
         secret: parsed["webhookSecret"].trim(),
         account: NotificationProviderConfig.Project,
+        projectId: cfg.projectId?.toString(),
       });
     }
   }
 
+  const matches: Array<AzureEventGridAuthMatch> = [];
+
   for (const expected of candidates) {
     if (timingSafeEqualStr(clean, expected.secret)) {
-      return expected.account;
+      matches.push({
+        account: expected.account,
+        projectId: expected.projectId,
+      });
     }
   }
 
-  return null;
+  return matches;
+}
+
+function resolveAuthorizedAzureAccount(
+  matches: Array<AzureEventGridAuthMatch>,
+  targetProjectId?: string | undefined,
+): NotificationProviderConfig | null {
+  if (targetProjectId) {
+    const projectMatch: AzureEventGridAuthMatch | undefined = matches.find(
+      (match: AzureEventGridAuthMatch): boolean => {
+        return (
+          match.account === NotificationProviderConfig.Project &&
+          match.projectId === targetProjectId
+        );
+      },
+    );
+
+    if (projectMatch) {
+      return projectMatch.account;
+    }
+  }
+
+  const globalMatch: AzureEventGridAuthMatch | undefined = matches.find(
+    (match: AzureEventGridAuthMatch): boolean => {
+      return match.account === NotificationProviderConfig.Global;
+    },
+  );
+
+  return globalMatch ? globalMatch.account : null;
 }
 
 async function findAzureAcsAccessKey(data: {
@@ -224,10 +264,10 @@ export async function processAzureEventGridSmsWebhook(data: {
   text?: string | undefined;
 }> {
   // The account whose Event Grid subscription the events came in on.
-  const account: NotificationProviderConfig | null =
-    await findAzureEventGridTokenAccount(data.token);
+  const authMatches: Array<AzureEventGridAuthMatch> =
+    await findAzureEventGridTokenMatches(data.token);
 
-  if (!account) {
+  if (authMatches.length === 0) {
     return { statusCode: 403, text: "Forbidden" };
   }
 
@@ -272,6 +312,7 @@ export async function processAzureEventGridSmsWebhook(data: {
             select: {
               _id: true,
               projectId: true,
+              providerType: true,
               status: true,
               userOnCallLogTimelineId: true,
               createdAt: true,
@@ -289,6 +330,7 @@ export async function processAzureEventGridSmsWebhook(data: {
           select: {
             _id: true,
             projectId: true,
+            providerType: true,
             status: true,
             userOnCallLogTimelineId: true,
             createdAt: true,
@@ -298,6 +340,24 @@ export async function processAzureEventGridSmsWebhook(data: {
       }
 
       if (!smsLog || !smsLog.id) {
+        continue;
+      }
+
+      if (
+        smsLog.providerType &&
+        smsLog.providerType !==
+          CallAndSmsProviderType.AzureCommunicationServices
+      ) {
+        continue;
+      }
+
+      const account: NotificationProviderConfig | null =
+        resolveAuthorizedAzureAccount(
+          authMatches,
+          smsLog.projectId?.toString(),
+        );
+
+      if (!account) {
         continue;
       }
 

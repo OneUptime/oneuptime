@@ -1047,6 +1047,8 @@ export default class VMRunner {
       `);
 
       // crypto (createHash, createHmac, randomBytes, randomUUID, randomInt)
+      const MAX_SANDBOX_RANDOM_BYTES: number = 1_000_000;
+      const MAX_SANDBOX_CRYPTO_INPUT_CHARS: number = 10 * 1024 * 1024;
       const cryptoCallback: ivm.Callback<
         (op: string, ...args: string[]) => string
       > = new ivm.Callback(
@@ -1054,6 +1056,14 @@ export default class VMRunner {
           switch (op) {
             case "createHash": {
               const [algorithm, inputData, encoding] = args;
+              if (
+                typeof inputData === "string" &&
+                inputData.length > MAX_SANDBOX_CRYPTO_INPUT_CHARS
+              ) {
+                throw new Error(
+                  `crypto.createHash input exceeds maximum allowed size (${MAX_SANDBOX_CRYPTO_INPUT_CHARS} characters).`,
+                );
+              }
               return crypto
                 .createHash(algorithm!)
                 .update(inputData!)
@@ -1061,6 +1071,16 @@ export default class VMRunner {
             }
             case "createHmac": {
               const [algorithm, key, inputData, encoding] = args;
+              if (
+                (typeof key === "string" &&
+                  key.length > MAX_SANDBOX_CRYPTO_INPUT_CHARS) ||
+                (typeof inputData === "string" &&
+                  inputData.length > MAX_SANDBOX_CRYPTO_INPUT_CHARS)
+              ) {
+                throw new Error(
+                  `crypto.createHmac input exceeds maximum allowed size (${MAX_SANDBOX_CRYPTO_INPUT_CHARS} characters).`,
+                );
+              }
               return crypto
                 .createHmac(algorithm!, key!)
                 .update(inputData!)
@@ -1068,7 +1088,17 @@ export default class VMRunner {
             }
             case "randomBytes": {
               const [size] = args;
-              return crypto.randomBytes(parseInt(size!)).toString("hex");
+              const parsedSize: number = Number(size);
+              if (
+                !Number.isInteger(parsedSize) ||
+                parsedSize < 0 ||
+                parsedSize > MAX_SANDBOX_RANDOM_BYTES
+              ) {
+                throw new Error(
+                  `crypto.randomBytes size must be an integer between 0 and ${MAX_SANDBOX_RANDOM_BYTES}.`,
+                );
+              }
+              return crypto.randomBytes(parsedSize).toString("hex");
             }
             case "randomUUID": {
               return crypto.randomUUID();
@@ -1123,6 +1153,7 @@ export default class VMRunner {
       `);
 
       // setTimeout / sleep - bridged through copied start/poll callbacks
+      const MAX_CONCURRENT_SLEEP_OPERATIONS: number = 100;
       const sleepStartCallback: ivm.Callback<(ms: number) => string> =
         new ivm.Callback(
           (ms: number): string => {
@@ -1130,6 +1161,12 @@ export default class VMRunner {
 
             if (!acceptingHostOperations) {
               return operationId;
+            }
+
+            if (pendingHostTimeouts.size >= MAX_CONCURRENT_SLEEP_OPERATIONS) {
+              throw new Error(
+                `Exceeded maximum concurrent timers (${MAX_CONCURRENT_SLEEP_OPERATIONS}) in script execution.`,
+              );
             }
 
             const numericDelay: number = Number(ms);
