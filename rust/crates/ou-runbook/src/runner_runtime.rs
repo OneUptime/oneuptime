@@ -522,6 +522,11 @@ pub fn is_retryable_ingest_status(status: StatusCode) -> bool {
         || status == StatusCode::TOO_MANY_REQUESTS
 }
 
+/// A request to OneUptime that got no usable answer.
+fn ingest_error(err: reqwest::Error) -> RunnerRuntimeError {
+    RunnerRuntimeError::Ingest(err.to_string())
+}
+
 /// Why one attempt at delivering a result failed, and how long the server
 /// asked the Runner to wait before the next.
 #[derive(Debug)]
@@ -606,8 +611,8 @@ impl RunnerIngestClient {
         let http = reqwest::Client::builder()
             .redirect(redirect_policy)
             .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| RunnerRuntimeError::Ingest(format!("http client build: {e}")))?;
+            .build();
+        let http = http.map_err(ingest_error)?;
 
         Ok(Self {
             base_url: parsed,
@@ -648,11 +653,8 @@ impl RunnerIngestClient {
         let mut map = Map::new();
         map.insert("agentId".to_string(), json!(self.runner_id.to_string()));
         map.insert("agentKey".to_string(), json!(self.runner_key));
-        if let Value::Object(obj) = extra {
-            for (k, v) in obj {
-                map.insert(k, v);
-            }
-        }
+        // Every caller hands an object; its keys follow the Runner's own.
+        map.extend(serde_json::from_value::<Map<String, Value>>(extra).unwrap_or_default());
         Value::Object(map)
     }
 
@@ -687,7 +689,7 @@ impl RunnerIngestClient {
             .json(&self.auth_body(body))
             .send()
             .await
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+            .map_err(ingest_error)?;
 
         if !resp.status().is_success() {
             return Err(RunnerRuntimeError::Ingest(format!(
@@ -697,7 +699,7 @@ impl RunnerIngestClient {
         }
         resp.json::<RunnerHeartbeatReply>()
             .await
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))
+            .map_err(ingest_error)
     }
 
     /// `POST /runner-ingest/claim-next-job`
@@ -728,7 +730,7 @@ impl RunnerIngestClient {
             })))
             .send()
             .await
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+            .map_err(ingest_error)?;
 
         if !resp.status().is_success() {
             return Err(RunnerRuntimeError::Ingest(format!(
@@ -736,10 +738,7 @@ impl RunnerIngestClient {
                 resp.status().as_u16()
             )));
         }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        let body: Value = resp.json().await.map_err(ingest_error)?;
         let Some(job_val) = body.get("job").filter(|v| !v.is_null()) else {
             return Ok(None);
         };
@@ -772,7 +771,7 @@ impl RunnerIngestClient {
             .json(&self.auth_body(json!({})))
             .send()
             .await
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+            .map_err(ingest_error)?;
 
         // As Node's `AgentClient.jobHeartbeat`: a status worth retrying
         // (5xx, 408, 429) says nothing about the lease; any other refusal
@@ -786,10 +785,7 @@ impl RunnerIngestClient {
         if !resp.status().is_success() {
             return Ok(JobHeartbeatOutcome::LeaseLost);
         }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        let body: Value = resp.json().await.map_err(ingest_error)?;
         if body.get("stop").and_then(Value::as_bool) == Some(true) {
             let reason = body
                 .get("reason")
@@ -927,7 +923,7 @@ impl RunnerIngestClient {
             .json(&self.auth_body(json!({})))
             .send()
             .await
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+            .map_err(ingest_error)?;
         if !resp.status().is_success() {
             return Err(RunnerRuntimeError::Ingest(format!(
                 "disconnect returned HTTP {}",
@@ -1220,26 +1216,21 @@ fn spawn_error(program: &str, err: &std::io::Error) -> String {
 }
 
 /// Reads `pipe` to its end, keeping what `keep` says.
-async fn read_stream(pipe: Option<Pipe>, keep: Keep) -> Captured {
+async fn read_stream(mut pipe: Option<Pipe>, keep: Keep) -> Captured {
     let mut kept = Vec::new();
     let mut total = 0usize;
-    if let Some(Pipe(mut pipe)) = pipe {
-        let mut chunk = [0u8; 8_192];
-        while let Ok(read) = pipe.read(&mut chunk).await {
-            if read == 0 {
-                break;
+    let mut chunk = [0u8; 8_192];
+    while let Some(read) = read_chunk(&mut pipe, &mut chunk).await {
+        total += read;
+        match keep {
+            Keep::Head(max) => {
+                let room = max.saturating_sub(kept.len());
+                kept.extend_from_slice(&chunk[..read.min(room)]);
             }
-            total += read;
-            match keep {
-                Keep::Head(max) => {
-                    let room = max.saturating_sub(kept.len());
-                    kept.extend_from_slice(&chunk[..read.min(room)]);
-                }
-                Keep::Tail(max) => {
-                    kept.extend_from_slice(&chunk[..read]);
-                    if kept.len() > 2 * max {
-                        kept.drain(..kept.len() - max);
-                    }
+            Keep::Tail(max) => {
+                kept.extend_from_slice(&chunk[..read]);
+                if kept.len() > 2 * max {
+                    kept.drain(..kept.len() - max);
                 }
             }
         }
@@ -1251,6 +1242,13 @@ async fn read_stream(pipe: Option<Pipe>, keep: Keep) -> Captured {
         text: String::from_utf8_lossy(&kept).into_owned(),
         truncated: total > kept.len(),
     }
+}
+
+/// The next bytes `pipe` gives, into `chunk`: `None` once it has ended or
+/// failed. (A command's pipes are always there: `run_command` asks for both.)
+async fn read_chunk(pipe: &mut Option<Pipe>, chunk: &mut [u8]) -> Option<usize> {
+    let read = pipe.as_mut()?.0.read(chunk).await.ok()?;
+    (read > 0).then_some(read)
 }
 
 /// How a step's exit code reads in its result: the number, or `?` when a
@@ -1979,8 +1977,6 @@ struct JobLease {
     confirmed_until: Instant,
     /// The server said the job is no longer this Runner's.
     is_lost: bool,
-    /// The job's result is delivered: later answers no longer matter.
-    is_finished: bool,
     /// The server said to stop (the first reason it gave).
     stop_reason: Option<String>,
 }
@@ -1990,7 +1986,6 @@ impl JobLease {
         Self {
             confirmed_until: Instant::now() + Duration::from_millis(JOB_LEASE_MS),
             is_lost: false,
-            is_finished: false,
             stop_reason: None,
         }
     }
@@ -1999,9 +1994,6 @@ impl JobLease {
     /// `noteStop`, `renewLease` and `markLeaseLost`: an answered heartbeat
     /// keeps the job the Runner's for another `JOB_LEASE_MS` from then.
     fn note(&mut self, outcome: JobHeartbeatOutcome, sent_at: Instant) {
-        if self.is_finished {
-            return;
-        }
         match outcome {
             JobHeartbeatOutcome::LeaseLost => {
                 self.is_lost = true;
@@ -2152,7 +2144,6 @@ async fn run_claimed_job(
             Box::new(|delay| lease.lock().holds_after(delay)),
         )
         .await;
-    lease.lock().is_finished = true;
     renewals.abort();
     delivered
 }
@@ -2210,10 +2201,8 @@ impl RunnerMetricsState {
             *cached = None;
             return Ok(0);
         }
-        if let Some((value, expires)) = *cached {
-            if Instant::now() < expires {
-                return Ok(value);
-            }
+        if let Some((value, _)) = cached.filter(|(_, expires)| Instant::now() < *expires) {
+            return Ok(value);
         }
         let fetched = match &self.code_fix_client {
             Some(client) => client
