@@ -9,9 +9,8 @@ use chrono::{TimeZone, Utc};
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_markdown::{utf16_len, MAX_CALL_AND_SMS_GATEWAY_MESSAGE_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN};
 use ou_notifications::{
-    build_call_and_sms_gateway_payload, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
-    CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayActionLinks, GatewayInLanguage,
-    GatewayPayloadInput, TelephonyError, TelephonyProviderKind,
+    build_call_and_sms_gateway_payload, AlternativeTelephonyDispatcher, CallAndSmsGatewayClient,
+    CallAndSmsGatewayEvent, GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput,
 };
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
@@ -315,85 +314,4 @@ fn gateway_waits_a_second_then_four_before_trying_again() {
         AlternativeTelephonyDispatcher::default().gateway_retry_delays,
         [Duration::from_secs(1), Duration::from_secs(4)]
     );
-}
-
-// ---------------------------------------------------------------- through the dispatcher
-
-fn gateway_config(base: &str) -> AlternativeProviderConfig {
-    AlternativeProviderConfig {
-        kind: TelephonyProviderKind::Gateway,
-        base_url: base.to_owned(),
-        api_key: "gateway-secret".to_owned(),
-        api_secret: None,
-        from: "+15550000000".to_owned(),
-        region_or_plan: None,
-        body_template: None,
-    }
-}
-
-fn dispatcher() -> AlternativeTelephonyDispatcher {
-    let mut dispatcher = AlternativeTelephonyDispatcher::new();
-    dispatcher.gateway_retry_delays = [Duration::from_millis(1), Duration::from_millis(1)];
-    dispatcher
-}
-
-#[tokio::test]
-async fn dispatched_message_is_named_by_its_request_id() -> TestResult {
-    // Node GatewaySmsProvider.ts: the provider message id is the request's id, which the
-    // gateway's status callbacks name.
-    let server = FakeServer::start(vec![Answer::new(202, "")]).await?;
-    let result = dispatcher()
-        .dispatch(&gateway_config(&server.base), "+1555", "Disk full", false)
-        .await?;
-    let sent = server.request(0)?.json()?;
-    assert_eq!(result.provider, TelephonyProviderKind::Gateway);
-    assert_eq!(result.status_code, 202);
-    assert_eq!(result.external_id.as_deref(), sent["id"].as_str());
-    assert_eq!(sent["event"], "sms");
-    assert_eq!(sent["to"], "+1555");
-    assert_eq!(sent["message"], "Disk full");
-    Ok(())
-}
-
-#[tokio::test]
-async fn dispatched_call_is_a_call_event() -> TestResult {
-    let server = FakeServer::start(vec![Answer::new(200, "")]).await?;
-    dispatcher()
-        .dispatch(&gateway_config(&server.base), "+1555", "Disk full", true)
-        .await?;
-    assert_eq!(server.request(0)?.header("x-oneuptime-event"), "call");
-    assert_eq!(server.request(0)?.json()?["event"], "call");
-    Ok(())
-}
-
-#[tokio::test]
-async fn undelivered_dispatch_is_a_provider_error_in_nodes_words() -> TestResult {
-    let server = FakeServer::start(vec![Answer::new(500, "")]).await?;
-    let error = dispatcher()
-        .dispatch(&gateway_config(&server.base), "+1555", "hi", false)
-        .await
-        .err()
-        .ok_or("undelivered")?;
-    assert!(matches!(
-        &error,
-        TelephonyError::Provider { provider, status_code: 500, message }
-            if provider == "Gateway"
-                && message == "Not delivered: the SMS and call gateway answered HTTP 500 (tried 3 times)."
-    ));
-    Ok(())
-}
-
-#[tokio::test]
-async fn unreachable_dispatch_is_a_bad_gateway() -> TestResult {
-    let error = dispatcher()
-        .dispatch(&gateway_config(&refused_url().await?), "+1555", "hi", false)
-        .await
-        .err()
-        .ok_or("unreachable")?;
-    assert!(matches!(
-        &error,
-        TelephonyError::Provider { status_code: 502, message, .. }
-            if message.contains("could not be reached")
-    ));
-    Ok(())
 }

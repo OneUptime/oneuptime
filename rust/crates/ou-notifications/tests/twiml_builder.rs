@@ -212,6 +212,14 @@ fn ampersands_are_counted_as_escaped() {
 }
 
 #[test]
+fn angle_brackets_are_counted_as_escaped() {
+    let xml = twiml(&[say(&"<db-1> ".repeat(1_500))]);
+    assert!(utf16_len(&xml) <= MAX_CALL_TWIML_LENGTH);
+    assert!(xml.contains("&lt;db-1&gt;"));
+    assert!(xml.contains(TRUNCATED_TEXT_NOTE_PLAIN));
+}
+
+#[test]
 fn twiml_still_over_after_a_cut_is_cut_again_by_what_it_is_over() {
     // A carriage return counts one character where it is written as five (&#xD;), so the
     // first cut leaves the TwiML over the limit; the next is shorter by the overage.

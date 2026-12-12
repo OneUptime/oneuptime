@@ -124,7 +124,8 @@ impl FakeServer {
                     .unwrap_or_else(|| Answer::new(200, ""));
                     let mut response_headers = HeaderMap::new();
                     for (name, value) in answer.headers {
-                        if let Ok(value) = value.parse() {
+                        // Bytes as they are: obs-text included, as some servers send it.
+                        if let Ok(value) = axum::http::HeaderValue::from_bytes(value.as_bytes()) {
                             response_headers.insert(name, value);
                         }
                     }

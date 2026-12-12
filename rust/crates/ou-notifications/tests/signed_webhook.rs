@@ -257,7 +257,8 @@ async fn retry_after_waits_at_most_five_seconds() -> TestResult {
 
 #[tokio::test]
 async fn unreadable_retry_after_waits_the_backoff() -> TestResult {
-    for unreadable in ["soon", "", "-1"] {
+    // Not seconds, not a date, or not even visible ASCII (obs-text bytes).
+    for unreadable in ["soon", "", "-1", "é"] {
         let server = FakeServer::start(vec![
             Answer::new(503, "").with_header("retry-after", unreadable),
             Answer::new(200, ""),
