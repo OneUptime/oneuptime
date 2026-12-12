@@ -46,7 +46,7 @@ pub async fn execute_js(
     code: &str,
     args: &Value,
     host: Arc<HostRuntime>,
-) -> Result<Value, SandboxError> {
+) -> Result<Option<Value>, SandboxError> {
     execute_js_on_stack(code, args, host, INTERPRETER_STACK_BYTES).await
 }
 
@@ -55,7 +55,7 @@ async fn execute_js_on_stack(
     args: &Value,
     host: Arc<HostRuntime>,
     stack_bytes: usize,
-) -> Result<Value, SandboxError> {
+) -> Result<Option<Value>, SandboxError> {
     let (done, outcome) = oneshot::channel();
     let code = code.to_string();
     let args = args.clone();
@@ -85,7 +85,7 @@ async fn run_script(
     code: &str,
     args: &Value,
     host: Arc<HostRuntime>,
-) -> Result<Value, SandboxError> {
+) -> Result<Option<Value>, SandboxError> {
     let _tracking = heap::track_on_this_thread(Arc::clone(&host.memory));
     let stmts = parse_program(code)?;
     let evaluator = Evaluator::new(Arc::clone(&host));
@@ -96,7 +96,7 @@ async fn run_script(
     evaluator.cancel_all_timers();
 
     match res {
-        Ok(Ok(js_val)) => Ok(js_val.to_json().unwrap_or(Value::Null)),
+        Ok(Ok(js_val)) => Ok(js_val.to_json()),
         Ok(Err(err)) => Err(err),
         Err(_) => Err(SandboxError::Timeout {
             timeout_ms: host.timeout_ms,
@@ -110,7 +110,7 @@ fn interpreter_unavailable(err: std::io::Error) -> SandboxError {
 }
 
 /// The script's thread ended without an answer (it can only have panicked).
-fn interpreter_lost(_: oneshot::error::RecvError) -> Result<Value, SandboxError> {
+fn interpreter_lost(_: oneshot::error::RecvError) -> Result<Option<Value>, SandboxError> {
     Err(SandboxError::RuntimeError(
         "The script stopped without a result".to_string(),
     ))
@@ -141,12 +141,12 @@ mod tests {
             Err(SandboxError::RuntimeError(ref message)) if message.starts_with("The script could not be started: ")
         ));
         let started = execute_js_on_stack("return 1;", &Value::Null, host(1_000), 1 << 20).await;
-        assert_eq!(started, Ok(Value::from(1)));
+        assert_eq!(started, Ok(Some(Value::from(1))));
     }
 
     #[test]
     fn a_thread_that_ends_without_an_answer_fails_the_run() {
-        let (done, outcome) = oneshot::channel::<Result<Value, SandboxError>>();
+        let (done, outcome) = oneshot::channel::<Result<Option<Value>, SandboxError>>();
         drop(done);
         let lost = outcome.blocking_recv().unwrap_or_else(interpreter_lost);
         assert_eq!(

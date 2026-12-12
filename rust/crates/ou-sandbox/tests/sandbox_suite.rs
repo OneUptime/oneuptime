@@ -101,6 +101,7 @@ impl ScriptEngineDriver for FakeWasmDriver {
         }
         Ok(SandboxResult {
             return_value: json!({ "driver": "quickjs-wasm-stub", "len": code.len() }),
+            has_return_value: true,
             log_messages: vec![],
             captured_metrics: vec![],
             script_error: None,

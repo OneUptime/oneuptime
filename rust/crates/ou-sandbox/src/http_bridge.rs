@@ -5,7 +5,9 @@ use crate::error::SandboxError;
 use async_trait::async_trait;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
-use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
+use ou_http_kit::{
+    classify_ip, is_forbidden_hostname, send_pinned_request, AddressTier, RetryConfig, SsrfPolicy,
+};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -121,20 +123,105 @@ impl DnsLookup for TokioDnsLookup {
 pub struct PinnedHttpBridge {
     policy: SsrfPolicy,
     dns: Arc<dyn DnsLookup>,
+    private_network_hint: String,
 }
 
 impl PinnedHttpBridge {
     /// Creates a new SSRF-guarded DNS-pinned bridge using `policy` and system DNS.
     pub fn new(policy: SsrfPolicy) -> Self {
-        Self {
-            policy,
-            dns: Arc::new(TokioDnsLookup),
-        }
+        Self::with_dns(policy, Arc::new(TokioDnsLookup))
     }
 
     /// Creates a bridge with a custom `DnsLookup` (useful for deterministic testing).
     pub fn with_dns(policy: SsrfPolicy, dns: Arc<dyn DnsLookup>) -> Self {
-        Self { policy, dns }
+        Self {
+            policy,
+            dns,
+            private_network_hint: String::new(),
+        }
+    }
+
+    /// The sentence a refusal of a private network address ends with, saying
+    /// what can reach one (VMRunner's `privateNetworkHint`; it starts with a
+    /// space).
+    pub fn with_private_network_hint(mut self, hint: impl Into<String>) -> Self {
+        self.private_network_hint = hint.into();
+        self
+    }
+
+    /// Refuses `host` and what it resolves to as VMHttpBridge's guard does
+    /// (`SSRFProtection`, its target labelled "Request URL"): an address in
+    /// the URL, or a name that is always local, is refused in full; a refusal
+    /// DNS decided says only "could not be reached" when the policy keeps
+    /// DNS answers out of errors. Returns the addresses to pin.
+    async fn checked_target(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, SandboxError> {
+        let host_allowlisted = self.policy.allowlist.iter().any(|e| e.matches_host(host));
+        let literal = host.parse::<IpAddr>().ok();
+        if !host_allowlisted {
+            let tier = match literal {
+                _ if is_forbidden_hostname(host) => AddressTier::Forbidden,
+                Some(ip) => self.tier_of(ip),
+                None => AddressTier::Public,
+            };
+            if let Some(refusal) = self.refusal(tier, "points to") {
+                return Err(SandboxError::HttpError(refusal));
+            }
+        }
+        if let Some(ip) = literal {
+            return Ok(vec![ip]);
+        }
+        let resolved = match self.dns.lookup(host, port).await {
+            Ok(resolved) if !resolved.is_empty() => resolved,
+            _ => {
+                return Err(self.refused_by_dns(
+                    "Request URL hostname could not be resolved via DNS.".to_string(),
+                ))
+            }
+        };
+        if !host_allowlisted {
+            let refused = resolved
+                .iter()
+                .find_map(|ip| self.refusal(self.tier_of(*ip), "resolves to"));
+            if let Some(refusal) = refused {
+                return Err(self.refused_by_dns(refusal));
+            }
+        }
+        Ok(resolved)
+    }
+
+    /// The tier of `ip`, which an allowlisted address is not refused by.
+    fn tier_of(&self, ip: IpAddr) -> AddressTier {
+        if self.policy.allowlist.iter().any(|e| e.matches_ip(ip)) {
+            AddressTier::Public
+        } else {
+            classify_ip(ip)
+        }
+    }
+
+    /// Why the target is refused, if its address's `tier` is: the URL
+    /// `points to` it, or `resolves to` it.
+    fn refusal(&self, tier: AddressTier, verb: &str) -> Option<String> {
+        match tier {
+            AddressTier::Public => None,
+            AddressTier::Private if self.policy.allow_private_networks => None,
+            AddressTier::Private => Some(format!(
+                "Request URL {verb} a private network address and is not allowed.{}",
+                self.private_network_hint
+            )),
+            AddressTier::Forbidden => Some(format!(
+                "Request URL {verb} a private, loopback, or link-local address and is not allowed."
+            )),
+        }
+    }
+
+    /// A refusal DNS decided: in full, or the one sentence that tells a name
+    /// that does not exist from one that is internal no better than not.
+    fn refused_by_dns(&self, detail: String) -> SandboxError {
+        if self.policy.opaque_errors {
+            SandboxError::HttpError("Request URL could not be reached.".to_string())
+        } else {
+            SandboxError::HttpError(detail)
+        }
     }
 }
 
@@ -154,7 +241,7 @@ impl HttpBridge for PinnedHttpBridge {
             .trim_start_matches('[')
             .trim_end_matches(']');
         let port = parsed.port_or_known_default().unwrap_or(80);
-        let resolved_ips = self.dns.lookup(host, port).await?;
+        let resolved_ips = self.checked_target(host, port).await?;
 
         let mut headers = HeaderMap::new();
         for (k, v) in &request.headers {

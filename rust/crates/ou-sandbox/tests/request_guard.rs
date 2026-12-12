@@ -1,0 +1,138 @@
+//! A request to a private address is refused in VMHttpBridge's words, and a
+//! run says whether it returned anything. Every expectation here is what
+//! Node's VMRunner answered with the Runner's policies.
+
+use async_trait::async_trait;
+use ou_http_kit::SsrfPolicy;
+use ou_sandbox::{
+    DnsLookup, HttpBridge, PinnedHttpBridge, SandboxError, SandboxOptions, SandboxRunner,
+};
+use serde_json::{json, Value};
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+
+/// Names standing in for ones public DNS gives a private answer.
+#[derive(Debug)]
+struct NamedDns;
+
+#[async_trait]
+impl DnsLookup for NamedDns {
+    async fn lookup(&self, host: &str, _port: u16) -> Result<Vec<IpAddr>, SandboxError> {
+        match host {
+            "loop.example" => Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            "private.example" => Ok(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]),
+            "empty.example" => Ok(Vec::new()),
+            _ => Err(SandboxError::HttpError(format!("{host} does not resolve"))),
+        }
+    }
+}
+
+const GLOBAL_RUNNER_HINT: &str = " Global Runners reach the internet only, and so do JavaScript steps on your own Runners. Use a Bash step on one of your own Runners to call an address on your network.";
+const OWN_RUNNER_HINT: &str = " A JavaScript step reaches public addresses only. Use a Bash step to call an address on this Runner's network.";
+
+const EVERY_TARGET: &str = "const out = [];
+    for (const url of ['http://10.0.0.1/', 'http://127.0.0.1/', 'http://169.254.169.254/latest', 'http://localhost/', 'http://loop.example/', 'http://private.example/', 'http://nowhere.example/', 'http://[::1]/', 'http://[fd00::1]/', 'http://192.168.1.1:8080/x', 'http://empty.example/']) {
+      try { await axios.get(url, { timeout: 2000 }); out.push('sent'); } catch (e) { out.push(e.name + ': ' + e.message); }
+    }
+    return out;";
+
+async fn refusals(opaque_errors: bool, hint: &str) -> Value {
+    let policy = SsrfPolicy {
+        opaque_errors,
+        ..SsrfPolicy::default()
+    };
+    let bridge: Arc<dyn HttpBridge> = Arc::new(
+        PinnedHttpBridge::with_dns(policy, Arc::new(NamedDns)).with_private_network_hint(hint),
+    );
+    let result = SandboxRunner::new()
+        .run_code(
+            EVERY_TARGET,
+            SandboxOptions {
+                http_bridge: Some(bridge),
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    assert_eq!(result.script_error, None, "{result:?}");
+    result.return_value
+}
+
+const LOCAL: &str =
+    "Error: Request URL points to a private, loopback, or link-local address and is not allowed.";
+
+#[tokio::test]
+async fn a_global_runner_keeps_dns_answers_out_of_its_refusals() {
+    let private = format!(
+        "Error: Request URL points to a private network address and is not allowed.{GLOBAL_RUNNER_HINT}"
+    );
+    let unreached = "Error: Request URL could not be reached.";
+    assert_eq!(
+        refusals(true, GLOBAL_RUNNER_HINT).await,
+        json!([
+            private, LOCAL, LOCAL, LOCAL, unreached, unreached, unreached, LOCAL, private, private,
+            unreached
+        ])
+    );
+}
+
+#[tokio::test]
+async fn an_own_runner_says_what_dns_answered() {
+    let private = format!(
+        "Error: Request URL points to a private network address and is not allowed.{OWN_RUNNER_HINT}"
+    );
+    assert_eq!(
+        refusals(false, OWN_RUNNER_HINT).await,
+        json!([
+            private,
+            LOCAL,
+            LOCAL,
+            LOCAL,
+            "Error: Request URL resolves to a private, loopback, or link-local address and is not allowed.",
+            format!("Error: Request URL resolves to a private network address and is not allowed.{OWN_RUNNER_HINT}"),
+            "Error: Request URL hostname could not be resolved via DNS.",
+            LOCAL,
+            private,
+            private,
+            "Error: Request URL hostname could not be resolved via DNS.",
+        ])
+    );
+}
+
+#[tokio::test]
+async fn the_default_bridge_ends_its_refusal_with_the_callers_hint() {
+    let run = |hint: &str| {
+        let options = SandboxOptions {
+            private_network_hint: hint.to_string(),
+            ..SandboxOptions::default()
+        };
+        async move {
+            SandboxRunner::new()
+                .run_code("await axios.get('http://10.0.0.1/');", options)
+                .await
+        }
+    };
+    let refused = "Request URL points to a private network address and is not allowed.";
+    assert_eq!(run("").await.script_error.as_deref(), Some(refused));
+    assert_eq!(
+        run(OWN_RUNNER_HINT).await.script_error,
+        Some(format!("{refused}{OWN_RUNNER_HINT}"))
+    );
+}
+
+#[tokio::test]
+async fn a_run_says_whether_it_returned_a_value() {
+    for (code, returned, value) in [
+        ("return null;", true, Value::Null),
+        ("return 'x';", true, json!("x")),
+        ("return undefined;", false, Value::Null),
+        ("console.log('x');", false, Value::Null),
+        ("return () => 1;", false, Value::Null),
+        ("throw new Error('no');", false, Value::Null),
+    ] {
+        let result = SandboxRunner::new()
+            .run_code(code, SandboxOptions::default())
+            .await;
+        assert_eq!(result.has_return_value, returned, "{code}");
+        assert_eq!(result.return_value, value, "{code}");
+    }
+}
