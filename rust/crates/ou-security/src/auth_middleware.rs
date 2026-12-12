@@ -199,17 +199,19 @@ impl ClusterKeyAuthorization {
     }
 
     /// Reads the cluster key from request headers only (`CLUSTER_KEY_HEADER` or
-    /// `x-{CLUSTER_KEY_HEADER}`). Returns `None` if absent, `Some(None)` if repeated
-    /// or non-UTF-8, or `Some(Some(val))` if a single string header was presented.
+    /// `x-{CLUSTER_KEY_HEADER}`, the first that holds a value: an empty header is no
+    /// key, as in `getPresentedClusterKey`). Returns `None` if absent, `Some(None)` if
+    /// repeated or non-UTF-8, or `Some(Some(val))` if a single string header was
+    /// presented.
     pub fn presented_cluster_key(headers: &HeaderMap) -> Option<Option<String>> {
         let prefixed = Self::prefixed_header_name();
         for name in [CLUSTER_KEY_HEADER, prefixed.as_str()] {
             let values: Vec<&HeaderValue> = headers.get_all(name).iter().collect();
-            if !values.is_empty() {
-                if values.len() > 1 {
-                    return Some(None);
-                }
-                return Some(values[0].to_str().ok().map(ToString::to_string));
+            match values.as_slice() {
+                [] => {}
+                [only] if only.is_empty() => {}
+                [only] => return Some(only.to_str().ok().map(ToString::to_string)),
+                _ => return Some(None),
             }
         }
         None

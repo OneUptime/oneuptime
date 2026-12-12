@@ -141,3 +141,43 @@ async fn disabled_ingestion_reads_its_switch_as_node_does_and_answers_an_empty_o
     assert_eq!(json_body(response).await?, serde_json::json!({}));
     Ok(())
 }
+
+/// `getPresentedClusterKey` (`ClusterKeyAuthorization.ts`) takes the first of
+/// `clusterkey` and `x-clusterkey` that holds a value: an empty header is no key.
+#[tokio::test]
+async fn an_empty_cluster_key_header_is_no_key_and_the_prefixed_one_is_read() -> TestResult {
+    let auth = cluster_key_auth("a-long-random-cluster-key");
+    let app = cluster_key_app(auth.clone());
+
+    let only_empty = app
+        .clone()
+        .oneshot(
+            Request::post("/internal")
+                .header("clusterkey", "")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(only_empty.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_body(only_empty).await?["message"],
+        "Cluster key not found. OneUptime's services send it in the \"clusterkey\" request header."
+    );
+
+    let empty_then_prefixed = app
+        .oneshot(
+            Request::post("/internal")
+                .header("clusterkey", "")
+                .header("x-clusterkey", auth.expected_wire_key())
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(empty_then_prefixed.status(), StatusCode::OK);
+
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("clusterkey", axum::http::HeaderValue::from_static(""));
+    assert_eq!(
+        ClusterKeyAuthorization::presented_cluster_key(&headers),
+        None
+    );
+    Ok(())
+}
