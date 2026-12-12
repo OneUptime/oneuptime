@@ -21,8 +21,10 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use ou_crypto::timing_safe_equal;
+use ou_base_api::extract_cookie_value;
+use ou_crypto::{sign_hs256_jwt, timing_safe_equal, verify_hs256_jwt};
 use ou_security::{FormRateLimit, FormRateLimitBucket, RateLimitDecision, SameOriginRequest};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -650,6 +652,77 @@ async fn resolve_status_page(
     Ok(page)
 }
 
+/// `STATUS_PAGE_SIGN_IN_TO_VIEW_MESSAGE`: a private page asked for by
+/// somebody who is not signed in to it.
+const SIGN_IN_TO_VIEW: &str =
+    "You do not have access to this status page. Please sign in to view it.";
+/// `MASTER_PASSWORD_REQUIRED_MESSAGE`.
+const MASTER_PASSWORD_REQUIRED: &str = "Master password required";
+/// `MASTER_PASSWORD_INVALID_MESSAGE`.
+const MASTER_PASSWORD_INVALID: &str = "Invalid master password. Please try again.";
+/// `MASTER_PASSWORD_COOKIE_IDENTIFIER`: the type its token carries, and the
+/// start of its cookie's name (`CookieName.StatusPageMasterPassword`).
+const MASTER_PASSWORD_COOKIE: &str = "status-page-master-password";
+/// `MASTER_PASSWORD_COOKIE_MAX_AGE_IN_DAYS` (7), in seconds.
+const MASTER_PASSWORD_COOKIE_MAX_AGE_SECS: i64 = 7 * 24 * 60 * 60;
+
+/// What the master password's cookie holds (`setStatusPageMasterPasswordCookie`).
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MasterPasswordClaims {
+    status_page_id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    exp: i64,
+}
+
+/// The cookie a status page's master password is remembered in (`getStatusPageMasterPasswordKey`).
+fn master_password_cookie_name(status_page_id: &str) -> String {
+    format!("{MASTER_PASSWORD_COOKIE}-{status_page_id}")
+}
+
+/// `hasValidMasterPasswordCookie`: the request carries this page's master
+/// password token, signed by this installation and not expired.
+fn has_valid_master_password_cookie(
+    state: &PlatformDomainState,
+    headers: &HeaderMap,
+    status_page_id: &str,
+) -> bool {
+    extract_cookie_value(headers, &master_password_cookie_name(status_page_id))
+        .and_then(|token| {
+            verify_hs256_jwt::<MasterPasswordClaims>(&token, &state.config.encryption_secret).ok()
+        })
+        .is_some_and(|claims| {
+            claims.status_page_id == status_page_id
+                && claims.kind == MASTER_PASSWORD_COOKIE
+                && claims.exp > state.config.now().timestamp()
+        })
+}
+
+/// A status page its caller may read (`StatusPageService.hasReadAccess`):
+/// one that is there and not archived, and public, or private with its master
+/// password's cookie. A private page refuses everyone else: private users'
+/// sessions are not held here yet.
+async fn resolve_readable_status_page(
+    state: &PlatformDomainState,
+    headers: &HeaderMap,
+    id_or_domain: &str,
+) -> Result<StatusPageRecord, PlatformError> {
+    let page = resolve_status_page(state, id_or_domain).await?;
+    if page.is_public {
+        return Ok(page);
+    }
+    if page.master_password.is_some() {
+        if has_valid_master_password_cookie(state, headers, &page.id) {
+            return Ok(page);
+        }
+        return Err(PlatformError::NotAuthenticated(
+            MASTER_PASSWORD_REQUIRED.to_string(),
+        ));
+    }
+    Err(PlatformError::NotAuthenticated(SIGN_IN_TO_VIEW.to_string()))
+}
+
 fn public_page_not_found_response() -> Response {
     (
         StatusCode::NOT_FOUND,
@@ -827,9 +900,10 @@ async fn status_page_badge(
 
 async fn status_page_attachment(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path((status_page_id, parent_id, file_id)): Path<(String, String, String)>,
 ) -> Result<Response, PlatformError> {
-    let page = resolve_status_page(&state, &status_page_id).await?;
+    let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
     let key = format!("{parent_id}:{file_id}");
     let bytes = page
         .assets
@@ -860,9 +934,10 @@ async fn status_page_attachment(
 
 async fn status_page_overview(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &id_or_domain).await?;
+    let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     Ok(Json(json!({
         "statusPage": {
             "id": page.id,
@@ -882,9 +957,10 @@ async fn status_page_overview(
 
 async fn status_page_summary(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &id_or_domain).await?;
+    let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     Ok(Json(json!({
         "statusPageId": page.id,
         "name": page.name,
@@ -897,17 +973,19 @@ async fn status_page_summary(
 
 async fn status_page_incidents(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &id_or_domain).await?;
+    let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     Ok(Json(json!({ "incidents": page.incidents })))
 }
 
 async fn status_page_incident_item(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path((id_or_domain, incident_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &id_or_domain).await?;
+    let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     let item = page
         .incidents
         .iter()
@@ -919,17 +997,19 @@ async fn status_page_incident_item(
 
 async fn status_page_episodes(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &id_or_domain).await?;
+    let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     Ok(Json(json!({ "episodes": page.episodes })))
 }
 
 async fn status_page_episode_item(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path((id_or_domain, episode_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &id_or_domain).await?;
+    let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     let item = page
         .episodes
         .iter()
@@ -941,9 +1021,10 @@ async fn status_page_episode_item(
 
 async fn status_page_maintenances(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &id_or_domain).await?;
+    let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     Ok(Json(
         json!({ "scheduledMaintenanceEvents": page.scheduled_maintenances }),
     ))
@@ -951,9 +1032,10 @@ async fn status_page_maintenances(
 
 async fn status_page_maintenance_item(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path((id_or_domain, maintenance_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &id_or_domain).await?;
+    let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     let item = page
         .scheduled_maintenances
         .iter()
@@ -965,17 +1047,19 @@ async fn status_page_maintenance_item(
 
 async fn status_page_announcements(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &id_or_domain).await?;
+    let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     Ok(Json(json!({ "announcements": page.announcements })))
 }
 
 async fn status_page_announcement_item(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path((id_or_domain, announcement_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &id_or_domain).await?;
+    let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     let item = page
         .announcements
         .iter()
@@ -987,17 +1071,19 @@ async fn status_page_announcement_item(
 
 async fn status_page_resources(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(status_page_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &status_page_id).await?;
+    let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
     Ok(Json(json!({ "resources": page.resources })))
 }
 
 async fn status_page_subscriber_resources(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path((status_page_id, subscriber_id, token)): Path<(String, String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &status_page_id).await?;
+    let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
     let sub = verify_subscriber_token(&state, &status_page_id, &subscriber_id, &token).await?;
     Ok(Json(json!({
         "resources": page.resources,
@@ -1007,9 +1093,10 @@ async fn status_page_subscriber_resources(
 
 async fn status_page_uptime(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(status_page_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &status_page_id).await?;
+    let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
     Ok(Json(json!({
         "statusPageId": page.id,
         "uptimePercentage": page.uptime_percentage,
@@ -1049,20 +1136,46 @@ async fn status_page_master_password(
     State(state): State<Arc<PlatformDomainState>>,
     Path(status_page_id): Path<String>,
     Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
+) -> Result<Response, PlatformError> {
+    let supplied = body
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|password| !password.is_empty())
+        .ok_or_else(|| PlatformError::BadData("Master password is required.".to_string()))?;
     let page = resolve_status_page(&state, &status_page_id).await?;
-    let supplied = body.get("password").and_then(Value::as_str).unwrap_or("");
-    let expected = page.master_password.as_deref().ok_or_else(|| {
-        PlatformError::BadData("Master password is not enabled on this status page.".to_string())
-    })?;
-    if !timing_safe_equal(supplied, expected) {
-        return Err(PlatformError::NotAuthenticated(
-            "Invalid master password.".to_string(),
+    if page.is_public {
+        return Err(PlatformError::BadData(
+            "This status page is already visible to everyone.".to_string(),
         ));
     }
-    Ok(Json(
-        json!({ "authenticated": true, "statusPageId": page.id }),
-    ))
+    let expected = page.master_password.as_deref().ok_or_else(|| {
+        PlatformError::BadData(
+            "Master password has not been configured for this status page.".to_string(),
+        )
+    })?;
+    if !timing_safe_equal(supplied, expected) {
+        return Err(PlatformError::BadData(MASTER_PASSWORD_INVALID.to_string()));
+    }
+    let claims = MasterPasswordClaims {
+        status_page_id: page.id.clone(),
+        kind: MASTER_PASSWORD_COOKIE.to_string(),
+        exp: state.config.now().timestamp() + MASTER_PASSWORD_COOKIE_MAX_AGE_SECS,
+    };
+    let token = sign_hs256_jwt(&claims, &state.config.encryption_secret)
+        .map_err(|err| PlatformError::Internal(err.to_string()))?;
+    // `CookieUtil.setCookie`: Secure whenever OneUptime is served over HTTPS.
+    let secure = if state.config.http_protocol.eq_ignore_ascii_case("https") {
+        "; Secure"
+    } else {
+        ""
+    };
+    let cookie = format!(
+        "{}={token}; Max-Age={MASTER_PASSWORD_COOKIE_MAX_AGE_SECS}; Path=/; HttpOnly; SameSite=Lax{secure}",
+        master_password_cookie_name(&page.id)
+    );
+    let cookie =
+        HeaderValue::from_str(&cookie).map_err(|err| PlatformError::Internal(err.to_string()))?;
+    Ok(([(header::SET_COOKIE, cookie)], Json(json!({}))).into_response())
 }
 
 async fn status_page_sso(
@@ -1169,10 +1282,11 @@ async fn status_page_test_email_report(
 
 async fn status_page_subscribe(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(status_page_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &status_page_id).await?;
+    let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
     let email = body
         .get("subscriberEmail")
         .and_then(Value::as_str)
@@ -1211,10 +1325,11 @@ async fn status_page_subscribe(
 
 async fn status_page_manage_subscription(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(status_page_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &status_page_id).await?;
+    let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
     let email = body
         .get("subscriberEmail")
         .and_then(Value::as_str)

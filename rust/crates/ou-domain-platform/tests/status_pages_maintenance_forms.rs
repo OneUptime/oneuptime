@@ -234,29 +234,19 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         .status,
         StatusCode::OK
     );
+    // A public page asks for no password.
+    let public = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/master-password/{page_id}"),
+        &[],
+        &json!({ "password": "correct-horse" }),
+    )
+    .await?;
+    assert_eq!(public.status, StatusCode::BAD_REQUEST);
     assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/status-page/master-password/{page_id}"),
-            &[],
-            &json!({ "password": "wrong" })
-        )
-        .await?
-        .status,
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/status-page/master-password/{page_id}"),
-            &[],
-            &json!({ "password": "correct-horse" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
+        public.json()?["message"],
+        "This status page is already visible to everyone."
     );
     assert_eq!(
         send(
@@ -2055,5 +2045,162 @@ async fn a_status_page_llms_txt_is_written_as_llms_txt_ts_writes_it() -> TestRes
         assert_eq!(refused.header("x-robots-tag"), Some("noindex"), "{uri}");
         assert_eq!(refused.text()?, "Status page not found", "{uri}");
     }
+    Ok(())
+}
+
+/// A status page that is not public in Node's words and with its master
+/// password filled in, as the master-password route leaves it.
+fn private_page(id: &str, project_id: &str, master_password: Option<&str>) -> StatusPageRecord {
+    StatusPageRecord {
+        id: id.to_string(),
+        project_id: project_id.to_string(),
+        name: "Internal".to_string(),
+        description: "Only for us".to_string(),
+        custom_domain: None,
+        base_url: "https://status.example.test".to_string(),
+        is_public: false,
+        is_archived: false,
+        is_search_engine_indexing_enabled: false,
+        master_password: master_password.map(ToString::to_string),
+        sso_enabled: false,
+        oidc_enabled: false,
+        cname_verification_token: None,
+        custom_domain_readiness_proof: None,
+        acme_challenges: BTreeMap::new(),
+        overall_status: "Degraded".to_string(),
+        uptime_percentage: 97.5,
+        resources: vec![json!({ "id": "res-1", "name": "Internal API" })],
+        incidents: vec![json!({ "id": "inc-1", "title": "Internal outage" })],
+        episodes: vec![json!({ "id": "ep-1", "title": "Episode" })],
+        scheduled_maintenances: vec![json!({ "id": "sm-1", "title": "Upgrade" })],
+        announcements: vec![json!({ "id": "ann-1", "title": "Notice" })],
+        embedded_form_ids: vec![],
+        assets: BTreeMap::from([("note-1:file-1".to_string(), b"report".to_vec())]),
+    }
+}
+
+/// StatusPageService.hasReadAccess: a page that is not public is read only
+/// with its master password's cookie, which the master-password route sets;
+/// without one it answers 401 in Node's words, and so does a private page
+/// with no master password (its private users' sign-in is not held here).
+#[tokio::test]
+async fn a_private_status_page_is_read_only_with_its_master_password() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let guarded = Uuid::new_v4().to_string();
+    let unguarded = Uuid::new_v4().to_string();
+    for page in [
+        private_page(&guarded, &project_id, Some("correct-horse")),
+        private_page(&unguarded, &project_id, None),
+    ] {
+        state.store.upsert_status_page(page).await;
+    }
+    let router = common::router(Arc::clone(&state));
+    let reads = |id: &str| {
+        [
+            (Method::GET, format!("/api/status-page/overview/{id}")),
+            (Method::POST, format!("/api/status-page/summary/{id}")),
+            (Method::GET, format!("/api/status-page/incidents/{id}")),
+            (Method::GET, format!("/api/status-page/incidents/{id}/inc-1")),
+            (Method::GET, format!("/api/status-page/episodes/{id}")),
+            (Method::GET, format!("/api/status-page/episodes/{id}/ep-1")),
+            (Method::GET, format!("/api/status-page/scheduled-maintenance-events/{id}")),
+            (Method::GET, format!("/api/status-page/scheduled-maintenance-events/{id}/sm-1")),
+            (Method::GET, format!("/api/status-page/announcements/{id}")),
+            (Method::GET, format!("/api/status-page/announcements/{id}/ann-1")),
+            (Method::POST, format!("/api/status-page/resources/{id}")),
+            (Method::POST, format!("/api/status-page/uptime/{id}")),
+            (
+                Method::GET,
+                format!("/api/status-page/scheduled-maintenance-public-note/attachment/{id}/note-1/file-1"),
+            ),
+        ]
+    };
+
+    for (page, message) in [
+        (guarded.as_str(), "Master password required"),
+        (
+            unguarded.as_str(),
+            "You do not have access to this status page. Please sign in to view it.",
+        ),
+    ] {
+        for (method, uri) in reads(page) {
+            let refused = send(&router, method, &uri, &[], None).await?;
+            assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{uri}");
+            assert_eq!(refused.json()?["message"], message, "{uri}");
+        }
+    }
+
+    let password = |id: &str, body: serde_json::Value| {
+        let router = router.clone();
+        let uri = format!("/api/status-page/master-password/{id}");
+        async move { send_json(&router, Method::POST, &uri, &[], &body).await }
+    };
+    for (id, body, message) in [
+        (guarded.as_str(), json!({}), "Master password is required."),
+        (
+            guarded.as_str(),
+            json!({ "password": "wrong" }),
+            "Invalid master password. Please try again.",
+        ),
+        (
+            unguarded.as_str(),
+            json!({ "password": "anything" }),
+            "Master password has not been configured for this status page.",
+        ),
+    ] {
+        let refused = password(id, body).await?;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{message}");
+        assert_eq!(refused.json()?["message"], message);
+    }
+
+    let accepted = password(&guarded, json!({ "password": "correct-horse" })).await?;
+    assert_eq!(accepted.status, StatusCode::OK);
+    assert_eq!(accepted.json()?, json!({}));
+    let set_cookie = accepted
+        .header("set-cookie")
+        .ok_or("a cookie is set")?
+        .to_string();
+    let name = format!("status-page-master-password-{guarded}=");
+    assert!(set_cookie.starts_with(&name), "{set_cookie}");
+    assert!(
+        set_cookie.ends_with("; Max-Age=604800; Path=/; HttpOnly; SameSite=Lax; Secure"),
+        "{set_cookie}"
+    );
+    let cookie = set_cookie
+        .split(';')
+        .next()
+        .ok_or("a name and value")?
+        .to_string();
+
+    for (method, uri) in reads(&guarded) {
+        let read = send(&router, method, &uri, &[("cookie", cookie.as_str())], None).await?;
+        assert_eq!(read.status, StatusCode::OK, "{uri}");
+    }
+
+    // The cookie is this page's: another page's name, a token that was not
+    // signed here, and one past its seven days are not.
+    let token = cookie
+        .split_once('=')
+        .map(|(_, token)| token)
+        .unwrap_or_default();
+    let elsewhere = format!("status-page-master-password-{unguarded}={token}");
+    let forged = format!("{name}{}x", token);
+    for cookie in [elsewhere.as_str(), forged.as_str()] {
+        let uri = format!("/api/status-page/overview/{guarded}");
+        let refused = send(&router, Method::GET, &uri, &[("cookie", cookie)], None).await?;
+        assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{cookie}");
+    }
+    state.config.set_now(Some(Utc::now() + Duration::days(8)));
+    let uri = format!("/api/status-page/overview/{guarded}");
+    let expired = send(
+        &router,
+        Method::GET,
+        &uri,
+        &[("cookie", cookie.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(expired.status, StatusCode::UNAUTHORIZED);
     Ok(())
 }
