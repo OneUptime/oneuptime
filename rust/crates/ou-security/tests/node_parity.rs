@@ -876,3 +876,104 @@ async fn multipart_bodies_are_read_and_refused_as_node_does() -> TestResult {
     );
     Ok(())
 }
+
+/// Node lets each MCP OAuth route refuse in its own words
+/// (`McpOAuthRateLimit.getMiddleware`'s `onRejected`): the authorization page in
+/// plain text, the OAuth back-channel as an OAuth error, consent as the API does,
+/// the MCP endpoint as JSON-RPC; each `429` carries `Retry-After`.
+#[tokio::test]
+async fn each_mcp_oauth_route_refuses_in_its_own_words() -> TestResult {
+    let limiter = McpOAuthRateLimit::new(
+        Arc::new(InMemoryRateLimitStore::new()),
+        McpOAuthRateLimitConfig::from_env(&EnvSource::from_pairs([(
+            "MCP_REQUEST_RATE_LIMIT_PER_IP_PER_WINDOW",
+            "1",
+        )])),
+    );
+    let too_many = "Too many requests. Please try again later.";
+    let oauth = serde_json::json!({ "error": "too_many_requests", "error_description": too_many });
+    for (bucket, content_type, body, no_store) in [
+        (
+            McpOAuthRateLimitBucket::Authorize,
+            "text/plain; charset=utf-8",
+            None,
+            true,
+        ),
+        (
+            McpOAuthRateLimitBucket::Token,
+            "application/json",
+            Some(oauth.clone()),
+            true,
+        ),
+        (
+            McpOAuthRateLimitBucket::Register,
+            "application/json",
+            Some(oauth.clone()),
+            true,
+        ),
+        (
+            McpOAuthRateLimitBucket::Revoke,
+            "application/json",
+            Some(oauth),
+            true,
+        ),
+        (
+            McpOAuthRateLimitBucket::Consent,
+            "application/json",
+            Some(serde_json::json!({ "message": too_many })),
+            false,
+        ),
+        (
+            McpOAuthRateLimitBucket::McpRequest,
+            "application/json",
+            Some(serde_json::json!({
+                "jsonrpc": "2.0",
+                "error": { "code": -32000, "message": "Too many MCP requests. Please try again later." },
+                "id": null,
+            })),
+            false,
+        ),
+    ] {
+        let refusal = loop {
+            if let Some(refusal) = limiter.enforce(bucket, "203.0.113.5", None).await {
+                break refusal;
+            }
+        };
+        assert_eq!(
+            refusal.status(),
+            StatusCode::TOO_MANY_REQUESTS,
+            "{bucket:?}"
+        );
+        let header = |name: &str| {
+            refusal
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string)
+        };
+        assert_eq!(
+            header("content-type").as_deref(),
+            Some(content_type),
+            "{bucket:?}"
+        );
+        assert!(
+            header("retry-after").is_some_and(|secs| secs != "0"),
+            "{bucket:?}"
+        );
+        assert_eq!(
+            (header("cache-control"), header("pragma")),
+            if no_store {
+                (Some("no-store".to_string()), Some("no-cache".to_string()))
+            } else {
+                (None, None)
+            },
+            "{bucket:?}"
+        );
+        let bytes = to_bytes(refusal.into_body(), 1 << 20).await?;
+        match body {
+            Some(json) => assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes)?, json),
+            None => assert_eq!(&bytes[..], too_many.as_bytes()),
+        }
+    }
+    Ok(())
+}

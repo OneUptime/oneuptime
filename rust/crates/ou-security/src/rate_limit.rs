@@ -1851,14 +1851,20 @@ impl McpOAuthRateLimit {
         }
     }
 
-    /// Enforces the bucket (`Register` fails closed `503`; all others fail open).
+    /// Enforces the bucket (`Register` fails closed `503`; all others fail open),
+    /// refusing as the route Node mounts the bucket on refuses
+    /// (`McpOAuthRateLimit.getMiddleware`'s `onRejected`):
     ///
-    /// Answers in the API's own `{ "message": ... }` envelope, as Node's consent
-    /// endpoints do (`rejectAsApiError` in `OAuthRoutes.ts`). Node lets each route
-    /// choose its refusal (`McpOAuthRateLimit.getMiddleware`'s `onRejected`): the
-    /// OAuth back-channel answers `{ error, error_description }`, the MCP endpoint a
-    /// JSON-RPC error, the authorization page plain text. Those routes are not
-    /// ported yet; when they are, they build their refusal from [`Self::consume`].
+    /// - `Authorize`: the authorization page's plain text, never stored
+    ///   (`rejectAuthorization` in `OAuthRoutes.ts`);
+    /// - `Token`, `Register`, `Revoke`: the OAuth back-channel's
+    ///   `{ error, error_description }`, never stored (`rejectAsOAuthError`);
+    /// - `Consent`: the API's own `{ message }` (`rejectAsApiError`);
+    /// - `McpRequest`: a JSON-RPC error (`RouteHandler.ts`).
+    ///
+    /// A `429` carries `Retry-After`, which Node's middleware sets before the
+    /// route refuses. Only `Register` fails closed, and its route refuses as the
+    /// OAuth back-channel does.
     pub async fn enforce(
         &self,
         bucket: McpOAuthRateLimitBucket,
@@ -1870,24 +1876,86 @@ impl McpOAuthRateLimit {
             RateLimitDecision::RateLimited {
                 retry_after_seconds,
                 ..
-            } => Some(build_rate_limit_response(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Too many requests. Please try again later.",
-                Some(retry_after_seconds),
-            )),
-            RateLimitDecision::CounterUnavailable => {
-                if bucket.fails_closed() {
-                    Some(build_rate_limit_response(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Service temporarily unavailable. Please try again later.",
-                        None,
-                    ))
-                } else {
-                    None
-                }
+            } => {
+                let mut refusal = mcp_oauth_too_many_requests(bucket);
+                refusal.headers_mut().insert(
+                    header::RETRY_AFTER,
+                    HeaderValue::from(retry_after_seconds.max(1)),
+                );
+                Some(refusal)
             }
+            RateLimitDecision::CounterUnavailable => bucket.fails_closed().then(|| {
+                mcp_oauth_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "temporarily_unavailable",
+                    "The authorization server is temporarily unavailable. Please try again later.",
+                )
+            }),
         }
     }
+}
+
+/// What every MCP OAuth route says when it refuses for too many requests
+/// (`TOO_MANY_REQUESTS_DESCRIPTION` in `OAuthRoutes.ts`).
+const MCP_OAUTH_TOO_MANY_REQUESTS: &str = "Too many requests. Please try again later.";
+
+/// The `429` the route `bucket` is mounted on answers in Node, without its
+/// `Retry-After`.
+fn mcp_oauth_too_many_requests(bucket: McpOAuthRateLimitBucket) -> Response<Body> {
+    match bucket {
+        McpOAuthRateLimitBucket::Authorize => {
+            let mut refusal = (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                MCP_OAUTH_TOO_MANY_REQUESTS,
+            )
+                .into_response();
+            set_oauth_no_store(refusal.headers_mut());
+            refusal
+        }
+        McpOAuthRateLimitBucket::Token
+        | McpOAuthRateLimitBucket::Register
+        | McpOAuthRateLimitBucket::Revoke => mcp_oauth_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_requests",
+            MCP_OAUTH_TOO_MANY_REQUESTS,
+        ),
+        McpOAuthRateLimitBucket::Consent => build_rate_limit_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            MCP_OAUTH_TOO_MANY_REQUESTS,
+            None,
+        ),
+        McpOAuthRateLimitBucket::McpRequest => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({
+                "jsonrpc": "2.0",
+                "error": {
+                    "code": -32000,
+                    "message": "Too many MCP requests. Please try again later.",
+                },
+                "id": null,
+            })),
+        )
+            .into_response(),
+    }
+}
+
+/// An OAuth back-channel error as `OAuthHttp.sendError` answers it: its
+/// `{ error, error_description }`, never stored.
+fn mcp_oauth_error(status: StatusCode, error: &str, description: &str) -> Response<Body> {
+    let mut refusal = (
+        status,
+        Json(serde_json::json!({ "error": error, "error_description": description })),
+    )
+        .into_response();
+    set_oauth_no_store(refusal.headers_mut());
+    refusal
+}
+
+/// `OAuthHttp.setNoStore`.
+fn set_oauth_no_store(headers: &mut HeaderMap) {
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
 }
 
 // ============================================================================

@@ -742,13 +742,24 @@ async fn all_eight_rate_limiters_and_wrong_cluster_key_limit(
         .enforce(McpOAuthRateLimitBucket::Authorize, "203.0.113.1", None)
         .await
         .is_none());
+    // Only registration fails closed, and refuses as the OAuth back-channel does.
+    let unavailable = mcp_fail
+        .enforce(McpOAuthRateLimitBucket::Register, "203.0.113.1", None)
+        .await
+        .ok_or("503")?;
+    assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(unavailable.headers().get("retry-after").is_none());
     assert_eq!(
-        mcp_fail
-            .enforce(McpOAuthRateLimitBucket::Register, "203.0.113.1", None)
-            .await
-            .ok_or("503")?
-            .status(),
-        StatusCode::SERVICE_UNAVAILABLE
+        unavailable.headers().get("cache-control"),
+        Some(&HeaderValue::from_static("no-store"))
+    );
+    let body = axum::body::to_bytes(unavailable.into_body(), 1 << 16).await?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body)?,
+        serde_json::json!({
+            "error": "temporarily_unavailable",
+            "error_description": "The authorization server is temporarily unavailable. Please try again later.",
+        })
     );
 
     // 4. OnCallCalendarFeedRateLimit
