@@ -3,8 +3,9 @@
 //! and SSRF-guarded Agent Webhooks (`/mcp/webhooks`).
 
 use crate::catalog::{
-    parse_toolsets_param, InMemoryMcpBackend, McpCatalog, McpToolAccess, McpToolBackend,
-    McpToolDescriptor, ToolExecutionContext, WritePolicy,
+    parse_toolsets_param, unknown_toolsets_message, InMemoryMcpBackend, McpCatalog, McpToolAccess,
+    McpToolBackend, McpToolDescriptor, ToolCallRefusal, ToolExecutionContext, WritePolicy,
+    ASKS_IN_EVERY_MODE_REFUSAL_PREFIX, ASKS_IN_EVERY_MODE_SUGGESTION, AVAILABLE_TOOLSETS,
 };
 use crate::oauth::{
     strip_auth_scheme, AccessTokenRefusal, AuthenticatedOAuthPrincipal, AuthorizeParams,
@@ -14,9 +15,10 @@ use crate::oauth::{
     AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, OAUTH_MAX_BODY_BYTES,
     PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX, TOO_MANY_REQUESTS_DESCRIPTION,
 };
+use crate::sdk_schema;
 use async_trait::async_trait;
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, Path, Query, RawQuery, State};
+use axum::extract::{ConnectInfo, Path, RawQuery, State};
 use axum::http::{header, Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -81,6 +83,17 @@ pub const HEADER_X_API_KEY: &str = "x-api-key";
 // Standard JSON-RPC 2.0 error codes
 /// Parse error (`-32700`).
 pub const JSONRPC_PARSE_ERROR: i64 = -32700;
+/// The name the server gives itself in `initialize` (`MCP_SERVER_NAME`).
+pub const MCP_SERVER_NAME: &str = "oneuptime-mcp";
+
+/// The version the server gives itself in `initialize` (`MCP_SERVER_VERSION`): the release's
+/// `APP_VERSION` (Node reads an empty one as `unknown`), or `1.0.0` when it has none.
+pub fn mcp_server_version(app_version: Option<&str>) -> String {
+    match app_version {
+        Some(version) if !version.is_empty() && version != "unknown" => version.to_string(),
+        _ => "1.0.0".to_string(),
+    }
+}
 /// The most messages one JSON-RPC batch may hold (the MCP SDK's `MAX_BATCH_SIZE`).
 pub const MAX_JSONRPC_BATCH_SIZE: usize = 100;
 /// The `_meta` member naming the task a request belongs to (the MCP SDK's `RELATED_TASK_META_KEY`).
@@ -482,15 +495,6 @@ pub enum McpCredential {
 }
 
 impl McpCredential {
-    /// Returns whether this credential is allowed to invoke write tools.
-    pub fn can_write(&self) -> bool {
-        match self {
-            Self::None => false,
-            Self::ApiKey { identity, .. } => identity.as_ref().is_some_and(|i| i.can_write),
-            Self::OAuth(p) => p.can_write,
-        }
-    }
-
     /// Builds `ToolExecutionContext` (forwarding ONLY the 60s `McpDelegationToken`, NEVER raw `oumcp_at_`).
     pub fn to_execution_context(&self) -> ToolExecutionContext {
         match self {
@@ -619,6 +623,8 @@ pub struct McpState {
     trusted_proxy_hops: usize,
     /// What a JSON-RPC request body is held to (the App's ordinary limit).
     request_body_limit: RequestBodyLimit,
+    /// The version `initialize` names (`MCP_SERVER_VERSION`).
+    server_version: String,
 }
 
 impl std::fmt::Debug for McpState {
@@ -672,7 +678,15 @@ impl McpState {
             consent_auth: None,
             trusted_proxy_hops: DEFAULT_TRUSTED_PROXY_HOPS,
             request_body_limit: RequestBodyLimit::ordinary(),
+            server_version: mcp_server_version(None),
         }
+    }
+
+    /// Names this release in `initialize` as Node's `MCP_SERVER_VERSION` does: `APP_VERSION`,
+    /// when it is set and not `unknown`, else `1.0.0` ([`mcp_server_version`]).
+    pub fn with_app_version(mut self, app_version: Option<&str>) -> Self {
+        self.server_version = mcp_server_version(app_version);
+        self
     }
 
     /// Holds JSON-RPC request bodies to `limit` - the App's ordinary limit as
@@ -1137,6 +1151,7 @@ async fn api_key_credential(state: &McpState, raw_key: &str) -> McpCredential {
 fn check_lazy_request_gate(
     state: &McpState,
     body: &Value,
+    explicit_toolsets: Option<&[&str]>,
     cred: &McpCredential,
 ) -> Result<(), BearerChallenge> {
     // With OAuth off there is nowhere to send a client to sign in (RequestGate.getChallenge).
@@ -1149,44 +1164,40 @@ fn check_lazy_request_gate(
     };
 
     for msg in msgs {
-        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-        if method != "tools/call" {
-            // initialize, notifications/initialized, ping, tools/list, resources/*, prompts/* pass through lazily!
+        if msg.get("method").and_then(Value::as_str) != Some("tools/call") {
             continue;
         }
-        let tool_name = msg
+        let Some(tool_name) = msg
             .get("params")
             .and_then(|p| p.get("name"))
             .and_then(Value::as_str)
-            .unwrap_or("");
-        let Some(tool) = state.catalog.find_tool(tool_name) else {
+        else {
             continue;
         };
-        match tool.access {
-            McpToolAccess::Public => {}
-            McpToolAccess::Read => {
-                if matches!(cred, McpCredential::None) {
-                    return Err(BearerChallenge::unauthorized(
-                        &state.oauth.config,
-                        "Authentication is required for this tool. Sign in with OneUptime, or send a OneUptime API key in the x-api-key header.",
-                    ));
-                }
+        // What a call needs is read from the tools the request may call (getToolAccess): one it
+        // may not call needs nothing, and is told why it cannot be called rather than to sign in.
+        let Ok(tool) =
+            state
+                .catalog
+                .resolve_callable_tool(tool_name, explicit_toolsets, state.write_policy)
+        else {
+            continue;
+        };
+        match (tool.access, cred) {
+            (McpToolAccess::Public, _) => {}
+            (_, McpCredential::None) => {
+                return Err(BearerChallenge::unauthorized(
+                    &state.oauth.config,
+                    "Authentication is required for this tool. Sign in with OneUptime, or send a OneUptime API key in the x-api-key header.",
+                ));
             }
-            McpToolAccess::Write => match cred {
-                McpCredential::None => {
-                    return Err(BearerChallenge::unauthorized(
-                        &state.oauth.config,
-                        "Authentication is required for this tool. Sign in with OneUptime, or send a OneUptime API key in the x-api-key header.",
-                    ));
-                }
-                McpCredential::OAuth(p) if !p.can_write => {
-                    return Err(BearerChallenge::insufficient_scope(
-                        &state.oauth.config,
-                        "This connection was authorized as read-only, and this tool makes changes. Authorize again and allow read and write access to use it.",
-                    ));
-                }
-                _ => {}
-            },
+            (McpToolAccess::Write, McpCredential::OAuth(p)) if !p.can_write => {
+                return Err(BearerChallenge::insufficient_scope(
+                    &state.oauth.config,
+                    "This connection was authorized as read-only, and this tool makes changes. Authorize again and allow read and write access to use it.",
+                ));
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -1510,14 +1521,25 @@ fn set_no_store(headers: &mut HeaderMap) {
 // 5. MCP Streamable HTTP Endpoints (`/mcp`, `/mcp/tools`, `/mcp/health`)
 // ============================================================================
 
-#[derive(Debug, Deserialize, Default)]
-struct ToolsetsQuery {
-    toolsets: Option<String>,
+/// Every value a query gives `toolsets`, as Express's query parser (`qs`) gathers them: the
+/// parameter repeated, or written `toolsets[]`, makes an array of its values. qs's other forms
+/// (`toolsets[0]`, `toolsets[name]`) are not read, as no client writes them.
+fn toolsets_query_values(query: Option<&str>) -> Vec<String> {
+    url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .filter(|(key, _)| key == "toolsets" || key == "toolsets[]")
+        .map(|(_, value)| value.into_owned())
+        .collect()
+}
+
+/// The toolsets a request asked for, or Node's refusal of those it does not know.
+fn requested_toolsets(query: Option<&str>) -> Result<Option<Vec<&'static str>>, Vec<String>> {
+    let values = toolsets_query_values(query);
+    parse_toolsets_param(values.iter().map(String::as_str))
 }
 
 async fn mcp_post_handler(
     State(state): State<Arc<McpState>>,
-    Query(query): Query<ToolsetsQuery>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     extensions: Extensions,
     body: Body,
@@ -1552,13 +1574,21 @@ async fn mcp_post_handler(
         Err(refusal) => return refusal.into_response(),
     };
 
-    // 2. Toolsets query validation. Node answers a JSON-RPC -32602 naming each unknown toolset,
-    //    with the valid ones as data; the words come from the catalog, which is being rewritten
-    //    elsewhere, so the port's own stand until then (follow-up).
-    let explicit_toolsets = match parse_toolsets_param(query.toolsets.as_deref()) {
-        Ok(ts) => ts,
-        Err(msg) => {
-            return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+    // 2. The toolsets asked for; any it does not know is refused, all of them named
+    let explicit_toolsets = match requested_toolsets(query.as_deref()) {
+        Ok(toolsets) => toolsets,
+        Err(invalid) => {
+            let data = json!({
+                "invalidToolsets": invalid,
+                "availableToolsets": AVAILABLE_TOOLSETS,
+            });
+            let message = unknown_toolsets_message(&invalid);
+            return transport_refusal_with(
+                StatusCode::BAD_REQUEST,
+                JSONRPC_INVALID_PARAMS,
+                &message,
+                data,
+            );
         }
     };
 
@@ -1569,7 +1599,8 @@ async fn mcp_post_handler(
     };
 
     // 4. Lazy RequestGate BEFORE JSON-RPC dispatch
-    if let Err(ch) = check_lazy_request_gate(&state, &parsed, &cred) {
+    let explicit = explicit_toolsets.as_deref();
+    if let Err(ch) = check_lazy_request_gate(&state, &parsed, explicit, &cred) {
         return challenge_to_response(ch);
     }
 
@@ -1806,178 +1837,164 @@ fn joined_header(headers: &HeaderMap, name: HeaderName) -> Option<String> {
     (!values.is_empty()).then(|| values.join(", "))
 }
 
-/// Answers one request. The transport around it reads and refuses messages as the MCP SDK's
-/// does; the methods are this port's own, and differ from Node's `McpServer` (follow-ups, with
-/// the catalog rewrite): Node's server offers tools only, so `resources/*` and `prompts/*`,
-/// answered here, are "Method not found" there; each method reads the params it uses, and one
-/// missing is `-32602` here where the SDK's schemas answer `-32603` with zod's issue list; and
-/// `initialize` names this port's server and capabilities.
+/// Answers one request as Node's `McpServer` does: it offers tools alone, so `initialize`,
+/// `ping`, `tools/list` and `tools/call` are answered and every other method is "Method not
+/// found" (the SDK's `Protocol`). A request asking for a task is refused before its params are
+/// read, as the server offers no tasks; params that do not fit the SDK's schema for the method
+/// are refused with zod's issue list (`sdk_schema`).
 async fn dispatch_jsonrpc_request(
     state: &McpState,
     request: &JsonRpcRequest<'_>,
     explicit_toolsets: Option<&[&str]>,
     cred: &McpCredential,
 ) -> Value {
-    let params = request.params.cloned().unwrap_or_default();
+    let params = request.params.cloned().map(Value::Object);
+    let params = params.as_ref();
     let (id, method) = (request.id.clone(), request.method);
+    let read: fn(Option<&Value>) -> Result<(), String> = match method {
+        "initialize" => sdk_schema::read_initialize_params,
+        "ping" => |_: Option<&Value>| Ok(()),
+        "tools/list" => sdk_schema::read_list_tools_params,
+        "tools/call" => sdk_schema::read_call_tool_params,
+        _ => return jsonrpc_error(id, JSONRPC_METHOD_NOT_FOUND, "Method not found"),
+    };
+    if sdk_schema::asks_for_task(params) {
+        let message = format!("Server does not support task creation (required for {method})");
+        return jsonrpc_error(id, JSONRPC_INTERNAL_ERROR, &message);
+    }
+    if let Err(issues) = read(params) {
+        return jsonrpc_error(id, JSONRPC_INTERNAL_ERROR, &issues);
+    }
+    let member = |name: &str| params.and_then(|p| p.get(name));
     match method {
         "initialize" => {
             // The version asked for when it is spoken, else the newest (the SDK's
             // `_oninitialize`); no session is opened, as none is in stateless mode.
-            let requested = params.get("protocolVersion").and_then(Value::as_str);
+            let requested = member("protocolVersion").and_then(Value::as_str);
             let agreed = requested
                 .filter(|v| SUPPORTED_PROTOCOL_VERSIONS.contains(v))
                 .unwrap_or(LATEST_PROTOCOL_VERSION);
-            jsonrpc_ok(
-                id,
-                json!({
-                    "protocolVersion": agreed,
-                    "capabilities": {
-                        "tools": { "listChanged": false },
-                        "resources": { "subscribe": false, "listChanged": false },
-                        "prompts": { "listChanged": false }
-                    },
-                    "serverInfo": {
-                        "name": "OneUptime MCP Server",
-                        "version": env!("CARGO_PKG_VERSION")
-                    }
-                }),
-            )
+            let result = json!({
+                "protocolVersion": agreed,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": MCP_SERVER_NAME, "version": state.server_version },
+            });
+            jsonrpc_ok(id, result)
         }
-        "ping" => jsonrpc_ok(id, json!({})),
         "tools/list" => {
-            // Unauthenticated callers see full server-policy tools (lazy gating happens on call);
-            // authenticated read-only credentials see only read-only tools!
-            let allow_write_listing = match cred {
-                McpCredential::None => !state.write_policy.read_only,
-                _ => cred.can_write(),
-            };
             let list: Vec<Value> = state
                 .catalog
-                .list_tools(explicit_toolsets, state.write_policy, allow_write_listing)
+                .list_tools(explicit_toolsets, state.write_policy)
                 .into_iter()
                 .map(McpToolDescriptor::to_mcp_wire_json)
                 .collect();
             jsonrpc_ok(id, json!({ "tools": list }))
         }
         "tools/call" => {
-            let Some(tool_name) = params.get("name").and_then(Value::as_str) else {
-                return jsonrpc_error(
-                    id,
-                    JSONRPC_INVALID_PARAMS,
-                    "params.name is required for tools/call",
-                );
-            };
-            let arguments = params
-                .get("arguments")
+            let name = member("name").and_then(Value::as_str).unwrap_or_default();
+            let arguments = member("arguments")
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
-
-            let cred_can_write = match cred {
-                McpCredential::None => false,
-                _ => cred.can_write(),
-            };
-
-            let tool = match state.catalog.resolve_callable_tool(
-                tool_name,
-                explicit_toolsets,
-                state.write_policy,
-                cred_can_write,
-            ) {
-                Ok(t) => t,
-                Err(msg) => {
-                    return jsonrpc_ok(
-                        id,
-                        json!({
-                            "isError": true,
-                            "content": [{ "type": "text", "text": msg }]
-                        }),
-                    );
-                }
-            };
-
-            let ctx = cred.to_execution_context();
-            let result = state
-                .backend
-                .execute_tool(&state.catalog, tool, &arguments, &ctx)
-                .await;
-
-            state.record_audit(McpAuditEntry {
-                timestamp: Utc::now(),
-                tool_name: tool.name.clone(),
-                project_id: ctx.project_id.clone(),
-                user_id: ctx.user_id.clone(),
-                mcp_client_id: ctx.mcp_client_id.clone(),
-                mcp_client_name: ctx.mcp_client_name.clone(),
-                success: result.is_ok(),
-            });
-
-            match result {
-                Ok(val) => {
-                    let text = val.to_string();
-                    jsonrpc_ok(
-                        id,
-                        json!({
-                            "isError": false,
-                            "content": [{ "type": "text", "text": text }]
-                        }),
-                    )
-                }
-                Err(err_msg) => jsonrpc_ok(
-                    id,
-                    json!({
-                        "isError": true,
-                        "content": [{ "type": "text", "text": err_msg }]
-                    }),
-                ),
+            match call_tool(state, name, &arguments, explicit_toolsets, cred).await {
+                Ok(result) => jsonrpc_ok(id, result),
+                Err(message) => jsonrpc_error(id, JSONRPC_METHOD_NOT_FOUND, &message),
             }
         }
-        "resources/list" => jsonrpc_ok(id, json!({ "resources": state.catalog.list_resources() })),
-        "resources/read" => {
-            let Some(uri) = params.get("uri").and_then(Value::as_str) else {
-                return jsonrpc_error(
-                    id,
-                    JSONRPC_INVALID_PARAMS,
-                    "params.uri is required for resources/read",
-                );
-            };
-            match state.catalog.read_resource(uri) {
-                Ok((mime, text)) => jsonrpc_ok(
-                    id,
-                    json!({
-                        "contents": [{
-                            "uri": uri,
-                            "mimeType": mime,
-                            "text": text
-                        }]
-                    }),
-                ),
-                Err(err) => jsonrpc_error(id, JSONRPC_INVALID_PARAMS, &err),
-            }
-        }
-        "prompts/list" => jsonrpc_ok(id, json!({ "prompts": state.catalog.list_prompts() })),
-        "prompts/get" => {
-            let Some(name) = params.get("name").and_then(Value::as_str) else {
-                return jsonrpc_error(
-                    id,
-                    JSONRPC_INVALID_PARAMS,
-                    "params.name is required for prompts/get",
-                );
-            };
-            let args = params
-                .get("arguments")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            match state.catalog.get_prompt(name, &args) {
-                Ok(rendered) => jsonrpc_ok(id, rendered),
-                Err(err) => jsonrpc_error(id, JSONRPC_INVALID_PARAMS, &err),
-            }
-        }
-        // As the SDK's Protocol answers a method it has no handler for.
-        _ => jsonrpc_error(id, JSONRPC_METHOD_NOT_FOUND, "Method not found"),
+        _ => jsonrpc_ok(id, json!({})),
     }
+}
+
+/// Runs a tool as Node's tool handler runs one (`executeCallTool`), answering with its result,
+/// or with an error result the agent can read; a tool the request may not call by that name is
+/// a protocol error (`Err`, "Method not found").
+///
+/// Node holds a read-only connection's call of a tool that writes a second time here; the gate
+/// before dispatch is the only way to a tool in this port and refuses it, so it is held once.
+async fn call_tool(
+    state: &McpState,
+    name: &str,
+    arguments: &Map<String, Value>,
+    explicit_toolsets: Option<&[&str]>,
+    cred: &McpCredential,
+) -> Result<Value, String> {
+    let tool = match state.catalog.resolve_callable_tool(
+        name,
+        explicit_toolsets,
+        state.write_policy,
+    ) {
+        Ok(tool) => tool,
+        Err(refusal @ ToolCallRefusal::TurnedOff(_)) => {
+            let suggestion = "Do not retry this tool: it is turned off on this server. The tools it lists still work.";
+            return Ok(tool_error_result(
+                name,
+                &refusal.message(),
+                Some(suggestion),
+            ));
+        }
+        Err(refusal) => return Err(refusal.message()),
+    };
+    if matches!(cred, McpCredential::None) && tool.access != McpToolAccess::Public {
+        // Node's generated tools say where to learn more; its workflow tools do not.
+        let message = match tool.table_name {
+            Some(_) => "API key is required. Please provide the x-api-key header in your MCP server configuration. Use 'oneuptime_help' to learn more.",
+            None => "API key is required. Please provide the x-api-key header in your MCP server configuration.",
+        };
+        return Ok(tool_error_result(name, message, None));
+    }
+
+    let ctx = cred.to_execution_context();
+    let result = state
+        .backend
+        .execute_tool(&state.catalog, tool, arguments, &ctx)
+        .await;
+    state.record_audit(McpAuditEntry {
+        timestamp: Utc::now(),
+        tool_name: tool.name.clone(),
+        project_id: ctx.project_id.clone(),
+        user_id: ctx.user_id.clone(),
+        mcp_client_id: ctx.mcp_client_id.clone(),
+        mcp_client_name: ctx.mcp_client_name.clone(),
+        success: result.is_ok(),
+    });
+    Ok(match result {
+        Ok(value) => tool_result(&value),
+        Err(message) => {
+            // A write OneUptime asks a person about is never retried (getAsksAPersonSuggestion).
+            let asks = message.starts_with(ASKS_IN_EVERY_MODE_REFUSAL_PREFIX);
+            let suggestion = asks.then_some(ASKS_IN_EVERY_MODE_SUGGESTION);
+            tool_error_result(name, &message, suggestion)
+        }
+    })
+}
+
+/// A tool's result as Node answers it (`toToolResult`, `textToToolResult`): its JSON as text for
+/// every client, and as `structuredContent` too when it is an object.
+fn tool_result(value: &Value) -> Value {
+    let mut result = json!({ "content": [{ "type": "text", "text": value.to_string() }] });
+    if value.is_object() {
+        result["structuredContent"] = value.clone();
+    }
+    result
+}
+
+/// A tool call that failed, as Node answers one so the agent can read why and correct itself
+/// (`buildErrorResult`): `isError`, with what failed and what to try next, as text and as
+/// `structuredContent`.
+fn tool_error_result(tool: &str, error: &str, suggestion: Option<&str>) -> Value {
+    let default =
+        "Check the tool's input schema for required parameters. Use 'oneuptime_help' for guidance.";
+    let payload = json!({
+        "success": false,
+        "tool": tool,
+        "error": error,
+        "suggestion": suggestion.unwrap_or(default),
+    });
+    json!({
+        "content": [{ "type": "text", "text": payload.to_string() }],
+        "structuredContent": payload,
+        "isError": true,
+    })
 }
 
 fn jsonrpc_ok(id: Value, result: Value) -> Value {
@@ -2043,35 +2060,57 @@ async fn mcp_delete_handler() -> StatusCode {
 
 async fn mcp_tools_rest_handler(
     State(state): State<Arc<McpState>>,
-    Query(query): Query<ToolsetsQuery>,
+    RawQuery(query): RawQuery,
 ) -> Response {
-    let explicit = match parse_toolsets_param(query.toolsets.as_deref()) {
-        Ok(ts) => ts,
-        Err(msg) => {
-            return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+    let explicit = match requested_toolsets(query.as_deref()) {
+        Ok(toolsets) => toolsets,
+        Err(invalid) => {
+            let body = json!({
+                "error": unknown_toolsets_message(&invalid),
+                "invalidToolsets": invalid,
+                "availableToolsets": AVAILABLE_TOOLSETS,
+            });
+            return (StatusCode::BAD_REQUEST, Json(body)).into_response();
         }
     };
     let tools: Vec<Value> = state
         .catalog
-        .list_tools(
-            explicit.as_deref(),
-            state.write_policy,
-            !state.write_policy.read_only,
-        )
+        .list_tools(explicit.as_deref(), state.write_policy)
         .into_iter()
-        .map(McpToolDescriptor::to_mcp_wire_json)
+        .map(|tool| json!({ "name": tool.name, "description": tool.description }))
         .collect();
-    Json(json!({ "count": tools.len(), "tools": tools })).into_response()
+    let active = explicit.unwrap_or_else(|| vec!["core"]);
+    Json(json!({
+        "tools": tools,
+        "count": tools.len(),
+        "activeToolsets": active,
+        "availableToolsets": AVAILABLE_TOOLSETS,
+    }))
+    .into_response()
 }
 
+/// `GET /mcp/health` (`setupHealthEndpoint`): what this server is, and how many tools it holds
+/// once its write policy is applied. It keeps no sessions, so it counts none.
 async fn mcp_health_handler(State(state): State<Arc<McpState>>) -> Json<Value> {
-    Json(json!({
-        "status": "ok",
+    let tools = state
+        .catalog
+        .list_tools(Some(&["all"]), state.write_policy)
+        .len();
+    let mut body = json!({
+        "status": "healthy",
         "service": "oneuptime-mcp",
-        "totalTools": state.catalog.total_tool_count(),
-        "pgMcpTables": state.catalog.pg_mcp_table_count(),
-        "chMcpTables": state.catalog.ch_mcp_table_count()
-    }))
+        "mode": "stateless",
+        "tools": tools,
+        "activeSessions": 0,
+        "protocolVersions": SUPPORTED_PROTOCOL_VERSIONS,
+        "latestProtocolVersion": LATEST_PROTOCOL_VERSION,
+    });
+    if !state.oauth.config.disabled {
+        body["oauth"] = json!({
+            "protectedResourceMetadata": state.oauth.config.protected_resource_metadata_url(),
+        });
+    }
+    Json(body)
 }
 
 // ============================================================================
@@ -2615,6 +2654,13 @@ mod tests {
             objects_arrays_and_strings: 2,
         };
         assert_eq!(hold_json_values(br#"["a", 1]"#, limit), Ok(()));
+        assert_eq!(
+            hold_json_values(b"[1,2,3,4,5,6,7,8,9,10]", limit),
+            Err(BodyRefusal::TooManyJsonValues {
+                passed: JsonElementLimit::Values,
+                limit: 10,
+            })
+        );
         let refused = hold_json_values(br#"["a", "b", 1]"#, limit);
         assert_eq!(
             refused,

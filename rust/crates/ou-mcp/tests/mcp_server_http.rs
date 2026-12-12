@@ -235,7 +235,7 @@ async fn mcp_transport_negotiation_gzip_zip_bomb_and_stateless_http(
                 .header(HEADER_MCP_PROTOCOL_VERSION, "2020-01-01")
                 .header(header::ACCEPT, "text/event-stream")
                 .body(Body::from(
-                    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28"}}"#,
+                    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}}"#,
                 ))?,
         )
         .await?;
@@ -494,7 +494,8 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
         .ok_or("got_text")?;
     assert!(got_text.contains("\"strippedColumns\":[\"customFields\"]"));
 
-    // Batch JSON-RPC: update_incident, count_incidents, delete_incident, resources/list, resources/read, prompts/list, prompts/get, unknown method
+    // Batch JSON-RPC: update_incident, count_incidents, delete_incident, and methods Node's
+    // server does not offer (it offers tools alone)
     let batch = json!([
         {"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"update_incident","arguments":{"id":inc_id,"data":{"title":"API Recovering"}}}},
         {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"count_incidents","arguments":{}}},
@@ -522,10 +523,15 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
     let batch_arr: Value =
         serde_json::from_slice(&batch_resp.into_body().collect().await?.to_bytes())?;
     assert_eq!(batch_arr.as_array().map(Vec::len), Some(8));
-    assert_eq!(
-        batch_arr[7]["error"]["code"],
-        json!(JSONRPC_METHOD_NOT_FOUND)
-    );
+    for answer in &batch_arr.as_array().ok_or("batch")?[..3] {
+        assert!(answer["result"]["isError"].is_null(), "{answer}");
+    }
+    for answer in &batch_arr.as_array().ok_or("batch")?[3..] {
+        assert_eq!(
+            answer["error"],
+            json!({"code": JSONRPC_METHOD_NOT_FOUND, "message": "Method not found"})
+        );
+    }
 
     // Verify audit log recorded client metadata
     let audits = state.audit_entries();
@@ -547,7 +553,13 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
         .await?;
     let scoped_val: Value =
         serde_json::from_slice(&scoped_miss.into_body().collect().await?.to_bytes())?;
-    assert_eq!(scoped_val["result"]["isError"], json!(true));
+    assert_eq!(
+        scoped_val["error"],
+        json!({
+            "code": JSONRPC_METHOD_NOT_FOUND,
+            "message": "Tool 'list_monitors' is not enabled in the requested toolsets. Connect with ?toolsets=monitors (available in: monitors, infrastructure, core, or use ?toolsets=all) to enable it."
+        })
+    );
 
     // REST endpoints /mcp/tools & /mcp/health
     assert_eq!(
