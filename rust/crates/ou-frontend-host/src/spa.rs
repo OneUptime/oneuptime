@@ -643,11 +643,27 @@ pub struct SpaHostState {
 }
 
 impl SpaHostState {
-    /// Renders the inline/served `env.js` payload (`window.process = { env: ... };`).
+    /// Renders the served `env.js` payload (`window.process = { env: ... };`), its JSON plain as
+    /// getFrontendEnvironmentScript writes it: a script file of its own, no HTML around it.
     pub fn render_env_js(&self) -> String {
-        let json =
-            serde_json::to_string(&self.config.public_env).unwrap_or_else(|_| "{}".to_string());
-        format!("window.process = window.process || {{}}; window.process.env = {json};")
+        env_script(&self.public_env_json().to_string())
+    }
+
+    /// The same script written into a page's HTML (getInlineFrontendEnvironmentScript): its
+    /// JSON escaped for the `<script>` element it is in.
+    fn render_inline_env_js(&self) -> String {
+        env_script(&inline_script_json(&self.public_env_json()))
+    }
+
+    /// The public environment as a JSON object.
+    fn public_env_json(&self) -> serde_json::Value {
+        serde_json::Value::Object(
+            self.config
+                .public_env
+                .iter()
+                .map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone())))
+                .collect(),
+        )
     }
 
     fn apply_private_spa_headers(headers: &mut HeaderMap) {
@@ -675,7 +691,7 @@ impl SpaHostState {
         extra_head: &str,
         extra_script: &str,
     ) -> String {
-        let env_js = self.render_env_js();
+        let env_js = self.render_inline_env_js();
         let safe_title = escape_html(title);
         format!(
             r#"<!DOCTYPE html><html lang="{lang}" dir="{dir}"><head><meta charset="utf-8"><title>{safe_title}</title>{extra_head}<script>{env_js}</script>{extra_script}</head><body><div id="root" data-app="{app_id}"></div></body></html>"#
@@ -1225,9 +1241,7 @@ impl SpaHostState {
             HeaderValue::from_static(robots),
         );
 
-        let bootstrap =
-            serde_json::to_string(&meta.bootstrap_json).unwrap_or_else(|_| "{}".to_string());
-        let safe_bootstrap = bootstrap.replace("</", "<\\/");
+        let safe_bootstrap = inline_script_json(&meta.bootstrap_json);
         let extra_head = format!(
             r#"<meta name="oneuptime-theme" content="{}"><meta name="oneuptime-visual-theme" content="{}">"#,
             escape_html(&meta.theme),
@@ -1335,6 +1349,28 @@ fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
         joined.push(seg);
     }
     joined.starts_with(root).then_some(joined)
+}
+
+/// `window.process.env` set to `env_json`, as env.js and a page's inline script set it.
+fn env_script(env_json: &str) -> String {
+    format!("window.process = window.process || {{}}; window.process.env = {env_json};")
+}
+
+/// `value` as JSON that a page's HTML can carry inside a `<script>` element, as
+/// Common/Utils/InlineScriptJson.ts writes it: the HTML parser decides where the element ends, so
+/// each `<`, `>` and `&` - and the line and paragraph separators, which older engines do not take
+/// in a string literal - is its `\u` escape, the same character to JSON and to JavaScript.
+pub fn inline_script_json(value: &serde_json::Value) -> String {
+    let json = value.to_string();
+    let mut escaped = String::with_capacity(json.len());
+    for c in json.chars() {
+        if matches!(c, '<' | '>' | '&' | '\u{2028}' | '\u{2029}') {
+            escaped.push_str(&format!("\\u{:04x}", u32::from(c)));
+        } else {
+            escaped.push(c);
+        }
+    }
+    escaped
 }
 
 fn escape_html(s: &str) -> String {

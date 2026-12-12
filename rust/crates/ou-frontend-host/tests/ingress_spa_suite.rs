@@ -511,3 +511,110 @@ fn the_product_name_is_replaced_where_node_replaces_it() {
         "Use OneUptime"
     );
 }
+
+/// A status page the in-memory resolver knows by `id`.
+fn status_page(id: &str) -> ou_frontend_host::spa::StatusPageDocumentMeta {
+    ou_frontend_host::spa::StatusPageDocumentMeta {
+        id: id.to_string(),
+        title: format!("{id} status"),
+        description: format!("How {id} is doing"),
+        allow_search_engine_indexing: true,
+        theme: "light".to_string(),
+        visual_theme: "modern".to_string(),
+        lang: "en".to_string(),
+        dir: "ltr".to_string(),
+        bootstrap_json: serde_json::json!({ "statusPageId": id }),
+        is_archived_or_missing: false,
+    }
+}
+
+/// The SPA host's config, its primary host `oneuptime.test`.
+fn primary_config() -> ou_frontend_host::spa::SpaHostConfig {
+    ou_frontend_host::spa::SpaHostConfig {
+        primary_host: "oneuptime.test".to_string(),
+        ..Default::default()
+    }
+}
+
+/// The SPA host of `config`, its pages found by `resolver`, branded by `branding`.
+fn spa_host(
+    config: ou_frontend_host::spa::SpaHostConfig,
+    resolver: ou_frontend_host::spa::InMemoryFrontendResolver,
+    branding: Option<ou_frontend_host::spa::ProductBranding>,
+) -> ou_frontend_host::spa::SpaHostState {
+    use std::sync::Arc;
+
+    ou_frontend_host::spa::SpaHostState {
+        config: Arc::new(config),
+        branding: Arc::new(ou_frontend_host::spa::StaticProductBrandingProvider(
+            branding,
+        )),
+        resolver: Arc::new(resolver),
+        rss_limiter: Arc::new(ou_frontend_host::ingress::EdgeRateLimiter::default()),
+    }
+}
+
+/// A GET of `uri` on `host`, with `extra` headers, from 192.0.2.1.
+async fn get(
+    host: &ou_frontend_host::spa::SpaHostState,
+    on: &str,
+    uri: &str,
+    extra: &[(&'static str, &'static str)],
+) -> Result<axum::response::Response, Box<dyn std::error::Error>> {
+    use axum::http::{header, HeaderMap, HeaderValue, Uri};
+    use std::net::{IpAddr, Ipv4Addr};
+
+    let mut headers = HeaderMap::new();
+    headers.insert(header::HOST, HeaderValue::from_str(on)?);
+    for &(name, value) in extra {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    Ok(host
+        .handle_request(
+            &headers,
+            &uri.parse::<Uri>()?,
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+        )
+        .await)
+}
+
+/// What a page carries in a `<script>` - the frontend's environment, its status page's
+/// bootstrap - is JSON escaped as Common/Utils/InlineScriptJson.ts escapes it: a value's
+/// `</script>` or `<!--` can end or hide nothing of the page.
+#[tokio::test]
+async fn json_in_a_pages_script_is_escaped_as_node_escapes_it() -> TestResult {
+    use ou_frontend_host::spa::InMemoryFrontendResolver;
+
+    let mut config = primary_config();
+    config.public_env.insert(
+        "STATUS_PAGE_CNAME_RECORD".to_string(),
+        "</script><script>alert(1)</script> & <!-- \u{2028}\u{2029}".to_string(),
+    );
+    let mut resolver = InMemoryFrontendResolver::default();
+    let mut page = status_page("sp-1");
+    page.bootstrap_json = serde_json::json!({ "host": "</script><!--" });
+    resolver.status_pages.insert("sp-1".to_string(), page);
+    let host = spa_host(config, resolver, None);
+
+    // Each "<", ">" and "&", and the line and paragraph separators, as its JavaScript escape.
+    let escape = |c: char| format!("\\u{:04x}", u32::from(c));
+    let (lt, gt, amp) = (escape('<'), escape('>'), escape('&'));
+    let separators = format!("{}{}", escape('\u{2028}'), escape('\u{2029}'));
+    let escaped_env = format!(
+        "\"STATUS_PAGE_CNAME_RECORD\":\"{lt}/script{gt}{lt}script{gt}alert(1){lt}/script{gt} {amp} {lt}!-- {separators}\""
+    );
+    let dashboard = body_text(get(&host, "oneuptime.test", "/dashboard", &[]).await?).await?;
+    assert!(dashboard.contains(&escaped_env), "{dashboard}");
+    assert!(!dashboard.contains("<script>alert(1)"));
+
+    let status = body_text(get(&host, "oneuptime.test", "/status-page/sp-1", &[]).await?).await?;
+    assert!(status.contains(&escaped_env));
+    let escaped_bootstrap = format!("{{\"host\":\"{lt}/script{gt}{lt}!--\"}}");
+    assert!(status.contains(&escaped_bootstrap), "{status}");
+
+    // env.js is a script file of its own: plain JSON, as getFrontendEnvironmentScript writes it.
+    assert!(host
+        .render_env_js()
+        .contains(r#""STATUS_PAGE_CNAME_RECORD":"</script><script>alert(1)</script> & <!-- "#));
+    Ok(())
+}
