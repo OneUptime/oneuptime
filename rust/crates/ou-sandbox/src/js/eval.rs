@@ -61,6 +61,8 @@ struct ScheduledTimer {
     id: u64,
     fire_at: Instant,
     callback: JsFunction,
+    /// What `setTimeout` was given after the delay, passed to the callback.
+    args: Vec<JsValue>,
 }
 
 /// Async bounded JavaScript evaluator instance for one sandbox execution.
@@ -337,7 +339,7 @@ impl Evaluator {
             self.host.check_budget(1)?;
             self.host.timers.finish(timer.id);
             let _ = self
-                .call_user_fn(&timer.callback, Vec::new(), depth + 1)
+                .call_user_fn(&timer.callback, timer.args, depth + 1)
                 .await?;
         }
     }
@@ -1413,14 +1415,19 @@ impl Evaluator {
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
         match name {
+            // VMRunner's shim, except that the handle is a number where
+            // VMRunner's is an empty object: either serves clearTimeout.
             "setTimeout" => {
-                let Some(JsValue::Function(cb)) = args.first().cloned() else {
+                let mut args = args.into_iter();
+                let Some(JsValue::Function(cb)) = args.next() else {
                     return Err(SandboxError::RuntimeError(
-                        "setTimeout requires a callback function".to_string(),
+                        "TypeError: setTimeout callback must be a function".to_string(),
                     ));
                 };
-                let delay_ms = args
-                    .get(1)
+                let delay = args.next();
+                let args: Vec<JsValue> = args.collect();
+                let delay_ms = delay
+                    .as_ref()
                     .map(JsValue::to_number)
                     .filter(|n| n.is_finite() && *n > 0.0)
                     .map(|n| n as u64)
@@ -1431,6 +1438,7 @@ impl Evaluator {
                     id,
                     fire_at: Instant::now() + delay,
                     callback: cb,
+                    args,
                 });
                 Ok(JsValue::Number(id as f64))
             }

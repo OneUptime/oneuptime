@@ -49,3 +49,30 @@ async fn a_timer_due_after_the_script_returns_never_fires() {
     assert_eq!(result.return_value, json!("done"));
     assert_eq!(result.log_messages, ["returning"]);
 }
+
+#[tokio::test]
+async fn set_timeout_takes_a_function_and_passes_it_the_rest_of_its_arguments() {
+    let result = SandboxRunner::new()
+        .run_code(
+            "let got = null;
+             setTimeout((a, b) => { got = [a, b]; }, 1, 'first', 2);
+             await sleep(10);
+             return got;",
+            SandboxOptions::default(),
+        )
+        .await;
+    assert_eq!(result.script_error, None);
+    assert_eq!(result.return_value, json!(["first", 2]));
+
+    // VMRunner's shim: a TypeError of its own words.
+    let result = SandboxRunner::new()
+        .run_code(
+            "try { setTimeout('code', 1); } catch (e) { return [e.name, e.message]; }",
+            SandboxOptions::default(),
+        )
+        .await;
+    assert_eq!(
+        result.return_value,
+        json!(["TypeError", "setTimeout callback must be a function"])
+    );
+}
