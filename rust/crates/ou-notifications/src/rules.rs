@@ -1193,15 +1193,23 @@ fn parse_moment_value(val: &Value, field: &str) -> Result<DateTime<Utc>, RuleErr
 impl RestrictionTimes {
     /// Serialize for API responses (includes both `restrictionType` and legacy `restictionType`).
     pub fn to_api_json(&self) -> Value {
+        self.to_json(&[RESTRICTION_TYPE_KEY, LEGACY_RESTRICTION_TYPE_KEY])
+    }
+
+    /// Serialize for database storage (canonical `restrictionType` key alone).
+    pub fn to_database_json(&self) -> Value {
+        self.to_json(&[RESTRICTION_TYPE_KEY])
+    }
+
+    /// The wrapped value, with the type under each of `type_keys`.
+    fn to_json(&self, type_keys: &[&str]) -> Value {
         let mut inner = Map::new();
-        inner.insert(
-            RESTRICTION_TYPE_KEY.to_owned(),
-            Value::String(self.restriction_type.as_str().to_owned()),
-        );
-        inner.insert(
-            LEGACY_RESTRICTION_TYPE_KEY.to_owned(),
-            Value::String(self.restriction_type.as_str().to_owned()),
-        );
+        for key in type_keys {
+            inner.insert(
+                (*key).to_owned(),
+                Value::String(self.restriction_type.as_str().to_owned()),
+            );
+        }
         inner.insert(
             "dayRestrictionTimes".to_owned(),
             match &self.day_restriction_times {
@@ -1234,15 +1242,6 @@ impl RestrictionTimes {
         })
     }
 
-    /// Serialize for database storage (canonical `restrictionType` key alone).
-    pub fn to_database_json(&self) -> Value {
-        let mut api = self.to_api_json();
-        if let Some(val) = api.get_mut("value").and_then(Value::as_object_mut) {
-            val.remove(LEGACY_RESTRICTION_TYPE_KEY);
-        }
-        api
-    }
-
     /// Parse and strictly validate a written `RestrictionTimes` JSON payload,
     /// accepting both `restrictionType` and legacy `restictionType`.
     pub fn from_written_json(
@@ -1265,12 +1264,6 @@ impl RestrictionTimes {
         let legacy_raw = value_obj
             .get(LEGACY_RESTRICTION_TYPE_KEY)
             .filter(|v| !v.is_null());
-
-        if named_raw.is_none() && legacy_raw.is_none() {
-            return Err(RuleError::Validation(format!(
-                "restrictionTimes.value.{RESTRICTION_TYPE_KEY} is missing"
-            )));
-        }
 
         let named =
             match named_raw {
@@ -1314,9 +1307,9 @@ impl RestrictionTimes {
             (Some(n), _) => n,
             (None, Some(l)) => l,
             (None, None) => {
-                return Err(RuleError::Validation(
-                    "restrictionTimes has no restriction type".to_owned(),
-                ));
+                return Err(RuleError::Validation(format!(
+                    "restrictionTimes.value.{RESTRICTION_TYPE_KEY} is missing"
+                )));
             }
         };
 
