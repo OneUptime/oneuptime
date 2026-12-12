@@ -2720,3 +2720,90 @@ async fn the_discovery_documents_are_nodes() -> TestResult {
     assert_eq!(cfg.authorization_server_metadata(), expected_server(false));
     Ok(())
 }
+
+#[tokio::test]
+async fn cross_origin_callers_get_nodes_cors_headers() -> TestResult {
+    let h = harness();
+    let header_of = |headers: &HeaderMap, name: header::HeaderName| {
+        headers
+            .get_all(name)
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(str::to_string))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // Discovery and the back channel: open to any origin (OAuthHttp.setCorsHeaders), with a
+    // 204 preflight.
+    for path in [
+        "/.well-known/oauth-protected-resource",
+        "/mcp/.well-known/oauth-authorization-server",
+        "/mcp/oauth/token",
+        "/mcp/oauth/register",
+        "/mcp/oauth/revoke",
+    ] {
+        let (status, headers, _) = send(&h.app, Method::OPTIONS, path, &[], None).await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{path}");
+        assert_eq!(
+            header_of(&headers, header::ACCESS_CONTROL_ALLOW_ORIGIN),
+            "*"
+        );
+        assert_eq!(
+            header_of(&headers, header::ACCESS_CONTROL_ALLOW_METHODS),
+            "GET, POST, OPTIONS"
+        );
+        assert_eq!(
+            header_of(&headers, header::ACCESS_CONTROL_ALLOW_HEADERS),
+            "Content-Type, Accept, Authorization, mcp-protocol-version"
+        );
+    }
+    let (_, headers, _) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/token",
+        &form_headers(&[]),
+        form(&[]),
+    )
+    .await?;
+    assert_eq!(
+        header_of(&headers, header::ACCESS_CONTROL_ALLOW_ORIGIN),
+        "*"
+    );
+
+    // The MCP and events routes (mcpCorsMiddleware): a 200 preflight, the headers a client
+    // sends, and the challenge header exposed.
+    for path in ["/mcp", "/mcp/events", "/mcp/webhooks", "/mcp/webhooks/w-1"] {
+        let (status, headers, _) = send(&h.app, Method::OPTIONS, path, &[], None).await?;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(
+            header_of(&headers, header::ACCESS_CONTROL_ALLOW_HEADERS),
+            "Content-Type, Accept, Authorization, mcp-protocol-version, x-api-key"
+        );
+        assert_eq!(
+            header_of(&headers, header::ACCESS_CONTROL_EXPOSE_HEADERS),
+            "WWW-Authenticate"
+        );
+    }
+
+    // The consent screen's calls are same-origin only.
+    let (_, headers, _) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/consent/deny",
+        &json_headers(),
+        Some("{}".to_string()),
+    )
+    .await?;
+    assert!(headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+
+    // With OAuth off, the OAuth routes step aside and nothing is exposed.
+    let mut cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "k");
+    cfg.disabled = true;
+    let off = build_router(Arc::new(McpState::new(cfg, WritePolicy::default())));
+    let (status, headers, _) = send(&off, Method::OPTIONS, "/mcp/oauth/token", &[], None).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+    let (_, headers, _) = send(&off, Method::OPTIONS, "/mcp", &[], None).await?;
+    assert!(headers.get(header::ACCESS_CONTROL_EXPOSE_HEADERS).is_none());
+    assert!(headers.get(header::ACCESS_CONTROL_ALLOW_HEADERS).is_some());
+    Ok(())
+}

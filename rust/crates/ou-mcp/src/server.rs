@@ -18,6 +18,7 @@ use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, Query, RawQuery, State};
 use axum::http::{header, Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -551,58 +552,95 @@ impl McpState {
 // ============================================================================
 
 /// Builds the complete `ou-mcp` Axum router.
+///
+/// Cross-origin access follows Node: the discovery documents and the back channel are open to
+/// any origin (`OAuthHttp.setCorsHeaders`), and the MCP and events routes add the headers a
+/// browser-based client needs (`mcpCorsMiddleware`) to whatever the host's own CORS layer sends.
 pub fn build_mcp_router(state: Arc<McpState>) -> Router {
-    Router::new()
+    let mcp_routes = Router::new()
         // Core MCP Streamable HTTP & discovery endpoints
         .route(
             "/mcp",
             post(mcp_post_handler)
                 .get(mcp_get_handler)
-                .delete(mcp_delete_handler),
+                .delete(mcp_delete_handler)
+                .options(mcp_preflight),
         )
-        .route("/mcp/tools", get(mcp_tools_rest_handler))
-        .route("/mcp/health", get(mcp_health_handler))
         // Live closed-loop SSE events & signed agent webhooks
-        .route("/mcp/events", get(mcp_events_sse_handler))
+        .route(
+            "/mcp/events",
+            get(mcp_events_sse_handler).options(mcp_preflight),
+        )
         .route(
             "/mcp/webhooks",
-            post(mcp_webhook_create).get(mcp_webhook_list),
+            post(mcp_webhook_create)
+                .get(mcp_webhook_list)
+                .options(mcp_preflight),
         )
-        .route("/mcp/webhooks/{id}", delete(mcp_webhook_delete))
+        .route(
+            "/mcp/webhooks/{id}",
+            delete(mcp_webhook_delete).options(mcp_preflight),
+        )
+        .layer(middleware::map_response_with_state(
+            Arc::clone(&state),
+            with_mcp_cors,
+        ));
+
+    let open_routes = Router::new()
         // RFC 9728 Protected Resource Metadata (all 3 paths)
         .route(
             &format!("/mcp{PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX}"),
-            get(well_known_protected_resource),
+            get(well_known_protected_resource).options(oauth_preflight),
         )
         .route(
             &format!("{PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX}/mcp"),
-            get(well_known_protected_resource),
+            get(well_known_protected_resource).options(oauth_preflight),
         )
         .route(
             PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX,
-            get(well_known_protected_resource),
+            get(well_known_protected_resource).options(oauth_preflight),
         )
         // RFC 8414 Authorization Server Metadata (all 3 paths)
         .route(
             &format!("{AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX}/mcp"),
-            get(well_known_authorization_server),
+            get(well_known_authorization_server).options(oauth_preflight),
         )
         .route(
             &format!("/mcp{AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX}"),
-            get(well_known_authorization_server),
+            get(well_known_authorization_server).options(oauth_preflight),
         )
         .route(
             AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX,
-            get(well_known_authorization_server),
+            get(well_known_authorization_server).options(oauth_preflight),
         )
-        // OAuth 2.1 endpoints
+        // OAuth 2.1 back channel
+        .route(
+            "/mcp/oauth/token",
+            post(oauth_token_post).options(oauth_preflight),
+        )
+        .route(
+            "/mcp/oauth/register",
+            post(oauth_register_post).options(oauth_preflight),
+        )
+        .route(
+            "/mcp/oauth/revoke",
+            post(oauth_revoke_post).options(oauth_preflight),
+        )
+        .layer(middleware::map_response_with_state(
+            Arc::clone(&state),
+            with_oauth_cors,
+        ));
+
+    Router::new()
+        .merge(mcp_routes)
+        .merge(open_routes)
+        .route("/mcp/tools", get(mcp_tools_rest_handler))
+        .route("/mcp/health", get(mcp_health_handler))
+        // OAuth 2.1 front channel and the consent screen's calls (same origin only, no CORS)
         .route(
             "/mcp/oauth/authorize",
             get(oauth_authorize_get).post(oauth_authorize_post),
         )
-        .route("/mcp/oauth/token", post(oauth_token_post))
-        .route("/mcp/oauth/register", post(oauth_register_post))
-        .route("/mcp/oauth/revoke", post(oauth_revoke_post))
         .route(
             "/mcp/oauth/consent/details",
             post(oauth_consent_details_post),
@@ -613,6 +651,62 @@ pub fn build_mcp_router(state: Arc<McpState>) -> Router {
         )
         .route("/mcp/oauth/consent/deny", post(oauth_consent_deny_post))
         .with_state(state)
+}
+
+/// `OAuthHttp.setCorsHeaders`: these endpoints take no ambient credential, so a page on another
+/// origin calling them can do nothing its own server could not. Not sent while OAuth is off,
+/// when Node's routes step aside.
+async fn with_oauth_cors(State(state): State<Arc<McpState>>, mut resp: Response) -> Response {
+    if !state.oauth.config.disabled {
+        let headers = resp.headers_mut();
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("*"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, OPTIONS"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("Content-Type, Accept, Authorization, mcp-protocol-version"),
+        );
+    }
+    resp
+}
+
+/// A preflight for the discovery documents and the back channel: `204`, or `404` with OAuth off.
+async fn oauth_preflight(State(state): State<Arc<McpState>>) -> StatusCode {
+    if state.oauth.config.disabled {
+        StatusCode::NOT_FOUND
+    } else {
+        StatusCode::NO_CONTENT
+    }
+}
+
+/// `mcpCorsMiddleware`: the request headers an MCP client sends, and - with OAuth on - the
+/// challenge header exposed beside whatever the host's CORS layer already exposes.
+async fn with_mcp_cors(State(state): State<Arc<McpState>>, mut resp: Response) -> Response {
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static(
+            "Content-Type, Accept, Authorization, mcp-protocol-version, x-api-key",
+        ),
+    );
+    if !state.oauth.config.disabled {
+        // Appended, never replacing what is exposed already: a list header may be repeated.
+        headers.append(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("WWW-Authenticate"),
+        );
+    }
+    resp
+}
+
+/// The MCP and events routes answer a preflight `200` with no body.
+async fn mcp_preflight() -> StatusCode {
+    StatusCode::OK
 }
 
 // ============================================================================
