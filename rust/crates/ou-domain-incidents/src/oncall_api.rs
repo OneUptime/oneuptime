@@ -1909,9 +1909,11 @@ async fn timeline_call_gather_input(
     {
         return Err(DomainError::BadData(PAGE_NOT_AVAILABLE.to_string()));
     }
-    tracing::warn!(
+    // Why, for the server's log (`TwilioCallbackRefusalLog`): never a token.
+    let refusal = format!(
         "On-call keypad press refused: the keypad callback for on-call notification {tid}. This server does not check Twilio's signature, so it cannot tell that Twilio sent it. Nothing was acknowledged or escalated."
     );
+    tracing::warn!("{refusal}");
     Ok((StatusCode::FORBIDDEN, "Forbidden").into_response())
 }
 

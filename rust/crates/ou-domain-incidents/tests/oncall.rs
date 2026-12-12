@@ -2564,6 +2564,10 @@ async fn opening_an_acknowledge_link_acknowledges_nothing() -> TestResult {
     let (status, body) = w.post_form(&uri, format!("pageToken={token}")).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["acknowledged"], true);
+    // Pressed again, it changes nothing more.
+    let (status, again) = w.post_form(&uri, format!("pageToken={token}")).await?;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["status"], body["status"]);
     let acknowledged = w.run(&run.id).await?;
     assert_eq!(
         acknowledged.status,
