@@ -98,6 +98,12 @@ impl UnixSocketHttpClient {
         }
     }
 
+    /// Overrides the per-request timeout (default 15 seconds).
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
     /// Formats a Docker/Podman API path with optional `/v<api_version>` prefix.
     pub fn format_path(&self, path: &str) -> String {
         let normalized = if path.starts_with('/') {
@@ -160,9 +166,8 @@ pub fn parse_http1_response(raw: &[u8], head_only: bool) -> AgentResult<UnixHttp
     let header_str = std::str::from_utf8(&raw[..header_end])
         .map_err(|e| AgentError::Http(format!("invalid UTF-8 headers: {e}")))?;
     let mut lines = header_str.split("\r\n");
-    let status_line = lines
-        .next()
-        .ok_or_else(|| AgentError::Http("missing HTTP status line".to_string()))?;
+    // `split` always yields a first item; an empty one fails the status parse below.
+    let status_line = lines.next().unwrap_or_default();
     let status = status_line
         .split_whitespace()
         .nth(1)
@@ -672,13 +677,12 @@ pub fn build_container_otlp_logs(
                 .push(make_container_log_record(&body, &ts, stream));
         }
     }
+    // Every recombiner saw at least one line, so each flush hands back its pending record.
     for (cid, mut rec) in recombiners {
-        if let Some((body, (ts, stream))) = rec.flush() {
-            grouped
-                .entry(cid)
-                .or_default()
-                .push(make_container_log_record(&body, &ts, stream));
-        }
+        grouped.entry(cid).or_default().extend(
+            rec.flush()
+                .map(|(body, (ts, stream))| make_container_log_record(&body, &ts, stream)),
+        );
     }
 
     let resource_logs: Vec<Value> = grouped
@@ -1232,10 +1236,7 @@ impl Collector for ContainerCollector {
             ContainerRuntime::Docker => "DOCKER_SOCKET_PATH",
             ContainerRuntime::Podman => "PODMAN_SOCKET_PATH",
         };
-        let socket_path = ctx
-            .env
-            .get_non_empty(sock_env)
-            .unwrap_or_else(|| default_sock.to_string());
+        let socket_path = ctx.env.get_non_empty(sock_env);
         let host_name = match self.runtime {
             ContainerRuntime::Docker => ctx
                 .env
@@ -1247,7 +1248,8 @@ impl Collector for ContainerCollector {
                 .unwrap_or_else(|| "podman-host".to_string()),
         };
         let api_version = ctx.env.get_non_empty("DOCKER_API_VERSION");
-        let client = UnixSocketHttpClient::new(socket_path, api_version);
+        let client =
+            UnixSocketHttpClient::new(socket_path.as_deref().unwrap_or(default_sock), api_version);
         let builder =
             ContainerMetricsBuilder::new(self.runtime, host_name, ctx.config.agent_version.clone());
         let mut tick = tokio::time::interval(self.interval);
@@ -1315,16 +1317,16 @@ impl Collector for DockerSwarmCollector {
         ctx: CollectorContext,
         mut shutdown: watch::Receiver<bool>,
     ) -> AgentResult<()> {
-        let socket = ctx
-            .env
-            .get_non_empty("DOCKER_INVENTORY_SOCKET")
-            .unwrap_or_else(|| DEFAULT_DOCKER_SOCKET.to_string());
+        let socket = ctx.env.get_non_empty("DOCKER_INVENTORY_SOCKET");
         let cluster = ctx
             .env
             .get_non_empty("DOCKER_SWARM_CLUSTER_NAME")
             .unwrap_or_else(|| "docker-swarm".to_string());
         let api_version = ctx.env.get_non_empty("DOCKER_API_VERSION");
-        let client = UnixSocketHttpClient::new(socket, api_version);
+        let client = UnixSocketHttpClient::new(
+            socket.as_deref().unwrap_or(DEFAULT_DOCKER_SOCKET),
+            api_version,
+        );
         let mut tick = tokio::time::interval(self.interval);
         loop {
             tokio::select! {
@@ -1371,12 +1373,118 @@ mod tests {
     use axum::routing::post;
     use axum::Router;
     use ou_config::EnvSource;
+    use std::future::IntoFuture;
+    use std::net::SocketAddr;
     use std::sync::Arc;
     use tempfile::tempdir;
     use tokio::net::{TcpListener, UnixListener};
+    use tokio::task::JoinHandle;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// Serves `app` on an ephemeral loopback port for the rest of the test.
+    async fn serve(app: Router) -> Result<SocketAddr, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(axum::serve(listener, app).into_future());
+        Ok(addr)
+    }
+
+    /// Answers every connection on `listener` with `respond(request_line)` until `stop` changes.
+    fn spawn_unix_fake(
+        listener: UnixListener,
+        mut stop: watch::Receiver<bool>,
+        respond: fn(&str) -> String,
+    ) -> JoinHandle<std::io::Result<()>> {
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let (mut stream, _) = accepted?;
+                        tokio::spawn(async move {
+                            let mut buf = [0u8; 2048];
+                            let n = stream.read(&mut buf).await.unwrap_or(0);
+                            let request = String::from_utf8_lossy(&buf[..n]);
+                            let reply = respond(request.lines().next().unwrap_or(""));
+                            let _ = stream.write_all(reply.as_bytes()).await;
+                        });
+                    }
+                    _ = stop.changed() => return Ok(()),
+                }
+            }
+        })
+    }
+
+    fn http_reply(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn request_path(request_line: &str) -> &str {
+        request_line.split_whitespace().nth(1).unwrap_or("")
+    }
+
+    /// A Docker daemon with one container (`c1`) and a one-node, one-service swarm.
+    fn docker_api(request_line: &str) -> String {
+        match request_path(request_line) {
+            "/_ping" => {
+                "HTTP/1.1 200 OK\r\nApi-Version: 1.45\r\nContent-Length: 0\r\n\r\n".to_string()
+            }
+            "/containers/json" => {
+                let body = r#"[{"Id":"c1","Names":["/api"],"Image":"node:22","Labels":{"com.docker.compose.project":"app"}}]"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+                    body.len()
+                )
+            }
+            "/containers/c1/stats?stream=false&one-shot=true" => http_reply(
+                "200 OK",
+                r#"{"cpu_stats":{"cpu_usage":{"total_usage":2000000000},"throttling_data":{"throttled_periods":1,"throttled_time":100}},"memory_stats":{"usage":2048,"limit":4096,"stats":{"inactive_file":512}},"pids_stats":{"current":7}}"#,
+            ),
+            "/containers/c1/json" => http_reply(
+                "200 OK",
+                r#"{"RestartCount":2,"State":{"StartedAt":"2026-04-10T10:00:00Z"}}"#,
+            ),
+            "/nodes" => http_reply(
+                "200 OK",
+                r#"[{"ID":"n1","Description":{"Hostname":"mgr-1"},"Status":{"State":"ready"},"Spec":{"Role":"manager"}}]"#,
+            ),
+            "/services?status=true" => http_reply(
+                "200 OK",
+                r#"[{"ID":"s1","Spec":{"Name":"web","Mode":{"Replicated":{"Replicas":2}}},"ServiceStatus":{"DesiredTasks":2,"RunningTasks":2}}]"#,
+            ),
+            _ => http_reply("404 Not Found", ""),
+        }
+    }
+
+    /// A daemon whose container list has an id-less row and whose per-container
+    /// lookups all fail; under API version 1.0 the list is not even an array.
+    fn sparse_docker_api(request_line: &str) -> String {
+        match request_path(request_line) {
+            "/containers/json" => http_reply(
+                "200 OK",
+                r#"[{"Names":["/no-id"]},{"Id":"c2","Names":["/worker"],"Image":"busybox"}]"#,
+            ),
+            "/v1.0/containers/json" => http_reply("200 OK", "{}"),
+            _ => http_reply("500 Internal Server Error", "fail"),
+        }
+    }
+
+    fn metric_names(payload: &Value) -> Vec<String> {
+        payload
+            .pointer("/resourceMetrics/0/scopeMetrics/0/metrics")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["name"].as_str())
+            .map(str::to_string)
+            .collect()
+    }
 
     #[test]
-    fn container_metrics_compute_true_interval_cpu_restarts_and_classifier_labels() {
+    fn container_metrics_compute_true_interval_cpu_restarts_and_classifier_labels() -> TestResult {
         let builder = ContainerMetricsBuilder::new(ContainerRuntime::Docker, "prod-host", "18.7.0");
         let t0 = Instant::now();
         let mut labels = BTreeMap::new();
@@ -1414,28 +1522,174 @@ mod tests {
         s2.cpu_usage_total_ns = 6_000_000_000;
         s2.restart_count = 3;
         let p2 = builder.build_otlp_metrics(&[s2], t0 + Duration::from_secs(10), Utc::now());
-        let metrics = p2
+        let arr = p2
             .pointer("/resourceMetrics/0/scopeMetrics/0/metrics")
-            .and_then(Value::as_array);
-        assert!(metrics.is_some());
-        if let Some(arr) = metrics {
-            let cpu_util = arr
-                .iter()
-                .find(|m| m["name"] == "container.cpu.utilization")
-                .and_then(|m| m.pointer("/gauge/dataPoints/0/asDouble"))
-                .and_then(Value::as_f64);
-            assert!(cpu_util.is_some_and(|v| (v - 50.0).abs() < 0.01));
-            let inc = arr
-                .iter()
-                .find(|m| m["name"] == "container.restarts.increase")
-                .and_then(|m| m.pointer("/gauge/dataPoints/0/asInt"))
-                .and_then(Value::as_str);
-            assert_eq!(inc, Some("2"));
-        }
+            .and_then(Value::as_array)
+            .ok_or("metrics array")?;
+        let cpu_util = arr
+            .iter()
+            .find(|m| m["name"] == "container.cpu.utilization")
+            .and_then(|m| m.pointer("/gauge/dataPoints/0/asDouble"))
+            .and_then(Value::as_f64);
+        assert!(cpu_util.is_some_and(|v| (v - 50.0).abs() < 0.01));
+        let inc = arr
+            .iter()
+            .find(|m| m["name"] == "container.restarts.increase")
+            .and_then(|m| m.pointer("/gauge/dataPoints/0/asInt"))
+            .and_then(Value::as_str);
+        assert_eq!(inc, Some("2"));
+        Ok(())
     }
 
     #[test]
-    fn docker_json_and_podman_cri_log_parsers_recombine_and_derive_severity() {
+    fn container_metrics_skip_deltas_after_counter_resets() {
+        let builder = ContainerMetricsBuilder::new(ContainerRuntime::Podman, "h", "1.0");
+        let t0 = Instant::now();
+        let mut sample = ContainerSampleInput {
+            id: "c1".to_string(),
+            cpu_usage_total_ns: 9_000_000_000,
+            restart_count: 4,
+            ..Default::default()
+        };
+        builder.build_otlp_metrics(std::slice::from_ref(&sample), t0, Utc::now());
+        // The container was recreated: both cumulative counters went backwards.
+        sample.cpu_usage_total_ns = 1_000_000_000;
+        sample.restart_count = 0;
+        let names = metric_names(&builder.build_otlp_metrics(
+            &[sample],
+            t0 + Duration::from_secs(10),
+            Utc::now(),
+        ));
+        assert!(names.contains(&"container.cpu.usage.total".to_string()));
+        assert!(!names.contains(&"container.cpu.utilization".to_string()));
+        assert!(!names.contains(&"container.restarts.increase".to_string()));
+    }
+
+    #[test]
+    fn docker_stats_sample_keeps_string_labels_and_reads_cgroup_v1_cache() {
+        let summary = json!({"Id": "c7", "Labels": {"team": "core", "replicas": 3}});
+        let stats = json!({"memory_stats": {"usage": 1000, "limit": 4000, "stats": {"total_inactive_file": 400}}});
+        let sample = parse_docker_stats_sample(&summary, &stats, 0, 0);
+        assert_eq!(
+            sample.name, "c7",
+            "without Names the id doubles as the name"
+        );
+        assert_eq!(
+            sample.labels,
+            BTreeMap::from([("team".to_string(), "core".to_string())])
+        );
+        assert_eq!(sample.memory_usage_bytes, 600);
+        let bare = parse_docker_stats_sample(&json!({"Id": "c8"}), &json!({}), 0, 0);
+        assert!(bare.labels.is_empty());
+        assert_eq!(bare.memory_usage_bytes, 0);
+    }
+
+    #[test]
+    fn http1_parser_rejects_bad_utf8_and_tolerates_odd_headers_and_chunk_framing() -> TestResult {
+        let bad_header = parse_http1_response(b"HTTP/1.1 200 OK\r\nX-Bad: \xff\r\n\r\n", false)
+            .err()
+            .ok_or("expected a header UTF-8 error")?;
+        assert!(
+            bad_header.to_string().contains("invalid UTF-8 headers"),
+            "{bad_header}"
+        );
+        let bad_chunk = parse_http1_response(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\xff\r\nx\r\n0\r\n\r\n",
+            false,
+        )
+        .err()
+        .ok_or("expected a chunk-size error")?;
+        assert!(
+            bad_chunk.to_string().contains("invalid chunk size"),
+            "{bad_chunk}"
+        );
+        let no_status = parse_http1_response(b"\r\n\r\n", false)
+            .err()
+            .ok_or("expected a status-line error")?;
+        assert!(
+            no_status.to_string().contains("invalid HTTP status line"),
+            "{no_status}"
+        );
+        // A header line without a colon is ignored, and a chunk missing its CRLF still decodes.
+        let lenient = parse_http1_response(
+            b"HTTP/1.1 200 OK\r\nnot-a-header\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello0\r\n\r\n",
+            false,
+        )?;
+        assert_eq!(lenient.status, 200);
+        assert_eq!(lenient.headers.len(), 1);
+        assert_eq!(lenient.body, b"hello");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unix_socket_requests_time_out_when_the_daemon_never_answers() -> TestResult {
+        let dir = tempdir()?;
+        let sock = dir.path().join("silent.sock");
+        let listener = UnixListener::bind(&sock)?;
+        let client = UnixSocketHttpClient::new(&sock, None).with_timeout(Duration::from_millis(50));
+        // The accepted stream stays open (and silent) until both futures finish.
+        let (accepted, outcome) = tokio::join!(listener.accept(), client.request("HEAD", "_ping"));
+        let _held_open = accepted?;
+        let err = outcome.err().ok_or("expected a timeout")?;
+        assert!(
+            err.to_string()
+                .contains("unix socket request timed out: /_ping"),
+            "{err}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn container_scrape_skips_id_less_rows_defaults_failed_lookups_and_rejects_non_arrays(
+    ) -> TestResult {
+        let dir = tempdir()?;
+        let sock = dir.path().join("sparse.sock");
+        let (stop, stopped) = watch::channel(false);
+        let server = spawn_unix_fake(UnixListener::bind(&sock)?, stopped, sparse_docker_api);
+        let builder = ContainerMetricsBuilder::new(ContainerRuntime::Docker, "h", "1.0");
+        let client = UnixSocketHttpClient::new(&sock, None);
+
+        let payload = collect_container_stats_once(&client, &builder).await?;
+        let resources = payload["resourceMetrics"]
+            .as_array()
+            .ok_or("resourceMetrics")?;
+        assert_eq!(resources.len(), 1, "the row without an Id is skipped");
+        assert!(resources[0]
+            .to_string()
+            .contains(r#""stringValue":"worker""#));
+        // Stats and inspect both failed, so every reading falls back to zero.
+        let metrics = resources[0]["scopeMetrics"][0]["metrics"]
+            .as_array()
+            .ok_or("metrics")?;
+        let memory_pct = metrics
+            .iter()
+            .find(|m| m["name"] == "container.memory.percent")
+            .ok_or("container.memory.percent")?;
+        assert_eq!(memory_pct["gauge"]["dataPoints"][0]["asDouble"], 0.0);
+
+        let err = client
+            .get_json("/info")
+            .await
+            .err()
+            .ok_or("expected HTTP 500")?;
+        assert_eq!(
+            err.to_string(),
+            "HTTP error: socket GET /info returned HTTP 500"
+        );
+        let pinned = UnixSocketHttpClient::new(&sock, Some("1.0".to_string()));
+        let err = collect_container_stats_once(&pinned, &builder)
+            .await
+            .err()
+            .ok_or("expected a non-array error")?;
+        assert_eq!(err.to_string(), "expected JSON array from /containers/json");
+
+        stop.send(true)?;
+        server.await??;
+        Ok(())
+    }
+
+    #[test]
+    fn docker_json_and_podman_cri_log_parsers_recombine_and_derive_severity() -> TestResult {
         assert_eq!(
             extract_container_id_from_log_path(Path::new(
                 "/var/lib/docker/containers/abcdef123456/abcdef123456-json.log"
@@ -1450,64 +1704,110 @@ mod tests {
             .as_deref(),
             Some("fedcba654321")
         );
+        assert_eq!(
+            extract_container_id_from_log_path(Path::new("/tmp/app.log")),
+            None
+        );
         assert!(is_self_container_log("abcdef1234567890", "abcdef123456"));
         assert!(!is_self_container_log("other123", "abcdef123456"));
 
-        let d1 = parse_docker_json_log_line(
+        let l1 = parse_docker_json_log_line(
             r#"{"log":"TypeError: fail\n","stream":"stderr","time":"2026-04-10T12:00:00.123456789Z"}"#,
             "c1",
-        );
-        let d2 = parse_docker_json_log_line(
+        )
+        .ok_or("docker line 1")?;
+        let l2 = parse_docker_json_log_line(
             r#"{"log":"    at app.js:42\n","stream":"stderr","time":"2026-04-10T12:00:00.124000000Z"}"#,
             "c1",
+        )
+        .ok_or("docker line 2")?;
+        let otlp = build_container_otlp_logs(
+            ContainerRuntime::Docker,
+            "docker-host",
+            "18.7.0",
+            vec![l1, l2],
+            1024 * 1024,
         );
-        assert!(d1.is_some() && d2.is_some());
-        if let (Some(l1), Some(l2)) = (d1, d2) {
-            let otlp = build_container_otlp_logs(
-                ContainerRuntime::Docker,
-                "docker-host",
-                "18.7.0",
-                vec![l1, l2],
-                1024 * 1024,
-            );
-            let rec = otlp.pointer("/resourceLogs/0/scopeLogs/0/logRecords/0");
-            assert!(rec.is_some());
-            if let Some(r) = rec {
-                assert_eq!(r["severityNumber"], 17);
-                assert_eq!(
-                    r["body"]["stringValue"],
-                    "TypeError: fail\n    at app.js:42"
-                );
-            }
-        }
+        let r = otlp
+            .pointer("/resourceLogs/0/scopeLogs/0/logRecords/0")
+            .ok_or("docker record")?;
+        assert_eq!(r["severityNumber"], 17);
+        assert_eq!(
+            r["body"]["stringValue"],
+            "TypeError: fail\n    at app.js:42"
+        );
 
         // Podman CRI partial + full line reassembly
         let p1 = parse_podman_cri_log_line(
             "2026-04-10T12:00:00.000000000Z stdout P [WARN] split ",
             "p1",
-        );
+        )
+        .ok_or("cri partial")?;
         let p2 =
-            parse_podman_cri_log_line("2026-04-10T12:00:00.001000000Z stdout F message here", "p1");
-        assert!(p1.is_some() && p2.is_some());
-        if let (Some(l1), Some(l2)) = (p1, p2) {
-            let otlp = build_container_otlp_logs(
-                ContainerRuntime::Podman,
-                "podman-host",
-                "18.7.0",
-                vec![l1, l2],
-                1024 * 1024,
-            );
-            let rec = otlp.pointer("/resourceLogs/0/scopeLogs/0/logRecords/0");
-            assert!(rec.is_some());
-            if let Some(r) = rec {
-                assert_eq!(r["severityNumber"], 13);
-                assert_eq!(r["body"]["stringValue"], "[WARN] split message here");
-            }
-        }
+            parse_podman_cri_log_line("2026-04-10T12:00:00.001000000Z stdout F message here", "p1")
+                .ok_or("cri final")?;
+        let otlp = build_container_otlp_logs(
+            ContainerRuntime::Podman,
+            "podman-host",
+            "18.7.0",
+            vec![p1, p2],
+            1024 * 1024,
+        );
+        let r = otlp
+            .pointer("/resourceLogs/0/scopeLogs/0/logRecords/0")
+            .ok_or("podman record")?;
+        assert_eq!(r["severityNumber"], 13);
+        assert_eq!(r["body"]["stringValue"], "[WARN] split message here");
+        Ok(())
     }
 
     #[test]
-    fn swarm_snapshot_and_state_gauges_cover_nodes_services_tasks_and_skip_jobs() {
+    fn log_parsers_fall_back_to_now_and_reject_unknown_streams_and_tags() -> TestResult {
+        // 2025-01-01T00:00:00Z: any "now" fallback lands after it.
+        let floor = 1_735_689_600_000_000_000_i64;
+        let docker = parse_docker_json_log_line(
+            r#"{"log":"hi\n","stream":"stdout","time":"yesterday"}"#,
+            "c1",
+        )
+        .ok_or("docker line")?;
+        assert!(docker.timestamp_nanos.parse::<i64>()? > floor);
+        let cri = parse_podman_cri_log_line("yesterday stderr F boom", "c1").ok_or("cri line")?;
+        assert!(cri.timestamp_nanos.parse::<i64>()? > floor);
+        assert_eq!(cri.stream, LogStreamKind::Stderr);
+        assert_eq!(
+            parse_podman_cri_log_line("2026-01-01T00:00:00Z stdlog F hi", "c1"),
+            None
+        );
+        assert_eq!(
+            parse_podman_cri_log_line("2026-01-01T00:00:00Z stdout X hi", "c1"),
+            None
+        );
+        let empty =
+            parse_podman_cri_log_line("2026-01-01T00:00:00Z stdout F", "c1").ok_or("bare F")?;
+        assert_eq!(empty.body, "");
+        assert!(!empty.is_partial);
+        Ok(())
+    }
+
+    #[test]
+    fn cri_partials_past_the_size_cap_are_dropped() -> TestResult {
+        let part = parse_podman_cri_log_line("2026-01-01T00:00:00Z stdout P aaaa", "c1")
+            .ok_or("partial")?;
+        let tail =
+            parse_podman_cri_log_line("2026-01-01T00:00:01Z stdout F bbbb", "c1").ok_or("final")?;
+        let otlp =
+            build_container_otlp_logs(ContainerRuntime::Podman, "h", "1.0", vec![part, tail], 6);
+        let records = otlp
+            .pointer("/resourceLogs/0/scopeLogs/0/logRecords")
+            .and_then(Value::as_array)
+            .ok_or("records")?;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["body"]["stringValue"], "aaaa");
+        Ok(())
+    }
+
+    #[test]
+    fn swarm_snapshot_and_state_gauges_cover_nodes_services_tasks_and_skip_jobs() -> TestResult {
         let now = Utc::now();
         let nodes = vec![
             json!({
@@ -1592,78 +1892,75 @@ mod tests {
         assert!(kinds.contains(&"Volume"));
 
         let metrics = build_swarm_state_metrics("prod-swarm", &nodes, &services, now);
-        let rm = metrics["resourceMetrics"].as_array();
-        assert!(rm.is_some());
-        if let Some(arr) = rm {
-            // 2 nodes + 1 replicated service (ReplicatedJob skipped!)
-            assert_eq!(arr.len(), 3);
-        }
+        let arr = metrics["resourceMetrics"]
+            .as_array()
+            .ok_or("resourceMetrics")?;
+        // 2 nodes + 1 replicated service (ReplicatedJob skipped!)
+        assert_eq!(arr.len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn swarm_snapshot_keeps_the_latest_recent_failure_and_task_exit_codes() -> TestResult {
+        let now = DateTime::parse_from_rfc3339("2026-01-01T00:10:00Z")?.with_timezone(&Utc);
+        let services = [
+            json!({"ID": "s1", "Spec": {"Name": "api", "Mode": {"Replicated": {"Replicas": 1}}}}),
+            json!({"Spec": {"Name": "id-less"}}),
+        ];
+        let tasks = [
+            json!({"ID": "t-late", "ServiceID": "s1", "Status": {"State": "failed", "Err": "second", "Timestamp": "2026-01-01T00:09:00Z"}}),
+            json!({"ID": "t-early", "ServiceID": "s1", "Status": {"State": "rejected", "Err": "first", "Timestamp": "2026-01-01T00:05:00Z"}}),
+            json!({"ID": "t-stale", "ServiceID": "s1", "Status": {"State": "failed", "Err": "ancient", "Timestamp": "2025-12-31T00:00:00Z"}}),
+            json!({"ID": "t-run", "ServiceID": "s1", "NodeID": "n1", "Slot": 1, "DesiredState": "running", "Status": {"State": "running", "ContainerStatus": {"ExitCode": 0}}}),
+        ];
+        let snap = build_swarm_inventory_snapshot(
+            &[],
+            &services,
+            &tasks,
+            &[],
+            &[],
+            &[],
+            &[],
+            "mgr",
+            now,
+            3600,
+        );
+        let data_of = |kind: &str, id: &str| {
+            snap.iter()
+                .find(|l| l["oneuptime.dockerswarm.kind"] == kind && l["data"]["ID"] == id)
+                .map(|l| l["data"].clone())
+        };
+        // The stale failure is outside the window; the newest of the other two wins.
+        let api = data_of("Service", "s1").ok_or("api service")?;
+        assert_eq!(api["RecentFailedTasks"], "2");
+        assert_eq!(api["LastTaskError"], "second");
+        assert_eq!(api["LastTaskState"], "failed");
+        let task = data_of("Task", "t-run").ok_or("running task")?;
+        assert_eq!(task["ExitCode"], "0");
+        assert_eq!(task["Service"], "api");
+        Ok(())
     }
 
     #[tokio::test]
-    async fn unix_socket_client_and_collectors_work_over_real_unix_socket(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn unix_socket_client_and_collectors_work_over_real_unix_socket() -> TestResult {
         let dir = tempdir()?;
         let sock_path = dir.path().join("docker.sock");
-        let listener = UnixListener::bind(&sock_path)?;
-
-        // Spawn tiny mock Docker/Swarm Unix-socket HTTP server supporting chunked & plain responses
-        let server_task = tokio::spawn(async move {
-            loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
-                };
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 2048];
-                    let n = stream.read(&mut buf).await.unwrap_or(0);
-                    let req_line = String::from_utf8_lossy(&buf[..n]);
-                    let first = req_line.lines().next().unwrap_or("");
-                    let response = if first.starts_with("HEAD /_ping") {
-                        "HTTP/1.1 200 OK\r\nApi-Version: 1.45\r\nContent-Length: 0\r\n\r\n"
-                            .to_string()
-                    } else if first.contains("/containers/json") {
-                        let body = r#"[{"Id":"c1","Names":["/api"],"Image":"node:22","Labels":{"com.docker.compose.project":"app"}}]"#;
-                        format!(
-                            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
-                            body.len()
-                        )
-                    } else if first.contains("/stats") {
-                        let body = r#"{"cpu_stats":{"cpu_usage":{"total_usage":2000000000},"throttling_data":{"throttled_periods":1,"throttled_time":100}},"memory_stats":{"usage":2048,"limit":4096,"stats":{"inactive_file":512}},"pids_stats":{"current":7}}"#;
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                            body.len()
-                        )
-                    } else if first.contains("/containers/c1/json") {
-                        let body =
-                            r#"{"RestartCount":2,"State":{"StartedAt":"2026-04-10T10:00:00Z"}}"#;
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                            body.len()
-                        )
-                    } else if first.contains("/nodes") {
-                        let body = r#"[{"ID":"n1","Description":{"Hostname":"mgr-1"},"Status":{"State":"ready"},"Spec":{"Role":"manager"}}]"#;
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                            body.len()
-                        )
-                    } else if first.contains("/services") {
-                        let body = r#"[{"ID":"s1","Spec":{"Name":"web","Mode":{"Replicated":{"Replicas":2}}},"ServiceStatus":{"DesiredTasks":2,"RunningTasks":2}}]"#;
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                            body.len()
-                        )
-                    } else {
-                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string()
-                    };
-                    let _ = stream.write_all(response.as_bytes()).await;
-                });
-            }
-        });
+        let (stop, stopped) = watch::channel(false);
+        let server = spawn_unix_fake(UnixListener::bind(&sock_path)?, stopped, docker_api);
 
         let client = UnixSocketHttpClient::new(&sock_path, None);
         assert_eq!(
             client.negotiate_api_version().await?.as_deref(),
             Some("1.45")
+        );
+        let err = client
+            .get_json("/info")
+            .await
+            .err()
+            .ok_or("expected HTTP 404")?;
+        assert_eq!(
+            err.to_string(),
+            "HTTP error: socket GET /info returned HTTP 404"
         );
         let versioned = UnixSocketHttpClient::new(&sock_path, Some("v1.44".to_string()));
         assert_eq!(versioned.format_path("/_ping"), "/v1.44/_ping");
@@ -1681,12 +1978,7 @@ mod tests {
                 }
             }),
         );
-        let tcp = TcpListener::bind("127.0.0.1:0").await?;
-        let otlp_addr = tcp.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(tcp, app).await;
-        });
-        let base_url = format!("http://{otlp_addr}");
+        let base_url = format!("http://{}", serve(app).await?);
 
         let mut env = EnvSource::new();
         env.set("DOCKER_SOCKET_PATH", sock_path.to_string_lossy());
@@ -1728,13 +2020,13 @@ mod tests {
         h1.await??;
         h2.await??;
         assert!(*otlp_hits.lock() >= 2);
-        server_task.abort();
+        stop.send(true)?;
+        server.await??;
         Ok(())
     }
 
     #[tokio::test]
-    async fn container_http1_errors_podman_collector_and_swarm_default(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn container_http1_errors_podman_collector_and_swarm_default() -> TestResult {
         // HTTP/1.1 parser & chunked decoder error paths
         assert!(parse_http1_response(b"no-crlf", false).is_err());
         assert!(parse_http1_response(b"HTTP/1.1 abc OK\r\n\r\n", false).is_err());
@@ -1781,34 +2073,6 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let _ = tx.send(true);
         h.await??;
-
-        // UnixSocketHttpClient error on non-2xx & bad container list JSON
-        let tmp = tempfile::tempdir()?;
-        let bad_sock = tmp.path().join("err.sock");
-        let listener = tokio::net::UnixListener::bind(&bad_sock)?;
-        let srv = tokio::spawn(async move {
-            for _ in 0..2 {
-                if let Ok((mut s, _)) = listener.accept().await {
-                    let mut buf = [0u8; 512];
-                    let _ = s.read(&mut buf).await;
-                    let req = String::from_utf8_lossy(&buf);
-                    let resp = if req.contains("not-array") {
-                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
-                    } else {
-                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\n\r\nfail"
-                    };
-                    let _ = s.write_all(resp.as_bytes()).await;
-                    let _ = s.shutdown().await;
-                }
-            }
-        });
-        let client = UnixSocketHttpClient::new(&bad_sock, Some("v1.45".to_string()));
-        assert!(client.get_json("/fail").await.is_err());
-        let builder = ContainerMetricsBuilder::new(ContainerRuntime::Podman, "p-host", "1.0");
-        assert!(collect_container_stats_once(&client, &builder)
-            .await
-            .is_err());
-        srv.abort();
 
         // Exercise CRI log partial joining + dangling flush, malformed json/cri lines,
         // and Swarm global / global-job / manager reachability branches
