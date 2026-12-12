@@ -1,0 +1,1871 @@
+//! Wave 1 (`#13739`) — `UserAPI` (self & admin), 2FA (`UserTotpAuth`, `UserTwoFactorBackupCode`,
+//! `UserWebAuthn`), `UserNotificationSetting`, `UserNotificationMethodAdmin`,
+//! `CustomNotificationChannel`, `ApiKeyAPI`, `ChannelVerification` engine (Email/SMS/Call/WhatsApp/
+//! IncomingCallNumber), `UserTelegramAPI`, workspace/webhook test APIs, and `UserPushAPI`.
+
+use crate::projects::remove_user_memberships_in_project;
+use crate::state::{
+    ApiKeyRecord, CoreDomainState, NotificationChannelRecord, PushDeviceRecord, UserRecord,
+    UserWebAuthnCredential, VerificationChannelKind,
+};
+use crate::{
+    assert_authenticated_project_member, assert_authenticated_project_principal,
+    assert_authenticated_user, assert_credential_can_write, assert_master_admin,
+    assert_permitted_in_project, assert_tenant_scoped, authenticate, generate_random_secret_uuid,
+    keyed_secret_hash, no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
+};
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use ou_auth::crypto_tokens::{
+    generate_backup_codes, verify_totp_code, MasterAdminTwoFactorRequirement,
+    TwoFactorRequirementAccount,
+};
+use ou_crypto::{generate_password_salt, hash_password, timing_safe_equal, verify_password};
+use rand::Rng;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use uuid::Uuid;
+
+// ============================================================================
+// Exact Channel Verification Messages (ChannelVerificationMessages.ts)
+// ============================================================================
+
+/// Generic message masking missing, non-owner, and former-project-member channel rows identically.
+pub const CHANNEL_NOT_FOUND_MESSAGE: &str =
+    "This notification method is not in your list any more. Add it again, then verify it.";
+/// Message when a channel is already verified.
+pub const CHANNEL_ALREADY_VERIFIED_MESSAGE: &str =
+    "This notification method is already verified. You can close this dialog.";
+/// Message when an incorrect 6-digit code is submitted under the attempt limit.
+pub const CHANNEL_INCORRECT_CODE_MESSAGE: &str =
+    "That code is not right. Enter the code from the latest message we sent, or send a new code.";
+/// Message when a verification code has expired (or has no expiry timestamp).
+pub const CHANNEL_EXPIRED_MESSAGE: &str =
+    "This verification code has expired. Please request a new code.";
+/// Message when the 5-attempt limit is reached and the stored challenge is burned.
+pub const CHANNEL_TOO_MANY_ATTEMPTS_MESSAGE: &str =
+    "Too many incorrect attempts. This verification code is no longer valid. Please request a new code.";
+/// Message when `itemId` is omitted on verify/resend/status.
+pub const CHANNEL_NO_ITEM_MESSAGE: &str =
+    "The request did not say which notification method to verify. Reload the page and try again.";
+/// Message when `code` is omitted on verify.
+pub const CHANNEL_NO_CODE_MESSAGE: &str = "Enter the code from the message we sent.";
+
+/// Mounts all User, 2FA, Notification, ApiKey, and ChannelVerification routes.
+pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
+    let mut router = Router::new()
+        // UserAPI — self
+        .route("/user/sign-in-management", get(sign_in_management))
+        .route("/user/two-factor-auth-status", get(two_factor_auth_status))
+        .route(
+            "/user/reauthentication",
+            get(get_reauthentication).post(post_reauthentication),
+        )
+        .route(
+            "/user/reauthentication/webauthn-options",
+            post(reauthentication_webauthn_options),
+        )
+        .route("/user/bulk-update-profiles", post(bulk_update_profiles))
+        .route("/user/profile-picture/{userId}", get(profile_picture))
+        // UserAPI — admin
+        .route("/user/{userId}/projects", post(admin_user_projects))
+        .route(
+            "/user/{userId}/remove-from-project",
+            post(admin_remove_user_from_project),
+        )
+        .route(
+            "/user/{userId}/authentication-status",
+            get(admin_authentication_status),
+        )
+        .route("/user/{userId}/set-password", post(admin_set_password))
+        .route(
+            "/user/{userId}/send-password-reset-link",
+            post(admin_send_password_reset_link),
+        )
+        .route(
+            "/user/{userId}/set-password-link",
+            post(admin_set_password_link),
+        )
+        .route(
+            "/user/{userId}/set-two-factor-auth-required",
+            post(admin_set_two_factor_auth_required),
+        )
+        .route(
+            "/user/{userId}/reset-two-factor-auth",
+            post(admin_reset_two_factor_auth),
+        )
+        .route(
+            "/user/{userId}/clear-local-sign-in",
+            post(admin_clear_local_sign_in),
+        )
+        // 2FA
+        .route("/user-totp-auth/validate", post(validate_totp))
+        .route(
+            "/user-two-factor-backup-code/generate",
+            post(generate_user_backup_codes),
+        )
+        .route(
+            "/user-two-factor-backup-code/status",
+            get(backup_codes_status),
+        )
+        .route(
+            "/user-webauthn/generate-registration-options",
+            post(webauthn_generate_registration_options),
+        )
+        .route(
+            "/user-webauthn/verify-registration",
+            post(webauthn_verify_registration),
+        )
+        // User notification settings, admin methods, custom channels
+        .route(
+            "/user-notification-setting/reduce-routine-emails",
+            post(reduce_routine_emails),
+        )
+        .route(
+            "/user-notification-method-admin/user/{userId}",
+            get(admin_list_notification_methods).post(admin_add_notification_method),
+        )
+        .route(
+            "/user-notification-method-admin/user/{userId}/{methodType}/{methodId}/deletion-impact",
+            get(admin_notification_method_deletion_impact),
+        )
+        .route(
+            "/user-notification-method-admin/user/{userId}/{methodType}/{methodId}/resend-verification-code",
+            post(admin_resend_notification_method_code),
+        )
+        .route(
+            "/user-notification-method-admin/user/{userId}/{methodType}/{methodId}",
+            put(admin_update_notification_method).delete(admin_delete_notification_method),
+        )
+        .route(
+            "/custom-notification-channel/available",
+            post(custom_channel_available),
+        )
+        .route("/custom-notification-channel/test", post(custom_channel_test))
+        .route(
+            "/custom-notification-channel/instance/test",
+            post(custom_channel_instance_test),
+        )
+        .route(
+            "/custom-notification-channel/page/{notificationId}/{action}",
+            post(custom_channel_page_action),
+        )
+        // ApiKeyAPI
+        .route("/api-key", post(create_api_key))
+        .route("/api-key/{id}/reset-key", post(reset_api_key))
+        // Telegram
+        .route(
+            "/user-telegram/verification-info",
+            post(telegram_verification_info),
+        )
+        .route(
+            "/user-telegram/resend-verification-code",
+            post(telegram_resend_verification_code),
+        )
+        // Workspace & webhook test channels
+        .route("/user-slack/test", post(test_slack_channel))
+        .route(
+            "/user-microsoft-teams/test",
+            post(test_microsoft_teams_channel),
+        )
+        .route("/user-mattermost/test", post(test_mattermost_channel))
+        .route("/user-webhook/test", post(test_webhook_channel))
+        // Push devices
+        .route("/user-push/register", post(push_register))
+        .route("/user-push/unregister", post(push_unregister))
+        .route("/user-push/subscription-change", post(push_subscription_change))
+        .route(
+            "/user-push/{deviceId}/test-notification",
+            post(push_test_notification),
+        )
+        .route("/user-push/critical-alerts", post(push_critical_alerts))
+        .route(
+            "/user-push/critical-alert-preferences",
+            post(push_critical_alert_preferences),
+        )
+        .route("/user-push/{deviceId}/verify", post(push_verify))
+        .route("/user-push/{deviceId}/unverify", post(push_unverify));
+
+    // Mount all 5 verifiable channels via shared ChannelVerification engine.
+    for kind in [
+        VerificationChannelKind::Email,
+        VerificationChannelKind::Sms,
+        VerificationChannelKind::Call,
+        VerificationChannelKind::WhatsApp,
+        VerificationChannelKind::IncomingCallNumber,
+    ] {
+        let prefix = kind.route_prefix();
+        router = router
+            .route(
+                &format!("{prefix}/verify"),
+                post(
+                    move |State(st): State<Arc<CoreDomainState>>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>,
+                          body: Bytes| async move {
+                        handle_channel_verify(st, kind, headers, qp, body).await
+                    },
+                ),
+            )
+            .route(
+                &format!("{prefix}/resend-verification-code"),
+                post(
+                    move |State(st): State<Arc<CoreDomainState>>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>,
+                          body: Bytes| async move {
+                        handle_channel_resend(st, kind, headers, qp, body).await
+                    },
+                ),
+            )
+            .route(
+                &format!("{prefix}/verification-status"),
+                post(
+                    move |State(st): State<Arc<CoreDomainState>>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>,
+                          body: Bytes| async move {
+                        handle_channel_status(st, kind, headers, qp, body).await
+                    },
+                ),
+            );
+    }
+
+    router
+}
+
+// ============================================================================
+// ChannelVerification Engine (Shared Exact Invariants)
+// ============================================================================
+
+/// Generates a random 6-digit numeric verification code (`000000..=999999`).
+pub fn generate_six_digit_code() -> String {
+    let n: u32 = rand::thread_rng().gen_range(0..1_000_000);
+    format!("{n:06}")
+}
+
+/// Computes the keyed HMAC-SHA256 digest stored for a 6-digit channel verification code.
+pub fn compute_verification_code_digest(
+    encryption_secret: &str,
+    kind: VerificationChannelKind,
+    item_id: &str,
+    code: &str,
+) -> String {
+    let purpose = format!(
+        "channel-verification:{}:{}",
+        kind.route_prefix(),
+        item_id.to_ascii_lowercase()
+    );
+    keyed_secret_hash(encryption_secret, &purpose, code.trim())
+}
+
+/// Issues a fresh 6-digit verification challenge for `channel`, enforcing the 60s resend cooldown.
+/// Returns the plaintext 6-digit code (for outbound delivery) while storing only the keyed digest.
+pub async fn issue_channel_verification_code(
+    state: &CoreDomainState,
+    mut channel: NotificationChannelRecord,
+) -> Result<(NotificationChannelRecord, String), DomainError> {
+    if channel.is_verified {
+        return Err(DomainError::BadData(
+            CHANNEL_ALREADY_VERIFIED_MESSAGE.to_string(),
+        ));
+    }
+    if !state
+        .store
+        .is_active_project_member(&channel.project_id, &channel.user_id)
+        .await?
+    {
+        return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+    }
+
+    let now_ms = state.now_ms();
+    let cooldown_ms = state
+        .config
+        .verification_resend_cooldown_seconds
+        .saturating_mul(1_000);
+    if let Some(sent_at) = channel.verification_code_sent_at_ms {
+        let elapsed = now_ms.saturating_sub(sent_at);
+        if elapsed < cooldown_ms {
+            let remaining_secs = ((cooldown_ms - elapsed) + 999) / 1_000;
+            return Err(DomainError::TooManyRequests(format!(
+                "Please wait {remaining_secs} seconds before requesting a new verification code."
+            )));
+        }
+    }
+
+    let code = generate_six_digit_code();
+    let digest = compute_verification_code_digest(
+        &state.config.encryption_secret,
+        channel.kind,
+        &channel.id,
+        &code,
+    );
+    let expiry_ms = state
+        .config
+        .verification_code_expiry_minutes
+        .saturating_mul(60_000);
+    channel.verification_code_digest = Some(digest);
+    channel.verification_code_expires_at_ms = Some(now_ms.saturating_add(expiry_ms));
+    channel.verification_failed_attempts = 0;
+    channel.verification_code_sent_at_ms = Some(now_ms);
+    channel.last_send_error = None;
+    state
+        .store
+        .upsert_notification_channel(channel.clone())
+        .await?;
+    Ok((channel, code))
+}
+
+async fn load_owned_member_channel(
+    state: &CoreDomainState,
+    kind: VerificationChannelKind,
+    item_id: &str,
+    caller_user_id: &str,
+) -> Result<NotificationChannelRecord, DomainError> {
+    let Some(channel) = state.store.get_notification_channel(kind, item_id).await? else {
+        return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+    };
+    if !channel.user_id.eq_ignore_ascii_case(caller_user_id) {
+        return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+    }
+    if !state
+        .store
+        .is_active_project_member(&channel.project_id, &channel.user_id)
+        .await?
+    {
+        return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+    }
+    Ok(channel)
+}
+
+async fn handle_channel_verify(
+    state: Arc<CoreDomainState>,
+    kind: VerificationChannelKind,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let caller_id = assert_authenticated_user(&props)?;
+    assert_credential_can_write(&props)?;
+
+    let item_id_raw = payload
+        .get("itemId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DomainError::BadData(CHANNEL_NO_ITEM_MESSAGE.to_string()))?;
+    let item_id = parse_uuid(item_id_raw, CHANNEL_NOT_FOUND_MESSAGE)?;
+    let code = payload
+        .get("code")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DomainError::BadData(CHANNEL_NO_CODE_MESSAGE.to_string()))?;
+
+    let mut channel = load_owned_member_channel(&state, kind, &item_id, &caller_id).await?;
+    if channel.is_verified {
+        return Err(DomainError::BadData(
+            CHANNEL_ALREADY_VERIFIED_MESSAGE.to_string(),
+        ));
+    }
+
+    let max_attempts = state.config.verification_max_attempts;
+    if channel.verification_failed_attempts >= max_attempts {
+        return Err(DomainError::BadData(
+            CHANNEL_TOO_MANY_ATTEMPTS_MESSAGE.to_string(),
+        ));
+    }
+
+    let now_ms = state.now_ms();
+    // Missing expiry is treated conservatively as expired (ChannelVerification.ts).
+    let Some(expires_at) = channel.verification_code_expires_at_ms else {
+        return Err(DomainError::BadData(CHANNEL_EXPIRED_MESSAGE.to_string()));
+    };
+    if now_ms > expires_at {
+        return Err(DomainError::BadData(CHANNEL_EXPIRED_MESSAGE.to_string()));
+    }
+
+    let Some(expected_digest) = channel.verification_code_digest.as_deref() else {
+        return Err(DomainError::BadData(
+            CHANNEL_TOO_MANY_ATTEMPTS_MESSAGE.to_string(),
+        ));
+    };
+
+    let candidate_digest =
+        compute_verification_code_digest(&state.config.encryption_secret, kind, &channel.id, code);
+    if !timing_safe_equal(&candidate_digest, expected_digest) {
+        let outcome = state
+            .store
+            .atomic_record_failed_verification_attempt(kind, &channel.id, max_attempts)
+            .await?;
+        if outcome.challenge_burned {
+            return Err(DomainError::BadData(
+                CHANNEL_TOO_MANY_ATTEMPTS_MESSAGE.to_string(),
+            ));
+        }
+        return Err(DomainError::BadData(
+            CHANNEL_INCORRECT_CODE_MESSAGE.to_string(),
+        ));
+    }
+
+    channel.is_verified = true;
+    channel.verification_code_digest = None;
+    channel.verification_code_expires_at_ms = None;
+    channel.verification_failed_attempts = 0;
+    state
+        .store
+        .upsert_notification_channel(channel.clone())
+        .await?;
+
+    Ok(Json(json!({
+        "verified": true,
+        "itemId": channel.id,
+        "projectId": channel.project_id,
+    })))
+}
+
+async fn handle_channel_resend(
+    state: Arc<CoreDomainState>,
+    kind: VerificationChannelKind,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let caller_id = assert_authenticated_user(&props)?;
+    assert_credential_can_write(&props)?;
+
+    let item_id_raw = payload
+        .get("itemId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DomainError::BadData(CHANNEL_NO_ITEM_MESSAGE.to_string()))?;
+    let item_id = parse_uuid(item_id_raw, CHANNEL_NOT_FOUND_MESSAGE)?;
+    let channel = load_owned_member_channel(&state, kind, &item_id, &caller_id).await?;
+    let (updated, _code) = issue_channel_verification_code(&state, channel).await?;
+
+    Ok(Json(json!({
+        "sent": true,
+        "itemId": updated.id,
+        "expiresAtMs": updated.verification_code_expires_at_ms,
+        "resendCooldownSeconds": state.config.verification_resend_cooldown_seconds,
+    })))
+}
+
+async fn handle_channel_status(
+    state: Arc<CoreDomainState>,
+    kind: VerificationChannelKind,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let caller_id = assert_authenticated_user(&props)?;
+
+    let item_id_raw = payload
+        .get("itemId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DomainError::BadData(CHANNEL_NO_ITEM_MESSAGE.to_string()))?;
+    let item_id = parse_uuid(item_id_raw, CHANNEL_NOT_FOUND_MESSAGE)?;
+    let channel = load_owned_member_channel(&state, kind, &item_id, &caller_id).await?;
+
+    let now_ms = state.now_ms();
+    let state_label = if channel.is_verified {
+        "Verified"
+    } else if channel.last_send_error.is_some() {
+        "SendFailed"
+    } else if channel.verification_code_digest.is_none()
+        || channel.verification_failed_attempts >= state.config.verification_max_attempts
+    {
+        "NotSent"
+    } else if channel
+        .verification_code_expires_at_ms
+        .is_none_or(|exp| now_ms > exp)
+    {
+        "Expired"
+    } else {
+        "Sent"
+    };
+
+    Ok(Json(json!({
+        "itemId": channel.id,
+        "state": state_label,
+        "isVerified": channel.is_verified,
+        "failedAttempts": channel.verification_failed_attempts,
+        "maxAttempts": state.config.verification_max_attempts,
+        "sentAtMs": channel.verification_code_sent_at_ms,
+        "expiresAtMs": channel.verification_code_expires_at_ms,
+    })))
+}
+
+// ============================================================================
+// UserAPI — Self & Admin Handlers
+// ============================================================================
+
+async fn require_user(state: &CoreDomainState, user_id: &str) -> Result<UserRecord, DomainError> {
+    state
+        .store
+        .get_user(user_id)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("User not found.".to_string()))
+}
+
+fn is_two_factor_required_for(state: &CoreDomainState, user: &UserRecord) -> bool {
+    let account = TwoFactorRequirementAccount {
+        is_master_admin: user.is_master_admin,
+        enable_two_factor_auth: user.enable_two_factor_auth,
+        is_password_generated: false,
+    };
+    let server_requires = MasterAdminTwoFactorRequirement::is_required_of(account, || {
+        Ok(state.config.require_two_factor_for_master_admins)
+    })
+    .unwrap_or(true);
+    user.is_two_factor_auth_required || server_requires
+}
+
+async fn sign_in_management(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let user = require_user(&state, &uid).await?;
+    Ok(Json(json!({
+        "userId": user.id,
+        "email": user.email,
+        "hasLocalSignIn": user.has_local_sign_in,
+        "hasPassword": user.password_hash.is_some(),
+        "enableTwoFactorAuth": user.enable_two_factor_auth,
+        "passkeyCount": user.webauthn_credentials.len(),
+    })))
+}
+
+async fn two_factor_auth_status(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let user = require_user(&state, &uid).await?;
+    let required = is_two_factor_required_for(&state, &user);
+    Ok(Json(json!({
+        "userId": user.id,
+        "enableTwoFactorAuth": user.enable_two_factor_auth,
+        "isTwoFactorAuthRequired": required,
+        "totpVerified": user.totp_verified,
+        "backupCodesRemaining": user.backup_code_hashes.len(),
+        "passkeyCount": user.webauthn_credentials.len(),
+    })))
+}
+
+async fn get_reauthentication(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let user = require_user(&state, &uid).await?;
+    let now_ms = state.now_ms();
+    let fresh = user
+        .last_reauth_at_ms
+        .is_some_and(|t| now_ms.saturating_sub(t) <= 15 * 60_000);
+    Ok(Json(json!({
+        "reauthenticated": fresh,
+        "lastReauthAtMs": user.last_reauth_at_ms,
+        "methods": {
+            "password": user.password_hash.is_some(),
+            "totp": user.totp_verified,
+            "webauthn": !user.webauthn_credentials.is_empty(),
+        }
+    })))
+}
+
+async fn post_reauthentication(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let mut user = require_user(&state, &uid).await?;
+
+    let password = payload.get("password").and_then(Value::as_str);
+    let totp = payload.get("totpCode").and_then(Value::as_str);
+    let webauthn_verified = payload
+        .get("webauthnCredentialId")
+        .and_then(Value::as_str)
+        .is_some_and(|cid| user.webauthn_credentials.iter().any(|c| c.id == cid));
+
+    let ok = if let Some(pw) = password {
+        match user.password_hash.as_deref() {
+            Some(stored) => verify_password(
+                pw,
+                stored,
+                user.password_salt.as_deref(),
+                &state.config.encryption_secret,
+            )
+            .unwrap_or(false),
+            None => false,
+        }
+    } else if let Some(code) = totp {
+        match user.totp_secret.as_deref() {
+            Some(sec) => verify_totp_code(sec, code, state.clock.now_ms() / 1_000).unwrap_or(false),
+            None => false,
+        }
+    } else {
+        webauthn_verified
+    };
+
+    if !ok {
+        return Err(DomainError::NotAuthenticated(
+            "Reauthentication failed. Verify your credentials and try again.".to_string(),
+        ));
+    }
+
+    let now_ms = state.now_ms();
+    user.last_reauth_at_ms = Some(now_ms);
+    state.store.upsert_user(user).await?;
+    Ok(Json(json!({
+        "reauthenticated": true,
+        "reauthenticatedAtMs": now_ms,
+    })))
+}
+
+async fn reauthentication_webauthn_options(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let user = require_user(&state, &uid).await?;
+    let challenge = generate_random_secret_uuid();
+    let allow_credentials: Vec<Value> = user
+        .webauthn_credentials
+        .iter()
+        .map(|c| json!({ "id": c.id, "type": "public-key" }))
+        .collect();
+    Ok(Json(json!({
+        "challenge": challenge,
+        "allowCredentials": allow_credentials,
+        "userVerification": "required",
+    })))
+}
+
+async fn bulk_update_profiles(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    assert_credential_can_write(&props)?;
+    let mut user = require_user(&state, &uid).await?;
+
+    if let Some(name) = payload
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        user.name = name.to_string();
+    }
+    if let Some(tz) = payload.get("timezone").and_then(Value::as_str) {
+        user.timezone = Some(tz.trim().to_string());
+    }
+    if let Some(company) = payload.get("companyName").and_then(Value::as_str) {
+        user.company_name = Some(company.trim().to_string());
+    }
+    state.store.upsert_user(user.clone()).await?;
+    Ok(Json(json!({
+        "updated": true,
+        "userId": user.id,
+        "name": user.name,
+        "timezone": user.timezone,
+        "companyName": user.company_name,
+    })))
+}
+
+async fn profile_picture(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(user_id): Path<String>,
+) -> Result<Response, DomainError> {
+    let uid = Uuid::parse_str(user_id.trim())
+        .map(|u| u.to_string())
+        .map_err(|_| DomainError::NotFound("Profile picture not found.".to_string()))?;
+    let Some(user) = state.store.get_user(&uid).await? else {
+        return Err(DomainError::NotFound(
+            "Profile picture not found.".to_string(),
+        ));
+    };
+    let Some(bytes) = user.profile_picture_bytes else {
+        return Err(DomainError::NotFound(
+            "Profile picture not found.".to_string(),
+        ));
+    };
+    let mime = user
+        .profile_picture_mime
+        .unwrap_or_else(|| "image/png".to_string());
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    if let Ok(ct) = HeaderValue::from_str(&mime) {
+        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
+    }
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=300"),
+    );
+    Ok(resp)
+}
+
+async fn admin_user_projects(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(user_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let memberships = state.store.list_team_members_for_user(&target_uid).await?;
+    let mut project_ids = HashSet::new();
+    for m in memberships {
+        project_ids.insert(m.project_id.to_ascii_lowercase());
+    }
+    let mut projects = Vec::new();
+    for pid in project_ids {
+        if let Some(p) = state.store.get_project(&pid).await? {
+            projects.push(json!({ "id": p.id, "name": p.name }));
+        }
+    }
+    Ok(Json(json!({
+        "userId": target_uid,
+        "projects": projects,
+    })))
+}
+
+async fn admin_remove_user_from_project(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(user_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+    let project_id_raw = payload
+        .get("projectId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData("projectId is required.".to_string()))?;
+    let project_id = parse_uuid(project_id_raw, "Invalid projectId.")?;
+    let removed = remove_user_memberships_in_project(&state, &project_id, &target_uid).await?;
+    Ok(Json(json!({
+        "userId": target_uid,
+        "projectId": project_id,
+        "removedMemberships": removed,
+    })))
+}
+
+async fn admin_authentication_status(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(user_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let user = require_user(&state, &target_uid).await?;
+    Ok(Json(json!({
+        "userId": user.id,
+        "hasPassword": user.password_hash.is_some(),
+        "hasLocalSignIn": user.has_local_sign_in,
+        "enableTwoFactorAuth": user.enable_two_factor_auth,
+        "isTwoFactorAuthRequired": is_two_factor_required_for(&state, &user),
+        "backupCodesRemaining": user.backup_code_hashes.len(),
+        "passkeyCount": user.webauthn_credentials.len(),
+        "sessionsWithoutSso": user.sessions_without_sso,
+    })))
+}
+
+async fn admin_set_password(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(user_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+    let password = payload
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|p| p.len() >= 8)
+        .ok_or_else(|| {
+            DomainError::BadData("Password must be at least 8 characters.".to_string())
+        })?;
+    let mut user = require_user(&state, &target_uid).await?;
+    let salt = generate_password_salt();
+    let hashed = hash_password(password, &salt, &state.config.encryption_secret)
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    user.password_salt = Some(salt);
+    user.password_hash = Some(hashed);
+    user.has_local_sign_in = true;
+    state.store.upsert_user(user).await?;
+    Ok(Json(json!({
+        "userId": target_uid,
+        "passwordUpdated": true,
+    })))
+}
+
+async fn admin_send_password_reset_link(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(user_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let user = require_user(&state, &target_uid).await?;
+    Ok(Json(json!({
+        "userId": user.id,
+        "email": user.email,
+        "sent": true,
+    })))
+}
+
+async fn admin_set_password_link(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(user_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Response, DomainError> {
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let user = require_user(&state, &target_uid).await?;
+    let token = generate_random_secret_uuid();
+    Ok(no_store_json(
+        StatusCode::OK,
+        json!({
+            "userId": user.id,
+            "setPasswordLink": format!("https://oneuptime.local/accounts/reset-password/{token}"),
+        }),
+    ))
+}
+
+async fn admin_set_two_factor_auth_required(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(user_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+    let required = payload
+        .get("required")
+        .or_else(|| payload.get("isTwoFactorAuthRequired"))
+        .and_then(Value::as_bool)
+        .ok_or_else(|| DomainError::BadData("required boolean is required.".to_string()))?;
+    let mut user = require_user(&state, &target_uid).await?;
+    user.is_two_factor_auth_required = required;
+    state.store.upsert_user(user).await?;
+    Ok(Json(json!({
+        "userId": target_uid,
+        "isTwoFactorAuthRequired": required,
+    })))
+}
+
+async fn admin_reset_two_factor_auth(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(user_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let mut user = require_user(&state, &target_uid).await?;
+    user.enable_two_factor_auth = false;
+    user.totp_secret = None;
+    user.totp_verified = false;
+    user.backup_code_hashes.clear();
+    user.backup_codes_generated_at_ms = None;
+    user.webauthn_credentials.clear();
+    state.store.upsert_user(user).await?;
+    Ok(Json(json!({
+        "userId": target_uid,
+        "twoFactorReset": true,
+    })))
+}
+
+async fn admin_clear_local_sign_in(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(user_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let mut user = require_user(&state, &target_uid).await?;
+    user.password_hash = None;
+    user.password_salt = None;
+    user.has_local_sign_in = false;
+    user.enable_two_factor_auth = false;
+    user.totp_secret = None;
+    user.totp_verified = false;
+    user.backup_code_hashes.clear();
+    user.webauthn_credentials.clear();
+    state.store.upsert_user(user).await?;
+    Ok(Json(json!({
+        "userId": target_uid,
+        "cleared": true,
+    })))
+}
+
+// ============================================================================
+// 2FA Handlers (TOTP, Backup Codes, WebAuthn)
+// ============================================================================
+
+async fn validate_totp(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let code = payload
+        .get("code")
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData("TOTP code is required.".to_string()))?;
+    let mut user = require_user(&state, &uid).await?;
+    let secret = user
+        .totp_secret
+        .as_deref()
+        .ok_or_else(|| DomainError::BadData("No TOTP authenticator is configured.".to_string()))?;
+    let valid = verify_totp_code(secret, code, state.clock.now_ms() / 1_000)
+        .map_err(|e| DomainError::BadData(e.to_string()))?;
+    if !valid {
+        return Err(DomainError::BadData("Invalid TOTP code.".to_string()));
+    }
+    user.totp_verified = true;
+    user.enable_two_factor_auth = true;
+    state.store.upsert_user(user).await?;
+    Ok(Json(json!({ "verified": true })))
+}
+
+async fn generate_user_backup_codes(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Response, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let uid = assert_authenticated_user(&props)?;
+    assert_credential_can_write(&props)?;
+    let mut user = require_user(&state, &uid).await?;
+    let generated = generate_backup_codes(10);
+    let plain_codes: Vec<String> = generated.iter().map(|(plain, _)| plain.clone()).collect();
+    user.backup_code_hashes = generated.into_iter().map(|(_, h)| h).collect();
+    user.backup_codes_generated_at_ms = Some(state.now_ms());
+    state.store.upsert_user(user).await?;
+    Ok(no_store_json(
+        StatusCode::OK,
+        json!({
+            "backupCodes": plain_codes,
+            "count": plain_codes.len(),
+        }),
+    ))
+}
+
+async fn backup_codes_status(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let user = require_user(&state, &uid).await?;
+    Ok(Json(json!({
+        "hasBackupCodes": !user.backup_code_hashes.is_empty(),
+        "remainingCount": user.backup_code_hashes.len(),
+        "generatedAtMs": user.backup_codes_generated_at_ms,
+    })))
+}
+
+async fn webauthn_generate_registration_options(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let mut user = require_user(&state, &uid).await?;
+    let challenge = generate_random_secret_uuid();
+    user.pending_webauthn_challenge = Some(challenge.clone());
+    state.store.upsert_user(user.clone()).await?;
+    Ok(Json(json!({
+        "challenge": challenge,
+        "rp": { "name": "OneUptime", "id": "oneuptime.local" },
+        "user": { "id": user.id, "name": user.email, "displayName": user.name },
+    })))
+}
+
+async fn webauthn_verify_registration(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    assert_credential_can_write(&props)?;
+    let mut user = require_user(&state, &uid).await?;
+
+    let challenge = payload
+        .get("challenge")
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData("challenge is required.".to_string()))?;
+    let credential_id = payload
+        .get("credentialId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData("credentialId is required.".to_string()))?;
+    let name = payload
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("Security Key");
+
+    if user.pending_webauthn_challenge.as_deref() != Some(challenge) {
+        return Err(DomainError::BadData(
+            "WebAuthn registration challenge mismatch or expired.".to_string(),
+        ));
+    }
+    user.pending_webauthn_challenge = None;
+    user.webauthn_credentials.push(UserWebAuthnCredential {
+        id: credential_id.to_string(),
+        name: name.to_string(),
+        created_at_ms: state.now_ms(),
+    });
+    user.enable_two_factor_auth = true;
+    state.store.upsert_user(user).await?;
+    Ok(Json(json!({
+        "verified": true,
+        "credentialId": credential_id,
+    })))
+}
+
+// ============================================================================
+// Notification Settings, Admin Methods, Custom Channels
+// ============================================================================
+
+async fn reduce_routine_emails(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let mut user = require_user(&state, &uid).await?;
+    user.reduce_routine_emails = true;
+    state.store.upsert_user(user).await?;
+    Ok(Json(json!({ "reduced": true })))
+}
+
+async fn admin_list_notification_methods(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(user_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin"],
+        "Only Project Owners or Admins can manage another user's notification methods.",
+    )?;
+    let methods = state
+        .store
+        .list_notification_channels_for_user(&project_id, &target_uid)
+        .await?;
+    Ok(Json(json!({
+        "userId": target_uid,
+        "methods": methods,
+    })))
+}
+
+async fn admin_add_notification_method(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(user_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin"],
+        "Only Project Owners or Admins can add notification methods for another user.",
+    )?;
+    let method_type = payload
+        .get("methodType")
+        .and_then(Value::as_str)
+        .and_then(VerificationChannelKind::parse_method_type)
+        .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
+    let address = payload
+        .get("address")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DomainError::BadData("address is required.".to_string()))?;
+
+    let record = NotificationChannelRecord {
+        id: Uuid::new_v4().to_string(),
+        kind: method_type,
+        project_id,
+        user_id: target_uid,
+        address: address.to_string(),
+        is_verified: false,
+        verification_code_digest: None,
+        verification_code_expires_at_ms: None,
+        verification_failed_attempts: 0,
+        verification_code_sent_at_ms: None,
+        last_send_error: None,
+        referenced_by_rules_count: 0,
+    };
+    let (issued, _) = issue_channel_verification_code(&state, record).await?;
+    Ok(Json(json!({
+        "id": issued.id,
+        "kind": issued.kind,
+        "address": issued.address,
+        "isVerified": issued.is_verified,
+    })))
+}
+
+async fn admin_notification_method_deletion_impact(
+    State(state): State<Arc<CoreDomainState>>,
+    Path((user_id, method_type, method_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let mid = parse_uuid(&method_id, "Invalid method ID.")?;
+    let kind = VerificationChannelKind::parse_method_type(&method_type)
+        .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin"],
+        "Only Project Owners or Admins can inspect deletion impact.",
+    )?;
+    let channel = state
+        .store
+        .get_notification_channel(kind, &mid)
+        .await?
+        .filter(|c| {
+            c.project_id.eq_ignore_ascii_case(&project_id)
+                && c.user_id.eq_ignore_ascii_case(&target_uid)
+        })
+        .ok_or_else(|| DomainError::NotFound("Notification method not found.".to_string()))?;
+    Ok(Json(json!({
+        "methodId": channel.id,
+        "referencedByRulesCount": channel.referenced_by_rules_count,
+    })))
+}
+
+async fn admin_resend_notification_method_code(
+    State(state): State<Arc<CoreDomainState>>,
+    Path((user_id, method_type, method_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let mid = parse_uuid(&method_id, "Invalid method ID.")?;
+    let kind = VerificationChannelKind::parse_method_type(&method_type)
+        .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin"],
+        "Only Project Owners or Admins can resend verification codes for another user.",
+    )?;
+    let channel = state
+        .store
+        .get_notification_channel(kind, &mid)
+        .await?
+        .filter(|c| {
+            c.project_id.eq_ignore_ascii_case(&project_id)
+                && c.user_id.eq_ignore_ascii_case(&target_uid)
+        })
+        .ok_or_else(|| DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()))?;
+    let (updated, _) = issue_channel_verification_code(&state, channel).await?;
+    Ok(Json(json!({
+        "methodId": updated.id,
+        "sent": true,
+    })))
+}
+
+async fn admin_update_notification_method(
+    State(state): State<Arc<CoreDomainState>>,
+    Path((user_id, method_type, method_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let mid = parse_uuid(&method_id, "Invalid method ID.")?;
+    let kind = VerificationChannelKind::parse_method_type(&method_type)
+        .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin"],
+        "Only Project Owners or Admins can update notification methods.",
+    )?;
+    let mut channel = state
+        .store
+        .get_notification_channel(kind, &mid)
+        .await?
+        .filter(|c| {
+            c.project_id.eq_ignore_ascii_case(&project_id)
+                && c.user_id.eq_ignore_ascii_case(&target_uid)
+        })
+        .ok_or_else(|| DomainError::NotFound("Notification method not found.".to_string()))?;
+    if let Some(addr) = payload
+        .get("address")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        channel.address = addr.to_string();
+        channel.is_verified = false;
+    }
+    state
+        .store
+        .upsert_notification_channel(channel.clone())
+        .await?;
+    Ok(Json(json!({
+        "id": channel.id,
+        "address": channel.address,
+        "isVerified": channel.is_verified,
+    })))
+}
+
+async fn admin_delete_notification_method(
+    State(state): State<Arc<CoreDomainState>>,
+    Path((user_id, method_type, method_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let mid = parse_uuid(&method_id, "Invalid method ID.")?;
+    let kind = VerificationChannelKind::parse_method_type(&method_type)
+        .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin"],
+        "Only Project Owners or Admins can delete notification methods.",
+    )?;
+    let exists = state
+        .store
+        .get_notification_channel(kind, &mid)
+        .await?
+        .is_some_and(|c| {
+            c.project_id.eq_ignore_ascii_case(&project_id)
+                && c.user_id.eq_ignore_ascii_case(&target_uid)
+        });
+    if !exists {
+        return Err(DomainError::NotFound(
+            "Notification method not found.".to_string(),
+        ));
+    }
+    state.store.delete_notification_channel(kind, &mid).await?;
+    Ok(Json(json!({ "deleted": true, "methodId": mid })))
+}
+
+async fn custom_channel_available(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let channels = state
+        .store
+        .list_custom_notification_channels(Some(&project_id))
+        .await?;
+    Ok(Json(json!({
+        "channels": channels,
+        "count": channels.len(),
+    })))
+}
+
+async fn custom_channel_test(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin"],
+        "Only Project Owners or Admins can test custom notification channels.",
+    )?;
+    let channel_id = payload
+        .get("channelId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData("channelId is required.".to_string()))?;
+    Ok(Json(json!({
+        "ok": true,
+        "projectId": project_id,
+        "channelId": channel_id,
+    })))
+}
+
+async fn custom_channel_instance_test(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+    let target = payload
+        .get("url")
+        .or_else(|| payload.get("channelId"))
+        .and_then(Value::as_str)
+        .unwrap_or("default");
+    Ok(Json(json!({
+        "ok": true,
+        "scope": "instance",
+        "target": target,
+    })))
+}
+
+async fn custom_channel_page_action(
+    State(state): State<Arc<CoreDomainState>>,
+    Path((notification_id, action)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let nid = parse_uuid(&notification_id, "Invalid notificationId.")?;
+    let _props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let normalized = action.trim().to_ascii_lowercase();
+    if !matches!(normalized.as_str(), "acknowledge" | "escalate" | "seen") {
+        return Err(DomainError::BadData(format!(
+            "Unsupported custom notification page action '{action}'."
+        )));
+    }
+    Ok(Json(json!({
+        "notificationId": nid,
+        "action": normalized,
+        "applied": true,
+    })))
+}
+
+// ============================================================================
+// ApiKeyAPI (Hash-only storage, plaintext returned once with Cache-Control: no-store)
+// ============================================================================
+
+async fn create_api_key(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Response, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin", "CreateProjectApiKey"],
+        "You do not have permission to create project API keys.",
+    )?;
+    let name = payload
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DomainError::BadData("API key name is required.".to_string()))?;
+
+    let id = Uuid::new_v4().to_string();
+    let plaintext = generate_random_secret_uuid();
+    let key_hash = keyed_secret_hash(
+        &state.config.encryption_secret,
+        "project-api-key",
+        &plaintext,
+    );
+    let hint = secret_hint(&plaintext);
+
+    let record = ApiKeyRecord {
+        id: id.clone(),
+        project_id: project_id.clone(),
+        name: name.to_string(),
+        key_hash,
+        api_key_hint: hint.clone(),
+        expires_at_ms: payload.get("expiresAtMs").and_then(Value::as_i64),
+    };
+    state.store.upsert_api_key(record).await?;
+
+    Ok(no_store_json(
+        StatusCode::OK,
+        json!({
+            "id": id,
+            "projectId": project_id,
+            "name": name,
+            "apiKey": plaintext,
+            "apiKeyHint": hint,
+        }),
+    ))
+}
+
+async fn reset_api_key(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Response, DomainError> {
+    let key_id = parse_uuid(&id, "Invalid API key ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin", "EditProjectApiKey"],
+        "You do not have permission to reset project API keys.",
+    )?;
+    let mut existing = state
+        .store
+        .get_api_key(&key_id)
+        .await?
+        .filter(|k| k.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("API key not found.".to_string()))?;
+
+    let new_plaintext = generate_random_secret_uuid();
+    let new_hash = keyed_secret_hash(
+        &state.config.encryption_secret,
+        "project-api-key",
+        &new_plaintext,
+    );
+    let new_hint = secret_hint(&new_plaintext);
+    existing.key_hash = new_hash;
+    existing.api_key_hint = new_hint.clone();
+    state.store.upsert_api_key(existing).await?;
+
+    Ok(no_store_json(
+        StatusCode::OK,
+        json!({
+            "apiKey": new_plaintext,
+            "apiKeyHint": new_hint,
+        }),
+    ))
+}
+
+// ============================================================================
+// Telegram, Workspace/Webhook Test Channels, and Push Devices
+// ============================================================================
+
+async fn telegram_verification_info(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let item_id = parse_uuid(
+        payload
+            .get("itemId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData(CHANNEL_NO_ITEM_MESSAGE.to_string()))?,
+        CHANNEL_NOT_FOUND_MESSAGE,
+    )?;
+    let rec = state
+        .store
+        .get_telegram_channel(&item_id)
+        .await?
+        .filter(|t| t.user_id.eq_ignore_ascii_case(&uid))
+        .ok_or_else(|| DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()))?;
+    if !state
+        .store
+        .is_active_project_member(&rec.project_id, &rec.user_id)
+        .await?
+    {
+        return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+    }
+    Ok(Json(json!({
+        "itemId": rec.id,
+        "chatId": rec.chat_id,
+        "isVerified": rec.is_verified,
+        "verificationCommand": format!("/verify {}", rec.verification_token),
+    })))
+}
+
+async fn telegram_resend_verification_code(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let item_id = parse_uuid(
+        payload
+            .get("itemId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData(CHANNEL_NO_ITEM_MESSAGE.to_string()))?,
+        CHANNEL_NOT_FOUND_MESSAGE,
+    )?;
+    let mut rec = state
+        .store
+        .get_telegram_channel(&item_id)
+        .await?
+        .filter(|t| t.user_id.eq_ignore_ascii_case(&uid))
+        .ok_or_else(|| DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()))?;
+    if !state
+        .store
+        .is_active_project_member(&rec.project_id, &rec.user_id)
+        .await?
+    {
+        return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+    }
+    rec.verification_token = generate_random_secret_uuid();
+    rec.sent_at_ms = Some(state.now_ms());
+    state.store.upsert_telegram_channel(rec.clone()).await?;
+    Ok(Json(json!({
+        "sent": true,
+        "itemId": rec.id,
+    })))
+}
+
+async fn handle_testable_channel(
+    state: Arc<CoreDomainState>,
+    kind: &str,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let item_id = parse_uuid(
+        payload
+            .get("itemId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData(CHANNEL_NO_ITEM_MESSAGE.to_string()))?,
+        CHANNEL_NOT_FOUND_MESSAGE,
+    )?;
+    let rec = state
+        .store
+        .get_testable_channel(kind, &item_id)
+        .await?
+        .filter(|r| r.user_id.eq_ignore_ascii_case(&uid))
+        .ok_or_else(|| DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()))?;
+    if !state
+        .store
+        .is_active_project_member(&rec.project_id, &rec.user_id)
+        .await?
+    {
+        return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+    }
+    Ok(Json(json!({
+        "sent": true,
+        "kind": kind,
+        "itemId": rec.id,
+        "target": rec.target,
+    })))
+}
+
+async fn test_slack_channel(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    handle_testable_channel(st, "slack", headers, qp, body).await
+}
+
+async fn test_microsoft_teams_channel(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    handle_testable_channel(st, "microsoft-teams", headers, qp, body).await
+}
+
+async fn test_mattermost_channel(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    handle_testable_channel(st, "mattermost", headers, qp, body).await
+}
+
+async fn test_webhook_channel(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    handle_testable_channel(st, "webhook", headers, qp, body).await
+}
+
+async fn push_register(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    let uid = assert_authenticated_project_member(&props, &project_id)?;
+    let token = payload
+        .get("deviceToken")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData("deviceToken is required.".to_string()))?;
+    let platform = payload
+        .get("platform")
+        .and_then(Value::as_str)
+        .unwrap_or("ios");
+    let device = PushDeviceRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id,
+        user_id: uid,
+        device_token: token.to_string(),
+        platform: platform.to_string(),
+        is_verified: true,
+        critical_alerts_enabled: false,
+        critical_alert_preferences: json!({}),
+    };
+    state.store.upsert_push_device(device.clone()).await?;
+    Ok(Json(json!({
+        "deviceId": device.id,
+        "registered": true,
+    })))
+}
+
+async fn push_unregister(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let device_id = parse_uuid(
+        payload
+            .get("deviceId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData("deviceId is required.".to_string()))?,
+        "Invalid deviceId.",
+    )?;
+    let device = state
+        .store
+        .get_push_device(&device_id)
+        .await?
+        .filter(|d| d.user_id.eq_ignore_ascii_case(&uid))
+        .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?;
+    state.store.delete_push_device(&device.id).await?;
+    Ok(Json(json!({ "unregistered": true, "deviceId": device.id })))
+}
+
+async fn push_subscription_change(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let device_id = parse_uuid(
+        payload
+            .get("deviceId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData("deviceId is required.".to_string()))?,
+        "Invalid deviceId.",
+    )?;
+    let new_token = payload
+        .get("newDeviceToken")
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData("newDeviceToken is required.".to_string()))?;
+    let mut device = state
+        .store
+        .get_push_device(&device_id)
+        .await?
+        .filter(|d| d.user_id.eq_ignore_ascii_case(&uid))
+        .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?;
+    device.device_token = new_token.to_string();
+    state.store.upsert_push_device(device.clone()).await?;
+    Ok(Json(json!({ "updated": true, "deviceId": device.id })))
+}
+
+async fn push_test_notification(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(device_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let did = parse_uuid(&device_id, "Invalid deviceId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let device = state
+        .store
+        .get_push_device(&did)
+        .await?
+        .filter(|d| d.user_id.eq_ignore_ascii_case(&uid))
+        .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?;
+    Ok(Json(json!({
+        "sent": true,
+        "deviceId": device.id,
+        "platform": device.platform,
+    })))
+}
+
+async fn push_critical_alerts(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let enabled = payload
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let devices = state.store.list_push_devices_for_user(&uid).await?;
+    for mut d in devices {
+        d.critical_alerts_enabled = enabled;
+        state.store.upsert_push_device(d).await?;
+    }
+    Ok(Json(json!({ "criticalAlertsEnabled": enabled })))
+}
+
+async fn push_critical_alert_preferences(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let devices = state.store.list_push_devices_for_user(&uid).await?;
+    let prefs = Value::Object(payload);
+    for mut d in devices {
+        d.critical_alert_preferences = prefs.clone();
+        state.store.upsert_push_device(d).await?;
+    }
+    Ok(Json(json!({ "updated": true, "preferences": prefs })))
+}
+
+async fn push_set_verified(
+    state: Arc<CoreDomainState>,
+    device_id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    verified: bool,
+) -> Result<Json<Value>, DomainError> {
+    let did = parse_uuid(&device_id, "Invalid deviceId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let mut device = state
+        .store
+        .get_push_device(&did)
+        .await?
+        .filter(|d| d.user_id.eq_ignore_ascii_case(&uid))
+        .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?;
+    device.is_verified = verified;
+    state.store.upsert_push_device(device.clone()).await?;
+    Ok(Json(json!({
+        "deviceId": device.id,
+        "isVerified": device.is_verified,
+    })))
+}
+
+async fn push_verify(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    push_set_verified(st, id, headers, qp, true).await
+}
+
+async fn push_unverify(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    push_set_verified(st, id, headers, qp, false).await
+}

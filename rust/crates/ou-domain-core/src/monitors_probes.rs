@@ -1,0 +1,1588 @@
+//! Wave 2 (`#13740`) — `MonitorAPI`, `MonitorTemplateAPI`, `MonitorTemplateChangeAPI`,
+//! `MonitorStatusTimelineEngine`, `MonitorGroupAPI`, `ProbeAPI`, and `PacketCaptureAPI`.
+
+use crate::state::{
+    AuditLogEntry, CoreDomainState, MonitorRecord, MonitorStatusTimelineRow,
+    MonitorTemplateChangeRecord,
+};
+use crate::{
+    assert_authenticated_project_principal, assert_credential_can_write,
+    assert_credentials_present, assert_master_admin, assert_permitted_in_project,
+    assert_tenant_scoped, authenticate, parse_json_object, parse_uuid, DomainError,
+};
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Exact duplicate-status refusal matched by Probe ingest as an idempotent no-op.
+pub const MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE: &str =
+    "Monitor Status cannot be same as previous status.";
+
+/// Exact message returned when trying to delete the current active status row.
+pub const MONITOR_CURRENT_STATUS_DELETE_PROTECTED_MESSAGE: &str =
+    "Cannot delete the monitor's current status row.";
+
+/// Exact message returned when a packet capture has no downloadable file or fails `FileOwnership`.
+pub const PACKET_CAPTURE_FILE_GONE_MESSAGE: &str =
+    "This capture has no file to download: it captured no packets, or its file has been deleted.";
+
+/// Exact message returned when a packet capture is missing or belongs to another project.
+pub const PACKET_CAPTURE_NOT_FOUND_MESSAGE: &str = "Packet capture not found.";
+
+/// Permissions allowed to stop an active packet capture.
+pub const PACKET_CAPTURE_STOP_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "EditPacketCapture",
+    "ManagePacketCapture",
+];
+
+/// Permissions allowed to download a packet capture's `.pcap` file.
+pub const PACKET_CAPTURE_DOWNLOAD_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "ReadPacketCapture",
+    "DownloadPacketCapture",
+];
+
+/// Mounts all Monitor, MonitorTemplate, MonitorGroup, Probe, and PacketCapture routes.
+pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
+    Router::new()
+        // MonitorAPI
+        .route(
+            "/monitor/import/convert-query-with-ai",
+            post(convert_query_with_ai),
+        )
+        .route(
+            "/monitor/recommendation-coverage",
+            post(recommendation_coverage),
+        )
+        .route(
+            "/monitor/kubernetes-warning-events-monitors",
+            post(kubernetes_warning_events_monitors),
+        )
+        .route(
+            "/monitor/host-service-monitors",
+            post(host_service_monitors),
+        )
+        .route("/monitor/series-open-records", post(series_open_records))
+        .route("/monitor/list-telemetry", post(list_telemetry))
+        .route("/monitor/active-monitor-limit", get(active_monitor_limit))
+        .route(
+            "/monitor/refresh-status/{monitorId}",
+            get(refresh_monitor_status),
+        )
+        .route(
+            "/monitor/uptime-summary/{monitorId}",
+            get(monitor_uptime_summary),
+        )
+        .route(
+            "/monitor/cloud-resource-suggestions/{monitorId}",
+            get(cloud_resource_suggestions),
+        )
+        // MonitorTemplateAPI
+        .route(
+            "/monitor-template/{monitorTemplateId}/sync-to-linked-monitors",
+            post(template_sync_linked),
+        )
+        .route(
+            "/monitor-template/{monitorTemplateId}/sync-to-monitor/{monitorId}",
+            post(template_sync_one),
+        )
+        .route(
+            "/monitor-template/{monitorTemplateId}/link-monitor/{monitorId}",
+            post(template_link_monitor),
+        )
+        .route(
+            "/monitor-template/{monitorTemplateId}/unlink-monitor/{monitorId}",
+            post(template_unlink_monitor),
+        )
+        // MonitorTemplateChangeAPI
+        .route(
+            "/monitor-template-change/start",
+            post(template_change_start),
+        )
+        .route(
+            "/monitor-template-change/change/{changeId}",
+            get(template_change_get),
+        )
+        .route(
+            "/monitor-template-change/template/{monitorTemplateId}/active",
+            get(template_change_active_for_template),
+        )
+        .route(
+            "/monitor-template-change/project/active",
+            get(template_change_active_for_project),
+        )
+        .route(
+            "/monitor-template-change/auto-import-rule/{ruleId}/monitors",
+            get(template_change_auto_import_monitors),
+        )
+        .route(
+            "/monitor-template-change/change/{changeId}/stop",
+            post(template_change_stop),
+        )
+        .route(
+            "/monitor-template-change/change/{changeId}/retry",
+            post(template_change_retry),
+        )
+        // MonitorGroupAPI
+        .route(
+            "/monitor-group/current-status/{monitorGroupId}",
+            post(monitor_group_current_status),
+        )
+        .route(
+            "/monitor-group/timeline/{monitorGroupId}",
+            post(monitor_group_timeline),
+        )
+        .route(
+            "/monitor-group/monitoring-summary/{monitorGroupId}",
+            post(monitor_group_monitoring_summary),
+        )
+        .route(
+            "/monitor-group/turn-monitoring-off/{monitorGroupId}",
+            post(monitor_group_turn_off),
+        )
+        .route(
+            "/monitor-group/turn-monitoring-on/{monitorGroupId}",
+            post(monitor_group_turn_on),
+        )
+        .route(
+            "/monitor-group/uptime-summary/{monitorGroupId}",
+            get(monitor_group_uptime_summary),
+        )
+        // ProbeAPI
+        .route("/probe/global-probes", post(list_global_probes))
+        .route("/probe/work-status", get(probe_work_status))
+        .route(
+            "/probe/{id}/device-poll-capacity",
+            get(probe_device_poll_capacity),
+        )
+        .route("/probe/{id}/self-checks", get(probe_self_checks))
+        .route("/probe/{id}/key-refusal", get(probe_key_refusal))
+        .route("/probe/{id}/recent-problems", get(probe_recent_problems))
+        .route(
+            "/probe/{id}/global-recent-problems",
+            get(probe_global_recent_problems),
+        )
+        .route("/probe/{id}/move-monitors", post(probe_move_monitors))
+        .route(
+            "/probe/{id}/add-to-existing-monitors",
+            get(probe_add_to_existing_monitors_preview).post(probe_add_to_existing_monitors),
+        )
+        // PacketCaptureAPI
+        .route(
+            "/packet-capture/{packetCaptureId}/stop",
+            post(packet_capture_stop),
+        )
+        .route(
+            "/packet-capture/{packetCaptureId}/download",
+            post(packet_capture_download),
+        )
+}
+
+// ============================================================================
+// MonitorStatusTimelineEngine (Exact Parity with MonitorStatusTimelineService)
+// ============================================================================
+
+/// Input for recording a status transition in `MonitorStatusTimelineEngine`.
+#[derive(Debug, Clone)]
+pub struct RecordMonitorStatusInput {
+    /// Project UUID.
+    pub project_id: String,
+    /// Monitor UUID.
+    pub monitor_id: String,
+    /// Target status UUID.
+    pub monitor_status_id: String,
+    /// Whether the target status is operational.
+    pub is_operational: bool,
+    /// Whether this event marks monitoring turned off/paused (`isMonitoringOff`).
+    pub is_monitoring_off: bool,
+    /// Transition timestamp ms.
+    pub starts_at_ms: i64,
+    /// Optional state change log payload (Synthetic screenshots are automatically stripped).
+    pub state_change_log: Option<Value>,
+}
+
+/// Computed uptime summary excluding `isMonitoringOff` windows from the denominator.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UptimeSummary {
+    /// Total monitored milliseconds (excludes `isMonitoringOff` intervals).
+    pub monitored_ms: i64,
+    /// Operational milliseconds within `monitored_ms`.
+    pub operational_ms: i64,
+    /// Downtime milliseconds within `monitored_ms`.
+    pub downtime_ms: i64,
+    /// Excluded milliseconds where `isMonitoringOff == true`.
+    pub monitoring_off_ms: i64,
+    /// Uptime percentage (`0.0..=100.0`, `100.0` when `monitored_ms == 0`).
+    pub uptime_percentage: f64,
+}
+
+/// Result of deleting monitor status timeline rows with current-status protection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineDeleteResult {
+    /// Count of historical rows actually deleted.
+    pub deleted_count: usize,
+    /// IDs protected because they represent the monitor's current active status.
+    pub kept_current_row_ids: Vec<String>,
+}
+
+/// Domain engine enforcing all `MonitorStatusTimelineService` invariants.
+#[derive(Debug, Clone, Copy)]
+pub struct MonitorStatusTimelineEngine;
+
+impl MonitorStatusTimelineEngine {
+    /// Strips `screenshots` objects from `syntheticMonitorResponse[]` entries (max depth 12)
+    /// and stamps `"areScreenshotsOmitted": true` wherever screenshots were omitted.
+    /// Non-synthetic `screenshots` fields (e.g. Custom Code scripts) are left untouched.
+    pub fn strip_synthetic_screenshots(value: &Value) -> Value {
+        strip_screenshots_walk(value, 0)
+    }
+
+    /// Records a status transition under the monitor's dedicated per-monitor mutex lock:
+    /// - Rejects duplicate consecutive status with exact message
+    ///   `"Monitor Status cannot be same as previous status."` (unless `is_monitoring_off` flips)
+    /// - Strips Synthetic monitor screenshots from `stateChangeLog`
+    /// - Chains predecessor `endsAt` to the new row's `startsAt`
+    /// - Updates `Monitor.current_monitor_status_id` & `Monitor.is_monitoring_off`.
+    pub async fn record_status_change(
+        state: &CoreDomainState,
+        input: RecordMonitorStatusInput,
+    ) -> Result<MonitorStatusTimelineRow, DomainError> {
+        let mutex = state.monitor_locks.lock_for(&input.monitor_id);
+        let _guard = mutex.lock().await;
+
+        let mut rows = state.store.list_monitor_timeline(&input.monitor_id).await?;
+        if let Some(last) = rows.last() {
+            let same_status = last
+                .monitor_status_id
+                .eq_ignore_ascii_case(&input.monitor_status_id);
+            let same_monitoring_off = last.is_monitoring_off == input.is_monitoring_off;
+            if same_status && same_monitoring_off {
+                return Err(DomainError::BadData(
+                    MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE.to_string(),
+                ));
+            }
+        }
+
+        if let Some(prev) = rows.last_mut() {
+            prev.ends_at_ms = Some(input.starts_at_ms);
+        }
+
+        let cleaned_log = input
+            .state_change_log
+            .as_ref()
+            .map(Self::strip_synthetic_screenshots);
+
+        let row = MonitorStatusTimelineRow {
+            id: Uuid::new_v4().to_string(),
+            project_id: input.project_id.to_ascii_lowercase(),
+            monitor_id: input.monitor_id.to_ascii_lowercase(),
+            monitor_status_id: input.monitor_status_id.to_ascii_lowercase(),
+            is_operational: input.is_operational,
+            is_monitoring_off: input.is_monitoring_off,
+            starts_at_ms: input.starts_at_ms,
+            ends_at_ms: None,
+            state_change_log: cleaned_log,
+        };
+        rows.push(row.clone());
+        state
+            .store
+            .save_monitor_timeline(&input.monitor_id, rows)
+            .await?;
+
+        if let Some(mut monitor) = state.store.get_monitor(&input.monitor_id).await? {
+            monitor.current_monitor_status_id = row.monitor_status_id.clone();
+            monitor.is_monitoring_off = row.is_monitoring_off;
+            state.store.upsert_monitor(monitor).await?;
+        }
+
+        Ok(row)
+    }
+
+    /// Computes uptime across `[window_start_ms, window_end_ms]`, strictly excluding
+    /// `isMonitoringOff == true` intervals from the uptime denominator.
+    pub fn compute_uptime_summary(
+        rows: &[MonitorStatusTimelineRow],
+        window_start_ms: i64,
+        window_end_ms: i64,
+    ) -> UptimeSummary {
+        let mut operational_ms: i64 = 0;
+        let mut downtime_ms: i64 = 0;
+        let mut monitoring_off_ms: i64 = 0;
+
+        for row in rows {
+            let seg_start = row.starts_at_ms.max(window_start_ms);
+            let seg_end = row.ends_at_ms.unwrap_or(window_end_ms).min(window_end_ms);
+            if seg_end <= seg_start {
+                continue;
+            }
+            let duration = seg_end.saturating_sub(seg_start);
+            if row.is_monitoring_off {
+                monitoring_off_ms = monitoring_off_ms.saturating_add(duration);
+            } else if row.is_operational {
+                operational_ms = operational_ms.saturating_add(duration);
+            } else {
+                downtime_ms = downtime_ms.saturating_add(duration);
+            }
+        }
+
+        let monitored_ms = operational_ms.saturating_add(downtime_ms);
+        let uptime_percentage = if monitored_ms <= 0 {
+            100.0
+        } else {
+            (operational_ms as f64 / monitored_ms as f64) * 100.0
+        };
+
+        UptimeSummary {
+            monitored_ms,
+            operational_ms,
+            downtime_ms,
+            monitoring_off_ms,
+            uptime_percentage,
+        }
+    }
+
+    /// Deletes requested timeline rows while strictly protecting the current status row
+    /// (`keepRowsOnDeleteByQuery`). Attempting to delete ONLY the current status row returns
+    /// `400 BadData` (`MONITOR_CURRENT_STATUS_DELETE_PROTECTED_MESSAGE`).
+    pub async fn delete_timeline_rows(
+        state: &CoreDomainState,
+        monitor_id: &str,
+        row_ids: &[String],
+    ) -> Result<TimelineDeleteResult, DomainError> {
+        let mutex = state.monitor_locks.lock_for(monitor_id);
+        let _guard = mutex.lock().await;
+
+        let rows = state.store.list_monitor_timeline(monitor_id).await?;
+        let current_row_id = rows
+            .iter()
+            .rev()
+            .find(|r| r.ends_at_ms.is_none())
+            .or_else(|| rows.last())
+            .map(|r| r.id.to_ascii_lowercase());
+
+        let wanted: HashSet<String> = row_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
+        let mut kept_current = Vec::new();
+        let mut remaining = Vec::with_capacity(rows.len());
+        let mut deleted_count = 0usize;
+
+        for row in rows {
+            let rid = row.id.to_ascii_lowercase();
+            if wanted.contains(&rid) {
+                if current_row_id.as_deref() == Some(rid.as_str()) {
+                    kept_current.push(row.id.clone());
+                    remaining.push(row);
+                } else {
+                    deleted_count += 1;
+                }
+            } else {
+                remaining.push(row);
+            }
+        }
+
+        if deleted_count == 0 && !kept_current.is_empty() && wanted.len() == kept_current.len() {
+            return Err(DomainError::BadData(
+                MONITOR_CURRENT_STATUS_DELETE_PROTECTED_MESSAGE.to_string(),
+            ));
+        }
+
+        state
+            .store
+            .save_monitor_timeline(monitor_id, remaining)
+            .await?;
+
+        Ok(TimelineDeleteResult {
+            deleted_count,
+            kept_current_row_ids: kept_current,
+        })
+    }
+}
+
+fn strip_screenshots_walk(value: &Value, depth: usize) -> Value {
+    const MAX_DEPTH: usize = 12;
+    if depth > MAX_DEPTH {
+        return value.clone();
+    }
+    match value {
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| strip_screenshots_walk(item, depth + 1))
+                .collect(),
+        ),
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in map {
+                if k == "syntheticMonitorResponse" {
+                    if let Value::Array(runs) = v {
+                        let cleaned_runs = runs
+                            .iter()
+                            .map(|run| strip_run_screenshots(run, depth + 1))
+                            .collect();
+                        out.insert(k.clone(), Value::Array(cleaned_runs));
+                        continue;
+                    }
+                }
+                out.insert(k.clone(), strip_screenshots_walk(v, depth + 1));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+fn strip_run_screenshots(run: &Value, depth: usize) -> Value {
+    let Value::Object(map) = run else {
+        return strip_screenshots_walk(run, depth);
+    };
+    let mut out = Map::with_capacity(map.len());
+    let mut omitted = false;
+    for (k, v) in map {
+        if k == "screenshots" {
+            if let Value::Object(shots) = v {
+                if !shots.is_empty() {
+                    omitted = true;
+                }
+                continue;
+            }
+        }
+        out.insert(k.clone(), strip_screenshots_walk(v, depth + 1));
+    }
+    if omitted {
+        out.insert("areScreenshotsOmitted".to_string(), Value::Bool(true));
+    }
+    Value::Object(out)
+}
+
+// ============================================================================
+// MonitorAPI Handlers
+// ============================================================================
+
+async fn require_project_monitor(
+    state: &CoreDomainState,
+    project_id: &str,
+    monitor_id: &str,
+) -> Result<MonitorRecord, DomainError> {
+    state
+        .store
+        .get_monitor(monitor_id)
+        .await?
+        .filter(|m| m.project_id.eq_ignore_ascii_case(project_id))
+        .ok_or_else(|| DomainError::NotFound("Monitor not found.".to_string()))
+}
+
+async fn convert_query_with_ai(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let source_query = payload
+        .get("query")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData("query is required.".to_string()))?;
+    let source_format = payload
+        .get("sourceFormat")
+        .and_then(Value::as_str)
+        .unwrap_or("promql");
+    let res = state
+        .ai_converter
+        .convert_query(&project_id, source_query, source_format)
+        .await?;
+    Ok(Json(res))
+}
+
+async fn recommendation_coverage(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let monitors = state.store.list_monitors_in_project(&project_id).await?;
+    let active = monitors.iter().filter(|m| m.is_active).count();
+    Ok(Json(json!({
+        "projectId": project_id,
+        "totalMonitors": monitors.len(),
+        "activeMonitors": active,
+        "coveredRecommendations": active,
+    })))
+}
+
+async fn kubernetes_warning_events_monitors(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let cluster_id = payload
+        .get("clusterId")
+        .and_then(Value::as_str)
+        .unwrap_or("default");
+    let monitors = state.store.list_monitors_in_project(&project_id).await?;
+    let matching: Vec<Value> = monitors
+        .into_iter()
+        .filter(|m| m.monitor_type.eq_ignore_ascii_case("Kubernetes"))
+        .map(|m| json!({ "id": m.id, "name": m.name }))
+        .collect();
+    Ok(Json(json!({
+        "clusterId": cluster_id,
+        "monitors": matching,
+    })))
+}
+
+async fn host_service_monitors(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let host_id = payload.get("hostId").and_then(Value::as_str).unwrap_or("");
+    let monitors = state.store.list_monitors_in_project(&project_id).await?;
+    let matching: Vec<Value> = monitors
+        .into_iter()
+        .filter(|m| m.monitor_type.eq_ignore_ascii_case("Server"))
+        .map(|m| json!({ "id": m.id, "name": m.name }))
+        .collect();
+    Ok(Json(json!({
+        "hostId": host_id,
+        "monitors": matching,
+    })))
+}
+
+async fn series_open_records(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let monitor_id = payload
+        .get("monitorId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    Ok(Json(json!({
+        "projectId": project_id,
+        "monitorId": monitor_id,
+        "openIncidents": [],
+        "openAlerts": [],
+    })))
+}
+
+async fn list_telemetry(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload)).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let monitors = state.store.list_monitors_in_project(&project_id).await?;
+    let items: Vec<Value> = monitors
+        .into_iter()
+        .map(|m| {
+            json!({
+                "monitorId": m.id,
+                "name": m.name,
+                "isActive": m.is_active,
+                "isMonitoringOff": m.is_monitoring_off,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn active_monitor_limit(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let monitors = state.store.list_monitors_in_project(&project_id).await?;
+    let current_count = monitors.iter().filter(|m| m.is_active).count() as u64;
+    let limit = state.config.active_monitor_limit;
+    let remaining = limit.saturating_sub(current_count);
+    Ok(Json(json!({
+        "currentCount": current_count,
+        "limit": limit,
+        "remaining": remaining,
+        "isLimitReached": current_count >= limit,
+    })))
+}
+
+async fn refresh_monitor_status(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(monitor_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let _monitor = require_project_monitor(&state, &project_id, &mid).await?;
+    let refreshed = state
+        .probe_notifier
+        .trigger_monitor_refresh(&project_id, &mid)
+        .await?;
+    Ok(Json(refreshed))
+}
+
+async fn monitor_uptime_summary(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(monitor_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp.clone(), None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let _monitor = require_project_monitor(&state, &project_id, &mid).await?;
+    let rows = state.store.list_monitor_timeline(&mid).await?;
+    let now_ms = state.now_ms();
+    let window_end = qp
+        .get("endMs")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(now_ms);
+    let window_start = qp
+        .get("startMs")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or_else(|| window_end.saturating_sub(30 * 86_400_000));
+    let summary =
+        MonitorStatusTimelineEngine::compute_uptime_summary(&rows, window_start, window_end);
+    Ok(Json(json!({
+        "monitorId": mid,
+        "summary": summary,
+    })))
+}
+
+async fn cloud_resource_suggestions(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(monitor_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let monitor = require_project_monitor(&state, &project_id, &mid).await?;
+    Ok(Json(json!({
+        "monitorId": monitor.id,
+        "suggestions": monitor.suggested_cloud_resources,
+    })))
+}
+
+// ============================================================================
+// MonitorTemplateAPI & MonitorTemplateChangeAPI
+// ============================================================================
+
+async fn template_sync_linked(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(template_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let tid = parse_uuid(&template_id, "Invalid monitorTemplateId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let mut tpl = state
+        .store
+        .get_monitor_template(&tid)
+        .await?
+        .filter(|t| t.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Monitor template not found.".to_string()))?;
+    tpl.last_synced_at_ms = Some(state.now_ms());
+    let synced_count = tpl.linked_monitor_ids.len();
+    state.store.upsert_monitor_template(tpl).await?;
+    Ok(Json(json!({
+        "monitorTemplateId": tid,
+        "syncedCount": synced_count,
+    })))
+}
+
+async fn template_sync_one(
+    State(state): State<Arc<CoreDomainState>>,
+    Path((template_id, monitor_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let tid = parse_uuid(&template_id, "Invalid monitorTemplateId.")?;
+    let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let _tpl = state
+        .store
+        .get_monitor_template(&tid)
+        .await?
+        .filter(|t| t.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Monitor template not found.".to_string()))?;
+    let _mon = require_project_monitor(&state, &project_id, &mid).await?;
+    Ok(Json(json!({
+        "monitorTemplateId": tid,
+        "monitorId": mid,
+        "synced": true,
+    })))
+}
+
+async fn template_link_monitor(
+    State(state): State<Arc<CoreDomainState>>,
+    Path((template_id, monitor_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let tid = parse_uuid(&template_id, "Invalid monitorTemplateId.")?;
+    let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let mut tpl = state
+        .store
+        .get_monitor_template(&tid)
+        .await?
+        .filter(|t| t.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Monitor template not found.".to_string()))?;
+    let mut mon = require_project_monitor(&state, &project_id, &mid).await?;
+    if !tpl
+        .linked_monitor_ids
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(&mid))
+    {
+        tpl.linked_monitor_ids.push(mid.clone());
+    }
+    mon.monitor_template_id = Some(tid.clone());
+    state.store.upsert_monitor_template(tpl).await?;
+    state.store.upsert_monitor(mon).await?;
+    Ok(Json(
+        json!({ "linked": true, "monitorTemplateId": tid, "monitorId": mid }),
+    ))
+}
+
+async fn template_unlink_monitor(
+    State(state): State<Arc<CoreDomainState>>,
+    Path((template_id, monitor_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let tid = parse_uuid(&template_id, "Invalid monitorTemplateId.")?;
+    let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let mut tpl = state
+        .store
+        .get_monitor_template(&tid)
+        .await?
+        .filter(|t| t.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Monitor template not found.".to_string()))?;
+    let mut mon = require_project_monitor(&state, &project_id, &mid).await?;
+    tpl.linked_monitor_ids
+        .retain(|id| !id.eq_ignore_ascii_case(&mid));
+    mon.monitor_template_id = None;
+    state.store.upsert_monitor_template(tpl).await?;
+    state.store.upsert_monitor(mon).await?;
+    Ok(Json(
+        json!({ "unlinked": true, "monitorTemplateId": tid, "monitorId": mid }),
+    ))
+}
+
+async fn template_change_start(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let template_id = parse_uuid(
+        payload
+            .get("monitorTemplateId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData("monitorTemplateId is required.".to_string()))?,
+        "Invalid monitorTemplateId.",
+    )?;
+    let tpl = state
+        .store
+        .get_monitor_template(&template_id)
+        .await?
+        .filter(|t| t.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Monitor template not found.".to_string()))?;
+
+    let change = MonitorTemplateChangeRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id,
+        monitor_template_id: tpl.id,
+        status: "Running".to_string(),
+        target_monitor_ids: tpl.linked_monitor_ids,
+        retry_count: 0,
+    };
+    state
+        .store
+        .upsert_monitor_template_change(change.clone())
+        .await?;
+    Ok(Json(json!({ "change": change })))
+}
+
+async fn template_change_get(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(change_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&change_id, "Invalid changeId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let change = state
+        .store
+        .get_monitor_template_change(&cid)
+        .await?
+        .filter(|c| c.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Template change job not found.".to_string()))?;
+    Ok(Json(json!({ "change": change })))
+}
+
+async fn template_change_active_for_template(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(template_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let tid = parse_uuid(&template_id, "Invalid monitorTemplateId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let changes = state
+        .store
+        .list_monitor_template_changes(&project_id)
+        .await?;
+    let active: Vec<MonitorTemplateChangeRecord> = changes
+        .into_iter()
+        .filter(|c| c.monitor_template_id.eq_ignore_ascii_case(&tid) && c.status == "Running")
+        .collect();
+    Ok(Json(json!({ "changes": active })))
+}
+
+async fn template_change_active_for_project(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let changes = state
+        .store
+        .list_monitor_template_changes(&project_id)
+        .await?;
+    let active: Vec<MonitorTemplateChangeRecord> = changes
+        .into_iter()
+        .filter(|c| c.status == "Running")
+        .collect();
+    Ok(Json(json!({ "changes": active })))
+}
+
+async fn template_change_auto_import_monitors(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(rule_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let rid = parse_uuid(&rule_id, "Invalid ruleId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let monitors = state.store.list_monitors_in_project(&project_id).await?;
+    Ok(Json(json!({
+        "ruleId": rid,
+        "monitors": monitors.into_iter().map(|m| json!({ "id": m.id, "name": m.name })).collect::<Vec<_>>(),
+    })))
+}
+
+async fn template_change_stop(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(change_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&change_id, "Invalid changeId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let mut change = state
+        .store
+        .get_monitor_template_change(&cid)
+        .await?
+        .filter(|c| c.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Template change job not found.".to_string()))?;
+    change.status = "Stopped".to_string();
+    state
+        .store
+        .upsert_monitor_template_change(change.clone())
+        .await?;
+    Ok(Json(json!({ "change": change })))
+}
+
+async fn template_change_retry(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(change_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&change_id, "Invalid changeId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let mut change = state
+        .store
+        .get_monitor_template_change(&cid)
+        .await?
+        .filter(|c| c.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Template change job not found.".to_string()))?;
+    change.status = "Running".to_string();
+    change.retry_count = change.retry_count.saturating_add(1);
+    state
+        .store
+        .upsert_monitor_template_change(change.clone())
+        .await?;
+    Ok(Json(json!({ "change": change })))
+}
+
+// ============================================================================
+// MonitorGroupAPI Handlers
+// ============================================================================
+
+async fn require_monitor_group_monitors(
+    state: &CoreDomainState,
+    project_id: &str,
+    group_id: &str,
+) -> Result<Vec<MonitorRecord>, DomainError> {
+    let group = state
+        .store
+        .get_monitor_group(group_id)
+        .await?
+        .filter(|g| g.project_id.eq_ignore_ascii_case(project_id))
+        .ok_or_else(|| DomainError::NotFound("Monitor group not found.".to_string()))?;
+    let mut out = Vec::new();
+    for mid in &group.monitor_ids {
+        if let Some(m) = state.store.get_monitor(mid).await? {
+            if m.project_id.eq_ignore_ascii_case(project_id) {
+                out.push(m);
+            }
+        }
+    }
+    Ok(out)
+}
+
+async fn monitor_group_current_status(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(group_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let gid = parse_uuid(&group_id, "Invalid monitorGroupId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let monitors = require_monitor_group_monitors(&state, &project_id, &gid).await?;
+    let status = monitors
+        .first()
+        .map(|m| m.current_monitor_status_id.clone())
+        .unwrap_or_else(|| "operational".to_string());
+    Ok(Json(json!({
+        "monitorGroupId": gid,
+        "currentStatusId": status,
+        "monitorCount": monitors.len(),
+    })))
+}
+
+async fn monitor_group_timeline(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(group_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let gid = parse_uuid(&group_id, "Invalid monitorGroupId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let monitors = require_monitor_group_monitors(&state, &project_id, &gid).await?;
+    let mut all_rows = Vec::new();
+    for m in monitors {
+        let mut rows = state.store.list_monitor_timeline(&m.id).await?;
+        all_rows.append(&mut rows);
+    }
+    all_rows.sort_by_key(|r| r.starts_at_ms);
+    Ok(Json(json!({
+        "monitorGroupId": gid,
+        "timeline": all_rows,
+    })))
+}
+
+async fn monitor_group_monitoring_summary(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(group_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let gid = parse_uuid(&group_id, "Invalid monitorGroupId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let monitors = require_monitor_group_monitors(&state, &project_id, &gid).await?;
+    let off_count = monitors.iter().filter(|m| m.is_monitoring_off).count();
+    let on_count = monitors.len().saturating_sub(off_count);
+    Ok(Json(json!({
+        "monitorGroupId": gid,
+        "total": monitors.len(),
+        "monitoringOn": on_count,
+        "monitoringOff": off_count,
+    })))
+}
+
+async fn monitor_group_switch_monitoring(
+    state: Arc<CoreDomainState>,
+    group_id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    turn_off: bool,
+) -> Result<Json<Value>, DomainError> {
+    let gid = parse_uuid(&group_id, "Invalid monitorGroupId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let monitors = require_monitor_group_monitors(&state, &project_id, &gid).await?;
+    let now_ms = state.now_ms();
+    let mut switched = 0usize;
+    for m in monitors {
+        if m.is_monitoring_off != turn_off {
+            MonitorStatusTimelineEngine::record_status_change(
+                &state,
+                RecordMonitorStatusInput {
+                    project_id: project_id.clone(),
+                    monitor_id: m.id.clone(),
+                    monitor_status_id: m.current_monitor_status_id.clone(),
+                    is_operational: true,
+                    is_monitoring_off: turn_off,
+                    starts_at_ms: now_ms,
+                    state_change_log: None,
+                },
+            )
+            .await?;
+            switched += 1;
+        }
+    }
+    Ok(Json(json!({
+        "monitorGroupId": gid,
+        "isMonitoringOff": turn_off,
+        "switchedMonitors": switched,
+    })))
+}
+
+async fn monitor_group_turn_off(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(gid): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    monitor_group_switch_monitoring(st, gid, headers, qp, true).await
+}
+
+async fn monitor_group_turn_on(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(gid): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    monitor_group_switch_monitoring(st, gid, headers, qp, false).await
+}
+
+async fn monitor_group_uptime_summary(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(group_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let gid = parse_uuid(&group_id, "Invalid monitorGroupId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp.clone(), None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let monitors = require_monitor_group_monitors(&state, &project_id, &gid).await?;
+    let now_ms = state.now_ms();
+    let window_end = qp
+        .get("endMs")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(now_ms);
+    let window_start = qp
+        .get("startMs")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or_else(|| window_end.saturating_sub(30 * 86_400_000));
+
+    let mut total_monitored = 0i64;
+    let mut total_operational = 0i64;
+    let mut total_off = 0i64;
+    for m in monitors {
+        let rows = state.store.list_monitor_timeline(&m.id).await?;
+        let s =
+            MonitorStatusTimelineEngine::compute_uptime_summary(&rows, window_start, window_end);
+        total_monitored = total_monitored.saturating_add(s.monitored_ms);
+        total_operational = total_operational.saturating_add(s.operational_ms);
+        total_off = total_off.saturating_add(s.monitoring_off_ms);
+    }
+    let uptime_percentage = if total_monitored <= 0 {
+        100.0
+    } else {
+        (total_operational as f64 / total_monitored as f64) * 100.0
+    };
+    Ok(Json(json!({
+        "monitorGroupId": gid,
+        "monitoredMs": total_monitored,
+        "operationalMs": total_operational,
+        "monitoringOffMs": total_off,
+        "uptimePercentage": uptime_percentage,
+    })))
+}
+
+// ============================================================================
+// ProbeAPI Handlers
+// ============================================================================
+
+async fn list_global_probes(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_credentials_present(&props)?;
+    let probes = state.store.list_probes().await?;
+    let global: Vec<Value> = probes
+        .into_iter()
+        .filter(|p| p.is_global_probe)
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "connectionStatus": p.connection_status,
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "data": global,
+        "count": global.len(),
+    })))
+}
+
+async fn probe_work_status(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let probes = state.store.list_probes().await?;
+    let items: Vec<Value> = probes
+        .into_iter()
+        .filter(|p| {
+            p.is_global_probe
+                || p.project_id
+                    .as_deref()
+                    .is_some_and(|pid| pid.eq_ignore_ascii_case(&project_id))
+        })
+        .map(|p| {
+            json!({
+                "probeId": p.id,
+                "name": p.name,
+                "connectionStatus": p.connection_status,
+                "activeDevicePolls": p.active_device_polls,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "probes": items })))
+}
+
+async fn require_accessible_probe(
+    state: &CoreDomainState,
+    probe_id: &str,
+    headers: &HeaderMap,
+    qp: HashMap<String, String>,
+) -> Result<crate::state::ProbeRecord, DomainError> {
+    let pid = parse_uuid(probe_id, "Invalid probe ID.")?;
+    let props = authenticate(state, headers, HashMap::new(), qp, None).await?;
+    assert_credentials_present(&props)?;
+    let probe = state
+        .store
+        .get_probe(&pid)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Probe not found.".to_string()))?;
+    if !(props.is_root || props.is_master_admin || probe.is_global_probe) {
+        let project_id = assert_tenant_scoped(&props)?;
+        if !probe
+            .project_id
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case(&project_id))
+        {
+            return Err(DomainError::NotFound("Probe not found.".to_string()));
+        }
+    }
+    Ok(probe)
+}
+
+async fn probe_device_poll_capacity(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let probe = require_accessible_probe(&state, &id, &headers, qp).await?;
+    Ok(Json(json!({
+        "probeId": probe.id,
+        "capacity": probe.device_poll_capacity,
+        "activePolls": probe.active_device_polls,
+        "remaining": probe.device_poll_capacity.saturating_sub(probe.active_device_polls),
+    })))
+}
+
+async fn probe_self_checks(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let probe = require_accessible_probe(&state, &id, &headers, qp).await?;
+    Ok(Json(json!({
+        "probeId": probe.id,
+        "selfChecks": probe.self_checks,
+    })))
+}
+
+async fn probe_key_refusal(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let probe = require_accessible_probe(&state, &id, &headers, qp).await?;
+    Ok(Json(json!({
+        "probeId": probe.id,
+        "keyRefusal": probe.key_refusal,
+    })))
+}
+
+async fn probe_recent_problems(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let probe = require_accessible_probe(&state, &id, &headers, qp).await?;
+    Ok(Json(json!({
+        "probeId": probe.id,
+        "recentProblems": probe.recent_problems,
+    })))
+}
+
+async fn probe_global_recent_problems(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let pid = parse_uuid(&id, "Invalid probe ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let probe = state
+        .store
+        .get_probe(&pid)
+        .await?
+        .filter(|p| p.is_global_probe)
+        .ok_or_else(|| DomainError::NotFound("Global probe not found.".to_string()))?;
+    Ok(Json(json!({
+        "probeId": probe.id,
+        "recentProblems": probe.recent_problems,
+    })))
+}
+
+async fn probe_move_monitors(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let from_probe_id = parse_uuid(&id, "Invalid source probe ID.")?;
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+    let to_probe_id = parse_uuid(
+        payload
+            .get("toProbeId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData("toProbeId is required.".to_string()))?,
+        "Invalid toProbeId.",
+    )?;
+    if from_probe_id == to_probe_id {
+        return Err(DomainError::BadData(
+            "Destination probe must differ from source probe.".to_string(),
+        ));
+    }
+    let monitors = state.store.list_all_monitors().await?;
+    let mut moved = 0usize;
+    for mut m in monitors {
+        if m.probe_ids
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&from_probe_id))
+        {
+            m.probe_ids
+                .retain(|p| !p.eq_ignore_ascii_case(&from_probe_id));
+            if !m
+                .probe_ids
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(&to_probe_id))
+            {
+                m.probe_ids.push(to_probe_id.clone());
+            }
+            state.store.upsert_monitor(m).await?;
+            moved += 1;
+        }
+    }
+    Ok(Json(json!({
+        "fromProbeId": from_probe_id,
+        "toProbeId": to_probe_id,
+        "movedMonitors": moved,
+    })))
+}
+
+async fn probe_add_to_existing_monitors_preview(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let probe_id = parse_uuid(&id, "Invalid probe ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let monitors = state.store.list_all_monitors().await?;
+    let eligible = monitors
+        .iter()
+        .filter(|m| {
+            !m.probe_ids
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(&probe_id))
+        })
+        .count();
+    Ok(Json(json!({
+        "probeId": probe_id,
+        "eligibleMonitors": eligible,
+    })))
+}
+
+async fn probe_add_to_existing_monitors(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let probe_id = parse_uuid(&id, "Invalid probe ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let monitors = state.store.list_all_monitors().await?;
+    let mut added = 0usize;
+    for mut m in monitors {
+        if !m
+            .probe_ids
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&probe_id))
+        {
+            m.probe_ids.push(probe_id.clone());
+            state.store.upsert_monitor(m).await?;
+            added += 1;
+        }
+    }
+    Ok(Json(json!({
+        "probeId": probe_id,
+        "addedMonitors": added,
+    })))
+}
+
+// ============================================================================
+// PacketCaptureAPI Handlers (Stop + Download with FileOwnership & Audit-Before-Bytes)
+// ============================================================================
+
+async fn packet_capture_stop(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(capture_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&capture_id, "Invalid packetCaptureId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    // Stopping mutates capture state: reject read-only credentials (e.g., read-only API key / MCP grant).
+    assert_credential_can_write(&props)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        PACKET_CAPTURE_STOP_PERMISSIONS,
+        "You do not have permission to stop packet captures in this project.",
+    )?;
+
+    let mut capture = state
+        .store
+        .get_packet_capture(&project_id, &cid)
+        .await?
+        .ok_or_else(|| DomainError::BadData(PACKET_CAPTURE_NOT_FOUND_MESSAGE.to_string()))?;
+
+    state
+        .probe_notifier
+        .request_packet_capture_stop(&project_id, &capture.probe_id, &capture.id)
+        .await?;
+    capture.status = "Stopping".to_string();
+    state.store.upsert_packet_capture(capture.clone()).await?;
+
+    let (actor_type, actor_id) = props.actor_attribution();
+    state
+        .store
+        .record_audit_log(AuditLogEntry {
+            sequence: 0,
+            project_id,
+            action: "PacketCapture.Stop".to_string(),
+            item_id: capture.id,
+            actor_type: actor_type.to_string(),
+            actor_id,
+            recorded_at_ms: state.now_ms(),
+        })
+        .await?;
+
+    Ok(Json(json!({ "result": "ok" })))
+}
+
+async fn packet_capture_download(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(capture_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&capture_id, "Invalid packetCaptureId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        PACKET_CAPTURE_DOWNLOAD_PERMISSIONS,
+        "You do not have permission to download packet captures in this project.",
+    )?;
+
+    let capture = state
+        .store
+        .get_packet_capture(&project_id, &cid)
+        .await?
+        .ok_or_else(|| DomainError::BadData(PACKET_CAPTURE_NOT_FOUND_MESSAGE.to_string()))?;
+
+    if capture.status != "Completed" {
+        return Err(DomainError::BadData(
+            PACKET_CAPTURE_FILE_GONE_MESSAGE.to_string(),
+        ));
+    }
+    let Some(file_id) = capture.file_id.as_deref() else {
+        return Err(DomainError::BadData(
+            PACKET_CAPTURE_FILE_GONE_MESSAGE.to_string(),
+        ));
+    };
+
+    let Some(file) = state.store.get_file_by_id(file_id).await? else {
+        return Err(DomainError::BadData(
+            PACKET_CAPTURE_FILE_GONE_MESSAGE.to_string(),
+        ));
+    };
+
+    // Enforce FileOwnership: stored file MUST belong to capture's exact projectId!
+    if !file
+        .project_id
+        .as_deref()
+        .is_some_and(|fp| fp.eq_ignore_ascii_case(&capture.project_id))
+    {
+        return Err(DomainError::BadData(
+            PACKET_CAPTURE_FILE_GONE_MESSAGE.to_string(),
+        ));
+    }
+
+    // Write audit log entry BEFORE encoding/returning capture bytes!
+    let (actor_type, actor_id) = props.actor_attribution();
+    let _audit_seq = state
+        .store
+        .record_audit_log(AuditLogEntry {
+            sequence: 0,
+            project_id: capture.project_id.clone(),
+            action: "PacketCapture.Download".to_string(),
+            item_id: capture.id.clone(),
+            actor_type: actor_type.to_string(),
+            actor_id,
+            recorded_at_ms: state.now_ms(),
+        })
+        .await?;
+
+    let file_name = if file.name.trim().is_empty() {
+        "packet-capture.pcap".to_string()
+    } else {
+        file.name
+    };
+    let size_in_bytes = file.bytes.len();
+    let base64 = STANDARD.encode(&file.bytes);
+
+    Ok(Json(json!({
+        "fileName": file_name,
+        "fileType": "application/vnd.tcpdump.pcap",
+        "sizeInBytes": size_in_bytes,
+        "base64": base64,
+    })))
+}
