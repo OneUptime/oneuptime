@@ -3,6 +3,7 @@
 
 mod common;
 mod grouping;
+mod postmortem;
 mod sla;
 mod state;
 mod state_timeline;
