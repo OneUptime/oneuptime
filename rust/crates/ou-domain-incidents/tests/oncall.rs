@@ -3328,3 +3328,319 @@ async fn a_run_another_worker_moved_on_is_left_to_it() -> TestResult {
     assert_eq!(w.dispatcher.sent().len(), 1);
     Ok(())
 }
+
+// ============================================================================
+// The on-call reads and page links, answering what they cannot find
+// ============================================================================
+
+#[tokio::test]
+async fn on_duty_lists_only_the_policies_that_page_the_caller() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    w.store
+        .upsert_policy(OnCallPolicyRecord {
+            id: "22222222-2222-4222-8222-222222222298".to_string(),
+            project_id: PROJ.to_string(),
+            name: "Nights".to_string(),
+            repeat_policy_if_no_one_acknowledges: false,
+            repeat_policy_if_no_one_acknowledges_no_of_times: 0,
+            working_hours: None,
+            working_hours_timezone: None,
+            working_hours_holiday_calendar_id: None,
+            owner_team_ids: Vec::new(),
+        })
+        .await?;
+    let (status, body) = w
+        .get(
+            "/on-call-duty-policy/current-on-duty-escalation-policies",
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "onCallDutyPolicies": [{
+                "policyId": POLICY,
+                "policyName": "Primary",
+                "escalationRuleIds": [RULE_1],
+            }],
+            "evaluatedAt": t0(),
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn readiness_reads_list_whom_they_find_in_order() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.store
+        .upsert_team(TeamRecord {
+            id: TEAM.to_string(),
+            project_id: PROJ.to_string(),
+            name: "Payments".to_string(),
+            member_user_ids: vec![THIRD.to_string()],
+            created_at: t0(),
+        })
+        .await?;
+    w.schedule(&[ADMIN]).await?;
+    level_of(
+        &w,
+        RULE_1,
+        1,
+        &[MEMBER],
+        &[TEAM, MISSING],
+        &[SCHEDULE, MISSING],
+        &[],
+    )
+    .await?;
+    for user in [THIRD, MEMBER, ADMIN] {
+        w.readiness(user).await?;
+    }
+    let ids = |body: &Value| -> Vec<String> {
+        body["users"]
+            .as_array()
+            .map(|users| {
+                users
+                    .iter()
+                    .map(|u| u["userId"].as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (status, body) = w
+        .get(&format!("/on-call-readiness/policy/{POLICY}"), Who::Admin)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids(&body), [ADMIN, MEMBER, THIRD]);
+    assert_eq!(body["totalUsers"], 3);
+    let (status, body) = w.get("/on-call-readiness/project", Who::Admin).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids(&body), [ADMIN, MEMBER, THIRD]);
+
+    let (status, body) = w
+        .get(&format!("/on-call-readiness/policy/{MISSING}"), Who::Admin)
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(message_of(&body), "On-call duty policy not found.");
+    let (status, body) = w
+        .get(&format!("/on-call-readiness/user/{VIEWER}"), Who::Admin)
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(message_of(&body), "User readiness profile not found.");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_setup_reminder_goes_to_a_person_with_a_profile_once_its_wait_is_over() -> TestResult {
+    let w = world().await?;
+    let uri = "/on-call-readiness/send-setup-reminder";
+    let (status, body) = w.post(uri, Who::Admin, json!({ "userId": MEMBER })).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(message_of(&body), "User readiness profile not found.");
+
+    w.readiness(MEMBER).await?;
+    let (status, body) = w.post(uri, Who::Admin, json!({ "userId": MEMBER })).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = w.post(uri, Who::Admin, json!({ "userId": MEMBER })).await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    w.clock.advance(Duration::hours(1));
+    let (status, body) = w.post(uri, Who::Admin, json!({ "userId": MEMBER })).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "sent": true, "userId": MEMBER, "sentAt": t0() + Duration::hours(1) })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn previews_read_who_a_page_or_drill_would_reach() -> TestResult {
+    let w = world().await?;
+    w.readiness(MEMBER).await?;
+    // Without a person named, a preview is of the caller.
+    let (status, body) = w
+        .post("/on-call-test-page/preview", Who::Member, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["mode"], "person");
+    assert_eq!(body["userId"], MEMBER);
+    assert_eq!(body["methods"][0]["methodType"], "Push");
+
+    // A drill's preview names each policy of the project it can read, and its first level.
+    w.policy(0).await?;
+    w.foreign_policy().await?;
+    let empty = "22222222-2222-4222-8222-222222222297";
+    w.store
+        .upsert_policy(OnCallPolicyRecord {
+            id: empty.to_string(),
+            project_id: PROJ.to_string(),
+            name: "Empty".to_string(),
+            repeat_policy_if_no_one_acknowledges: false,
+            repeat_policy_if_no_one_acknowledges_no_of_times: 0,
+            working_hours: None,
+            working_hours_timezone: None,
+            working_hours_holiday_calendar_id: None,
+            owner_team_ids: Vec::new(),
+        })
+        .await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let (status, body) = w
+        .post(
+            "/on-call-test-page/fire-drill/preview",
+            Who::Admin,
+            json!({
+                "monitorId": MONITOR,
+                "onCallDutyPolicyIds": [POLICY, FOREIGN_POLICY, empty, MISSING],
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "monitorId": MONITOR,
+            "eventKey": "monitor-down",
+            "policies": [
+                { "policyId": POLICY, "policyName": "Primary", "firstLevelUserIds": [MEMBER] },
+                { "policyId": empty, "policyName": "Empty", "firstLevelUserIds": [] },
+            ],
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> TestResult {
+    let w = world().await?;
+    for (method, uri) in [
+        (
+            Method::POST,
+            format!("/user-notification-log-timeline/call/gather-input/{MISSING}"),
+        ),
+        (
+            Method::GET,
+            format!("/user-notification-log-timeline/acknowledge-page/{MISSING}"),
+        ),
+        (
+            Method::POST,
+            format!("/user-notification-log-timeline/acknowledge/{MISSING}"),
+        ),
+        (
+            Method::GET,
+            format!("/user-notification-log-timeline/pass-on-page/{MISSING}"),
+        ),
+        (
+            Method::POST,
+            format!("/user-notification-log-timeline/pass-on/{MISSING}"),
+        ),
+    ] {
+        let (status, body) = w
+            .send(method, &uri, Who::Anonymous, Some(json!({})))
+            .await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(message_of(&body), "Notification timeline item not found.");
+    }
+
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    w.rule(RULE_3, 3, 10, &[ADMIN]).await?;
+    let run = w.start(INCIDENT).await?;
+    let item = |user: &'static str| {
+        let w = &w;
+        let run_id = run.id.clone();
+        async move {
+            w.messages(&run_id, user)
+                .await?
+                .into_iter()
+                .next()
+                .ok_or_else(|| Box::<dyn std::error::Error>::from("no message"))
+        }
+    };
+
+    // The escalate page shows the button that escalates.
+    let member = item(MEMBER).await?;
+    let (status, page) = w
+        .get(
+            &format!("/user-notification-log-timeline/pass-on-page/{}", member.id),
+            Who::Anonymous,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.as_str().ok_or("not a page")?.contains(&format!(
+        "<form method=\"POST\" action=\"/user-notification-log-timeline/pass-on/{}\">",
+        member.id
+    )));
+
+    // Pressing 2 on the call escalates it to the next level.
+    let (status, twiml) = w
+        .post(
+            &format!(
+                "/user-notification-log-timeline/call/gather-input/{}",
+                member.id
+            ),
+            Who::Anonymous,
+            json!({ "Digits": "2" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(twiml
+        .as_str()
+        .ok_or("no twiml")?
+        .contains("Page passed on to the next escalation level."));
+    assert_eq!(
+        w.run(&run.id)
+            .await?
+            .last_executed_escalation_rule_id
+            .as_deref(),
+        Some(RULE_2)
+    );
+
+    // The button escalates, to the level it names; sent with no body, to the next.
+    let third = item(THIRD).await?;
+    let (status, body) = w
+        .send(
+            Method::POST,
+            &format!("/user-notification-log-timeline/pass-on/{}", third.id),
+            Who::Anonymous,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["passedOn"], true);
+    assert_eq!(body["advance"]["executedRuleId"], RULE_3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_ladder_applies_the_project_s_default_and_needs_a_step() -> TestResult {
+    let w = world().await?;
+    let steps = vec![PagingLadderStep {
+        start_after_minutes: 0,
+        method_type: "Call".to_string(),
+        method_id: None,
+    }];
+    w.store
+        .set_default_paging_ladder(PROJ, steps.clone())
+        .await?;
+    let (status, body) = w
+        .post("/paging-ladder/apply-default", Who::Member, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["steps"], json!(steps));
+    assert_eq!(w.store.get_user_paging_ladder(PROJ, MEMBER).await?, steps);
+
+    let (status, body) = w
+        .post("/paging-ladder/apply", Who::Member, json!({ "steps": [] }))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        "Paging ladder must include at least one step."
+    );
+    Ok(())
+}
