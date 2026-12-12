@@ -4,7 +4,7 @@
 
 use crate::state::{
     DomainClock, DomainError, EpisodeKind, EpisodeMemberRecord, EpisodeRecord, IncidentsStore,
-    NumberKind, StateTimelineRecordKind,
+    NumberKind, PrivacyScope, StateTimelineRecordKind,
 };
 use crate::state_timeline::{
     StateTimelineEngine, StateTransitionRequest, StateTransitionSideEffects,
@@ -772,6 +772,7 @@ impl EpisodeGroupingEngine {
             resolved_at: None,
             reopen_timestamps: Vec::new(),
             is_flapping: false,
+            privacy: PrivacyScope::default(),
         };
         self.store.upsert_episode(ep).await?;
 

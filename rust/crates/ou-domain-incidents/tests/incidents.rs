@@ -146,6 +146,7 @@ fn episode(id: &str, kind: EpisodeKind) -> EpisodeRecord {
         resolved_at: None,
         reopen_timestamps: Vec::new(),
         is_flapping: false,
+        privacy: PrivacyScope::default(),
     }
 }
 
@@ -319,6 +320,7 @@ fn waiting_request(
         status: PublicNoteApprovalStatus::PendingApproval,
         current_step_order,
         step_records: Vec::new(),
+        submitted_by_user_id: None,
     }
 }
 
@@ -1019,6 +1021,115 @@ async fn public_note_reach_names_the_event_as_event_id_for_note_writers() -> Tes
     assert_eq!(
         body,
         json!({ "isVisibleOnStatusPage": true, "statusPageCount": 1, "notifiedSubscriberCount": 6 })
+    );
+    Ok(())
+}
+
+/// An incident episode can be private, as an incident can (`IncidentEpisodePrivacyFilter`):
+/// to everybody but its owners - users, and members of its teams - and those who see every
+/// private record, it is not there, through any route that reads it or its notes.
+#[tokio::test]
+async fn a_private_episode_is_there_only_for_those_it_is_private_to() -> TestResult {
+    let w = World::new().await?;
+    w.store
+        .upsert_project(ProjectRecord::new(PROJ, "Acme"))
+        .await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    let mut secret = episode(EP_1, EpisodeKind::Incident);
+    secret.privacy = private_to(&[OWNER], &[TEAM_1]);
+    w.store.upsert_episode(secret).await?;
+    let kind = NoteKind::IncidentEpisodePublicNote;
+    w.store
+        .upsert_approval_policy(
+            kind,
+            approval_steps(&[(1, "Comms", &[MEMBER, LIMITED], &[])]),
+        )
+        .await?;
+    let mut draft = note(NOTE_1, kind, EP_1);
+    draft.is_published = false;
+    w.store.upsert_note(draft).await?;
+    let perms = &["ProjectMember", "EditIncidentEpisode"];
+    let member = w.sign_in(MEMBER, perms)?;
+    let teammate = w.sign_in_to(LIMITED, PROJ, allow(perms), &[TEAM_1])?;
+
+    let postmortem = format!("/incident-episode/generate-postmortem-from-ai/{EP_1}");
+    let reach = "/incident-episode/public-note-reach";
+    let add = "/incident-episode-member/add-incidents";
+    let approve = format!("/incident-episode-public-note/{NOTE_1}/approve");
+    let answer = w.post(&postmortem, &member, json!({})).await?;
+    assert_refused(&answer, StatusCode::NOT_FOUND, "Episode not found");
+    let answer = w.post(reach, &member, json!({ "eventId": EP_1 })).await?;
+    assert_refused(&answer, StatusCode::NOT_FOUND, "Episode not found.");
+    let answer = w
+        .post(
+            add,
+            &member,
+            json!({ "incidentEpisodeId": EP_1, "incidentIds": [INC_1] }),
+        )
+        .await?;
+    assert_refused(&answer, StatusCode::BAD_REQUEST, "The episode to add the incidents to does not exist in this project, or you do not have access to it.");
+    let answer = w.post(&approve, &member, json!({})).await?;
+    assert_refused(&answer, StatusCode::NOT_FOUND, "Public note not found.");
+    assert!(w
+        .store
+        .list_members_of_episode(EpisodeKind::Incident, EP_1)
+        .await?
+        .is_empty());
+
+    // A member of a team it is private to sees it.
+    assert_eq!(
+        w.post(&postmortem, &teammate, json!({})).await?.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        w.post(reach, &teammate, json!({ "eventId": EP_1 }))
+            .await?
+            .0,
+        StatusCode::OK
+    );
+    let (status, body) = w
+        .post(
+            add,
+            &teammate,
+            json!({ "incidentEpisodeId": EP_1, "incidentIds": [INC_1] }),
+        )
+        .await?;
+    assert_eq!(
+        (status, body["added"].clone()),
+        (StatusCode::OK, json!([INC_1]))
+    );
+    let (status, body) = w.post(&approve, &teammate, json!({})).await?;
+    assert_eq!(
+        (status, body["state"].clone()),
+        (StatusCode::OK, json!("Published"))
+    );
+    Ok(())
+}
+
+/// A public note whose incident is gone is read as the privacy filter on its incident reads
+/// it: not there, but for a caller who sees every private record.
+#[tokio::test]
+async fn a_public_note_of_a_gone_incident_is_not_there() -> TestResult {
+    let w = World::new().await?;
+    let kind = NoteKind::IncidentPublicNote;
+    w.store
+        .upsert_approval_policy(
+            kind,
+            approval_steps(&[(1, "Comms", &[MEMBER, LIMITED], &[])]),
+        )
+        .await?;
+    let mut draft = note(NOTE_1, kind, INC_1);
+    draft.is_published = false;
+    w.store.upsert_note(draft).await?;
+    let approve = format!("/incident-public-note/{NOTE_1}/approve");
+    let member = w.sign_in(MEMBER, &["ProjectMember"])?;
+    let answer = w.post(&approve, &member, json!({})).await?;
+    assert_refused(&answer, StatusCode::NOT_FOUND, "Public note not found.");
+    let admin = w.sign_in(LIMITED, &["ProjectAdmin"])?;
+    let (status, body) = w.post(&approve, &admin, json!({})).await?;
+    assert_eq!(
+        (status, body["state"].clone()),
+        (StatusCode::OK, json!("Published"))
     );
     Ok(())
 }
@@ -2105,8 +2216,10 @@ async fn approval_actions_answer_where_the_note_stands() -> TestResult {
         .await?,
         stands(NOTE_1, "Rejected", false)
     );
+    // Sent again by an editor who approves no step of it.
+    let editor = w.sign_in(LIMITED, &["ProjectMember"])?;
     assert_eq!(
-        w.post(&draft_uri("resubmit"), &owner, json!({})).await?,
+        w.post(&draft_uri("resubmit"), &editor, json!({})).await?,
         stands(NOTE_1, "WaitingForApproval", false)
     );
     assert_eq!(
@@ -2229,6 +2342,83 @@ async fn deciding_reads_the_note_with_the_callers_permissions() -> TestResult {
             json!({}),
         )
         .await?;
+    assert_eq!(
+        (status, body["state"].clone()),
+        (StatusCode::OK, json!("Published"))
+    );
+    Ok(())
+}
+
+const SENT_BY_YOU: &str =
+    "You sent this public note for approval, so someone else has to approve or reject it.";
+
+/// `PublicNoteApproval.getDecisionRefusal` (`sentByYou`): whoever sent a note for approval -
+/// its author, or who sent it again after a rejection - may not approve or reject it, even
+/// when they are an approver, so no note reaches status pages on its sender's word alone.
+#[tokio::test]
+async fn nobody_decides_a_public_note_they_sent_for_approval() -> TestResult {
+    let w = World::new().await?;
+    let kind = NoteKind::IncidentPublicNote;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    w.store
+        .upsert_approval_policy(kind, approval_steps(&[(1, "Comms", &[OWNER, MEMBER], &[])]))
+        .await?;
+    let owner = w.owner()?;
+    let member = w.sign_in(MEMBER, &["ProjectMember"])?;
+    // The owner wrote the note; it waits, never asked about yet.
+    let mut draft = note(NOTE_1, kind, INC_1);
+    draft.is_published = false;
+    w.store.upsert_note(draft).await?;
+    let uri = |action: &str| format!("/incident-public-note/{NOTE_1}/{action}");
+
+    for (action, body) in [
+        ("approve", json!({})),
+        ("reject", json!({ "reason": "No." })),
+    ] {
+        assert_refused(
+            &w.post(&uri(action), &owner, body).await?,
+            StatusCode::BAD_REQUEST,
+            SENT_BY_YOU,
+        );
+    }
+    assert!(w.store.get_approval_request(kind, NOTE_1).await?.is_none());
+    let summary = |caller| {
+        let w = &w;
+        async move {
+            let (_, body) = w
+                .post(
+                    "/incident-public-note/approval/notes",
+                    caller,
+                    json!({ "noteIds": [NOTE_1] }),
+                )
+                .await?;
+            Ok::<_, Box<dyn Error>>(body["notes"][0]["canCallerDecide"].clone())
+        }
+    };
+    assert_eq!(summary(&owner).await?, json!(false));
+    assert_eq!(summary(&member).await?, json!(true));
+
+    // Another approver rejects it; the request keeps who sent it.
+    let (status, body) = w
+        .post(&uri("reject"), &member, json!({ "reason": "Say when." }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let request = w
+        .store
+        .get_approval_request(kind, NOTE_1)
+        .await?
+        .ok_or("request")?;
+    assert_eq!(request.submitted_by_user_id.as_deref(), Some(OWNER));
+
+    // Sent again by the member, it is the member's to wait on: the owner decides it now.
+    let (status, body) = w.post(&uri("resubmit"), &member, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_refused(
+        &w.post(&uri("approve"), &member, json!({})).await?,
+        StatusCode::BAD_REQUEST,
+        SENT_BY_YOU,
+    );
+    let (status, body) = w.post(&uri("approve"), &owner, json!({})).await?;
     assert_eq!(
         (status, body["state"].clone()),
         (StatusCode::OK, json!("Published"))
@@ -2368,9 +2558,10 @@ async fn deciding_takes_an_approver_of_the_step_the_note_waits_for() -> TestResu
         NOT_WAITING,
     );
 
-    // Sent again, it is a new round: the owner approves step 1 again.
+    // Sent again - by the member, who decides none of it - it is a new round: the owner
+    // approves step 1 again.
     assert_eq!(
-        w.post(&uri("resubmit"), &owner, json!({})).await?.0,
+        w.post(&uri("resubmit"), &member, json!({})).await?.0,
         StatusCode::OK
     );
     assert_eq!(
@@ -2438,12 +2629,17 @@ async fn deciding_names_the_step_as_node_does() -> TestResult {
     let w = World::new().await?;
     let owner = w.owner()?;
     let member = w.sign_in(MEMBER, &["ProjectMember"])?;
+    w.store
+        .upsert_episode(episode(EP_1, EpisodeKind::Incident))
+        .await?;
     for kind in [
         NoteKind::IncidentEpisodePublicNote,
         NoteKind::ScheduledMaintenancePublicNote,
     ] {
+        // The member wrote it: the owner, who did not, decides it.
         let mut draft = note(NOTE_1, kind, EP_1);
         draft.is_published = false;
+        draft.created_by_user_id = Some(MEMBER.to_string());
         w.store.upsert_note(draft).await?;
     }
     let episode_note = format!("/incident-episode-public-note/{NOTE_1}/approve");
@@ -4355,5 +4551,59 @@ async fn affected_resources_list_only_kinds_the_caller_may_read() -> TestResult 
     })
     .collect();
     assert_eq!(readable(&body), expected);
+    Ok(())
+}
+
+/// The odd cases of the active incidents and the resource search, as Node reads them: a
+/// project listed twice is read once, a private incident the caller may not see is not
+/// counted, a page offset that is no number is none, and a kind's resources come by name.
+#[tokio::test]
+async fn active_incidents_and_resources_read_the_odd_cases_as_node_does() -> TestResult {
+    let w = World::new().await?;
+    let created = incident_states(&w, PROJ).await?;
+    for (id, privacy) in [
+        (INC_1, PrivacyScope::default()),
+        (INC_2, private_to(&[OWNER], &[])),
+    ] {
+        let mut open = incident(id);
+        open.current_incident_state_id = created.clone();
+        open.privacy = privacy;
+        w.store.upsert_incident(open).await?;
+    }
+    let across = w
+        .sign_in_to(MEMBER, PROJ, allow(&["ProjectUser", "IncidentViewer"]), &[])?
+        .multi_tenant();
+    w.auth.set_user_global_permissions(
+        MEMBER,
+        UserGlobalAccessPermission {
+            project_ids: vec![PROJ.to_string(), PROJ.to_uppercase()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    let (status, body) = w
+        .post("/incident/active/get-list?skip=none", &across, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["count"], 1);
+    assert_eq!(body["data"][0]["id"], INC_1);
+
+    for (id, name) in [
+        ("a0000000-0000-4000-8000-000000000001", "Web"),
+        ("a0000000-0000-4000-8000-000000000002", "Api"),
+    ] {
+        w.store
+            .upsert_affected_resource(resource(id, "host", name))
+            .await?;
+    }
+    let (status, body) = w
+        .post(
+            "/affected-resources/search",
+            &w.owner()?,
+            json!({ "kinds": ["host"] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["groups"][0]["items"][0]["name"], "Api");
+    assert_eq!(body["groups"][0]["items"][1]["name"], "Web");
     Ok(())
 }

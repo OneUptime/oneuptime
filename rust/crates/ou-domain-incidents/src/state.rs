@@ -798,6 +798,10 @@ pub struct EpisodeRecord {
     pub reopen_timestamps: Vec<DateTime<Utc>>,
     /// Whether flapping has been flagged.
     pub is_flapping: bool,
+    /// Who may see an incident episode that is private (`IncidentEpisode.isPrivate`, its
+    /// owner users and teams: `IncidentEpisodePrivacyFilter`). An alert episode keeps none.
+    #[serde(default)]
+    pub privacy: PrivacyScope,
 }
 
 /// Episode membership row.
@@ -944,6 +948,11 @@ pub struct PublicNoteApprovalRequestRecord {
     pub current_step_order: u32,
     /// Per-step decision log.
     pub step_records: Vec<PublicNoteApprovalStepRecord>,
+    /// Who sent the note for approval in this round (`round.submittedByUserId`): its author,
+    /// or the person who sent it again. They may not decide it themselves. `None` when no
+    /// person sent it (an API key).
+    #[serde(default)]
+    pub submitted_by_user_id: Option<String>,
 }
 
 /// Write source tag (mirrors `WriteSource.ts`).
@@ -3570,6 +3579,15 @@ impl IncidentsDomainState {
             transcripts,
             clock,
         )
+    }
+
+    /// The key this server signs and checks its own tokens with (Node `TokenSigningKey.get`):
+    /// `ENCRYPTION_SECRET` when the operator set one, never a value this repository ships. An
+    /// installation still on a shipped placeholder signs with a key of its own kept in Postgres
+    /// (`InstanceTokenSigningKey`), which this crate is not given: there it takes no token.
+    pub fn token_signing_key(&self) -> Option<&str> {
+        (!ou_crypto::is_encryption_secret_insecure(Some(&self.encryption_secret)))
+            .then_some(self.encryption_secret.as_str())
     }
 
     /// Refuses what cannot be done while `product` (`"Incidents"`, `"Alerts"`, `"OnCall"`,

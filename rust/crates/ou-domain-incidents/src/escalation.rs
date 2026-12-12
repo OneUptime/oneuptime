@@ -520,10 +520,13 @@ impl EscalationEngine {
             let mut users = layer.layer_users.clone();
             users.sort_by(|a, b| a.order.cmp(&b.order).then(a.id.cmp(&b.id)));
             let user_ids: Vec<String> = users.into_iter().map(|u| u.user_id).collect();
+            // Only a calendar of the schedule's own project: another project's holidays are
+            // not this schedule's to keep, nor to show.
             let holidays = if let Some(cal_id) = layer.holiday_calendar_id.as_deref() {
                 self.oncall_store
                     .get_holiday_calendar(cal_id)
                     .await?
+                    .filter(|c| c.project_id.eq_ignore_ascii_case(&schedule.project_id))
                     .map(|c| c.holidays)
                     .unwrap_or_default()
             } else {

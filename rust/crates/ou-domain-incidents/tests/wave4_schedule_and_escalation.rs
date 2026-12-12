@@ -1270,20 +1270,9 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(last_fd["fireDrill"]["monitorId"], MON_1);
 
-    // DTMF gather-input (`1` ack, `2` pass-on, `9` invalid) & web pages.
-    let (st, dtmf_bad) = send_json(
-        &app,
-        Method::POST,
-        &format!("/user-notification-log-timeline/call/gather-input/{tp_item_id}"),
-        None,
-        Some(json!({ "Digits": "9" })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert!(dtmf_bad
-        .as_str()
-        .is_some_and(|s| s.contains("Invalid input")));
-    let (st, dtmf_ack) = send_json(
+    // A key press without a call token, and a link press without the page's token, change
+    // nothing; the pages they open draw no button.
+    let (st, dtmf) = send_json(
         &app,
         Method::POST,
         &format!("/user-notification-log-timeline/call/gather-input/{tp_item_id}"),
@@ -1291,37 +1280,31 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         Some(json!({ "Digits": "1" })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert!(dtmf_ack
-        .as_str()
-        .is_some_and(|s| s.contains("acknowledged")));
-    let (st, _) = send_json(
-        &app,
-        Method::GET,
-        &format!("/user-notification-log-timeline/acknowledge-page/{tp_item_id}"),
-        None,
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        &format!("/user-notification-log-timeline/acknowledge/{tp_item_id}"),
-        None,
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    let (st, _) = send_json(
-        &app,
-        Method::GET,
-        &format!("/user-notification-log-timeline/pass-on-page/{tp_item_id}"),
-        None,
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(dtmf["message"], "Invalid token");
+    for page in ["acknowledge-page", "pass-on-page"] {
+        let (st, html) = send_json(
+            &app,
+            Method::GET,
+            &format!("/user-notification-log-timeline/{page}/{tp_item_id}"),
+            None,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert!(html.as_str().is_some_and(|s| !s.contains("<form")));
+    }
+    for press in ["acknowledge", "pass-on"] {
+        let (st, _) = send_json(
+            &app,
+            Method::POST,
+            &format!("/user-notification-log-timeline/{press}/{tp_item_id}"),
+            None,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{press}");
+    }
 
     // 9. Paging ladder apply-default & apply (rejects API key!).
     let (st, ladder) = send_json(

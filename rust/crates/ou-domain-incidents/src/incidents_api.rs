@@ -1466,6 +1466,11 @@ async fn generate_episode_postmortem_from_ai(
         .await?
         .filter(|e| e.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Episode not found".to_string()))?;
+    // A private episode the caller may not see is not found (`IncidentEpisodePrivacyFilter`).
+    let teams = caller_teams(&state, &props, &project_id).await;
+    if !can_access_related_record(&episode.privacy, &project_id, &props, &teams) {
+        return Err(DomainError::NotFound("Episode not found".to_string()));
+    }
 
     assert_project_ai_enabled(&state, &project_id).await?;
     let template = body_map.get("template").and_then(Value::as_str);
@@ -1506,6 +1511,10 @@ async fn get_episode_public_note_reach(
         .await?
         .filter(|e| e.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Episode not found.".to_string()))?;
+    let teams = caller_teams(&state, &props, &project_id).await;
+    if !can_access_related_record(&episode.privacy, &project_id, &props, &teams) {
+        return Err(DomainError::NotFound("Episode not found.".to_string()));
+    }
 
     let pages = state.incidents_store.list_status_pages(&project_id).await?;
     let mut visible_pages = 0usize;
@@ -1696,11 +1705,17 @@ async fn add_records_to_episode(
         .create_access
         .assert_held(&props, &project_id, "create")?;
 
+    // The episode is read with the caller's props: a private one they may not see is not
+    // there for them (`IncidentEpisodePrivacyFilter`).
+    let teams = caller_teams(&state, &props, &project_id).await;
     state
         .incidents_store
         .get_episode(kind, &episode_id)
         .await?
-        .filter(|e| e.project_id.eq_ignore_ascii_case(&project_id))
+        .filter(|e| {
+            e.project_id.eq_ignore_ascii_case(&project_id)
+                && can_access_related_record(&e.privacy, &project_id, &props, &teams)
+        })
         .ok_or_else(|| {
             DomainError::BadData(format!(
                 "The episode to add the {} to does not exist in this project, or you do not have access to it.",
@@ -1715,7 +1730,6 @@ async fn add_records_to_episode(
         .into_iter()
         .map(|m| m.record_id.to_lowercase())
         .collect();
-    let teams = caller_teams(&state, &props, &project_id).await;
 
     let mut added = Vec::new();
     let mut already_in_episode = Vec::new();
@@ -1891,8 +1905,7 @@ async fn get_note_attachment_common(
 
     // The note is read as its service reads it (`applyIncidentRelatedRecordPrivacyFilter`,
     // `applyAlertRelatedRecordPrivacyFilter`, `applyIncidentEpisodeRelatedRecordPrivacyFilter`):
-    // a note of a parent the caller may not see, or of one that is gone, is not found. An
-    // episode keeps no privacy here, so one that exists is read as a public record.
+    // a note of a parent the caller may not see, or of one that is gone, is not found.
     let teams = caller_teams(&state, &props, &project_id).await;
     let parent = match parent_kind {
         NoteParent::Incident => state
@@ -1909,7 +1922,7 @@ async fn get_note_attachment_common(
             .incidents_store
             .get_episode(EpisodeKind::Incident, &note.parent_id)
             .await?
-            .map(|_| PrivacyScope::default()),
+            .map(|episode| episode.privacy),
     };
     if !reaches_child_of(parent.as_ref(), &project_id, &props, &teams) {
         return Err(DomainError::NotFound("Attachment not found".to_string()));

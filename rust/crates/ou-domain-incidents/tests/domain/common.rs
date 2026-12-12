@@ -172,6 +172,7 @@ pub fn episode(id: &str, kind: EpisodeKind, created_at: DateTime<Utc>) -> Episod
         resolved_at: None,
         reopen_timestamps: Vec::new(),
         is_flapping: false,
+        privacy: PrivacyScope::default(),
     }
 }
 
