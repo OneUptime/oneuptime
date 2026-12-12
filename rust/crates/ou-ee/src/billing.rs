@@ -1,0 +1,902 @@
+//! Stripe billing provider, raw-body constant-time HMAC-SHA256 webhook verification,
+//! metered usage reporting, retry ladders, billing HTTP routes, and worker job catalog (`#13753`).
+
+use async_trait::async_trait;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::Utc;
+use hmac::{Hmac, Mac};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+use subtle::ConstantTimeEq;
+use thiserror::Error;
+
+/// Pinned Stripe API version (`Stripe-Version` header).
+pub const PINNED_STRIPE_VERSION: &str = "2022-08-01";
+
+/// HTTP request timeout for Stripe API calls (`20` seconds).
+pub const STRIPE_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Maximum network retries for mutating Stripe calls (with per-attempt idempotency key).
+pub const STRIPE_MAX_NETWORK_RETRIES: usize = 2;
+
+/// Maximum 429 rate-limit retries on Stripe reads (`4` retries, max wait `8s`).
+pub const STRIPE_READ_429_MAX_RETRIES: usize = 4;
+
+/// Maximum backoff wait on 429 rate-limit retries (`8` seconds).
+pub const STRIPE_READ_429_MAX_WAIT: Duration = Duration::from_secs(8);
+
+/// Retry backoff ladder for subscription cancellation calls (`[1s, 3s]`).
+pub const STRIPE_CANCEL_RETRY_DELAYS: &[Duration] =
+    &[Duration::from_secs(1), Duration::from_secs(3)];
+
+/// Maximum allowed trial extension length (`730` days).
+pub const MAX_TRIAL_LENGTH_IN_DAYS: u32 = 730;
+
+/// Stripe webhook timestamp replay tolerance (`300` seconds = 5 minutes).
+pub const STRIPE_WEBHOOK_TOLERANCE_SECS: i64 = 300;
+
+/// Default footer placed on Stripe customer invoices.
+pub const DEFAULT_STRIPE_INVOICE_FOOTER: &str =
+    "Thank you for using OneUptime. For billing questions, contact billing@oneuptime.com.";
+
+/// Retired licensed metered price IDs that must be stripped without proration.
+pub const RETIRED_LICENSED_METERED_PRICE_IDS: &[&str] = &[
+    "price_retired_telemetry_v1",
+    "price_retired_active_monitors_v1",
+];
+
+/// All 7 Enterprise Billing worker jobs (5 cron + 2 event-queued).
+pub const BILLING_WORKER_JOBS: &[(&str, &str)] = &[
+    ("MeteredPlan:ReportTelemetryMeteredPlan", "cron"),
+    ("PaymentProvider:CheckSubscriptionStatus", "cron"),
+    ("PaymentProvider:PopulatePlanNameInProject", "cron"),
+    ("PaymentProvider:UpdateTeamMembersIfNull", "cron"),
+    (
+        "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue",
+        "cron",
+    ),
+    ("SyncTeamMemberSeats", "event"),
+    ("ReportActiveMonitorUsage", "event"),
+];
+
+/// Billing error taxonomy.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum BillingError {
+    /// Billing is disabled on this installation (`IsBillingEnabled == false`).
+    #[error("billing is disabled")]
+    Disabled,
+    /// Invalid configuration or input parameters.
+    #[error("invalid billing input: {0}")]
+    InvalidInput(String),
+    /// Webhook signature verification failed or timestamp outside tolerance.
+    #[error("invalid webhook signature: {0}")]
+    InvalidWebhookSignature(String),
+    /// Invoice payment requires customer SCA authentication (`3DS` / `requires_action`).
+    #[error("invoice requires customer authentication: {payment_intent_client_secret:?}")]
+    RequiresAction {
+        /// Optional Stripe PaymentIntent client secret for customer SCA completion.
+        payment_intent_client_secret: Option<String>,
+    },
+    /// Upstream Stripe HTTP error.
+    #[error("stripe api error (status {status}): {message}")]
+    StripeApi {
+        /// HTTP status code (0 for transport error).
+        status: u16,
+        /// Error detail.
+        message: String,
+    },
+}
+
+// ============================================================================
+// Constant-Time Raw-Body Stripe Webhook Signature Verification
+// ============================================================================
+
+/// Verifies a Stripe `stripe-signature` header (`t=<ts>,v1=<hex>[,v1=<hex>...]`)
+/// against `raw_body` and `webhook_secret` in constant time with 5-minute replay tolerance.
+pub fn verify_stripe_webhook_signature(
+    raw_body: &[u8],
+    sig_header: &str,
+    webhook_secret: &str,
+    now_unix_secs: i64,
+) -> Result<i64, BillingError> {
+    if webhook_secret.trim().is_empty() {
+        return Err(BillingError::InvalidWebhookSignature(
+            "webhook secret is not configured".to_string(),
+        ));
+    }
+    let mut timestamp: Option<i64> = None;
+    let mut v1_sigs: Vec<&str> = Vec::new();
+    for part in sig_header.split(',') {
+        let trimmed = part.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            match k.trim() {
+                "t" => {
+                    timestamp = v.trim().parse::<i64>().ok();
+                }
+                "v1" if !v.trim().is_empty() => {
+                    v1_sigs.push(v.trim());
+                }
+                _ => {}
+            }
+        }
+    }
+    let ts = timestamp.ok_or_else(|| {
+        BillingError::InvalidWebhookSignature("missing timestamp in stripe-signature".to_string())
+    })?;
+    if v1_sigs.is_empty() {
+        return Err(BillingError::InvalidWebhookSignature(
+            "missing v1 signature in stripe-signature".to_string(),
+        ));
+    }
+    if (now_unix_secs - ts).abs() > STRIPE_WEBHOOK_TOLERANCE_SECS {
+        return Err(BillingError::InvalidWebhookSignature(
+            "webhook timestamp outside 5-minute tolerance".to_string(),
+        ));
+    }
+
+    let mut mac = Hmac::<Sha256>::new_from_slice(webhook_secret.as_bytes())
+        .map_err(|e| BillingError::InvalidWebhookSignature(format!("HMAC init error: {e}")))?;
+    mac.update(ts.to_string().as_bytes());
+    mac.update(b".");
+    mac.update(raw_body);
+    let expected = mac.finalize().into_bytes();
+
+    for candidate_hex in v1_sigs {
+        if let Ok(decoded) = hex::decode(candidate_hex) {
+            if decoded.len() == expected.len() && bool::from(decoded.ct_eq(expected.as_slice())) {
+                return Ok(ts);
+            }
+        }
+    }
+    Err(BillingError::InvalidWebhookSignature(
+        "no matching v1 signature".to_string(),
+    ))
+}
+
+/// Computes a valid Stripe `stripe-signature` header value (useful for webhook testing).
+pub fn sign_stripe_webhook_payload(
+    raw_body: &[u8],
+    webhook_secret: &str,
+    timestamp: i64,
+) -> Result<String, BillingError> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(webhook_secret.as_bytes())
+        .map_err(|e| BillingError::InvalidWebhookSignature(format!("HMAC init error: {e}")))?;
+    mac.update(timestamp.to_string().as_bytes());
+    mac.update(b".");
+    mac.update(raw_body);
+    let sig_hex = hex::encode(mac.finalize().into_bytes());
+    Ok(format!("t={timestamp},v1={sig_hex}"))
+}
+
+// ============================================================================
+// BillingProvider Trait & Concrete StripeBillingProvider
+// ============================================================================
+
+/// Subscription item descriptor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionItemSpec {
+    /// Stripe subscription item ID (`si_...`).
+    pub item_id: String,
+    /// Stripe price ID (`price_...`).
+    pub price_id: String,
+    /// Current seat/unit quantity (None for metered items).
+    pub quantity: Option<u64>,
+}
+
+/// Subscription snapshot returned by `BillingProvider`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BillingSubscription {
+    /// Stripe subscription ID (`sub_...`).
+    pub id: String,
+    /// Customer ID (`cus_...`).
+    pub customer_id: String,
+    /// Subscription status (`active`, `trialing`, `past_due`, `canceled`, etc.).
+    pub status: String,
+    /// Active subscription items.
+    pub items: Vec<SubscriptionItemSpec>,
+    /// Trial end epoch seconds if trialing.
+    pub trial_end: Option<i64>,
+}
+
+/// Result of paying a Stripe invoice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvoicePaymentResult {
+    /// Invoice ID (`in_...`).
+    pub invoice_id: String,
+    /// Final invoice status (`paid`, `open`, etc.).
+    pub status: String,
+}
+
+/// Parsed Stripe webhook event dispatched to billing hooks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StripeWebhookEvent {
+    /// Event ID (`evt_...`).
+    pub id: String,
+    /// Event type (e.g. `payment_method.attached`, `customer.subscription.updated`).
+    #[serde(rename = "type")]
+    pub event_type: String,
+    /// Raw event payload object.
+    #[serde(default)]
+    pub data: serde_json::Value,
+}
+
+/// Enterprise BillingProvider contract mirroring `ee/Server/Billing/`.
+#[async_trait]
+pub trait BillingProvider: Send + Sync + fmt::Debug {
+    /// Creates a customer with `DEFAULT_STRIPE_INVOICE_FOOTER`.
+    async fn create_customer(&self, email: &str, name: &str) -> Result<String, BillingError>;
+
+    /// Subscribes `customer_id` to `plan_price_id` with `quantity` seats and optional trial days.
+    async fn subscribe_to_plan(
+        &self,
+        customer_id: &str,
+        plan_price_id: &str,
+        quantity: u64,
+        trial_days: Option<u32>,
+    ) -> Result<BillingSubscription, BillingError>;
+
+    /// Subscribes `customer_id` to a metered price plan.
+    async fn subscribe_to_metered_plan(
+        &self,
+        customer_id: &str,
+        metered_price_id: &str,
+    ) -> Result<BillingSubscription, BillingError>;
+
+    /// Changes plan on `subscription_id`, stripping any `RETIRED_LICENSED_METERED_PRICE_IDS`
+    /// without proration.
+    async fn change_plan(
+        &self,
+        subscription_id: &str,
+        current_items: &[SubscriptionItemSpec],
+        new_plan_price_id: &str,
+    ) -> Result<BillingSubscription, BillingError>;
+
+    /// Changes quantity ONLY on the item whose `price_id == plan_price_id`
+    /// (protects negotiated custom deals from accidental quantity overrides).
+    async fn change_quantity(
+        &self,
+        subscription_id: &str,
+        current_items: &[SubscriptionItemSpec],
+        plan_price_id: &str,
+        quantity: u64,
+    ) -> Result<bool, BillingError>;
+
+    /// Reports metered usage using `billing_report_id` as the Stripe `Idempotency-Key`.
+    async fn add_or_update_metered_pricing(
+        &self,
+        subscription_item_id: &str,
+        quantity: u64,
+        billing_report_id: &str,
+    ) -> Result<(), BillingError>;
+
+    /// Pays an invoice, mapping `invoice_payment_intent_requires_action` /
+    /// `authentication_required` into `BillingError::RequiresAction`.
+    async fn pay_invoice(&self, invoice_id: &str) -> Result<InvoicePaymentResult, BillingError>;
+
+    /// Extends trial capped at `MAX_TRIAL_LENGTH_IN_DAYS = 730`.
+    async fn extend_trial(
+        &self,
+        subscription_id: &str,
+        trial_days: u32,
+        now_unix_secs: i64,
+    ) -> Result<i64, BillingError>;
+
+    /// Cancels a subscription with the `[1s, 3s]` retry ladder.
+    async fn cancel_subscription(&self, subscription_id: &str) -> Result<(), BillingError>;
+
+    /// Returns a customer's account balance in minor currency units.
+    async fn get_customer_balance(&self, customer_id: &str) -> Result<i64, BillingError>;
+}
+
+/// Real HTTP Stripe Billing client with pinned `Stripe-Version: 2022-08-01`,
+/// 20s timeout, network retries, 429 retry ladder, and cancel retries.
+#[derive(Debug, Clone)]
+pub struct StripeBillingProvider {
+    api_base: String,
+    secret_key: String,
+    client: reqwest::Client,
+    retry_scale_ms: u64,
+}
+
+impl StripeBillingProvider {
+    /// Creates a new `StripeBillingProvider` (defaults to `https://api.stripe.com/v1`).
+    pub fn new(
+        secret_key: impl Into<String>,
+        api_base: Option<String>,
+    ) -> Result<Self, BillingError> {
+        let client = reqwest::Client::builder()
+            .timeout(STRIPE_HTTP_TIMEOUT)
+            .build()
+            .map_err(|e| BillingError::StripeApi {
+                status: 0,
+                message: e.to_string(),
+            })?;
+        Ok(Self {
+            api_base: api_base.unwrap_or_else(|| "https://api.stripe.com/v1".to_string()),
+            secret_key: secret_key.into(),
+            client,
+            retry_scale_ms: 1000,
+        })
+    }
+
+    /// Overrides backoff unit duration (in ms) for deterministic fast tests without altering retry counts.
+    pub fn with_retry_scale_ms(mut self, scale_ms: u64) -> Self {
+        self.retry_scale_ms = scale_ms;
+        self
+    }
+
+    async fn get_with_429_retry(&self, path: &str) -> Result<serde_json::Value, BillingError> {
+        let url = format!("{}{path}", self.api_base);
+        for attempt in 0..=STRIPE_READ_429_MAX_RETRIES {
+            let resp = self
+                .client
+                .get(&url)
+                .bearer_auth(&self.secret_key)
+                .header("Stripe-Version", PINNED_STRIPE_VERSION)
+                .send()
+                .await
+                .map_err(|e| BillingError::StripeApi {
+                    status: 0,
+                    message: e.to_string(),
+                })?;
+            let status = resp.status();
+            if status.as_u16() == 429 && attempt < STRIPE_READ_429_MAX_RETRIES {
+                let retry_after_secs = resp
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(1 << attempt);
+                let wait_ms = (retry_after_secs.saturating_mul(self.retry_scale_ms))
+                    .min(STRIPE_READ_429_MAX_WAIT.as_millis() as u64);
+                tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                continue;
+            }
+            let body_text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(BillingError::StripeApi {
+                    status: status.as_u16(),
+                    message: body_text,
+                });
+            }
+            return serde_json::from_str(&body_text).map_err(|e| BillingError::StripeApi {
+                status: status.as_u16(),
+                message: format!("invalid JSON: {e}"),
+            });
+        }
+        Err(BillingError::StripeApi {
+            status: 429,
+            message: "stripe read 429 retries exhausted".to_string(),
+        })
+    }
+
+    async fn post_form_with_retries(
+        &self,
+        path: &str,
+        form: &[(&str, String)],
+        idempotency_key: Option<&str>,
+        max_retries: usize,
+    ) -> Result<serde_json::Value, BillingError> {
+        let url = format!("{}{path}", self.api_base);
+        let mut last_err = BillingError::StripeApi {
+            status: 0,
+            message: "unknown stripe error".to_string(),
+        };
+        for attempt in 0..=max_retries {
+            let mut req = self
+                .client
+                .post(&url)
+                .bearer_auth(&self.secret_key)
+                .header("Stripe-Version", PINNED_STRIPE_VERSION)
+                .form(form);
+            if let Some(idem) = idempotency_key {
+                req = req.header("Idempotency-Key", idem);
+            }
+            match req.send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let body_text = resp.text().await.unwrap_or_default();
+                    if status.is_success() {
+                        return serde_json::from_str(&body_text).map_err(|e| {
+                            BillingError::StripeApi {
+                                status: status.as_u16(),
+                                message: format!("invalid JSON: {e}"),
+                            }
+                        });
+                    }
+                    // Map SCA invoice payment errors immediately without retrying
+                    if let Ok(err_json) = serde_json::from_str::<serde_json::Value>(&body_text) {
+                        let code = err_json["error"]["code"].as_str().unwrap_or("");
+                        if matches!(
+                            code,
+                            "invoice_payment_intent_requires_action" | "authentication_required"
+                        ) {
+                            let client_secret = err_json["error"]["payment_intent"]
+                                ["client_secret"]
+                                .as_str()
+                                .map(ToString::to_string);
+                            return Err(BillingError::RequiresAction {
+                                payment_intent_client_secret: client_secret,
+                            });
+                        }
+                    }
+                    last_err = BillingError::StripeApi {
+                        status: status.as_u16(),
+                        message: body_text,
+                    };
+                    if status.is_server_error() && attempt < max_retries {
+                        tokio::time::sleep(Duration::from_millis(
+                            self.retry_scale_ms.saturating_mul((attempt + 1) as u64),
+                        ))
+                        .await;
+                        continue;
+                    }
+                    return Err(last_err);
+                }
+                Err(e) => {
+                    last_err = BillingError::StripeApi {
+                        status: 0,
+                        message: e.to_string(),
+                    };
+                    if attempt < max_retries {
+                        tokio::time::sleep(Duration::from_millis(
+                            self.retry_scale_ms.saturating_mul((attempt + 1) as u64),
+                        ))
+                        .await;
+                        continue;
+                    }
+                    return Err(last_err);
+                }
+            }
+        }
+        Err(last_err)
+    }
+}
+
+#[async_trait]
+impl BillingProvider for StripeBillingProvider {
+    async fn create_customer(&self, email: &str, name: &str) -> Result<String, BillingError> {
+        let form = [
+            ("email", email.to_string()),
+            ("name", name.to_string()),
+            (
+                "invoice_settings[footer]",
+                DEFAULT_STRIPE_INVOICE_FOOTER.to_string(),
+            ),
+        ];
+        let val = self
+            .post_form_with_retries("/customers", &form, None, STRIPE_MAX_NETWORK_RETRIES)
+            .await?;
+        val["id"]
+            .as_str()
+            .map(ToString::to_string)
+            .ok_or_else(|| BillingError::StripeApi {
+                status: 200,
+                message: "Stripe createCustomer missing id".to_string(),
+            })
+    }
+
+    async fn subscribe_to_plan(
+        &self,
+        customer_id: &str,
+        plan_price_id: &str,
+        quantity: u64,
+        trial_days: Option<u32>,
+    ) -> Result<BillingSubscription, BillingError> {
+        let mut form = vec![
+            ("customer", customer_id.to_string()),
+            ("items[0][price]", plan_price_id.to_string()),
+            ("items[0][quantity]", quantity.max(1).to_string()),
+        ];
+        if let Some(days) = trial_days {
+            form.push((
+                "trial_period_days",
+                days.min(MAX_TRIAL_LENGTH_IN_DAYS).to_string(),
+            ));
+        }
+        let val = self
+            .post_form_with_retries("/subscriptions", &form, None, STRIPE_MAX_NETWORK_RETRIES)
+            .await?;
+        Ok(parse_subscription_json(val, customer_id))
+    }
+
+    async fn subscribe_to_metered_plan(
+        &self,
+        customer_id: &str,
+        metered_price_id: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        let form = [
+            ("customer", customer_id.to_string()),
+            ("items[0][price]", metered_price_id.to_string()),
+        ];
+        let val = self
+            .post_form_with_retries("/subscriptions", &form, None, STRIPE_MAX_NETWORK_RETRIES)
+            .await?;
+        Ok(parse_subscription_json(val, customer_id))
+    }
+
+    async fn change_plan(
+        &self,
+        subscription_id: &str,
+        current_items: &[SubscriptionItemSpec],
+        new_plan_price_id: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        // Strip retired licensed metered price IDs without proration first.
+        let mut form: Vec<(&str, String)> = Vec::new();
+        let mut idx = 0usize;
+        let mut replaced_primary = false;
+        for item in current_items {
+            if RETIRED_LICENSED_METERED_PRICE_IDS.contains(&item.price_id.as_str()) {
+                form.push((leak_item_key(idx, "id"), item.item_id.clone()));
+                form.push((leak_item_key(idx, "deleted"), "true".to_string()));
+                form.push(("proration_behavior", "none".to_string()));
+                idx += 1;
+            } else if !replaced_primary {
+                form.push((leak_item_key(idx, "id"), item.item_id.clone()));
+                form.push((leak_item_key(idx, "price"), new_plan_price_id.to_string()));
+                replaced_primary = true;
+                idx += 1;
+            }
+        }
+        if !replaced_primary {
+            form.push(("items[0][price]", new_plan_price_id.to_string()));
+        }
+        let path = format!("/subscriptions/{subscription_id}");
+        let val = self
+            .post_form_with_retries(&path, &form, None, STRIPE_MAX_NETWORK_RETRIES)
+            .await?;
+        Ok(parse_subscription_json(val, ""))
+    }
+
+    async fn change_quantity(
+        &self,
+        subscription_id: &str,
+        current_items: &[SubscriptionItemSpec],
+        plan_price_id: &str,
+        quantity: u64,
+    ) -> Result<bool, BillingError> {
+        // Protect negotiated deals: ONLY update item whose price matches `plan_price_id`.
+        let Some(target) = current_items.iter().find(|i| i.price_id == plan_price_id) else {
+            return Ok(false);
+        };
+        let path = format!("/subscriptions/{subscription_id}");
+        let form = [
+            ("items[0][id]", target.item_id.clone()),
+            ("items[0][quantity]", quantity.max(1).to_string()),
+        ];
+        let _ = self
+            .post_form_with_retries(&path, &form, None, STRIPE_MAX_NETWORK_RETRIES)
+            .await?;
+        Ok(true)
+    }
+
+    async fn add_or_update_metered_pricing(
+        &self,
+        subscription_item_id: &str,
+        quantity: u64,
+        billing_report_id: &str,
+    ) -> Result<(), BillingError> {
+        if billing_report_id.trim().is_empty() {
+            return Err(BillingError::InvalidInput(
+                "billing_report_id is required as idempotency key".to_string(),
+            ));
+        }
+        let path = format!("/subscription_items/{subscription_item_id}/usage_records");
+        let form = [
+            ("quantity", quantity.to_string()),
+            ("action", "set".to_string()),
+        ];
+        let _ = self
+            .post_form_with_retries(
+                &path,
+                &form,
+                Some(billing_report_id),
+                STRIPE_MAX_NETWORK_RETRIES,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn pay_invoice(&self, invoice_id: &str) -> Result<InvoicePaymentResult, BillingError> {
+        let path = format!("/invoices/{invoice_id}/pay");
+        let val = self
+            .post_form_with_retries(&path, &[], None, STRIPE_MAX_NETWORK_RETRIES)
+            .await?;
+        Ok(InvoicePaymentResult {
+            invoice_id: val["id"].as_str().unwrap_or(invoice_id).to_string(),
+            status: val["status"].as_str().unwrap_or("paid").to_string(),
+        })
+    }
+
+    async fn extend_trial(
+        &self,
+        subscription_id: &str,
+        trial_days: u32,
+        now_unix_secs: i64,
+    ) -> Result<i64, BillingError> {
+        let clamped = trial_days.min(MAX_TRIAL_LENGTH_IN_DAYS) as i64;
+        let trial_end = now_unix_secs.saturating_add(clamped.saturating_mul(86_400));
+        let path = format!("/subscriptions/{subscription_id}");
+        let form = [("trial_end", trial_end.to_string())];
+        let _ = self
+            .post_form_with_retries(&path, &form, None, STRIPE_MAX_NETWORK_RETRIES)
+            .await?;
+        Ok(trial_end)
+    }
+
+    async fn cancel_subscription(&self, subscription_id: &str) -> Result<(), BillingError> {
+        let url = format!("{}/subscriptions/{subscription_id}", self.api_base);
+        let mut last_err = BillingError::StripeApi {
+            status: 0,
+            message: "cancel failed".to_string(),
+        };
+        for attempt in 0..=STRIPE_CANCEL_RETRY_DELAYS.len() {
+            match self
+                .client
+                .delete(&url)
+                .bearer_auth(&self.secret_key)
+                .header("Stripe-Version", PINNED_STRIPE_VERSION)
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => return Ok(()),
+                Ok(resp) => {
+                    let code = resp.status().as_u16();
+                    let msg = resp.text().await.unwrap_or_default();
+                    last_err = BillingError::StripeApi {
+                        status: code,
+                        message: msg,
+                    };
+                }
+                Err(e) => {
+                    last_err = BillingError::StripeApi {
+                        status: 0,
+                        message: e.to_string(),
+                    };
+                }
+            }
+            if let Some(&delay) = STRIPE_CANCEL_RETRY_DELAYS.get(attempt) {
+                let scaled =
+                    Duration::from_millis((delay.as_secs()).saturating_mul(self.retry_scale_ms));
+                tokio::time::sleep(scaled).await;
+            }
+        }
+        Err(last_err)
+    }
+
+    async fn get_customer_balance(&self, customer_id: &str) -> Result<i64, BillingError> {
+        let path = format!("/customers/{customer_id}");
+        let val = self.get_with_429_retry(&path).await?;
+        Ok(val["balance"].as_i64().unwrap_or(0))
+    }
+}
+
+fn leak_item_key(idx: usize, field: &str) -> &'static str {
+    match (idx, field) {
+        (0, "id") => "items[0][id]",
+        (0, "price") => "items[0][price]",
+        (0, "deleted") => "items[0][deleted]",
+        (1, "id") => "items[1][id]",
+        (1, "price") => "items[1][price]",
+        (1, "deleted") => "items[1][deleted]",
+        (2, "id") => "items[2][id]",
+        (2, "price") => "items[2][price]",
+        (2, "deleted") => "items[2][deleted]",
+        _ => "items[3][id]",
+    }
+}
+
+fn parse_subscription_json(val: serde_json::Value, fallback_customer: &str) -> BillingSubscription {
+    let items = val["items"]["data"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|it| SubscriptionItemSpec {
+                    item_id: it["id"].as_str().unwrap_or_default().to_string(),
+                    price_id: it["price"]["id"].as_str().unwrap_or_default().to_string(),
+                    quantity: it["quantity"].as_u64(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    BillingSubscription {
+        id: val["id"].as_str().unwrap_or_default().to_string(),
+        customer_id: val["customer"]
+            .as_str()
+            .unwrap_or(fallback_customer)
+            .to_string(),
+        status: val["status"].as_str().unwrap_or("active").to_string(),
+        items,
+        trial_end: val["trial_end"].as_i64(),
+    }
+}
+
+// ============================================================================
+// Billing Axum Router (Per-Route Auth, Enabled Only When IsBillingEnabled)
+// ============================================================================
+
+/// Shared runtime state for Billing HTTP routes.
+pub struct BillingApiState {
+    /// Whether SaaS billing is enabled (`IsBillingEnabled`).
+    pub is_billing_enabled: bool,
+    /// Stripe webhook signing secret (`BILLING_WEBHOOK_SECRET`).
+    pub webhook_secret: String,
+    /// Billing provider implementation.
+    pub provider: Arc<dyn BillingProvider>,
+    /// Project pay-as-you-go eligibility map (`project_id -> is_allowed`).
+    pub payg_allowed: RwLock<HashMap<String, bool>>,
+    /// Project-to-customer mapping (`project_id -> stripe_customer_id`).
+    pub project_customers: RwLock<HashMap<String, String>>,
+    /// Recorded webhook events processed (for payment method cache refresh & subscription sync).
+    pub handled_events: RwLock<Vec<String>>,
+}
+
+impl fmt::Debug for BillingApiState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BillingApiState")
+            .field("is_billing_enabled", &self.is_billing_enabled)
+            .finish()
+    }
+}
+
+/// Builds the Billing Axum router mounted under `/api` (per-route auth only, never blanket layer).
+pub fn build_billing_router(state: Arc<BillingApiState>) -> Router {
+    Router::new()
+        .route("/billing/webhook", post(billing_webhook_handler))
+        .route(
+            "/billing/pay-as-you-go-status",
+            get(pay_as_you_go_status_handler),
+        )
+        .route("/billing/customer-balance", get(customer_balance_handler))
+        .with_state(state)
+}
+
+async fn billing_webhook_handler(
+    State(state): State<Arc<BillingApiState>>,
+    headers: HeaderMap,
+    raw_body: Bytes,
+) -> Response {
+    if !state.is_billing_enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(sig) = headers
+        .get("stripe-signature")
+        .and_then(|v| v.to_str().ok())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "Missing stripe-signature header"})),
+        )
+            .into_response();
+    };
+    if let Err(err) = verify_stripe_webhook_signature(
+        &raw_body,
+        sig,
+        &state.webhook_secret,
+        Utc::now().timestamp(),
+    ) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": err.to_string()})),
+        )
+            .into_response();
+    }
+    let Ok(event) = serde_json::from_slice::<StripeWebhookEvent>(&raw_body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "Invalid webhook event JSON"})),
+        )
+            .into_response();
+    };
+    match event.event_type.as_str() {
+        "payment_method.attached"
+        | "payment_method.detached"
+        | "customer.subscription.updated"
+        | "customer.subscription.deleted"
+        | "invoice.payment_succeeded"
+        | "invoice.payment_failed" => {
+            state
+                .handled_events
+                .write()
+                .push(format!("{}:{}", event.event_type, event.id));
+        }
+        _ => {}
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "received": true })),
+    )
+        .into_response()
+}
+
+async fn pay_as_you_go_status_handler(
+    State(state): State<Arc<BillingApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.is_billing_enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let is_master = headers
+        .get("x-master-admin")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == "true");
+    let project_id = headers
+        .get("projectid")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let has_user = headers.contains_key("x-user-id");
+    if !is_master && !has_user {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(pid) = project_id else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "projectid header is required"})),
+        )
+            .into_response();
+    };
+    let is_allowed = state.payg_allowed.read().get(pid).copied().unwrap_or(false);
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "isAllowed": is_allowed })),
+    )
+        .into_response()
+}
+
+async fn customer_balance_handler(
+    State(state): State<Arc<BillingApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.is_billing_enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let is_master = headers
+        .get("x-master-admin")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == "true");
+    let has_balance_perm = headers
+        .get("x-project-permissions")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|p| p.split(',').any(|tok| tok.trim() == "ReadProjectBilling"));
+    if !is_master && !has_balance_perm {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(pid) = headers
+        .get("projectid")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let customer_id = state.project_customers.read().get(pid).cloned();
+    let Some(cid) = customer_id else {
+        return (StatusCode::OK, Json(serde_json::json!({ "balance": 0 }))).into_response();
+    };
+    match state.provider.get_customer_balance(&cid).await {
+        Ok(balance) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "balance": balance })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}

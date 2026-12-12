@@ -1,0 +1,1358 @@
+//! Enterprise governance modules: stealth branding settings & magic-byte image validation,
+//! audit log recording & keyset-ordered export with settle lag & backoff, team compliance
+//! cross-tenant isolation, session-length preview, help & support links, backup management,
+//! custom notification channels, and admin instance health console (`#13755`).
+
+use crate::license::{EnterpriseFeature, LicenseProvider};
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine as _;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_cache::DistributedLock;
+use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+use subtle::ConstantTimeEq;
+use thiserror::Error;
+use uuid::Uuid;
+
+/// Maximum decoded byte size for branding logo / darkLogo (`512 KiB`).
+pub const BRANDING_LOGO_MAX_BYTES: usize = 512 * 1024;
+
+/// Maximum decoded byte size for branding favicon (`128 KiB`).
+pub const BRANDING_FAVICON_MAX_BYTES: usize = 128 * 1024;
+
+/// Audit log export settle lag (`60` seconds — never reads entries newer than 60s).
+pub const AUDIT_LOG_EXPORT_SETTLE_SECS: i64 = 60;
+
+/// Object-storage flush age threshold (`5` minutes).
+pub const AUDIT_LOG_OBJECT_FLUSH_AGE_SECS: i64 = 300;
+
+/// Admin alert threshold when an audit export has been failing continuously (`30` minutes).
+pub const AUDIT_LOG_FAILING_ALERT_MINS: i64 = 30;
+
+/// Admin alert horizon before oldest unsent entry reaches `retentionDate` (`24` hours).
+pub const AUDIT_LOG_RETENTION_ALERT_HOURS: i64 = 24;
+
+/// Strict sandbox CSP applied to every served branding image response.
+pub const BRANDING_IMAGE_CSP: &str =
+    "sandbox; script-src 'none'; object-src 'none'; frame-ancestors 'none'";
+
+/// Governance error taxonomy.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum GovernanceError {
+    /// Image data URL is malformed, oversized, unsupported, or fails SVG XSS checks.
+    #[error("invalid branding image: {0}")]
+    InvalidImage(String),
+}
+
+// ============================================================================
+// Stealth Branding Image Magic-Byte Sniffer & SVG Sanitizer
+// ============================================================================
+
+/// Supported branding image formats detected strictly by magic bytes (declared MIME ignored!).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SniffedImageKind {
+    /// PNG (`\x89PNG\r\n\x1a\n`).
+    Png,
+    /// JPEG (`\xFF\xD8\xFF`).
+    Jpeg,
+    /// GIF (`GIF87a` / `GIF89a`).
+    Gif,
+    /// WebP (`RIFF....WEBP`).
+    Webp,
+    /// SVG (sanitized XML starting with `<svg` or `<?xml`).
+    Svg,
+    /// ICO (`\x00\x00\x01\x00`, favicon only).
+    Ico,
+}
+
+impl SniffedImageKind {
+    /// Canonical MIME type emitted on responses and re-encoded data URLs.
+    pub fn mime_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+            Self::Svg => "image/svg+xml",
+            Self::Ico => "image/x-icon",
+        }
+    }
+
+    /// Returns `true` iff this format is safe to embed in outbound emails (`png`, `jpeg`, `gif` only).
+    pub fn is_email_safe(self) -> bool {
+        matches!(self, Self::Png | Self::Jpeg | Self::Gif)
+    }
+
+    /// `Content-Disposition` value (`attachment` for SVG, `inline` for raster formats).
+    pub fn content_disposition(self) -> &'static str {
+        if self == Self::Svg {
+            "attachment"
+        } else {
+            "inline"
+        }
+    }
+}
+
+/// Validated, re-encoded branding image ready for storage and serving.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedBrandingImage {
+    /// Sniffed image kind.
+    pub kind: SniffedImageKind,
+    /// Raw decoded image bytes.
+    pub bytes: Vec<u8>,
+    /// Canonical re-encoded `data:<sniffed-mime>;base64,...` URL.
+    pub canonical_data_url: String,
+}
+
+/// Sniffs image format strictly from magic bytes, ignoring any caller-declared MIME type.
+pub fn sniff_image_magic(bytes: &[u8]) -> Option<SniffedImageKind> {
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        return Some(SniffedImageKind::Png);
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some(SniffedImageKind::Jpeg);
+    }
+    if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        return Some(SniffedImageKind::Gif);
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some(SniffedImageKind::Webp);
+    }
+    if bytes.len() >= 4 && &bytes[..4] == b"\x00\x00\x01\x00" {
+        return Some(SniffedImageKind::Ico);
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("<svg") || (lower.starts_with("<?xml") && lower.contains("<svg")) {
+            return Some(SniffedImageKind::Svg);
+        }
+    }
+    None
+}
+
+/// Rejects dangerous SVG constructs: `<script>`, `on*=` event handlers, `<foreignObject>`,
+/// `javascript:` URIs, and embedded HTML (`<html`, `<iframe`, `<object`, `<embed`).
+pub fn is_safe_svg(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let lower = text.to_ascii_lowercase();
+    for forbidden in [
+        "<script",
+        "<foreignobject",
+        "<iframe",
+        "<object",
+        "<embed",
+        "<html",
+        "<body",
+        "javascript:",
+        "data:text/html",
+    ] {
+        if lower.contains(forbidden) {
+            return false;
+        }
+    }
+    // Reject inline DOM event handler attributes (`on*=`)
+    let bytes_lc = lower.as_bytes();
+    for i in 0..bytes_lc.len().saturating_sub(3) {
+        if bytes_lc[i] == b'o'
+            && bytes_lc[i + 1] == b'n'
+            && (i == 0 || bytes_lc[i - 1].is_ascii_whitespace() || bytes_lc[i - 1] == b'/')
+        {
+            let mut j = i + 2;
+            while j < bytes_lc.len() && bytes_lc[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            if j > i + 2 {
+                while j < bytes_lc.len() && bytes_lc[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if bytes_lc.get(j) == Some(&b'=') {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Decodes and validates a `data:` image URL for logo/darkLogo (`allow_ico = false`, `<= 512 KiB`)
+/// or favicon (`allow_ico = true`, `<= 128 KiB`).
+pub fn validate_branding_image_data_url(
+    data_url: &str,
+    allow_ico: bool,
+) -> Result<ValidatedBrandingImage, GovernanceError> {
+    let trimmed = data_url.trim();
+    let Some(rest) = trimmed.strip_prefix("data:") else {
+        return Err(GovernanceError::InvalidImage(
+            "expected data: URL".to_string(),
+        ));
+    };
+    let Some((meta, b64_payload)) = rest.split_once(',') else {
+        return Err(GovernanceError::InvalidImage(
+            "missing data URL comma separator".to_string(),
+        ));
+    };
+    if !meta.to_ascii_lowercase().ends_with(";base64") {
+        return Err(GovernanceError::InvalidImage(
+            "data URL must be base64-encoded".to_string(),
+        ));
+    }
+    let clean_b64: String = b64_payload.chars().filter(|c| !c.is_whitespace()).collect();
+    let decoded = BASE64_STD
+        .decode(clean_b64.as_bytes())
+        .map_err(|e| GovernanceError::InvalidImage(format!("base64 decode error: {e}")))?;
+
+    let max_bytes = if allow_ico {
+        BRANDING_FAVICON_MAX_BYTES
+    } else {
+        BRANDING_LOGO_MAX_BYTES
+    };
+    if decoded.is_empty() || decoded.len() > max_bytes {
+        return Err(GovernanceError::InvalidImage(format!(
+            "image size {} out of bounds (1..={max_bytes})",
+            decoded.len()
+        )));
+    }
+
+    let kind = sniff_image_magic(&decoded).ok_or_else(|| {
+        GovernanceError::InvalidImage("unrecognized image magic bytes".to_string())
+    })?;
+    if kind == SniffedImageKind::Ico && !allow_ico {
+        return Err(GovernanceError::InvalidImage(
+            "ICO format is only permitted for favicon".to_string(),
+        ));
+    }
+    if kind == SniffedImageKind::Svg && !is_safe_svg(&decoded) {
+        return Err(GovernanceError::InvalidImage(
+            "SVG contains forbidden active content".to_string(),
+        ));
+    }
+
+    let canonical_data_url = format!(
+        "data:{};base64,{}",
+        kind.mime_type(),
+        BASE64_STD.encode(&decoded)
+    );
+    Ok(ValidatedBrandingImage {
+        kind,
+        bytes: decoded,
+        canonical_data_url,
+    })
+}
+
+/// Stored installation branding settings.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrandingSettings {
+    /// Custom installation product name.
+    pub product_name: Option<String>,
+    /// Stored validated light logo (`data:` URL).
+    pub logo_data_url: Option<String>,
+    /// Stored validated dark logo (`data:` URL).
+    pub dark_logo_data_url: Option<String>,
+    /// Stored validated favicon (`data:` URL).
+    pub favicon_data_url: Option<String>,
+}
+
+// ============================================================================
+// Audit Log Recording & Keyset-Ordered Exporter
+// ============================================================================
+
+/// Secret column names and JSON keys always redacted from recorded audit log payloads.
+pub const AUDIT_SECRET_FIELD_NAMES: &[&str] = &[
+    "password",
+    "secret",
+    "token",
+    "apikey",
+    "api_key",
+    "privatekey",
+    "private_key",
+    "clientsecret",
+    "client_secret",
+    "accesstoken",
+    "access_token",
+    "refreshtoken",
+    "refresh_token",
+    "passphrase",
+];
+
+/// Recursively redacts secret keys from a JSON audit payload.
+pub fn redact_audit_json(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                let lc = k.to_ascii_lowercase();
+                if AUDIT_SECRET_FIELD_NAMES.iter().any(|&s| lc.contains(s)) {
+                    out.insert(
+                        k.clone(),
+                        serde_json::Value::String("[REDACTED]".to_string()),
+                    );
+                } else {
+                    out.insert(k.clone(), redact_audit_json(v));
+                }
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(arr) => {
+            serde_json::Value::Array(arr.iter().map(redact_audit_json).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// One recorded audit log entry stamped with per-row `retention_date` at write time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogEntry {
+    /// Monotonic/sortable entry identifier (`_id`).
+    pub id: String,
+    /// Optional project scope (`None` = instance-level).
+    pub project_id: Option<String>,
+    /// CRUD action (`create` / `update` / `delete`).
+    pub action: String,
+    /// Model table name.
+    pub table_name: String,
+    /// Redacted payload snapshot.
+    pub payload: serde_json::Value,
+    /// Creation timestamp (used for `(created_at, id)` keyset cursor & 60s settle lag).
+    pub created_at: DateTime<Utc>,
+    /// Per-row retention expiry stamped at write time.
+    pub retention_date: DateTime<Utc>,
+}
+
+/// Audit log export destination kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AuditExportDestinationKind {
+    /// Immediate streaming HTTP webhook.
+    Webhook,
+    /// Immediate streaming Syslog sink.
+    Syslog,
+    /// Batched S3 object storage.
+    S3,
+    /// Batched Google Cloud Storage.
+    Gcs,
+    /// Batched Azure Blob Storage.
+    AzureBlobStorage,
+}
+
+impl AuditExportDestinationKind {
+    /// Streams (`Webhook`, `Syslog`) flush immediately; object storage waits until batch full or 5m old.
+    pub fn is_stream(self) -> bool {
+        matches!(self, Self::Webhook | Self::Syslog)
+    }
+}
+
+/// Keyset cursor `(created_at, id)` for crash-safe compare-and-set audit export progression.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditExportCursor {
+    /// Creation timestamp of the last exported row.
+    pub created_at: DateTime<Utc>,
+    /// Entry ID of the last exported row.
+    pub id: String,
+}
+
+/// Configured audit export sink state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogExportConfig {
+    /// Export config ID.
+    pub id: String,
+    /// Destination type.
+    pub destination: AuditExportDestinationKind,
+    /// Maximum entries per batch.
+    pub batch_size: usize,
+    /// Current keyset cursor (never moves backwards!).
+    pub cursor: Option<AuditExportCursor>,
+    /// Cursor generation counter preventing CAS overwrite of an admin-reset cursor.
+    pub cursor_generation: u64,
+    /// Consecutive failure count (drives exponential backoff `1m -> 60m`).
+    pub consecutive_failures: u32,
+    /// When the current continuous failure streak started.
+    pub failing_since: Option<DateTime<Utc>>,
+}
+
+impl AuditLogExportConfig {
+    /// Exponential retry backoff between `1` minute and `60` minutes.
+    pub fn retry_backoff_minutes(&self) -> i64 {
+        if self.consecutive_failures == 0 {
+            return 0;
+        }
+        let exp = (self.consecutive_failures - 1).min(6);
+        (1i64 << exp).min(60)
+    }
+
+    /// Compare-and-set cursor advancement: rejects stale generation or backwards movement.
+    pub fn advance_cursor_cas(
+        &mut self,
+        expected_generation: u64,
+        next_cursor: AuditExportCursor,
+    ) -> bool {
+        if self.cursor_generation != expected_generation {
+            return false;
+        }
+        if let Some(ref current) = self.cursor {
+            if next_cursor <= *current {
+                return false;
+            }
+        }
+        self.cursor = Some(next_cursor);
+        true
+    }
+
+    /// Resets cursor (bumping `cursor_generation` so any in-flight export cannot overwrite it).
+    pub fn reset_cursor(&mut self) {
+        self.cursor = None;
+        self.cursor_generation = self.cursor_generation.saturating_add(1);
+    }
+
+    /// Returns `true` if admins should be alerted for a >= 30m continuous failure streak.
+    pub fn should_alert_failing(&self, now: DateTime<Utc>) -> bool {
+        self.failing_since
+            .is_some_and(|since| (now - since).num_minutes() >= AUDIT_LOG_FAILING_ALERT_MINS)
+    }
+
+    /// Returns `true` if `oldest_unsent` is within 24h of its `retention_date`.
+    pub fn should_alert_retention_loss(oldest_unsent: &AuditLogEntry, now: DateTime<Utc>) -> bool {
+        (oldest_unsent.retention_date - now).num_hours() <= AUDIT_LOG_RETENTION_ALERT_HOURS
+    }
+}
+
+/// Deterministic batch identifier (`X-OneUptime-Batch-Id` / object filename stem) derived from first entry ID.
+pub fn deterministic_audit_batch_id(export_id: &str, entries: &[AuditLogEntry]) -> Option<String> {
+    let first = entries.first()?;
+    let digest = Sha256::digest(format!("{export_id}:{}", first.id).as_bytes());
+    Some(format!("audit-{}-{}", first.id, hex::encode(&digest[..8])))
+}
+
+/// Selects settled entries (`created_at <= now - 60s`) strictly after `cursor` in `(created_at, id)`
+/// order, deciding whether a flush is due right now (immediately for streams; batch-full OR oldest >= 5m for object storage).
+pub fn select_exportable_audit_batch(
+    all_entries: &[AuditLogEntry],
+    cfg: &AuditLogExportConfig,
+    now: DateTime<Utc>,
+) -> Vec<AuditLogEntry> {
+    let settle_cutoff = now - ChronoDuration::seconds(AUDIT_LOG_EXPORT_SETTLE_SECS);
+    let mut eligible: Vec<AuditLogEntry> = all_entries
+        .iter()
+        .filter(|e| e.created_at <= settle_cutoff)
+        .filter(|e| {
+            cfg.cursor
+                .as_ref()
+                .is_none_or(|c| (e.created_at, e.id.as_str()) > (c.created_at, c.id.as_str()))
+        })
+        .cloned()
+        .collect();
+    eligible.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    if eligible.is_empty() {
+        return Vec::new();
+    }
+    let batch_cap = cfg.batch_size.max(1);
+    if !cfg.destination.is_stream() {
+        let oldest_age = (now - eligible[0].created_at).num_seconds();
+        if eligible.len() < batch_cap && oldest_age < AUDIT_LOG_OBJECT_FLUSH_AGE_SECS {
+            return Vec::new();
+        }
+    }
+    eligible.truncate(batch_cap);
+    eligible
+}
+
+/// Audit log recorder writing redacted, retention-stamped entries.
+#[derive(Debug, Default)]
+pub struct AuditLogRecorder {
+    entries: RwLock<Vec<AuditLogEntry>>,
+    project_retention_days: RwLock<HashMap<String, i64>>,
+}
+
+impl AuditLogRecorder {
+    /// Invalidates cached per-project retention settings.
+    pub fn invalidate_project_settings(&self, project_id: &str) {
+        self.project_retention_days.write().remove(project_id);
+    }
+
+    /// Configures retention days for `project_id`.
+    pub fn set_project_retention_days(&self, project_id: impl Into<String>, days: i64) {
+        self.project_retention_days
+            .write()
+            .insert(project_id.into(), days.max(1));
+    }
+
+    /// Records a create/update/delete audit entry with redacted secrets and stamped `retentionDate`.
+    pub fn record(
+        &self,
+        project_id: Option<String>,
+        action: &str,
+        table_name: &str,
+        payload: &serde_json::Value,
+        now: DateTime<Utc>,
+    ) -> AuditLogEntry {
+        let retention_days = project_id
+            .as_deref()
+            .and_then(|pid| self.project_retention_days.read().get(pid).copied())
+            .unwrap_or(90);
+        let entry = AuditLogEntry {
+            id: Uuid::now_v7().to_string(),
+            project_id,
+            action: action.to_string(),
+            table_name: table_name.to_string(),
+            payload: redact_audit_json(payload),
+            created_at: now,
+            retention_date: now + ChronoDuration::days(retention_days),
+        };
+        self.entries.write().push(entry.clone());
+        entry
+    }
+
+    /// Returns a snapshot of recorded entries.
+    pub fn entries(&self) -> Vec<AuditLogEntry> {
+        self.entries.read().clone()
+    }
+}
+
+/// Acquires a per-export Valkey lock and runs one export tick with deterministic batch ID and CAS cursor.
+pub async fn run_audit_export_tick<F>(
+    lock: &dyn DistributedLock,
+    cfg: &mut AuditLogExportConfig,
+    entries: &[AuditLogEntry],
+    now: DateTime<Utc>,
+    mut deliver: F,
+) -> Result<Option<String>, String>
+where
+    F: FnMut(&str, &[AuditLogEntry]) -> Result<(), String>,
+{
+    let lock_key = format!("audit-log-export:{}", cfg.id);
+    let lease = lock
+        .acquire(&lock_key, Duration::from_secs(60))
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(lease) = lease else {
+        return Ok(None);
+    };
+
+    let outcome = (|| {
+        let batch = select_exportable_audit_batch(entries, cfg, now);
+        let Some(batch_id) = deterministic_audit_batch_id(&cfg.id, &batch) else {
+            return Ok(None);
+        };
+        let expected_gen = cfg.cursor_generation;
+
+        // Retry transient delivery errors up to 3 attempts
+        let mut last_err: Option<String> = None;
+        for _attempt in 0..3 {
+            match deliver(&batch_id, &batch) {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                }
+            }
+        }
+
+        if let Some(err) = last_err {
+            cfg.consecutive_failures = cfg.consecutive_failures.saturating_add(1);
+            if cfg.failing_since.is_none() {
+                cfg.failing_since = Some(now);
+            }
+            return Err(err);
+        }
+
+        cfg.consecutive_failures = 0;
+        cfg.failing_since = None;
+        if let Some(last) = batch.last() {
+            let next_cursor = AuditExportCursor {
+                created_at: last.created_at,
+                id: last.id.clone(),
+            };
+            cfg.advance_cursor_cas(expected_gen, next_cursor);
+        }
+        Ok(Some(batch_id))
+    })();
+
+    let _ = lock.release(&lease).await;
+    outcome
+}
+
+// ============================================================================
+// Governance Shared State & Per-Route Axum Routers
+// ============================================================================
+
+/// Stored team metadata for cross-tenant TeamCompliance checks.
+#[derive(Debug, Clone)]
+pub struct TeamComplianceRecord {
+    /// Team UUID.
+    pub team_id: Uuid,
+    /// Owning project ID.
+    pub project_id: String,
+    /// Compliance rules summary.
+    pub compliant: bool,
+    /// Non-compliant member count.
+    pub non_compliant_members: usize,
+}
+
+/// Help & Support custom links configuration.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HelpAndSupportSettings {
+    /// Optional documentation link override.
+    pub docs_url: Option<String>,
+    /// Optional support portal link override.
+    pub support_url: Option<String>,
+    /// Optional contact email override.
+    pub support_email: Option<String>,
+}
+
+/// Shared state backing all remaining Enterprise governance & AdminHealth routes.
+pub struct GovernanceApiState {
+    /// Whether SaaS billing mode is enabled (`IsBillingEnabled`).
+    pub is_billing_enabled: bool,
+    /// Cached Enterprise license provider.
+    pub license: Arc<LicenseProvider>,
+    /// Internal service secret verified on `POST /custom-channel/send`.
+    pub internal_service_secret: String,
+    /// Installation branding settings.
+    pub branding: RwLock<BrandingSettings>,
+    /// Audit log recorder.
+    pub audit_recorder: Arc<AuditLogRecorder>,
+    /// Team compliance records (`team_id -> record`).
+    pub teams: RwLock<HashMap<Uuid, TeamComplianceRecord>>,
+    /// Active sessions (`user_id -> session_age_minutes`) for session-length preview.
+    pub active_sessions: RwLock<BTreeMap<String, u64>>,
+    /// Help & support link settings.
+    pub help_and_support: RwLock<HelpAndSupportSettings>,
+    /// Backup runs history.
+    pub backup_runs: RwLock<Vec<serde_json::Value>>,
+    /// Dispatched custom notification payloads.
+    pub custom_channel_sends: RwLock<Vec<serde_json::Value>>,
+}
+
+impl fmt::Debug for GovernanceApiState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GovernanceApiState")
+            .field("is_billing_enabled", &self.is_billing_enabled)
+            .finish()
+    }
+}
+
+fn is_master_admin(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-master-admin")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == "true")
+}
+
+/// Builds the Governance `/api` router (per-route auth/stealth-gate ONLY, never blanket `.layer`).
+pub fn build_governance_api_router(state: Arc<GovernanceApiState>) -> Router {
+    Router::new()
+        // Stealth Branding routes: entitlement gate runs FIRST before auth/parsing!
+        .route(
+            "/branding/settings",
+            get(branding_get_settings).put(branding_put_settings),
+        )
+        .route("/branding/logo", get(branding_get_logo))
+        .route("/branding/dark-logo", get(branding_get_dark_logo))
+        .route("/branding/favicon", get(branding_get_favicon))
+        // Audit log export management
+        .route("/audit-log-export/test", post(audit_export_project_test))
+        .route(
+            "/audit-log-export/entries-lost-at",
+            post(audit_export_project_lost_at),
+        )
+        .route(
+            "/audit-log-export/instance/test",
+            post(audit_export_instance_test),
+        )
+        .route(
+            "/audit-log-export/instance/entries-lost-at",
+            post(audit_export_instance_lost_at),
+        )
+        // TeamCompliance
+        .route(
+            "/team/compliance-status/{team_id}",
+            get(team_compliance_status_handler),
+        )
+        // SessionLength
+        .route(
+            "/session-length/preview",
+            post(session_length_preview_handler),
+        )
+        // HelpAndSupport
+        .route(
+            "/global-config/help-and-support/links",
+            get(help_and_support_links_handler),
+        )
+        .route(
+            "/global-config/help-and-support",
+            get(help_and_support_get_handler).post(help_and_support_post_handler),
+        )
+        // Backup (MasterAdmin)
+        .route("/backup/overview", get(backup_overview_handler))
+        .route("/backup/test", post(backup_action_handler))
+        .route("/backup/run-now", post(backup_run_now_handler))
+        .route("/backup/restore-preview", post(backup_action_handler))
+        .route("/backup/restore", post(backup_action_handler))
+        .route("/backup/cancel", post(backup_action_handler))
+        .route("/backup/delete", post(backup_action_handler))
+        .route("/backup/find", post(backup_find_handler))
+        // CustomNotificationChannels (internal service auth only)
+        .route("/custom-channel/send", post(custom_channel_send_handler))
+        .with_state(state)
+}
+
+/// Builds the AdminHealth router mounted under `/admin-health` (MasterAdmin per route).
+pub fn build_admin_health_router(state: Arc<GovernanceApiState>) -> Router {
+    Router::new()
+        .route("/overview", get(admin_health_overview))
+        .route("/queues", get(admin_health_queues))
+        .route("/redis", get(admin_health_redis))
+        .route(
+            "/queues/{queue_name}/failed-jobs",
+            get(admin_health_failed_jobs),
+        )
+        .route("/clickhouse-cluster", get(admin_health_clickhouse_cluster))
+        .route(
+            "/clickhouse-telemetry-ingestion",
+            get(admin_health_clickhouse_ingestion),
+        )
+        .route(
+            "/clickhouse-telemetry-ingestion-by-project",
+            get(admin_health_clickhouse_ingestion_by_project),
+        )
+        .route("/postgres-cluster", get(admin_health_postgres_cluster))
+        .route("/query/{engine}", post(admin_health_query_engine))
+        .with_state(state)
+}
+
+async fn stealth_branding_allowed(state: &GovernanceApiState) -> bool {
+    state
+        .license
+        .is_white_label_allowed(state.is_billing_enabled, Utc::now())
+        .await
+}
+
+fn stealth_not_found() -> Response {
+    (StatusCode::NOT_FOUND, "Not Found").into_response()
+}
+
+async fn branding_get_settings(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    // Stealth 404 gate runs FIRST — before auth or anything else!
+    if !stealth_branding_allowed(&state).await {
+        return stealth_not_found();
+    }
+    if !is_master_admin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let cfg = state.branding.read().clone();
+    (StatusCode::OK, Json(cfg)).into_response()
+}
+
+async fn branding_put_settings(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+    raw_body: axum::body::Bytes,
+) -> Response {
+    // Stealth 404 gate runs FIRST — before auth OR body parsing!
+    if !stealth_branding_allowed(&state).await {
+        return stealth_not_found();
+    }
+    if !is_master_admin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(body) = serde_json::from_slice::<BrandingSettings>(&raw_body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "Invalid branding settings JSON"})),
+        )
+            .into_response();
+    };
+    let mut validated = BrandingSettings {
+        product_name: body.product_name,
+        logo_data_url: None,
+        dark_logo_data_url: None,
+        favicon_data_url: None,
+    };
+    if let Some(ref raw) = body.logo_data_url {
+        match validate_branding_image_data_url(raw, false) {
+            Ok(img) => validated.logo_data_url = Some(img.canonical_data_url),
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": e.to_string()})),
+                )
+                    .into_response();
+            }
+        }
+    }
+    if let Some(ref raw) = body.dark_logo_data_url {
+        match validate_branding_image_data_url(raw, false) {
+            Ok(img) => validated.dark_logo_data_url = Some(img.canonical_data_url),
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": e.to_string()})),
+                )
+                    .into_response();
+            }
+        }
+    }
+    if let Some(ref raw) = body.favicon_data_url {
+        match validate_branding_image_data_url(raw, true) {
+            Ok(img) => validated.favicon_data_url = Some(img.canonical_data_url),
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": e.to_string()})),
+                )
+                    .into_response();
+            }
+        }
+    }
+    *state.branding.write() = validated.clone();
+    (StatusCode::OK, Json(validated)).into_response()
+}
+
+async fn branding_get_logo(State(state): State<Arc<GovernanceApiState>>) -> Response {
+    serve_branding_image(&state, |b| b.logo_data_url.clone(), false).await
+}
+
+async fn branding_get_dark_logo(State(state): State<Arc<GovernanceApiState>>) -> Response {
+    serve_branding_image(&state, |b| b.dark_logo_data_url.clone(), false).await
+}
+
+async fn branding_get_favicon(State(state): State<Arc<GovernanceApiState>>) -> Response {
+    serve_branding_image(&state, |b| b.favicon_data_url.clone(), true).await
+}
+
+async fn serve_branding_image<F>(
+    state: &GovernanceApiState,
+    selector: F,
+    allow_ico: bool,
+) -> Response
+where
+    F: FnOnce(&BrandingSettings) -> Option<String>,
+{
+    if !stealth_branding_allowed(state).await {
+        return stealth_not_found();
+    }
+    let Some(data_url) = selector(&state.branding.read()) else {
+        return stealth_not_found();
+    };
+    let Ok(img) = validate_branding_image_data_url(&data_url, allow_ico) else {
+        return stealth_not_found();
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(img.kind.mime_type()),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(BRANDING_IMAGE_CSP),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=300"),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static(img.kind.content_disposition()),
+    );
+    (StatusCode::OK, headers, img.bytes).into_response()
+}
+
+async fn audit_export_project_test(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !state
+        .license
+        .can_configure_feature(EnterpriseFeature::AuditLogs, Utc::now())
+        .await
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !headers.contains_key("projectid") {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+}
+
+async fn audit_export_project_lost_at(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !state
+        .license
+        .is_feature_active(EnterpriseFeature::AuditLogs, Utc::now())
+        .await
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !headers.contains_key("projectid") {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let oldest = state
+        .audit_recorder
+        .entries()
+        .into_iter()
+        .map(|e| e.retention_date)
+        .min();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "entriesLostAt": oldest })),
+    )
+        .into_response()
+}
+
+async fn audit_export_instance_test(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_master_admin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !state
+        .license
+        .can_configure_feature(EnterpriseFeature::AuditLogs, Utc::now())
+        .await
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+}
+
+async fn audit_export_instance_lost_at(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_master_admin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let oldest = state
+        .audit_recorder
+        .entries()
+        .into_iter()
+        .map(|e| e.retention_date)
+        .min();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "entriesLostAt": oldest })),
+    )
+        .into_response()
+}
+
+async fn team_compliance_status_handler(
+    State(state): State<Arc<GovernanceApiState>>,
+    AxumPath(team_id_raw): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !state
+        .license
+        .is_feature_active(EnterpriseFeature::TeamCompliance, Utc::now())
+        .await
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(caller_project_id) = headers
+        .get("projectid")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if !headers.contains_key("x-user-id") {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Ok(team_id) = Uuid::parse_str(&team_id_raw) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Invalid teamId UUID" })),
+        )
+            .into_response();
+    };
+    // Identical 404 wording for nonexistent vs foreign-project teams (prevents responder enumeration!).
+    let guard = state.teams.read();
+    match guard.get(&team_id) {
+        Some(rec) if rec.project_id == caller_project_id => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "teamId": rec.team_id.to_string(),
+                "compliant": rec.compliant,
+                "nonCompliantMembers": rec.non_compliant_members
+            })),
+        )
+            .into_response(),
+        _ => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Team not found" })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionLengthPreviewBody {
+    session_length_in_minutes: u64,
+}
+
+async fn session_length_preview_handler(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+    Json(body): Json<SessionLengthPreviewBody>,
+) -> Response {
+    if !is_master_admin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !state
+        .license
+        .can_configure_feature(EnterpriseFeature::SessionLength, Utc::now())
+        .await
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let caller_id = headers
+        .get("x-user-id")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let sessions = state.active_sessions.read();
+    let mut people_signed_out = 0usize;
+    let mut includes_you = false;
+    for (uid, &age_mins) in sessions.iter() {
+        if age_mins >= body.session_length_in_minutes {
+            people_signed_out += 1;
+            if uid == caller_id {
+                includes_you = true;
+            }
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "peopleSignedOut": people_signed_out,
+            "includesYou": includes_you
+        })),
+    )
+        .into_response()
+}
+
+async fn help_and_support_links_handler(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !headers.contains_key("x-user-id") && !is_master_admin(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if !state
+        .license
+        .is_feature_active(EnterpriseFeature::HelpAndSupport, Utc::now())
+        .await
+    {
+        return (StatusCode::OK, Json(serde_json::json!({}))).into_response();
+    }
+    let cfg = state.help_and_support.read().clone();
+    (StatusCode::OK, Json(cfg)).into_response()
+}
+
+async fn help_and_support_get_handler(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_master_admin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let cfg = state.help_and_support.read().clone();
+    (StatusCode::OK, Json(cfg)).into_response()
+}
+
+async fn help_and_support_post_handler(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+    Json(body): Json<HelpAndSupportSettings>,
+) -> Response {
+    if !is_master_admin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !state
+        .license
+        .can_configure_feature(EnterpriseFeature::HelpAndSupport, Utc::now())
+        .await
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    *state.help_and_support.write() = body.clone();
+    (StatusCode::OK, Json(body)).into_response()
+}
+
+async fn backup_overview_handler(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_master_admin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let runs = state.backup_runs.read().clone();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "runs": runs, "count": runs.len() })),
+    )
+        .into_response()
+}
+
+async fn backup_run_now_handler(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_master_admin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !state
+        .license
+        .can_configure_feature(EnterpriseFeature::Backups, Utc::now())
+        .await
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let run = serde_json::json!({
+        "id": Uuid::new_v4().to_string(),
+        "status": "scheduled",
+        "startedAt": Utc::now(),
+    });
+    state.backup_runs.write().push(run.clone());
+    (StatusCode::OK, Json(run)).into_response()
+}
+
+async fn backup_action_handler(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_master_admin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !state
+        .license
+        .can_configure_feature(EnterpriseFeature::Backups, Utc::now())
+        .await
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+}
+
+async fn backup_find_handler(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_master_admin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let runs = state.backup_runs.read().clone();
+    (StatusCode::OK, Json(serde_json::json!({ "backups": runs }))).into_response()
+}
+
+async fn custom_channel_send_handler(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    if is_shipped_secret_value(Some(&state.internal_service_secret)) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Ok(expected) = encode_cluster_key_header_value(&state.internal_service_secret) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let presented = headers
+        .get(CLUSTER_KEY_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let ok = presented.len() == expected.len()
+        && bool::from(presented.as_bytes().ct_eq(expected.as_bytes()));
+    if !ok {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    state.custom_channel_sends.write().push(body);
+    (StatusCode::OK, Json(serde_json::json!({ "sent": true }))).into_response()
+}
+
+// ============================================================================
+// AdminHealth Console Routes (/admin-health/*)
+// ============================================================================
+
+async fn require_admin_health_access(
+    state: &GovernanceApiState,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
+    if !is_master_admin(headers) {
+        return Err(StatusCode::FORBIDDEN.into_response());
+    }
+    if !state
+        .license
+        .is_feature_active(EnterpriseFeature::InstanceHealth, Utc::now())
+        .await
+    {
+        return Err(StatusCode::FORBIDDEN.into_response());
+    }
+    Ok(())
+}
+
+async fn admin_health_overview(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+        return resp;
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "status": "healthy" })),
+    )
+        .into_response()
+}
+
+async fn admin_health_queues(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+        return resp;
+    }
+    (StatusCode::OK, Json(serde_json::json!({ "queues": [] }))).into_response()
+}
+
+async fn admin_health_redis(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+        return resp;
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "connected": true })),
+    )
+        .into_response()
+}
+
+async fn admin_health_failed_jobs(
+    State(state): State<Arc<GovernanceApiState>>,
+    AxumPath(queue_name): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+        return resp;
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "queue": queue_name, "failedJobs": [] })),
+    )
+        .into_response()
+}
+
+async fn admin_health_clickhouse_cluster(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+        return resp;
+    }
+    (StatusCode::OK, Json(serde_json::json!({ "nodes": [] }))).into_response()
+}
+
+async fn admin_health_clickhouse_ingestion(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+        return resp;
+    }
+    (StatusCode::OK, Json(serde_json::json!({ "series": [] }))).into_response()
+}
+
+async fn admin_health_clickhouse_ingestion_by_project(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+        return resp;
+    }
+    (StatusCode::OK, Json(serde_json::json!({ "projects": [] }))).into_response()
+}
+
+async fn admin_health_postgres_cluster(
+    State(state): State<Arc<GovernanceApiState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+        return resp;
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "connections": 0 })),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminHealthQueryBody {
+    query: String,
+}
+
+async fn admin_health_query_engine(
+    State(state): State<Arc<GovernanceApiState>>,
+    AxumPath(engine): AxumPath<String>,
+    headers: HeaderMap,
+    Json(body): Json<AdminHealthQueryBody>,
+) -> Response {
+    if let Err(resp) = require_admin_health_access(&state, &headers).await {
+        return resp;
+    }
+    if !matches!(engine.as_str(), "postgres" | "clickhouse") {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let trimmed = body.query.trim().to_ascii_uppercase();
+    if !(trimmed.starts_with("SELECT ")
+        || trimmed.starts_with("EXPLAIN ")
+        || trimmed.starts_with("SHOW "))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Only read-only SELECT/EXPLAIN/SHOW queries are permitted" })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "engine": engine, "rows": [] })),
+    )
+        .into_response()
+}

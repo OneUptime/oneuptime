@@ -1,0 +1,39 @@
+[package]
+name = "ou-ee"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OneUptime Enterprise Edition modules: offline Ed25519 licensing, Stripe billing, cloud & self-hosted marketplaces, SCIM 2.0, audit log export, and governance"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+aws-lc-rs.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+ou-cache.workspace = true
+ou-config.workspace = true
+ou-http-kit.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
