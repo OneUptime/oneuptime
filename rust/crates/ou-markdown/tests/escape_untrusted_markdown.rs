@@ -78,3 +78,18 @@ fn a_tilde_fence_whose_line_holds_a_line_separator_is_not_trusted() {
         );
     }
 }
+
+#[test]
+fn an_escaped_closing_bracket_can_still_complete_an_image() {
+    // IMAGE_COMPLETION_PATTERN is matched with no regard to backslashes.
+    assert_eq!(neutralized("![a\\](b)"), "\\![a\\](b)");
+}
+
+#[test]
+fn a_blank_line_ends_what_can_complete_an_image() {
+    assert_eq!(neutralized("![a\nb](c)"), "\\![a\nb](c)");
+    assert_eq!(neutralized("![a\n\nb](c)"), "![a\n\nb](c)");
+    assert_eq!(neutralized("![a\n  \t\nb](c)"), "![a\n  \t\nb](c)");
+    assert_eq!(neutralized("![a] (b)"), "\\![a] (b)");
+    assert_eq!(neutralized("![a] b"), "![a] b");
+}

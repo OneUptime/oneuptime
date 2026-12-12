@@ -2140,31 +2140,24 @@ fn has_possible_reference_definition(
     false
 }
 
-/// Checks if `source` contains a `](` or `][` completion before the next blank line.
-fn has_image_completion_before_blank_line(source: &str, from: usize) -> bool {
+/// Where each `byte` in `source` starts that spaces or tabs and then
+/// something `follows` accepts come after (`None`: the end of the text).
+fn positions_followed_by(source: &str, byte: u8, follows: fn(Option<u8>) -> bool) -> Vec<usize> {
     let bytes = source.as_bytes();
-    let mut i = from;
-    while i < bytes.len() {
-        if bytes[i] == b'\n' {
-            let mut j = i + 1;
-            while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
-                j += 1;
-            }
-            if j == bytes.len() || bytes[j] == b'\n' {
-                return false;
-            }
-        } else if bytes[i] == b']' && !is_escaped_at(bytes, i) {
-            let mut j = i + 1;
-            while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
-                j += 1;
-            }
-            if matches!(bytes.get(j), Some(b'(' | b'[')) {
-                return true;
-            }
+    let mut positions = Vec::new();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b != byte {
+            continue;
         }
-        i += 1;
+        let after = bytes[idx + 1..]
+            .iter()
+            .position(|&next| next != b' ' && next != b'\t')
+            .map(|offset| bytes[idx + 1 + offset]);
+        if follows(after) {
+            positions.push(idx);
+        }
     }
-    false
+    positions
 }
 
 fn is_position_in_inline_code_span(line: &str, offset_in_line: usize) -> bool {
@@ -2294,6 +2287,18 @@ fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String {
         }
     }
 
+    // Node's findCandidates: what can complete an image after its "![" -
+    // IMAGE_COMPLETION_PATTERN, /\][ \t]*[([]/g, escaped or not - and where
+    // each paragraph ends (BLANK_LINE_PATTERN, /\n[ \t]*(?=\n|$)/g), found
+    // once and walked forward with the openers, so the text is read once.
+    let completions =
+        positions_followed_by(&source, b']', |after| matches!(after, Some(b'(' | b'[')));
+    let mut paragraph_ends =
+        positions_followed_by(&source, b'\n', |after| matches!(after, None | Some(b'\n')));
+    paragraph_ends.push(source.len());
+    let mut next_completion = 0usize;
+    let mut next_paragraph_end = 0usize;
+
     let bytes = source.as_bytes();
     let mut line_idx = 0usize;
     let mut search_from = 0usize;
@@ -2304,7 +2309,17 @@ fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String {
         if is_escaped_at(bytes, bang) || trusted_code.contains(bang) {
             continue;
         }
-        if !has_ref_def && !has_image_completion_before_blank_line(&source, bang + 2) {
+        while completions.get(next_completion).is_some_and(|&c| c <= bang) {
+            next_completion += 1;
+        }
+        while paragraph_ends[next_paragraph_end] <= bang {
+            next_paragraph_end += 1;
+        }
+        let is_completable = has_ref_def
+            || completions
+                .get(next_completion)
+                .is_some_and(|&c| c < paragraph_ends[next_paragraph_end]);
+        if !is_completable {
             continue;
         }
 
