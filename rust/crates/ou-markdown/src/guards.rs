@@ -289,6 +289,10 @@ pub const MAX_OPEN_LABELS: usize = 1_024;
 /// Maximum CommonMark link reference label length preserved across cuts.
 pub const MAX_LABEL_LENGTH: usize = 999;
 
+// The bytes read for labels before an over-long line's start cut can open no
+// more labels than are tracked.
+const _: () = assert!(OVER_LONG_LINE_KEPT_LENGTH <= MAX_OPEN_LABELS);
+
 const CUT_SEARCH_LENGTH: usize = 64;
 
 /// Quick `O(1)` length check for whether `text` could have anything held back.
@@ -413,21 +417,9 @@ fn find_word_cut(text: &str, target: usize) -> usize {
 /// preserving its first/last `OVER_LONG_LINE_KEPT_LENGTH` bytes and splitting
 /// cleanly around inline links `[text](url "title")` and autolinks `<url>`
 /// crossing the start/end cut boundaries (bounded by `MAX_OPEN_LABELS` and
-/// `MAX_LABEL_LENGTH`).
-fn hold_back_over_long_line<F>(line: &str, hold: &mut F) -> String
-where
-    F: FnMut(&str) -> String,
-{
-    let has_cr = line.ends_with('\r');
-    let body = if has_cr {
-        &line[..line.len() - 1]
-    } else {
-        line
-    };
-    if body.len() <= OVER_LONG_LINE_LENGTH {
-        return line.to_owned();
-    }
-
+/// `MAX_LABEL_LENGTH`). As in Node's `holdBackOverLongLines`, the line runs up
+/// to its `\n`: a `\r` before it is part of the line and of its kept end.
+fn hold_back_over_long_line(body: &str, hold: &mut dyn FnMut(&str) -> String) -> String {
     let mut start_cut = find_word_cut(body, OVER_LONG_LINE_KEPT_LENGTH);
     let mut end_cut = find_word_cut(body, body.len().saturating_sub(OVER_LONG_LINE_KEPT_LENGTH));
 
@@ -446,9 +438,9 @@ where
         }
         if !in_destination {
             if b == b'[' {
-                if open_labels.len() < MAX_OPEN_LABELS {
-                    open_labels.push(i);
-                }
+                // At most OVER_LONG_LINE_KEPT_LENGTH bytes are read before the
+                // start cut, so no more than MAX_OPEN_LABELS labels are open.
+                open_labels.push(i);
             } else if b == b']' {
                 open_labels.pop();
                 if bytes.get(i + 1) == Some(&b'(') {
@@ -509,9 +501,6 @@ where
             }
         }
         out.push_str(&body[end_cut..]);
-        if has_cr {
-            out.push('\r');
-        }
         return out;
     }
 
@@ -522,45 +511,35 @@ where
             if let Some(close_rel) =
                 body[start_cut..body.len().min(last_open + MAX_LABEL_LENGTH + 2)].find(']')
             {
-                let close_pos = start_cut + close_rel + 1;
-                if close_pos < end_cut {
-                    start_cut = close_pos;
-                }
+                // Far before end_cut: the line is longer than OVER_LONG_LINE_LENGTH.
+                start_cut = start_cut + close_rel + 1;
             }
         }
     }
 
     // If end_cut lands inside an inline link `](url)` that started in the middle,
-    // look backward up to MAX_LABEL_LENGTH for its `[` so the link keeps its brackets.
-    if let Some(rel_close) = body[end_cut..].find(')') {
-        let search_back_start = end_cut.saturating_sub(MAX_LABEL_LENGTH);
+    // look backward up to MAX_LABEL_LENGTH for its `[` so the link keeps its
+    // brackets. Its `[` is still far past start_cut, which is near the start of
+    // a line longer than OVER_LONG_LINE_LENGTH.
+    if body[end_cut..].contains(')') {
+        let search_back_start = end_cut - MAX_LABEL_LENGTH;
         if let Some(rel_mid) = body[search_back_start..end_cut].rfind("](") {
             let link_mid = search_back_start + rel_mid;
-            let label_search_start = link_mid.saturating_sub(MAX_LABEL_LENGTH);
+            let label_search_start = link_mid - MAX_LABEL_LENGTH;
             if let Some(rel_open) = body[label_search_start..link_mid].rfind('[') {
                 let open_pos = label_search_start + rel_open;
-                let kept_open = if open_pos > 0 && bytes[open_pos - 1] == b'!' {
+                end_cut = if bytes[open_pos - 1] == b'!' {
                     open_pos - 1
                 } else {
                     open_pos
                 };
-                if kept_open > start_cut && end_cut + rel_close < body.len() {
-                    end_cut = kept_open;
-                }
             }
         }
-    }
-
-    if start_cut >= end_cut {
-        return line.to_owned();
     }
 
     out.push_str(&body[..start_cut]);
     out.push_str(&hold(&body[start_cut..end_cut]));
     out.push_str(&body[end_cut..]);
-    if has_cr {
-        out.push('\r');
-    }
     out
 }
 
@@ -570,6 +549,10 @@ pub fn hold_back_over_long_text<F>(text: &str, mut hold: F) -> String
 where
     F: FnMut(&str) -> String,
 {
+    hold_back_over_long_text_with(text, &mut hold)
+}
+
+fn hold_back_over_long_text_with(text: &str, hold: &mut dyn FnMut(&str) -> String) -> String {
     if !may_hold_back(text) {
         return text.to_owned();
     }
@@ -591,7 +574,7 @@ where
                 pass1.push_str(&text[..cursor]);
                 line_held = true;
             }
-            pass1.push_str(&hold_back_over_long_line(line, &mut hold));
+            pass1.push_str(&hold_back_over_long_line(line, hold));
             if line_end < bytes.len() {
                 pass1.push('\n');
             }
