@@ -3294,3 +3294,264 @@ async fn mqtt_sessions_end_and_publish_as_pinned() -> TestResult {
     ws_task.abort();
     Ok(())
 }
+
+#[derive(Debug)]
+struct DownQueue;
+
+#[async_trait::async_trait]
+impl ou_ingest::auth::JobEnqueuer for DownQueue {
+    async fn enqueue(
+        &self,
+        _job: &ou_jobs::EnqueueJob,
+    ) -> Result<Option<i64>, ou_ingest::auth::JobEnqueueError> {
+        Err(ou_ingest::auth::JobEnqueueError::Unavailable(
+            "down".to_string(),
+        ))
+    }
+    async fn backlog_size(&self) -> Result<u64, ou_ingest::auth::JobEnqueueError> {
+        Err(ou_ingest::auth::JobEnqueueError::Unavailable(
+            "down".to_string(),
+        ))
+    }
+}
+
+fn post(uri: &str) -> axum::http::request::Builder {
+    Request::builder().method(Method::POST).uri(uri)
+}
+
+#[tokio::test]
+async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned() -> TestResult {
+    let (mut state, store, buffer, _, oidc) = TelemetryState::in_memory();
+    let key_id = "bbbbbbbb-1111-4111-8111-111111111111";
+    store.upsert_key(TelemetryKeyPolicy::server(key_id, "proj-c", "srv-c"));
+    store.upsert_key(TelemetryKeyPolicy::browser("k-br-c", "proj-c", "br-c"));
+    let app = secondary::router(state.clone());
+
+    // A Pub/Sub connection that names no service account takes any sender
+    // of a token for its audience.
+    let mut any_sender = CloudStreamConnection::gcp(
+        "ps-any",
+        "proj-c",
+        "https://ou.test/pubsub-any",
+        "sa@proj.iam.gserviceaccount.com",
+    );
+    any_sender.expected_service_account = None;
+    store.upsert_cloud_stream(any_sender);
+    oidc.register_token(
+        "tok-any",
+        OidcClaims {
+            audience: "https://ou.test/pubsub-any".to_string(),
+            email: "anyone@other.iam.gserviceaccount.com".to_string(),
+        },
+    );
+    let message = json!({"message": {"messageId": "m-any", "data": BASE64_STD.encode("hello")}});
+    let (status, _, _) = send(
+        &app,
+        post("/gcp-pubsub/v1/logs")
+            .header("authorization", "Bearer tok-any")
+            .body(Body::from(message.to_string()))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // On a Firehose metrics stream a line that is not JSON is skipped.
+    store.upsert_cloud_stream(CloudStreamConnection::aws("fh-c", "proj-c", "fh-key-c"));
+    let metrics_before = buffer.rows_for_table("MetricItemV3").len();
+    let record = BASE64_STD.encode("not json\n{\"name\":\"m\",\"value\":1}");
+    let (status, _, _) = send(
+        &app,
+        post("/aws-firehose/v1/metrics")
+            .header("x-amz-firehose-access-key", "fh-key-c")
+            .body(Body::from(
+                json!({"requestId": "r-1", "records": [{"data": record}]}).to_string(),
+            ))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        buffer.rows_for_table("MetricItemV3").len(),
+        metrics_before + 1
+    );
+
+    // Product analytics: an app with allowed origins takes a batch that
+    // names no origin, an app with no policy takes any batch, and a batch
+    // with no batchId is not deduplicated.
+    state.analytics_apps.write().insert(
+        "pa-open".to_string(),
+        ProductAnalyticsAppPolicy {
+            project_id: "proj-c".to_string(),
+            app_identifier: "pa-open".to_string(),
+            enabled: true,
+            require_consent: false,
+            allowed_origins: vec!["https://ok.app".to_string()],
+        },
+    );
+    for app_id in ["pa-open", "pa-open", "pa-unknown"] {
+        let (status, _, answer) = send(
+            &app,
+            post("/session-replay/v1/events")
+                .header("x-oneuptime-token", "br-c")
+                .header("x-oneuptime-app-identifier", app_id)
+                .body(Body::from(r#"{"events":[{"name":"click"}]}"#))?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{app_id}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&answer)?,
+            json!({"reason": "accepted"})
+        );
+    }
+
+    // Fivetran and Airbyte record a body that is not JSON as {}.
+    let body = b"not json";
+    let signature = hmac_sha256_hex(b"srv-c", body);
+    for request in [
+        post(&format!("/fivetran/v1/webhook/{key_id}"))
+            .header("x-fivetran-signature-256", &signature)
+            .body(Body::from(body.as_slice()))?,
+        post("/airbyte/v1/webhook/srv-c").body(Body::from(body.as_slice()))?,
+    ] {
+        let (status, _, answer) = send(&app, request).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&answer)?,
+            json!({"accepted": 1})
+        );
+    }
+    let recorded: Vec<(String, Value)> = state
+        .side_effects
+        .lock()
+        .iter()
+        .map(|r| (r.kind.clone(), r.payload.clone()))
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            ("fivetran".to_string(), json!({})),
+            ("airbyte".to_string(), json!({}))
+        ]
+    );
+
+    // Pyroscope: Basic credentials that are both blank are no token; a
+    // folded line whose count is not a number is skipped; a gzip profile
+    // that does not inflate is refused.
+    let (status, _, _) = send(
+        &app,
+        post("/pyroscope/ingest?name=svc")
+            .header("authorization", "Basic Og==")
+            .body(Body::from("a;b 1"))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, answer) = send(
+        &app,
+        post("/pyroscope/ingest?name=svc&format=folded")
+            .header("x-oneuptime-token", "srv-c")
+            .body(Body::from("a;b x\nc;d 2"))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer)?,
+        json!({"samples": 1})
+    );
+    let (status, _, _) = send(
+        &app,
+        post("/pyroscope/ingest?name=svc")
+            .header("x-oneuptime-token", "srv-c")
+            .body(Body::from(vec![0x1f, 0x8b, 0, 0, 0]))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Push over Connect JSON: only a string service_name names the
+    // service; samples that are not base64, have no rawProfile or hold an
+    // empty profile are skipped, as are series without labels or samples.
+    let profiles_before = buffer.rows_for_table("ProfileItemV3").len();
+    let push = json!({"series": [
+        {
+            "labels": [
+                {"name": "service_name", "value": "svc-json"},
+                {"name": "env", "value": "prod"},
+                {"name": "service_name", "value": 5}
+            ],
+            "samples": [
+                {"rawProfile": BASE64_STD.encode("fn1 5")},
+                {"rawProfile": "!!"},
+                {"other": 1},
+                {"rawProfile": ""}
+            ]
+        },
+        {"samples": []},
+        {"labels": []}
+    ]});
+    for body in [push.to_string(), "{}".to_string()] {
+        let (status, _, answer) = send(
+            &app,
+            post("/pyroscope/push.v1.PusherService/Push")
+                .header("x-oneuptime-token", "srv-c")
+                .header("content-type", "application/json")
+                .body(Body::from(body))?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(serde_json::from_slice::<Value>(&answer)?, json!({}));
+    }
+    let profiles = buffer.rows_for_table("ProfileItemV3");
+    assert_eq!(profiles.len(), profiles_before + 1);
+    assert_eq!(
+        profiles.last().map(|p| p["serviceName"].clone()),
+        Some(json!("svc-json"))
+    );
+
+    // Push over protobuf: a label other than service_name or app_name
+    // names nothing, and bytes that are not a PushRequest are refused.
+    let mut label = ProtoWriter::new();
+    label.write_string_field(1, "env");
+    label.write_string_field(2, "prod");
+    let mut sample = ProtoWriter::new();
+    sample.write_bytes_field(1, b"fn1 5");
+    let mut series = ProtoWriter::new();
+    series.write_bytes_field(1, &label.into_bytes());
+    series.write_bytes_field(2, &sample.into_bytes());
+    let mut request = ProtoWriter::new();
+    request.write_bytes_field(1, &series.into_bytes());
+    for (body, expected) in [
+        (request.into_bytes(), StatusCode::OK),
+        (vec![0xff], StatusCode::BAD_REQUEST),
+    ] {
+        let (status, _, _) = send(
+            &app,
+            post("/pyroscope/push.v1.PusherService/Push")
+                .header("x-oneuptime-token", "srv-c")
+                .header("content-type", "application/proto")
+                .body(Body::from(body))?,
+        )
+        .await?;
+        assert_eq!(status, expected);
+    }
+    assert_eq!(
+        buffer
+            .rows_for_table("ProfileItemV3")
+            .last()
+            .map(|p| p["serviceName"].clone()),
+        Some(json!("unknown-service"))
+    );
+
+    // The queue size is 503 when the queue cannot be read.
+    state.job_enqueuer = Arc::new(DownQueue);
+    let app = secondary::router(state);
+    let (status, _, answer) = send(
+        &app,
+        Request::builder()
+            .uri("/metrics/queue-size")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer)?["message"],
+        ou_ingest::auth::JobEnqueueError::Unavailable("down".to_string()).to_string()
+    );
+    Ok(())
+}
