@@ -403,7 +403,7 @@ fn engine_io_and_socket_io_v4_codec_round_trips_and_errors(
         SocketPacket::ack(7, json!({"outcome": "Joined"})),
         SocketPacket::Ack {
             namespace: "/custom".to_string(),
-            ack_id: 99,
+            ack_id: Some(99),
             args: vec![json!(true)],
         },
         SocketPacket::ConnectError {
@@ -431,11 +431,7 @@ fn engine_io_and_socket_io_v4_codec_round_trips_and_errors(
         Err(ProtocolError::MalformedSocketPacket(_))
     ));
     assert!(matches!(
-        SocketPacket::decode("2[123]"),
-        Err(ProtocolError::MalformedSocketPacket(_))
-    ));
-    assert!(matches!(
-        SocketPacket::decode("3[]"),
+        SocketPacket::decode("2[[123]]"),
         Err(ProtocolError::MalformedSocketPacket(_))
     ));
     assert!(matches!(
@@ -3466,6 +3462,87 @@ async fn a_packet_engine_io_or_socket_io_refuses_closes_the_connection(
     provider.fail_next_auth.store(false, Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(srv.connected_socket_count(), 0);
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_socket_io_packet_is_read_as_socket_io_parser_reads_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // isPayloadValid: an event named by a number or a string socket.io does not keep for itself;
+    // an ACK's array, with or without an id; a CONNECT's object; a DISCONNECT's nothing.
+    assert_eq!(
+        SocketPacket::decode("2[1,{\"a\":1}]")?,
+        SocketPacket::Event {
+            namespace: "/".to_string(),
+            ack_id: None,
+            event: "1".to_string(),
+            args: vec![json!({"a": 1})],
+        }
+    );
+    assert_eq!(
+        SocketPacket::decode("3[]")?,
+        SocketPacket::Ack {
+            namespace: "/".to_string(),
+            ack_id: None,
+            args: Vec::new(),
+        }
+    );
+    assert_eq!(SocketPacket::ack(3, json!(1)).encode(), "33[1]");
+    for refused in [
+        "2[\"disconnect\"]",
+        "2[\"connect_error\"]",
+        "2[\"newListener\"]",
+        "2[true]",
+        "2[null]",
+        "0[]",
+        "0\"x\"",
+        "1{}",
+        "4[]",
+        "31{}",
+    ] {
+        assert!(
+            matches!(
+                SocketPacket::decode(refused),
+                Err(ProtocolError::MalformedSocketPacket(_))
+            ),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        SocketPacket::decode("4\"refused\"")?,
+        SocketPacket::ConnectError {
+            namespace: "/".to_string(),
+            data: json!("refused"),
+        }
+    );
+
+    // And so the connection: as socket.io 4.8.1 answers each.
+    let provider = MockAuthProvider::new(Arc::new(SystemRealtimeClock));
+    let srv = RealtimeServer::new(provider);
+    let (port, handle) = spawn_server(srv.clone()).await?;
+    let text = |s: &str| ClientWsMessage::Text(s.to_string().into());
+    for (frame, closes) in [
+        ("42[1]", false),
+        ("42[1.5]", false),
+        ("43[]", false),
+        ("42[\"disconnect\"]", true),
+        ("42[\"newListener\"]", true),
+        ("42[true]", true),
+    ] {
+        let (closed, _) = ws_after(port, true, vec![text(frame)]).await?;
+        assert_eq!(closed, closes, "{frame}");
+    }
+    let (closed, _) = ws_after(port, false, vec![text("40[]")]).await?;
+    assert!(closed);
+    let (closed, heard) = ws_after(port, false, vec![text("40{\"token\":\"x\"}")]).await?;
+    assert!(!closed);
+    assert!(
+        heard
+            .first()
+            .is_some_and(|answer| answer.starts_with("40{\"sid\":")),
+        "{heard:?}"
+    );
     handle.abort();
     Ok(())
 }
