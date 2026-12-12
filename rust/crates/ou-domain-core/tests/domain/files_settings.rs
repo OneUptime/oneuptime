@@ -2571,3 +2571,228 @@ async fn an_acme_challenge_is_answered_as_plain_text_to_anybody() -> TestResult 
     }
     Ok(())
 }
+
+/// GitHub sends a person back here with the code of the app they installed,
+/// which is exchanged as it comes, with the state it carries.
+#[tokio::test]
+async fn githubs_sign_in_callback_exchanges_the_code_it_brings() -> TestResult {
+    let fx = Fixture::new()?;
+    let callback = "/api/github/auth/callback";
+    let reply = fx
+        .get(&format!("{callback}?code=gh-code&state=gh-state"))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "connected": true, "code": "gh-code", "state": "gh-state", "installationId": "10042",
+        })
+    );
+    let reply = fx.get(&format!("{callback}?code=gh-code")).send().await?;
+    assert_eq!(reply.json["state"], json!(""));
+    for uri in [
+        callback.to_string(),
+        format!("{callback}?code=%20&state=gh-state"),
+    ] {
+        fx.get(&uri)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, "OAuth code is required.");
+    }
+    Ok(())
+}
+
+/// The addresses that install the GitHub app for a project, or connect an
+/// installation it already has, go to a signed-in member of the project.
+#[tokio::test]
+async fn a_projects_members_get_the_addresses_that_connect_github() -> TestResult {
+    let fx = Fixture::new()?;
+    for (uri, mode) in [
+        ("/api/github/install-url", "install"),
+        ("/api/github/connect-existing-url", "connect-existing"),
+    ] {
+        for call in [fx.get(uri).as_member(), fx.get(uri).as_master()] {
+            let reply = call.send().await?;
+            reply.assert_ok();
+            assert_eq!(
+                reply.json,
+                json!({
+                    "url": format!(
+                        "https://github.com/apps/oneuptime/installations/new?state={PROJECT}:{mode}"
+                    ),
+                })
+            );
+        }
+        for (call, status, message) in [
+            (fx.get(uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
+            (
+                fx.get(uri).bearer(&fx.member),
+                StatusCode::BAD_REQUEST,
+                "Project ID is required.",
+            ),
+            (
+                fx.get(uri).as_api_key(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "This endpoint requires a signed-in user session and cannot be called with an API key.",
+            ),
+            (
+                fx.get(uri).as_outsider(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "You are not a member of this project.",
+            ),
+        ] {
+            call.send().await?.assert_error(status, message);
+        }
+    }
+    Ok(())
+}
+
+/// The GitHub installations a signed-in person may connect.
+#[tokio::test]
+async fn a_signed_in_person_lists_the_github_installations_they_may_connect() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/github/installation-choices";
+    for (call, user) in [
+        (fx.get(uri).as_owner(), OWNER),
+        (fx.get(uri).bearer(&fx.outsider), OUTSIDER),
+    ] {
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({
+                "installations": [
+                    { "installationId": "10042", "accountLogin": "acme-org", "requestedBy": user },
+                ],
+            })
+        );
+    }
+    fx.get(uri)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, SIGN_IN_FIRST);
+    fx.get(uri).as_api_key().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "This endpoint requires a signed-in user session and cannot be called with an API key.",
+    );
+    Ok(())
+}
+
+const GITHUB_WEBHOOK: &str = "/api/github/webhook";
+const WEBHOOK_SECRET: &str = "test-github-webhook-secret";
+
+/// A delivery GitHub signed with the webhook secret is kept with its event,
+/// "unknown" when GitHub does not name it.
+#[tokio::test]
+async fn a_signed_github_delivery_is_kept_with_its_event() -> TestResult {
+    let fx = Fixture::new()?;
+    let payload = br#"{"action":"opened","number":7}"#;
+    let signature = ou_http_kit::sign_oneuptime_webhook(WEBHOOK_SECRET, payload);
+    let reply = fx
+        .post(GITHUB_WEBHOOK)
+        .header("x-hub-signature-256", &signature)
+        .header("x-github-event", "pull_request")
+        .raw(payload)
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "received": true, "event": "pull_request" })
+    );
+    let reply = fx
+        .post(GITHUB_WEBHOOK)
+        .header("x-hub-signature-256", &signature)
+        .raw(payload)
+        .send()
+        .await?;
+    assert_eq!(reply.json, json!({ "received": true, "event": "unknown" }));
+    let delivery = json!({ "action": "opened", "number": 7 });
+    assert_eq!(
+        fx.store.github_webhooks(),
+        vec![
+            ("pull_request".to_string(), delivery.clone()),
+            ("unknown".to_string(), delivery),
+        ]
+    );
+    Ok(())
+}
+
+/// A delivery is refused without a signature, with one the secret did not
+/// make for its body, or with a body that is no JSON; and every delivery is
+/// refused while the server has no webhook secret. None is kept.
+#[tokio::test]
+async fn an_unsigned_or_forged_github_delivery_is_refused() -> TestResult {
+    let fx = Fixture::new()?;
+    let payload = br#"{"action":"opened"}"#;
+    let signed_other = ou_http_kit::sign_oneuptime_webhook(WEBHOOK_SECRET, b"{}");
+    let wrong_secret = ou_http_kit::sign_oneuptime_webhook("not-the-secret", payload);
+    let bare_hex =
+        ou_http_kit::sign_oneuptime_webhook(WEBHOOK_SECRET, payload).replace("sha256=", "");
+    let invalid = "Invalid GitHub webhook signature.";
+    for (call, status, message) in [
+        (
+            fx.post(GITHUB_WEBHOOK).raw(payload),
+            StatusCode::UNAUTHORIZED,
+            "Missing X-Hub-Signature-256 header.",
+        ),
+        (
+            fx.post(GITHUB_WEBHOOK)
+                .header("x-hub-signature-256", &signed_other)
+                .raw(payload),
+            StatusCode::UNAUTHORIZED,
+            invalid,
+        ),
+        (
+            fx.post(GITHUB_WEBHOOK)
+                .header("x-hub-signature-256", &wrong_secret)
+                .raw(payload),
+            StatusCode::UNAUTHORIZED,
+            invalid,
+        ),
+        (
+            fx.post(GITHUB_WEBHOOK)
+                .header("x-hub-signature-256", &bare_hex)
+                .raw(payload),
+            StatusCode::UNAUTHORIZED,
+            invalid,
+        ),
+        (
+            fx.post(GITHUB_WEBHOOK)
+                .header(
+                    "x-hub-signature-256",
+                    &ou_http_kit::sign_oneuptime_webhook(WEBHOOK_SECRET, b"not json"),
+                )
+                .raw(b"not json"),
+            StatusCode::BAD_REQUEST,
+            "Invalid GitHub webhook JSON payload.",
+        ),
+    ] {
+        call.send().await?.assert_error(status, message);
+    }
+    assert!(fx.store.github_webhooks().is_empty());
+
+    for secret in [None, Some(String::new())] {
+        let config = CoreDomainConfig {
+            github_webhook_secret: secret,
+            ..CoreDomainConfig::default()
+        };
+        let unset = Fixture::build(config, |_| {})?;
+        unset
+            .post(GITHUB_WEBHOOK)
+            .header(
+                "x-hub-signature-256",
+                &ou_http_kit::sign_oneuptime_webhook("", payload),
+            )
+            .raw(payload)
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "GitHub webhook secret is not configured.",
+            );
+        assert!(unset.store.github_webhooks().is_empty());
+    }
+    Ok(())
+}
