@@ -35,12 +35,21 @@ pub enum DomainError {
     /// HTTP 401 Not Authenticated.
     #[error("{0}")]
     NotAuthenticated(String),
+    /// HTTP 402 Payment Required (`PaymentRequiredException`).
+    #[error("{0}")]
+    PaymentRequired(String),
     /// HTTP 403 Forbidden.
     #[error("{0}")]
     Forbidden(String),
     /// HTTP 404 Not Found.
     #[error("{0}")]
     NotFound(String),
+    /// HTTP 405 (`TenantNotFoundException`): the project the request names is not there.
+    #[error("{0}")]
+    TenantNotFound(String),
+    /// HTTP 406 (`SsoAuthorizationException`): the project requires SSO sign-in first.
+    #[error("{0}")]
+    SsoRequired(String),
     /// HTTP 409 Conflict (e.g., stale optimistic concurrency version on `save-layers`).
     #[error("{0}")]
     Conflict(String),
@@ -53,6 +62,9 @@ pub enum DomainError {
     /// HTTP 503 Service Unavailable.
     #[error("{0}")]
     ServiceUnavailable(String),
+    /// HTTP 504 (`QueryTimeoutException`): a read stopped at its time limit.
+    #[error("{0}")]
+    QueryTimeout(String),
     /// HTTP 500 Internal Server Error.
     #[error("{0}")]
     Internal(String),
@@ -64,12 +76,16 @@ impl DomainError {
         match self {
             Self::BadData(_) | Self::RecordInAnotherEpisode(_) => ExceptionCode::BadDataException,
             Self::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
+            Self::PaymentRequired(_) => ExceptionCode::PaymentRequiredException,
             Self::Forbidden(_) => ExceptionCode::ForbiddenException,
             Self::NotFound(_) => ExceptionCode::NotFoundException,
+            Self::TenantNotFound(_) => ExceptionCode::TenantNotFoundException,
+            Self::SsoRequired(_) => ExceptionCode::SsoAuthorizationException,
             Self::Conflict(_) => ExceptionCode::ConflictException,
             Self::NotAuthorized(_) => ExceptionCode::NotAuthorizedException,
             Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
             Self::ServiceUnavailable(_) => ExceptionCode::ServiceUnavailableException,
+            Self::QueryTimeout(_) => ExceptionCode::QueryTimeoutException,
             Self::Internal(_) => ExceptionCode::ServerException,
         }
     }
@@ -92,14 +108,13 @@ impl From<DbError> for DomainError {
             DbError::Forbidden(m) => Self::Forbidden(m),
             DbError::NotFound(m) => Self::NotFound(m),
             DbError::NotAuthorized(m) => Self::NotAuthorized(m),
-            DbError::TenantNotFound(m) => Self::BadData(m),
-            DbError::SsoRequired(m) => Self::NotAuthorized(m),
-            DbError::PaymentRequired(m) => Self::Forbidden(m),
+            DbError::TenantNotFound(m) => Self::TenantNotFound(m),
+            DbError::SsoRequired(m) => Self::SsoRequired(m),
+            DbError::PaymentRequired(m) => Self::PaymentRequired(m),
             DbError::Conflict(m) => Self::Conflict(m),
             DbError::TooManyRequests(m) => Self::TooManyRequests(m),
-            DbError::ServiceUnavailable(m) | DbError::QueryTimeout(m) => {
-                Self::ServiceUnavailable(m)
-            }
+            DbError::ServiceUnavailable(m) => Self::ServiceUnavailable(m),
+            DbError::QueryTimeout(m) => Self::QueryTimeout(m),
             DbError::Database(m) => Self::Internal(m),
         }
     }

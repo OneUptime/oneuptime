@@ -1025,3 +1025,23 @@ fn the_domain_state_debug_names_its_clock_and_no_secret() -> TestResult {
     assert!(!debug.contains("a-very-secret-key"));
     Ok(())
 }
+
+#[tokio::test]
+async fn payment_tenant_sso_and_timeout_errors_keep_their_own_status() -> TestResult {
+    // Response.sendErrorResponse answers with the exception's own code.
+    let m = || "m".to_string();
+    let cases = [
+        (DbError::PaymentRequired(m()), 402),
+        (DbError::TenantNotFound(m()), 405),
+        (DbError::SsoRequired(m()), 406),
+        (DbError::QueryTimeout(m()), 504),
+    ];
+    for (db, status) in cases {
+        let error = DomainError::from(db);
+        assert_eq!(error.status_code().as_u16(), status);
+        let response = error.into_response();
+        assert_eq!(response.status().as_u16(), status);
+        assert_eq!(body_of(response).await?, json!({ "message": "m" }));
+    }
+    Ok(())
+}
