@@ -3696,6 +3696,8 @@ fn a_room_is_its_project_s_by_the_id_its_name_begins_with() {
     // A room the server names parses to its kind, which names its project alike.
     let upper = TENANT_1.to_ascii_uppercase();
     for room in [
+        model_room_id(&upper, "Incident", ModelEventType::Create),
+        model_room_id(&upper, "Incident", ModelEventType::Update),
         model_room_id(&upper, "Incident", ModelEventType::Delete),
         record_room_id(&upper, "Incident", INCIDENT_1),
         project_usage_room_id(&upper),
