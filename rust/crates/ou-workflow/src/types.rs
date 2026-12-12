@@ -364,7 +364,8 @@ pub struct WorkflowDefinition {
     pub graph: WorkflowGraph,
 }
 
-/// Record of an error-port transition whose `error` output port had no outgoing edge.
+/// Record of an error-port transition whose `error` output port had no outgoing edge
+/// (`UnhandledStepFailure`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnhandledStepFailure {
@@ -372,8 +373,25 @@ pub struct UnhandledStepFailure {
     pub node_id: String,
     /// Component ID of the step.
     pub component_id: String,
-    /// Redacted error message.
-    pub message: String,
+    /// The step's title, or its component ID when it has none.
+    pub title: String,
+}
+
+impl UnhandledStepFailure {
+    /// The run log's line for steps that failed with nothing connected to
+    /// their Error output (`getUnhandledStepFailureLogLine`).
+    pub fn log_line(failures: &[Self]) -> String {
+        let steps = failures
+            .iter()
+            .map(|failure| format!("{} ({})", failure.node_id, failure.title))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if failures.len() == 1 {
+            format!("The run failed: step {steps} failed, and nothing is connected to its Error output. Its entry in Steps says why.")
+        } else {
+            format!("The run failed: steps {steps} failed, and nothing is connected to their Error outputs. Their entries in Steps say why.")
+        }
+    }
 }
 
 /// Structured trace record for one executed step.

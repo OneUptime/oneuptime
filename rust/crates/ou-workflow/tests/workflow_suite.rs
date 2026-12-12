@@ -439,7 +439,7 @@ async fn dag_cycle_detection_disabled_gate_dry_run_and_unhandled_error_port(
         })
         .await?;
     assert_eq!(cyclic_log.workflow_status, WorkflowStatus::Error);
-    assert!(cyclic_log.logs.contains("Cyclic workflow detected"));
+    assert!(cyclic_log.logs.contains("Cyclic Workflow Detected"));
 
     // 2. Disabled workflow gate (fails unless isTestRun == true)
     let mut disabled_wf = make_workflow(

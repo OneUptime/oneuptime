@@ -1,0 +1,356 @@
+//! How the engine starts, runs and ends a workflow, held to Node's
+//! `RunWorkflow` where the Rust engine follows it.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_workflow::{
+    default_dns_lookup, ApprovalStore, ChildWorkflowInvoker, ComponentRegistry,
+    ComponentRunContext, ExecuteWorkflowRequest, InMemoryBaseModelStore, InMemoryWorkflowQueue,
+    InMemoryWorkflowStore, IntegrationBackend, RecordingIntegrationBackend, WorkflowDefinition,
+    WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowLogRecord, WorkflowNode,
+    WorkflowRunAs, WorkflowStatus, WorkflowStore, WorkflowVariable,
+};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn node(id: &str, component_id: &str, args: Value) -> WorkflowNode {
+    WorkflowNode {
+        id: id.to_string(),
+        component_id: component_id.to_string(),
+        is_trigger: component_id == "manual",
+        arguments: args.as_object().cloned().unwrap_or_default(),
+        title: None,
+    }
+}
+
+fn edge(from: &str, port: &str, to: &str) -> WorkflowEdge {
+    WorkflowEdge {
+        source_node_id: from.to_string(),
+        source_port_id: port.to_string(),
+        target_node_id: to.to_string(),
+    }
+}
+
+fn workflow(id: &str, nodes: Vec<WorkflowNode>, edges: Vec<WorkflowEdge>) -> WorkflowDefinition {
+    WorkflowDefinition {
+        id: id.to_string(),
+        project_id: "project".to_string(),
+        name: id.to_string(),
+        is_enabled: true,
+        is_archived: false,
+        trigger_id: Some("manual".to_string()),
+        trigger_arguments: Map::new(),
+        webhook_secret_key: None,
+        webhook_signing_secret: None,
+        incoming_email_secret_key: None,
+        run_as: WorkflowRunAs::Default,
+        graph: WorkflowGraph { nodes, edges },
+    }
+}
+
+fn request(workflow_id: &str) -> ExecuteWorkflowRequest {
+    ExecuteWorkflowRequest {
+        workflow_id: workflow_id.to_string(),
+        workflow_log_id: None,
+        data: json!({}),
+        is_test_run: false,
+        is_dry_run: false,
+        call_chain: Vec::new(),
+        run_only_component_id: None,
+        pinned_step_outputs: BTreeMap::new(),
+        resume_state: None,
+        started_by_user_id: None,
+        caller_run_as: None,
+        timeout_ms: None,
+    }
+}
+
+fn engine_with(workflows: Vec<WorkflowDefinition>) -> (WorkflowEngine, Arc<InMemoryWorkflowStore>) {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    for definition in workflows {
+        store.upsert_workflow(definition);
+    }
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, queue as _);
+    (engine, store)
+}
+
+/// The steps a run took, in order.
+fn steps(log: &WorkflowLogRecord) -> Vec<&str> {
+    log.step_trace
+        .iter()
+        .map(|entry| entry.node_id.as_str())
+        .collect()
+}
+
+/// An integration backend that takes its time.
+#[derive(Debug)]
+struct SlowBackend(Duration);
+
+#[async_trait]
+impl IntegrationBackend for SlowBackend {
+    async fn execute_integration(
+        &self,
+        _component_id: &str,
+        _project_id: &str,
+        _args: &Map<String, Value>,
+    ) -> Result<Value, WorkflowError> {
+        tokio::time::sleep(self.0).await;
+        Ok(json!({}))
+    }
+}
+
+/// A store that takes its time reading variables, so a run's time can run
+/// out before its first step.
+#[derive(Debug, Default)]
+struct SlowVariablesStore(InMemoryWorkflowStore);
+
+#[async_trait]
+impl WorkflowStore for SlowVariablesStore {
+    async fn get_workflow(&self, id: &str) -> Result<Option<WorkflowDefinition>, WorkflowError> {
+        self.0.get_workflow(id).await
+    }
+    async fn find_workflow_by_webhook_key(
+        &self,
+        key: &str,
+    ) -> Result<Option<WorkflowDefinition>, WorkflowError> {
+        self.0.find_workflow_by_webhook_key(key).await
+    }
+    async fn find_workflow_by_incoming_email_key(
+        &self,
+        key: &str,
+    ) -> Result<Option<WorkflowDefinition>, WorkflowError> {
+        self.0.find_workflow_by_incoming_email_key(key).await
+    }
+    async fn find_workflows_by_triggers(
+        &self,
+        project_id: &str,
+        trigger_ids: &[String],
+    ) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
+        self.0
+            .find_workflows_by_triggers(project_id, trigger_ids)
+            .await
+    }
+    async fn list_variables(
+        &self,
+        project_id: &str,
+        workflow_id: &str,
+    ) -> Result<Vec<WorkflowVariable>, WorkflowError> {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        self.0.list_variables(project_id, workflow_id).await
+    }
+    async fn save_log(&self, log: WorkflowLogRecord) -> Result<(), WorkflowError> {
+        self.0.save_log(log).await
+    }
+    async fn get_log(&self, id: &str) -> Result<Option<WorkflowLogRecord>, WorkflowError> {
+        self.0.get_log(id).await
+    }
+    async fn list_logs_for_workflow(
+        &self,
+        workflow_id: &str,
+        limit: usize,
+    ) -> Result<Vec<WorkflowLogRecord>, WorkflowError> {
+        self.0.list_logs_for_workflow(workflow_id, limit).await
+    }
+    async fn find_stuck_log_ids(
+        &self,
+        status: WorkflowStatus,
+        cutoff: DateTime<Utc>,
+        after_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>, WorkflowError> {
+        self.0
+            .find_stuck_log_ids(status, cutoff, after_id, limit)
+            .await
+    }
+    async fn mark_timed_out_atomic(
+        &self,
+        log_id: &str,
+        expected_status: WorkflowStatus,
+        log_line: &str,
+        clear_resume_state: bool,
+        now: DateTime<Utc>,
+    ) -> Result<bool, WorkflowError> {
+        self.0
+            .mark_timed_out_atomic(log_id, expected_status, log_line, clear_resume_state, now)
+            .await
+    }
+}
+
+#[derive(Debug)]
+struct NoChildren;
+
+#[async_trait]
+impl ChildWorkflowInvoker for NoChildren {
+    async fn invoke_child(&self, _id: &str, _payload: Value) -> Result<Value, WorkflowError> {
+        Err(WorkflowError::BadData(
+            "no child workflows here".to_string(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
+    let trigger = || node("t", "manual", json!({}));
+    let (engine, _) = engine_with(vec![
+        workflow(
+            "unknown",
+            vec![trigger(), node("x", "no-such-step", json!({}))],
+            vec![edge("t", "out", "x")],
+        ),
+        workflow("missing", vec![trigger()], vec![edge("t", "out", "ghost")]),
+        workflow(
+            "cycle",
+            vec![
+                trigger(),
+                node("a", "log", json!({ "text": "a" })),
+                node("b", "log", json!({ "text": "b" })),
+            ],
+            vec![
+                edge("t", "out", "a"),
+                edge("a", "out", "b"),
+                edge("b", "out", "a"),
+            ],
+        ),
+    ]);
+    let mut ended = Vec::new();
+    for id in ["unknown", "missing", "cycle"] {
+        let log = engine.execute(request(id)).await?;
+        ended.push((
+            log.workflow_status,
+            log.logs.lines().last().map(str::to_string),
+        ));
+    }
+    let line = |text: &str| (WorkflowStatus::Error, Some(text.to_string()));
+    assert_eq!(
+        ended,
+        [
+            line("Component no-such-step not found"),
+            line("Component with ID ghost not found."),
+            line("Cyclic Workflow Detected. Cannot execute a when it has already been executed."),
+        ]
+    );
+
+    // The registry refuses a component it does not have in the same words.
+    let mut logs = Vec::new();
+    let policy = ou_http_kit::SsrfPolicy::default();
+    let runner = ou_sandbox::SandboxRunner::new();
+    let mut ctx = ComponentRunContext {
+        project_id: "project",
+        workflow_id: "unknown",
+        workflow_log_id: "log",
+        node_id: "x",
+        started_by_user_id: None,
+        remaining_workflow_ms: 1_000,
+        script_timeout_ms: 1_000,
+        now: Utc::now(),
+        ssrf_policy: &policy,
+        dns_lookup: default_dns_lookup(),
+        sandbox_http_bridge: None,
+        sandbox_runner: &runner,
+        model_store: Arc::new(InMemoryBaseModelStore::default()),
+        approval_store: Arc::new(ApprovalStore::default()),
+        integration_backend: Arc::new(RecordingIntegrationBackend::default()),
+        child_invoker: Arc::new(NoChildren),
+        logs: &mut logs,
+    };
+    let refused = ComponentRegistry::default()
+        .execute("no-such-step", &Map::new(), &mut ctx)
+        .await
+        .map_err(|err| err.to_string());
+    assert_eq!(
+        refused.err().as_deref(),
+        Some("Component no-such-step not found")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_out_of_time_says_so_as_node_does() -> TestResult {
+    let timed_out = |ms: u64| {
+        [
+            format!("Workflow execution time was more than {ms}ms and workflow timed-out."),
+            "Workflow Timed out.".to_string(),
+        ]
+    };
+
+    // Out of time before the first step.
+    let store = Arc::new(SlowVariablesStore::default());
+    store.0.upsert_workflow(workflow(
+        "slow-start",
+        vec![node("t", "manual", json!({}))],
+        Vec::new(),
+    ));
+    let engine = WorkflowEngine::in_memory(
+        Arc::clone(&store) as _,
+        Arc::new(InMemoryWorkflowQueue::default()) as _,
+    );
+    let mut slow_start = request("slow-start");
+    slow_start.timeout_ms = Some(5);
+    let log = engine.execute(slow_start).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Timeout);
+    assert_eq!(log.logs.lines().collect::<Vec<_>>(), timed_out(5));
+    assert!(log.step_trace.is_empty());
+
+    // Out of time during a step.
+    let (mut engine, _) = engine_with(vec![workflow(
+        "slow-step",
+        vec![
+            node("t", "manual", json!({})),
+            node("mail", "send-email", json!({ "to": "a@example.com" })),
+        ],
+        vec![edge("t", "out", "mail")],
+    )]);
+    engine.integration_backend = Arc::new(SlowBackend(Duration::from_millis(400)));
+    let mut slow_step = request("slow-step");
+    slow_step.timeout_ms = Some(200);
+    let log = engine.execute(slow_step).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Timeout);
+    assert!(log.logs.ends_with(&timed_out(200).join("\n")));
+    assert_eq!(steps(&log), ["t"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn steps_failing_with_nothing_on_their_error_output_fail_the_run() -> TestResult {
+    let bad_json = |id: &str| node(id, "text-to-json", json!({ "text": "{not json" }));
+    let mut titled = bad_json("one");
+    titled.title = Some("Read the payload".to_string());
+    let (engine, _) = engine_with(vec![
+        workflow(
+            "single",
+            vec![node("t", "manual", json!({})), titled],
+            vec![edge("t", "out", "one")],
+        ),
+        workflow(
+            "both",
+            vec![
+                node("t", "manual", json!({})),
+                bad_json("one"),
+                bad_json("two"),
+            ],
+            vec![edge("t", "out", "one"), edge("t", "out", "two")],
+        ),
+    ]);
+    let single = engine.execute(request("single")).await?;
+    let both = engine.execute(request("both")).await?;
+    let ended = [&single, &both].map(|log| (log.workflow_status, log.logs.lines().last()));
+    assert_eq!(
+        ended,
+        [
+            (
+                WorkflowStatus::Error,
+                Some("The run failed: step one (Read the payload) failed, and nothing is connected to its Error output. Its entry in Steps says why.")
+            ),
+            (
+                WorkflowStatus::Error,
+                Some("The run failed: steps one (text-to-json), two (text-to-json) failed, and nothing is connected to their Error outputs. Their entries in Steps say why.")
+            ),
+        ]
+    );
+    Ok(())
+}

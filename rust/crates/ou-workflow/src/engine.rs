@@ -1,5 +1,15 @@
 //! FIFO BFS DAG workflow execution engine, durable suspension/resume, sub-workflow
 //! authority checks, approval resumption, and `Workflow:TimeoutJobs` cursor-paginated sweeper.
+//!
+//! The steps run, the order they run in, and why a run ends are Node's
+//! `RunWorkflow`: a run that ends early logs the sentence Node logs. Not
+//! ported yet, so different from Node, are the run's record around that: Node
+//! writes every log line with a timestamp, cut to a maximum length, and logs
+//! each step as "Executing Component", "Component Args", "Component Logs",
+//! "Data Returned" and "Executing Port" lines; it keeps the step trace in the
+//! `WorkflowStepTrace` shape the dashboard reads (`StepTrace.ts`) and the
+//! resume state in its own shape. This engine logs a step's own lines and its
+//! failure, and keeps traces and resume state in the shapes in `types.rs`.
 
 use crate::components::{
     default_dns_lookup, ApprovalRecord, ApprovalStatus, ApprovalStore, BaseModelStore,
@@ -701,9 +711,7 @@ impl WorkflowEngine {
         while let Some(node_id) = pending_stack.pop_front() {
             // Global deadline check BEFORE every step.
             if Instant::now() >= deadline {
-                raw_logs.push(format!(
-                    "Workflow execution timed out after {timeout_ms}ms."
-                ));
+                raw_logs.extend(timed_out_lines(timeout_ms));
                 final_status = WorkflowStatus::Timeout;
                 break;
             }
@@ -713,22 +721,19 @@ impl WorkflowEngine {
             if is_reentry {
                 reenter_node_id = None;
             } else if executed_components.contains(&node_id) {
-                raw_logs.push(format!("Cyclic workflow detected at node '{node_id}'."));
+                raw_logs.push(format!("Cyclic Workflow Detected. Cannot execute {node_id} when it has already been executed."));
                 final_status = WorkflowStatus::Error;
                 break;
             }
 
             let Some(node) = workflow.graph.find_node(&node_id) else {
-                raw_logs.push(format!("Node '{node_id}' not found in workflow graph."));
+                raw_logs.push(format!("Component with ID {node_id} not found."));
                 final_status = WorkflowStatus::Error;
                 break;
             };
 
             let Some(desc) = self.registry.get(&node.component_id) else {
-                raw_logs.push(format!(
-                    "Component '{}' not found in registry.",
-                    node.component_id
-                ));
+                raw_logs.push(unknown_component_message(&node.component_id));
                 final_status = WorkflowStatus::Error;
                 break;
             };
@@ -840,10 +845,7 @@ impl WorkflowEngine {
             // Global deadline check AFTER every step.
             if Instant::now() >= deadline {
                 raw_logs.extend(step_logs);
-                raw_logs.push(format!(
-                    "Workflow execution timed out after step '{}' ({timeout_ms}ms budget).",
-                    node.id
-                ));
+                raw_logs.extend(timed_out_lines(timeout_ms));
                 final_status = WorkflowStatus::Timeout;
                 break;
             }
@@ -1028,9 +1030,11 @@ impl WorkflowEngine {
                         unhandled_step_failures.push(UnhandledStepFailure {
                             node_id: node.id.clone(),
                             component_id: node.component_id.clone(),
-                            message: error_msg.unwrap_or_else(|| {
-                                format!("Step '{}' routed to unconnected error port.", node.id)
-                            }),
+                            title: node
+                                .title
+                                .as_deref()
+                                .unwrap_or(&node.component_id)
+                                .to_string(),
                         });
                     } else {
                         for target in targets {
@@ -1072,12 +1076,7 @@ impl WorkflowEngine {
             && final_status == WorkflowStatus::Success
             && !unhandled_step_failures.is_empty()
         {
-            for fail in &unhandled_step_failures {
-                raw_logs.push(format!(
-                    "Unhandled error at step '{}': {}",
-                    fail.node_id, fail.message
-                ));
-            }
+            raw_logs.push(UnhandledStepFailure::log_line(&unhandled_step_failures));
             final_status = WorkflowStatus::Error;
         }
 
@@ -1147,6 +1146,20 @@ impl WorkflowEngine {
         }
         Ok(rec)
     }
+}
+
+/// What Node's run logs when its time runs out: the TimeoutException's
+/// message, then "Workflow Timed out.".
+fn timed_out_lines(timeout_ms: u64) -> [String; 2] {
+    [
+        format!("Workflow execution time was more than {timeout_ms}ms and workflow timed-out."),
+        "Workflow Timed out.".to_string(),
+    ]
+}
+
+/// Node's refusal of a step whose component it does not have.
+pub(crate) fn unknown_component_message(component_id: &str) -> String {
+    format!("Component {component_id} not found")
 }
 
 fn combine_redaction_texts(secrets: &[String], sensitive: &SensitiveValues) -> Vec<String> {

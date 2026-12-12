@@ -747,12 +747,11 @@ impl ComponentRegistry {
         args: &Map<String, Value>,
         ctx: &mut ComponentRunContext<'_>,
     ) -> Result<ComponentRunOutcome, WorkflowError> {
-        let desc = self.get(component_id).ok_or_else(|| {
-            WorkflowError::BadData(format!("Workflow component '{component_id}' not found."))
-        })?;
-
         // Dynamic BaseModel triggers & CRUD actions generated from ou-schema-ir
-        if let Some(ref table_name) = desc.table_name {
+        let table_name = self
+            .get(component_id)
+            .and_then(|desc| desc.table_name.as_ref());
+        if let Some(table_name) = table_name {
             return execute_base_model_component(component_id, table_name, args, ctx).await;
         }
 
@@ -813,9 +812,9 @@ impl ComponentRegistry {
                 execute_integration_step(component_id, args, ctx, "success").await
             }
 
-            _ => Err(WorkflowError::BadData(format!(
-                "Workflow component '{component_id}' is not implemented."
-            ))),
+            _ => Err(WorkflowError::BadData(
+                crate::engine::unknown_component_message(component_id),
+            )),
         }
     }
 }
