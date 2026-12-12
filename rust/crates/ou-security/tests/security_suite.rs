@@ -2311,13 +2311,18 @@ async fn captcha_same_origin_cors_csp_and_redirect_guards() -> Result<(), Box<dy
         .await?;
     assert_eq!(bad_ce.status(), StatusCode::BAD_REQUEST);
 
-    // 4. StatusPageContentSecurityPolicy
+    // 4. StatusPageContentSecurityPolicy, on the index documents status pages render
+    let document = || async {
+        let mut rendered = StatusCode::OK.into_response();
+        rendered.extensions_mut().insert(StatusPageIndexDocument);
+        rendered
+    };
     let csp_app = Router::new()
-        .route("/status-page", get(|| async { StatusCode::OK }))
-        .route("/status-page/", get(|| async { StatusCode::OK }))
-        .route("/status-page/{slug}", get(|| async { StatusCode::OK }))
-        .route("/status-pages", get(|| async { StatusCode::OK }))
-        .route("/dashboard", get(|| async { StatusCode::OK }))
+        .route("/status-page", get(document))
+        .route("/status-page/", get(document))
+        .route("/status-page/{slug}", get(document))
+        .route("/status-pages", get(document))
+        .route("/dashboard", get(document))
         .layer(from_fn(StatusPageContentSecurityPolicy::handle));
 
     for path in ["/status-page", "/status-page/", "/status-page/my-org"] {

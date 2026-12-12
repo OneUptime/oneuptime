@@ -1144,3 +1144,56 @@ fn only_the_first_content_type_is_read_as_node_keeps_it() -> TestResult {
     assert!(!SameOriginRequest::is_json_content_type(&headers(&[])));
     Ok(())
 }
+
+/// Node gives the fallback policy only to the index document a status page
+/// renders (`applyStatusPageContentSecurityPolicy`, called from
+/// `getVariablesToRenderIndexPage`), never to its feed, `llms.txt` or assets.
+#[tokio::test]
+async fn only_a_rendered_status_page_document_carries_the_fallback_policy() -> TestResult {
+    use axum::http::HeaderMap;
+    use axum::response::IntoResponse as _;
+    use axum::routing::get;
+    let app = Router::new()
+        .route(
+            "/status-page/{id}",
+            get(|| async {
+                let mut document = "<html></html>".into_response();
+                document.extensions_mut().insert(StatusPageIndexDocument);
+                document
+            }),
+        )
+        .route("/status-page/{id}/rss", get(|| async { "<rss/>" }))
+        .route("/status-page/{id}/llms.txt", get(|| async { "llms" }))
+        .route("/status-page/dist/{asset}", get(|| async { "asset" }))
+        .layer(from_fn(StatusPageContentSecurityPolicy::handle));
+    for (path, has_policy) in [
+        ("/status-page/abc", true),
+        ("/status-page/abc/rss", false),
+        ("/status-page/abc/llms.txt", false),
+        ("/status-page/dist/app.js", false),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty())?)
+            .await?;
+        assert_eq!(
+            response.headers().get("content-security-policy").is_some(),
+            has_policy,
+            "{path}"
+        );
+    }
+
+    // A renderer that sets its headers itself calls Node's function.
+    let mut headers = HeaderMap::new();
+    StatusPageContentSecurityPolicy::apply("/status-page/abc", &mut headers);
+    assert_eq!(
+        headers
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some(STATUS_PAGE_FALLBACK_CSP)
+    );
+    let mut elsewhere = HeaderMap::new();
+    StatusPageContentSecurityPolicy::apply("/dashboard", &mut elsewhere);
+    assert!(elsewhere.is_empty());
+    Ok(())
+}

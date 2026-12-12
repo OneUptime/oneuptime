@@ -1377,10 +1377,17 @@ fn is_valid_hostname(host: &str) -> bool {
 pub const STATUS_PAGE_FALLBACK_CSP: &str =
     "script-src 'self' 'unsafe-inline' https:; script-src-attr 'none'; object-src 'none'; base-uri 'none'";
 
-/// Fallback status-page Content-Security-Policy guard (applies ONLY to `/status-page`,
-/// `/status-page/`, and `/status-page/*`).
+/// Fallback status-page Content-Security-Policy guard (applies ONLY to the index
+/// document a status page renders at `/status-page`, `/status-page/`, and
+/// `/status-page/*`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StatusPageContentSecurityPolicy;
+
+/// Marks a response as the index document a status page renders, the one Node
+/// renders through `getVariablesToRenderIndexPage`. Only a response carrying it
+/// is given the fallback policy by [`StatusPageContentSecurityPolicy::handle`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StatusPageIndexDocument;
 
 impl StatusPageContentSecurityPolicy {
     /// Returns `true` iff `path` is `/status-page`, `/status-page/`, or `/status-page/*`.
@@ -1391,15 +1398,27 @@ impl StatusPageContentSecurityPolicy {
             || normalized.starts_with("/status-page/")
     }
 
-    /// Axum middleware attaching `Content-Security-Policy` ONLY to `/status-page*` fallback paths.
-    pub async fn handle(req: Request<Body>, next: Next) -> Response<Body> {
-        let should_apply = Self::is_fallback_document_path(req.uri().path());
-        let mut resp = next.run(req).await;
-        if should_apply {
-            resp.headers_mut().insert(
+    /// Sets the fallback policy on the index document rendered for `path`, as
+    /// `applyStatusPageContentSecurityPolicy` does: Node calls it only while it
+    /// renders a status page's index document, so its feed, `llms.txt`, assets and
+    /// API answers never carry the policy.
+    pub fn apply(path: &str, headers: &mut HeaderMap) {
+        if Self::is_fallback_document_path(path) {
+            headers.insert(
                 header::CONTENT_SECURITY_POLICY,
                 HeaderValue::from_static(STATUS_PAGE_FALLBACK_CSP),
             );
+        }
+    }
+
+    /// Axum middleware giving the fallback policy to the index document a status
+    /// page renders (a response marked [`StatusPageIndexDocument`]) at a
+    /// `/status-page*` path, and to nothing else.
+    pub async fn handle(req: Request<Body>, next: Next) -> Response<Body> {
+        let path = req.uri().path().to_string();
+        let mut resp = next.run(req).await;
+        if resp.extensions().get::<StatusPageIndexDocument>().is_some() {
+            Self::apply(&path, resp.headers_mut());
         }
         resp
     }
