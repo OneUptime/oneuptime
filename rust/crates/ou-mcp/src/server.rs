@@ -10,8 +10,8 @@ use crate::oauth::{
     ip_rate_limit_key, AuthenticatedOAuthPrincipal, AuthorizeParams, BearerChallenge, CimdResolver,
     InMemoryLiveAccessChecker, LiveAccessChecker, McpOAuthConfig, McpOAuthScope, McpOAuthSecret,
     McpOAuthServer, McpRateLimitBucket, McpRateLimiter, OAuthError, RegisterClientRequest,
-    TokenEndpointParams, AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, OAUTH_MAX_BODY_BYTES,
-    PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX,
+    RevocationParams, TokenEndpointParams, AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX,
+    OAUTH_MAX_BODY_BYTES, PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX,
 };
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -1919,12 +1919,6 @@ async fn oauth_token_post(
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct RevokeBody {
-    #[serde(default)]
-    token: String,
-}
-
 async fn oauth_revoke_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
@@ -1947,13 +1941,18 @@ async fn oauth_revoke_post(
     {
         return oauth_err_to_response(err);
     }
-    let body: RevokeBody = match parse_json_or_form(&headers, &raw) {
-        Ok(b) => b,
+    let params: RevocationParams = match parse_json_or_form(&headers, &raw) {
+        Ok(p) => p,
         Err(err) => return oauth_err_to_response(err),
     };
-    match state.oauth.revoke_token(&body.token) {
+    let authorization = authorization_header(&headers);
+    match state
+        .oauth
+        .revoke_token(params, authorization.as_deref())
+        .await
+    {
         Ok(()) => {
-            let mut resp = (StatusCode::OK, Json(json!({ "revoked": true }))).into_response();
+            let mut resp = (StatusCode::OK, Json(json!({}))).into_response();
             resp.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             resp

@@ -797,10 +797,14 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
                 .method(Method::POST)
                 .uri("/mcp/oauth/revoke")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(format!("token={access_tok}")))?,
+                .body(Body::from(format!("token={access_tok}&client_id={cid}")))?,
         )
         .await?;
     assert_eq!(revoke_http.status(), StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&revoke_http.into_body().collect().await?.to_bytes())?,
+        json!({})
+    );
 
     Ok(())
 }

@@ -1478,3 +1478,138 @@ async fn a_refresh_never_widens_the_grant_and_a_refusal_does_not_spend_the_token
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_client_revokes_only_what_was_issued_to_it_and_is_told_nothing_more() -> TestResult {
+    let h = harness();
+    let mine = register_public(&h.app).await?;
+    let theirs = register_public(&h.app).await?;
+    let revoke = |pairs: Vec<(&'static str, String)>, extra: Vec<(&'static str, String)>| {
+        let app = h.app.clone();
+        async move {
+            let borrowed: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            send(
+                &app,
+                Method::POST,
+                "/mcp/oauth/revoke",
+                &form_headers(&extra),
+                form(&borrowed),
+            )
+            .await
+        }
+    };
+    let (code, verifier) = issue_code(&h, &mine, "mcp:read").await?;
+    let (status, tokens) = token(
+        &h.app,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("client_id", &mine),
+        ],
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let refresh_token = tokens["refresh_token"].as_str().ok_or("rt")?.to_string();
+    let access_token = tokens["access_token"].as_str().ok_or("at")?.to_string();
+
+    // Who is asking comes first (RevocationEndpoint authenticates the client), then what.
+    let (status, _, body) = revoke(vec![("token", refresh_token.clone())], vec![]).await?;
+    assert_oauth_error(
+        &(status, body),
+        StatusCode::UNAUTHORIZED,
+        "invalid_client",
+        "client_id is required.",
+    );
+    let (status, _, body) = revoke(vec![("client_id", mine.clone())], vec![]).await?;
+    assert_oauth_error(
+        &(status, body),
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "token is required.",
+    );
+
+    // Another client's token is left alone, and the answer is the same 200 `{}` (RFC 7009).
+    let (status, headers, body) = revoke(
+        vec![
+            ("client_id", theirs.clone()),
+            ("token", refresh_token.clone()),
+        ],
+        vec![],
+    )
+    .await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({})));
+    assert_eq!(
+        headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert!(works(&h, &json!(access_token)).await);
+
+    // An authorization code is not a token this endpoint revokes, nor is a stranger's string.
+    let (pending_code, pending_verifier) = issue_code(&h, &mine, "mcp:read").await?;
+    for not_a_token in [pending_code.clone(), "whatever".to_string()] {
+        let (status, _, body) = revoke(
+            vec![("client_id", mine.clone()), ("token", not_a_token)],
+            vec![],
+        )
+        .await?;
+        assert_eq!((status, body), (StatusCode::OK, json!({})));
+    }
+    let (status, _) = token(
+        &h.app,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &pending_code),
+            ("code_verifier", &pending_verifier),
+            ("client_id", &mine),
+        ],
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    // Its own access token ends the whole connection.
+    let (status, _, body) = revoke(
+        vec![("client_id", mine.clone()), ("token", access_token.clone())],
+        vec![],
+    )
+    .await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({})));
+    assert!(!works(&h, &json!(access_token)).await);
+    let (status, body) = token(
+        &h.app,
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &refresh_token),
+            ("client_id", &mine),
+        ],
+    )
+    .await?;
+    assert_oauth_error(
+        &(status, body),
+        StatusCode::BAD_REQUEST,
+        "invalid_grant",
+        INVALID_REFRESH_TOKEN_DESCRIPTION,
+    );
+
+    // A confidential client proves itself here as at the token endpoint.
+    let (id, secret) = register_confidential(&h, "client_secret_basic").await?;
+    let (status, headers, body) = revoke(
+        vec![("token", refresh_token.clone())],
+        vec![("authorization", basic(&id, &format!("{secret}x")))],
+    )
+    .await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (StatusCode::UNAUTHORIZED, json!("invalid_client"))
+    );
+    assert_eq!(challenge(&headers), Some(BASIC_CHALLENGE));
+    let (status, _, body) = revoke(
+        vec![("token", refresh_token)],
+        vec![("authorization", basic(&id, &secret))],
+    )
+    .await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({})));
+    Ok(())
+}

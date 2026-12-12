@@ -1440,6 +1440,21 @@ pub struct TokenEndpointParams {
     pub scope: Option<String>,
 }
 
+/// Parameters for `POST /mcp/oauth/revoke` (RFC 7009). `token_type_hint` is only a hint, and
+/// both kinds of token are simply tried, so it is not read.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RevocationParams {
+    /// The access or refresh token to revoke.
+    #[serde(default)]
+    pub token: Option<String>,
+    /// Client ID (may also arrive via HTTP Basic auth).
+    #[serde(default)]
+    pub client_id: Option<String>,
+    /// Client secret (may also arrive via HTTP Basic auth).
+    #[serde(default)]
+    pub client_secret: Option<String>,
+}
+
 /// Response returned by `POST /mcp/oauth/token`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TokenEndpointResponse {
@@ -2129,16 +2144,36 @@ impl McpOAuthServer {
         revoke_grant_family_locked(&mut self.store.write(), grant_id);
     }
 
-    /// Revokes an access token or refresh token and its entire grant family (RFC 7009).
-    pub fn revoke_token(&self, token: &str) -> Result<(), OAuthError> {
+    /// Token revocation (`POST /mcp/oauth/revoke`, RFC 7009; `RevocationEndpoint.ts`).
+    ///
+    /// Revoking either token of a connection ends all of it - the grant and everything issued
+    /// under it - because a client that hands back its refresh token while its access token keeps
+    /// working for an hour has not been disconnected. Only the client a token was issued to may
+    /// revoke it; anything else is left alone, and the answer is the same either way, so the
+    /// endpoint cannot be used to test tokens. Authorization codes are not revoked here.
+    pub async fn revoke_token(
+        &self,
+        params: RevocationParams,
+        authorization: Option<&str>,
+    ) -> Result<(), OAuthError> {
         self.ensure_enabled()?;
-        if token.trim().is_empty() {
-            return Ok(());
-        }
-        let hash = McpOAuthSecret::hash(token.trim());
-        let mut guard = self.store.write();
-        if let Some(grant_id) = guard.tokens_by_hash.get(&hash).map(|t| t.grant_id.clone()) {
-            revoke_grant_family_locked(&mut guard, &grant_id);
+        let client = self
+            .authenticate_client(
+                authorization,
+                params.client_id.as_deref(),
+                params.client_secret.as_deref(),
+            )
+            .await?;
+        let Some(token) = present(params.token.as_deref()) else {
+            return Err(invalid_request("token is required."));
+        };
+        let mut store = self.store.write();
+        let found = find_live_token(&store, token, McpOAuthTokenType::RefreshToken)
+            .or_else(|| find_live_token(&store, token, McpOAuthTokenType::AccessToken));
+        if let Some((_, _, grant)) =
+            found.filter(|(_, _, grant)| grant.client_id == client.client_id)
+        {
+            revoke_grant_family_locked(&mut store, &grant.grant_id);
         }
         Ok(())
     }
