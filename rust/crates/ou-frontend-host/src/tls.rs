@@ -2612,9 +2612,10 @@ pub enum ProxyProtocolVersion {
 pub struct ProxyProtocolHeader {
     /// Protocol version (`V1` or `V2`).
     pub version: ProxyProtocolVersion,
-    /// Proxied client socket address (`None` for `UNKNOWN` / `LOCAL`).
+    /// Proxied client socket address: `None` for v1 `UNKNOWN`, and for a v2 header that is
+    /// not PROXY over TCP on IPv4 or IPv6, where the connection keeps its own address.
     pub client_addr: Option<SocketAddr>,
-    /// Proxied destination socket address (`None` for `UNKNOWN` / `LOCAL`).
+    /// Proxied destination socket address, `None` when `client_addr` is.
     pub server_addr: Option<SocketAddr>,
     /// Exact number of header bytes consumed from the input buffer.
     pub consumed_bytes: usize,
@@ -2722,29 +2723,20 @@ fn parse_proxy_v2(buf: &[u8]) -> Result<ProxyProtocolHeader, TlsError> {
             "truncated PROXY v2 payload".to_string(),
         ));
     }
-    if cmd == 0x00 {
-        // LOCAL command
-        return Ok(ProxyProtocolHeader {
-            version: ProxyProtocolVersion::V2,
-            client_addr: None,
-            server_addr: None,
-            consumed_bytes: total,
-        });
-    }
-    if cmd != 0x01 {
-        return Err(TlsError::ProxyProtocol(format!(
-            "unsupported PROXY v2 command 0x{cmd:x}"
-        )));
+    let unaddressed = ProxyProtocolHeader {
+        version: ProxyProtocolVersion::V2,
+        client_addr: None,
+        server_addr: None,
+        consumed_bytes: total,
+    };
+    // As nginx reads it: a command other than PROXY (LOCAL is 0x0), a transport other than
+    // STREAM (UDP is 0x2), or a family other than AF_INET and AF_INET6 (AF_UNSPEC, AF_UNIX)
+    // makes a header to read past, and the connection keeps its own address.
+    if cmd != 0x01 || fam_proto & 0x0f != 0x01 {
+        return Ok(unaddressed);
     }
     let payload = &buf[16..total];
     match fam_proto & 0xf0 {
-        // AF_UNSPEC
-        0x00 => Ok(ProxyProtocolHeader {
-            version: ProxyProtocolVersion::V2,
-            client_addr: None,
-            server_addr: None,
-            consumed_bytes: total,
-        }),
         // AF_INET (4+4+2+2 = 12 bytes)
         0x10 => {
             if payload.len() < 12 {
@@ -2783,9 +2775,7 @@ fn parse_proxy_v2(buf: &[u8]) -> Result<ProxyProtocolHeader, TlsError> {
                 consumed_bytes: total,
             })
         }
-        other => Err(TlsError::ProxyProtocol(format!(
-            "unsupported PROXY v2 address family 0x{other:x}"
-        ))),
+        _ => Ok(unaddressed),
     }
 }
 

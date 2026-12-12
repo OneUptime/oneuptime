@@ -3,10 +3,10 @@
 //! checks it, and the listeners, PROXY protocol and certificates as nginx serves them.
 
 use ou_frontend_host::tls::{
-    generate_self_signed_with_window, parse_ssl_ecdh_curve, parse_x509_der,
+    generate_self_signed_with_window, parse_proxy_protocol, parse_ssl_ecdh_curve, parse_x509_der,
     validate_own_cert_files, validate_own_cert_pem, CertFindingLevel, CertificatePairPem,
-    KeyExchangeGroup, ListenerRole, ListenerTopology, OwnCertValidation, TlsError, TlsPolicy,
-    TlsProtocolPolicy,
+    KeyExchangeGroup, ListenerRole, ListenerTopology, OwnCertValidation, ProxyProtocolVersion,
+    TlsError, TlsPolicy, TlsProtocolPolicy,
 };
 
 use base64::Engine as _;
@@ -752,5 +752,64 @@ fn the_local_port_listens_where_nginx_listens_on_7848() -> TestResult {
         ..everywhere
     };
     assert!(listening(&without, ListenerRole::LocalBypass).is_empty());
+    Ok(())
+}
+
+// ============================================================================
+// The PROXY protocol, as nginx reads it
+// ============================================================================
+
+const PROXY_V2_SIGNATURE: &[u8] = b"\r\n\r\n\x00\r\nQUIT\n";
+
+/// A PROXY protocol v2 header: version and command, family and transport, then `payload`.
+fn proxy_v2(version_command: u8, family_transport: u8, payload: &[u8]) -> Vec<u8> {
+    let mut header = PROXY_V2_SIGNATURE.to_vec();
+    header.extend([version_command, family_transport]);
+    header.extend((payload.len() as u16).to_be_bytes());
+    header.extend_from_slice(payload);
+    header
+}
+
+/// nginx takes the visitor's address from a PROXY v2 header only for PROXY over TCP, on
+/// IPv4 or IPv6. Any other command (LOCAL, or one the spec has yet to name), transport (UDP)
+/// or family (AF_UNSPEC, AF_UNIX, or one yet to be named) makes a header it reads past, and
+/// the connection keeps its own address rather than being dropped.
+#[test]
+fn proxy_v2_headers_without_a_tcp_address_keep_the_connections_own() -> TestResult {
+    let inet = [198, 51, 100, 7, 10, 0, 0, 2, 0x30, 0x39, 0x01, 0xbb];
+    let inet6 = [
+        [0u8; 15].as_slice(),
+        &[1],
+        &[0; 15],
+        &[2],
+        &[0x30, 0x39, 0x01, 0xbb],
+    ]
+    .concat();
+    let unix = vec![0u8; 216];
+    for (version_command, family_transport, payload) in [
+        (0x20, 0x11, inet.to_vec()),
+        (0x22, 0x11, inet.to_vec()),
+        (0x2f, 0x21, Vec::new()),
+        (0x21, 0x12, inet.to_vec()),
+        (0x21, 0x12, Vec::new()),
+        (0x21, 0x22, inet6.clone()),
+        (0x21, 0x00, Vec::new()),
+        (0x21, 0x01, Vec::new()),
+        (0x21, 0x31, unix.clone()),
+        (0x21, 0x32, unix),
+        (0x21, 0x41, inet.to_vec()),
+    ] {
+        let header = proxy_v2(version_command, family_transport, &payload);
+        let case = format!("0x{version_command:02x} 0x{family_transport:02x}");
+        let parsed = parse_proxy_protocol(&header).map_err(|e| format!("{case}: {e}"))?;
+        assert_eq!(parsed.version, ProxyProtocolVersion::V2);
+        assert_eq!(parsed.client_addr, None, "{case}");
+        assert_eq!(parsed.server_addr, None, "{case}");
+        assert_eq!(parsed.consumed_bytes, header.len(), "{case}");
+    }
+    // TCP over IPv6 still names the visitor.
+    let parsed = parse_proxy_protocol(&proxy_v2(0x21, 0x21, &inet6))?;
+    assert_eq!(parsed.client_addr, Some("[::1]:12345".parse()?));
+    assert_eq!(parsed.server_addr, Some("[::2]:443".parse()?));
     Ok(())
 }
