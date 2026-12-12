@@ -267,6 +267,11 @@ pub struct IngressRouteDecision {
     pub redirect_to_https: bool,
 }
 
+/// How long `/realtime`'s and `/mqtt`'s WebSockets may sit idle: nginx's
+/// `proxy_read_timeout 300s` and `proxy_send_timeout 300s` there, well past its 60s default,
+/// for a Socket.IO connection or a device's sparse MQTT keepalive.
+const LONG_LIVED_SOCKET_TIMEOUT: Duration = Duration::from_secs(300);
+
 fn path_matches_prefix(path: &str, prefix: &str) -> bool {
     if prefix.ends_with('/') || prefix.ends_with('.') {
         path.starts_with(prefix)
@@ -510,13 +515,13 @@ pub fn classify_ingress_route(
         };
     }
 
-    // 9. Ingest 1 MiB MQTT WebSocket
+    // 9. Ingest 1 MiB MQTT WebSocket, idle up to nginx's `proxy_read_timeout 300s`
     if path_matches_prefix(path, "/mqtt") {
         return IngressRouteDecision {
             target: UpstreamTarget::Ingest,
             rewritten_path: path.to_string(),
             max_body_bytes: BODY_LIMIT_1_MIB,
-            timeout: Duration::from_secs(120),
+            timeout: LONG_LIVED_SOCKET_TIMEOUT,
             is_ingest_tier: true,
             suppress_access_log,
             unbuffered: true,
@@ -588,7 +593,7 @@ pub fn classify_ingress_route(
             rewritten_path: path.to_string(),
             max_body_bytes: BODY_LIMIT_50_MIB,
             timeout: if is_realtime {
-                Duration::from_secs(120)
+                LONG_LIVED_SOCKET_TIMEOUT
             } else {
                 Duration::from_secs(60)
             },

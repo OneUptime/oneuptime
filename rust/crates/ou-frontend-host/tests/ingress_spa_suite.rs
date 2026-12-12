@@ -255,3 +255,21 @@ async fn the_apps_request_id_is_never_passed_on() -> TestResult {
     assert_eq!(header_of(&answer, "x-cache-status").as_deref(), Some("BYPASS"));
     Ok(())
 }
+
+/// `/realtime` and `/mqtt` keep an idle WebSocket open for 300s (`proxy_read_timeout 300s`,
+/// `proxy_send_timeout 300s`), on every host and listener.
+#[test]
+fn realtime_and_mqtt_wait_300_seconds() {
+    use ou_frontend_host::ingress::classify_ingress_route;
+    use std::time::Duration;
+
+    for path in ["/realtime", "/realtime/socket.io/", "/mqtt"] {
+        for (is_primary, is_tls) in [(true, true), (true, false), (false, true)] {
+            assert_eq!(
+                classify_ingress_route(path, is_primary, is_tls, false).timeout,
+                Duration::from_secs(300),
+                "{path}"
+            );
+        }
+    }
+}
