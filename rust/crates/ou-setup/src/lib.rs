@@ -9,22 +9,33 @@
 //!   sync (`ClickhouseSchemaSync`, [`clickhouse_sync`]);
 //! - the ENCRYPTION_SECRET check (`InstanceEncryptionKeyCheck`, [`key_check`]);
 //! - the data migration `UpdateGlobalConfigFromEnv` and the version records
-//!   of the data migration step ([`global_config`], [`data_migrations`],
-//!   [`migrated_version`]).
+//!   of the data migration step ([`global_config`], [`data_migrations`]);
+//! - the startup migrations, in the Node release's order and under its lock
+//!   ([`startup`]): the global LLM provider, the bundled global Runner, help
+//!   and support, and the first admin.
 //!
 //! Each writes what the Node code it ports writes, in the same columns and
-//! formats, so the Node release and this one can run against the same
-//! database in either order.
+//! formats: values encrypted as `Encryption.encrypt` encrypts them
+//! (`ou-crypto`), passwords hashed as `PasswordHash.hash` hashes them, so
+//! the Node release and this one can run against the same database in
+//! either order. `fixtures/node_migrate.json` holds what the Node release
+//! wrote, for the tests to compare with
+//! (`Scripts/RustCodegen/GenerateMigrateFixtures.js`).
 
 pub mod change_event;
 pub mod clickhouse_sync;
 pub mod data_migrations;
 pub mod failure_log;
+pub mod first_admin;
 pub mod global_config;
+pub mod global_runner;
 pub mod key_check;
+pub mod llm_provider;
 pub mod migrated_version;
 pub mod node_values;
+pub mod password_rule;
 pub mod run_record;
+pub mod startup;
 
 use ou_config::js;
 use ou_db_pg::migration_lock::{advisory_lock_parts, AdvisoryLockError};
@@ -50,6 +61,18 @@ pub(crate) fn regex(pattern: &'static Pattern, source: &str) -> Option<&'static 
     pattern.0.get_or_init(|| Regex::new(source).ok()).as_ref()
 }
 
+/// `text` without what `pattern` matches (`text.replace(pattern, "")`).
+pub(crate) fn remove_matches(text: &str, pattern: &Regex) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut last = 0;
+    for found in pattern.find_iter(text) {
+        kept.push_str(&text[last..found.start()]);
+        last = found.end();
+    }
+    kept.push_str(&text[last..]);
+    kept
+}
+
 /// The longest error message a record keeps (`MAX_ERROR_MESSAGE_LENGTH`).
 pub const MAX_ERROR_MESSAGE_LENGTH: usize = 10_000;
 
@@ -60,6 +83,48 @@ pub const MAX_SHORT_TEXT_LENGTH: usize = 100;
 /// `name` as PostgreSQL reads a quoted identifier.
 pub(crate) fn quote_identifier(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// What a database error says, for a report or a record.
+pub(crate) fn db_error(err: sqlx::Error) -> String {
+    err.to_string()
+}
+
+/// `value` encrypted with `secret` for the column `column`, as
+/// `DatabaseService` encrypts what it writes: nothing stays nothing, and a
+/// value longer than the column holds before it is encrypted is refused
+/// (`assertFitsBeforeEncrypted`).
+pub(crate) fn encrypt_column(
+    column: &str,
+    value: &str,
+    max_length: usize,
+    secret: &str,
+) -> Result<String, String> {
+    if js::utf16_len(value) > max_length {
+        return Err(format!(
+            "The value of {column} can be at most {max_length} characters long. Shorten it and try again."
+        ));
+    }
+    Ok(ou_crypto::encrypt(value, secret))
+}
+
+/// What a stored encrypted value reads as, as `DatabaseService` reads it:
+/// with ENCRYPTION_SECRET, or the key it replaces while a rotation is
+/// under way; nothing when it reads as nothing.
+pub(crate) fn decrypt_stored(
+    stored: Option<&str>,
+    encryption: &ou_config::setup::EncryptionSettings,
+) -> String {
+    stored
+        .map(|stored| {
+            ou_crypto::decrypt_with_rotation(
+                stored,
+                &encryption.secret,
+                encryption.previous.as_deref(),
+            )
+            .unwrap_or_default()
+        })
+        .unwrap_or_default()
 }
 
 /// Why `lock` could not be taken for `work`, as the Node release says it

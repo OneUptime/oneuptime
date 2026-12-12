@@ -2882,6 +2882,7 @@ version = "18.7.0"
 dependencies = [
  "chrono",
  "ou-auth",
+ "ou-cache",
  "ou-config",
  "ou-crypto",
  "ou-db-pg",
