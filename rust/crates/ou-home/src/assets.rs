@@ -942,6 +942,7 @@ pub fn apply_public_cors_headers(headers: &mut HeaderMap, max_age_secs: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::joined;
     use tempfile::tempdir;
 
     #[test]
@@ -1277,7 +1278,7 @@ mod tests {
             .await
             .is_err());
         let _ = tx.send(());
-        let _ = srv.await;
+        joined(srv).await?;
 
         // Additional edge branches: short npub (wrong byte length), duplicate post in changed files,
         // asset version cache invalidation on file edit, missing static asset, missing .br/.gz fallback

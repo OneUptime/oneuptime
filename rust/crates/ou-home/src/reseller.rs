@@ -869,6 +869,7 @@ fn json_answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::joined;
     use http_body_util::BodyExt;
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1325,7 +1326,7 @@ mod tests {
             StatusCode::BAD_GATEWAY
         );
         let _ = stop_tx.send(());
-        srv.await??;
+        joined(srv).await??;
         Ok(())
     }
 

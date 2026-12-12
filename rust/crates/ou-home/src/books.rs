@@ -1051,6 +1051,7 @@ fn book_json_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::joined;
     use axum::http::HeaderValue;
     use flate2::write::DeflateEncoder;
     use flate2::Compression;
@@ -1358,8 +1359,8 @@ mod tests {
             .await
             .is_err());
         let _ = tx_srv.send(());
-        let _ = srv.await;
-        chunk_srv.await??;
+        joined(srv).await?;
+        joined(chunk_srv).await??;
 
         // Unknown book slug returns None
         assert!(http_store

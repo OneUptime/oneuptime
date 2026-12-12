@@ -144,6 +144,7 @@ pub fn spawn_home_background_jobs(
 mod tests {
     use super::*;
     use crate::server::HomeServerConfig;
+    use crate::test_support::joined;
     use axum::{http::HeaderValue, routing::get, Json, Router};
     use ou_runtime::{ShutdownController, StartupGate};
     use serde_json::json;
@@ -219,7 +220,7 @@ mod tests {
 
         ctrl.trigger(&StartupGate::new("OneUptime", "home"));
         for handle in handles {
-            handle.await?;
+            joined(handle).await?;
         }
         assert_eq!(git(&work, &["rev-parse", "HEAD"])?, local_head);
         let err = run_blog_sync_once(&state, None)
@@ -348,10 +349,10 @@ mod tests {
         // Shutdown stops both loops promptly
         ctrl.trigger(&gate);
         for handle in handles {
-            let _ = handle.await;
+            joined(handle).await?;
         }
         let _ = tx.send(());
-        let _ = mock_srv.await;
+        joined(mock_srv).await?;
 
         // Exercise error logging paths on unreachable GitHub endpoint
         run_github_stats_once(&state, "http://127.0.0.1:1").await;

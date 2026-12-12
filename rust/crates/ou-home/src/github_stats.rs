@@ -301,6 +301,7 @@ pub fn commit_count_from_link_header(link: Option<&str>) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::joined;
     use axum::{http::HeaderValue, routing::get, Json, Router};
     use tokio::net::TcpListener;
 
@@ -420,7 +421,7 @@ mod tests {
         assert_eq!(store.contributors_count(), 1);
         assert_eq!(store.contributors()[0].login, "alice");
         let _ = tx1.send(());
-        let _ = server.await;
+        joined(server).await?;
 
         // Multi-page contributors pagination (page 1 -> page 2), commits without Link, missing stargazers_count
         let l2 = TcpListener::bind("127.0.0.1:0").await?;
@@ -479,7 +480,7 @@ mod tests {
         store.refresh_stats(&format!("http://{a2}")).await?;
         assert!(store.refresh_stars("http://127.0.0.1:1").await.is_err());
         let _ = tx2.send(());
-        let _ = s2.await;
+        joined(s2).await?;
 
         // Exercise zero-count guards, HTTP 500 stars, invalid JSON stars, malformed Link headers, and contributor errors
         store.set_stars(0);
@@ -521,7 +522,7 @@ mod tests {
         assert!(store.refresh_stars(&format!("http://{a3}")).await.is_err());
         store.refresh_stats(&format!("http://{a3}")).await?;
         let _ = tx3.send(());
-        let _ = s3.await;
+        joined(s3).await?;
 
         let star_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let star_calls_c = std::sync::Arc::clone(&star_calls);
@@ -567,7 +568,7 @@ mod tests {
         // Unreachable base exercises network error path in refresh_stats
         store.refresh_stats("http://127.0.0.1:1").await?;
         let _ = tx4.send(());
-        let _ = s4.await;
+        joined(s4).await?;
 
         Ok(())
     }
