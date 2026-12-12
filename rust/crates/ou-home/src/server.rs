@@ -2624,6 +2624,39 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn reviews_show_each_reviewers_initials() -> Result<(), Box<dyn std::error::Error>> {
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let app = open_app(state.clone());
+        // review.ejs: `review.name.split(' ').map(n => n[0]).slice(0, 2).join('')`, for the
+        // three columns of reviews in turn.
+        let reviews = &state.catalog.reviews;
+        let expected: Vec<String> = [&reviews.list1, &reviews.list2, &reviews.list3]
+            .into_iter()
+            .flat_map(|list| list.as_array().into_iter().flatten())
+            .filter_map(|review| review["name"].as_str())
+            .map(|name| {
+                name.split(' ')
+                    .map(|part| part.chars().next())
+                    .take(2)
+                    .flatten()
+                    .collect()
+            })
+            .collect();
+        assert_eq!(expected.len(), 30);
+        for route in ["/enterprise/demo", "/enterprise/overview"] {
+            let (_, _, html) = get_text(&app, route).await?;
+            let shown: Vec<&str> = html
+                .split(r#"<div class="flex h-9 w-9 items-center justify-center rounded-full "#)
+                .skip(1)
+                .filter_map(|rest| rest.split_once("\">")?.1.split("</div>").next())
+                .map(str::trim)
+                .collect();
+            assert_eq!(shown, expected, "{route}");
+        }
+        Ok(())
+    }
+
     /// The counts product-compare.ejs works out from a comparison page's locals, as the page
     /// shows them.
     fn node_compare_snippets(locals: &Value) -> Vec<String> {

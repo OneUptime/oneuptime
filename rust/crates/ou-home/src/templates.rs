@@ -558,11 +558,13 @@ fn register_helpers(
         }
     });
 
+    // `name.split(' ').map((part) => part.charAt(0)).slice(0, 2).join('')`: an empty part
+    // (two spaces) still takes one of the two places.
     env.add_function("initials_of", |name: Value| -> String {
         value_to_js_string(&name)
             .split(' ')
-            .filter_map(|part| part.chars().next())
             .take(2)
+            .filter_map(|part| part.chars().next())
             .collect()
     });
 
@@ -1017,6 +1019,19 @@ pub(crate) mod tests {
         assert_eq!(
             out,
             "Why five nines is a lie|https://example.com|data-analytics"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn initials_count_an_empty_part_as_javascript_does() -> Result<(), Box<dyn std::error::Error>> {
+        // "Ada  Lovelace".split(' ').map(p => p.charAt(0)).slice(0, 2).join('') is "A".
+        assert_eq!(
+            render_source(
+                "{{ initials_of('Ada  Lovelace') }}|{{ initials_of('Marcus Thompson') }}|{{ initials_of('Cher') }}",
+                &serde_json::json!({})
+            )?,
+            "A|MT|C"
         );
         Ok(())
     }

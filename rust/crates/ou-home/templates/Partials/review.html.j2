@@ -20,7 +20,7 @@
     <!-- Author Section -->
     <figcaption class="mt-5 flex items-center gap-3 border-t border-gray-100 pt-5">
         <div class="flex h-9 w-9 items-center justify-center rounded-full {{ avatarBgColors[color] }} text-xs font-medium {{ avatarTextColors[color] }}">
-            {{ (js_slice(js_split(review.name, " "), 0, 2) | join("")) }}
+            {{ initials_of(review.name) }}
         </div>
         <div class="flex flex-col">
             <span class="text-sm font-semibold text-gray-900">{{ review.name }}</span>
