@@ -1111,10 +1111,12 @@ pub fn compute_slo_policy_tier<'a>(
             t.threshold_percentage.is_finite() && (0.0..=100.0).contains(&t.threshold_percentage)
         })
         .collect();
+    // sortSloPolicyTiers: by threshold, then by id trimmed and lower-cased.
+    let normalized_id = |tier: &SloErrorBudgetPolicyTierRecord| tier.id.trim().to_lowercase();
     sorted.sort_by(|a, b| {
         a.threshold_percentage
             .total_cmp(&b.threshold_percentage)
-            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| normalized_id(a).cmp(&normalized_id(b)))
     });
 
     let current_tier = current_tier_id.and_then(|cid| {

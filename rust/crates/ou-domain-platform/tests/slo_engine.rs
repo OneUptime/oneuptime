@@ -1648,3 +1648,46 @@ async fn a_monthly_report_lists_a_monitor_it_cannot_name_with_no_name() -> TestR
     );
     Ok(())
 }
+
+fn policy_tier(id: &str, threshold_percentage: f64) -> SloErrorBudgetPolicyTierRecord {
+    SloErrorBudgetPolicyTierRecord {
+        id: id.to_string(),
+        slo_id: "slo-1".to_string(),
+        project_id: "project-1".to_string(),
+        name: id.to_string(),
+        threshold_percentage,
+        what_we_do: String::new(),
+        freezes_deployments: false,
+    }
+}
+
+/// Tiers with one threshold are ordered by id as sortSloPolicyTiers orders
+/// them - trimmed, lower-cased - so the same tiers always come out the same
+/// way.
+#[test]
+fn policy_tiers_with_one_threshold_are_ordered_by_their_ids_in_any_case() {
+    let tiers = vec![policy_tier("B-tier", 20.0), policy_tier("a-tier", 20.0)];
+    assert_eq!(
+        compute_slo_policy_tier(10.0, &tiers, None).map(|t| t.id.as_str()),
+        Some("a-tier")
+    );
+}
+
+/// A budget at or below a tier as severe as the current one, or more, enters
+/// it at once - across tiers - as computeSloPolicyTier does.
+#[test]
+fn a_budget_enters_a_more_severe_tier_at_once() {
+    let tiers = vec![
+        policy_tier("t-50", 50.0),
+        policy_tier("t-20", 20.0),
+        policy_tier("t-5", 5.0),
+    ];
+    assert_eq!(
+        compute_slo_policy_tier(4.0, &tiers, Some("t-50")).map(|t| t.id.as_str()),
+        Some("t-5")
+    );
+    assert_eq!(
+        compute_slo_policy_tier(20.0, &tiers, Some("t-20")).map(|t| t.id.as_str()),
+        Some("t-20")
+    );
+}
