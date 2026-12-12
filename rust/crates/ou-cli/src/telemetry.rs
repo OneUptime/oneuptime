@@ -2,11 +2,11 @@
 //! `packages/CLI/Commands/{Deploy,Dbt,Dsym,DataCheck,CloudCost,Operator}Commands.ts` (`#13728`).
 
 use crate::error::CliError;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Maximum dSYM batch payload size (32 MiB).
 pub const MAX_DSYM_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
@@ -38,26 +38,29 @@ pub fn parse_since(raw: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, CliEr
     if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
         return Ok(dt.with_timezone(&Utc));
     }
-    if trimmed.len() >= 2 {
-        let (num_part, unit) = trimmed.split_at(trimmed.len() - 1);
-        if let Ok(n) = num_part.parse::<i64>() {
-            if n >= 0 {
-                let delta = match unit {
-                    "s" => Some(Duration::seconds(n)),
-                    "m" => Some(Duration::minutes(n)),
-                    "h" => Some(Duration::hours(n)),
-                    "d" => Some(Duration::days(n)),
-                    _ => None,
-                };
-                if let Some(d) = delta {
-                    return Ok(now - d);
-                }
-            }
-        }
-    }
-    Err(CliError::new(format!(
-        "Invalid --since value \"{raw}\". Use a duration like 15m, 1h, 7d or an ISO-8601 date."
-    )))
+    since_duration_ago(trimmed, now).ok_or_else(|| {
+        CliError::new(format!(
+            "Invalid --since value \"{raw}\". Use a duration like 15m, 1h, 7d or an ISO-8601 date."
+        ))
+    })
+}
+
+/// `now` minus a `<count><s|m|h|d>` duration; `None` when `text` is not one, or when the
+/// duration or the time it points at is out of range (so `100000000d` is refused, not a panic).
+fn since_duration_ago(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let unit = text.chars().last()?;
+    let count: i64 = text[..text.len() - unit.len_utf8()]
+        .parse()
+        .ok()
+        .filter(|n| *n >= 0)?;
+    let delta = match unit {
+        's' => TimeDelta::try_seconds(count),
+        'm' => TimeDelta::try_minutes(count),
+        'h' => TimeDelta::try_hours(count),
+        'd' => TimeDelta::try_days(count),
+        _ => None,
+    }?;
+    now.checked_sub_signed(delta)
 }
 
 /// Bounded 5000-entry FIFO deduplicator used by `oneuptime logs --follow`.
@@ -83,10 +86,10 @@ impl LogFollowDeduper {
         if self.seen.contains(&key) {
             return false;
         }
-        if self.order.len() >= self.capacity {
-            if let Some(oldest) = self.order.pop_front() {
-                self.seen.remove(&oldest);
-            }
+        // At capacity, the oldest key makes room for this one.
+        let excess = (self.order.len() + 1).saturating_sub(self.capacity);
+        for oldest in self.order.drain(..excess) {
+            self.seen.remove(&oldest);
         }
         self.seen.insert(key.clone());
         self.order.push_back(key);
@@ -135,79 +138,160 @@ pub fn parse_key_value_attributes(raw: &[String]) -> Result<BTreeMap<String, Str
     Ok(out)
 }
 
-/// Trims a dbt `manifest.json` payload matching `trimDbtManifest` (keeps only model/seed/snapshot/test
-/// nodes & sources, capping test `compiled_code` to 4000 chars).
-pub fn trim_dbt_manifest(manifest: &Value) -> Value {
-    let mut out = Map::new();
-    if let Some(meta) = manifest.get("metadata") {
-        out.insert("metadata".to_string(), meta.clone());
-    }
-    if let Some(nodes) = manifest.get("nodes").and_then(Value::as_object) {
-        let mut kept = Map::new();
-        for (id, node) in nodes {
-            let rtype = node
-                .get("resource_type")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if !matches!(rtype, "model" | "seed" | "snapshot" | "test") {
-                continue;
-            }
-            let mut slim = node.clone();
-            if let Some(obj) = slim.as_object_mut() {
-                if rtype == "test" {
-                    if let Some(code) = obj.get("compiled_code").and_then(Value::as_str) {
-                        let truncated: String = code.chars().take(4000).collect();
-                        obj.insert("compiled_code".to_string(), Value::String(truncated));
-                    }
-                } else {
-                    obj.remove("compiled_code");
-                    obj.remove("raw_code");
-                }
-            }
-            kept.insert(id.clone(), slim);
-        }
-        out.insert("nodes".to_string(), Value::Object(kept));
-    }
-    if let Some(sources) = manifest.get("sources") {
-        out.insert("sources".to_string(), sources.clone());
-    }
-    Value::Object(out)
+/// What `trimDbtManifest` keeps of each node and source (`DBT_NODE_KEYS` in `DbtArtifact.ts`).
+const DBT_NODE_KEYS: &[&str] = &[
+    "unique_id",
+    "resource_type",
+    "name",
+    "database",
+    "schema",
+    "alias",
+    "identifier",
+    "source_name",
+    "package_name",
+    "original_file_path",
+    "description",
+    "tags",
+    "meta",
+    "config",
+    "depends_on",
+    "test_metadata",
+    "attached_node",
+    "column_name",
+    "compiled_code",
+];
+/// What is kept of a node's `config`.
+const DBT_CONFIG_KEYS: &[&str] = &["materialized", "severity", "enabled", "tags", "meta"];
+/// What is kept of a test's `test_metadata.kwargs`.
+const DBT_TEST_ARGUMENT_KEYS: &[&str] = &["column_name", "values", "field", "to"];
+/// What is kept of each entry of `run_results.json`'s `results` (`DBT_RESULT_KEYS`).
+const DBT_RESULT_KEYS: &[&str] = &[
+    "unique_id",
+    "status",
+    "execution_time",
+    "timing",
+    "message",
+    "failures",
+];
+/// The longest compiled SQL of a test kept.
+const MAX_DBT_COMPILED_CODE_LENGTH: usize = 4000;
+/// The longest message of a run result kept.
+const MAX_DBT_MESSAGE_LENGTH: usize = 2000;
+
+/// The `keys` that `value` has, as an object (empty when `value` is not an object), like `pick`.
+fn pick(value: Option<&Value>, keys: &[&str]) -> Map<String, Value> {
+    let object = value.and_then(Value::as_object);
+    keys.iter()
+        .filter_map(|key| Some(((*key).to_string(), object?.get(*key)?.clone())))
+        .collect()
 }
 
-/// Trims a dbt `run_results.json` payload matching `trimDbtRunResults` (capping `message` to 2000 chars).
-pub fn trim_dbt_run_results(run_results: &Value) -> Value {
-    let mut out = Map::new();
-    for key in ["metadata", "elapsed_time", "args"] {
-        if let Some(v) = run_results.get(key) {
-            out.insert(key.to_string(), v.clone());
+/// A string cut to its first `max` characters; any other value as it is (`trimText`).
+fn trim_text(value: &Value, max: usize) -> Value {
+    match value.as_str() {
+        Some(text) => Value::String(text.chars().take(max).collect()),
+        None => value.clone(),
+    }
+}
+
+/// What Data Observability reads of a manifest node or source (`trimNode`).
+fn trim_dbt_node(node: &Value) -> Value {
+    let mut trimmed = pick(Some(node), DBT_NODE_KEYS);
+    if let Some(config) = trimmed.get_mut("config") {
+        *config = Value::Object(pick(Some(config), DBT_CONFIG_KEYS));
+    }
+    if let Some(depends_on) = trimmed.get_mut("depends_on") {
+        *depends_on = Value::Object(pick(Some(depends_on), &["nodes"]));
+    }
+    if let Some(test) = trimmed.get_mut("test_metadata").filter(|t| t.is_object()) {
+        let mut kept = pick(Some(test), &["name", "namespace"]);
+        kept.insert(
+            "kwargs".to_string(),
+            Value::Object(pick(test.get("kwargs"), DBT_TEST_ARGUMENT_KEYS)),
+        );
+        *test = Value::Object(kept);
+    }
+    // A test's SQL shows what it reads; a model's is most of a manifest, and unread.
+    if trimmed.get("resource_type").and_then(Value::as_str) == Some("test") {
+        if let Some(code) = trimmed.get_mut("compiled_code") {
+            *code = trim_text(code, MAX_DBT_COMPILED_CODE_LENGTH);
         }
+    } else {
+        trimmed.remove("compiled_code");
     }
-    if let Some(results) = run_results.get("results").and_then(Value::as_array) {
-        let slim_results: Vec<Value> = results
-            .iter()
-            .map(|r| {
-                let mut item = Map::new();
-                for k in [
-                    "unique_id",
-                    "status",
-                    "execution_time",
-                    "failures",
-                    "timing",
-                    "thread_id",
-                ] {
-                    if let Some(v) = r.get(k) {
-                        item.insert(k.to_string(), v.clone());
-                    }
-                }
-                if let Some(msg) = r.get("message").and_then(Value::as_str) {
-                    let truncated: String = msg.chars().take(2000).collect();
-                    item.insert("message".to_string(), Value::String(truncated));
-                }
-                Value::Object(item)
-            })
-            .collect();
-        out.insert("results".to_string(), Value::Array(slim_results));
+    Value::Object(trimmed)
+}
+
+/// Trims a dbt `manifest.json` to what Data Observability reads, as `trimDbtManifest` does: the
+/// model, seed, snapshot and test nodes and the sources, each cut to [`DBT_NODE_KEYS`], and the
+/// identifying metadata (so `metadata.env` and every node's SQL but a test's stay local).
+pub fn trim_dbt_manifest(manifest: &Value) -> Value {
+    let nodes: Map<String, Value> = manifest
+        .get("nodes")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, node)| {
+            matches!(
+                node.get("resource_type").and_then(Value::as_str),
+                Some("model" | "seed" | "snapshot" | "test")
+            )
+        })
+        .map(|(id, node)| (id.clone(), trim_dbt_node(node)))
+        .collect();
+    let sources: Map<String, Value> = manifest
+        .get("sources")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .map(|(id, source)| (id.clone(), trim_dbt_node(source)))
+        .collect();
+    let metadata = pick(
+        manifest.get("metadata"),
+        &[
+            "project_name",
+            "adapter_type",
+            "dbt_version",
+            "generated_at",
+            "invocation_id",
+        ],
+    );
+    json!({ "metadata": metadata, "nodes": nodes, "sources": sources })
+}
+
+/// Trims a dbt `run_results.json` to what Data Observability reads, as `trimDbtRunResults` does:
+/// each result cut to [`DBT_RESULT_KEYS`] (messages capped at 2000 characters), the identifying
+/// metadata, the elapsed time and which command ran (so the invocation's `--vars` stay local).
+pub fn trim_dbt_run_results(run_results: &Value) -> Value {
+    let results: Vec<Value> = run_results
+        .get("results")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|result| {
+            let mut trimmed = pick(Some(result), DBT_RESULT_KEYS);
+            if let Some(message) = trimmed.get_mut("message") {
+                *message = trim_text(message, MAX_DBT_MESSAGE_LENGTH);
+            }
+            Value::Object(trimmed)
+        })
+        .collect();
+    let mut out = Map::new();
+    out.insert(
+        "metadata".to_string(),
+        Value::Object(pick(
+            run_results.get("metadata"),
+            &["generated_at", "invocation_id", "dbt_version"],
+        )),
+    );
+    if let Some(elapsed) = run_results.get("elapsed_time") {
+        out.insert("elapsed_time".to_string(), elapsed.clone());
     }
+    out.insert(
+        "args".to_string(),
+        Value::Object(pick(run_results.get("args"), &["which"])),
+    );
+    out.insert("results".to_string(), Value::Array(results));
     Value::Object(out)
 }
 
@@ -226,57 +310,106 @@ pub fn encode_apple_symbols(text_end_offset: u64, symbols: &[(u64, &str)]) -> St
     out
 }
 
-/// Discovers `.dSYM` DWARF binary paths under the provided paths (skipping hidden entries and `__MACOSX`).
-pub fn discover_dsym_binaries(paths: &[String]) -> Result<Vec<std::path::PathBuf>, CliError> {
+/// How far below a given folder dSYM discovery looks, and how many files and folders it goes
+/// through before refusing (`DSYM_WALK_LIMITS` in `DsymFiles.ts`).
+#[derive(Debug, Clone, Copy)]
+struct DsymWalkLimits {
+    max_depth: usize,
+    max_entries: usize,
+}
+
+const DSYM_WALK_LIMITS: DsymWalkLimits = DsymWalkLimits {
+    max_depth: 12,
+    max_entries: 100_000,
+};
+
+/// Finds the DWARF files to upload. A file given is taken as it is; a folder (a folder of dSYMs,
+/// an Xcode archive or a `.dSYM` bundle) is searched like `findDwarfFiles` in `DsymFiles.ts`:
+/// only files directly in `<name>.dSYM/Contents/Resources/DWARF/` count (not hidden, not under
+/// `__MACOSX`), in name order; links to folders are not followed and folders below the one given
+/// that cannot be read are passed over.
+pub fn discover_dsym_binaries(paths: &[String]) -> Result<Vec<PathBuf>, CliError> {
+    discover_dsym_binaries_within(paths, DSYM_WALK_LIMITS)
+}
+
+fn discover_dsym_binaries_within(
+    paths: &[String],
+    limits: DsymWalkLimits,
+) -> Result<Vec<PathBuf>, CliError> {
     let mut out = Vec::new();
-    let mut visited = 0usize;
     for p in paths {
-        let root = Path::new(p);
-        if !root.exists() {
-            return Err(CliError::new(format!("Path does not exist: \"{p}\".")));
+        let root = fs::canonicalize(p)
+            .map_err(|_| CliError::new(format!("Path does not exist: \"{p}\".")))?;
+        if root.is_file() {
+            out.push(PathBuf::from(p));
+            continue;
         }
-        walk_dsym_dir(root, 0, &mut visited, &mut out)?;
+        let entries = fs::read_dir(&root).map_err(|e| {
+            CliError::new(format!("Failed reading directory {}: {e}", root.display()))
+        })?;
+        let mut walk = DsymWalk {
+            given: p,
+            limits,
+            seen: 0,
+            found: &mut out,
+        };
+        walk.folder(entries, 0)?;
     }
     Ok(out)
 }
 
-fn walk_dsym_dir(
-    path: &Path,
-    depth: usize,
-    visited: &mut usize,
-    out: &mut Vec<std::path::PathBuf>,
-) -> Result<(), CliError> {
-    if depth > 12 || *visited >= 100_000 {
-        return Ok(());
-    }
-    *visited += 1;
-    if path.is_file() {
-        out.push(path.to_path_buf());
-        return Ok(());
-    }
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if name == "__MACOSX" || (depth > 0 && name.starts_with('.')) {
-        return Ok(());
-    }
-    if name.ends_with(".dSYM") {
-        let dwarf_dir = path.join("Contents").join("Resources").join("DWARF");
-        if dwarf_dir.is_dir() {
-            if let Ok(entries) = fs::read_dir(&dwarf_dir) {
-                for entry in entries.flatten() {
-                    if entry.path().is_file() {
-                        out.push(entry.path());
-                    }
-                }
+/// One search of a folder given to `dsym upload`.
+struct DsymWalk<'a> {
+    given: &'a str,
+    limits: DsymWalkLimits,
+    seen: usize,
+    found: &'a mut Vec<PathBuf>,
+}
+
+impl DsymWalk<'_> {
+    /// Goes through a folder `depth` levels below the one given, in name order.
+    fn folder(&mut self, entries: fs::ReadDir, depth: usize) -> Result<(), CliError> {
+        let mut entries: Vec<fs::DirEntry> = entries.flatten().collect();
+        entries.sort_by_key(fs::DirEntry::file_name);
+        for entry in entries {
+            self.seen += 1;
+            if self.seen > self.limits.max_entries {
+                return Err(CliError::new(format!(
+                    "{} holds more than {} files and folders: point at a folder of dSYMs, an Xcode archive or a zip of dSYMs instead.",
+                    self.given, self.limits.max_entries
+                )));
             }
-            return Ok(());
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                // Folders too deep, or that cannot be read, are passed over.
+                let readable = (depth < self.limits.max_depth)
+                    .then(|| fs::read_dir(&path).ok())
+                    .flatten();
+                if let Some(sub) = readable {
+                    self.folder(sub, depth + 1)?;
+                }
+            } else if is_dwarf_path(&path) && path.is_file() {
+                self.found.push(path);
+            }
         }
+        Ok(())
     }
-    let entries = fs::read_dir(path)
-        .map_err(|e| CliError::new(format!("Failed reading directory {}: {e}", path.display())))?;
-    for entry in entries.flatten() {
-        walk_dsym_dir(&entry.path(), depth + 1, visited, out)?;
-    }
-    Ok(())
+}
+
+/// Whether `path` is a bundle's DWARF file: directly in `<name>.dSYM/Contents/Resources/DWARF/`,
+/// not hidden (the `._` files and `.DS_Store` macOS leaves) and not under a zip's `__MACOSX`.
+fn is_dwarf_path(path: &Path) -> bool {
+    let parts: Vec<_> = path.iter().map(|p| p.to_string_lossy()).collect();
+    matches!(
+        parts.as_slice(),
+        [.., bundle, contents, resources, dwarf, file]
+            if bundle.len() > ".dSYM".len()
+                && bundle.ends_with(".dSYM")
+                && contents == "Contents"
+                && resources == "Resources"
+                && dwarf == "DWARF"
+                && !file.starts_with('.')
+    ) && !parts.iter().any(|p| p == "__MACOSX")
 }
 
 /// Evaluates the server health verdict from `GET /api/admin/health/doctor?live=true`.
@@ -370,7 +503,7 @@ pub fn chunk_dsym_batches(files: Vec<Value>) -> Vec<Vec<Value>> {
     let mut current_bytes = 0usize;
 
     for file in files {
-        let size = serde_json::to_string(&file).map_or(0, |s| s.len());
+        let size = file.to_string().len();
         if !current.is_empty()
             && (current.len() >= MAX_DSYM_FILES_PER_UPLOAD
                 || current_bytes + size > MAX_DSYM_UPLOAD_BYTES)
@@ -455,6 +588,397 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn noon() -> Result<DateTime<Utc>, chrono::ParseError> {
+        Ok(DateTime::parse_from_rfc3339("2026-12-11T12:00:00Z")?.with_timezone(&Utc))
+    }
+
+    fn since_error(raw: &str) -> String {
+        format!(
+            "Invalid --since value \"{raw}\". Use a duration like 15m, 1h, 7d or an ISO-8601 date."
+        )
+    }
+
+    #[test]
+    fn since_refuses_durations_out_of_range_instead_of_panicking() -> TestResult {
+        let now = noon()?;
+        // More seconds than a duration holds, and a duration reaching before the earliest date.
+        for raw in ["9223372036854776s", "100000000d"] {
+            let err = parse_since(raw, now).err().ok_or("out of range")?;
+            assert_eq!(err.message, since_error(raw));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn since_refuses_a_count_followed_by_a_multibyte_character() -> TestResult {
+        let err = parse_since("10分", noon()?).err().ok_or("not a duration")?;
+        assert_eq!(err.message, since_error("10分"));
+        Ok(())
+    }
+
+    #[test]
+    fn since_refuses_unknown_units_negative_counts_and_missing_counts() -> TestResult {
+        let now = noon()?;
+        for raw in ["10x", "-5m", "m", "", "1.5h"] {
+            let err = parse_since(raw, now).err().ok_or("not a duration")?;
+            assert_eq!(err.message, since_error(raw));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn deduper_with_zero_capacity_still_remembers_the_last_key() {
+        let mut dedup = LogFollowDeduper::new(0);
+        assert!(dedup.insert("a".into()));
+        assert!(!dedup.insert("a".into()));
+        assert!(dedup.insert("b".into()));
+        assert!(dedup.insert("a".into()));
+    }
+
+    #[test]
+    fn dbt_manifest_keeps_only_what_data_observability_reads() {
+        let manifest = json!({
+            "metadata": {
+                "project_name": "shop",
+                "dbt_version": "1.8.0",
+                "env": {"DBT_ENV_CUSTOM_ENV_TOKEN": "secret"}
+            },
+            "nodes": {
+                "model.shop.orders": {
+                    "unique_id": "model.shop.orders",
+                    "resource_type": "model",
+                    "name": "orders",
+                    "raw_code": "select 1",
+                    "compiled_code": "select 1",
+                    "columns": {"id": {}},
+                    "config": {"materialized": "table", "post-hook": ["grant select"]},
+                    "depends_on": {"nodes": ["seed.shop.raw"], "macros": ["macro.shop.m"]}
+                },
+                "test.shop.not_null": {
+                    "resource_type": "test",
+                    "raw_code": "{{ test_not_null() }}",
+                    "test_metadata": {
+                        "name": "not_null",
+                        "namespace": null,
+                        "kwargs": {"column_name": "id", "model": "{{ ref('orders') }}"}
+                    }
+                },
+                "macro.shop.m": {"resource_type": "macro"},
+                "odd": "not an object"
+            },
+            "sources": {
+                "source.shop.raw": {"resource_type": "source", "name": "raw", "loader": "fivetran"}
+            }
+        });
+        assert_eq!(
+            trim_dbt_manifest(&manifest),
+            json!({
+                "metadata": {"project_name": "shop", "dbt_version": "1.8.0"},
+                "nodes": {
+                    "model.shop.orders": {
+                        "unique_id": "model.shop.orders",
+                        "resource_type": "model",
+                        "name": "orders",
+                        "config": {"materialized": "table"},
+                        "depends_on": {"nodes": ["seed.shop.raw"]}
+                    },
+                    "test.shop.not_null": {
+                        "resource_type": "test",
+                        "test_metadata": {
+                            "name": "not_null",
+                            "namespace": null,
+                            "kwargs": {"column_name": "id"}
+                        }
+                    }
+                },
+                "sources": {"source.shop.raw": {"resource_type": "source", "name": "raw"}}
+            })
+        );
+    }
+
+    #[test]
+    fn dbt_manifest_that_is_not_an_object_trims_to_empty_parts() {
+        assert_eq!(
+            trim_dbt_manifest(&json!("not a manifest")),
+            json!({"metadata": {}, "nodes": {}, "sources": {}})
+        );
+    }
+
+    #[test]
+    fn dbt_run_results_keep_only_status_timing_and_the_command() {
+        let run_results = json!({
+            "metadata": {
+                "dbt_version": "1.8.0",
+                "invocation_id": "inv-1",
+                "env": {"DBT_ENV_CUSTOM_ENV_TOKEN": "secret"}
+            },
+            "elapsed_time": 3.5,
+            "args": {"which": "build", "vars": {"warehouse_password": "secret"}},
+            "results": [
+                {
+                    "unique_id": "model.shop.orders",
+                    "status": "success",
+                    "thread_id": "Thread-1",
+                    "adapter_response": {"rows_affected": 3},
+                    "message": null
+                },
+                {"unique_id": "test.shop.not_null", "status": "fail", "failures": 2}
+            ]
+        });
+        assert_eq!(
+            trim_dbt_run_results(&run_results),
+            json!({
+                "metadata": {"dbt_version": "1.8.0", "invocation_id": "inv-1"},
+                "elapsed_time": 3.5,
+                "args": {"which": "build"},
+                "results": [
+                    {"unique_id": "model.shop.orders", "status": "success", "message": null},
+                    {"unique_id": "test.shop.not_null", "status": "fail", "failures": 2}
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn dbt_run_results_without_results_or_elapsed_time() {
+        assert_eq!(
+            trim_dbt_run_results(&json!({})),
+            json!({"metadata": {}, "args": {}, "results": []})
+        );
+    }
+
+    /// Writes a file at `relative` below `root`, creating its folders.
+    fn put(root: &Path, relative: &str) -> std::io::Result<PathBuf> {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?;
+        fs::write(&path, b"contents")?;
+        Ok(path)
+    }
+
+    fn discover(path: &Path) -> Result<Vec<PathBuf>, CliError> {
+        discover_dsym_binaries(&[path.to_string_lossy().into_owned()])
+    }
+
+    #[test]
+    fn dsym_discovery_takes_only_the_dwarf_files_of_bundles() -> TestResult {
+        let dir = tempdir()?;
+        let root = fs::canonicalize(dir.path())?;
+        for not_dwarf in [
+            "MyApp.xcarchive/Info.plist",
+            "MyApp.xcarchive/Products/Applications/MyApp.app/MyApp",
+            "MyApp.xcarchive/dSYMs/MyApp.app.dSYM/Contents/Info.plist",
+            "MyApp.xcarchive/dSYMs/MyApp.app.dSYM/Contents/Resources/DWARF/._MyApp",
+            "MyApp.xcarchive/dSYMs/MyApp.app.dSYM/Contents/Resources/DWARF/.DS_Store",
+            "MyApp.xcarchive/dSYMs/MyApp.app.dSYM/Contents/Resources/DWARF/nested/MyApp",
+            "MyApp.xcarchive/dSYMs/.dSYM/Contents/Resources/DWARF/Nameless",
+            "__MACOSX/MyApp.app.dSYM/Contents/Resources/DWARF/MyApp",
+        ] {
+            put(&root, not_dwarf)?;
+        }
+        let widget = put(
+            &root,
+            "MyApp.xcarchive/dSYMs/Widget.appex.dSYM/Contents/Resources/DWARF/Widget",
+        )?;
+        let app = put(
+            &root,
+            "MyApp.xcarchive/dSYMs/MyApp.app.dSYM/Contents/Resources/DWARF/MyApp",
+        )?;
+        let tool = put(
+            &root,
+            ".build/debug/Tool.dSYM/Contents/Resources/DWARF/Tool",
+        )?;
+        assert_eq!(discover(&root)?, vec![tool, app, widget]);
+        Ok(())
+    }
+
+    #[test]
+    fn dsym_discovery_takes_a_bundle_its_dwarf_folder_or_a_file_directly() -> TestResult {
+        let dir = tempdir()?;
+        let root = fs::canonicalize(dir.path())?;
+        let app = put(&root, "App.dSYM/Contents/Resources/DWARF/App")?;
+        assert_eq!(discover(&root.join("App.dSYM"))?, vec![app.clone()]);
+        assert_eq!(
+            discover(&root.join("App.dSYM/Contents/Resources/DWARF"))?,
+            vec![app]
+        );
+        let binary = put(&root, "App.bin")?;
+        assert_eq!(discover(&binary)?, vec![binary]);
+        Ok(())
+    }
+
+    #[test]
+    fn dsym_discovery_of_a_missing_path_names_it() -> TestResult {
+        let err = discover(Path::new("/nonexistent/dsym/path"))
+            .err()
+            .ok_or("a missing path must fail")?;
+        assert_eq!(
+            err.message,
+            "Path does not exist: \"/nonexistent/dsym/path\"."
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dsym_discovery_reports_a_given_path_it_cannot_list() -> TestResult {
+        let err = discover(Path::new("/dev/null"))
+            .err()
+            .ok_or("a device is not a folder")?;
+        assert!(
+            err.message
+                .starts_with("Failed reading directory /dev/null: "),
+            "{}",
+            err.message
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dsym_discovery_passes_over_dangling_links_and_does_not_follow_folder_links() -> TestResult {
+        use std::os::unix::fs::symlink;
+        let dir = tempdir()?;
+        let root = fs::canonicalize(dir.path())?;
+        let app = put(&root, "App.dSYM/Contents/Resources/DWARF/App")?;
+        symlink(root.join("missing"), root.join("broken"))?;
+        symlink(root.join("App.dSYM"), root.join("Linked.dSYM"))?;
+        let shared = root.join("Shared.dSYM/Contents/Resources/DWARF");
+        fs::create_dir_all(&shared)?;
+        symlink(&app, shared.join("Shared"))?;
+        assert_eq!(discover(&root)?, vec![app, shared.join("Shared")]);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dsym_discovery_passes_over_folders_it_cannot_read() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir()?;
+        let root = fs::canonicalize(dir.path())?;
+        let app = put(&root, "App.dSYM/Contents/Resources/DWARF/App")?;
+        let locked = root.join("locked");
+        fs::create_dir(&locked)?;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+        let found = discover(&root);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+        assert_eq!(found?, vec![app]);
+        Ok(())
+    }
+
+    #[test]
+    fn dsym_discovery_does_not_look_below_the_depth_limit() -> TestResult {
+        let dir = tempdir()?;
+        let root = fs::canonicalize(dir.path())?;
+        let app = put(&root, "App.dSYM/Contents/Resources/DWARF/App")?;
+        let given = [root.to_string_lossy().into_owned()];
+        // The DWARF folder is four levels below the folder given.
+        let shallow = DsymWalkLimits {
+            max_depth: 3,
+            max_entries: 100,
+        };
+        assert_eq!(
+            discover_dsym_binaries_within(&given, shallow)?,
+            Vec::<PathBuf>::new()
+        );
+        let deep_enough = DsymWalkLimits {
+            max_depth: 4,
+            max_entries: 100,
+        };
+        assert_eq!(
+            discover_dsym_binaries_within(&given, deep_enough)?,
+            vec![app]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn dsym_discovery_refuses_a_folder_with_too_many_entries() -> TestResult {
+        let dir = tempdir()?;
+        let root = fs::canonicalize(dir.path())?;
+        put(&root, "App.dSYM/Contents/Resources/DWARF/App")?;
+        let given = [root.to_string_lossy().into_owned()];
+        // App.dSYM, Contents, Resources, DWARF and App: five entries.
+        let four = DsymWalkLimits {
+            max_depth: 12,
+            max_entries: 4,
+        };
+        let err = discover_dsym_binaries_within(&given, four)
+            .err()
+            .ok_or("five entries are more than four")?;
+        assert_eq!(
+            err.message,
+            format!(
+                "{} holds more than 4 files and folders: point at a folder of dSYMs, an Xcode archive or a zip of dSYMs instead.",
+                given[0]
+            )
+        );
+        let five = DsymWalkLimits {
+            max_depth: 12,
+            max_entries: 5,
+        };
+        assert_eq!(discover_dsym_binaries_within(&given, five)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn dsym_batches_hold_at_most_one_hundred_files() {
+        let files: Vec<Value> = (0..101).map(|i| json!({ "id": i })).collect();
+        let batches = chunk_dsym_batches(files);
+        assert_eq!(
+            batches.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![100, 1]
+        );
+        assert_eq!(
+            batches.get(1).and_then(|batch| batch.first()),
+            Some(&json!({ "id": 100 }))
+        );
+    }
+
+    #[test]
+    fn dsym_batches_stay_under_the_upload_size_limit() {
+        let half = "x".repeat(MAX_DSYM_UPLOAD_BYTES / 2);
+        let files = vec![
+            json!({ "symbols": half }),
+            json!({ "symbols": half }),
+            json!({ "symbols": "small" }),
+        ];
+        let sizes: Vec<usize> = chunk_dsym_batches(files).iter().map(Vec::len).collect();
+        assert_eq!(sizes, vec![1, 2]);
+    }
+
+    #[test]
+    fn dsym_batches_of_nothing_are_empty() {
+        assert!(chunk_dsym_batches(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn change_event_refuses_a_time_that_is_not_iso_8601() -> TestResult {
+        let err = build_change_event(
+            "deployment",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("yesterday"),
+            &BTreeMap::new(),
+        )
+        .err()
+        .ok_or("an invalid time must be refused")?;
+        assert_eq!(
+            err.message,
+            "Invalid --time ISO-8601 timestamp \"yesterday\"."
+        );
+        Ok(())
+    }
+
     #[test]
     fn severity_since_deduper_and_retry_after() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(normalize_log_severity("info")?, "Information");
@@ -467,10 +991,10 @@ mod tests {
         assert!(normalize_log_severity("bogus").is_err());
 
         let now = DateTime::parse_from_rfc3339("2026-12-11T12:00:00Z")?.with_timezone(&Utc);
-        assert_eq!(parse_since("30s", now)?, now - Duration::seconds(30));
-        assert_eq!(parse_since("15m", now)?, now - Duration::minutes(15));
-        assert_eq!(parse_since("2h", now)?, now - Duration::hours(2));
-        assert_eq!(parse_since("7d", now)?, now - Duration::days(7));
+        assert_eq!(parse_since("30s", now)?, now - TimeDelta::seconds(30));
+        assert_eq!(parse_since("15m", now)?, now - TimeDelta::minutes(15));
+        assert_eq!(parse_since("2h", now)?, now - TimeDelta::hours(2));
+        assert_eq!(parse_since("7d", now)?, now - TimeDelta::days(7));
         assert_eq!(
             parse_since("2026-12-10T00:00:00Z", now)?,
             DateTime::parse_from_rfc3339("2026-12-10T00:00:00Z")?.with_timezone(&Utc)
