@@ -669,6 +669,13 @@ fn parse_fence_run(line: &str) -> Option<(u8, usize, &str)> {
     }
 }
 
+/// Whether a fence run opens a block: a backtick fence's info string has no
+/// backtick in it (CommonMark). A line that does not open one is still read
+/// as indented code or for code spans.
+fn opens_fence(&(c, _, rest): &(u8, usize, &str)) -> bool {
+    c != b'`' || !rest.contains('`')
+}
+
 fn find_code_ranges(text: &str) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let mut open_fence: Option<(u8, usize, usize)> = None;
@@ -686,10 +693,8 @@ fn find_code_ranges(text: &str) -> Vec<(usize, usize)> {
                     open_fence = None;
                 }
             }
-        } else if let Some((c, len, rest)) = fence {
-            if !(c == b'`' && rest.contains('`')) {
-                open_fence = Some((c, len, line_start));
-            }
+        } else if let Some((c, len, _)) = fence.filter(opens_fence) {
+            open_fence = Some((c, len, line_start));
         } else if is_indented_code_prefix(line) {
             ranges.push((line_start, line_end));
         } else {
