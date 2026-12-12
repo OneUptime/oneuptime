@@ -144,12 +144,13 @@ pub fn accept_all(cmd: &str) -> &'static str {
     }
 }
 
-/// A scripted SMTP server on 127.0.0.1: it greets with `greeting`, answers each
+/// A scripted SMTP server on 127.0.0.1: it greets with `greeting` (text, or
+/// bytes that need not be UTF-8), answers each
 /// command with `answer(command)`, takes a message after `DATA` up to its `.`
 /// line (answered with `answer(".")`), hangs up after answering `STARTTLS` or
 /// `QUIT` or when an answer is empty, and records every line it read.
 pub async fn smtp_server(
-    greeting: &'static str,
+    greeting: impl AsRef<[u8]> + Copy + Send + 'static,
     answer: SmtpAnswer,
 ) -> Result<(u16, SmtpLines), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -162,7 +163,7 @@ pub async fn smtp_server(
             tokio::spawn(async move {
                 let (read_half, mut write_half) = stream.into_split();
                 let mut reader = BufReader::new(read_half);
-                let _ = write_half.write_all(greeting.as_bytes()).await;
+                let _ = write_half.write_all(greeting.as_ref()).await;
                 let mut in_data = false;
                 let mut line = String::new();
                 while reader.read_line(&mut line).await.unwrap_or(0) > 0 {

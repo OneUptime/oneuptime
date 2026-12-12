@@ -1779,29 +1779,41 @@ async fn smtp_read_line(conn: &mut SmtpConnection, room: usize) -> Result<Vec<u8
 
 /// Reads one (possibly multi-line) SMTP reply: its code and its lines.
 async fn smtp_read_reply(conn: &mut SmtpConnection) -> Result<(u16, String), EmailError> {
-    let mut full = String::new();
+    let mut full = Vec::new();
     let mut code = 0u16;
     let mut room = MAX_SMTP_REPLY_BYTES;
     loop {
-        let line = smtp_read_line(conn, room).await?;
+        let mut line = smtp_read_line(conn, room).await?;
         room -= line.len();
-        let line = String::from_utf8(line).map_err(transport_error("SMTP read error"))?;
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        // `get`, not a slice: a reply whose third byte falls inside a character
-        // has no code, and must not panic the sender.
-        code = trimmed
+        while line.last().is_some_and(|b| matches!(b, b'\r' | b'\n')) {
+            line.pop();
+        }
+        // A reply whose first three bytes are not all digits has no code.
+        code = line
             .get(..3)
+            .and_then(|c| std::str::from_utf8(c).ok())
             .and_then(|c| c.parse().ok())
             .unwrap_or(code);
         if !full.is_empty() {
-            full.push('\n');
+            full.push(b'\n');
         }
-        full.push_str(trimmed);
-        if trimmed.as_bytes().get(3) != Some(&b'-') {
+        full.extend_from_slice(&line);
+        if line.get(3) != Some(&b'-') {
             break;
         }
     }
-    Ok((code, full))
+    Ok((code, smtp_reply_text(&full)))
+}
+
+/// A reply's text as nodemailer reads it (`decodeServerResponse`): its bytes
+/// as UTF-8 when they are UTF-8 without U+FFFD, else each byte as the Latin-1
+/// character it stands for, so an 8-bit reply reads as the server wrote it
+/// and the send goes on.
+fn smtp_reply_text(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) if !text.contains('\u{FFFD}') => text.to_owned(),
+        _ => bytes.iter().map(|&b| char::from(b)).collect(),
+    }
 }
 
 /// The error of an SMTP reply that was not the one expected.

@@ -109,12 +109,73 @@ async fn a_server_that_hangs_up_is_a_transport_error() -> TestResult {
     Ok(())
 }
 
+// A reply that is not UTF-8 is read as nodemailer's SMTPConnection reads it
+// (decodeServerResponse): each byte as the Latin-1 character it stands for.
+// The expectations are the responses nodemailer reports for the same bytes.
+
 #[tokio::test]
-async fn a_reply_that_is_not_utf8_is_a_transport_error() -> TestResult {
-    let port = one_shot_server(b"220 \xff\xfe ready\r\n").await?;
-    let result = plain(port).send_mail(&message("<p>Hi</p>")).await;
-    let error = transport_error(&result).ok_or("a transport error")?;
-    assert!(error.starts_with("SMTP read error:"), "{error}");
+async fn a_greeting_in_latin1_does_not_stop_the_send() -> TestResult {
+    let (port, lines) = smtp_server(b"220 mx.example.de ESMTP Gr\xfc\xdfe\r\n", accept_all).await?;
+    let reply = plain(port).send_mail(&message("<p>Hi</p>")).await?;
+    assert_eq!(reply.as_deref(), Some("MOCK42"));
+    assert!(lines.lock().iter().any(|l| l == "."));
+    Ok(())
+}
+
+/// The code and response of the refusal a server answering `bytes` makes.
+async fn refusal(
+    bytes: &'static [u8],
+) -> Result<(Option<u16>, String), Box<dyn std::error::Error>> {
+    let port = one_shot_server(bytes).await?;
+    match plain(port).send_mail(&message("<p>Hi</p>")).await {
+        Err(EmailError::Smtp {
+            response_code,
+            response,
+            ..
+        }) => Ok((response_code, response)),
+        other => Err(format!("not a refusal: {other:?}").into()),
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_in_latin1_reads_as_the_server_wrote_it() -> TestResult {
+    assert_eq!(
+        refusal(b"554 Ung\xfcltiger Absender\r\n").await?,
+        (Some(554), "554 Ungültiger Absender".to_owned())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reply_is_read_as_latin1_whole_when_any_line_is_not_utf8() -> TestResult {
+    // Its first line is UTF-8 ("Grüße"), its last is not ("Ungültig").
+    assert_eq!(
+        refusal(b"554-Gr\xc3\xbc\xc3\x9fe\r\n554 Ung\xfcltig\r\n").await?,
+        (
+            Some(554),
+            "554-Gr\u{c3}\u{bc}\u{c3}\u{9f}e\n554 Ungültig".to_owned()
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reply_holding_a_replacement_character_is_read_as_latin1() -> TestResult {
+    // nodemailer takes a U+FFFD in the decoded text for bytes that were not
+    // UTF-8, so even one the server sent goes back to its bytes.
+    assert_eq!(
+        refusal(b"554 Unbekannt \xef\xbf\xbd\r\n").await?,
+        (Some(554), "554 Unbekannt \u{ef}\u{bf}\u{bd}".to_owned())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reply_in_utf8_reads_as_utf8() -> TestResult {
+    assert_eq!(
+        refusal("554 Grüße\r\n".as_bytes()).await?,
+        (Some(554), "554 Grüße".to_owned())
+    );
     Ok(())
 }
 
