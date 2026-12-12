@@ -1406,9 +1406,9 @@ fn format_js_value(v: &Value) -> String {
 }
 
 /// `JSON.stringify(v)` as JavaScript writes it: compact, with numbers written as `String(n)`
-/// writes them (`1e+21`, and a parsed `1.0` as `1`, where serde_json writes `1e21` and `1.0`).
-/// Strings are escaped as serde_json escapes them, which is how JavaScript escapes them;
-/// object keys come in the map's (sorted) order.
+/// writes them (a parsed `1.0` as `1` and 9.5e18 in full, where serde_json writes `1.0` and
+/// `9.5e+18`). Strings are escaped as serde_json escapes them, which is how JavaScript
+/// escapes them; object keys come in the map's (sorted) order.
 fn js_json(v: &Value) -> String {
     match v {
         Value::Number(n) => js_number_to_string(n.as_f64().unwrap_or_default()),
@@ -1693,8 +1693,8 @@ mod tests {
 
     #[tokio::test]
     async fn json_stringify_and_logged_objects_write_numbers_as_javascript_does() {
-        // Node logs `[1e+21,2] {"n":0}` and returns
-        // {"a":1e+21,"b":1.5e-7,"c":1,"d":[0.5,2,9500000000000000000],"e":12345678901234567000}.
+        // Node logs `[1e+21,2] {"n":0}` and returns {"a":1e+21,"b":1.5e-7,"c":1,
+        // "d":[0.5,2,9500000000000000000],"e":12345678901234567000,"f":"x","g":true,"h":null}.
         let res = run(r#"
             const big = 1000000 * 1000000 * 1000000 * 1000;
             console.log([big, JSON.parse("2.0")], { n: 0 * -1 });
@@ -1703,7 +1703,10 @@ mod tests {
                 b: 0.00000015,
                 c: JSON.parse("1.0"),
                 d: [0.5, 2, 9500000 * 1000000 * 1000000],
-                e: JSON.parse("12345678901234567890")
+                e: JSON.parse("12345678901234567890"),
+                f: "x",
+                g: true,
+                h: null
             });
         "#)
         .await;
@@ -1712,7 +1715,7 @@ mod tests {
         assert_eq!(
             res.result,
             Some(json!(
-                r#"{"a":1e+21,"b":1.5e-7,"c":1,"d":[0.5,2,9500000000000000000],"e":12345678901234567000}"#
+                r#"{"a":1e+21,"b":1.5e-7,"c":1,"d":[0.5,2,9500000000000000000],"e":12345678901234567000,"f":"x","g":true,"h":null}"#
             ))
         );
     }
