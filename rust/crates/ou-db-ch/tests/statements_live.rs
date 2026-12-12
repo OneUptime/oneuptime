@@ -489,6 +489,82 @@ async fn filters_and_buckets_answer_as_node_does() -> TestResult {
         }
     }
 
+    // Logs counted by calendar bucket: in a zone, UTC too, a bucket is the
+    // DateTime of its midnight, as Node's buildBucketTimestampStatement
+    // answers; with no zone, a week, a month or a year is a Date.
+    use chrono::{TimeZone, Utc};
+    use ou_db_ch::{AggregateRequest, AggregationInterval, AggregationType, SortOrder};
+
+    /// A count as ClickHouse writes it, quoted or not.
+    fn whole(value: &Value) -> Option<u64> {
+        value
+            .as_u64()
+            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+    }
+
+    let logs = StatementGenerator::new(find_ch_table("LogItemV3").ok_or("no logs")?, database);
+    let start = Utc
+        .with_ymd_and_hms(2026, 5, 1, 0, 0, 0)
+        .single()
+        .ok_or("start")?;
+    let end = Utc
+        .with_ymd_and_hms(2026, 6, 1, 0, 0, 0)
+        .single()
+        .ok_or("end")?;
+    for (interval, timezone, node_bucket) in [
+        (
+            AggregationInterval::Week,
+            Some("UTC"),
+            "2026-05-11 00:00:00",
+        ),
+        (
+            AggregationInterval::Month,
+            Some("Etc/UTC"),
+            "2026-05-01 00:00:00",
+        ),
+        (AggregationInterval::Day, None, "2026-05-14 00:00:00"),
+        (AggregationInterval::Week, None, "2026-05-11"),
+        (AggregationInterval::Month, None, "2026-05-01"),
+        (AggregationInterval::Year, None, "2026-01-01"),
+    ] {
+        let compiled = logs.to_aggregate_statement(&AggregateRequest {
+            query: as_map(json!({
+                "projectId": "p1",
+                "time": {
+                    "_type": "InBetween",
+                    "startValue": {"_type": "DateTime", "value": "2026-05-01T00:00:00.000Z"},
+                    "endValue": {"_type": "DateTime", "value": "2026-06-01T00:00:00.000Z"},
+                },
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Count,
+            aggregate_column_name: "severityNumber".to_string(),
+            aggregation_timestamp_column_name: "time".to_string(),
+            aggregation_interval: Some(interval),
+            timezone: timezone.map(ToString::to_string),
+            group_by: Vec::new(),
+            group_by_attribute_keys: Vec::new(),
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![("time".to_string(), SortOrder::Asc)],
+            limit: 100,
+            skip: 0,
+        })?;
+        let rows = client
+            .query_statement_json_values(&compiled.statement, &compiled.settings)
+            .await?;
+        let rust: Vec<(Option<&str>, Option<u64>)> = rows
+            .iter()
+            .map(|row| (row["time"].as_str(), whole(&row["severityNumber"])))
+            .collect();
+        if rust != [(Some(node_bucket), Some(5))] {
+            wrong.push(format!(
+                "a {interval:?} in {timezone:?}: Node [({node_bucket:?}, 5)], Rust {rust:?}"
+            ));
+        }
+    }
+
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }

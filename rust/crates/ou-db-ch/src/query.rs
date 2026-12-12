@@ -315,17 +315,19 @@ pub fn build_bucket_timestamp_select_statement(
         return Ok(stmt);
     }
 
+    // A day, week, month or year starts at the reader's midnight in their
+    // zone, UTC included, as in Node (`buildBucketTimestampStatement`): this
+    // form answers a DateTime where the UTC grid answers a Date for a week,
+    // a month or a year.
     if let (Some(unit), Some(zone)) = (interval.calendar_sql_unit(), resolved_tz) {
-        if zone != "UTC" {
-            stmt.push_sql(&format!(
-                "toTimeZone(toDateTime(toStartOfInterval({ts_expr}, INTERVAL 1 {unit}, "
-            ));
-            stmt.push_param(ChParamType::String, zone.clone());
-            stmt.push_sql("), ");
-            stmt.push_param(ChParamType::String, zone);
-            stmt.push_sql(&format!("), 'UTC') as {valid_alias}"));
-            return Ok(stmt);
-        }
+        stmt.push_sql(&format!(
+            "toTimeZone(toDateTime(toStartOfInterval({ts_expr}, INTERVAL 1 {unit}, "
+        ));
+        stmt.push_param(ChParamType::String, zone.clone());
+        stmt.push_sql("), ");
+        stmt.push_param(ChParamType::String, zone);
+        stmt.push_sql(&format!("), 'UTC') as {valid_alias}"));
+        return Ok(stmt);
     }
 
     stmt.push_sql(&format!(
