@@ -1756,8 +1756,14 @@ impl DocsLanguageSearchIndex {
         Self { pages, vocabulary }
     }
 
-    /// Executes full-text search with exact `DocsSearch.ts` weights, typo tolerance,
+    /// Executes full-text search with `DocsSearch.ts`'s field weights, typo tolerance,
     /// prefix matching, synonyms, question-word stripping, guide boost, and max 3 hits/page.
+    ///
+    /// A smaller ranking than Node's, which reads Ask AI's index (AIDocsReader): not yet
+    /// ported (a follow-up) are its per-word IDF weights, section-length normalisation,
+    /// word folding and stemming, each language's own synonyms and question words (only
+    /// English synonyms and a few question words are here), hyphenated words, and its
+    /// question handling (#8334, #8698). Results can come in another order than Node's.
     pub fn search(&self, raw_query: &str, lang: &str, limit: Option<usize>) -> DocsSearchAnswer {
         // DocsSearch.rank: `query.slice(0, 100)` (UTF-16 code units), then trimmed.
         let mut units = 0usize;
@@ -2624,11 +2630,7 @@ impl DocsEngine {
             })
             .collect();
 
-        let rendered = self
-            .jinja
-            .get_template("docs_page")
-            .ok()?
-            .render(context! {
+        let page = context! {
                 lang => lang,
                 dir => dir,
                 content_lang => content_lang,
@@ -2641,8 +2643,10 @@ impl DocsEngine {
                 is_search_reported => self.is_search_reported,
                 nav => localized_nav,
                 article_html => article_html,
-            })
-            .ok()?;
+        };
+        // The template is this file's own, added in `new`: it is there and renders.
+        let template = self.jinja.get_template("docs_page").ok()?;
+        let rendered = template.render(page).ok()?;
 
         self.page_cache.insert(cache_key, rendered.clone()).await;
         Some(rendered)
@@ -2860,13 +2864,11 @@ async fn docs_search_json(
         return StatusCode::NOT_FOUND.into_response();
     };
     if !is_supported_docs_language(lang) {
-        let body = serde_json::json!({ "query": "", "results": [], "words": [] }).to_string();
-        return (
+        return json_response(
             StatusCode::NOT_FOUND,
-            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-            body,
-        )
-            .into_response();
+            None,
+            &serde_json::json!({ "query": "", "results": [], "words": [] }),
+        );
     }
     let (query, limit) = read_search_params(&uri);
     let answer = if query.trim_matches(is_js_space).is_empty() {
@@ -2878,16 +2880,7 @@ async fn docs_search_json(
     } else {
         engine.search_index_for(lang).search(&query, lang, limit)
     };
-    let body = serde_json::to_string(&answer).unwrap_or_else(|_| "{}".to_string());
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-            (header::CACHE_CONTROL, "public, max-age=300"),
-        ],
-        body,
-    )
-        .into_response()
+    json_response(StatusCode::OK, Some("public, max-age=300"), &answer)
 }
 
 async fn docs_search_index_json(
@@ -2898,24 +2891,13 @@ async fn docs_search_index_json(
         return StatusCode::NOT_FOUND.into_response();
     };
     if !is_supported_docs_language(lang) {
-        return (
-            StatusCode::NOT_FOUND,
-            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-            "[]",
-        )
-            .into_response();
+        return json_response(StatusCode::NOT_FOUND, None, &serde_json::json!([]));
     }
-    let outline = engine.search_outline_for(lang);
-    let body = serde_json::to_string(&outline).unwrap_or_else(|_| "[]".to_string());
-    (
+    json_response(
         StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-            (header::CACHE_CONTROL, "public, max-age=600"),
-        ],
-        body,
+        Some("public, max-age=600"),
+        &engine.search_outline_for(lang),
     )
-        .into_response()
 }
 
 async fn docs_glossary_json(
@@ -2926,35 +2908,43 @@ async fn docs_glossary_json(
         return StatusCode::NOT_FOUND.into_response();
     };
     if !is_supported_docs_language(lang) {
-        let body = serde_json::json!({ "lang": lang, "entries": [] }).to_string();
-        return (
+        return json_response(
             StatusCode::NOT_FOUND,
-            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-            body,
-        )
-            .into_response();
+            None,
+            &serde_json::json!({ "lang": lang, "entries": [] }),
+        );
     }
-    let glossary = engine.glossary_for(lang);
-    let body = serde_json::to_string(&glossary).unwrap_or_else(|_| "{}".to_string());
-    (
+    json_response(
         StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-            (header::CACHE_CONTROL, "public, max-age=600"),
-        ],
-        body,
+        Some("public, max-age=600"),
+        &engine.glossary_for(lang),
     )
-        .into_response()
+}
+
+/// Node's `res.status(status).json(value)`, with its Cache-Control when it sets one. The
+/// docs' answers are plain data, which always serialises.
+fn json_response(
+    status: StatusCode,
+    cache_control: Option<&'static str>,
+    value: &impl Serialize,
+) -> Response {
+    let mut response = (
+        status,
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        serde_json::to_string(value).unwrap_or_default(),
+    )
+        .into_response();
+    if let Some(cache) = cache_control {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    }
+    response
 }
 
 /// Node's `res.status(status).json({})`: how the report handlers refuse a body.
 fn empty_json(status: StatusCode) -> Response {
-    (
-        status,
-        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-        "{}",
-    )
-        .into_response()
+    json_response(status, None, &serde_json::json!({}))
 }
 
 async fn docs_post_feedback(
