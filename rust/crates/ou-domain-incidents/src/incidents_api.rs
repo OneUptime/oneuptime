@@ -431,6 +431,36 @@ pub(crate) const INCIDENT_READ: TableAccess = TableAccess {
     ],
 };
 
+/// `Monitor` read permissions.
+pub(crate) const MONITOR_READ: TableAccess = TableAccess {
+    records: "monitors",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("Viewer", "Viewer"),
+        ("MonitorAdmin", "Monitor Admin"),
+        ("MonitorMember", "Monitor Member"),
+        ("MonitorViewer", "Monitor Viewer"),
+        ("ReadProjectMonitor", "Read Monitor"),
+    ],
+};
+
+/// `MonitorGroup` read permissions.
+pub(crate) const MONITOR_GROUP_READ: TableAccess = TableAccess {
+    records: "monitor groups",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("Viewer", "Viewer"),
+        ("MonitorAdmin", "Monitor Admin"),
+        ("MonitorMember", "Monitor Member"),
+        ("MonitorViewer", "Monitor Viewer"),
+        ("ReadMonitorGroup", "Read Monitor Group"),
+    ],
+};
+
 /// `Alert` read permissions.
 pub(crate) const ALERT_READ: TableAccess = TableAccess {
     records: "alerts",
@@ -2793,16 +2823,21 @@ async fn who_is_told_monitor(
     let (project_id, _) = assert_authenticated_project_member(&props)?;
     let monitor_id = parse_uuid(&monitor_id_raw, "Name the monitor by its ID.")?;
 
+    // `WhoIsToldService.getForMonitor` reads the monitor with the caller's props: refused
+    // without a permission to read monitors, and bad data when it is none of the project's.
+    MONITOR_READ.assert_held(&props, &project_id, "read")?;
     let monitor = state
         .incidents_store
         .get_monitor(&monitor_id)
         .await?
         .filter(|m| m.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Monitor not found.".to_string()))?;
+        .ok_or_else(|| DomainError::BadData("Monitor not found.".to_string()))?;
 
+    // The project's own policies: one another project keeps is never read here.
     let mut policies = Vec::new();
     for pid in &monitor.on_call_policy_ids {
-        if let Some(pol) = state.oncall_store.get_policy(pid).await? {
+        let policy = state.oncall_store.get_policy(pid).await?;
+        if let Some(pol) = policy.filter(|p| p.project_id.eq_ignore_ascii_case(&project_id)) {
             let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
             policies.push(json!({
                 "policyId": pol.id,
@@ -2841,10 +2876,17 @@ async fn who_is_told_monitor_group(
     let (project_id, _) = assert_authenticated_project_member(&props)?;
     let group_id = parse_uuid(&group_id_raw, "Name the monitor group by its ID.")?;
 
-    let monitors: Vec<_> = state
-        .incidents_store
-        .list_monitors(&project_id)
-        .await?
+    // `WhoIsToldService.getForMonitorGroup` reads the group with the caller's props, and of
+    // its monitors only those the caller may read. The store keeps no monitor groups, so a
+    // group that does not exist answers no monitors, where Node says "Monitor group not
+    // found.".
+    MONITOR_GROUP_READ.assert_held(&props, &project_id, "read")?;
+    let readable = if MONITOR_READ.is_held(&props, &project_id) {
+        state.incidents_store.list_monitors(&project_id).await?
+    } else {
+        Vec::new()
+    };
+    let monitors: Vec<_> = readable
         .into_iter()
         .filter(|m| {
             m.monitor_group_ids

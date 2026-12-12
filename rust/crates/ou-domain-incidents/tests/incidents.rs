@@ -11,11 +11,12 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEA
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::state::{
     AiActivityLogEntry, AlertRecord, CallSummaryStatus, EpisodeKind, EpisodeMemberRecord,
-    EpisodeRecord, FileRecord, InMemoryIncidentsStore, IncidentRecord, IncidentVideoCallRecord,
-    IncidentsDomainState, IncidentsStore, MonitorSummary, NoteKind, NoteRecord,
-    PostmortemActionItemRecord, PrivacyScope, ProjectRecord, PublicNoteApprovalPolicy,
-    PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
-    RootCauseSuggestionStatus, StateDefinition, StateTimelineRecordKind, StatusPageSummary,
+    EpisodeRecord, EscalationRuleRecord, FileRecord, InMemoryIncidentsStore, InMemoryOnCallStore,
+    IncidentRecord, IncidentVideoCallRecord, IncidentsDomainState, IncidentsStore, MonitorSummary,
+    NoteKind, NoteRecord, OnCallPolicyRecord, OnCallStore, PostmortemActionItemRecord,
+    PrivacyScope, ProjectRecord, PublicNoteApprovalPolicy, PublicNoteApprovalPolicyStep,
+    PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus, RootCauseSuggestionStatus,
+    StateDefinition, StateTimelineRecordKind, StatusPageSummary,
 };
 use ou_wire::{HEADER_API_KEY, HEADER_MULTI_TENANT};
 use serde_json::{json, Value};
@@ -390,6 +391,7 @@ struct World {
     app: axum::Router,
     state: Arc<IncidentsDomainState>,
     store: Arc<InMemoryIncidentsStore>,
+    oncall: Arc<InMemoryOnCallStore>,
     auth: Arc<InMemoryAuthResolver>,
 }
 
@@ -407,7 +409,7 @@ impl World {
                 requires_sso: false,
             });
         }
-        let (state, store, _oncall, _dispatcher, _transcripts, clock) =
+        let (state, store, oncall, _dispatcher, _transcripts, clock) =
             IncidentsDomainState::in_memory(auth.clone(), "test-encryption-secret");
         clock.set(t0());
         store
@@ -421,6 +423,7 @@ impl World {
             app,
             state,
             store,
+            oncall,
             auth,
         })
     }
@@ -3430,5 +3433,160 @@ async fn active_incidents_refuse_a_read_that_reaches_no_project() -> TestResult 
             "{uri}"
         );
     }
+    Ok(())
+}
+
+// ============================================================================
+// `GET /who-is-told/monitor/:monitorId`, `GET /who-is-told/monitor-group/:monitorGroupId`
+// ============================================================================
+
+/// An on-call policy of `project_id` with `levels` escalation rules.
+async fn policy(w: &World, id: &str, project_id: &str, levels: usize) -> TestResult {
+    w.oncall
+        .upsert_policy(OnCallPolicyRecord {
+            id: id.to_string(),
+            project_id: project_id.to_string(),
+            name: format!("Policy {}", &id[..2]),
+            repeat_policy_if_no_one_acknowledges: false,
+            repeat_policy_if_no_one_acknowledges_no_of_times: 0,
+            working_hours: None,
+            working_hours_timezone: None,
+            working_hours_holiday_calendar_id: None,
+            owner_team_ids: Vec::new(),
+        })
+        .await?;
+    for level in 0..levels {
+        w.oncall
+            .upsert_escalation_rule(EscalationRuleRecord {
+                id: format!("{}{level}", &id[..35]),
+                project_id: project_id.to_string(),
+                on_call_duty_policy_id: id.to_string(),
+                name: format!("Level {level}"),
+                order: i32::try_from(level)?,
+                escalate_after_in_minutes: 10,
+                user_ids: vec![OWNER.to_string()],
+                team_ids: Vec::new(),
+                schedule_ids: Vec::new(),
+                next_in_rotation_schedule_ids: Vec::new(),
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+const POLICY_1: &str = "61111111-1111-4111-8111-111111111111";
+const POLICY_2: &str = "62222222-2222-4222-8222-222222222222";
+const POLICY_3: &str = "63333333-3333-4333-8333-333333333333";
+const GROUP_1: &str = "64444444-4444-4444-8444-444444444444";
+
+/// `WhoIsToldService.getForMonitor` reads the monitor with the caller's props: a caller who
+/// may not read monitors is refused, and one of no monitor of the project is told so as bad
+/// data. Only the project's own policies are read.
+#[tokio::test]
+async fn who_is_told_reads_the_monitor_as_the_caller() -> TestResult {
+    let w = World::new().await?;
+    policy(&w, POLICY_1, PROJ, 2).await?;
+    policy(&w, POLICY_2, OTHER_PROJ, 1).await?;
+    let mut watched = monitor(MON_1, PROJ, &[SP_1]);
+    watched.on_call_policy_ids = vec![
+        POLICY_1.to_string(),
+        POLICY_2.to_string(),
+        POLICY_3.to_string(),
+    ];
+    w.store.upsert_monitor(watched).await?;
+    w.store
+        .upsert_monitor(monitor(MON_2, OTHER_PROJ, &[]))
+        .await?;
+    let uri = format!("/who-is-told/monitor/{MON_1}");
+
+    let incident_viewer = w.sign_in(LIMITED, &["ProjectUser", "IncidentViewer"])?;
+    assert_refused(
+        &w.get(&uri, &incident_viewer).await?,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &refusal("read", "monitors", "Project Owner, Project Admin, Project Member, Viewer, Monitor Admin, Monitor Member, Monitor Viewer, Read Monitor"),
+    );
+    let monitor_viewer = w.sign_in(MEMBER, &["ProjectUser", "MonitorViewer"])?;
+    for missing in [
+        format!("/who-is-told/monitor/{MON_2}"),
+        format!("/who-is-told/monitor/{INC_1}"),
+    ] {
+        assert_refused(
+            &w.get(&missing, &monitor_viewer).await?,
+            StatusCode::BAD_REQUEST,
+            "Monitor not found.",
+        );
+    }
+    assert_refused(
+        &w.get("/who-is-told/monitor/not-an-id", &monitor_viewer)
+            .await?,
+        StatusCode::BAD_REQUEST,
+        "Name the monitor by its ID.",
+    );
+
+    for (query, refreshed) in [
+        ("", false),
+        ("?refresh=TRUE", true),
+        ("?refresh=1", true),
+        ("?refresh=no", false),
+    ] {
+        let (status, body) = w.get(&format!("{uri}{query}"), &monitor_viewer).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            json!({
+                "monitorId": MON_1,
+                "monitorName": "Checkout API",
+                "refreshed": refreshed,
+                "policies": [{ "policyId": POLICY_1, "policyName": "Policy 61", "levelCount": 2 }],
+                "statusPageIds": [SP_1],
+            })
+        );
+    }
+    Ok(())
+}
+
+/// `WhoIsToldService.getForMonitorGroup` reads the group with the caller's props, and lists
+/// only the group's monitors the caller may read.
+#[tokio::test]
+async fn who_is_told_for_a_group_lists_the_monitors_the_caller_may_read() -> TestResult {
+    let w = World::new().await?;
+    let mut grouped = monitor(MON_1, PROJ, &[SP_1]);
+    grouped.monitor_group_ids = vec![GROUP_1.to_uppercase()];
+    grouped.on_call_policy_ids = vec![POLICY_1.to_string()];
+    w.store.upsert_monitor(grouped).await?;
+    w.store.upsert_monitor(monitor(MON_2, PROJ, &[])).await?;
+    let uri = format!("/who-is-told/monitor-group/{GROUP_1}");
+
+    let incident_viewer = w.sign_in(LIMITED, &["ProjectUser", "IncidentViewer"])?;
+    assert_refused(
+        &w.get(&uri, &incident_viewer).await?,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &refusal("read", "monitor groups", "Project Owner, Project Admin, Project Member, Viewer, Monitor Admin, Monitor Member, Monitor Viewer, Read Monitor Group"),
+    );
+    assert_refused(
+        &w.get("/who-is-told/monitor-group/42", &incident_viewer)
+            .await?,
+        StatusCode::BAD_REQUEST,
+        "Name the monitor group by its ID.",
+    );
+
+    let group_reader = w.sign_in(MEMBER, &["ProjectUser", "ReadMonitorGroup"])?;
+    let (status, body) = w.get(&uri, &group_reader).await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::OK,
+            json!({ "monitorGroupId": GROUP_1, "monitors": [] })
+        )
+    );
+    let (status, body) = w.get(&format!("{uri}?refresh=true"), &w.owner()?).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({
+            "monitorGroupId": GROUP_1,
+            "monitors": [{ "monitorId": MON_1, "monitorName": "Checkout API", "onCallPolicyIds": [POLICY_1], "statusPageIds": [SP_1] }],
+        })
+    );
     Ok(())
 }
