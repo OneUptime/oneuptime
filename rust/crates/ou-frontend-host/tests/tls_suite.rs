@@ -1078,3 +1078,26 @@ fn trusted_addresses_are_read_as_envsubst_on_templates_reads_them() -> TestResul
     assert!(!allowlist.is_trusted(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2))));
     Ok(())
 }
+
+/// nginx matches a peer on an IPv4-mapped IPv6 address (::ffff:10.0.0.5, an IPv4 client of a
+/// dual-stack socket) as the IPv4 address it is: against IPv4 ranges, never IPv6 ones.
+#[test]
+fn a_peer_on_an_ipv4_mapped_address_is_matched_as_ipv4() -> TestResult {
+    let mapped = IpAddr::V6("::ffff:10.0.0.5".parse()?);
+    let v4 = CidrEntry::parse("10.0.0.0/8").ok_or("an IPv4 range")?;
+    assert!(v4.contains(mapped));
+    for v6 in ["::/0", "::ffff:0:0/96", "::ffff:10.0.0.5"] {
+        let parsed = match v6 {
+            "::ffff:10.0.0.5" => CidrEntry::V6 {
+                addr: "::ffff:10.0.0.5".parse()?,
+                prefix: 128,
+            },
+            range => CidrEntry::parse(range).ok_or("an IPv6 range")?,
+        };
+        assert!(!parsed.contains(mapped), "{v6}");
+    }
+    let everyone = TrustedProxyAllowlist::parse_env(Some("::/0"));
+    assert!(everyone.is_trusted(IpAddr::V6("2001:db8::1".parse()?)));
+    assert!(!everyone.is_trusted(mapped));
+    Ok(())
+}

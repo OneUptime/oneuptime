@@ -2930,9 +2930,11 @@ impl CidrEntry {
         }
     }
 
-    /// Returns `true` if `ip` falls inside this CIDR entry (handles IPv4-mapped IPv6).
+    /// Returns `true` if `ip` falls inside this CIDR entry, as nginx's `ngx_cidr_match` has
+    /// it: an IPv4-mapped IPv6 address (an IPv4 client of a dual-stack socket) is the IPv4
+    /// address it maps, matched against IPv4 entries alone.
     pub fn contains(self, ip: IpAddr) -> bool {
-        match (self, ip) {
+        match (self, ip.to_canonical()) {
             (Self::V4 { addr, prefix }, IpAddr::V4(candidate)) => {
                 if prefix == 0 {
                     return true;
@@ -2940,9 +2942,6 @@ impl CidrEntry {
                 let mask = u32::MAX << (32 - u32::from(prefix));
                 (u32::from(addr) & mask) == (u32::from(candidate) & mask)
             }
-            (Self::V4 { .. }, IpAddr::V6(v6)) => v6
-                .to_ipv4_mapped()
-                .is_some_and(|v4| self.contains(IpAddr::V4(v4))),
             (Self::V6 { addr, prefix }, IpAddr::V6(candidate)) => {
                 if prefix == 0 {
                     return true;
@@ -2950,7 +2949,7 @@ impl CidrEntry {
                 let mask = u128::MAX << (128 - u32::from(prefix));
                 (u128::from(addr) & mask) == (u128::from(candidate) & mask)
             }
-            (Self::V6 { .. }, IpAddr::V4(_)) => false,
+            _ => false,
         }
     }
 }
