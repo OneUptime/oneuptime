@@ -7,7 +7,7 @@ use crate::scope::{
     authorize_and_scope_query, check_create_row_scope, CallerContext, OperationKind,
     SnappedWindowBucket, SnappedWindowCache,
 };
-use crate::{AnalyticsApiError, AnalyticsApiState};
+use crate::{AnalyticsApiError, AnalyticsApiState, RouteError};
 use axum::extract::{Path, Query as AxumQuery, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -162,7 +162,7 @@ async fn handle_get_list(
     headers: RequestCaller,
     params: ListQueryParams,
     raw_body: Option<Value>,
-) -> Result<Response, AnalyticsApiError> {
+) -> Result<Response, RouteError> {
     let caller = headers.caller()?;
     let safe_body = raw_body
         .map(|v| copy_safe_json_value(&v))
@@ -175,9 +175,9 @@ async fn handle_get_list(
         .ok()
         .filter(|limit| *limit <= LIMIT_PER_PROJECT)
     else {
-        return Err(AnalyticsApiError::BadData(format!(
+        return Err(RouteError::from(AnalyticsApiError::BadData(format!(
             "Limit should be less than {LIMIT_PER_PROJECT}"
-        )));
+        ))));
     };
 
     let mut query = body_obj
@@ -240,7 +240,7 @@ async fn handle_aggregate(
     table: &'static ChTableDescriptor,
     headers: RequestCaller,
     raw_body: Option<Value>,
-) -> Result<Response, AnalyticsApiError> {
+) -> Result<Response, RouteError> {
     let caller = headers.caller()?;
     let safe_body = raw_body
         .map(|v| copy_safe_json_value(&v))
@@ -399,7 +399,7 @@ async fn handle_count(
     table: &'static ChTableDescriptor,
     headers: RequestCaller,
     raw_body: Option<Value>,
-) -> Result<Response, AnalyticsApiError> {
+) -> Result<Response, RouteError> {
     let caller = headers.caller()?;
     let safe_body = raw_body
         .map(|v| copy_safe_json_value(&v))
@@ -458,7 +458,7 @@ async fn handle_count(
             // Non-exact count timeout returns 0 gracefully; exact count surfaces 504
             return Ok((StatusCode::OK, Json(json!({ "count": 0 }))).into_response());
         }
-        Err(err) => return Err(AnalyticsApiError::from(err)),
+        Err(err) => return Err(RouteError::from(err)),
     };
 
     let count = rows
@@ -479,7 +479,7 @@ async fn handle_get_item(
     headers: RequestCaller,
     id: String,
     raw_body: Option<Value>,
-) -> Result<Response, AnalyticsApiError> {
+) -> Result<Response, RouteError> {
     let caller = headers.caller()?;
     let safe_body = raw_body
         .map(|v| copy_safe_json_value(&v))
@@ -514,10 +514,10 @@ async fn handle_get_item(
         .query_statement_json_values(&compiled.statement, &compiled.settings)
         .await?;
     let Some(item) = rows.into_iter().next() else {
-        return Err(AnalyticsApiError::NotFound(format!(
+        return Err(RouteError::from(AnalyticsApiError::NotFound(format!(
             "{} not found.",
             table.singular_name
-        )));
+        ))));
     };
 
     Ok((StatusCode::OK, Json(item)).into_response())
@@ -528,7 +528,7 @@ async fn handle_create_item(
     table: &'static ChTableDescriptor,
     headers: RequestCaller,
     raw_body: Value,
-) -> Result<Response, AnalyticsApiError> {
+) -> Result<Response, RouteError> {
     let caller = headers.caller()?;
     let safe_body = copy_safe_json_value(&raw_body);
     let mut item = safe_body
@@ -594,7 +594,7 @@ async fn handle_update_item(
     headers: RequestCaller,
     id: String,
     raw_body: Value,
-) -> Result<Response, AnalyticsApiError> {
+) -> Result<Response, RouteError> {
     let caller = headers.caller()?;
     let safe_body = copy_safe_json_value(&raw_body);
     let mut data = safe_body
@@ -615,10 +615,10 @@ async fn handle_update_item(
     data.remove("updatedAt");
 
     if data.is_empty() {
-        return Err(AnalyticsApiError::BadData(
+        return Err(RouteError::from(AnalyticsApiError::BadData(
             "No fields to update. Please include at least one field to update in the \"data\" object of the request body."
                 .to_string(),
-        ));
+        )));
     }
 
     let update_cols: Vec<String> = data.keys().cloned().collect();
@@ -657,7 +657,7 @@ async fn handle_delete_item(
     table: &'static ChTableDescriptor,
     headers: RequestCaller,
     id: String,
-) -> Result<Response, AnalyticsApiError> {
+) -> Result<Response, RouteError> {
     let caller = headers.caller()?;
     let mut write_query = Map::new();
     write_query.insert("_id".to_string(), Value::String(id.clone()));
@@ -736,11 +736,11 @@ async fn handle_audit_log_related_record_names(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
     Path(id): Path<String>,
-) -> Result<Response, AnalyticsApiError> {
+) -> Result<Response, RouteError> {
     if Uuid::parse_str(&id).is_err() {
-        return Err(AnalyticsApiError::BadData(
+        return Err(RouteError::from(AnalyticsApiError::BadData(
             "Audit Log ID is not valid.".to_string(),
-        ));
+        )));
     }
     let caller = headers.caller()?;
     let table = schema_table("AuditLogV2")?;
@@ -769,9 +769,9 @@ async fn handle_audit_log_related_record_names(
         .query_statement_json_values(&compiled.statement, &compiled.settings)
         .await?;
     let Some(entry) = rows.into_iter().next() else {
-        return Err(AnalyticsApiError::NotFound(
+        return Err(RouteError::from(AnalyticsApiError::NotFound(
             "Audit Log not found.".to_string(),
-        ));
+        )));
     };
 
     let mut records = Map::new();
@@ -798,7 +798,7 @@ async fn handle_cloud_cost_breakdown(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
     Json(raw_body): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
+) -> Result<Response, RouteError> {
     let caller = headers.caller()?;
     let table = schema_table("CloudCostV1")?;
 
@@ -826,16 +826,16 @@ async fn handle_cloud_cost_breakdown(
         "resource" | "resourceId" => "resourceId".to_string(),
         "tag" => {
             let Some(tk) = tag_key.filter(|s| !s.is_empty()) else {
-                return Err(AnalyticsApiError::BadData(
+                return Err(RouteError::from(AnalyticsApiError::BadData(
                     "tagKey is required when breaking down cloud costs by tag.".to_string(),
-                ));
+                )));
             };
             format!("tags['{}']", tk.replace('\'', ""))
         }
         other => {
-            return Err(AnalyticsApiError::BadData(format!(
+            return Err(RouteError::from(AnalyticsApiError::BadData(format!(
                 "Unsupported cloud cost breakdown dimension: {other}"
-            )));
+            ))));
         }
     };
 
@@ -926,7 +926,7 @@ async fn handle_cloud_cost_export(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
     Json(raw_body): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
+) -> Result<Response, RouteError> {
     let caller = headers.caller()?;
     let table = schema_table("CloudCostV1")?;
 

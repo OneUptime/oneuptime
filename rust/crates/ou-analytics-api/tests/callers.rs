@@ -117,8 +117,9 @@ async fn headers_that_claim_a_caller_are_not_believed() -> TestResult {
         .await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
         let body: Value = serde_json::from_str(&body)?;
+        // The analytics database refuses it, and Node's next(err) answers in "error".
         assert_eq!(
-            body["message"],
+            body["error"],
             json!("Authentication required. Please sign in to access this resource.")
         );
     }
@@ -195,6 +196,10 @@ async fn an_unknown_api_key_is_refused_as_node_refuses_it() -> TestResult {
     )
     .await?;
     assert!(status.is_client_error(), "{status}: {body}");
+    // UserMiddleware's own refusal (Response.sendErrorResponse): "message".
+    let body: Value = serde_json::from_str(&body)?;
+    assert!(body["message"].is_string(), "{body}");
+    assert!(body.get("error").is_none(), "{body}");
     assert_eq!(mock.request_count(), 0);
     Ok(())
 }

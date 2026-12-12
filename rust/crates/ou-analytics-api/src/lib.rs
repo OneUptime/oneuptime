@@ -135,6 +135,13 @@ impl From<ClickHouseError> for AnalyticsApiError {
 
 impl IntoResponse for AnalyticsApiError {
     fn into_response(self) -> Response {
+        self.into_response_in(ErrorField::Message)
+    }
+}
+
+impl AnalyticsApiError {
+    /// The refusal's answer, its text in `field`.
+    fn into_response_in(self, field: ErrorField) -> Response {
         let code = self.exception_code();
         let message = match &self {
             // Node keeps what it cannot explain in its log and answers the
@@ -146,7 +153,7 @@ impl IntoResponse for AnalyticsApiError {
             }
             other => other.to_string(),
         };
-        let envelope = build_error_response(code, &message, ErrorField::Message, None, None, None);
+        let envelope = build_error_response(code, &message, field, None, None, None);
         let status =
             StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         (status, Json(Value::Object(envelope.body))).into_response()
@@ -179,4 +186,26 @@ pub(crate) fn unexplained_failure(detail: &dyn std::fmt::Display) -> Response {
     );
     let status = StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status, Json(Value::Object(envelope.body))).into_response()
+}
+
+/// An error a BaseAnalyticsAPI route hands to Node's `next(err)`, which
+/// `expressErrorHandler` answers in `error`; `UserMiddleware`'s own refusals
+/// (`Response.sendErrorResponse`) answer in `message`.
+#[derive(Debug)]
+pub(crate) struct RouteError(AnalyticsApiError);
+
+impl<E: Into<AnalyticsApiError>> From<E> for RouteError {
+    fn from(err: E) -> Self {
+        Self(err.into())
+    }
+}
+
+impl IntoResponse for RouteError {
+    fn into_response(self) -> Response {
+        let field = match self.0 {
+            AnalyticsApiError::Refused(..) => ErrorField::Message,
+            _ => ErrorField::Error,
+        };
+        self.0.into_response_in(field)
+    }
 }
