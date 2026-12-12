@@ -427,6 +427,13 @@ fn parse_rfc5424(
     })
 }
 
+/// The structured data and the message after it. Well-formed elements are
+/// read as Node's strict reader reads them (`\"`, `\\` and `\]` escapes,
+/// unquoted values, one element after another).
+/// Malformed ones are not: Node drops an element that is never closed, and
+/// recovers a malformed closed one by bracket depth, keeping only its
+/// `name=value` parameters and dropping it when it has none; this keeps
+/// what it read of either. Node's recovery is not ported.
 fn parse_rfc5424_sd_and_msg(input: &str) -> (HashMap<String, HashMap<String, String>>, &str) {
     let trimmed = input.trim_start();
     if let Some(after_dash) = trimmed.strip_prefix('-') {

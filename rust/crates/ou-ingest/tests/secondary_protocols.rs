@@ -3012,3 +3012,125 @@ fn syslog_priorities_are_read_as_node_reads_them() {
         assert_eq!(fields, Some(expected), "{line}");
     }
 }
+
+#[tokio::test]
+async fn syslog_structured_data_lines_and_streams_are_read_as_pinned() -> TestResult {
+    // Structured data and its message. Well-formed elements as Node's strict
+    // reader reads them; the last two are malformed, which Node reads
+    // differently (see parse_rfc5424_sd_and_msg): it drops an element that is
+    // never closed, and one whose only parameter has no value.
+    let header = "<165>1 2003-10-11T22:14:15.003Z host app 12 ID47 ";
+    let cases = [
+        (
+            r#"[id a="x\ny" ="v" =w flag][] [b c="1"] msg"#,
+            json!({"id": {"a": "x\\ny"}, "b": {"c": "1"}}),
+            "msg",
+        ),
+        ("[id ] after", json!({"id": {}}), "after"),
+        (
+            "[id a=\"caf\u{e9} \u{2603}\" b=plain] tail",
+            json!({"id": {"a": "caf\u{e9} \u{2603}", "b": "plain"}}),
+            "tail",
+        ),
+        (
+            r#"[id a="q\"uote\\ \]"] m"#,
+            json!({"id": {"a": "q\"uote\\ ]"}}),
+            "m",
+        ),
+        ("- plain message", json!({}), "plain message"),
+        (
+            r#"[id a="unterminated"#,
+            json!({"id": {"a": "unterminated"}}),
+            "",
+        ),
+        ("[a x] m", json!({"a": {}}), "m"),
+    ];
+    for (rest, structured_data, message) in cases {
+        let line = format!("{header}{rest}");
+        let parsed = parse_syslog_message(&line).ok_or("expected a message")?;
+        assert_eq!(
+            serde_json::to_value(&parsed.structured_data)?,
+            structured_data,
+            "{line}"
+        );
+        assert_eq!(parsed.message, message, "{line}");
+    }
+    // A nil timestamp is no time, and an RFC 3164 time that is not HH:MM:SS
+    // leaves the header in the message, as Node reads them.
+    let nil = parse_syslog_message("<165>1 - host app 12 ID47 - nil time").ok_or("nil")?;
+    assert_eq!(
+        (nil.timestamp, nil.hostname.as_deref(), nil.message.as_str()),
+        (None, Some("host"), "nil time")
+    );
+    let bsd = parse_syslog_message("<13>Oct 11 22-14-15 host msg").ok_or("bsd")?;
+    assert_eq!(
+        (bsd.priority, bsd.hostname.as_deref(), bsd.message.as_str()),
+        (Some(13), None, "Oct 11 22-14-15 host msg")
+    );
+
+    // Over HTTP, UDP and TCP a blank line or item is no message.
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k-sl", "proj-sl", "srv-sl"));
+    let app = secondary::router(state);
+    for body in [r#"["", "<13>one"]"#, "\n<13>one\n\n"] {
+        let (status, _, answer) = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/syslog/v1/logs")
+                .header("x-oneuptime-token", "srv-sl")
+                .body(Body::from(body))?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&answer)?,
+            json!({"ingested": 1})
+        );
+    }
+    let listener = SyslogListener::new("proj-sl", buffer.clone());
+    assert_eq!(listener.handle_udp_datagram(b"\n<13>one\n\n").await?, 1);
+
+    // RFC 6587: an octet-counted frame, one that reads as nothing, then
+    // lines; a count past 1 MiB, a count that is not a number and digits
+    // with no space after them are read as lines.
+    let before = buffer.rows_for_table("LogItemV3").len();
+    assert_eq!(
+        listener
+            .handle_tcp_stream(&b"7 <13>hi!1  \n<13>next\n"[..])
+            .await?,
+        2
+    );
+    for (stream, line) in [
+        (&b"2000000 x\n"[..], "2000000 x"),
+        (&b"12ab x\n"[..], "12ab x"),
+        (&b"42\n"[..], "42"),
+    ] {
+        assert_eq!(listener.handle_tcp_stream(stream).await?, 1);
+        let rows = buffer.rows_for_table("LogItemV3");
+        assert_eq!(rows.last().and_then(|r| r["body"].as_str()), Some(line));
+    }
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), before + 5);
+    // A stream that breaks, is cut short inside a frame, or sends a line
+    // that is not UTF-8 is refused, and nothing it sent is written.
+    assert!(listener.handle_tcp_stream(BrokenStream).await.is_err());
+    assert!(listener.handle_tcp_stream(&b"10 abc"[..]).await.is_err());
+    assert!(listener
+        .handle_tcp_stream(&b"<13>ok\n1\xff x\n"[..])
+        .await
+        .is_err());
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), before + 5);
+    Ok(())
+}
+
+struct BrokenStream;
+
+impl tokio::io::AsyncRead for BrokenStream {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        _buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Err(std::io::Error::other("connection reset")))
+    }
+}
