@@ -20,4 +20,5 @@ tempfile.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+ou-db-pg = { workspace = true, features = ["testing"] }
 reqwest.workspace = true

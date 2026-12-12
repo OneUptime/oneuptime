@@ -159,8 +159,8 @@ pub async fn benchmark_wal_ingest(
     })
 }
 
-/// Runs the automated DB upgrade fixture against `pool`, verifying clean baseline
-/// application (empty DB) or clean skip (existing Node-era DB with `migrations` rows).
+/// Runs the automated DB upgrade fixture against `pool`: an empty database gets
+/// the Node release's baseline, and an existing one is checked to hold all of it.
 pub async fn verify_pg_upgrade_fixture(pool: &PgPool) -> Result<SchemaMigrationReport, PgError> {
     run_schema_migrations(pool, &[]).await
 }
@@ -302,17 +302,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pg_upgrade_fixture_when_env_configured() -> Result<(), Box<dyn std::error::Error>> {
-        if let Ok(url) = std::env::var("OU_TEST_PG_URL") {
-            let pool = sqlx::postgres::PgPoolOptions::new()
-                .max_connections(2)
-                .connect(&url)
-                .await?;
-            let rep = verify_pg_upgrade_fixture(&pool).await?;
-            assert!(
-                rep.baseline_applied || rep.baseline_skipped_existing_db || rep.applied.is_empty()
-            );
-        }
+    async fn pg_upgrade_fixture_on_a_migrated_database() -> Result<(), Box<dyn std::error::Error>> {
+        // A database as `oneuptime migrate` (or the Node release) leaves it.
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let rep = verify_pg_upgrade_fixture(&pool).await?;
+        assert!(rep.existing_database);
+        assert!(!rep.baseline_applied);
+        assert!(rep.applied.is_empty());
         Ok(())
     }
 }
