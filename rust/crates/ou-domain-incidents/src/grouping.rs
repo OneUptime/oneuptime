@@ -551,10 +551,12 @@ impl EpisodeGroupingEngine {
         };
 
         let raw_key = Self::build_raw_grouping_key(rule, &record);
+        // A private title is hashed under the project's id as stored, lower-cased, as Node
+        // hashes it under the id it read from the database.
         let (store_key, match_keys) = EpisodeGroupingKey::keys_for_record(
             &raw_key,
             &self.encryption_secret,
-            &record.project_id,
+            &record.project_id.to_lowercase(),
             &record.title,
             record.is_private,
         );

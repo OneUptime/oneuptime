@@ -445,6 +445,53 @@ async fn a_private_record_opens_an_episode_named_by_its_number() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_private_title_is_hashed_under_the_project_id_as_stored() -> TestResult {
+    // Node hashes a private title under projectId.toString(), the id as the database
+    // holds it, lower-cased; a record that names its project in capitals is in the same
+    // project and the same group.
+    let (domain, store, ..) = in_memory();
+    let project = "abcdef01-0000-4000-8000-0000000000ab";
+    store
+        .upsert_project(ProjectRecord::new(project, "Prod"))
+        .await?;
+    let t0 = at(2026, 5, 1, 9, 0)?;
+    let engine = &domain.grouping_engine;
+    let private = |id: &str, project_id: &str| {
+        let mut rec = record(id, "Secret 1", t0);
+        rec.project_id = project_id.to_string();
+        rec.kind = EpisodeKind::Alert;
+        rec.is_private = true;
+        rec
+    };
+    let opened = created_episode(
+        &engine
+            .process_record(&[rule("r", 1)], private("a1", project))
+            .await?,
+    )?;
+    let ep = store
+        .get_episode(EpisodeKind::Alert, &opened)
+        .await?
+        .ok_or("episode")?;
+    assert_eq!(
+        ep.grouping_key,
+        Some(format!(
+            "rule:r|{}",
+            Key::get_hashed_title_part(SECRET, project, "Secret 1")
+        ))
+    );
+    assert_eq!(
+        engine
+            .process_record(&[rule("r", 1)], private("a2", &project.to_uppercase()))
+            .await?,
+        GroupingOutcome::AddedToExistingEpisode {
+            episode_id: opened,
+            rule_id: "r".to_string()
+        }
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_record_waits_until_enough_like_it_arrive_inside_the_window() -> TestResult {
     let (domain, store, _, _, _, clock) = seeded(false).await?;
     let t0 = at(2026, 5, 1, 9, 0)?;
