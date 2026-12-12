@@ -1548,6 +1548,15 @@ pub fn truncate_bytes(text: &str, max_bytes: usize) -> String {
 /// confirmed a job the Runner still counts it as its own.
 pub const JOB_LEASE_MS: u64 = 30_000;
 
+/// The result of a step the Runner did not start because the server said the
+/// job is no longer its own (Node's `NOT_RUN_LEASE_LOST_MESSAGE`).
+pub const NOT_RUN_LEASE_LOST_MESSAGE: &str = "The Runner did not run this step: when it was about to start it, the server answered that the job is no longer this Runner's (its lease lapsed and it was timed out, or it already ended).";
+
+/// The result of a step the Runner did not start because the server said to
+/// stop, followed by `: <reason>` (Node's `NOT_RUN_STOPPED_MESSAGE`).
+pub const NOT_RUN_STOPPED_MESSAGE: &str =
+    "The Runner did not run this step: when it was about to start it, OneUptime said to stop";
+
 /// What the Runner knows of its lease on a job, as Node's `JobLease`.
 #[derive(Debug)]
 struct JobLease {
@@ -1595,29 +1604,41 @@ pub async fn run_claimed_job_lifecycle(
 ) -> Result<bool, RunnerRuntimeError> {
     let lease = Mutex::new(JobLease::starting_now());
 
-    // 1. Pre-spawn heartbeat check (5s timeout).
+    // 1. Tell the server the step is starting (Node's `markStepStarting`,
+    //    5s timeout). A heartbeat that goes unanswered does not keep the
+    //    step from running: the server may only be slow.
     let sent_at = Instant::now();
-    match client
+    let not_run = match client
         .heartbeat_job(
             job.job_id,
             Duration::from_millis(PRE_SPAWN_HEARTBEAT_TIMEOUT_MS),
         )
-        .await?
+        .await
     {
-        JobHeartbeatOutcome::Renewed => lease.lock().renew(sent_at),
-        JobHeartbeatOutcome::LeaseLost => return Ok(false),
-        JobHeartbeatOutcome::Stop(reason) => {
+        Ok(JobHeartbeatOutcome::Renewed) => {
             lease.lock().renew(sent_at);
-            let result = RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some(reason),
-            };
-            return client
-                .deliver_job_result(job.job_id, &result, |delay| lease.lock().holds_after(delay))
-                .await;
+            None
         }
+        Err(_) => None,
+        Ok(JobHeartbeatOutcome::Stop(reason)) => {
+            lease.lock().renew(sent_at);
+            Some(format!("{NOT_RUN_STOPPED_MESSAGE}: {reason}"))
+        }
+        Ok(JobHeartbeatOutcome::LeaseLost) => {
+            lease.lock().is_lost = true;
+            Some(NOT_RUN_LEASE_LOST_MESSAGE.to_string())
+        }
+    };
+    if let Some(message) = not_run {
+        let result = RunnerJobResult {
+            success: false,
+            output: String::new(),
+            exit_code: None,
+            error_message: Some(message),
+        };
+        return client
+            .deliver_job_result(job.job_id, &result, |delay| lease.lock().holds_after(delay))
+            .await;
     }
 
     // 2. Race execution against periodic lease renewal.

@@ -248,3 +248,92 @@ async fn a_result_is_sent_again_while_heartbeats_keep_the_job() -> TestResult {
     assert_eq!(results[2].body["success"], json!(true));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_step_runs_when_the_server_does_not_answer_before_it_starts() -> TestResult {
+    let (base, calls) = serve(Arc::new(|path: &str, _: usize| {
+        if path.ends_with("/heartbeat") {
+            unavailable()
+        } else {
+            ok(json!({"accepted": true}))
+        }
+    }))
+    .await?;
+    let client = RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?;
+    let accepted = run_claimed_job_lifecycle(
+        &client,
+        &executor()?,
+        bash_job("echo ran"),
+        Duration::from_secs(10),
+    )
+    .await?;
+    assert!(accepted);
+    let results = calls.to("/result");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].body["success"], json!(true));
+    assert!(results[0].body["output"]
+        .as_str()
+        .is_some_and(|output| output.contains("ran")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_the_server_stops_before_it_starts_is_not_run() -> TestResult {
+    let dir = tempfile::TempDir::new()?;
+    let marker = dir.path().join("ran");
+    let (base, calls) = serve(Arc::new(|path: &str, _: usize| {
+        if path.ends_with("/heartbeat") {
+            ok(json!({"status": "ok", "stop": true, "reason": "kill-switch"}))
+        } else {
+            ok(json!({"accepted": true}))
+        }
+    }))
+    .await?;
+    let client = RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?;
+    let job = bash_job(&format!("touch {}", marker.display()));
+    assert!(run_claimed_job_lifecycle(&client, &executor()?, job, Duration::from_secs(10)).await?);
+    assert!(!marker.exists());
+    let results = calls.to("/result");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].body["success"], json!(false));
+    assert_eq!(
+        results[0].body["errorMessage"],
+        json!("The Runner did not run this step: when it was about to start it, OneUptime said to stop: kill-switch")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_whose_job_is_gone_is_not_run_and_says_so_once() -> TestResult {
+    let dir = tempfile::TempDir::new()?;
+    let marker = dir.path().join("ran");
+    let (base, calls) = serve(Arc::new(|path: &str, _: usize| {
+        if path.ends_with("/heartbeat") {
+            (
+                StatusCode::CONFLICT,
+                Vec::new(),
+                json!({"message": "not yours"}),
+            )
+        } else {
+            unavailable()
+        }
+    }))
+    .await?;
+    let client =
+        RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?.with_result_backoff_ms(5, 20);
+    let job = bash_job(&format!("touch {}", marker.display()));
+    // The result is told once: with the job gone, it is not sent again.
+    assert!(
+        run_claimed_job_lifecycle(&client, &executor()?, job, Duration::from_secs(10))
+            .await
+            .is_err()
+    );
+    assert!(!marker.exists());
+    let results = calls.to("/result");
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        results[0].body["errorMessage"],
+        json!("The Runner did not run this step: when it was about to start it, the server answered that the job is no longer this Runner's (its lease lapsed and it was timed out, or it already ended).")
+    );
+    Ok(())
+}
