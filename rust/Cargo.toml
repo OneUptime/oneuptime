@@ -19,6 +19,8 @@ members = [
     "crates/ou-agent",
     "crates/ou-cli",
     "crates/ou-probe",
+    "crates/ou-security",
+    "crates/ou-realtime",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
@@ -86,6 +88,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
@@ -95,8 +98,10 @@ uuid = { version = "1", features = ["v4", "v7", "serde"] }
 webpki-roots = "0.26"
 
 ou-agent = { version = "18.7.0", path = "crates/ou-agent" }
+ou-cache = { version = "18.7.0", path = "crates/ou-cache" }
 ou-cli = { version = "18.7.0", path = "crates/ou-cli" }
 ou-config = { version = "18.7.0", path = "crates/ou-config" }
+ou-crypto = { version = "18.7.0", path = "crates/ou-crypto" }
 ou-db-ch = { version = "18.7.0", path = "crates/ou-db-ch" }
 ou-db-pg = { version = "18.7.0", path = "crates/ou-db-pg" }
 ou-home = { version = "18.7.0", path = "crates/ou-home" }

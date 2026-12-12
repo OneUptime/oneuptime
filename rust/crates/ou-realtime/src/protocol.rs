@@ -1,0 +1,369 @@
+//! Wire-compatible Engine.IO v4 and Socket.IO v4 packet codecs (including
+//! HTTP long-polling `\x1e` batch framing and WebSocket text frames).
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use thiserror::Error;
+
+/// Engine.IO v4 HTTP long-polling packet separator (ASCII Record Separator).
+pub const ENGINE_IO_POLLING_SEPARATOR: char = '\x1e';
+
+/// Supported Engine.IO protocol version (`EIO=4`).
+pub const ENGINE_IO_VERSION: u8 = 4;
+
+/// Default Engine.IO heartbeat ping interval (`25_000 ms`).
+pub const DEFAULT_PING_INTERVAL_MS: u64 = 25_000;
+
+/// Default Engine.IO heartbeat ping timeout (`20_000 ms`).
+pub const DEFAULT_PING_TIMEOUT_MS: u64 = 20_000;
+
+/// Default Engine.IO max single packet payload (`1_000_000` bytes).
+pub const DEFAULT_MAX_PAYLOAD_BYTES: usize = 1_000_000;
+
+/// Errors returned while decoding Engine.IO v4 or Socket.IO v4 wire frames.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ProtocolError {
+    /// Frame was empty.
+    #[error("empty packet")]
+    EmptyPacket,
+    /// Unrecognized Engine.IO packet type prefix.
+    #[error("unknown Engine.IO packet type: '{0}'")]
+    UnknownEnginePacket(char),
+    /// Unrecognized Socket.IO packet type prefix.
+    #[error("unknown Socket.IO packet type: '{0}'")]
+    UnknownSocketPacket(char),
+    /// Malformed JSON payload inside a packet.
+    #[error("invalid JSON payload: {0}")]
+    InvalidJson(String),
+    /// Malformed or missing ack ID / event array structure.
+    #[error("malformed Socket.IO packet: {0}")]
+    MalformedSocketPacket(&'static str),
+}
+
+/// Engine.IO v4 `0` OPEN handshake metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineOpenPayload {
+    /// Engine.IO session ID (`sid`).
+    pub sid: String,
+    /// Available transport upgrades (e.g. `["websocket"]` on polling, `[]` on websocket).
+    pub upgrades: Vec<String>,
+    /// Server ping interval in milliseconds.
+    pub ping_interval: u64,
+    /// Server ping timeout in milliseconds.
+    pub ping_timeout: u64,
+    /// Maximum payload size in bytes.
+    pub max_payload: usize,
+}
+
+/// Engine.IO v4 packet types (`0`..=`6`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnginePacket {
+    /// `0<json>` — session open handshake.
+    Open(EngineOpenPayload),
+    /// `1` — close transport/session.
+    Close,
+    /// `2[data]` — ping (e.g. `2` or `2probe`).
+    Ping(Option<String>),
+    /// `3[data]` — pong (e.g. `3` or `3probe`).
+    Pong(Option<String>),
+    /// `4<payload>` — application message (carries a Socket.IO v4 packet).
+    Message(String),
+    /// `5` — finalize transport upgrade from polling to WebSocket.
+    Upgrade,
+    /// `6` — noop (releases a pending HTTP long-poll request).
+    Noop,
+}
+
+impl EnginePacket {
+    /// Encodes this Engine.IO v4 packet into its exact wire string.
+    pub fn encode(&self) -> Result<String, ProtocolError> {
+        match self {
+            Self::Open(open) => Ok(format!("0{}", serialize_json(open)?)),
+            Self::Close => Ok("1".to_string()),
+            Self::Ping(Some(data)) => Ok(format!("2{data}")),
+            Self::Ping(None) => Ok("2".to_string()),
+            Self::Pong(Some(data)) => Ok(format!("3{data}")),
+            Self::Pong(None) => Ok("3".to_string()),
+            Self::Message(payload) => Ok(format!("4{payload}")),
+            Self::Upgrade => Ok("5".to_string()),
+            Self::Noop => Ok("6".to_string()),
+        }
+    }
+
+    /// Decodes a single Engine.IO v4 wire string.
+    pub fn decode(raw: &str) -> Result<Self, ProtocolError> {
+        let mut chars = raw.chars();
+        let Some(kind) = chars.next() else {
+            return Err(ProtocolError::EmptyPacket);
+        };
+        let rest = chars.as_str();
+        match kind {
+            '0' => {
+                let open: EngineOpenPayload = serde_json::from_str(rest)
+                    .map_err(|e| ProtocolError::InvalidJson(e.to_string()))?;
+                Ok(Self::Open(open))
+            }
+            '1' => Ok(Self::Close),
+            '2' => Ok(Self::Ping((!rest.is_empty()).then(|| rest.to_string()))),
+            '3' => Ok(Self::Pong((!rest.is_empty()).then(|| rest.to_string()))),
+            '4' => Ok(Self::Message(rest.to_string())),
+            '5' => Ok(Self::Upgrade),
+            '6' => Ok(Self::Noop),
+            other => Err(ProtocolError::UnknownEnginePacket(other)),
+        }
+    }
+
+    /// Encodes a batch of Engine.IO v4 packets for an HTTP long-polling body (`\x1e`-delimited).
+    pub fn encode_polling_batch(packets: &[Self]) -> Result<String, ProtocolError> {
+        let mut out = Vec::with_capacity(packets.len());
+        for p in packets {
+            out.push(p.encode()?);
+        }
+        Ok(out.join(&ENGINE_IO_POLLING_SEPARATOR.to_string()))
+    }
+
+    /// Decodes a `\x1e`-delimited Engine.IO v4 HTTP long-polling batch payload.
+    pub fn decode_polling_batch(raw: &str) -> Result<Vec<Self>, ProtocolError> {
+        if raw.is_empty() {
+            return Err(ProtocolError::EmptyPacket);
+        }
+        raw.split(ENGINE_IO_POLLING_SEPARATOR)
+            .map(Self::decode)
+            .collect()
+    }
+}
+
+/// Socket.IO v4 packet types (`0` CONNECT .. `4` CONNECT_ERROR).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SocketPacket {
+    /// `0[nsp,][data]` — namespace connect (`auth` from client or `{"sid":"..."}` from server).
+    Connect {
+        /// Namespace (default `"/"`).
+        namespace: String,
+        /// Optional JSON object payload.
+        data: Option<Value>,
+    },
+    /// `1[nsp,]` — namespace disconnect.
+    Disconnect {
+        /// Namespace (default `"/"`).
+        namespace: String,
+    },
+    /// `2[nsp,][ackId]["event", ...args]` — named Socket.IO event.
+    Event {
+        /// Namespace (default `"/"`).
+        namespace: String,
+        /// Optional acknowledgement ID requested by the sender.
+        ack_id: Option<u64>,
+        /// Event name.
+        event: String,
+        /// Event arguments following the event name.
+        args: Vec<Value>,
+    },
+    /// `3[nsp,]<ackId>[...args]` — acknowledgement response matching an event's `ack_id`.
+    Ack {
+        /// Namespace (default `"/"`).
+        namespace: String,
+        /// Acknowledgement ID from the original event.
+        ack_id: u64,
+        /// Acknowledgement arguments array.
+        args: Vec<Value>,
+    },
+    /// `4[nsp,]<data>` — connection refused error payload.
+    ConnectError {
+        /// Namespace (default `"/"`).
+        namespace: String,
+        /// Error JSON payload (e.g. `{"message":"Authentication failed"}`).
+        data: Value,
+    },
+}
+
+impl SocketPacket {
+    /// Convenience constructor for a default-namespace (`"/"`) event without ack ID.
+    pub fn event(event: impl Into<String>, payload: Value) -> Self {
+        Self::Event {
+            namespace: "/".to_string(),
+            ack_id: None,
+            event: event.into(),
+            args: vec![payload],
+        }
+    }
+
+    /// Convenience constructor for a default-namespace (`"/"`) acknowledgement with one argument.
+    pub fn ack(ack_id: u64, reply: Value) -> Self {
+        Self::Ack {
+            namespace: "/".to_string(),
+            ack_id,
+            args: vec![reply],
+        }
+    }
+
+    /// Encodes this Socket.IO v4 packet into its wire payload (without the leading Engine.IO `'4'`).
+    pub fn encode(&self) -> Result<String, ProtocolError> {
+        let mut out = String::new();
+        match self {
+            Self::Connect { namespace, data } => {
+                out.push('0');
+                append_namespace(&mut out, namespace, data.is_some());
+                if let Some(d) = data {
+                    out.push_str(&serialize_json(d)?);
+                }
+            }
+            Self::Disconnect { namespace } => {
+                out.push('1');
+                append_namespace(&mut out, namespace, false);
+            }
+            Self::Event {
+                namespace,
+                ack_id,
+                event,
+                args,
+            } => {
+                out.push('2');
+                append_namespace(&mut out, namespace, true);
+                if let Some(id) = ack_id {
+                    out.push_str(&id.to_string());
+                }
+                let mut arr = Vec::with_capacity(args.len() + 1);
+                arr.push(Value::String(event.clone()));
+                arr.extend(args.iter().cloned());
+                out.push_str(&serialize_json(&arr)?);
+            }
+            Self::Ack {
+                namespace,
+                ack_id,
+                args,
+            } => {
+                out.push('3');
+                append_namespace(&mut out, namespace, true);
+                out.push_str(&ack_id.to_string());
+                out.push_str(&serialize_json(args)?);
+            }
+            Self::ConnectError { namespace, data } => {
+                out.push('4');
+                append_namespace(&mut out, namespace, true);
+                out.push_str(&serialize_json(data)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Wraps this encoded Socket.IO packet inside an Engine.IO `'4'` `Message` frame.
+    pub fn encode_engine_frame(&self) -> Result<String, ProtocolError> {
+        EnginePacket::Message(self.encode()?).encode()
+    }
+
+    /// Decodes a Socket.IO v4 wire payload (after stripping the Engine.IO `'4'` prefix).
+    pub fn decode(raw: &str) -> Result<Self, ProtocolError> {
+        let mut chars = raw.chars();
+        let Some(kind) = chars.next() else {
+            return Err(ProtocolError::EmptyPacket);
+        };
+        let mut rest = chars.as_str();
+
+        // Optional custom namespace `/foo,`
+        let namespace = if rest.starts_with('/') {
+            if let Some((nsp, after)) = rest.split_once(',') {
+                rest = after;
+                nsp.to_string()
+            } else {
+                let nsp = rest.to_string();
+                rest = "";
+                nsp
+            }
+        } else {
+            "/".to_string()
+        };
+
+        // Optional numeric ack ID (digits before JSON body)
+        let digit_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let ack_id = if digit_len > 0 {
+            let id = rest[..digit_len]
+                .parse::<u64>()
+                .map_err(|_| ProtocolError::MalformedSocketPacket("invalid ack id"))?;
+            rest = &rest[digit_len..];
+            Some(id)
+        } else {
+            None
+        };
+
+        match kind {
+            '0' => {
+                let data = if rest.is_empty() {
+                    None
+                } else {
+                    Some(
+                        serde_json::from_str::<Value>(rest)
+                            .map_err(|e| ProtocolError::InvalidJson(e.to_string()))?,
+                    )
+                };
+                Ok(Self::Connect { namespace, data })
+            }
+            '1' => Ok(Self::Disconnect { namespace }),
+            '2' => {
+                let parsed: Value = serde_json::from_str(rest)
+                    .map_err(|e| ProtocolError::InvalidJson(e.to_string()))?;
+                let Some(mut arr) = parsed.as_array().cloned() else {
+                    return Err(ProtocolError::MalformedSocketPacket(
+                        "EVENT payload must be a JSON array",
+                    ));
+                };
+                if arr.is_empty() {
+                    return Err(ProtocolError::MalformedSocketPacket(
+                        "EVENT array must include an event name",
+                    ));
+                }
+                let first = arr.remove(0);
+                let Some(event) = first.as_str().map(ToString::to_string) else {
+                    return Err(ProtocolError::MalformedSocketPacket(
+                        "EVENT name must be a string",
+                    ));
+                };
+                Ok(Self::Event {
+                    namespace,
+                    ack_id,
+                    event,
+                    args: arr,
+                })
+            }
+            '3' => {
+                let Some(id) = ack_id else {
+                    return Err(ProtocolError::MalformedSocketPacket(
+                        "ACK packet requires an ack id",
+                    ));
+                };
+                let parsed: Value = serde_json::from_str(rest)
+                    .map_err(|e| ProtocolError::InvalidJson(e.to_string()))?;
+                let Some(args) = parsed.as_array().cloned() else {
+                    return Err(ProtocolError::MalformedSocketPacket(
+                        "ACK payload must be a JSON array",
+                    ));
+                };
+                Ok(Self::Ack {
+                    namespace,
+                    ack_id: id,
+                    args,
+                })
+            }
+            '4' => {
+                let data: Value = serde_json::from_str(rest)
+                    .map_err(|e| ProtocolError::InvalidJson(e.to_string()))?;
+                Ok(Self::ConnectError { namespace, data })
+            }
+            other => Err(ProtocolError::UnknownSocketPacket(other)),
+        }
+    }
+}
+
+fn append_namespace(out: &mut String, namespace: &str, has_following_content: bool) {
+    if !namespace.is_empty() && namespace != "/" {
+        out.push_str(namespace);
+        if has_following_content {
+            out.push(',');
+        }
+    }
+}
+
+fn serialize_json<T: Serialize + ?Sized>(value: &T) -> Result<String, ProtocolError> {
+    serde_json::to_string(value).map_err(|e| ProtocolError::InvalidJson(e.to_string()))
+}
