@@ -545,7 +545,7 @@ async fn whatsapp_event_reads_a_status_time_as_nodes_number_does() -> TestResult
     ];
     for timestamp in recent {
         let state = whatsapp_state(&[]);
-        let _on_its_way = state.whatsapp_sends.start();
+        let _on_its_way = state.whatsapp_sends.start().await;
         let body = meta_status_event(json!([
             { "id": "wamid.not-yet-logged", "status": "sent", "timestamp": timestamp }
         ]));
@@ -578,7 +578,7 @@ async fn whatsapp_event_does_not_ask_again_for_an_old_or_undated_unknown_status(
     for timestamp in not_recent {
         let state = whatsapp_state(&[]);
         // A send on its way, so what decides is the status's time alone.
-        let _on_its_way = state.whatsapp_sends.start();
+        let _on_its_way = state.whatsapp_sends.start().await;
         let mut status = json!({ "id": "wamid.never-logged", "status": "delivered" });
         if let Some(ts) = &timestamp {
             status["timestamp"] = ts.clone();

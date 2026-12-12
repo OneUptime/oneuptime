@@ -36,7 +36,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
@@ -1041,9 +1041,9 @@ async fn handle_whatsapp_send(
         );
     };
     // On its way until Meta answers and the message's id is written: a status Meta
-    // sends before then is asked for again. Dropped at the end, after the id is in.
-    let _on_its_way = state.whatsapp_sends.start();
-    match client
+    // sends before then is asked for again. Finished after the id is in.
+    let on_its_way = state.whatsapp_sends.start().await;
+    let sent = client
         .send_template_message(
             &req.access_token,
             &req.phone_number_id,
@@ -1054,15 +1054,16 @@ async fn handle_whatsapp_send(
             &req.ordered_param_names,
             &req.variables,
         )
-        .await
-    {
-        Ok(id) => {
-            state
-                .whatsapp_statuses
-                .lock()
-                .insert(id.clone(), WhatsAppDeliveryStatus::Sent);
-            (StatusCode::OK, Json(json!({ "message_id": id }))).into_response()
-        }
+        .await;
+    if let Ok(id) = &sent {
+        state
+            .whatsapp_statuses
+            .lock()
+            .insert(id.clone(), WhatsAppDeliveryStatus::Sent);
+    }
+    state.whatsapp_sends.finish(on_its_way).await;
+    match sent {
+        Ok(id) => (StatusCode::OK, Json(json!({ "message_id": id }))).into_response(),
         Err(e) => provider_failure(&headers, &e),
     }
 }
@@ -1178,6 +1179,9 @@ async fn handle_whatsapp_webhook_event(
     let now_ms = Utc::now().timestamp_millis();
     let mut updated = 0usize;
     let mut send_again = false;
+    // Read before the statuses are: a send that ends writes its message's id before it
+    // stops being on its way, so a status finds one or the other.
+    let sending = state.whatsapp_sends.at(now_ms).await;
     {
         let mut store = state.whatsapp_statuses.lock();
         for item in whatsapp_status_items(&event) {
@@ -1196,10 +1200,7 @@ async fn handle_whatsapp_webhook_event(
                     }
                 }
                 None => {
-                    // Looked at while the statuses are locked: a send that ends now
-                    // writes its message's id first, so a status finds one or the other.
                     send_again |= whatsapp_status_age_secs(item, now_ms).is_some_and(|age| {
-                        let sending = state.whatsapp_sends.at(Instant::now());
                         whatsapp_unknown_id_http_status(age, sending)
                             == StatusCode::SERVICE_UNAVAILABLE
                     });
