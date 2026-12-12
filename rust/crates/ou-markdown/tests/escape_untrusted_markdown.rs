@@ -62,3 +62,19 @@ fn a_mermaid_info_string_inside_trusted_code_is_broken() {
         format!("````\n```{WJ}mermaid\nx\n```\n````")
     );
 }
+
+#[test]
+fn a_tilde_fence_whose_line_holds_a_line_separator_is_not_trusted() {
+    // OPENING_FENCE_PATTERN reads a tilde fence's line with ".*$", which no
+    // U+2028 or U+2029 matches; a backtick fence's "[^`]*" matches them.
+    for separator in ['\u{2028}', '\u{2029}'] {
+        assert_eq!(
+            neutralized(&format!("~~~{separator}\n![a](b)\n~~~")),
+            format!("~~~{separator}\n\\![a](b)\n~~~")
+        );
+        assert_eq!(
+            neutralized(&format!("```{separator}\n![a](b)\n```")),
+            format!("```{separator}\n![a](b)\n```")
+        );
+    }
+}

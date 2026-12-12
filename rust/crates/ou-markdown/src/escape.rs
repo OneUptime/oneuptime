@@ -36,6 +36,13 @@ fn js_trim(text: &str) -> &str {
     text.trim_matches(is_js_whitespace)
 }
 
+/// Whether `text` holds a line terminator JavaScript's `.` does not match -
+/// `\r`, U+2028 or U+2029 (no line holds a `\n`) - so that a pattern ending
+/// in `.*$` cannot read it to its end.
+fn holds_js_line_terminator(text: &str) -> bool {
+    text.contains(['\r', '\u{2028}', '\u{2029}'])
+}
+
 /// Escapes the five HTML characters (`&`, `<`, `>`, `"`, `'`) in linear time.
 pub fn safe_html_escape(text: &str) -> String {
     let bytes = text.as_bytes();
@@ -616,7 +623,7 @@ fn parse_fence_line(line: &str) -> Option<(&str, u8, usize, &str)> {
     }
     let fence_len = end - indent;
     let rest = &line[end..];
-    if fence_len < 3 || rest.contains(['\r', '\u{2028}', '\u{2029}']) {
+    if fence_len < 3 || holds_js_line_terminator(rest) {
         return None;
     }
     Some((&line[..indent], ch, fence_len, rest))
@@ -1863,7 +1870,13 @@ fn find_trusted_code(source: &str, lines: &[(usize, usize)]) -> TrustedCode {
                 let run_len = byte_run_len(bytes, 0, bytes.len());
                 let ch = bytes[0];
                 let rest = &text[run_len..];
-                if run_len >= 3 && (ch == b'~' || !rest.contains('`')) {
+                // OPENING_FENCE_PATTERN: `{3,}(?!`)[^`]* or ~{3,}(?!~).*
+                let is_opening = if ch == b'`' {
+                    !rest.contains('`')
+                } else {
+                    !holds_js_line_terminator(rest)
+                };
+                if run_len >= 3 && is_opening {
                     open_fence = Some((ch, run_len));
                     let info_ws = rest
                         .bytes()
