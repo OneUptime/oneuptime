@@ -57,6 +57,8 @@ pub const REPLAY_CLOCK_MARGIN_SECONDS: i64 = 3 * 60;
 pub const MAX_SAML_SLO_MESSAGE_BYTES: usize = 64 * 1024;
 /// Maximum SAML SLO RelayState length.
 pub const MAX_SAML_RELAY_STATE_LEN: usize = 1024;
+/// The longest SAML message ID OneUptime answers to (Node's `MAX_SAML_ID_LENGTH`).
+pub const MAX_SAML_ID_LEN: usize = 256;
 /// SAML SLO LogoutRequest lifetime (10 minutes).
 pub const SLO_REQUEST_LIFETIME_SECONDS: i64 = 10 * 60;
 /// Maximum Entra object ID length (ShortText = 100).
@@ -1834,6 +1836,67 @@ pub struct VerifiedLogoutResponse {
     pub status_code: String,
 }
 
+/// A sign-out message as its binding carried it, before anything in it is
+/// checked (Node's `ReceivedSamlLogoutMessage`): made only by
+/// `SamlSingleLogout::read_redirect_message` and `read_post_message`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceivedLogoutMessage {
+    /// Which message it says it is: the form field or query parameter it came in.
+    pub kind: SamlLogoutMessageKind,
+    /// How it came.
+    pub binding: SamlBinding,
+    /// Its XML, inflated (HTTP-Redirect) or decoded (HTTP-POST).
+    pub xml: String,
+    /// The RelayState it came with, as sent.
+    pub relay_state: Option<String>,
+    redirect_signature: Option<RedirectSignature>,
+}
+
+/// The signature an HTTP-Redirect query carries, and the octets it signs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RedirectSignature {
+    signed_octets: String,
+    algorithm: String,
+    signature: String,
+}
+
+impl RedirectSignature {
+    /// Node's `SamlSingleLogout.assertRedirectSignature`: an algorithm it
+    /// checks, and a signature the provider's certificate verifies.
+    fn verify(&self, idp_cert_pem: &str) -> Result<(), AuthError> {
+        let alg = self.algorithm.as_str();
+        if !matches!(
+            alg,
+            SIG_RSA_SHA1 | SIG_RSA_SHA256 | SIG_RSA_SHA384 | SIG_RSA_SHA512
+        ) {
+            return Err(AuthError::BadData(format!(
+                "Unsupported SAML Redirect SLO SigAlg '{alg}'."
+            )));
+        }
+        let sig_bytes = STANDARD
+            .decode(self.signature.trim())
+            .map_err(|_| AuthError::BadData("Invalid SLO Signature base64.".to_string()))?;
+        let pub_key = extract_public_key_from_pem_cert(idp_cert_pem)?;
+        verify_signature_bytes(&pub_key, alg, self.signed_octets.as_bytes(), &sig_bytes)
+    }
+}
+
+/// The page's title when a sign-out message names a provider that does not
+/// take one (Node's `SAML_SIGN_OUT_NOT_SET_UP_TITLE`).
+pub const SAML_SIGN_OUT_NOT_SET_UP_TITLE: &str = "Sign-out not set up.";
+/// Node's `SAML_SIGN_OUT_NOT_SET_UP_MESSAGE`.
+pub const SAML_SIGN_OUT_NOT_SET_UP_MESSAGE: &str = "This identity provider is not set up to sign people out of OneUptime. Ask your administrator to turn on Sign Out of the Identity Provider Too for it.";
+/// The page's title when a sign-out response does not confirm the sign-out,
+/// or a message cannot be read (Node's `SAML_SIGN_OUT_NOT_CONFIRMED_TITLE`).
+pub const SAML_SIGN_OUT_NOT_CONFIRMED_TITLE: &str = "Signed out of OneUptime.";
+/// Node's `SAML_SIGN_OUT_NOT_CONFIRMED_MESSAGE`.
+pub const SAML_SIGN_OUT_NOT_CONFIRMED_MESSAGE: &str = "You are signed out of OneUptime, but your identity provider did not confirm that it signed you out too. On a shared computer, sign out at your identity provider before you leave.";
+/// The page's title when a sign-out request is refused and has no ID to
+/// answer to (Node's `SAML_SIGN_OUT_REQUEST_REFUSED_TITLE`).
+pub const SAML_SIGN_OUT_REQUEST_REFUSED_TITLE: &str = "Sign-out request refused.";
+/// Node's `SAML_SIGN_OUT_REQUEST_REFUSED_MESSAGE`.
+pub const SAML_SIGN_OUT_REQUEST_REFUSED_MESSAGE: &str = "OneUptime could not check this sign-out request from your identity provider, so it did not act on it. To sign out of OneUptime, open OneUptime and sign out there.";
+
 /// SAML Single Logout builder & verifier (`SamlSingleLogout.ts`).
 #[derive(Debug, Clone, Copy)]
 pub struct SamlSingleLogout;
@@ -2035,7 +2098,9 @@ impl SamlSingleLogout {
         ))
     }
 
-    /// Verifies an incoming HTTP-Redirect SLO message (`SAMLRequest` or `SAMLResponse`) up to 64 KiB.
+    /// Verifies an incoming HTTP-Redirect SLO message (`SAMLRequest` or
+    /// `SAMLResponse`) up to 64 KiB: `read_redirect_message`, then
+    /// `verify_received_message`.
     #[allow(clippy::too_many_arguments)]
     pub fn verify_redirect_message(
         raw_query: &str,
@@ -2047,6 +2112,52 @@ impl SamlSingleLogout {
         sp_signing_key: &SamlSigningKey,
         now: DateTime<Utc>,
     ) -> Result<Result<VerifiedLogoutRequest, VerifiedLogoutResponse>, AuthError> {
+        Self::verify_received_message(
+            &Self::read_redirect_message(raw_query)?,
+            provider_type,
+            provider_id,
+            expected_issuer,
+            expected_slo_url,
+            idp_cert_pem,
+            sp_signing_key,
+            now,
+        )
+    }
+
+    /// Verifies an incoming HTTP-POST SLO message (`SAMLRequest` or
+    /// `SAMLResponse`) up to 64 KiB: `read_post_message`, then
+    /// `verify_received_message`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_post_message(
+        saml_request_b64: Option<&str>,
+        saml_response_b64: Option<&str>,
+        relay_state: Option<&str>,
+        provider_type: &str,
+        provider_id: &str,
+        expected_issuer: &str,
+        expected_slo_url: &str,
+        idp_cert_pem: &str,
+        sp_signing_key: &SamlSigningKey,
+        now: DateTime<Utc>,
+    ) -> Result<Result<VerifiedLogoutRequest, VerifiedLogoutResponse>, AuthError> {
+        Self::verify_received_message(
+            &Self::read_post_message(saml_request_b64, saml_response_b64, relay_state)?,
+            provider_type,
+            provider_id,
+            expected_issuer,
+            expected_slo_url,
+            idp_cert_pem,
+            sp_signing_key,
+            now,
+        )
+    }
+
+    /// Reads an HTTP-Redirect sign-out message from the query as it was sent
+    /// (Node's `SamlSingleLogout.readRedirectMessage`): which message it is,
+    /// its XML and RelayState, and the query's signature, which is checked
+    /// with the message (`verify_received_message`), not here. A query this
+    /// refuses is no message at all; one it reads may still be refused.
+    pub fn read_redirect_message(raw_query: &str) -> Result<ReceivedLogoutMessage, AuthError> {
         if raw_query.len() > MAX_SAML_SLO_MESSAGE_BYTES * 2 {
             return Err(AuthError::BadData(
                 "The SAML sign-out message is too long.".to_string(),
@@ -2089,32 +2200,20 @@ impl SamlSingleLogout {
                 )),
             };
 
-        let is_signed = match (sig_alg_raw, sig_raw) {
+        let redirect_signature = match (sig_alg_raw, sig_raw) {
             (Some(alg_raw), Some(s_raw)) => {
                 let mut signed_octets = format!("{param_name}={encoded_raw}");
                 if let Some(rr) = relay_raw {
                     signed_octets.push_str(&format!("&RelayState={rr}"));
                 }
                 signed_octets.push_str(&format!("&SigAlg={alg_raw}"));
-
-                let alg = percent_decode(alg_raw)?;
-                if !matches!(
-                    alg.as_str(),
-                    SIG_RSA_SHA1 | SIG_RSA_SHA256 | SIG_RSA_SHA384 | SIG_RSA_SHA512
-                ) {
-                    return Err(AuthError::BadData(format!(
-                        "Unsupported SAML Redirect SLO SigAlg '{alg}'."
-                    )));
-                }
-                let sig_b64 = percent_decode(s_raw)?;
-                let sig_bytes = STANDARD
-                    .decode(sig_b64.trim())
-                    .map_err(|_| AuthError::BadData("Invalid SLO Signature base64.".to_string()))?;
-                let pub_key = extract_public_key_from_pem_cert(idp_cert_pem)?;
-                verify_signature_bytes(&pub_key, &alg, signed_octets.as_bytes(), &sig_bytes)?;
-                true
+                Some(RedirectSignature {
+                    signed_octets,
+                    algorithm: percent_decode(alg_raw)?,
+                    signature: percent_decode(s_raw)?,
+                })
             }
-            (None, None) => false,
+            (None, None) => None,
             _ => {
                 return Err(AuthError::BadData(
                     "SAML Redirect SLO message has incomplete SigAlg/Signature pair.".to_string(),
@@ -2131,41 +2230,23 @@ impl SamlSingleLogout {
         let deflated = STANDARD
             .decode(encoded.trim())
             .map_err(|_| AuthError::BadData("Invalid base64 in SAML SLO message.".to_string()))?;
-        let xml = inflate_bounded(&deflated, MAX_SAML_SLO_MESSAGE_BYTES)?;
-        let relay_state = relay_raw
-            .map(percent_decode)
-            .transpose()?
-            .filter(|s| s.len() <= MAX_SAML_RELAY_STATE_LEN);
-
-        Self::verify_logout_xml(
+        Ok(ReceivedLogoutMessage {
             kind,
-            &xml,
-            is_signed,
-            relay_state,
-            provider_type,
-            provider_id,
-            expected_issuer,
-            expected_slo_url,
-            idp_cert_pem,
-            sp_signing_key,
-            now,
-        )
+            binding: SamlBinding::Redirect,
+            xml: inflate_bounded(&deflated, MAX_SAML_SLO_MESSAGE_BYTES)?,
+            relay_state: relay_raw.map(percent_decode).transpose()?,
+            redirect_signature,
+        })
     }
 
-    /// Verifies an incoming HTTP-POST SLO message (`SAMLRequest` or `SAMLResponse`) up to 64 KiB.
-    #[allow(clippy::too_many_arguments)]
-    pub fn verify_post_message(
+    /// Reads an HTTP-POST sign-out message from its form's fields (Node's
+    /// `SamlSingleLogout.readPostMessage`): one of `SAMLRequest` and
+    /// `SAMLResponse`, a base64 text that is not empty, and its RelayState.
+    pub fn read_post_message(
         saml_request_b64: Option<&str>,
         saml_response_b64: Option<&str>,
         relay_state: Option<&str>,
-        provider_type: &str,
-        provider_id: &str,
-        expected_issuer: &str,
-        expected_slo_url: &str,
-        idp_cert_pem: &str,
-        sp_signing_key: &SamlSigningKey,
-        now: DateTime<Utc>,
-    ) -> Result<Result<VerifiedLogoutRequest, VerifiedLogoutResponse>, AuthError> {
+    ) -> Result<ReceivedLogoutMessage, AuthError> {
         let (kind, raw_b64) =
             match (saml_request_b64, saml_response_b64) {
                 (Some(r), None) => (SamlLogoutMessageKind::Request, r),
@@ -2175,9 +2256,9 @@ impl SamlSingleLogout {
                         .to_string(),
                 )),
             };
-        if raw_b64.len() > MAX_SAML_SLO_MESSAGE_BYTES * 2 {
+        if raw_b64.is_empty() || raw_b64.len() > MAX_SAML_SLO_MESSAGE_BYTES * 2 {
             return Err(AuthError::BadData(
-                "SAML POST SLO message exceeds 64 KiB.".to_string(),
+                "The SAML sign-out message is not a single base64 text of a sane size.".to_string(),
             ));
         }
         let xml_bytes = STANDARD
@@ -2190,31 +2271,51 @@ impl SamlSingleLogout {
         }
         let xml = String::from_utf8(xml_bytes)
             .map_err(|_| AuthError::BadData("Invalid UTF-8 in SAML POST SLO.".to_string()))?;
-        let rs = relay_state
-            .filter(|s| !s.is_empty() && s.len() <= MAX_SAML_RELAY_STATE_LEN)
-            .map(ToString::to_string);
-
-        Self::verify_logout_xml(
+        Ok(ReceivedLogoutMessage {
             kind,
-            &xml,
-            false,
-            rs,
-            provider_type,
-            provider_id,
-            expected_issuer,
-            expected_slo_url,
-            idp_cert_pem,
-            sp_signing_key,
-            now,
-        )
+            binding: SamlBinding::Post,
+            xml,
+            relay_state: relay_state.map(ToString::to_string),
+            redirect_signature: None,
+        })
     }
 
+    /// The ID of a sign-out request whose root is a `LogoutRequest`, at most
+    /// 256 characters, read without checking anything else (Node's
+    /// `SamlSingleLogout.peekRequestId`): what a request that is refused is
+    /// answered to, so the identity provider's sign-out of its other apps
+    /// goes on. `None` for a response, or a request with no ID to read.
+    pub fn peek_request_id(message: &ReceivedLogoutMessage) -> Option<String> {
+        let root = (message.kind == SamlLogoutMessageKind::Request)
+            .then(|| parse_xml_strict(&message.xml).ok())??;
+        let is_request =
+            root.local_name == "LogoutRequest" && root.namespace_uri == SAML_PROTOCOL_NS;
+        root.attr("ID")
+            .map(str::trim)
+            .filter(|id| {
+                is_request && !id.is_empty() && id.encode_utf16().count() <= MAX_SAML_ID_LEN
+            })
+            .map(ToString::to_string)
+    }
+
+    /// The RelayState to send back with an answer (Node's
+    /// `SamlSingleLogout.relayStateToEcho`): none when it is empty or longer
+    /// than 1024 characters.
+    pub fn relay_state_to_echo(relay_state: Option<&str>) -> Option<&str> {
+        relay_state
+            .filter(|s| !s.is_empty() && s.encode_utf16().count() <= MAX_SAML_RELAY_STATE_LEN)
+    }
+
+    /// Checks a sign-out message read from its binding, as Node's
+    /// `readLogoutRequest` and `assertRequestIsForUs`, or `readLogoutResponse`
+    /// and `assertConfirmsSignOut`, check it: signed as its binding signs -
+    /// the query's signature for HTTP-Redirect (an XML signature inside it is
+    /// not looked at), an enveloped XML signature on the message for
+    /// HTTP-POST - from the provider's identity provider to this provider,
+    /// and saying what a request or a confirmation must.
     #[allow(clippy::too_many_arguments)]
-    fn verify_logout_xml(
-        kind: SamlLogoutMessageKind,
-        xml: &str,
-        mut is_signed: bool,
-        relay_state: Option<String>,
+    pub fn verify_received_message(
+        message: &ReceivedLogoutMessage,
         provider_type: &str,
         provider_id: &str,
         expected_issuer: &str,
@@ -2223,28 +2324,42 @@ impl SamlSingleLogout {
         sp_signing_key: &SamlSigningKey,
         now: DateTime<Utc>,
     ) -> Result<Result<VerifiedLogoutRequest, VerifiedLogoutResponse>, AuthError> {
-        let mut root = parse_xml_strict(xml)?;
+        let kind = message.kind;
+        let relay_state = message.relay_state.clone();
+        let mut root = parse_xml_strict(&message.xml)?;
 
-        // Check enveloped XML-DSig if present on root (POST binding)
-        let sigs = root.direct_children_ns(XMLDSIG_NS, "Signature");
-        if sigs.len() > 1 {
-            return Err(AuthError::BadData(
-                "SAML SLO message must contain at most one <ds:Signature>.".to_string(),
-            ));
-        }
-        if let Some(sig) = sigs.first() {
-            let refs = verify_xml_signature(&root, sig, idp_cert_pem)?;
-            let covered = refs
-                .iter()
-                .find(|r| r.target_node_id == root.node_id)
-                .ok_or_else(|| {
-                    AuthError::BadData(
-                        "SAML SLO XML Signature must cover the root message.".to_string(),
-                    )
-                })?;
-            root = parse_xml_strict(&covered.canonical_xml)?;
-            is_signed = true;
-        }
+        let is_signed = match (message.binding, &message.redirect_signature) {
+            (SamlBinding::Redirect, Some(signature)) => {
+                signature.verify(idp_cert_pem)?;
+                true
+            }
+            (SamlBinding::Redirect, None) => false,
+            (SamlBinding::Post, _) => {
+                let sigs = root.direct_children_ns(XMLDSIG_NS, "Signature");
+                if sigs.len() > 1 {
+                    return Err(AuthError::BadData(
+                        "SAML SLO message must contain at most one <ds:Signature>.".to_string(),
+                    ));
+                }
+                match sigs.first() {
+                    Some(sig) => {
+                        let refs = verify_xml_signature(&root, sig, idp_cert_pem)?;
+                        let covered = refs
+                            .iter()
+                            .find(|r| r.target_node_id == root.node_id)
+                            .ok_or_else(|| {
+                                AuthError::BadData(
+                                    "SAML SLO XML Signature must cover the root message."
+                                        .to_string(),
+                                )
+                            })?;
+                        root = parse_xml_strict(&covered.canonical_xml)?;
+                        true
+                    }
+                    None => false,
+                }
+            }
+        };
 
         if root.namespace_uri != SAML_PROTOCOL_NS {
             return Err(AuthError::BadData(
@@ -2298,7 +2413,7 @@ impl SamlSingleLogout {
         let id = root
             .id_attr()
             .map(str::trim)
-            .filter(|s| !s.is_empty() && s.len() <= 256)
+            .filter(|s| !s.is_empty() && s.encode_utf16().count() <= MAX_SAML_ID_LEN)
             .ok_or_else(|| AuthError::BadData("SAML SLO message missing valid ID.".to_string()))?
             .to_string();
 

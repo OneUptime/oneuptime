@@ -1094,7 +1094,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
 
     // 2. Global SAML with Mobile PKCE hand-off -> /mobile-sso-exchange!
     let verifier = "m".repeat(64);
@@ -1193,7 +1193,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::FOUND);
 
     // 3. StatusPage, Dashboard & Form SAML start -> ACS -> exchange-login-code
     for (start_uri, acs_uri, exch_uri, sp_cfg, email) in [
@@ -2154,7 +2154,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
 
     // Global OIDC with mobile PKCE hand-off!
     let rng = SystemRandom::new();
@@ -3162,7 +3162,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .get_req("/api/identity/global-idp-logout/missing", &[])
         .await?;
-    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(st, StatusCode::OK);
 
     // Enabled project SAML: mobile start without PKCE, invalid base64/UTF-8 SAMLResponse,
     // Project SSO NoTeams, Entra objectId mismatch, existing unverified user, expired mobile flow, valid mobile flow

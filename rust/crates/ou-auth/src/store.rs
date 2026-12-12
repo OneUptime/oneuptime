@@ -668,6 +668,7 @@ struct MemState {
     private_resources: HashMap<(PrivateResourceKind, String), PrivateResourceConfig>,
     private_users: HashMap<String, PrivateUserRecord>,
     private_sessions: HashMap<String, PrivateSessionRecord>,
+    is_session_revocation_down: bool,
 }
 
 /// Complete thread-safe in-memory `IdentityStore` reference implementation.
@@ -768,6 +769,12 @@ impl InMemoryIdentityStore {
             .write()
             .private_resources
             .insert((cfg.kind, cfg.resource_id.clone()), cfg);
+    }
+
+    /// Makes revoking a session fail until turned off again, as a database
+    /// that is down would (for tests of what a failed sign-out answers).
+    pub fn simulate_session_revocation_outage(&self, is_down: bool) {
+        self.inner.write().is_session_revocation_down = is_down;
     }
 
     /// Marks an existing session as recently re-authenticated (for WebAuthn registration tests).
@@ -946,6 +953,11 @@ impl IdentityStore for InMemoryIdentityStore {
         user_id: Option<&str>,
     ) -> Result<bool, AuthError> {
         let mut guard = self.inner.write();
+        if guard.is_session_revocation_down {
+            return Err(AuthError::ServiceUnavailable(
+                "The session could not be revoked.".to_string(),
+            ));
+        }
         if let Some(s) = guard.sessions.get_mut(session_id) {
             if user_id.is_none_or(|uid| s.user_id == uid) {
                 s.is_revoked = true;

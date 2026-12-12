@@ -157,7 +157,7 @@ async fn a_providers_sign_out_ends_only_the_sessions_it_gave() -> TestResult {
     assert_eq!(status, StatusCode::OK);
     let request = idp.logout_request(&sp, "_lo_admin", "admin@example.com", None)?;
     let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::FOUND);
     assert_eq!(live_sessions(&app, "admin@example.com").await?, 1);
 
     // Someone who did: the session this provider gave ends, the one their
@@ -189,18 +189,18 @@ async fn a_providers_sign_out_ends_only_the_sessions_it_gave() -> TestResult {
     // Another of the person's sessions at the provider names none of ours.
     let other = idp.logout_request(&sp, "_lo_other", "member@example.com", Some("_si_9"))?;
     let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(other))]).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::FOUND);
     assert_eq!(live_sessions(&app, "member@example.com").await?, 2);
 
     let ours = idp.logout_request(&sp, "_lo_ours", "member@example.com", Some("_si_1"))?;
     let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(ours))]).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::FOUND);
     assert_eq!(live_sessions(&app, "member@example.com").await?, 1);
 
     // Nobody by that name: nothing to end.
     let nobody = idp.logout_request(&sp, "_lo_nobody", "nobody@example.com", None)?;
     let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(nobody))]).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::FOUND);
     Ok(())
 }
 
@@ -263,7 +263,7 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
     let request = idp.logout_request(&sp, "_lo_global", "global@example.com", None)?;
     let logout = format!("/api/identity/global-idp-logout/{GLOBAL}");
     let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::FOUND);
     assert_eq!(live_sessions(&app, "global@example.com").await?, 0);
 
     // A member who agreed to the project's provider signs in with it: a
@@ -371,8 +371,8 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
 /// Node's sign-out endpoint acts only for a provider that is on and is the
 /// project's own in its path (`IdentityProviderSignOut.findSamlProviderThatSignsOut`),
 /// as every other SAML route here holds it: a provider that is off, another
-/// project's, or a project's under the global route is answered as one that
-/// does not exist, and ends nothing.
+/// project's, or a project's under the global route is answered with the
+/// page that says sign-out is not set up, and ends nothing.
 #[tokio::test]
 async fn a_sign_out_is_taken_only_for_an_enabled_provider_of_its_own_project() -> TestResult {
     const OTHER_PROJECT: &str = "8a3c7d9e-0f1b-4c2d-be4f-5a6b7c8d9e0f";
@@ -409,7 +409,7 @@ async fn a_sign_out_is_taken_only_for_an_enabled_provider_of_its_own_project() -
     ] {
         let request = idp.logout_request(sp, id, "member@example.com", Some("_si_1"))?;
         let status = post_form(&app, &route, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{route}");
+        assert_eq!(status, StatusCode::OK, "{route}");
     }
     assert_eq!(live_sessions(&app, "member@example.com").await?, 1);
 
@@ -419,14 +419,14 @@ async fn a_sign_out_is_taken_only_for_an_enabled_provider_of_its_own_project() -
     app.store.seed_saml_provider(off);
     let request = idp.logout_request(&sp, "_lo_off", "member@example.com", Some("_si_1"))?;
     let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(live_sessions(&app, "member@example.com").await?, 1);
 
     app.store
         .seed_saml_provider(provider(PROVIDER, Some(PROJECT), &idp, &[TEAM]));
     let request = idp.logout_request(&sp, "_lo_on", "member@example.com", Some("_si_1"))?;
     let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::FOUND);
     assert_eq!(live_sessions(&app, "member@example.com").await?, 0);
     Ok(())
 }

@@ -25,6 +25,7 @@ use crate::crypto_tokens::{
     SSO_SIGN_IN_LIFETIME_SECONDS,
 };
 use crate::invitation_sso_sign_in;
+use crate::message_page;
 use crate::oidc::{
     build_oidc_authorization_url, build_oidc_state_cookie, complete_oidc_code_exchange,
     evaluate_provider_sign_in_gate, is_valid_email, verify_oidc_state_cookie, ExistingProviderUser,
@@ -51,12 +52,18 @@ use crate::project_sso_confirmation::{
 use crate::saml::{
     create_saml_request_url, filter_project_teams, is_usable_single_logout_url,
     verify_saml_response, GlobalSsoProvisioning, ProjectSsoGateOutcome, ProjectSsoGateUser,
-    ProjectSsoIdentityBinding, ProjectSsoSignInGate, SamlAssertionOneTimeUse, SamlProviderKind,
-    SamlServiceProvider, SamlSingleLogout, SsoTeamMembershipOutcome,
-    PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE, PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE,
-    PROJECT_SSO_IDENTITY_MISMATCH_ERROR, PROJECT_SSO_SIGN_IN_REFUSED_TITLE, SAML_STATUS_SUCCESS,
+    ProjectSsoIdentityBinding, ProjectSsoSignInGate, SamlAssertionOneTimeUse,
+    SamlLogoutMessageKind, SamlProviderKind, SamlServiceProvider, SamlSingleLogout,
+    SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
+    PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE, PROJECT_SSO_IDENTITY_MISMATCH_ERROR,
+    PROJECT_SSO_SIGN_IN_REFUSED_TITLE, SAML_SIGN_OUT_NOT_CONFIRMED_MESSAGE,
+    SAML_SIGN_OUT_NOT_CONFIRMED_TITLE, SAML_SIGN_OUT_NOT_SET_UP_MESSAGE,
+    SAML_SIGN_OUT_NOT_SET_UP_TITLE, SAML_SIGN_OUT_REQUEST_REFUSED_MESSAGE,
+    SAML_SIGN_OUT_REQUEST_REFUSED_TITLE, SAML_STATUS_REQUESTER, SAML_STATUS_RESPONDER,
+    SAML_STATUS_SUCCESS,
 };
 use crate::{AuthConfig, AuthError};
+use axum::extract::rejection::FormRejection;
 use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -2480,7 +2487,7 @@ async fn handle_project_saml_slo_get(
     State(state): State<Arc<IdentityAppState>>,
     Path((project_id, provider_id)): Path<(String, String)>,
     RawQuery(raw_query): RawQuery,
-) -> Result<Response, AuthError> {
+) -> Response {
     let sp = SamlServiceProvider::for_project_sso(
         state.config.protocol,
         &state.config.host,
@@ -2502,8 +2509,9 @@ async fn handle_project_saml_slo_get(
 async fn handle_project_saml_slo_post(
     State(state): State<Arc<IdentityAppState>>,
     Path((project_id, provider_id)): Path<(String, String)>,
-    Form(form): Form<SamlSloForm>,
-) -> Result<Response, AuthError> {
+    RawQuery(raw_query): RawQuery,
+    form: Result<Form<SamlSloForm>, FormRejection>,
+) -> Response {
     let sp = SamlServiceProvider::for_project_sso(
         state.config.protocol,
         &state.config.host,
@@ -2516,8 +2524,8 @@ async fn handle_project_saml_slo_post(
         &provider_id,
         Some(&project_id),
         &sp,
-        None,
-        Some(form),
+        raw_query.as_deref(),
+        posted_sign_out_message(form),
     )
     .await
 }
@@ -2526,7 +2534,7 @@ async fn handle_global_saml_slo_get(
     State(state): State<Arc<IdentityAppState>>,
     Path(provider_id): Path<String>,
     RawQuery(raw_query): RawQuery,
-) -> Result<Response, AuthError> {
+) -> Response {
     let sp = SamlServiceProvider::for_global_sso(
         state.config.protocol,
         &state.config.host,
@@ -2547,8 +2555,9 @@ async fn handle_global_saml_slo_get(
 async fn handle_global_saml_slo_post(
     State(state): State<Arc<IdentityAppState>>,
     Path(provider_id): Path<String>,
-    Form(form): Form<SamlSloForm>,
-) -> Result<Response, AuthError> {
+    RawQuery(raw_query): RawQuery,
+    form: Result<Form<SamlSloForm>, FormRejection>,
+) -> Response {
     let sp = SamlServiceProvider::for_global_sso(
         state.config.protocol,
         &state.config.host,
@@ -2560,10 +2569,22 @@ async fn handle_global_saml_slo_post(
         &provider_id,
         None,
         &sp,
-        None,
-        Some(form),
+        raw_query.as_deref(),
+        posted_sign_out_message(form),
     )
     .await
+}
+
+/// The posted form, when it carries a sign-out message (Node's
+/// `SamlSingleLogout.readMessage`): a POST without one is read from its
+/// query, as an HTTP-Redirect message is. Only a form is read: the HTTP-POST
+/// binding posts one (SAML 2.0 Bindings 3.5.4). Node's JSON parser would
+/// also hand `readMessage` the fields of a JSON body, which no identity
+/// provider sends.
+fn posted_sign_out_message(form: Result<Form<SamlSloForm>, FormRejection>) -> Option<SamlSloForm> {
+    form.ok()
+        .map(|Form(form)| form)
+        .filter(|form| form.saml_request.is_some() || form.saml_response.is_some())
 }
 
 /// Ends the sessions of the person a provider's verified sign-out request
@@ -2646,10 +2667,10 @@ async fn find_saml_provider_that_signs_out(
         }))
 }
 
-/// Takes a SAML sign-out message for the provider `provider_id` of the project
-/// `owner_id` (`None` for a global provider), only while that provider signs
-/// people out (`find_saml_provider_that_signs_out`): any other is answered as
-/// one that does not exist.
+/// Answers a SAML sign-out message for the provider `provider_id` of the
+/// project `owner_id` (`None` for a global provider) as Node's
+/// `SamlSingleLogoutEndpoint.handle` does, with its no-cache headers on
+/// every answer.
 async fn handle_saml_slo_common(
     state: &IdentityAppState,
     provider_type: &str,
@@ -2658,11 +2679,58 @@ async fn handle_saml_slo_common(
     sp: &SamlServiceProvider,
     raw_query: Option<&str>,
     post_form: Option<SamlSloForm>,
+) -> Response {
+    let mut answer = take_saml_sign_out(
+        state,
+        provider_type,
+        provider_id,
+        owner_id,
+        sp,
+        raw_query,
+        post_form,
+    )
+    .await
+    .unwrap_or_else(IntoResponse::into_response);
+    message_page::set_no_cache_headers(&mut answer);
+    answer
+}
+
+/// Node's `SamlSingleLogoutEndpoint`: for a provider that does not sign
+/// people out, the page that says so. A `LogoutResponse` that confirms the
+/// sign-out OneUptime sent sends the browser to the sign-in page, and one
+/// that does not, or a message that cannot be read, to the page that says
+/// the identity provider did not confirm it. A `LogoutRequest` that is
+/// verified ends the sessions it names that this provider gave, and is
+/// answered at the provider's Sign Out URL with a signed `LogoutResponse`:
+/// `Success`, or `Responder` when they could not be ended. One that is not
+/// verified ends nothing, and is answered `Requester` when it has an ID to
+/// answer to, or with the page that says it was refused. Nothing here
+/// touches the browser's cookies: a sign-out names sessions, not a browser.
+async fn take_saml_sign_out(
+    state: &IdentityAppState,
+    provider_type: &str,
+    provider_id: &str,
+    owner_id: Option<&str>,
+    sp: &SamlServiceProvider,
+    raw_query: Option<&str>,
+    post_form: Option<SamlSloForm>,
 ) -> Result<Response, AuthError> {
-    let (provider, idp_sign_out_url) =
-        find_saml_provider_that_signs_out(state, provider_id, owner_id)
-            .await?
-            .ok_or_else(|| AuthError::NotFound("SAML provider not found.".to_string()))?;
+    let Some((provider, idp_sign_out_url)) =
+        find_saml_provider_that_signs_out(state, provider_id, owner_id).await?
+    else {
+        // The path's provider ID is logged only when it is one: anything
+        // else in it is the sender's.
+        let logged_id = if is_object_id(provider_id) {
+            provider_id
+        } else {
+            "(not a provider ID)"
+        };
+        tracing::warn!(provider_type, provider_id = %logged_id, "A SAML sign-out message arrived for a provider that does not exist, is off, or does not sign people out.");
+        return Ok(message_page::response(
+            SAML_SIGN_OUT_NOT_SET_UP_TITLE,
+            SAML_SIGN_OUT_NOT_SET_UP_MESSAGE,
+        ));
+    };
     let sp_key = state.config.saml_signing_key.as_ref().ok_or_else(|| {
         AuthError::ServiceUnavailable("SAML signing key not configured.".to_string())
     })?;
@@ -2670,53 +2738,95 @@ async fn handle_saml_slo_common(
     // have a Single Logout URL.
     let slo_url = sp.single_logout_url.as_deref().unwrap_or_default();
     let now = Utc::now();
-
-    let verified = match post_form {
-        Some(f) => SamlSingleLogout::verify_post_message(
-            f.saml_request.as_deref(),
-            f.saml_response.as_deref(),
-            f.relay_state.as_deref(),
-            provider_type,
-            provider_id,
-            &provider.issuer_url,
-            slo_url,
-            &provider.public_certificate_pem,
-            sp_key,
-            now,
-        )?,
-        None => SamlSingleLogout::verify_redirect_message(
-            raw_query.unwrap_or(""),
-            provider_type,
-            provider_id,
-            &provider.issuer_url,
-            slo_url,
-            &provider.public_certificate_pem,
-            sp_key,
-            now,
-        )?,
+    let not_taken = |err: &AuthError| {
+        tracing::warn!(provider_type, provider_id, reason = %err, "A SAML sign-out message was not taken.");
     };
 
-    let clear = build_user_logout_cookies(state.config.protocol);
-    match verified {
-        Ok(req) => {
-            end_sessions_named_by(state, provider_type, provider_id, &req).await?;
-            let url = SamlSingleLogout::build_logout_response_url(
-                &idp_sign_out_url,
-                &sp.entity_id,
-                &req.id,
-                SAML_STATUS_SUCCESS,
-                req.relay_state.as_deref(),
-                sp_key,
-                now,
-            )?;
-            Ok(redirect_with_cookies(&url, &clear))
+    let read = match post_form {
+        Some(form) => SamlSingleLogout::read_post_message(
+            form.saml_request.as_deref(),
+            form.saml_response.as_deref(),
+            form.relay_state.as_deref(),
+        ),
+        None => SamlSingleLogout::read_redirect_message(raw_query.unwrap_or_default()),
+    };
+    let message = match read {
+        Ok(message) => message,
+        Err(err) => {
+            not_taken(&err);
+            return Ok(message_page::response(
+                SAML_SIGN_OUT_NOT_CONFIRMED_TITLE,
+                SAML_SIGN_OUT_NOT_CONFIRMED_MESSAGE,
+            ));
         }
-        Err(resp) => Ok(json_with_cookies(
-            StatusCode::OK,
-            json!({ "loggedOut": true, "statusCode": resp.status_code }),
-            &clear,
+    };
+    // Sent as built: the signature covers the query exactly as it is written.
+    let answer_request = |in_response_to: &str, status_code: &str| {
+        SamlSingleLogout::build_logout_response_url(
+            &idp_sign_out_url,
+            &sp.entity_id,
+            in_response_to,
+            status_code,
+            SamlSingleLogout::relay_state_to_echo(message.relay_state.as_deref()),
+            sp_key,
+            now,
+        )
+        .and_then(|url| found(&url))
+    };
+
+    match SamlSingleLogout::verify_received_message(
+        &message,
+        provider_type,
+        provider_id,
+        &provider.issuer_url,
+        slo_url,
+        &provider.public_certificate_pem,
+        sp_key,
+        now,
+    ) {
+        Ok(Err(_confirmed)) => found(&format!(
+            "{}{}/accounts",
+            state.config.protocol.as_prefix(),
+            state.config.host
         )),
+        Ok(Ok(request)) => {
+            let ended = end_sessions_named_by(state, provider_type, provider_id, &request).await;
+            let status_code = match ended {
+                Ok(()) => SAML_STATUS_SUCCESS,
+                Err(err) => {
+                    tracing::error!(provider_type, provider_id, reason = %err, "Could not end the sessions a SAML sign-out request named.");
+                    SAML_STATUS_RESPONDER
+                }
+            };
+            answer_request(&request.id, status_code)
+        }
+        Err(err) => {
+            not_taken(&err);
+            match (message.kind, SamlSingleLogout::peek_request_id(&message)) {
+                (SamlLogoutMessageKind::Request, Some(id)) => {
+                    answer_request(&id, SAML_STATUS_REQUESTER)
+                }
+                (SamlLogoutMessageKind::Request, None) => Ok(message_page::response(
+                    SAML_SIGN_OUT_REQUEST_REFUSED_TITLE,
+                    SAML_SIGN_OUT_REQUEST_REFUSED_MESSAGE,
+                )),
+                (SamlLogoutMessageKind::Response, _) => Ok(message_page::response(
+                    SAML_SIGN_OUT_NOT_CONFIRMED_TITLE,
+                    SAML_SIGN_OUT_NOT_CONFIRMED_MESSAGE,
+                )),
+            }
+        }
     }
+}
+
+/// Express's `res.redirect(url)`: `302 Found`, to `location` as it is.
+fn found(location: &str) -> Result<Response, AuthError> {
+    let location = HeaderValue::from_str(location)
+        .ok()
+        .ok_or(AuthError::Internal(
+            "A redirect address is not a header value.".to_string(),
+        ))?;
+    Ok((StatusCode::FOUND, [(http::header::LOCATION, location)]).into_response())
 }
 
 async fn handle_status_page_saml_start(
