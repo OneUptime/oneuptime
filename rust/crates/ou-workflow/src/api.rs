@@ -272,12 +272,21 @@ pub fn strip_cluster_key_headers(headers: &HeaderMap) -> Map<String, Value> {
         .collect()
 }
 
-/// `CLUSTER_KEY_IN_URL_MESSAGE` (Server/Middleware/ClusterKeyAuthorization.ts).
-const CLUSTER_KEY_IN_URL_MESSAGE: &str = r#"OneUptime takes the cluster key only in the "clusterkey" request header, never in the URL, which proxies and access logs keep. Send it in the header, and if it was sent in a URL, change ONEUPTIME_SECRET on the OneUptime app and on every service that uses it."#;
+/// `CLUSTER_KEY_IN_URL_MESSAGE` (Server/Middleware/ClusterKeyAuthorization.ts). The header is
+/// named through `CLUSTER_KEY_HEADER`: ou-http-kit's `cluster_key` module alone writes its name
+/// (packages/Common's ClusterKeyGuard).
+fn cluster_key_in_url_message() -> String {
+    format!(
+        "OneUptime takes the cluster key only in the \"{CLUSTER_KEY_HEADER}\" request header, never in the URL, which proxies and access logs keep. Send it in the header, and if it was sent in a URL, change ONEUPTIME_SECRET on the OneUptime app and on every service that uses it."
+    )
+}
 
 /// `CLUSTER_KEY_NOT_FOUND_MESSAGE`.
-const CLUSTER_KEY_NOT_FOUND_MESSAGE: &str =
-    r#"Cluster key not found. OneUptime's services send it in the "clusterkey" request header."#;
+fn cluster_key_not_found_message() -> String {
+    format!(
+        "Cluster key not found. OneUptime's services send it in the \"{CLUSTER_KEY_HEADER}\" request header."
+    )
+}
 
 /// `SHIPPED_CLUSTER_KEY_MESSAGE`.
 const SHIPPED_CLUSTER_KEY_MESSAGE: &str = r#"This cluster key is a value the OneUptime repository ships ("secret", or a "please-change-this-to-random-value" placeholder), so OneUptime does not accept it. Set ONEUPTIME_SECRET to the same long random value on the OneUptime app and on this service."#;
@@ -309,11 +318,11 @@ fn verify_cluster_key(
     if names_the_key {
         return Err(json_err(
             StatusCode::BAD_REQUEST,
-            CLUSTER_KEY_IN_URL_MESSAGE,
+            &cluster_key_in_url_message(),
         ));
     }
 
-    // The key in `clusterkey`, else in `x-clusterkey` (KEDA's): whichever is not empty.
+    // The key in the cluster-key header, else in its `x-` form (KEDA's): whichever is not empty.
     let presented = [
         CLUSTER_KEY_HEADER.to_string(),
         format!("x-{CLUSTER_KEY_HEADER}"),
@@ -329,7 +338,7 @@ fn verify_cluster_key(
     let Some(presented) = presented else {
         return Err(json_err(
             StatusCode::BAD_REQUEST,
-            CLUSTER_KEY_NOT_FOUND_MESSAGE,
+            &cluster_key_not_found_message(),
         ));
     };
 
