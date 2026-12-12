@@ -17,6 +17,7 @@ use ou_domain_incidents::escalation::{
     StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
     UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
+use ou_domain_incidents::page_links::{is_valid_page_link_token, sign_page_link_token};
 use ou_domain_incidents::schedule_math::ScheduleLayersState;
 use ou_domain_incidents::schedule_math::{
     DailyRestriction, HolidayDates, LayerConfig, RestrictionTimes, RestrictionType,
@@ -29,7 +30,7 @@ use ou_domain_incidents::state::{
     StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
     UserReadinessProfile, READ_ONLY_CREDENTIAL_MESSAGE,
 };
-use ou_domain_incidents::state::{DomainError, FireDrillRecord, PagingLadderStep};
+use ou_domain_incidents::state::{DomainClock, DomainError, FireDrillRecord, PagingLadderStep};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -249,6 +250,28 @@ impl World {
 
     async fn post(&self, uri: &str, who: Who, body: Value) -> Answer {
         self.send(Method::POST, uri, who, Some(body)).await
+    }
+
+    /// Posts `body` as a form, as a page's button and Twilio post.
+    async fn post_form(&self, uri: &str, body: String) -> Answer {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(body))?;
+        let response = self.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        let value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+        Ok((status, value))
+    }
+
+    /// The token the links in a notification's messages carry, signed with the server's key
+    /// at the world's time.
+    fn page_token(&self, notification_id: &str) -> Result<String, Box<dyn std::error::Error>> {
+        let key = self.state.token_signing_key().ok_or("no signing key")?;
+        Ok(sign_page_link_token(key, notification_id, self.clock.now()).ok_or("not signed")?)
     }
 
     async fn policy(&self, repeat_times: u32) -> TestResult {
@@ -2456,20 +2479,89 @@ async fn opening_an_acknowledge_link_acknowledges_nothing() -> TestResult {
         .ok_or("no message")?;
     let uri = format!("/user-notification-log-timeline/acknowledge/{}", item.id);
 
-    // Opened - by a mail scanner, say - it shows the page whose button acknowledges.
-    let (status, page) = w.send(Method::GET, &uri, Who::Anonymous, None).await?;
-    assert_eq!(status, StatusCode::OK);
-    let page = page.as_str().ok_or("not a page")?;
+    let token = w.page_token(&item.id)?;
+
+    // Opened - by a mail scanner, say - it shows the page whose button acknowledges, the
+    // link's token carried on; nobody is told who referred them there.
+    let opened = format!("{uri}?pageToken={token}");
+    let request = Request::builder().uri(&opened).body(Body::empty())?;
+    let response = w.app.clone().oneshot(request).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get("referrer-policy")
+            .map(|v| v.as_bytes()),
+        Some(&b"no-referrer"[..])
+    );
+    let page = response.into_body().collect().await?.to_bytes();
+    let page = String::from_utf8(page.to_vec())?;
     assert!(page.contains(&format!(
-        "<form method=\"POST\" action=\"/user-notification-log-timeline/acknowledge/{}\">",
+        "<form method=\"POST\" action=\"/user-notification-log-timeline/acknowledge/{}\"><input type=\"hidden\" name=\"pageToken\" value=\"{token}\">",
         item.id
     )));
     let still = w.run(&run.id).await?;
     assert_eq!(still.status, OnCallDutyPolicyStatus::Executing);
     assert!(still.acknowledged_at.is_none());
 
-    // Its button acknowledges.
-    let (status, body) = w.send(Method::POST, &uri, Who::Anonymous, None).await?;
+    // A link without the page's token - none, another page's, an expired one, one signed
+    // with another key, or something else signed - draws no button, and a press with it
+    // acknowledges nothing: knowing the notification's id is not enough.
+    let other_page = w.page_token(MISSING)?;
+    let expired = sign_page_link_token("enc-secret", &item.id, t0() - Duration::days(8))
+        .ok_or("not signed")?;
+    let other_key =
+        sign_page_link_token(concat!("another", "-key"), &item.id, t0()).ok_or("not signed")?;
+    let not_a_page_token = ou_crypto::sign_hs256_jwt(
+        &json!({ "purpose": "on-call-keypad", "notification": item.id }),
+        "enc-secret",
+    )?;
+    for (refused, body) in [
+        (None, None),
+        (
+            Some(other_page.as_str()),
+            Some(json!({ "pageToken": other_page })),
+        ),
+        (
+            Some(expired.as_str()),
+            Some(json!({ "pageToken": expired })),
+        ),
+        (
+            Some(other_key.as_str()),
+            Some(json!({ "pageToken": other_key })),
+        ),
+        (
+            Some(not_a_page_token.as_str()),
+            Some(json!({ "pageToken": not_a_page_token })),
+        ),
+        (Some(""), Some(json!({ "pageToken": 7 }))),
+    ] {
+        let opened = match refused {
+            Some(refused) => format!("{uri}?pageToken={refused}"),
+            None => uri.clone(),
+        };
+        let (status, page) = w.get(&opened, Who::Anonymous).await?;
+        assert_eq!(status, StatusCode::OK);
+        let page = page.as_str().ok_or("not a page")?;
+        assert!(!page.contains("<form"), "{page}");
+        assert!(page.contains(
+            "This link cannot acknowledge the page: it is not valid, or it has expired."
+        ));
+        let (status, answer) = w.send(Method::POST, &uri, Who::Anonymous, body).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(
+            message_of(&answer),
+            "This link cannot acknowledge the page: it is not valid, or it has expired. Use the link in the newest message you were paged with."
+        );
+    }
+    // A token no OneUptime server signs is far shorter than this.
+    let long = "a".repeat(2049);
+    let (status, _) = w.post_form(&uri, format!("pageToken={long}")).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(w.run(&run.id).await?.acknowledged_at.is_none());
+
+    // Its button acknowledges, the page's token in its form.
+    let (status, body) = w.post_form(&uri, format!("pageToken={token}")).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["acknowledged"], true);
     let acknowledged = w.run(&run.id).await?;
@@ -2987,7 +3079,7 @@ async fn a_page_over_with_nothing_still_going_out_is_not_escalated() -> TestResu
         .post(
             &format!("/user-notification-log-timeline/pass-on/{}", item.id),
             Who::Anonymous,
-            json!({}),
+            json!({ "pageToken": w.page_token(&item.id)? }),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -3523,10 +3615,6 @@ async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> 
     let w = world().await?;
     for (method, uri) in [
         (
-            Method::POST,
-            format!("/user-notification-log-timeline/call/gather-input/{MISSING}"),
-        ),
-        (
             Method::GET,
             format!("/user-notification-log-timeline/acknowledge-page/{MISSING}"),
         ),
@@ -3566,12 +3654,123 @@ async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> 
                 .ok_or_else(|| Box::<dyn std::error::Error>::from("no message"))
         }
     };
-
-    // The escalate page shows the button that escalates.
     let member = item(MEMBER).await?;
+
+    // A key press needs a key and the call's token, signed by this server; then a
+    // notification that is there.
+    let call_token = ou_crypto::sign_hs256_jwt(
+        &json!({
+            "purpose": "on-call-keypad",
+            "notification": member.id,
+            "exp": (t0() + Duration::days(1)).timestamp(),
+        }),
+        "enc-secret",
+    )?;
+    let expired_call_token = ou_crypto::sign_hs256_jwt(
+        &json!({ "notification": member.id, "exp": t0().timestamp() }),
+        "enc-secret",
+    )?;
+    let early_call_token = ou_crypto::sign_hs256_jwt(
+        &json!({ "notification": member.id, "nbf": (t0() + Duration::hours(1)).timestamp() }),
+        "enc-secret",
+    )?;
+    let keypad = |id: &str, token: Option<&str>| match token {
+        Some(token) => {
+            format!("/user-notification-log-timeline/call/gather-input/{id}?token={token}")
+        }
+        None => format!("/user-notification-log-timeline/call/gather-input/{id}"),
+    };
+    let not_available = "This page is not available: it was removed, or the link is not right. Use the link in the newest message you were paged with, or open OneUptime to see what is paging you.";
+    for (uri, body, refusal) in [
+        (
+            keypad(&member.id, Some(&call_token)),
+            "Digits=".to_string(),
+            "Invalid input",
+        ),
+        (
+            keypad(&member.id, Some(&call_token)),
+            "Other=2".to_string(),
+            "Invalid input",
+        ),
+        (
+            keypad(&member.id, None),
+            "Digits=2".to_string(),
+            "Invalid token",
+        ),
+        (
+            keypad(&member.id, Some("not-a-token")),
+            "Digits=2".to_string(),
+            "Invalid token",
+        ),
+        (
+            keypad(&member.id, Some(&expired_call_token)),
+            "Digits=2".to_string(),
+            "Invalid token",
+        ),
+        (
+            keypad(&member.id, Some(&early_call_token)),
+            "Digits=2".to_string(),
+            "Invalid token",
+        ),
+        (
+            keypad(MISSING, Some(&call_token)),
+            "Digits=2".to_string(),
+            not_available,
+        ),
+        (
+            keypad("not-an-id", Some(&call_token)),
+            "Digits=2".to_string(),
+            not_available,
+        ),
+    ] {
+        let (status, body) = w.post_form(&uri, body).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(message_of(&body), refusal, "{uri}");
+    }
+    // A JSON body is read as Express reads it: a key that is no text is no key.
+    let (status, body) = w
+        .post(
+            &keypad(&member.id, Some(&call_token)),
+            Who::Anonymous,
+            json!({ "Digits": 2 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "Invalid input");
+
+    // This server cannot tell that Twilio sent a key press, so it takes none, as Node takes
+    // no unsigned one: pressing 2 escalates nothing.
+    let (status, body) = w
+        .post_form(
+            &keypad(&member.id, Some(&call_token)),
+            "Digits=2&Digits=1".to_string(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body, json!("Forbidden"));
+    let (status, _) = w
+        .post(
+            &keypad(&member.id, Some(&call_token)),
+            Who::Anonymous,
+            json!({ "Digits": "1" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let still = w.run(&run.id).await?;
+    assert_eq!(
+        still.last_executed_escalation_rule_id.as_deref(),
+        Some(RULE_1)
+    );
+    assert!(still.acknowledged_at.is_none());
+
+    // The escalate page shows the button that escalates, the link's token carried on.
+    let token = w.page_token(&member.id)?;
     let (status, page) = w
         .get(
-            &format!("/user-notification-log-timeline/pass-on-page/{}", member.id),
+            &format!(
+                "/user-notification-log-timeline/pass-on-page/{}?pageToken={token}",
+                member.id
+            ),
             Who::Anonymous,
         )
         .await?;
@@ -3580,39 +3779,53 @@ async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> 
         "<form method=\"POST\" action=\"/user-notification-log-timeline/pass-on/{}\">",
         member.id
     )));
-
-    // Pressing 2 on the call escalates it to the next level.
-    let (status, twiml) = w
-        .post(
-            &format!(
-                "/user-notification-log-timeline/call/gather-input/{}",
-                member.id
-            ),
+    // Without it, the page draws no button and the press escalates nothing.
+    let (status, page) = w
+        .get(
+            &format!("/user-notification-log-timeline/pass-on-page/{}", member.id),
             Who::Anonymous,
-            json!({ "Digits": "2" }),
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert!(twiml
-        .as_str()
-        .ok_or("no twiml")?
-        .contains("Page passed on to the next escalation level."));
+    let page = page.as_str().ok_or("not a page")?;
+    assert!(!page.contains("<form"));
+    assert!(
+        page.contains("This link cannot escalate the page: it is not valid, or it has expired.")
+    );
+    let pass_on = format!("/user-notification-log-timeline/pass-on/{}", member.id);
+    let (status, body) = w
+        .post(
+            &pass_on,
+            Who::Anonymous,
+            json!({ "targetEscalationRuleId": RULE_3 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        message_of(&body),
+        "This link cannot escalate the page: it is not valid, or it has expired. Use the link in the newest message you were paged with."
+    );
     assert_eq!(
         w.run(&run.id)
             .await?
             .last_executed_escalation_rule_id
             .as_deref(),
-        Some(RULE_2)
+        Some(RULE_1)
     );
 
-    // The button escalates, to the level it names; sent with no body, to the next.
+    // The button escalates with the page's token: posted as its form, to the next level.
+    let (status, body) = w.post_form(&pass_on, format!("pageToken={token}")).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["passedOn"], true);
+    assert_eq!(body["advance"]["executedRuleId"], RULE_2);
+
+    // Sent as JSON, to the level it names.
     let third = item(THIRD).await?;
     let (status, body) = w
-        .send(
-            Method::POST,
+        .post(
             &format!("/user-notification-log-timeline/pass-on/{}", third.id),
             Who::Anonymous,
-            None,
+            json!({ "pageToken": w.page_token(&third.id)?, "targetEscalationRuleId": RULE_3 }),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -3647,5 +3860,29 @@ async fn a_ladder_applies_the_project_s_default_and_needs_a_step() -> TestResult
         message_of(&body),
         "Paging ladder must include at least one step."
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_on_a_shipped_secret_takes_no_page_token() -> TestResult {
+    let auth = Arc::new(InMemoryAuthResolver::new("oncall-test-secret"));
+    let shipped = "please-change-this-to-random-value";
+    let (state, ..) = IncidentsDomainState::in_memory(auth, shipped);
+    // Anybody can sign with a key this repository ships, so no token signed with it is
+    // taken (`TokenSigningKey`): the key is not this server's own.
+    assert_eq!(state.token_signing_key(), None);
+    let token = sign_page_link_token(shipped, MEMBER, t0()).ok_or("not signed")?;
+    assert!(!is_valid_page_link_token(
+        Some(&token),
+        MEMBER,
+        state.token_signing_key(),
+        t0()
+    ));
+    assert!(is_valid_page_link_token(
+        Some(&token),
+        MEMBER,
+        Some(shipped),
+        t0()
+    ));
     Ok(())
 }

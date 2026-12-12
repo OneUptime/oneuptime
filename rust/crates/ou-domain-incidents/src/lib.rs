@@ -6,6 +6,7 @@ pub mod escalation;
 pub mod grouping;
 pub mod incidents_api;
 pub mod oncall_api;
+pub mod page_links;
 pub mod postmortem;
 pub mod schedule_math;
 pub mod sla;

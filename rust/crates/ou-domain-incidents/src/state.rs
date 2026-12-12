@@ -3572,6 +3572,15 @@ impl IncidentsDomainState {
         )
     }
 
+    /// The key this server signs and checks its own tokens with (Node `TokenSigningKey.get`):
+    /// `ENCRYPTION_SECRET` when the operator set one, never a value this repository ships. An
+    /// installation still on a shipped placeholder signs with a key of its own kept in Postgres
+    /// (`InstanceTokenSigningKey`), which this crate is not given: there it takes no token.
+    pub fn token_signing_key(&self) -> Option<&str> {
+        (!ou_crypto::is_encryption_secret_insecure(Some(&self.encryption_secret)))
+            .then_some(self.encryption_secret.as_str())
+    }
+
     /// Refuses what cannot be done while `product` (`"Incidents"`, `"Alerts"`, `"OnCall"`,
     /// `"ScheduledMaintenance"`) is switched off on this server, as Node's
     /// `ServerProductRoutes.refuseWhileOff` does (`ServerProducts.assertProductIsOn`): a 403

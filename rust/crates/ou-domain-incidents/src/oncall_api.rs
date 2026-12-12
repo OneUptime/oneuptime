@@ -35,6 +35,7 @@ use crate::escalation::{
     StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
     UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
+use crate::page_links::{decode_signed_claims, is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
 use crate::schedule_math::{
     ScheduleLayersSaveUtil, ScheduleResolution, SimulationCaps, UserOverrideRecord,
 };
@@ -44,6 +45,7 @@ use crate::state::{
     parse_uuid, schedule_layers_state_of, DomainError, FireDrillRecord, IncidentsDomainState,
     OnCallPolicyRecord, PagingLadderStep, StoredScheduleLayer,
 };
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -52,7 +54,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Duration, Timelike, Utc};
 use ou_db_pg::InteractionProps;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -342,15 +344,6 @@ fn html_response(status: StatusCode, body: String) -> Response {
     );
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp
-}
-
-fn twiml_response(xml: String) -> Response {
-    let mut resp = (StatusCode::OK, xml).into_response();
-    resp.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/xml; charset=utf-8"),
-    );
     resp
 }
 
@@ -1727,84 +1720,198 @@ async fn test_page_result(
 // 9. UserOnCallLogTimelineAPI (DTMF keypad ack/escalate + web pages)
 // ============================================================================
 
-#[derive(Debug, Deserialize, Default)]
-struct DtmfPayload {
-    #[serde(rename = "Digits", alias = "digits", default)]
-    digits: String,
+/// `ON_CALL_LINK_PAGE_NOT_AVAILABLE_MESSAGE`: what a call's key is answered when the
+/// notification it names is not there (`getOnCallLinkRefusalWords(NotAvailable)`).
+const PAGE_NOT_AVAILABLE: &str = "This page is not available: it was removed, or the link is not right. Use the link in the newest message you were paged with, or open OneUptime to see what is paging you.";
+
+/// `getOnCallAcknowledgeLinkRefusedSentence`: a link without the page's own token.
+const ACKNOWLEDGE_LINK_REFUSED: &str = "This link cannot acknowledge the page: it is not valid, or it has expired. Use the link in the newest message you were paged with.";
+
+/// `getOnCallPassOnRefusalSentence(InvalidLink)`: a link without the page's own token.
+const PASS_ON_LINK_REFUSED: &str = "This link cannot escalate the page: it is not valid, or it has expired. Use the link in the newest message you were paged with.";
+
+/// What a key press and a link's button post, as Express reads either body: a form - as
+/// Twilio and a page's button send it - or JSON. Only text values count; any other body is
+/// no fields at all.
+fn posted_fields(headers: &HeaderMap, body: &[u8]) -> HashMap<String, String> {
+    let is_form = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("application/x-www-form-urlencoded")
+        });
+    if is_form {
+        let mut fields = HashMap::new();
+        for (name, value) in url::form_urlencoded::parse(body) {
+            fields
+                .entry(name.into_owned())
+                .or_insert_with(|| value.into_owned());
+        }
+        return fields;
+    }
+    let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(body) else {
+        return HashMap::new();
+    };
+    object
+        .into_iter()
+        .filter_map(|(name, value)| match value {
+            Value::String(text) => Some((name, text)),
+            _ => None,
+        })
+        .collect()
 }
 
+/// `POST /user-notification-log-timeline/call/gather-input/:itemId`: the key a person
+/// pressed on an on-call call, as Twilio posts it.
+///
+/// Node takes a key only with a call token this server signed (`token`,
+/// `NotificationMiddleware.isValidCallNotificationRequest`: `Invalid input`, `Invalid
+/// token`), on a request Twilio signed with the auth token of the account that placed the
+/// call - the project's own Twilio config, or the server's (`findTwilioAccountThatSigned`) -
+/// and only when that call token names this notification (`OnCallKeypadToken.read`). This
+/// crate is given neither the projects' Twilio configs nor the public address Twilio signs,
+/// so it cannot tell a request Twilio signed: it refuses every key press as Node refuses an
+/// unsigned one (`403 Forbidden`), and acknowledges and escalates nothing.
 async fn timeline_call_gather_input(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
-    Json(body): Json<DtmfPayload>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> Result<Response, DomainError> {
-    let tid = parse_uuid(&item_id, "Invalid notification timeline item ID.")?;
-    let item = state
+    let fields = posted_fields(&headers, &body);
+    if fields.get("Digits").is_none_or(String::is_empty) {
+        return Err(DomainError::BadData("Invalid input".to_string()));
+    }
+    let now = state.clock.now();
+    let call_token_verifies = query
+        .get("token")
+        .zip(state.token_signing_key())
+        .is_some_and(|(token, key)| decode_signed_claims(token, key, now).is_some());
+    if !call_token_verifies {
+        return Err(DomainError::BadData("Invalid token".to_string()));
+    }
+    let tid = parse_uuid(&item_id, PAGE_NOT_AVAILABLE)?;
+    if state
         .oncall_store
         .get_user_on_call_log_timeline(&tid)
         .await?
-        .ok_or_else(|| {
-            DomainError::NotFound("Notification timeline item not found.".to_string())
-        })?;
-
-    match body.digits.trim() {
-        "1" => {
-            state
-                .escalation_engine
-                .acknowledge_execution(&item.execution_log_id, &item.user_id)
-                .await?;
-            Ok(twiml_response(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say>Page acknowledged. Goodbye.</Say><Hangup/></Response>".to_string(),
-            ))
-        }
-        "2" => {
-            state
-                .escalation_engine
-                .pass_on_execution(&item.execution_log_id, &item.user_id, None)
-                .await?;
-            Ok(twiml_response(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say>Page passed on to the next escalation level. Goodbye.</Say><Hangup/></Response>".to_string(),
-            ))
-        }
-        _ => Ok(twiml_response(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say>Invalid input. Press 1 to acknowledge or 2 to escalate.</Say></Response>".to_string(),
-        )),
+        .is_none()
+    {
+        return Err(DomainError::BadData(PAGE_NOT_AVAILABLE.to_string()));
     }
+    tracing::warn!(
+        "On-call keypad press refused: the keypad callback for on-call notification {tid}. This server does not check Twilio's signature, so it cannot tell that Twilio sent it. Nothing was acknowledged or escalated."
+    );
+    Ok((StatusCode::FORBIDDEN, "Forbidden").into_response())
 }
 
+/// The notification a page link names (`UserOnCallLogTimelineAPI.readNotification`).
+async fn read_linked_notification(
+    state: &IncidentsDomainState,
+    item_id: &str,
+) -> Result<UserOnCallLogTimelineRecord, DomainError> {
+    let tid = parse_uuid(item_id, "Invalid notification timeline item ID.")?;
+    state
+        .oncall_store
+        .get_user_on_call_log_timeline(&tid)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Notification timeline item not found.".to_string()))
+}
+
+/// Whether `token` is the page's own: one this server signed for the links of `item`'s
+/// messages, and not expired (`OnCallPageLinkToken.isValid`). Knowing a notification's id
+/// is not enough to answer its page.
+fn is_page_token_of(
+    state: &IncidentsDomainState,
+    item: &UserOnCallLogTimelineRecord,
+    token: Option<&str>,
+) -> bool {
+    is_valid_page_link_token(
+        token,
+        &item.id,
+        state.token_signing_key(),
+        state.clock.now(),
+    )
+}
+
+/// A page a link opens. Opening it changes nothing - mail scanners open every link - so only
+/// its button, a form, acts; and the button carries the link's token on, the proof the press
+/// is the person's own. A link without the page's token draws no button: it says why
+/// (`renderAcknowledgePage`, `renderPassOnQuestion`). The address, token and all, is kept
+/// out of `Referer` (`setNoReferrerHeader`).
+///
+/// Only a token that verified is written into the page, and a verified token is base64url
+/// and dots alone, so nothing a link carries is drawn as markup.
+fn link_page(
+    heading: &str,
+    item: &UserOnCallLogTimelineRecord,
+    action: &str,
+    button: &str,
+    page_token: Option<&str>,
+    refusal: &str,
+) -> Response {
+    let answer = match page_token {
+        Some(token) => format!(
+            "<form method=\"POST\" action=\"/user-notification-log-timeline/{action}/{}\"><input type=\"hidden\" name=\"{PAGE_LINK_TOKEN_PARAM}\" value=\"{token}\"><button type=\"submit\">{button}</button></form>",
+            item.id
+        ),
+        None => format!("<p>{refusal}</p>"),
+    };
+    let mut response = html_response(
+        StatusCode::OK,
+        format!(
+            "<!doctype html><html><body><h1>{heading}</h1><p>Notification {}</p>{answer}</body></html>",
+            item.id
+        ),
+    );
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    response
+}
+
+/// `GET .../acknowledge-page/:itemId` and `GET .../acknowledge/:itemId`: the page a
+/// message's Acknowledge link opens, with its `pageToken`.
 async fn timeline_acknowledge_page(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, DomainError> {
-    let tid = parse_uuid(&item_id, "Invalid notification timeline item ID.")?;
-    let item = state
-        .oncall_store
-        .get_user_on_call_log_timeline(&tid)
-        .await?
-        .ok_or_else(|| {
-            DomainError::NotFound("Notification timeline item not found.".to_string())
-        })?;
-    Ok(html_response(
-        StatusCode::OK,
-        format!(
-            "<!doctype html><html><body><h1>Acknowledge Page</h1><p>Notification {}</p><form method=\"POST\" action=\"/user-notification-log-timeline/acknowledge/{}\"><button type=\"submit\">Acknowledge</button></form></body></html>",
-            item.id, item.id
-        ),
+    let item = read_linked_notification(&state, &item_id).await?;
+    let token = query
+        .get(PAGE_LINK_TOKEN_PARAM)
+        .map(String::as_str)
+        .filter(|token| is_page_token_of(&state, &item, Some(token)));
+    Ok(link_page(
+        "Acknowledge Page",
+        &item,
+        "acknowledge",
+        "Acknowledge",
+        token,
+        ACKNOWLEDGE_LINK_REFUSED,
     ))
 }
 
+/// `POST .../acknowledge/:itemId`: the Acknowledge button. It acknowledges the page only with
+/// the page's own token in what it posts (`acknowledgeFromLink`, `OnCallAcknowledgeLink`);
+/// a press without one acknowledges nothing.
 async fn timeline_acknowledge(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> Result<Response, DomainError> {
-    let tid = parse_uuid(&item_id, "Invalid notification timeline item ID.")?;
-    let item = state
-        .oncall_store
-        .get_user_on_call_log_timeline(&tid)
-        .await?
-        .ok_or_else(|| {
-            DomainError::NotFound("Notification timeline item not found.".to_string())
-        })?;
+    let item = read_linked_notification(&state, &item_id).await?;
+    let fields = posted_fields(&headers, &body);
+    let token = fields.get(PAGE_LINK_TOKEN_PARAM).map(String::as_str);
+    if !is_page_token_of(&state, &item, token) {
+        return Err(DomainError::Forbidden(ACKNOWLEDGE_LINK_REFUSED.to_string()));
+    }
     let updated = state
         .escalation_engine
         .acknowledge_execution(&item.execution_log_id, &item.user_id)
@@ -1816,44 +1923,47 @@ async fn timeline_acknowledge(
     })))
 }
 
+/// `GET .../pass-on-page/:itemId`: the page a message's Escalate link opens, with its
+/// `pageToken`.
 async fn timeline_pass_on_page(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, DomainError> {
-    let tid = parse_uuid(&item_id, "Invalid notification timeline item ID.")?;
-    let item = state
-        .oncall_store
-        .get_user_on_call_log_timeline(&tid)
-        .await?
-        .ok_or_else(|| {
-            DomainError::NotFound("Notification timeline item not found.".to_string())
-        })?;
-    Ok(html_response(
-        StatusCode::OK,
-        format!(
-            "<!doctype html><html><body><h1>Pass On Page</h1><p>Notification {}</p><form method=\"POST\" action=\"/user-notification-log-timeline/pass-on/{}\"><button type=\"submit\">Pass On</button></form></body></html>",
-            item.id, item.id
-        ),
+    let item = read_linked_notification(&state, &item_id).await?;
+    let token = query
+        .get(PAGE_LINK_TOKEN_PARAM)
+        .map(String::as_str)
+        .filter(|token| is_page_token_of(&state, &item, Some(token)));
+    Ok(link_page(
+        "Pass On Page",
+        &item,
+        "pass-on",
+        "Pass On",
+        token,
+        PASS_ON_LINK_REFUSED,
     ))
 }
 
+/// `POST .../pass-on/:itemId`: the Escalate button, to the level `targetEscalationRuleId`
+/// names or the next. It escalates only with the page's own token in what it posts
+/// (`OnCallPageLinkToken.isValid`); a press without one escalates nothing.
 async fn timeline_pass_on(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
-    body: Option<Json<PassOnRequest>>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> Result<Response, DomainError> {
-    let tid = parse_uuid(&item_id, "Invalid notification timeline item ID.")?;
-    let item = state
-        .oncall_store
-        .get_user_on_call_log_timeline(&tid)
-        .await?
-        .ok_or_else(|| {
-            DomainError::NotFound("Notification timeline item not found.".to_string())
-        })?;
-    let target = body.and_then(|b| b.0.target_escalation_rule_id);
+    let item = read_linked_notification(&state, &item_id).await?;
+    let fields = posted_fields(&headers, &body);
+    let token = fields.get(PAGE_LINK_TOKEN_PARAM).map(String::as_str);
+    if !is_page_token_of(&state, &item, token) {
+        return Err(DomainError::Forbidden(PASS_ON_LINK_REFUSED.to_string()));
+    }
+    let target = fields.get("targetEscalationRuleId").map(String::as_str);
     let outcome = state
         .escalation_engine
-        .pass_on_execution(&item.execution_log_id, &item.user_id, target.as_deref())
+        .pass_on_execution(&item.execution_log_id, &item.user_id, target)
         .await?;
     Ok(json_no_cache(&outcome))
 }
