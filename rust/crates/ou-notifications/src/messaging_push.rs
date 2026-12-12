@@ -7,27 +7,29 @@ use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM};
 use aws_lc_rs::agreement::{
     agree, agree_ephemeral, EphemeralPrivateKey, PrivateKey, UnparsedPublicKey, ECDH_P256,
 };
+use aws_lc_rs::error::Unspecified;
+use aws_lc_rs::hmac;
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use hmac::{Hmac, Mac};
-use http::{HeaderMap, HeaderValue, StatusCode};
+use chrono::{DateTime, NaiveDateTime, Utc};
+use http::header::InvalidHeaderValue;
+use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use ou_http_kit::{sign_oneuptime_webhook, verify_sha256_signature, PinnedDnsResolver, SsrfPolicy};
 use ou_markdown::{
     fit_push_texts, fit_telegram_message, fit_text_to_length, fit_whatsapp_template_variables,
-    MAX_DISCORD_MESSAGE_LENGTH, MAX_PUSH_TEXT_BYTES, TRUNCATED_TEXT_NOTE,
+    utf16_len, MAX_DISCORD_MESSAGE_LENGTH, MAX_PUSH_TEXT_BYTES, TRUNCATED_TEXT_NOTE,
 };
-use reqwest::{redirect, Client};
+use reqwest::{redirect, Client, RequestBuilder, Response};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use sha2::Sha256;
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
-use url::Url;
+use url::{Host, Url};
 
 // ============================================================================
 // Constants & Errors
@@ -88,6 +90,88 @@ pub enum MessagingError {
     Transport(String),
 }
 
+/// A request's transport failure, as [`MessagingError::Transport`].
+fn transport_error(error: reqwest::Error) -> MessagingError {
+    MessagingError::Transport(error.to_string())
+}
+
+/// A failure of the ECDH, HKDF, AES-128-GCM or RNG primitives behind RFC 8291.
+fn crypto_error(_: Unspecified) -> MessagingError {
+    MessagingError::Crypto("RFC 8291 cryptographic operation failed".to_owned())
+}
+
+/// A header value that HTTP cannot carry (a line break, say).
+fn invalid_header_value(error: InvalidHeaderValue) -> MessagingError {
+    MessagingError::Validation(format!("header value cannot be sent: {error}"))
+}
+
+/// An HTTP client that never follows redirects, whose requests give up after `timeout`.
+pub(crate) fn non_redirecting_client(timeout: Duration) -> Client {
+    Client::builder()
+        .redirect(redirect::Policy::none())
+        .timeout(timeout)
+        .build()
+        .unwrap_or_default()
+}
+
+/// When a request that never reached its destination is sent again
+/// (Node `Common/Server/Utils/Notification/NeverReachedRequest.ts`, #12947):
+/// its name did not resolve or its connection was refused, so nothing of it was
+/// sent. It is sent again at most twice, a second and then two after the try
+/// before, while that is inside the budget of its first try. A timeout, a reset
+/// or a hang-up may come after the destination took the message, and is never
+/// sent again — so no message goes out twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NeverReachedRetry {
+    /// Waits before the first and the second re-send (`[1s, 2s]`).
+    pub delays: [Duration; 2],
+    /// How long after its first try a request may still be sent again (`10s`).
+    pub budget: Duration,
+}
+
+impl Default for NeverReachedRetry {
+    fn default() -> Self {
+        Self {
+            delays: [Duration::from_secs(1), Duration::from_secs(2)],
+            budget: Duration::from_secs(10),
+        }
+    }
+}
+
+impl NeverReachedRetry {
+    /// The wait before sending again a request that failed with `error` after
+    /// `retries` re-sends, or `None` when it is not sent again.
+    pub(crate) fn wait_after(
+        &self,
+        error: &reqwest::Error,
+        retries: usize,
+        first_tried_at: Instant,
+    ) -> Option<Duration> {
+        let wait = *self.delays.get(retries)?;
+        (error.is_connect() && first_tried_at.elapsed() + wait <= self.budget).then_some(wait)
+    }
+
+    /// Sends the request `request` builds, building it again for every re-send.
+    pub(crate) async fn send(
+        &self,
+        request: &(dyn Fn() -> RequestBuilder + Sync),
+    ) -> Result<Response, reqwest::Error> {
+        let first_tried_at = Instant::now();
+        let mut retries = 0;
+        loop {
+            let error = match request().send().await {
+                Ok(response) => return Ok(response),
+                Err(error) => error,
+            };
+            let Some(wait) = self.wait_after(&error, retries, first_tried_at) else {
+                return Err(error);
+            };
+            retries += 1;
+            tokio::time::sleep(wait).await;
+        }
+    }
+}
+
 // ============================================================================
 // 1. Telegram (`sendMessage`, secret token regex, bot token scrubbing)
 // ============================================================================
@@ -116,6 +200,8 @@ pub fn scrub_telegram_bot_token(text: &str, bot_token: &str) -> String {
 pub struct TelegramClient {
     /// API base URL (`https://api.telegram.org` or local mock server URL).
     pub base_url: String,
+    /// When a message that never reached Telegram is sent again (Node `TelegramService.ts`).
+    pub never_reached_retry: NeverReachedRetry,
     client: Client,
 }
 
@@ -128,19 +214,17 @@ impl Default for TelegramClient {
 impl TelegramClient {
     /// Creates a non-redirecting Telegram client.
     pub fn new(base_url: impl Into<String>) -> Self {
-        let client = Client::builder()
-            .redirect(redirect::Policy::none())
-            .timeout(Duration::from_secs(20))
-            .build()
-            .unwrap_or_else(|_| Client::new());
         Self {
             base_url: base_url.into(),
-            client,
+            never_reached_retry: NeverReachedRetry::default(),
+            client: non_redirecting_client(Duration::from_secs(20)),
         }
     }
 
     /// Sends a Telegram message fitted to `4,096` chars (HTML tag-closing or Markdown fallback),
-    /// scrubbing `bot_token` from all errors.
+    /// scrubbing `bot_token` from all errors. As Node's `TelegramService` reads Telegram's
+    /// answer, a 2xx answer is a failure only when it says `"ok": false`: any other 2xx
+    /// means Telegram took the message, which must then not be sent again.
     pub async fn send_message(
         &self,
         bot_token: &str,
@@ -154,42 +238,50 @@ impl TelegramClient {
             self.base_url.trim_end_matches('/'),
             bot_token.trim()
         );
-        let mut payload = json!({
-            "chat_id": chat_id,
-            "text": fitted.text,
-        });
-        if let (Some(obj), Some(pm)) = (payload.as_object_mut(), fitted.parse_mode) {
-            obj.insert("parse_mode".to_owned(), Value::String(pm));
+        let mut payload = Map::new();
+        payload.insert("chat_id".to_owned(), Value::from(chat_id));
+        payload.insert("text".to_owned(), Value::from(fitted.text));
+        if let Some(pm) = fitted.parse_mode {
+            payload.insert("parse_mode".to_owned(), Value::from(pm));
         }
 
         let resp = self
-            .client
-            .post(&url)
-            .json(&payload)
-            .send()
+            .never_reached_retry
+            .send(&|| self.client.post(&url).json(&payload))
             .await
             .map_err(|e| {
                 MessagingError::Transport(scrub_telegram_bot_token(&e.to_string(), bot_token))
             })?;
         let status = resp.status();
         let body_text = resp.text().await.unwrap_or_default();
-        let scrubbed = scrub_telegram_bot_token(&body_text, bot_token);
-        let parsed: Value = serde_json::from_str(&scrubbed).unwrap_or(Value::Null);
-        if !status.is_success() || parsed.get("ok").and_then(Value::as_bool) != Some(true) {
-            return Err(MessagingError::Provider {
-                provider: "Telegram".to_owned(),
-                status_code: status.as_u16(),
-                message: parsed
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&scrubbed)
-                    .to_owned(),
-            });
+        let parsed: Value = serde_json::from_str(&scrub_telegram_bot_token(&body_text, bot_token))
+            .unwrap_or(Value::Null);
+        let description = parsed.get("description").and_then(Value::as_str);
+        if !status.is_success() {
+            return Err(telegram_error(
+                status,
+                description.unwrap_or("Failed to send Telegram message."),
+            ));
+        }
+        if parsed.get("ok") == Some(&Value::Bool(false)) {
+            return Err(telegram_error(
+                status,
+                description.unwrap_or("Telegram API Error."),
+            ));
         }
         Ok(parsed
             .pointer("/result/message_id")
             .and_then(Value::as_i64)
             .unwrap_or(0))
+    }
+}
+
+/// Telegram's refusal of a message, in its own (token-scrubbed) words.
+fn telegram_error(status: StatusCode, description: &str) -> MessagingError {
+    MessagingError::Provider {
+        provider: "Telegram".to_owned(),
+        status_code: status.as_u16(),
+        message: description.to_owned(),
     }
 }
 
@@ -266,6 +358,8 @@ pub fn verify_whatsapp_signature(
 pub struct WhatsAppClient {
     /// Graph API base URL (`https://graph.facebook.com` or mock server URL).
     pub base_url: String,
+    /// When a message that never reached Meta is sent again (Node `WhatsAppService.ts`).
+    pub never_reached_retry: NeverReachedRetry,
     client: Client,
 }
 
@@ -278,19 +372,20 @@ impl Default for WhatsAppClient {
 impl WhatsAppClient {
     /// Creates a non-redirecting WhatsApp Cloud API client.
     pub fn new(base_url: impl Into<String>) -> Self {
-        let client = Client::builder()
-            .redirect(redirect::Policy::none())
-            .timeout(Duration::from_secs(20))
-            .build()
-            .unwrap_or_else(|_| Client::new());
         Self {
             base_url: base_url.into(),
-            client,
+            never_reached_retry: NeverReachedRetry::default(),
+            client: non_redirecting_client(Duration::from_secs(20)),
         }
     }
 
     /// Sends a `v23.0` template message, automatically fitting non-link variables
     /// to `1,024` chars while keeping `http(s)://` links intact.
+    ///
+    /// The payload is Node's (`WhatsAppService.ts`): an `individual` recipient, the
+    /// template's language (`en` when none is given), and a `body` component with one
+    /// named (`parameter_name`) text parameter for each of `ordered_param_names` that
+    /// has a variable — no `components` at all when none has.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_template_message(
         &self,
@@ -304,15 +399,27 @@ impl WhatsAppClient {
         variables: &HashMap<String, String>,
     ) -> Result<String, MessagingError> {
         let fitted = fit_whatsapp_template_variables(template_text, variables);
-        let params: Vec<Value> = ordered_param_names
+        let parameters: Vec<Value> = ordered_param_names
             .iter()
-            .map(|name| {
-                json!({
-                    "type": "text",
-                    "text": fitted.get(name).cloned().unwrap_or_default()
-                })
+            .filter_map(|name| {
+                let text = fitted.get(name)?;
+                Some(json!({ "type": "text", "parameter_name": name, "text": text }))
             })
             .collect();
+        let language = if language_code.is_empty() {
+            "en"
+        } else {
+            language_code
+        };
+        let mut template = Map::new();
+        template.insert("name".to_owned(), Value::from(template_name));
+        template.insert("language".to_owned(), json!({ "code": language }));
+        if !parameters.is_empty() {
+            template.insert(
+                "components".to_owned(),
+                json!([{ "type": "body", "parameters": parameters }]),
+            );
+        }
 
         let url = format!(
             "{}/{WHATSAPP_GRAPH_API_VERSION}/{}/messages",
@@ -321,23 +428,22 @@ impl WhatsAppClient {
         );
         let payload = json!({
             "messaging_product": "whatsapp",
+            "recipient_type": "individual",
             "to": to,
             "type": "template",
-            "template": {
-                "name": template_name,
-                "language": { "code": language_code },
-                "components": [{ "type": "body", "parameters": params }]
-            }
+            "template": template,
         });
 
         let resp = self
-            .client
-            .post(&url)
-            .bearer_auth(access_token)
-            .json(&payload)
-            .send()
+            .never_reached_retry
+            .send(&|| {
+                self.client
+                    .post(&url)
+                    .bearer_auth(access_token)
+                    .json(&payload)
+            })
             .await
-            .map_err(|e| MessagingError::Transport(e.to_string()))?;
+            .map_err(transport_error)?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -373,10 +479,8 @@ pub fn is_valid_discord_webhook_url(raw_url: &str) -> bool {
     {
         return false;
     }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let lower = host.to_ascii_lowercase();
+    // An `https` URL always names a host.
+    let lower = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
     let host_ok = matches!(
         lower.as_str(),
         "discord.com"
@@ -401,17 +505,12 @@ pub async fn send_discord_webhook(
         ));
     }
     let fitted = fit_text_to_length(content, MAX_DISCORD_MESSAGE_LENGTH, TRUNCATED_TEXT_NOTE);
-    let client = Client::builder()
-        .redirect(redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .unwrap_or_else(|_| Client::new());
-    let resp = client
+    let resp = non_redirecting_client(Duration::from_secs(15))
         .post(webhook_url)
         .json(&json!({ "content": fitted }))
         .send()
         .await
-        .map_err(|e| MessagingError::Transport(e.to_string()))?;
+        .map_err(transport_error)?;
     if !resp.status().is_success() {
         let code = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
@@ -452,7 +551,8 @@ pub struct ExpoPushTarget {
     pub url: Option<String>,
     /// Critical vs Standard alert level.
     pub level: PushDeliveryLevel,
-    /// Optional custom critical sound filename (e.g. `critical.wav`).
+    /// The critical alarm sound the device chose (`default`, `klaxon`, `siren`,
+    /// `digital`, `smoke_alarm`, `rising`); any other value is the system default.
     #[serde(default)]
     pub sound_name: Option<String>,
     /// Critical volume (`0.1..=1.0`, default `1.0`).
@@ -523,45 +623,93 @@ pub fn scrub_expo_push_tokens(text: &str) -> String {
     out
 }
 
-/// Builds the platform-split Expo push JSON payload (critical vs standard iOS/Android).
+/// The critical alarm sounds the OneUptime app bundles (Node
+/// `Common/Types/PushNotification/CriticalAlertSound.ts`): the sound's key, the file
+/// an iOS push names, and the Android channel the app created with that sound — Android
+/// plays a channel's sound and ignores the payload's. The first is the system default.
+const CRITICAL_ALERT_SOUNDS: [(&str, &str, &str); 6] = [
+    ("default", "default", "oncall_critical"),
+    ("klaxon", "oneuptime_klaxon.wav", "oncall_critical_klaxon"),
+    ("siren", "oneuptime_siren.wav", "oncall_critical_siren"),
+    (
+        "digital",
+        "oneuptime_digital.wav",
+        "oncall_critical_digital",
+    ),
+    (
+        "smoke_alarm",
+        "oneuptime_smoke_alarm.wav",
+        "oncall_critical_smoke_alarm",
+    ),
+    ("rising", "oneuptime_rising.wav", "oncall_critical_rising"),
+];
+
+/// The Android channel every push that is not critical is sent on
+/// (`AndroidNotificationChannel.High`).
+const ANDROID_HIGH_CHANNEL: &str = "oncall_high";
+
+/// Builds the Expo push JSON payload as Node's `PushNotificationService`
+/// (`getExpoDeliveryOptions`, `buildExpoDataPayload`) does: a critical page plays its
+/// alarm sound at its volume, breaks through Focus (`interruptionLevel: critical`) and
+/// goes on the Android channel of that sound; any other push plays the default sound
+/// on the `oncall_high` channel. `channelId` names the app's Android channels, which
+/// iOS ignores.
 pub fn build_expo_message_json(target: &ExpoPushTarget) -> Value {
     let mut fields = vec![target.title.clone(), target.body.clone()];
     if let Some(u) = &target.url {
         fields.push(u.clone());
     }
     let fitted = fit_push_texts(&fields, MAX_PUSH_TEXT_BYTES);
-    let mut msg = match target.level {
+    let data = match fitted.get(2) {
+        Some(url) => json!({ "url": url }),
+        None => json!({}),
+    };
+    // The volume as it reads (`0.3`), as Node's number is, not the `f32` nearest to it
+    // widened (`0.30000001192092896`).
+    let volume: f64 = target
+        .volume
+        .unwrap_or(1.0)
+        .clamp(0.1, 1.0)
+        .to_string()
+        .parse()
+        .unwrap_or(1.0);
+    match target.level {
         PushDeliveryLevel::Critical => {
-            let vol = target.volume.unwrap_or(1.0).clamp(0.1, 1.0);
-            let sound_name = target.sound_name.as_deref().unwrap_or("default");
+            let (_, ios_sound_name, android_channel_id) = CRITICAL_ALERT_SOUNDS
+                .iter()
+                .copied()
+                .find(|(sound, _, _)| Some(*sound) == target.sound_name.as_deref())
+                .unwrap_or(CRITICAL_ALERT_SOUNDS[0]);
             json!({
                 "to": target.to,
                 "title": fitted[0],
                 "body": fitted[1],
-                "priority": "high",
-                "channelId": "on-call-critical-alerts",
-                "interruptionLevel": "critical",
+                "data": data,
                 "sound": {
                     "critical": true,
-                    "name": sound_name,
-                    "volume": vol
-                }
+                    "name": ios_sound_name,
+                    "volume": volume
+                },
+                "priority": "high",
+                "channelId": android_channel_id,
+                "interruptionLevel": "critical"
             })
         }
         PushDeliveryLevel::Standard => json!({
             "to": target.to,
             "title": fitted[0],
             "body": fitted[1],
+            "data": data,
+            "sound": "default",
             "priority": "high",
-            "channelId": "default",
-            "interruptionLevel": "active",
-            "sound": "default"
+            "channelId": ANDROID_HIGH_CHANNEL
         }),
-    };
-    if let (Some(obj), Some(u)) = (msg.as_object_mut(), fitted.get(2)) {
-        obj.insert("data".to_owned(), json!({ "url": u }));
     }
-    msg
+}
+
+/// A transport failure talking to Expo, with every push token in it scrubbed.
+fn expo_transport_error(error: reqwest::Error) -> MessagingError {
+    MessagingError::Transport(scrub_expo_push_tokens(&error.to_string()))
 }
 
 /// Expo Push & Relay client (100-token send chunking, 300-ID receipt polling).
@@ -583,16 +731,11 @@ impl ExpoPushClient {
         receipts_url: impl Into<String>,
         access_token: Option<String>,
     ) -> Self {
-        let client = Client::builder()
-            .redirect(redirect::Policy::none())
-            .timeout(Duration::from_secs(20))
-            .build()
-            .unwrap_or_else(|_| Client::new());
         Self {
             send_url: send_url.into(),
             receipts_url: receipts_url.into(),
             access_token,
-            client,
+            client: non_redirecting_client(Duration::from_secs(20)),
         }
     }
 
@@ -608,10 +751,7 @@ impl ExpoPushClient {
             if let Some(tok) = &self.access_token {
                 req = req.bearer_auth(tok);
             }
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| MessagingError::Transport(scrub_expo_push_tokens(&e.to_string())))?;
+            let resp = req.send().await.map_err(expo_transport_error)?;
             let status = resp.status().as_u16();
             let body_text = scrub_expo_push_tokens(&resp.text().await.unwrap_or_default());
             if status == 410 {
@@ -666,10 +806,7 @@ impl ExpoPushClient {
             if let Some(tok) = &self.access_token {
                 req = req.bearer_auth(tok);
             }
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| MessagingError::Transport(scrub_expo_push_tokens(&e.to_string())))?;
+            let resp = req.send().await.map_err(expo_transport_error)?;
             let status = resp.status();
             let text = scrub_expo_push_tokens(&resp.text().await.unwrap_or_default());
             if !status.is_success() {
@@ -720,10 +857,12 @@ pub fn is_allowed_web_push_endpoint(raw_url: &str) -> bool {
     {
         return false;
     }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    // An `https` URL always names a host.
+    let lower = parsed
+        .host_str()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     ALLOWED_WEB_PUSH_HOSTS
         .iter()
         .any(|allowed| lower == *allowed || lower.ends_with(&format!(".{allowed}")))
@@ -757,7 +896,7 @@ pub fn build_vapid_authorization(
     let rng = SystemRandom::new();
     let sig = key_pair
         .sign(&rng, signing_input.as_bytes())
-        .map_err(|e| MessagingError::Crypto(format!("VAPID sign failed: {e}")))?;
+        .map_err(crypto_error)?;
     let jwt = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref()));
     let pub_b64 = URL_SAFE_NO_PAD.encode(key_pair.public_key().as_ref());
     Ok(format!("vapid t={jwt}, k={pub_b64}"))
@@ -797,12 +936,7 @@ pub async fn send_web_push(
         chrono::Utc::now().timestamp(),
     )?;
 
-    let client = Client::builder()
-        .redirect(redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .unwrap_or_else(|_| Client::new());
-    let resp = client
+    let resp = non_redirecting_client(Duration::from_secs(15))
         .post(endpoint)
         .header(http::header::AUTHORIZATION, auth_header)
         .header(http::header::CONTENT_ENCODING, "aes128gcm")
@@ -811,7 +945,7 @@ pub async fn send_web_push(
         .body(encrypted)
         .send()
         .await
-        .map_err(|e| MessagingError::Transport(e.to_string()))?;
+        .map_err(transport_error)?;
 
     let code = resp.status().as_u16();
     if (200..300).contains(&code) {
@@ -863,17 +997,16 @@ pub struct UnifiedPushDeviceKeys {
 impl UnifiedPushDeviceKeys {
     /// Generates a fresh P-256 ECDH keypair and 16-byte auth secret via `aws-lc-rs`.
     pub fn generate() -> Result<Self, MessagingError> {
-        let private_key = PrivateKey::generate(&ECDH_P256)
-            .map_err(|e| MessagingError::Crypto(format!("P-256 keygen failed: {e}")))?;
+        let private_key = PrivateKey::generate(&ECDH_P256).map_err(crypto_error)?;
         let public_key = private_key
             .compute_public_key()
-            .map_err(|e| MessagingError::Crypto(format!("P-256 pubkey failed: {e}")))?
+            .map_err(crypto_error)?
             .as_ref()
             .to_vec();
-        let rng = SystemRandom::new();
         let mut auth_secret = [0u8; AUTH_SECRET_LEN];
-        rng.fill(&mut auth_secret)
-            .map_err(|e| MessagingError::Crypto(format!("RNG failed: {e}")))?;
+        SystemRandom::new()
+            .fill(&mut auth_secret)
+            .map_err(crypto_error)?;
         let p256dh = URL_SAFE_NO_PAD.encode(&public_key);
         let auth = URL_SAFE_NO_PAD.encode(auth_secret);
         Ok(Self {
@@ -917,13 +1050,11 @@ impl UnifiedPushDeviceKeys {
             salt,
         );
 
-        let unbound = UnboundKey::new(&AES_128_GCM, &cek)
-            .map_err(|e| MessagingError::Crypto(format!("AES-128-GCM key error: {e}")))?;
-        let key = LessSafeKey::new(unbound);
+        let key = LessSafeKey::new(UnboundKey::new(&AES_128_GCM, &cek).map_err(crypto_error)?);
         let nonce = Nonce::assume_unique_for_key(nonce_bytes);
         let decrypted = key
             .open_in_place(nonce, Aad::empty(), &mut buf)
-            .map_err(|_| MessagingError::Crypto("AES-128-GCM authentication failed".to_owned()))?;
+            .map_err(crypto_error)?;
 
         // Strip trailing 0x00 padding and verify final 0x02 record delimiter.
         let mut end = decrypted.len();
@@ -939,25 +1070,17 @@ impl UnifiedPushDeviceKeys {
     }
 }
 
-fn hkdf_extract_sha256(salt: &[u8], ikm: &[u8]) -> [u8; 32] {
-    let mut mac = match Hmac::<Sha256>::new_from_slice(salt) {
-        Ok(m) => m,
-        Err(_) => return [0u8; 32],
-    };
-    mac.update(ikm);
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&mac.finalize().into_bytes());
-    out
+/// HKDF-SHA256 extract (RFC 5869 §2.2): `HMAC-SHA256(salt, ikm)`.
+fn hkdf_extract_sha256(salt: &[u8], ikm: &[u8]) -> hmac::Tag {
+    hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, salt), ikm)
 }
 
+/// HKDF-SHA256 expand (RFC 5869 §2.3) to at most one block (`len <= 32`).
 fn hkdf_expand_sha256(prk: &[u8], info: &[u8], len: usize) -> Vec<u8> {
-    let mut mac = match Hmac::<Sha256>::new_from_slice(prk) {
-        Ok(m) => m,
-        Err(_) => return vec![0u8; len],
-    };
-    mac.update(info);
-    mac.update(&[0x01]);
-    mac.finalize().into_bytes()[..len].to_vec()
+    let mut context = hmac::Context::with_key(&hmac::Key::new(hmac::HMAC_SHA256, prk));
+    context.update(info);
+    context.update(&[0x01]);
+    context.sign().as_ref()[..len].to_vec()
 }
 
 fn derive_rfc8291_cek_and_nonce(
@@ -972,11 +1095,11 @@ fn derive_rfc8291_cek_and_nonce(
     key_info.extend_from_slice(WEBPUSH_INFO_PREFIX);
     key_info.extend_from_slice(ua_pub);
     key_info.extend_from_slice(as_pub);
-    let ikm = hkdf_expand_sha256(&prk_key, &key_info, 32);
+    let ikm = hkdf_expand_sha256(prk_key.as_ref(), &key_info, 32);
 
     let prk = hkdf_extract_sha256(salt, &ikm);
-    let cek_vec = hkdf_expand_sha256(&prk, CEK_INFO, 16);
-    let nonce_vec = hkdf_expand_sha256(&prk, NONCE_INFO, 12);
+    let cek_vec = hkdf_expand_sha256(prk.as_ref(), CEK_INFO, 16);
+    let nonce_vec = hkdf_expand_sha256(prk.as_ref(), NONCE_INFO, 12);
 
     let mut cek = [0u8; 16];
     let mut nonce = [0u8; 12];
@@ -1044,8 +1167,7 @@ pub fn parse_unified_push_subscription(
     }
     // Validate point lies on NIST P-256 curve via trial ephemeral ECDH.
     let rng = SystemRandom::new();
-    let probe = EphemeralPrivateKey::generate(&ECDH_P256, &rng)
-        .map_err(|e| MessagingError::Crypto(format!("probe keygen failed: {e}")))?;
+    let probe = EphemeralPrivateKey::generate(&ECDH_P256, &rng).map_err(crypto_error)?;
     agree_ephemeral(
         probe,
         UnparsedPublicKey::new(&ECDH_P256, &ua_pub),
@@ -1103,17 +1225,15 @@ pub fn encrypt_rfc8291_aes128gcm(
         Some(s) => s,
         None => {
             let mut s = [0u8; SALT_LEN];
-            rng.fill(&mut s)
-                .map_err(|e| MessagingError::Crypto(format!("salt RNG failed: {e}")))?;
+            rng.fill(&mut s).map_err(crypto_error)?;
             s
         }
     };
 
-    let as_ephem = EphemeralPrivateKey::generate(&ECDH_P256, &rng)
-        .map_err(|e| MessagingError::Crypto(format!("ECDH keygen failed: {e}")))?;
+    let as_ephem = EphemeralPrivateKey::generate(&ECDH_P256, &rng).map_err(crypto_error)?;
     let as_pub = as_ephem
         .compute_public_key()
-        .map_err(|e| MessagingError::Crypto(format!("ECDH pubkey failed: {e}")))?
+        .map_err(crypto_error)?
         .as_ref()
         .to_vec();
     let ecdh_secret = agree_ephemeral(
@@ -1131,12 +1251,10 @@ pub fn encrypt_rfc8291_aes128gcm(
     in_out.push(0x02); // RFC 8188 final record delimiter
 
     let record_size = AES_128_GCM_RECORD_SIZE.max((in_out.len() + 16) as u32);
-    let unbound = UnboundKey::new(&AES_128_GCM, &cek)
-        .map_err(|e| MessagingError::Crypto(format!("AES-128-GCM key error: {e}")))?;
-    let key = LessSafeKey::new(unbound);
+    let key = LessSafeKey::new(UnboundKey::new(&AES_128_GCM, &cek).map_err(crypto_error)?);
     let nonce = Nonce::assume_unique_for_key(nonce_bytes);
     key.seal_in_place_append_tag(nonce, Aad::empty(), &mut in_out)
-        .map_err(|_| MessagingError::Crypto("AES-128-GCM encryption failed".to_owned()))?;
+        .map_err(crypto_error)?;
 
     let mut wire = Vec::with_capacity(AES_128_GCM_HEADER_LEN + in_out.len());
     wire.extend_from_slice(&salt);
@@ -1159,12 +1277,7 @@ pub async fn send_unified_push(
         &subscription.auth,
         None,
     )?;
-    let client = Client::builder()
-        .redirect(redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .unwrap_or_else(|_| Client::new());
-    let resp = client
+    let resp = non_redirecting_client(Duration::from_secs(15))
         .post(&subscription.endpoint)
         .header(http::header::CONTENT_ENCODING, "aes128gcm")
         .header(http::header::CONTENT_TYPE, "application/octet-stream")
@@ -1173,7 +1286,7 @@ pub async fn send_unified_push(
         .body(ciphertext)
         .send()
         .await
-        .map_err(|e| MessagingError::Transport(e.to_string()))?;
+        .map_err(transport_error)?;
     let code = resp.status().as_u16();
     if (200..300).contains(&code) {
         Ok(PushEndpointOutcome::Delivered)
@@ -1206,10 +1319,70 @@ pub struct SignedWebhookDelivery {
     pub error: Option<String>,
 }
 
-/// Sends an outgoing webhook signed with `X-OneUptime-Signature: sha256=<hex>`,
-/// validated and DNS-pinned via `ou-http-kit` (`SsrfPolicy` + `PinnedDnsResolver`),
-/// attempting up to 3 tries (`[1s, 2s]` default delays) retrying ONLY transport /
-/// connection errors and `429 | 5xx` (never `400`/`401`/`403`/`404`).
+/// User-Agent of every outgoing webhook (Node `WebhookService.ts`).
+pub const WEBHOOK_USER_AGENT: &str = "OneUptime-Webhook/1.0";
+/// Longest webhook body sent, in characters (UTF-16 code units, as Node's `.length`).
+pub const MAX_WEBHOOK_BODY_LENGTH: usize = 200_000;
+/// How long one webhook attempt waits for its answer (`WEBHOOK_REQUEST_TIMEOUT_MS`).
+const WEBHOOK_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest wait a receiver's `Retry-After` may ask for (`WEBHOOK_MAX_RETRY_AFTER_MS`).
+const WEBHOOK_MAX_RETRY_AFTER_MS: i64 = 5_000;
+
+/// Whether an answer is worth sending the webhook again for: `429` or `500..=599`
+/// (`isRetryableWebhookStatusCode`).
+const fn is_retryable_webhook_status(code: u16) -> bool {
+    matches!(code, 429 | 500..=599)
+}
+
+/// An HTTP date in any of the three forms RFC 9110 §5.6.7 has recipients read:
+/// IMF-fixdate, RFC 850 and asctime (Node `Common/Utils/RetryAfter.ts`).
+fn parse_http_date(value: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc2822(value)
+        .map(|at| at.with_timezone(&Utc))
+        .ok()
+        .or_else(|| {
+            NaiveDateTime::parse_from_str(value, "%A, %d-%b-%y %H:%M:%S GMT")
+                .ok()
+                .map(|at| at.and_utc())
+        })
+        .or_else(|| {
+            NaiveDateTime::parse_from_str(value, "%a %b %e %H:%M:%S %Y")
+                .ok()
+                .map(|at| at.and_utc())
+        })
+}
+
+/// The wait a `Retry-After` header asks for — delay-seconds or an HTTP date — held
+/// to `0..=5s`, or `None` when there is none to read (`RetryAfter.msFromHeaders`).
+fn read_retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let value = headers
+        .get(http::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim_matches([' ', '\t']);
+    let wait_ms = if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        // Digits too many for a number are the ceiling.
+        value
+            .parse::<i64>()
+            .map_or(i64::MAX, |seconds| seconds.saturating_mul(1_000))
+    } else {
+        parse_http_date(value)?.timestamp_millis() - Utc::now().timestamp_millis()
+    };
+    Some(Duration::from_millis(
+        wait_ms.clamp(0, WEBHOOK_MAX_RETRY_AFTER_MS).unsigned_abs(),
+    ))
+}
+
+/// Sends an outgoing webhook as Node's `WebhookService` does: `Content-Type`,
+/// `User-Agent: OneUptime-Webhook/1.0`, `X-OneUptime-Event` and, with a secret,
+/// `X-OneUptime-Signature: sha256=<hex>` over a body of at most `200,000` characters,
+/// validated and DNS-pinned via `ou-http-kit` (`SsrfPolicy` + `PinnedDnsResolver`).
+///
+/// Up to 3 attempts. An answer of `429` or `5xx` is tried again after the wait its
+/// `Retry-After` asks for (at most 5s) or else `retry_delays` (`[1s, 2s]`). A request
+/// that never reached the receiver (its connection was refused) is tried again after
+/// `retry_delays`; a timeout, a reset or a hang-up may come after the receiver took the
+/// event, and is never tried again (#12947).
 #[allow(clippy::too_many_arguments)]
 pub async fn send_signed_webhook(
     policy: &SsrfPolicy,
@@ -1224,53 +1397,55 @@ pub async fn send_signed_webhook(
         .validate_url_and_ips(raw_url, &resolved_ips)
         .map_err(|e| MessagingError::SsrfBlocked(e.to_string()))?;
 
-    let host = validated
-        .host_str()
-        .unwrap_or("")
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_owned();
-
-    let mut builder = Client::builder()
-        .redirect(redirect::Policy::none())
-        .timeout(Duration::from_secs(15));
-    if !resolved_ips.is_empty() && host.parse::<IpAddr>().is_err() {
-        builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(host, resolved_ips)));
-    }
-    let client = builder
-        .build()
-        .map_err(|e| MessagingError::Transport(e.to_string()))?;
-
     let body = payload.to_string();
+    if utf16_len(&body) > MAX_WEBHOOK_BODY_LENGTH {
+        return Err(MessagingError::Validation(format!(
+            "Webhook payload exceeds maximum allowed size of {MAX_WEBHOOK_BODY_LENGTH} bytes."
+        )));
+    }
+
     let mut headers = HeaderMap::new();
     headers.insert(
         http::header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     );
-    if let Some(sec) = secret.filter(|s| !s.is_empty()) {
-        let sig = sign_oneuptime_webhook(sec, body.as_bytes());
-        headers.insert(
-            http::header::HeaderName::from_static("x-oneuptime-signature"),
-            HeaderValue::from_str(&sig).map_err(|e| MessagingError::Validation(e.to_string()))?,
-        );
-    }
+    headers.insert(
+        http::header::USER_AGENT,
+        HeaderValue::from_static(WEBHOOK_USER_AGENT),
+    );
     if let Some(ev) = event_type.filter(|s| !s.is_empty()) {
         headers.insert(
-            http::header::HeaderName::from_static("x-oneuptime-event"),
-            HeaderValue::from_str(ev).map_err(|e| MessagingError::Validation(e.to_string()))?,
+            HeaderName::from_static("x-oneuptime-event"),
+            HeaderValue::from_str(ev).map_err(invalid_header_value)?,
+        );
+    }
+    if let Some(sec) = secret.filter(|s| !s.is_empty()) {
+        headers.insert(
+            HeaderName::from_static("x-oneuptime-signature"),
+            HeaderValue::from_str(&sign_oneuptime_webhook(sec, body.as_bytes()))
+                .map_err(invalid_header_value)?,
         );
     }
 
-    let mut attempts = 0u32;
-    let mut last_status = None;
-    let mut last_err = None;
+    let mut builder = Client::builder()
+        .redirect(redirect::Policy::none())
+        .timeout(WEBHOOK_REQUEST_TIMEOUT);
+    // A host name is dialed only at the addresses its check approved.
+    if let Some(Host::Domain(domain)) = validated.host() {
+        builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, resolved_ips)));
+    }
+    // Never a client without the pinned resolver: a build failure fails the send.
+    let client = builder.build().map_err(transport_error)?;
 
-    for attempt in 0..3u32 {
-        if attempt > 0 {
-            tokio::time::sleep(retry_delays[(attempt - 1) as usize]).await;
-        }
-        attempts += 1;
-        match client
+    let mut delivery = SignedWebhookDelivery {
+        delivered: false,
+        status_code: None,
+        attempts: 0,
+        error: None,
+    };
+    loop {
+        delivery.attempts += 1;
+        let retry_after = match client
             .post(validated.clone())
             .headers(headers.clone())
             .body(body.clone())
@@ -1279,32 +1454,31 @@ pub async fn send_signed_webhook(
         {
             Ok(resp) => {
                 let code = resp.status().as_u16();
-                last_status = Some(code);
+                delivery.status_code = Some(code);
                 if resp.status().is_success() {
-                    return Ok(SignedWebhookDelivery {
-                        delivered: true,
-                        status_code: Some(code),
-                        attempts,
-                        error: None,
-                    });
+                    delivery.delivered = true;
+                    delivery.error = None;
+                    return Ok(delivery);
                 }
-                last_err = Some(format!("HTTP {code}"));
-                // Retry ONLY 429 or 5xx!
-                if code != 429 && code < 500 {
+                delivery.error = Some(format!("HTTP {code}"));
+                if !is_retryable_webhook_status(code) {
                     break;
                 }
+                read_retry_after(resp.headers())
             }
             Err(err) => {
-                last_status = None;
-                last_err = Some(err.to_string());
+                delivery.status_code = None;
+                delivery.error = Some(err.to_string());
+                if !err.is_connect() {
+                    break;
+                }
+                None
             }
-        }
+        };
+        let Some(&backoff) = retry_delays.get(delivery.attempts as usize - 1) else {
+            break;
+        };
+        tokio::time::sleep(retry_after.unwrap_or(backoff)).await;
     }
-
-    Ok(SignedWebhookDelivery {
-        delivered: false,
-        status_code: last_status,
-        attempts,
-        error: last_err,
-    })
+    Ok(delivery)
 }
