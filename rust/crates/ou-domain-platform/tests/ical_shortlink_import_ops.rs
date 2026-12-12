@@ -2002,3 +2002,40 @@ async fn a_short_link_redirects_to_its_link_encoded_as_express_does() -> TestRes
     }
     Ok(())
 }
+
+/// ShortLinkAPI looks the short id up as the path gives it, untrimmed.
+#[tokio::test]
+async fn a_short_link_is_looked_up_by_its_id_as_given() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let mut record = new_short_link_record("https://oneuptime.com/", Utc::now());
+    record.short_id = "Lnk12345".to_string();
+    state.store.upsert_short_link(record).await;
+    let router = build_router(state);
+    for id in ["Lnk12345%20", "%20Lnk12345", "%20"] {
+        let resp = send(
+            &router,
+            Method::GET,
+            &format!("/api/short-link/redirect-to-shortlink/{id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{id}");
+        assert_eq!(
+            resp.json()?["message"],
+            "This URL is invalid or expired",
+            "{id}"
+        );
+    }
+    // With no id at all the route does not match, as Express's /:id does not.
+    let no_id = send(
+        &router,
+        Method::GET,
+        "/api/short-link/redirect-to-shortlink/",
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(no_id.status, StatusCode::NOT_FOUND);
+    Ok(())
+}

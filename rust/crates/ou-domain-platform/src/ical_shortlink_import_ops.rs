@@ -1435,15 +1435,13 @@ async fn short_link_redirect(
     State(state): State<Arc<PlatformDomainState>>,
     Path(id): Path<String>,
 ) -> Result<Response, PlatformError> {
-    let trimmed = id.trim();
-    if trimmed.is_empty() {
-        return Err(PlatformError::BadData("id is required".to_string()));
-    }
-    if trimmed == "status" {
+    // The id as the path gives it. (Node also answers "id is required" for an
+    // empty one, which neither router lets through: `{id}` matches no empty segment.)
+    if id == "status" {
         return Ok((StatusCode::OK, Json(json!({ "status": "ok" }))).into_response());
     }
 
-    let Some(link) = state.store.find_short_link(trimmed).await else {
+    let Some(link) = state.store.find_short_link(&id).await else {
         return Err(PlatformError::BadData(
             "This URL is invalid or expired".to_string(),
         ));
@@ -1453,7 +1451,7 @@ async fn short_link_redirect(
     if state.config.is_billing_enabled
         && (now - link.created_at) > Duration::days(SHORT_LINK_BILLING_TTL_DAYS)
     {
-        state.store.delete_short_link(trimmed).await;
+        state.store.delete_short_link(&id).await;
         return Err(PlatformError::BadData(
             "This URL is invalid or expired".to_string(),
         ));
