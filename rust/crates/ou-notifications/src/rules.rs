@@ -1,0 +1,1788 @@
+use chrono::{DateTime, Datelike, Timelike, Utc, Weekday};
+use ou_cache::CacheBackend;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+use thiserror::Error;
+
+pub const NO_NOTIFICATION_REPEAT: u32 = 0;
+pub const REPEAT_EVERY_MINUTES_OPTIONS: &[u32] = &[1, 2, 3, 5, 10, 15, 30];
+pub const MAX_NOTIFICATION_REPEATS: u32 = 10;
+pub const FALLBACK_CLAIM_KEY: &str = "__fallback__";
+pub const ON_CALL_RULE_CLAIM_CACHE_NAMESPACE: &str = "on-call-rule-claims-in-flight";
+pub const ON_CALL_RULE_CLAIM_CACHE_TTL_SECS: u64 = 6 * 60 * 60;
+pub const ON_CALL_RULE_CLAIM_SETTLE_AFTER_SECS: i64 = 2 * 60;
+
+pub const RESTRICTION_TYPE_KEY: &str = "restrictionType";
+pub const LEGACY_RESTRICTION_TYPE_KEY: &str = "restictionType";
+pub const ON_CALL_PAGE_MERGE_UNNAMED_POLICY: &str = "another on-call policy";
+
+#[derive(Debug, Error)]
+pub enum RuleError {
+    #[error("validation error: {0}")]
+    Validation(String),
+    #[error("permission error: {0}")]
+    Permission(String),
+    #[error("cache error: {0}")]
+    Cache(String),
+}
+
+/// Delivery channels a user notification rule may target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum NotificationChannel {
+    Email,
+    Sms,
+    Call,
+    Push,
+    WhatsApp,
+    Telegram,
+    Slack,
+    MicrosoftTeams,
+    Mattermost,
+    Webhook,
+}
+
+/// Push DND sound behavior per notification rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PushNotificationLevel {
+    #[default]
+    Critical,
+    Standard,
+}
+
+/// Rule trigger type for user notification rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum UserNotificationEventType {
+    IncidentCreated,
+    AlertCreated,
+    AlertEpisodeCreated,
+    IncidentEpisodeCreated,
+    Test,
+}
+
+/// A user's registered contact / notification method.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserNotificationMethod {
+    pub id: String,
+    pub project_id: String,
+    pub user_id: String,
+    pub channel: NotificationChannel,
+    pub destination: String,
+    pub is_verified: bool,
+    pub added_by_admin: bool,
+    pub is_critical_alert_enabled: bool,
+}
+
+/// A single configured rule in `UserNotificationRule`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserNotificationRule {
+    pub id: String,
+    pub project_id: String,
+    pub user_id: String,
+    pub event_type: UserNotificationEventType,
+    pub severity_id: Option<String>,
+    pub method_id: String,
+    pub channel: NotificationChannel,
+    pub start_after_minutes: u32,
+    pub repeat_every_minutes: u32,
+    pub push_notification_level: Option<PushNotificationLevel>,
+    /// Three-state opt-out: `Some(true)` opts out; `None` and `Some(false)` do not.
+    pub is_opt_out: Option<bool>,
+}
+
+/// Policy knobs for evaluating user notification rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserRuleEvaluationPolicy {
+    pub allow_unverified_admin_added_phone: bool,
+}
+
+impl Default for UserRuleEvaluationPolicy {
+    fn default() -> Self {
+        Self {
+            allow_unverified_admin_added_phone: true,
+        }
+    }
+}
+
+/// Check NULL-safe opt-out (`isOptOut != true OR isOptOut IS NULL`).
+pub fn is_opted_out(is_opt_out: Option<bool>) -> bool {
+    is_opt_out == Some(true)
+}
+
+/// Whether `repeat_every_minutes` is a supported repeat interval.
+pub fn is_repeat_every_minutes(value: u32) -> bool {
+    value == NO_NOTIFICATION_REPEAT || REPEAT_EVERY_MINUTES_OPTIONS.contains(&value)
+}
+
+/// Normalize an unknown repeat value to `0` (no repeat).
+pub fn get_repeat_every_minutes(value: u32) -> u32 {
+    if is_repeat_every_minutes(value) {
+        value
+    } else {
+        NO_NOTIFICATION_REPEAT
+    }
+}
+
+/// Validate that repeats are only enabled on push rules with a supported cadence.
+pub fn validate_repeat_for_channel(
+    repeat_every_minutes: u32,
+    channel: NotificationChannel,
+) -> Result<(), RuleError> {
+    if !is_repeat_every_minutes(repeat_every_minutes) {
+        return Err(RuleError::Validation(format!(
+            "unsupported repeat_every_minutes: {repeat_every_minutes}"
+        )));
+    }
+    if repeat_every_minutes > NO_NOTIFICATION_REPEAT && channel != NotificationChannel::Push {
+        return Err(RuleError::Validation(
+            "repeat_every_minutes is only supported for Push notification rules".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Claim key for repeat `n` of `rule_id`.
+pub fn get_repeat_claim_key(rule_id: &str, repeat_number: u32) -> String {
+    format!("{rule_id}:repeat:{repeat_number}")
+}
+
+/// Latest due repeat number (0 while none is due), capped at `MAX_NOTIFICATION_REPEATS`.
+pub fn get_due_repeat_number(
+    minutes_since_start: i64,
+    notify_after_minutes: u32,
+    repeat_every_minutes: u32,
+) -> u32 {
+    let interval = get_repeat_every_minutes(repeat_every_minutes);
+    if interval == NO_NOTIFICATION_REPEAT {
+        return 0;
+    }
+    let since_first = minutes_since_start - i64::from(notify_after_minutes);
+    if since_first < 0 {
+        return 0;
+    }
+    let repeats = (since_first / i64::from(interval)).min(i64::from(MAX_NOTIFICATION_REPEATS));
+    u32::try_from(repeats).unwrap_or(MAX_NOTIFICATION_REPEATS)
+}
+
+/// Determine what execution of a rule is due right now:
+/// - `None`: nothing due
+/// - `Some(0)`: initial notification
+/// - `Some(n)`: repeat `n` (coalesced to latest due repeat if multiple elapsed)
+pub fn get_due_rule_execution(
+    executed_claim_keys: &HashSet<String>,
+    rule_id: &str,
+    notify_after_minutes: u32,
+    repeat_every_minutes: u32,
+    minutes_since_start: i64,
+    is_acknowledged: bool,
+) -> Option<u32> {
+    if is_acknowledged {
+        return None;
+    }
+    if !executed_claim_keys.contains(rule_id) {
+        return if i64::from(notify_after_minutes) <= minutes_since_start {
+            Some(0)
+        } else {
+            None
+        };
+    }
+
+    let repeat_number = get_due_repeat_number(
+        minutes_since_start,
+        notify_after_minutes,
+        repeat_every_minutes,
+    );
+    if repeat_number == 0 {
+        return None;
+    }
+
+    let key = get_repeat_claim_key(rule_id, repeat_number);
+    if executed_claim_keys.contains(&key) {
+        None
+    } else {
+        Some(repeat_number)
+    }
+}
+
+/// Whether a rule has sent its initial delivery and (if repeating) its final repeat.
+pub fn is_rule_fully_executed(
+    executed_claim_keys: &HashSet<String>,
+    rule_id: &str,
+    repeat_every_minutes: u32,
+) -> bool {
+    if !executed_claim_keys.contains(rule_id) {
+        return false;
+    }
+    if get_repeat_every_minutes(repeat_every_minutes) == NO_NOTIFICATION_REPEAT {
+        return true;
+    }
+    executed_claim_keys.contains(&get_repeat_claim_key(rule_id, MAX_NOTIFICATION_REPEATS))
+}
+
+/// Minutes after log start at which `execution_number` was due.
+pub fn get_rule_execution_due_after_minutes(
+    notify_after_minutes: u32,
+    repeat_every_minutes: u32,
+    execution_number: u32,
+) -> u32 {
+    let repeats = execution_number.min(MAX_NOTIFICATION_REPEATS);
+    notify_after_minutes
+        .saturating_add(repeats.saturating_mul(get_repeat_every_minutes(repeat_every_minutes)))
+}
+
+/// Earliest missed repeat that `execution_number` stands in for when coalescing.
+pub fn get_first_owed_rule_execution(
+    executed_claim_keys: &HashSet<String>,
+    rule_id: &str,
+    execution_number: u32,
+) -> u32 {
+    let exec = execution_number.min(MAX_NOTIFICATION_REPEATS);
+    if exec == 0 {
+        return 0;
+    }
+    for repeat in (1..exec).rev() {
+        if executed_claim_keys.contains(&get_repeat_claim_key(rule_id, repeat)) {
+            return repeat + 1;
+        }
+    }
+    1
+}
+
+/// Whether a push notification goes out at critical DND bypass level.
+/// The rule can only lower what the device opted into, never raise it.
+pub fn is_critical_push_notification(
+    push_notification_level: Option<PushNotificationLevel>,
+    is_device_critical_alert_enabled: bool,
+) -> bool {
+    if !is_device_critical_alert_enabled {
+        return false;
+    }
+    push_notification_level != Some(PushNotificationLevel::Standard)
+}
+
+/// Validate project membership and notification-method ownership before delivery or rule write.
+pub fn validate_membership_and_method_owner(
+    project_id: &str,
+    user_id: &str,
+    project_members: &HashSet<String>,
+    method: &UserNotificationMethod,
+) -> Result<(), RuleError> {
+    if !project_members.contains(user_id) {
+        return Err(RuleError::Permission(format!(
+            "user {user_id} is not a member of project {project_id}"
+        )));
+    }
+    if method.project_id != project_id || method.user_id != user_id {
+        return Err(RuleError::Permission(format!(
+            "notification method {} does not belong to user {user_id} in project {project_id}",
+            method.id
+        )));
+    }
+    Ok(())
+}
+
+/// Check whether a notification method is eligible for delivery under verification policy.
+pub fn is_method_eligible_for_delivery(
+    method: &UserNotificationMethod,
+    policy: UserRuleEvaluationPolicy,
+) -> bool {
+    if method.is_verified {
+        return true;
+    }
+    policy.allow_unverified_admin_added_phone
+        && method.added_by_admin
+        && matches!(
+            method.channel,
+            NotificationChannel::Sms | NotificationChannel::Call
+        )
+}
+
+/// A planned single delivery produced by `UserNotificationRuleEngine`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedUserDelivery {
+    pub rule_id: Option<String>,
+    pub claim_key: String,
+    pub execution_number: u32,
+    pub method: UserNotificationMethod,
+    pub is_critical_push: bool,
+    pub is_fallback: bool,
+}
+
+/// An in-flight rule claim kept across crashes / failed give-backs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnCallRuleClaimInFlight {
+    pub claim_key: String,
+    pub rule_id: String,
+    pub claimed_at_ms: i64,
+    pub owed: bool,
+}
+
+/// Result of settling an in-flight claim on a subsequent worker tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OnCallRuleClaimSettlement {
+    NotYet,
+    GivenBack,
+    Settled,
+}
+
+/// Atomic claim store tracking `executedNotificationRules` per user on-call log,
+/// plus crash-recovery in-flight claims optionally backed by `ou-cache`.
+pub struct OnCallRuleClaimStore {
+    claims: Mutex<HashMap<String, HashMap<String, i64>>>,
+    in_flight_local: Mutex<HashMap<String, OnCallRuleClaimInFlight>>,
+    cache: Option<Arc<dyn CacheBackend>>,
+}
+
+impl std::fmt::Debug for OnCallRuleClaimStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OnCallRuleClaimStore")
+            .field("has_cache", &self.cache.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for OnCallRuleClaimStore {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl OnCallRuleClaimStore {
+    pub fn new(cache: Option<Arc<dyn CacheBackend>>) -> Self {
+        Self {
+            claims: Mutex::new(HashMap::new()),
+            in_flight_local: Mutex::new(HashMap::new()),
+            cache,
+        }
+    }
+
+    fn cache_key(log_id: &str) -> String {
+        format!("{ON_CALL_RULE_CLAIM_CACHE_NAMESPACE}:{log_id}")
+    }
+
+    /// Atomically claim `(log_id, claim_key)` at `claimed_at`. Returns `true` if newly claimed.
+    pub fn try_claim(&self, log_id: &str, claim_key: &str, claimed_at: DateTime<Utc>) -> bool {
+        let mut guard = self.claims.lock();
+        let entry = guard.entry(log_id.to_owned()).or_default();
+        if entry.contains_key(claim_key) {
+            return false;
+        }
+        entry.insert(claim_key.to_owned(), claimed_at.timestamp_millis());
+        true
+    }
+
+    /// Give back a claim only if it still carries the exact `claimed_at_ms` timestamp.
+    pub fn release_claim(&self, log_id: &str, claim_key: &str, claimed_at_ms: i64) -> bool {
+        let mut guard = self.claims.lock();
+        let Some(entry) = guard.get_mut(log_id) else {
+            return false;
+        };
+        if entry.get(claim_key) == Some(&claimed_at_ms) {
+            entry.remove(claim_key);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Import existing claims into `log_id` (used when a merged page takes over).
+    pub fn seed_claims(&self, log_id: &str, existing: &HashMap<String, i64>) {
+        let mut guard = self.claims.lock();
+        let entry = guard.entry(log_id.to_owned()).or_default();
+        for (k, v) in existing {
+            entry.entry(k.clone()).or_insert(*v);
+        }
+    }
+
+    /// Snapshot claim keys currently held on `log_id`.
+    pub fn claim_keys(&self, log_id: &str) -> HashSet<String> {
+        let guard = self.claims.lock();
+        guard
+            .get(log_id)
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Snapshot full `(claim_key -> claimed_at_ms)` map for `log_id`.
+    pub fn claims_map(&self, log_id: &str) -> HashMap<String, i64> {
+        let guard = self.claims.lock();
+        guard.get(log_id).cloned().unwrap_or_default()
+    }
+
+    /// Keep an in-flight claim marker (best-effort Redis/cache + local mirror).
+    pub async fn keep_in_flight(&self, log_id: &str, claim: OnCallRuleClaimInFlight) {
+        self.in_flight_local
+            .lock()
+            .insert(log_id.to_owned(), claim.clone());
+        if let Some(cache) = &self.cache {
+            if let Ok(serialized) = serde_json::to_string(&claim) {
+                let _ = cache
+                    .set(
+                        &Self::cache_key(log_id),
+                        serialized,
+                        Duration::from_secs(ON_CALL_RULE_CLAIM_CACHE_TTL_SECS),
+                    )
+                    .await;
+            }
+        }
+    }
+
+    /// Read an in-flight claim marker if present.
+    pub async fn read_in_flight(&self, log_id: &str) -> Option<OnCallRuleClaimInFlight> {
+        if let Some(cache) = &self.cache {
+            if let Ok(Some(raw)) = cache.get(&Self::cache_key(log_id)).await {
+                if let Ok(parsed) = serde_json::from_str::<OnCallRuleClaimInFlight>(&raw) {
+                    if !parsed.claim_key.is_empty() && parsed.claimed_at_ms > 0 {
+                        return Some(parsed);
+                    }
+                }
+            }
+        }
+        self.in_flight_local.lock().get(log_id).cloned()
+    }
+
+    /// Forget an in-flight claim marker after send handoff or give-back.
+    pub async fn forget_in_flight(&self, log_id: &str) {
+        self.in_flight_local.lock().remove(log_id);
+        if let Some(cache) = &self.cache {
+            let _ = cache.delete(&Self::cache_key(log_id)).await;
+        }
+    }
+
+    /// Settle a potentially orphaned in-flight claim on a subsequent tick.
+    pub async fn settle_in_flight_claim(
+        &self,
+        log_id: &str,
+        now: DateTime<Utc>,
+        notification_row_exists_since_claim: bool,
+    ) -> OnCallRuleClaimSettlement {
+        let Some(claim) = self.read_in_flight(log_id).await else {
+            return OnCallRuleClaimSettlement::Settled;
+        };
+
+        let log_holds_same_claim = self
+            .claims
+            .lock()
+            .get(log_id)
+            .and_then(|m| m.get(&claim.claim_key))
+            .copied()
+            == Some(claim.claimed_at_ms);
+
+        if !log_holds_same_claim {
+            self.forget_in_flight(log_id).await;
+            return OnCallRuleClaimSettlement::Settled;
+        }
+
+        if claim.owed {
+            self.release_claim(log_id, &claim.claim_key, claim.claimed_at_ms);
+            self.forget_in_flight(log_id).await;
+            return OnCallRuleClaimSettlement::GivenBack;
+        }
+
+        let elapsed_ms = now.timestamp_millis() - claim.claimed_at_ms;
+        if elapsed_ms < ON_CALL_RULE_CLAIM_SETTLE_AFTER_SECS * 1_000 {
+            return OnCallRuleClaimSettlement::NotYet;
+        }
+
+        if notification_row_exists_since_claim {
+            self.forget_in_flight(log_id).await;
+            OnCallRuleClaimSettlement::Settled
+        } else {
+            self.release_claim(log_id, &claim.claim_key, claim.claimed_at_ms);
+            self.forget_in_flight(log_id).await;
+            OnCallRuleClaimSettlement::GivenBack
+        }
+    }
+}
+
+/// On-call run metadata used for cross-policy page merging (`OnCallPageMerge`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnCallRunDescriptor {
+    pub execution_log_id: String,
+    pub policy_id: Option<String>,
+    pub policy_name: Option<String>,
+    pub page_again_number: u32,
+    pub triggered_by_user_id: Option<String>,
+    pub triggered_by_user_name: Option<String>,
+    pub triggered_by_workflow_id: Option<String>,
+    pub triggered_by_workflow_name: Option<String>,
+    pub is_observer_page: bool,
+    pub event_type: UserNotificationEventType,
+}
+
+impl OnCallRunDescriptor {
+    pub fn is_test_page(&self) -> bool {
+        self.event_type == UserNotificationEventType::Test
+    }
+
+    pub fn is_direct_page(&self) -> bool {
+        self.policy_id.is_none()
+    }
+
+    pub fn is_person_page(&self) -> bool {
+        self.is_direct_page() && self.triggered_by_user_id.is_some()
+    }
+
+    pub fn is_started_by_hand(&self) -> bool {
+        !self.is_direct_page() && self.triggered_by_user_id.is_some()
+    }
+
+    pub fn is_ended_only_by_answer(&self) -> bool {
+        self.page_again_number > 0
+            || self.is_started_by_hand()
+            || self.is_person_page()
+            || self.is_observer_page
+    }
+}
+
+/// Kind of page that another page is merged into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OnCallPageCoverKind {
+    Policy,
+    PersonPage,
+    WorkflowPage,
+}
+
+/// Naming descriptor for a covering page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnCallPageCoverName {
+    pub kind: OnCallPageCoverKind,
+    pub name: Option<String>,
+}
+
+/// Lifecycle status of a user on-call page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UserOnCallPageStatus {
+    Scheduled,
+    Started,
+    Executing,
+    Completed,
+    Acknowledged,
+    Escalated,
+    Error,
+    AlreadyPaged,
+}
+
+/// Lifecycle status of the owning policy execution run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PolicyRunStatus {
+    Scheduled,
+    Started,
+    Executing,
+    Completed,
+    Acknowledged,
+    Error,
+}
+
+/// Candidate user page used to determine whether another run already covers this user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserOnCallPageRecord {
+    pub user_on_call_log_id: String,
+    pub user_id: String,
+    pub record_key: String,
+    pub status: UserOnCallPageStatus,
+    pub run_status: PolicyRunStatus,
+    pub created_at: DateTime<Utc>,
+    pub acknowledged_at: Option<DateTime<Utc>>,
+    pub run: OnCallRunDescriptor,
+    pub executed_claims: HashMap<String, i64>,
+}
+
+/// Resulting cover page when merging.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnCallPageCover {
+    pub user_on_call_log_id: String,
+    pub execution_log_id: String,
+    pub by: OnCallPageCoverName,
+    pub message: String,
+}
+
+/// Standing of a covering page when checked by the worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OnCallMergedPageStanding {
+    Waits,
+    Answered,
+    TakesOver,
+}
+
+/// Result of reading a covering page for a merged page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnCallMergedPageReading {
+    pub standing: OnCallMergedPageStanding,
+    pub acknowledged_at: Option<DateTime<Utc>>,
+    pub claims_to_import: HashMap<String, i64>,
+    pub take_over_message: Option<String>,
+}
+
+pub fn is_on_call_page_mergeable(run: &OnCallRunDescriptor) -> bool {
+    !run.is_test_page() && !run.is_ended_only_by_answer()
+}
+
+pub fn is_on_call_page_a_cover(run: &OnCallRunDescriptor) -> bool {
+    !run.is_test_page() && !run.is_observer_page
+}
+
+pub fn get_on_call_page_cover_name(run: &OnCallRunDescriptor) -> OnCallPageCoverName {
+    if !run.is_direct_page() {
+        return OnCallPageCoverName {
+            kind: OnCallPageCoverKind::Policy,
+            name: run
+                .policy_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+        };
+    }
+    if run.is_person_page() {
+        return OnCallPageCoverName {
+            kind: OnCallPageCoverKind::PersonPage,
+            name: run
+                .triggered_by_user_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+        };
+    }
+    OnCallPageCoverName {
+        kind: OnCallPageCoverKind::WorkflowPage,
+        name: run
+            .triggered_by_workflow_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+    }
+}
+
+pub fn get_on_call_page_merged_line(cover: &OnCallPageCoverName) -> String {
+    let name = cover.name.as_deref().map(str::trim).unwrap_or("");
+    if !name.is_empty() && cover.kind == OnCallPageCoverKind::PersonPage {
+        return format!("Already paged directly about this by {name}, so not paged again.");
+    }
+    if !name.is_empty() && cover.kind == OnCallPageCoverKind::WorkflowPage {
+        return format!(
+            "Already paged about this through the workflow {name}, so not paged again."
+        );
+    }
+    let policy_name = if cover.kind == OnCallPageCoverKind::Policy && !name.is_empty() {
+        name
+    } else {
+        ON_CALL_PAGE_MERGE_UNNAMED_POLICY
+    };
+    format!("Already paged about this by {policy_name}, so not paged again.")
+}
+
+pub fn get_on_call_page_merge_taken_over_message(
+    cover_name: Option<&str>,
+    is_direct_page: bool,
+) -> String {
+    let label = cover_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(ON_CALL_PAGE_MERGE_UNNAMED_POLICY);
+    if is_direct_page {
+        format!("Their page from {label} is over, so they are paged directly now.")
+    } else {
+        format!("Their page from {label} is over, so this policy pages them now.")
+    }
+}
+
+/// Find the earliest open cover page from another run about the same record & event type.
+pub fn find_cover_page(
+    incoming_run: &OnCallRunDescriptor,
+    user_id: &str,
+    record_key: &str,
+    existing_pages: &[UserOnCallPageRecord],
+) -> Option<OnCallPageCover> {
+    if !is_on_call_page_mergeable(incoming_run) {
+        return None;
+    }
+
+    let mut candidates: Vec<&UserOnCallPageRecord> = existing_pages
+        .iter()
+        .filter(|page| {
+            page.user_id.eq_ignore_ascii_case(user_id)
+                && page.record_key == record_key
+                && page.run.execution_log_id != incoming_run.execution_log_id
+                && page.run.event_type == incoming_run.event_type
+                && is_on_call_page_a_cover(&page.run)
+                && page.acknowledged_at.is_none()
+                && !matches!(
+                    page.status,
+                    UserOnCallPageStatus::Acknowledged
+                        | UserOnCallPageStatus::Escalated
+                        | UserOnCallPageStatus::Error
+                        | UserOnCallPageStatus::AlreadyPaged
+                )
+                && (matches!(
+                    page.status,
+                    UserOnCallPageStatus::Scheduled
+                        | UserOnCallPageStatus::Started
+                        | UserOnCallPageStatus::Executing
+                ) || matches!(
+                    page.run_status,
+                    PolicyRunStatus::Scheduled
+                        | PolicyRunStatus::Started
+                        | PolicyRunStatus::Executing
+                ))
+        })
+        .filter(|page| {
+            let cover = get_on_call_page_cover_name(&page.run);
+            // Direct pages must name who started them to serve as a cover.
+            !page.run.is_direct_page() || cover.name.is_some()
+        })
+        .collect();
+
+    candidates.sort_by_key(|p| p.created_at);
+    let best = candidates.first()?;
+    let by = get_on_call_page_cover_name(&best.run);
+    let message = get_on_call_page_merged_line(&by);
+    Some(OnCallPageCover {
+        user_on_call_log_id: best.user_on_call_log_id.clone(),
+        execution_log_id: best.run.execution_log_id.clone(),
+        by,
+        message,
+    })
+}
+
+/// Evaluate the standing of a covering page and decide whether a merged page waits,
+/// acknowledges alongside it, or takes over paging.
+pub fn evaluate_merged_page_standing(
+    cover_page: Option<&UserOnCallPageRecord>,
+    merged_page_is_direct: bool,
+) -> OnCallMergedPageReading {
+    let Some(cover) = cover_page else {
+        return OnCallMergedPageReading {
+            standing: OnCallMergedPageStanding::TakesOver,
+            acknowledged_at: None,
+            claims_to_import: HashMap::new(),
+            take_over_message: Some(get_on_call_page_merge_taken_over_message(
+                None,
+                merged_page_is_direct,
+            )),
+        };
+    };
+
+    if cover.acknowledged_at.is_some() || cover.status == UserOnCallPageStatus::Acknowledged {
+        return OnCallMergedPageReading {
+            standing: OnCallMergedPageStanding::Answered,
+            acknowledged_at: cover.acknowledged_at,
+            claims_to_import: HashMap::new(),
+            take_over_message: None,
+        };
+    }
+
+    let still_open = !matches!(
+        cover.status,
+        UserOnCallPageStatus::Escalated | UserOnCallPageStatus::Error
+    ) && (matches!(
+        cover.status,
+        UserOnCallPageStatus::Scheduled
+            | UserOnCallPageStatus::Started
+            | UserOnCallPageStatus::Executing
+    ) || matches!(
+        cover.run_status,
+        PolicyRunStatus::Scheduled | PolicyRunStatus::Started | PolicyRunStatus::Executing
+    ));
+
+    if still_open {
+        return OnCallMergedPageReading {
+            standing: OnCallMergedPageStanding::Waits,
+            acknowledged_at: None,
+            claims_to_import: HashMap::new(),
+            take_over_message: None,
+        };
+    }
+
+    let cover_name = get_on_call_page_cover_name(&cover.run);
+    // When the cover page failed, import NO claims so every rule goes out fresh.
+    let claims_to_import = if cover.status == UserOnCallPageStatus::Error
+        || cover.run_status == PolicyRunStatus::Error
+    {
+        HashMap::new()
+    } else {
+        cover.executed_claims.clone()
+    };
+
+    OnCallMergedPageReading {
+        standing: OnCallMergedPageStanding::TakesOver,
+        acknowledged_at: None,
+        claims_to_import,
+        take_over_message: Some(get_on_call_page_merge_taken_over_message(
+            cover_name.name.as_deref(),
+            merged_page_is_direct,
+        )),
+    }
+}
+
+/// Take over a merged page by seeding the cover's sent claims into `merged_log_id`.
+pub fn take_over_merged_page(
+    claim_store: &OnCallRuleClaimStore,
+    merged_log_id: &str,
+    reading: &OnCallMergedPageReading,
+) -> bool {
+    if reading.standing != OnCallMergedPageStanding::TakesOver {
+        return false;
+    }
+    claim_store.seed_claims(merged_log_id, &reading.claims_to_import);
+    true
+}
+
+/// Inputs for evaluating a single user's due notifications on an on-call tick.
+#[derive(Debug, Clone)]
+pub struct UserNotificationTickInput<'a> {
+    pub log_id: &'a str,
+    pub project_id: &'a str,
+    pub user_id: &'a str,
+    pub event_type: UserNotificationEventType,
+    pub severity_id: Option<&'a str>,
+    pub minutes_since_start: i64,
+    pub is_acknowledged: bool,
+    pub now: DateTime<Utc>,
+    pub project_members: &'a HashSet<String>,
+    pub rules: &'a [UserNotificationRule],
+    pub methods: &'a [UserNotificationMethod],
+    pub fallback_account_email: Option<&'a str>,
+    pub policy: UserRuleEvaluationPolicy,
+}
+
+/// Engine evaluating `UserNotificationRule` rows, opt-outs, ownership guards,
+/// push repeats, atomic claims, and zero-rule fallbacks.
+#[derive(Debug, Default)]
+pub struct UserNotificationRuleEngine;
+
+impl UserNotificationRuleEngine {
+    /// Plan and atomically claim all notifications due on this tick.
+    pub fn plan_due_deliveries(
+        input: &UserNotificationTickInput<'_>,
+        claim_store: &OnCallRuleClaimStore,
+    ) -> Vec<PlannedUserDelivery> {
+        if input.is_acknowledged || !input.project_members.contains(input.user_id) {
+            return Vec::new();
+        }
+
+        let methods_by_id: HashMap<&str, &UserNotificationMethod> =
+            input.methods.iter().map(|m| (m.id.as_str(), m)).collect();
+
+        // Scope rules to this user, project, event type, and severity.
+        let scoped_rules: Vec<&UserNotificationRule> = input
+            .rules
+            .iter()
+            .filter(|r| {
+                r.project_id == input.project_id
+                    && r.user_id == input.user_id
+                    && r.event_type == input.event_type
+                    && match (r.severity_id.as_deref(), input.severity_id) {
+                        (None, _) => true,
+                        (Some(rule_sev), Some(event_sev)) => rule_sev == event_sev,
+                        (Some(_), None) => false,
+                    }
+            })
+            .collect();
+
+        // Explicit opt-out on any matching rule suppresses both that rule AND zero-rule fallback.
+        let explicitly_opted_out = scoped_rules.iter().any(|r| is_opted_out(r.is_opt_out));
+        let active_rules: Vec<&UserNotificationRule> = scoped_rules
+            .into_iter()
+            .filter(|r| !is_opted_out(r.is_opt_out))
+            .collect();
+
+        let executed_keys = claim_store.claim_keys(input.log_id);
+
+        if active_rules.is_empty() {
+            if explicitly_opted_out {
+                return Vec::new();
+            }
+            return Self::plan_zero_rule_fallback(input, claim_store, &executed_keys)
+                .into_iter()
+                .collect();
+        }
+
+        let mut planned = Vec::new();
+        for rule in active_rules {
+            let Some(method) = methods_by_id.get(rule.method_id.as_str()).copied() else {
+                continue;
+            };
+            if validate_membership_and_method_owner(
+                input.project_id,
+                input.user_id,
+                input.project_members,
+                method,
+            )
+            .is_err()
+            {
+                continue;
+            }
+            if !is_method_eligible_for_delivery(method, input.policy) {
+                continue;
+            }
+
+            let effective_repeat = if rule.channel == NotificationChannel::Push {
+                rule.repeat_every_minutes
+            } else {
+                NO_NOTIFICATION_REPEAT
+            };
+
+            let Some(exec_num) = get_due_rule_execution(
+                &executed_keys,
+                &rule.id,
+                rule.start_after_minutes,
+                effective_repeat,
+                input.minutes_since_start,
+                input.is_acknowledged,
+            ) else {
+                continue;
+            };
+
+            let claim_key = if exec_num == 0 {
+                rule.id.clone()
+            } else {
+                get_repeat_claim_key(&rule.id, exec_num)
+            };
+
+            if !claim_store.try_claim(input.log_id, &claim_key, input.now) {
+                continue;
+            }
+
+            let is_critical_push = if method.channel == NotificationChannel::Push {
+                is_critical_push_notification(
+                    rule.push_notification_level,
+                    method.is_critical_alert_enabled,
+                )
+            } else {
+                false
+            };
+
+            planned.push(PlannedUserDelivery {
+                rule_id: Some(rule.id.clone()),
+                claim_key,
+                execution_number: exec_num,
+                method: method.clone(),
+                is_critical_push,
+                is_fallback: false,
+            });
+        }
+
+        planned
+    }
+
+    fn plan_zero_rule_fallback(
+        input: &UserNotificationTickInput<'_>,
+        claim_store: &OnCallRuleClaimStore,
+        executed_keys: &HashSet<String>,
+    ) -> Option<PlannedUserDelivery> {
+        if executed_keys.contains(FALLBACK_CLAIM_KEY) {
+            return None;
+        }
+
+        const PRIORITY: &[NotificationChannel] = &[
+            NotificationChannel::Email,
+            NotificationChannel::Sms,
+            NotificationChannel::Call,
+            NotificationChannel::Push,
+            NotificationChannel::WhatsApp,
+            NotificationChannel::Telegram,
+            NotificationChannel::Slack,
+            NotificationChannel::MicrosoftTeams,
+            NotificationChannel::Mattermost,
+            NotificationChannel::Webhook,
+        ];
+
+        let mut chosen: Option<UserNotificationMethod> = None;
+        for channel in PRIORITY {
+            if let Some(method) = input.methods.iter().find(|m| {
+                m.project_id == input.project_id
+                    && m.user_id == input.user_id
+                    && m.channel == *channel
+                    && is_method_eligible_for_delivery(m, input.policy)
+            }) {
+                chosen = Some(method.clone());
+                break;
+            }
+        }
+
+        if chosen.is_none() {
+            if let Some(email) = input
+                .fallback_account_email
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                chosen = Some(UserNotificationMethod {
+                    id: format!("account-email:{}", input.user_id),
+                    project_id: input.project_id.to_owned(),
+                    user_id: input.user_id.to_owned(),
+                    channel: NotificationChannel::Email,
+                    destination: email.to_owned(),
+                    is_verified: true,
+                    added_by_admin: false,
+                    is_critical_alert_enabled: false,
+                });
+            }
+        }
+
+        let method = chosen?;
+        if !claim_store.try_claim(input.log_id, FALLBACK_CLAIM_KEY, input.now) {
+            return None;
+        }
+
+        let is_critical_push = method.channel == NotificationChannel::Push
+            && is_critical_push_notification(None, method.is_critical_alert_enabled);
+
+        Some(PlannedUserDelivery {
+            rule_id: None,
+            claim_key: FALLBACK_CLAIM_KEY.to_owned(),
+            execution_number: 0,
+            method,
+            is_critical_push,
+            is_fallback: true,
+        })
+    }
+}
+
+// ============================================================================
+// RestrictionTimes (supports both `restrictionType` and legacy `restictionType`)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum RestrictionType {
+    #[default]
+    None,
+    Daily,
+    Weekly,
+}
+
+impl RestrictionType {
+    pub fn parse_str(value: &str) -> Option<Self> {
+        match value {
+            "None" => Some(Self::None),
+            "Daily" => Some(Self::Daily),
+            "Weekly" => Some(Self::Weekly),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Daily => "Daily",
+            Self::Weekly => "Weekly",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DailyRestrictionWindow {
+    pub start_time: DateTime<Utc>,
+    pub end_time: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DayOfWeek {
+    Sunday,
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+}
+
+impl DayOfWeek {
+    pub fn parse_str(value: &str) -> Option<Self> {
+        match value {
+            "Sunday" => Some(Self::Sunday),
+            "Monday" => Some(Self::Monday),
+            "Tuesday" => Some(Self::Tuesday),
+            "Wednesday" => Some(Self::Wednesday),
+            "Thursday" => Some(Self::Thursday),
+            "Friday" => Some(Self::Friday),
+            "Saturday" => Some(Self::Saturday),
+            _ => None,
+        }
+    }
+
+    pub fn index_from_sunday(&self) -> u32 {
+        match self {
+            Self::Sunday => 0,
+            Self::Monday => 1,
+            Self::Tuesday => 2,
+            Self::Wednesday => 3,
+            Self::Thursday => 4,
+            Self::Friday => 5,
+            Self::Saturday => 6,
+        }
+    }
+
+    pub fn from_chrono(day: Weekday) -> Self {
+        match day {
+            Weekday::Sun => Self::Sunday,
+            Weekday::Mon => Self::Monday,
+            Weekday::Tue => Self::Tuesday,
+            Weekday::Wed => Self::Wednesday,
+            Weekday::Thu => Self::Thursday,
+            Weekday::Fri => Self::Friday,
+            Weekday::Sat => Self::Saturday,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WeeklyRestrictionWindow {
+    pub start_day: DayOfWeek,
+    pub end_day: DayOfWeek,
+    pub start_time: DateTime<Utc>,
+    pub end_time: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RestrictionTimes {
+    pub restriction_type: RestrictionType,
+    pub day_restriction_times: Option<DailyRestrictionWindow>,
+    pub weekly_restriction_times: Vec<WeeklyRestrictionWindow>,
+}
+
+fn utc_second_of_day(dt: DateTime<Utc>) -> u32 {
+    dt.hour() * 3_600 + dt.minute() * 60 + dt.second()
+}
+
+fn utc_second_of_week(day: DayOfWeek, dt: DateTime<Utc>) -> u32 {
+    day.index_from_sunday() * 86_400 + utc_second_of_day(dt)
+}
+
+fn parse_moment_value(val: &Value, field: &str) -> Result<DateTime<Utc>, RuleError> {
+    if let Some(s) = val.as_str() {
+        return DateTime::parse_from_rfc3339(s)
+            .map(|dt| dt.with_timezone(&Utc))
+            .map_err(|_| RuleError::Validation(format!("{field} must be an ISO-8601 DateTime")));
+    }
+    if let Some(obj) = val.as_object() {
+        if obj.get("_type").and_then(Value::as_str) == Some("DateTime") {
+            if let Some(s) = obj.get("value").and_then(Value::as_str) {
+                return DateTime::parse_from_rfc3339(s)
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .map_err(|_| {
+                        RuleError::Validation(format!("{field} must be an ISO-8601 DateTime"))
+                    });
+            }
+        }
+    }
+    Err(RuleError::Validation(format!(
+        "{field} must be an ISO-8601 DateTime or DateTime wrapper"
+    )))
+}
+
+impl RestrictionTimes {
+    /// Serialize for API responses (includes both `restrictionType` and legacy `restictionType`).
+    pub fn to_api_json(&self) -> Value {
+        let mut inner = Map::new();
+        inner.insert(
+            RESTRICTION_TYPE_KEY.to_owned(),
+            Value::String(self.restriction_type.as_str().to_owned()),
+        );
+        inner.insert(
+            LEGACY_RESTRICTION_TYPE_KEY.to_owned(),
+            Value::String(self.restriction_type.as_str().to_owned()),
+        );
+        inner.insert(
+            "dayRestrictionTimes".to_owned(),
+            match &self.day_restriction_times {
+                Some(w) => json!({
+                    "startTime": w.start_time.to_rfc3339(),
+                    "endTime": w.end_time.to_rfc3339(),
+                }),
+                None => Value::Null,
+            },
+        );
+        inner.insert(
+            "weeklyRestrictionTimes".to_owned(),
+            Value::Array(
+                self.weekly_restriction_times
+                    .iter()
+                    .map(|w| {
+                        json!({
+                            "startDay": format!("{:?}", w.start_day),
+                            "endDay": format!("{:?}", w.end_day),
+                            "startTime": w.start_time.to_rfc3339(),
+                            "endTime": w.end_time.to_rfc3339(),
+                        })
+                    })
+                    .collect(),
+            ),
+        );
+        json!({
+            "_type": "RestrictionTimes",
+            "value": Value::Object(inner),
+        })
+    }
+
+    /// Serialize for database storage (canonical `restrictionType` key alone).
+    pub fn to_database_json(&self) -> Value {
+        let mut api = self.to_api_json();
+        if let Some(val) = api.get_mut("value").and_then(Value::as_object_mut) {
+            val.remove(LEGACY_RESTRICTION_TYPE_KEY);
+        }
+        api
+    }
+
+    /// Parse and strictly validate a written `RestrictionTimes` JSON payload,
+    /// accepting both `restrictionType` and legacy `restictionType`.
+    pub fn from_written_json(
+        raw: &Value,
+        current_type: Option<RestrictionType>,
+    ) -> Result<Self, RuleError> {
+        let obj = raw.as_object().ok_or_else(|| {
+            RuleError::Validation("restrictionTimes must be a JSON object".to_owned())
+        })?;
+        // Support both wrapped `{"_type": "RestrictionTimes", "value": {...}}` and unwrapped value objects.
+        let value_obj = if obj.get("_type").and_then(Value::as_str) == Some("RestrictionTimes") {
+            obj.get("value").and_then(Value::as_object).ok_or_else(|| {
+                RuleError::Validation("restrictionTimes.value must be an object".to_owned())
+            })?
+        } else {
+            obj
+        };
+
+        let named_raw = value_obj.get(RESTRICTION_TYPE_KEY).filter(|v| !v.is_null());
+        let legacy_raw = value_obj
+            .get(LEGACY_RESTRICTION_TYPE_KEY)
+            .filter(|v| !v.is_null());
+
+        if named_raw.is_none() && legacy_raw.is_none() {
+            return Err(RuleError::Validation(format!(
+                "restrictionTimes.value.{RESTRICTION_TYPE_KEY} is missing"
+            )));
+        }
+
+        let named =
+            match named_raw {
+                Some(v) => Some(v.as_str().and_then(RestrictionType::parse_str).ok_or_else(
+                    || {
+                        RuleError::Validation(format!(
+                            "restrictionTimes.value.{RESTRICTION_TYPE_KEY} has an unsupported value"
+                        ))
+                    },
+                )?),
+                None => None,
+            };
+
+        let legacy = match legacy_raw {
+            Some(v) => Some(
+                v.as_str()
+                    .and_then(RestrictionType::parse_str)
+                    .ok_or_else(|| {
+                        RuleError::Validation(format!(
+                            "restrictionTimes.value.{LEGACY_RESTRICTION_TYPE_KEY} has an unsupported value"
+                        ))
+                    })?,
+            ),
+            None => None,
+        };
+
+        let resolved_type = match (named, legacy) {
+            (Some(n), Some(l)) if n != l => {
+                if current_type == Some(l) {
+                    n
+                } else if current_type == Some(n) {
+                    l
+                } else {
+                    return Err(RuleError::Validation(format!(
+                        "restrictionTimes names conflicting types: {RESTRICTION_TYPE_KEY}={} and {LEGACY_RESTRICTION_TYPE_KEY}={}",
+                        n.as_str(),
+                        l.as_str()
+                    )));
+                }
+            }
+            (Some(n), _) => n,
+            (None, Some(l)) => l,
+            (None, None) => {
+                return Err(RuleError::Validation(
+                    "restrictionTimes has no restriction type".to_owned(),
+                ));
+            }
+        };
+
+        let mut day_restriction_times = None;
+        let mut weekly_restriction_times = Vec::new();
+
+        match resolved_type {
+            RestrictionType::None => {}
+            RestrictionType::Daily => {
+                let day = value_obj
+                    .get("dayRestrictionTimes")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| {
+                        RuleError::Validation(
+                            "Daily restriction requires dayRestrictionTimes".to_owned(),
+                        )
+                    })?;
+                let start = parse_moment_value(
+                    day.get("startTime").unwrap_or(&Value::Null),
+                    "dayRestrictionTimes.startTime",
+                )?;
+                let end = parse_moment_value(
+                    day.get("endTime").unwrap_or(&Value::Null),
+                    "dayRestrictionTimes.endTime",
+                )?;
+                if utc_second_of_day(start) == utc_second_of_day(end) {
+                    return Err(RuleError::Validation(
+                        "Daily restriction startTime and endTime cannot be identical".to_owned(),
+                    ));
+                }
+                day_restriction_times = Some(DailyRestrictionWindow {
+                    start_time: start,
+                    end_time: end,
+                });
+            }
+            RestrictionType::Weekly => {
+                let arr = value_obj
+                    .get("weeklyRestrictionTimes")
+                    .and_then(Value::as_array)
+                    .filter(|a| !a.is_empty())
+                    .ok_or_else(|| {
+                        RuleError::Validation(
+                            "Weekly restriction requires non-empty weeklyRestrictionTimes"
+                                .to_owned(),
+                        )
+                    })?;
+                for (idx, item) in arr.iter().enumerate() {
+                    let w = item.as_object().ok_or_else(|| {
+                        RuleError::Validation(format!(
+                            "weeklyRestrictionTimes[{idx}] must be an object"
+                        ))
+                    })?;
+                    let start_day = w
+                        .get("startDay")
+                        .and_then(Value::as_str)
+                        .and_then(DayOfWeek::parse_str)
+                        .ok_or_else(|| {
+                            RuleError::Validation(format!(
+                                "weeklyRestrictionTimes[{idx}].startDay is invalid"
+                            ))
+                        })?;
+                    let end_day = w
+                        .get("endDay")
+                        .and_then(Value::as_str)
+                        .and_then(DayOfWeek::parse_str)
+                        .ok_or_else(|| {
+                            RuleError::Validation(format!(
+                                "weeklyRestrictionTimes[{idx}].endDay is invalid"
+                            ))
+                        })?;
+                    let start_time = parse_moment_value(
+                        w.get("startTime").unwrap_or(&Value::Null),
+                        &format!("weeklyRestrictionTimes[{idx}].startTime"),
+                    )?;
+                    let end_time = parse_moment_value(
+                        w.get("endTime").unwrap_or(&Value::Null),
+                        &format!("weeklyRestrictionTimes[{idx}].endTime"),
+                    )?;
+                    if utc_second_of_week(start_day, start_time)
+                        == utc_second_of_week(end_day, end_time)
+                    {
+                        return Err(RuleError::Validation(format!(
+                            "weeklyRestrictionTimes[{idx}] has zero duration"
+                        )));
+                    }
+                    weekly_restriction_times.push(WeeklyRestrictionWindow {
+                        start_day,
+                        end_day,
+                        start_time,
+                        end_time,
+                    });
+                }
+            }
+        }
+
+        Ok(Self {
+            restriction_type: resolved_type,
+            day_restriction_times,
+            weekly_restriction_times,
+        })
+    }
+
+    /// Check whether `timestamp` (UTC) falls inside the configured restriction window.
+    /// Handles both normal and overnight/week-wrapping intervals cleanly.
+    pub fn is_within(&self, timestamp: DateTime<Utc>) -> bool {
+        match self.restriction_type {
+            RestrictionType::None => true,
+            RestrictionType::Daily => {
+                let Some(window) = &self.day_restriction_times else {
+                    return false;
+                };
+                let now_sec = utc_second_of_day(timestamp);
+                let start_sec = utc_second_of_day(window.start_time);
+                let end_sec = utc_second_of_day(window.end_time);
+                if start_sec < end_sec {
+                    now_sec >= start_sec && now_sec < end_sec
+                } else {
+                    // Overnight window (e.g. 22:00 -> 06:00).
+                    now_sec >= start_sec || now_sec < end_sec
+                }
+            }
+            RestrictionType::Weekly => {
+                let now_day = DayOfWeek::from_chrono(timestamp.weekday());
+                let now_sec = utc_second_of_week(now_day, timestamp);
+                self.weekly_restriction_times.iter().any(|w| {
+                    let start_sec = utc_second_of_week(w.start_day, w.start_time);
+                    let end_sec = utc_second_of_week(w.end_day, w.end_time);
+                    if start_sec < end_sec {
+                        now_sec >= start_sec && now_sec < end_sec
+                    } else {
+                        // Week-wrapping window (e.g. Friday 18:00 -> Monday 08:00).
+                        now_sec >= start_sec || now_sec < end_sec
+                    }
+                })
+            }
+        }
+    }
+}
+
+// ============================================================================
+// WorkspaceNotificationRuleEngine
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum WorkspacePlatform {
+    Slack,
+    MicrosoftTeams,
+    Mattermost,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WorkspaceResourceType {
+    Incident,
+    Alert,
+    Monitor,
+    ScheduledMaintenance,
+    OnCallDutyPolicy,
+    AlertEpisode,
+    IncidentEpisode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WorkspaceEventKind {
+    Created,
+    StateChanged,
+    NotePosted,
+    SeverityChanged,
+    Resolved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FilterMatchMode {
+    All,
+    Any,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConditionType {
+    EqualTo,
+    NotEqualTo,
+    GreaterThan,
+    LessThan,
+    GreaterThanOrEqualTo,
+    LessThanOrEqualTo,
+    Contains,
+    ContainsAny,
+    ContainsAll,
+    NotContains,
+    StartsWith,
+    EndsWith,
+    IsEmpty,
+    IsNotEmpty,
+    True,
+    False,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ConditionField {
+    Title,
+    Description,
+    SeverityId,
+    StateId,
+    LabelIds,
+    MonitorIds,
+    OnCallPolicyIds,
+    IsPrivate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleCondition {
+    pub field: ConditionField,
+    pub condition: ConditionType,
+    pub values: Vec<String>,
+}
+
+/// Event context against which workspace notification rules are evaluated.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceEventContext {
+    pub project_id: String,
+    pub resource_type: WorkspaceResourceType,
+    pub resource_id: String,
+    pub event_kind: WorkspaceEventKind,
+    pub occurred_at: DateTime<Utc>,
+    pub title: String,
+    pub description: String,
+    pub severity_id: Option<String>,
+    pub state_id: Option<String>,
+    pub label_ids: Vec<String>,
+    pub monitor_ids: Vec<String>,
+    pub on_call_policy_ids: Vec<String>,
+    pub is_private: bool,
+    /// Existing channel -> thread root message ID for threading updates.
+    pub existing_threads: HashMap<(WorkspacePlatform, String), String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceNotificationRule {
+    pub id: String,
+    pub project_id: String,
+    pub platform: WorkspacePlatform,
+    pub resource_type: WorkspaceResourceType,
+    pub enabled_events: Vec<WorkspaceEventKind>,
+    pub match_mode: FilterMatchMode,
+    pub conditions: Vec<RuleCondition>,
+    pub target_channel_ids: Vec<String>,
+    pub create_new_channel: bool,
+    pub new_channel_prefix: Option<String>,
+    pub post_updates_in_thread: bool,
+    /// Optional quiet/working-hours restriction (when set, rule fires only inside the window).
+    pub restriction_times: Option<RestrictionTimesJson>,
+}
+
+/// Serializable wrapper for optional `RestrictionTimes` on a rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestrictionTimesJson(pub Value);
+
+/// Single planned workspace fan-out action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedWorkspaceAction {
+    pub platform: WorkspacePlatform,
+    pub channel_id: Option<String>,
+    pub create_channel_name: Option<String>,
+    pub thread_ts: Option<String>,
+    pub matched_rule_ids: Vec<String>,
+}
+
+/// Evaluate a single condition matching OneUptime's `doesConditionMatch` semantics.
+pub fn does_condition_match(
+    record_values: &[String],
+    condition: ConditionType,
+    filter_values: &[String],
+) -> bool {
+    let parse_f64 = |s: &str| -> Option<f64> {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        trimmed.parse::<f64>().ok().filter(|n| n.is_finite())
+    };
+
+    let compare_pair = |val: &str,
+                        fval: &str,
+                        by_num: fn(f64, f64) -> bool,
+                        by_str: fn(&str, &str) -> bool|
+     -> bool {
+        if let (Some(a), Some(b)) = (parse_f64(val), parse_f64(fval)) {
+            by_num(a, b)
+        } else {
+            by_str(val, fval)
+        }
+    };
+
+    let every_pair = |by_num: fn(f64, f64) -> bool, by_str: fn(&str, &str) -> bool| -> bool {
+        if record_values.is_empty() || filter_values.is_empty() {
+            return false;
+        }
+        record_values.iter().all(|v| {
+            filter_values
+                .iter()
+                .all(|fv| compare_pair(v, fv, by_num, by_str))
+        })
+    };
+
+    let some_pair = |pred: fn(&str, &str) -> bool| -> bool {
+        record_values
+            .iter()
+            .any(|v| filter_values.iter().any(|fv| pred(v, fv)))
+    };
+
+    match condition {
+        ConditionType::EqualTo => every_pair(|a, b| (a - b).abs() == 0.0, |a, b| a == b),
+        ConditionType::NotEqualTo => {
+            if record_values.is_empty() {
+                return true;
+            }
+            !record_values
+                .iter()
+                .all(|v| filter_values.iter().any(|fv| fv == v))
+        }
+        ConditionType::GreaterThan => every_pair(|a, b| a > b, |a, b| a > b),
+        ConditionType::LessThan => every_pair(|a, b| a < b, |a, b| a < b),
+        ConditionType::GreaterThanOrEqualTo => every_pair(|a, b| a >= b, |a, b| a >= b),
+        ConditionType::LessThanOrEqualTo => every_pair(|a, b| a <= b, |a, b| a <= b),
+        ConditionType::Contains | ConditionType::ContainsAny => some_pair(|v, fv| v.contains(fv)),
+        ConditionType::NotContains => !some_pair(|v, fv| v.contains(fv)),
+        ConditionType::ContainsAll => {
+            !filter_values.is_empty()
+                && filter_values
+                    .iter()
+                    .all(|fv| record_values.iter().any(|v| v.contains(fv)))
+        }
+        ConditionType::StartsWith => some_pair(|v, fv| v.starts_with(fv)),
+        ConditionType::EndsWith => some_pair(|v, fv| v.ends_with(fv)),
+        ConditionType::IsEmpty => {
+            record_values.is_empty() || record_values.iter().all(|v| v.is_empty())
+        }
+        ConditionType::IsNotEmpty => record_values.iter().any(|v| !v.is_empty()),
+        ConditionType::True => record_values.iter().any(|v| v == "true"),
+        ConditionType::False => record_values.iter().any(|v| v == "false"),
+    }
+}
+
+fn extract_field_values(ctx: &WorkspaceEventContext, field: ConditionField) -> Vec<String> {
+    match field {
+        ConditionField::Title => vec![ctx.title.clone()],
+        ConditionField::Description => vec![ctx.description.clone()],
+        ConditionField::SeverityId => ctx.severity_id.iter().cloned().collect(),
+        ConditionField::StateId => ctx.state_id.iter().cloned().collect(),
+        ConditionField::LabelIds => ctx.label_ids.clone(),
+        ConditionField::MonitorIds => ctx.monitor_ids.clone(),
+        ConditionField::OnCallPolicyIds => ctx.on_call_policy_ids.clone(),
+        ConditionField::IsPrivate => vec![if ctx.is_private { "true" } else { "false" }.to_owned()],
+    }
+}
+
+/// Engine evaluating `WorkspaceNotificationRule` matching, `RestrictionTimes` quiet/working hours,
+/// channel fan-out deduplication, and reply threading.
+#[derive(Debug, Default)]
+pub struct WorkspaceNotificationRuleEngine;
+
+impl WorkspaceNotificationRuleEngine {
+    /// Check whether `rule` matches `ctx` (project, resource type, event kind, restriction hours, conditions).
+    pub fn matches_rule(
+        rule: &WorkspaceNotificationRule,
+        ctx: &WorkspaceEventContext,
+    ) -> Result<bool, RuleError> {
+        if rule.project_id != ctx.project_id || rule.resource_type != ctx.resource_type {
+            return Ok(false);
+        }
+        if !rule.enabled_events.contains(&ctx.event_kind) {
+            return Ok(false);
+        }
+        if let Some(rt_json) = &rule.restriction_times {
+            let rt = RestrictionTimes::from_written_json(&rt_json.0, None)?;
+            if !rt.is_within(ctx.occurred_at) {
+                return Ok(false);
+            }
+        }
+        if rule.conditions.is_empty() {
+            return Ok(true);
+        }
+
+        let eval = |cond: &RuleCondition| -> bool {
+            let actual = extract_field_values(ctx, cond.field);
+            does_condition_match(&actual, cond.condition, &cond.values)
+        };
+
+        let matched = match rule.match_mode {
+            FilterMatchMode::All => rule.conditions.iter().all(eval),
+            FilterMatchMode::Any => rule.conditions.iter().any(eval),
+        };
+        Ok(matched)
+    }
+
+    /// Plan deduplicated channel deliveries & threading across all matching workspace rules.
+    pub fn plan_actions(
+        rules: &[WorkspaceNotificationRule],
+        ctx: &WorkspaceEventContext,
+    ) -> Result<Vec<PlannedWorkspaceAction>, RuleError> {
+        // Deduplicate existing channels per (platform, channel_id) preserving deterministic order.
+        let mut channel_rules: BTreeMap<(u8, WorkspacePlatform, String), (bool, Vec<String>)> =
+            BTreeMap::new();
+        let mut create_channels: BTreeSet<(u8, WorkspacePlatform, String)> = BTreeSet::new();
+        let mut create_channel_rules: HashMap<(WorkspacePlatform, String), Vec<String>> =
+            HashMap::new();
+
+        let platform_ord = |p: WorkspacePlatform| -> u8 {
+            match p {
+                WorkspacePlatform::Slack => 0,
+                WorkspacePlatform::MicrosoftTeams => 1,
+                WorkspacePlatform::Mattermost => 2,
+            }
+        };
+
+        for rule in rules {
+            if !Self::matches_rule(rule, ctx)? {
+                continue;
+            }
+            for channel_id in &rule.target_channel_ids {
+                let entry = channel_rules
+                    .entry((
+                        platform_ord(rule.platform),
+                        rule.platform,
+                        channel_id.clone(),
+                    ))
+                    .or_insert_with(|| (false, Vec::new()));
+                entry.0 |= rule.post_updates_in_thread;
+                entry.1.push(rule.id.clone());
+            }
+            if rule.create_new_channel && ctx.event_kind == WorkspaceEventKind::Created {
+                let prefix = rule
+                    .new_channel_prefix
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("oneuptime");
+                let slug = format!(
+                    "{}-{}",
+                    prefix.to_ascii_lowercase(),
+                    ctx.resource_id.to_ascii_lowercase()
+                );
+                create_channels.insert((platform_ord(rule.platform), rule.platform, slug.clone()));
+                create_channel_rules
+                    .entry((rule.platform, slug))
+                    .or_default()
+                    .push(rule.id.clone());
+            }
+        }
+
+        let mut actions = Vec::new();
+        for ((_, platform, channel_id), (wants_thread, rule_ids)) in channel_rules {
+            let thread_ts = if wants_thread && ctx.event_kind != WorkspaceEventKind::Created {
+                ctx.existing_threads
+                    .get(&(platform, channel_id.clone()))
+                    .cloned()
+            } else {
+                None
+            };
+            actions.push(PlannedWorkspaceAction {
+                platform,
+                channel_id: Some(channel_id),
+                create_channel_name: None,
+                thread_ts,
+                matched_rule_ids: rule_ids,
+            });
+        }
+
+        for (_, platform, name) in create_channels {
+            let matched_rule_ids = create_channel_rules
+                .remove(&(platform, name.clone()))
+                .unwrap_or_default();
+            actions.push(PlannedWorkspaceAction {
+                platform,
+                channel_id: None,
+                create_channel_name: Some(name),
+                thread_ts: None,
+                matched_rule_ids,
+            });
+        }
+
+        Ok(actions)
+    }
+}

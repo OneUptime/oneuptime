@@ -1,0 +1,1144 @@
+//! Microsoft Teams (`ou-teams` module): exact 4-cloud table, strict
+//! `MicrosoftTeamsServiceUrl` SSRF boundary, Azure Bot Service OpenID/JWKS RS256
+//! verifier (24h cache + 1h single-flight refresh), single-tenant Bot & Graph
+//! token exchange (`<= 300s` refresh buffer, `@odata.nextLink` host check),
+//! Adaptive Card v1.5 with `[40 KiB, 20 KiB, 0]` UTF-16 retry ladder, and
+//! allowlisted Incoming Webhook `MessageCard` sender (`24 KiB` budget).
+
+use aws_lc_rs::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use ou_markdown::{
+    is_teams_inline_image_supported, ChatInlineImages, ChatMarkdownPiece,
+    MicrosoftTeamsMessageSize, MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES,
+    MICROSOFT_TEAMS_INCOMING_WEBHOOK_BUDGET_IN_BYTES, TEAMS_MAX_IMAGES_PER_CARD,
+    TEAMS_MAX_IMAGE_BYTES_PER_CARD,
+};
+use parking_lot::Mutex;
+use reqwest::{redirect, Client};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use thiserror::Error;
+use url::Url;
+
+/// Clock skew tolerance for Azure Bot Service JWT validation (`±300s`).
+pub const BOT_JWT_CLOCK_TOLERANCE_SECS: i64 = 300;
+/// Proactive token refresh buffer (`300s` before expiry).
+pub const TOKEN_REFRESH_BUFFER_SECS: u64 = 300;
+/// JWKS normal cache lifetime (`24h`).
+pub const JWKS_CACHE_TTL: Duration = Duration::from_secs(24 * 3_600);
+/// Minimum interval between forced unknown-`kid` JWKS refreshes (`1h`).
+pub const JWKS_UNKNOWN_KID_REFRESH_COOLDOWN: Duration = Duration::from_secs(3_600);
+
+const TEAMS_INCOMING_WEBHOOK_DOMAINS: &[&str] = &[
+    "office.com",
+    "office365.com",
+    "logic.azure.com",
+    "environment.api.powerplatform.com",
+];
+
+/// Errors returned by the Microsoft Teams subsystem.
+#[derive(Debug, Error)]
+pub enum TeamsError {
+    /// Invalid `MICROSOFT_TEAMS_CLOUD` name — never silently falls back to commercial.
+    #[error(
+        "invalid MICROSOFT_TEAMS_CLOUD value '{0}': expected commercial, gcc, gcc-high, or dod"
+    )]
+    InvalidCloud(String),
+    /// Stored or presented Bot Framework `serviceUrl` is not a trusted Microsoft Teams host.
+    #[error("untrusted Microsoft Teams serviceUrl '{0}'")]
+    UntrustedServiceUrl(String),
+    /// Incoming webhook URL failed allowlist validation.
+    #[error("untrusted Microsoft Teams incoming webhook URL '{0}'")]
+    UntrustedWebhookUrl(String),
+    /// `@odata.nextLink` pointed outside Microsoft Graph hosts.
+    #[error("untrusted Microsoft Graph nextLink '{0}'")]
+    UntrustedGraphNextLink(String),
+    /// Inbound Azure Bot Service JWT authentication failed.
+    #[error("Bot Framework JWT verification failed: {0}")]
+    InvalidBotToken(String),
+    /// Bot / Graph OAuth2 token acquisition failed.
+    #[error("Microsoft Entra ID token exchange failed: {0}")]
+    TokenExchange(String),
+    /// Teams HTTP API returned an error status.
+    #[error("Microsoft Teams API returned HTTP {status_code}: {message}")]
+    Api {
+        /// HTTP status code.
+        status_code: u16,
+        /// Optional Bot Framework error code (e.g. `MessageSizeTooBig`).
+        code: Option<String>,
+        /// Response body / message.
+        message: String,
+    },
+    /// Transport error.
+    #[error("Microsoft Teams HTTP transport error: {0}")]
+    Transport(String),
+}
+
+impl TeamsError {
+    /// Returns `true` when Teams rejected a message as too large (HTTP 413 or `MessageSizeTooBig`).
+    pub fn is_message_too_large(&self) -> bool {
+        match self {
+            Self::Api {
+                status_code: 413, ..
+            } => true,
+            Self::Api { code: Some(c), .. } if c == "MessageSizeTooBig" => true,
+            _ => false,
+        }
+    }
+
+    /// Returns `true` when Teams may have refused a card due to inline images (HTTP 400 or 413).
+    pub fn may_be_refused_for_images(&self) -> bool {
+        self.is_message_too_large()
+            || matches!(
+                self,
+                Self::Api {
+                    status_code: 400,
+                    ..
+                }
+            )
+    }
+}
+
+// ============================================================================
+// 1. Exact 4-Cloud Table (`commercial`, `gcc`, `gcc-high`, `dod`)
+// ============================================================================
+
+/// The four Microsoft 365 / Teams sovereign clouds supported by OneUptime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MicrosoftTeamsCloud {
+    /// Commercial / Worldwide public cloud.
+    Commercial,
+    /// US Government Community Cloud (Moderate).
+    Gcc,
+    /// US Government Community Cloud High (Azure Government).
+    GccHigh,
+    /// US Department of Defense (Azure Government).
+    DoD,
+}
+
+/// Host origins and Bot Framework endpoints for one [`MicrosoftTeamsCloud`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MicrosoftTeamsCloudHosts {
+    /// Cloud identifier.
+    pub cloud: MicrosoftTeamsCloud,
+    /// Display name.
+    pub title: &'static str,
+    /// Microsoft Entra ID sign-in origin.
+    pub sign_in_origin: &'static str,
+    /// Microsoft Graph API origin.
+    pub graph_origin: &'static str,
+    /// Bot Framework Azure Government channel service (`None` for Commercial/GCC).
+    pub bot_channel_service: Option<&'static str>,
+    /// Default Bot Framework Teams service URL.
+    pub default_service_url: &'static str,
+    /// Microsoft Teams web origin.
+    pub teams_web_origin: &'static str,
+    /// Azure portal origin.
+    pub azure_portal_origin: &'static str,
+    /// Expected `iss` claim on inbound Bot Framework channel tokens.
+    pub bot_token_issuer: &'static str,
+    /// OpenID configuration URL publishing Bot Framework signing JWKS.
+    pub bot_openid_metadata_url: &'static str,
+    /// OAuth2 scope for outbound Bot Framework token exchange.
+    pub bot_oauth_scope: &'static str,
+}
+
+const COMMERCIAL_HOSTS: MicrosoftTeamsCloudHosts = MicrosoftTeamsCloudHosts {
+    cloud: MicrosoftTeamsCloud::Commercial,
+    title: "Commercial",
+    sign_in_origin: "https://login.microsoftonline.com",
+    graph_origin: "https://graph.microsoft.com",
+    bot_channel_service: None,
+    default_service_url: "https://smba.trafficmanager.net/teams/",
+    teams_web_origin: "https://teams.microsoft.com",
+    azure_portal_origin: "https://portal.azure.com",
+    bot_token_issuer: "https://api.botframework.com",
+    bot_openid_metadata_url: "https://login.botframework.com/v1/.well-known/openidconfiguration",
+    bot_oauth_scope: "https://api.botframework.com/.default",
+};
+
+const GCC_HOSTS: MicrosoftTeamsCloudHosts = MicrosoftTeamsCloudHosts {
+    cloud: MicrosoftTeamsCloud::Gcc,
+    title: "GCC",
+    sign_in_origin: "https://login.microsoftonline.com",
+    graph_origin: "https://graph.microsoft.com",
+    bot_channel_service: None,
+    default_service_url: "https://smba.infra.gcc.teams.microsoft.com/teams",
+    teams_web_origin: "https://teams.microsoft.com",
+    azure_portal_origin: "https://portal.azure.com",
+    bot_token_issuer: "https://api.botframework.com",
+    bot_openid_metadata_url: "https://login.botframework.com/v1/.well-known/openidconfiguration",
+    bot_oauth_scope: "https://api.botframework.com/.default",
+};
+
+const GCC_HIGH_HOSTS: MicrosoftTeamsCloudHosts = MicrosoftTeamsCloudHosts {
+    cloud: MicrosoftTeamsCloud::GccHigh,
+    title: "GCC High",
+    sign_in_origin: "https://login.microsoftonline.us",
+    graph_origin: "https://graph.microsoft.us",
+    bot_channel_service: Some("https://botframework.azure.us"),
+    default_service_url: "https://smba.infra.gov.teams.microsoft.us/teams",
+    teams_web_origin: "https://gov.teams.microsoft.us",
+    azure_portal_origin: "https://portal.azure.us",
+    bot_token_issuer: "https://api.botframework.us",
+    bot_openid_metadata_url:
+        "https://login.botframework.azure.us/v1/.well-known/openidconfiguration",
+    bot_oauth_scope: "https://api.botframework.us/.default",
+};
+
+const DOD_HOSTS: MicrosoftTeamsCloudHosts = MicrosoftTeamsCloudHosts {
+    cloud: MicrosoftTeamsCloud::DoD,
+    title: "DoD",
+    sign_in_origin: "https://login.microsoftonline.us",
+    graph_origin: "https://dod-graph.microsoft.us",
+    bot_channel_service: Some("https://botframework.azure.us"),
+    default_service_url: "https://smba.infra.dod.teams.microsoft.us/teams",
+    teams_web_origin: "https://dod.teams.microsoft.us",
+    azure_portal_origin: "https://portal.azure.us",
+    bot_token_issuer: "https://api.botframework.us",
+    bot_openid_metadata_url:
+        "https://login.botframework.azure.us/v1/.well-known/openidconfiguration",
+    bot_oauth_scope: "https://api.botframework.us/.default",
+};
+
+/// All 4 cloud host records in canonical order.
+pub const MICROSOFT_TEAMS_CLOUD_TABLE: [MicrosoftTeamsCloudHosts; 4] =
+    [COMMERCIAL_HOSTS, GCC_HOSTS, GCC_HIGH_HOSTS, DOD_HOSTS];
+
+impl MicrosoftTeamsCloud {
+    /// Parses `MICROSOFT_TEAMS_CLOUD`. Empty / `None` defaults to `Commercial`.
+    /// Any unknown string returns `Err(TeamsError::InvalidCloud)` — NEVER falls back silently!
+    pub fn parse(value: Option<&str>) -> Result<Self, TeamsError> {
+        let Some(raw) = value else {
+            return Ok(Self::Commercial);
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(Self::Commercial);
+        }
+        let normalized: String = trimmed
+            .chars()
+            .filter(|c| !matches!(c, ' ' | '-' | '_'))
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        match normalized.as_str() {
+            "commercial" | "global" | "worldwide" | "public" => Ok(Self::Commercial),
+            "gcc" | "gccmoderate" => Ok(Self::Gcc),
+            "gcchigh" | "gcch" => Ok(Self::GccHigh),
+            "dod" | "gccdod" => Ok(Self::DoD),
+            _ => Err(TeamsError::InvalidCloud(trimmed.to_owned())),
+        }
+    }
+
+    /// Returns the exact host table entry for this cloud.
+    pub const fn hosts(self) -> MicrosoftTeamsCloudHosts {
+        match self {
+            Self::Commercial => COMMERCIAL_HOSTS,
+            Self::Gcc => GCC_HOSTS,
+            Self::GccHigh => GCC_HIGH_HOSTS,
+            Self::DoD => DOD_HOSTS,
+        }
+    }
+
+    /// Returns `true` when `host` is a Microsoft Graph host in any supported cloud.
+    pub fn is_graph_host(host: &str) -> bool {
+        let bare = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        matches!(
+            bare.as_str(),
+            "graph.microsoft.com" | "graph.microsoft.us" | "dod-graph.microsoft.us"
+        )
+    }
+}
+
+// ============================================================================
+// 2. MicrosoftTeamsServiceUrl SSRF Boundary & Graph `@odata.nextLink` Guard
+// ============================================================================
+
+/// Strict SSRF guard for Bot Framework proactive `serviceUrl` endpoints.
+#[derive(Debug)]
+pub struct MicrosoftTeamsServiceUrl;
+
+impl MicrosoftTeamsServiceUrl {
+    /// Returns `true` ONLY when `service_url` uses `https://`, has NO custom port
+    /// and NO embedded credentials, and targets exact `smba.trafficmanager.net` OR
+    /// a subdomain of `.teams.microsoft.com`, `.teams.microsoft.us`, or `.botapi.skype.com`.
+    pub fn is_trusted(service_url: &str) -> bool {
+        let trimmed = service_url.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let Ok(parsed) = Url::parse(trimmed) else {
+            return false;
+        };
+        if parsed.scheme() != "https"
+            || parsed.port().is_some()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return false;
+        }
+        let Some(host) = parsed.host_str() else {
+            return false;
+        };
+        let lower = host.to_ascii_lowercase();
+        if lower == "smba.trafficmanager.net" {
+            return true;
+        }
+        lower.ends_with(".teams.microsoft.com")
+            || lower.ends_with(".teams.microsoft.us")
+            || lower.ends_with(".botapi.skype.com")
+    }
+
+    /// Resolves a stored `serviceUrl`: returns the cloud's default when absent, or
+    /// refuses with [`TeamsError::UntrustedServiceUrl`] if stored value is untrusted.
+    pub fn resolve(
+        stored_url: Option<&str>,
+        cloud: MicrosoftTeamsCloud,
+    ) -> Result<String, TeamsError> {
+        match stored_url.map(str::trim).filter(|s| !s.is_empty()) {
+            None => Ok(cloud.hosts().default_service_url.to_owned()),
+            Some(url) if Self::is_trusted(url) => Ok(url.to_owned()),
+            Some(bad) => Err(TeamsError::UntrustedServiceUrl(bad.to_owned())),
+        }
+    }
+}
+
+/// Validates that a Microsoft Graph `@odata.nextLink` URL stays on a trusted
+/// Microsoft Graph host over HTTPS with no custom port or credentials.
+pub fn validate_graph_next_link(next_link: &str) -> Result<Url, TeamsError> {
+    let parsed = Url::parse(next_link.trim())
+        .map_err(|_| TeamsError::UntrustedGraphNextLink(next_link.to_owned()))?;
+    if parsed.scheme() != "https"
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !parsed
+            .host_str()
+            .is_some_and(MicrosoftTeamsCloud::is_graph_host)
+    {
+        return Err(TeamsError::UntrustedGraphNextLink(next_link.to_owned()));
+    }
+    Ok(parsed)
+}
+
+/// Validates a Microsoft Teams Incoming Webhook URL against Microsoft's allowlisted domains:
+/// `office.com`, `office365.com`, `logic.azure.com`, `environment.api.powerplatform.com`.
+pub fn is_valid_teams_incoming_webhook_url(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    TEAMS_INCOMING_WEBHOOK_DOMAINS
+        .iter()
+        .any(|d| lower == *d || lower.ends_with(&format!(".{d}")))
+}
+
+// ============================================================================
+// 3. Azure Bot Service OpenID / JWKS RS256 Verifier (24h Cache + 1h Single-Flight Refresh)
+// ============================================================================
+
+/// Single RSA signing key parsed from Azure Bot Framework JWKS.
+#[derive(Debug, Clone)]
+pub struct BotJwkKey {
+    /// Key identifier (`kid`).
+    pub kid: String,
+    /// Raw big-endian RSA modulus (`n`).
+    pub n: Vec<u8>,
+    /// Raw big-endian RSA public exponent (`e`).
+    pub e: Vec<u8>,
+    /// Channel endorsements published in JWKS (e.g. `["msteams"]`).
+    pub endorsements: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedJwks {
+    keys: HashMap<String, BotJwkKey>,
+    fetched_at: Instant,
+}
+
+/// Verified claims extracted from an inbound Bot Framework Bearer JWT.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedBotClaims {
+    /// Audience (`aud`, matches configured app client ID).
+    pub audience: String,
+    /// Issuer (`iss`, Bot Framework cloud issuer).
+    pub issuer: String,
+    /// Optional `serviceurl` claim validated against [`MicrosoftTeamsServiceUrl::is_trusted`].
+    pub service_url: Option<String>,
+}
+
+/// Azure Bot Service OpenID / JWKS JWT verifier with 24h cache and 1h rate-limited
+/// single-flight refresh on unknown `kid`.
+#[derive(Debug, Clone)]
+pub struct BotFrameworkTokenVerifier {
+    /// Configured Teams cloud.
+    pub cloud: MicrosoftTeamsCloud,
+    /// Expected Microsoft App ID (`aud`).
+    pub expected_app_id: String,
+    /// OpenID metadata endpoint URL (defaults to cloud's official OpenID URL; overridable for mock tests).
+    pub openid_metadata_url: String,
+    /// Whether `serviceurl` claim (when present) must satisfy [`MicrosoftTeamsServiceUrl::is_trusted`].
+    pub enforce_trusted_service_url: bool,
+    client: Client,
+    cache: Arc<Mutex<Option<CachedJwks>>>,
+    last_unknown_refresh: Arc<Mutex<Option<Instant>>>,
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl BotFrameworkTokenVerifier {
+    /// Creates a verifier for `cloud` and `expected_app_id`.
+    pub fn new(
+        cloud: MicrosoftTeamsCloud,
+        expected_app_id: impl Into<String>,
+        openid_metadata_url: Option<String>,
+    ) -> Self {
+        let client = Client::builder()
+            .redirect(redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        Self {
+            cloud,
+            expected_app_id: expected_app_id.into(),
+            openid_metadata_url: openid_metadata_url
+                .unwrap_or_else(|| cloud.hosts().bot_openid_metadata_url.to_owned()),
+            enforce_trusted_service_url: true,
+            client,
+            cache: Arc::new(Mutex::new(None)),
+            last_unknown_refresh: Arc::new(Mutex::new(None)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    async fn fetch_jwks_keys(&self) -> Result<HashMap<String, BotJwkKey>, TeamsError> {
+        let meta: Value = self
+            .client
+            .get(&self.openid_metadata_url)
+            .send()
+            .await
+            .map_err(|e| TeamsError::Transport(format!("OpenID metadata fetch failed: {e}")))?
+            .json()
+            .await
+            .map_err(|e| TeamsError::InvalidBotToken(format!("invalid OpenID metadata: {e}")))?;
+
+        let jwks_uri = meta
+            .get("jwks_uri")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                TeamsError::InvalidBotToken("OpenID metadata missing jwks_uri".to_owned())
+            })?;
+
+        let jwks: Value = self
+            .client
+            .get(jwks_uri)
+            .send()
+            .await
+            .map_err(|e| TeamsError::Transport(format!("JWKS fetch failed: {e}")))?
+            .json()
+            .await
+            .map_err(|e| TeamsError::InvalidBotToken(format!("invalid JWKS JSON: {e}")))?;
+
+        let mut keys = HashMap::new();
+        if let Some(arr) = jwks.get("keys").and_then(Value::as_array) {
+            for item in arr {
+                let (Some(kid), Some(n_b64), Some(e_b64)) = (
+                    item.get("kid").and_then(Value::as_str),
+                    item.get("n").and_then(Value::as_str),
+                    item.get("e").and_then(Value::as_str),
+                ) else {
+                    continue;
+                };
+                let (Ok(n), Ok(e)) = (
+                    URL_SAFE_NO_PAD.decode(n_b64.trim_end_matches('=')),
+                    URL_SAFE_NO_PAD.decode(e_b64.trim_end_matches('=')),
+                ) else {
+                    continue;
+                };
+                let endorsements = item
+                    .get("endorsements")
+                    .and_then(Value::as_array)
+                    .map(|ea| {
+                        ea.iter()
+                            .filter_map(|v| v.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                keys.insert(
+                    kid.to_owned(),
+                    BotJwkKey {
+                        kid: kid.to_owned(),
+                        n,
+                        e,
+                        endorsements,
+                    },
+                );
+            }
+        }
+        Ok(keys)
+    }
+
+    async fn get_key(&self, kid: &str) -> Result<BotJwkKey, TeamsError> {
+        let now = Instant::now();
+        {
+            let guard = self.cache.lock();
+            if let Some(cached) = guard.as_ref() {
+                if now.duration_since(cached.fetched_at) < JWKS_CACHE_TTL {
+                    if let Some(key) = cached.keys.get(kid) {
+                        return Ok(key.clone());
+                    }
+                }
+            }
+        }
+
+        // Single-flight refresh guarded by async mutex.
+        let _refresh_guard = self.refresh_lock.lock().await;
+        let now2 = Instant::now();
+        let needs_initial_or_expired = {
+            let guard = self.cache.lock();
+            match guard.as_ref() {
+                Some(cached) if now2.duration_since(cached.fetched_at) < JWKS_CACHE_TTL => {
+                    if let Some(key) = cached.keys.get(kid) {
+                        return Ok(key.clone());
+                    }
+                    false
+                }
+                _ => true,
+            }
+        };
+
+        if !needs_initial_or_expired {
+            let cooldown_active = {
+                let last = self.last_unknown_refresh.lock();
+                last.is_some_and(|t| now2.duration_since(t) < JWKS_UNKNOWN_KID_REFRESH_COOLDOWN)
+            };
+            if cooldown_active {
+                return Err(TeamsError::InvalidBotToken(format!(
+                    "unknown signing kid '{kid}' (refresh cooldown active)"
+                )));
+            }
+            *self.last_unknown_refresh.lock() = Some(now2);
+        }
+
+        let fetched = self.fetch_jwks_keys().await?;
+        let found = fetched.get(kid).cloned();
+        *self.cache.lock() = Some(CachedJwks {
+            keys: fetched,
+            fetched_at: Instant::now(),
+        });
+
+        found.ok_or_else(|| {
+            TeamsError::InvalidBotToken(format!("signing kid '{kid}' not found in JWKS"))
+        })
+    }
+
+    /// Verifies an inbound Teams Bot Framework `Authorization: Bearer <jwt>` request:
+    /// - Enforces `activity_channel_id == "msteams"`
+    /// - Enforces `alg == "RS256"` (rejecting algorithm substitution)
+    /// - Enforces JWKS key `endorsements` includes `"msteams"` when non-empty
+    /// - Verifies RSA-SHA256 signature via `aws-lc-rs`
+    /// - Checks `iss`, `aud`, `exp`/`nbf` (`±300s`), and `serviceurl` trust
+    pub async fn verify_request(
+        &self,
+        auth_header: &str,
+        activity_channel_id: &str,
+        now_secs: i64,
+    ) -> Result<VerifiedBotClaims, TeamsError> {
+        if activity_channel_id != "msteams" {
+            return Err(TeamsError::InvalidBotToken(format!(
+                "unsupported channelId '{activity_channel_id}', expected 'msteams'"
+            )));
+        }
+        let token = auth_header
+            .trim()
+            .strip_prefix("Bearer ")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| TeamsError::InvalidBotToken("missing Bearer token".to_owned()))?;
+
+        let mut parts = token.split('.');
+        let (Some(hdr_b64), Some(pay_b64), Some(sig_b64), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(TeamsError::InvalidBotToken(
+                "malformed JWT structure".to_owned(),
+            ));
+        };
+
+        let hdr_bytes = URL_SAFE_NO_PAD
+            .decode(hdr_b64)
+            .map_err(|_| TeamsError::InvalidBotToken("invalid JWT header base64".to_owned()))?;
+        let hdr: Value = serde_json::from_slice(&hdr_bytes)
+            .map_err(|_| TeamsError::InvalidBotToken("invalid JWT header JSON".to_owned()))?;
+
+        if hdr.get("alg").and_then(Value::as_str) != Some("RS256") {
+            return Err(TeamsError::InvalidBotToken(
+                "JWT alg must be RS256".to_owned(),
+            ));
+        }
+        let kid = hdr
+            .get("kid")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| TeamsError::InvalidBotToken("JWT header missing kid".to_owned()))?;
+
+        let jwk = self.get_key(kid).await?;
+        if !jwk.endorsements.is_empty() && !jwk.endorsements.iter().any(|e| e == "msteams") {
+            return Err(TeamsError::InvalidBotToken(
+                "signing key is not endorsed for msteams".to_owned(),
+            ));
+        }
+
+        let sig_bytes = URL_SAFE_NO_PAD
+            .decode(sig_b64)
+            .map_err(|_| TeamsError::InvalidBotToken("invalid JWT signature base64".to_owned()))?;
+        let signing_input = format!("{hdr_b64}.{pay_b64}");
+        let rsa_pub = RsaPublicKeyComponents {
+            n: jwk.n.as_slice(),
+            e: jwk.e.as_slice(),
+        };
+        rsa_pub
+            .verify(
+                &RSA_PKCS1_2048_8192_SHA256,
+                signing_input.as_bytes(),
+                &sig_bytes,
+            )
+            .map_err(|_| TeamsError::InvalidBotToken("JWT RS256 signature invalid".to_owned()))?;
+
+        let pay_bytes = URL_SAFE_NO_PAD
+            .decode(pay_b64)
+            .map_err(|_| TeamsError::InvalidBotToken("invalid JWT payload base64".to_owned()))?;
+        let claims: Value = serde_json::from_slice(&pay_bytes)
+            .map_err(|_| TeamsError::InvalidBotToken("invalid JWT payload JSON".to_owned()))?;
+
+        let expected_iss = self.cloud.hosts().bot_token_issuer;
+        let iss = claims.get("iss").and_then(Value::as_str).unwrap_or("");
+        if iss != expected_iss {
+            return Err(TeamsError::InvalidBotToken(format!(
+                "BotCloudMismatch: issuer '{iss}' does not match expected '{expected_iss}'"
+            )));
+        }
+
+        let aud = claims.get("aud").and_then(Value::as_str).unwrap_or("");
+        if aud != self.expected_app_id {
+            return Err(TeamsError::InvalidBotToken(format!(
+                "BotAppIdMismatch: audience '{aud}' does not match configured app ID"
+            )));
+        }
+
+        let exp = claims
+            .get("exp")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| TeamsError::InvalidBotToken("JWT missing exp".to_owned()))?;
+        if now_secs > exp + BOT_JWT_CLOCK_TOLERANCE_SECS {
+            return Err(TeamsError::InvalidBotToken("JWT has expired".to_owned()));
+        }
+        if let Some(nbf) = claims.get("nbf").and_then(Value::as_i64) {
+            if now_secs + BOT_JWT_CLOCK_TOLERANCE_SECS < nbf {
+                return Err(TeamsError::InvalidBotToken(
+                    "JWT is not yet valid (nbf)".to_owned(),
+                ));
+            }
+        }
+
+        let service_url = claims
+            .get("serviceurl")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if self.enforce_trusted_service_url {
+            if let Some(ref su) = service_url {
+                if !MicrosoftTeamsServiceUrl::is_trusted(su) {
+                    return Err(TeamsError::UntrustedServiceUrl(su.clone()));
+                }
+            }
+        }
+
+        Ok(VerifiedBotClaims {
+            audience: aud.to_owned(),
+            issuer: iss.to_owned(),
+            service_url,
+        })
+    }
+}
+
+// ============================================================================
+// 4. Adaptive Card v1.5 Builder + Token Exchange + Proactive & Incoming Webhook Client
+// ============================================================================
+
+/// Action button inside a Teams Adaptive Card v1.5.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamsCardButton {
+    /// Button display label.
+    pub title: String,
+    /// Optional open-URL destination (renders `Action.OpenUrl`).
+    pub url: Option<String>,
+    /// Optional action payload data (renders `Action.Submit`).
+    pub data: Option<Value>,
+}
+
+/// Builds a Microsoft Teams Adaptive Card v1.5 JSON object with inline images
+/// (`<= 1 MiB` each, `<= 10` images, `<= 2 MiB` total, PNG/JPEG/GIF only) and
+/// UTF-16 budget fitting (`budget_bytes = 0` strips optional lists/actions).
+pub fn build_adaptive_card_v15(
+    title: &str,
+    markdown: &str,
+    buttons: &[TeamsCardButton],
+    budget_bytes: usize,
+    include_images: bool,
+) -> Value {
+    let mut body: Vec<Value> = Vec::new();
+    if !title.trim().is_empty() {
+        body.push(json!({
+            "type": "TextBlock",
+            "text": title,
+            "weight": "Bolder",
+            "size": "Medium",
+            "wrap": true
+        }));
+    }
+
+    if include_images {
+        let split = ChatInlineImages::split(markdown);
+        let mut img_count = 0usize;
+        let mut img_bytes = 0usize;
+        for piece in split.pieces {
+            match piece {
+                ChatMarkdownPiece::Markdown(text) => {
+                    body.push(json!({
+                        "type": "TextBlock",
+                        "text": text,
+                        "wrap": true
+                    }));
+                }
+                ChatMarkdownPiece::Image(img) => {
+                    if is_teams_inline_image_supported(&img.image)
+                        && img_count < TEAMS_MAX_IMAGES_PER_CARD
+                        && img_bytes.saturating_add(img.image.byte_length)
+                            <= TEAMS_MAX_IMAGE_BYTES_PER_CARD
+                    {
+                        img_count += 1;
+                        img_bytes += img.image.byte_length;
+                        body.push(json!({
+                            "type": "Image",
+                            "url": img.image.data_uri,
+                            "altText": if img.alt_text.is_empty() { "Image" } else { img.alt_text.as_str() },
+                            "msTeams": { "allowExpand": true }
+                        }));
+                    } else if !img.fallback_markdown.is_empty() {
+                        body.push(json!({
+                            "type": "TextBlock",
+                            "text": img.fallback_markdown,
+                            "wrap": true
+                        }));
+                    }
+                }
+            }
+        }
+    } else {
+        let plain_md = ChatInlineImages::to_text(markdown);
+        if !plain_md.trim().is_empty() {
+            body.push(json!({
+                "type": "TextBlock",
+                "text": plain_md,
+                "wrap": true
+            }));
+        }
+    }
+
+    let mut actions: Vec<Value> = Vec::new();
+    if budget_bytes > 0 {
+        for btn in buttons {
+            if let Some(url) = &btn.url {
+                actions.push(json!({
+                    "type": "Action.OpenUrl",
+                    "title": btn.title,
+                    "url": url
+                }));
+            } else {
+                actions.push(json!({
+                    "type": "Action.Submit",
+                    "title": btn.title,
+                    "data": btn.data.clone().unwrap_or(Value::Null)
+                }));
+            }
+        }
+    }
+
+    let mut card = json!({
+        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+        "type": "AdaptiveCard",
+        "version": "1.5",
+        "body": body,
+    });
+    if !actions.is_empty() {
+        if let Some(obj) = card.as_object_mut() {
+            obj.insert("actions".to_owned(), Value::Array(actions));
+        }
+    }
+
+    if budget_bytes > 0 {
+        MicrosoftTeamsMessageSize::fit_adaptive_card(&card, budget_bytes)
+    } else {
+        // Minimal 0-budget fallback: cap text blocks conservatively to 4 KiB.
+        MicrosoftTeamsMessageSize::fit_adaptive_card(&card, 4 * 1024)
+    }
+}
+
+/// Builds a legacy Teams Incoming Webhook `MessageCard` fitted strictly within
+/// `MICROSOFT_TEAMS_INCOMING_WEBHOOK_BUDGET_IN_BYTES` (`24 KiB`, `max(utf16, utf8)`).
+pub fn build_incoming_webhook_message_card(title: &str, markdown: &str) -> Value {
+    let text_no_data = ChatInlineImages::to_text(markdown);
+    let fitted_text = MicrosoftTeamsMessageSize::fit_markdown_text(
+        &text_no_data,
+        |candidate| {
+            let card = json!({
+                "@type": "MessageCard",
+                "@context": "http://schema.org/extensions",
+                "summary": title,
+                "title": title,
+                "text": candidate
+            });
+            MicrosoftTeamsMessageSize::get_incoming_webhook_json_size_in_bytes(&card)
+        },
+        MICROSOFT_TEAMS_INCOMING_WEBHOOK_BUDGET_IN_BYTES,
+    );
+    json!({
+        "@type": "MessageCard",
+        "@context": "http://schema.org/extensions",
+        "summary": title,
+        "title": title,
+        "text": fitted_text
+    })
+}
+
+#[derive(Debug, Clone)]
+struct CachedToken {
+    access_token: String,
+    expires_at: Instant,
+}
+
+/// Outcome of posting a proactive Adaptive Card activity to Microsoft Teams.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamsActivityResult {
+    /// Teams activity ID returned by Bot Framework.
+    pub activity_id: String,
+    /// UTF-16 budget rung that succeeded (`40960`, `20480`, or `0`).
+    pub budget_used: usize,
+    /// True when inline images had to be stripped after HTTP 400/413.
+    pub stripped_images: bool,
+}
+
+/// Microsoft Teams Bot Framework, Graph token exchange, and Incoming Webhook client.
+#[derive(Debug, Clone)]
+pub struct MicrosoftTeamsClient {
+    /// Configured sovereign cloud.
+    pub cloud: MicrosoftTeamsCloud,
+    /// Optional Entra ID sign-in origin override for local mock tests.
+    pub sign_in_origin_override: Option<String>,
+    /// When `true` (default in production), enforces strict `serviceUrl` & webhook host allowlists.
+    pub enforce_microsoft_hosts: bool,
+    client: Client,
+    token_cache: Arc<Mutex<HashMap<String, CachedToken>>>,
+}
+
+impl MicrosoftTeamsClient {
+    /// Creates a client for `cloud`. Pass `enforce_microsoft_hosts = true` in production.
+    pub fn new(cloud: MicrosoftTeamsCloud, enforce_microsoft_hosts: bool) -> Self {
+        let client = Client::builder()
+            .redirect(redirect::Policy::none())
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        Self {
+            cloud,
+            sign_in_origin_override: None,
+            enforce_microsoft_hosts,
+            client,
+            token_cache: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    async fn exchange_oauth_token(
+        &self,
+        tenant_id: &str,
+        client_id: &str,
+        client_secret: &str,
+        scope: &str,
+    ) -> Result<String, TeamsError> {
+        let cache_key = format!("{tenant_id}:{client_id}:{scope}");
+        {
+            let guard = self.token_cache.lock();
+            if let Some(entry) = guard.get(&cache_key) {
+                if entry.expires_at
+                    > Instant::now() + Duration::from_secs(TOKEN_REFRESH_BUFFER_SECS)
+                {
+                    return Ok(entry.access_token.clone());
+                }
+            }
+        }
+
+        let origin = self
+            .sign_in_origin_override
+            .as_deref()
+            .unwrap_or(self.cloud.hosts().sign_in_origin);
+        let url = format!(
+            "{}/{}/oauth2/v2.0/token",
+            origin.trim_end_matches('/'),
+            tenant_id.trim()
+        );
+        let resp = self
+            .client
+            .post(&url)
+            .form(&[
+                ("grant_type", "client_credentials"),
+                ("client_id", client_id),
+                ("client_secret", client_secret),
+                ("scope", scope),
+            ])
+            .send()
+            .await
+            .map_err(|e| TeamsError::TokenExchange(e.to_string()))?;
+        let status = resp.status();
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| TeamsError::TokenExchange(format!("invalid token JSON: {e}")))?;
+        if !status.is_success() {
+            return Err(TeamsError::TokenExchange(format!(
+                "HTTP {}: {}",
+                status.as_u16(),
+                body.get("error_description")
+                    .or_else(|| body.get("error"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("token request rejected")
+            )));
+        }
+        let token = body
+            .get("access_token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| TeamsError::TokenExchange("missing access_token".to_owned()))?
+            .to_owned();
+        let expires_in = body
+            .get("expires_in")
+            .and_then(Value::as_u64)
+            .unwrap_or(3_600);
+        self.token_cache.lock().insert(
+            cache_key,
+            CachedToken {
+                access_token: token.clone(),
+                expires_at: Instant::now() + Duration::from_secs(expires_in),
+            },
+        );
+        Ok(token)
+    }
+
+    /// Exchanges a single-tenant Bot Framework access token (`<= 300s` expiry refresh buffer).
+    pub async fn get_bot_access_token(
+        &self,
+        tenant_id: &str,
+        client_id: &str,
+        client_secret: &str,
+    ) -> Result<String, TeamsError> {
+        self.exchange_oauth_token(
+            tenant_id,
+            client_id,
+            client_secret,
+            self.cloud.hosts().bot_oauth_scope,
+        )
+        .await
+    }
+
+    /// Exchanges a per-project Microsoft Graph access token (`<= 300s` expiry refresh buffer).
+    pub async fn get_graph_access_token(
+        &self,
+        tenant_id: &str,
+        client_id: &str,
+        client_secret: &str,
+    ) -> Result<String, TeamsError> {
+        let scope = format!("{}/.default", self.cloud.hosts().graph_origin);
+        self.exchange_oauth_token(tenant_id, client_id, client_secret, &scope)
+            .await
+    }
+
+    async fn post_activity_once(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        bot_token: &str,
+        card: &Value,
+    ) -> Result<String, TeamsError> {
+        let url = format!(
+            "{}/v3/conversations/{}/activities",
+            service_url.trim_end_matches('/'),
+            conversation_id.trim()
+        );
+        let activity = json!({
+            "type": "message",
+            "attachments": [{
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "content": card
+            }]
+        });
+        let resp = self
+            .client
+            .post(&url)
+            .bearer_auth(bot_token)
+            .json(&activity)
+            .send()
+            .await
+            .map_err(|e| TeamsError::Transport(e.to_string()))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if status.is_success() {
+            return Ok(parsed
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned());
+        }
+        let err_code = parsed
+            .pointer("/error/code")
+            .or_else(|| parsed.get("code"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Err(TeamsError::Api {
+            status_code: status.as_u16(),
+            code: err_code,
+            message: text,
+        })
+    }
+
+    /// Sends a proactive Adaptive Card v1.5 activity stepping down the exact
+    /// `[40 KiB, 20 KiB, 0]` UTF-16 budget retry ladder on HTTP `413` /
+    /// `MessageSizeTooBig`, and stripping inline images if Teams rejects them.
+    pub async fn send_proactive_card(
+        &self,
+        service_url: Option<&str>,
+        conversation_id: &str,
+        bot_token: &str,
+        title: &str,
+        markdown: &str,
+        buttons: &[TeamsCardButton],
+    ) -> Result<TeamsActivityResult, TeamsError> {
+        let target_service_url = if self.enforce_microsoft_hosts {
+            MicrosoftTeamsServiceUrl::resolve(service_url, self.cloud)?
+        } else {
+            service_url
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.cloud.hosts().default_service_url.to_owned())
+        };
+
+        let mut include_images = true;
+        let mut stripped_images = false;
+        let mut last_err = None;
+
+        for &budget in &MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES {
+            let card = build_adaptive_card_v15(title, markdown, buttons, budget, include_images);
+            let card_has_images = card
+                .get("body")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .any(|el| el.get("type").and_then(Value::as_str) == Some("Image"))
+                });
+
+            match self
+                .post_activity_once(&target_service_url, conversation_id, bot_token, &card)
+                .await
+            {
+                Ok(activity_id) => {
+                    return Ok(TeamsActivityResult {
+                        activity_id,
+                        budget_used: budget,
+                        stripped_images,
+                    });
+                }
+                Err(err) if card_has_images && err.may_be_refused_for_images() => {
+                    // Retry at this same budget without inline images first.
+                    include_images = false;
+                    stripped_images = true;
+                    let card_no_img =
+                        build_adaptive_card_v15(title, markdown, buttons, budget, false);
+                    match self
+                        .post_activity_once(
+                            &target_service_url,
+                            conversation_id,
+                            bot_token,
+                            &card_no_img,
+                        )
+                        .await
+                    {
+                        Ok(activity_id) => {
+                            return Ok(TeamsActivityResult {
+                                activity_id,
+                                budget_used: budget,
+                                stripped_images: true,
+                            });
+                        }
+                        Err(e2) if e2.is_message_too_large() => {
+                            last_err = Some(e2);
+                        }
+                        Err(e2) => return Err(e2),
+                    }
+                }
+                Err(err) if err.is_message_too_large() => {
+                    last_err = Some(err);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| TeamsError::Api {
+            status_code: 413,
+            code: Some("MessageSizeTooBig".to_owned()),
+            message: "Adaptive Card refused at all budget rungs".to_owned(),
+        }))
+    }
+
+    /// Sends a `MessageCard` (`<= 24 KiB`) to an allowlisted Teams Incoming Webhook URL.
+    pub async fn send_incoming_webhook(
+        &self,
+        webhook_url: &str,
+        title: &str,
+        markdown: &str,
+    ) -> Result<(), TeamsError> {
+        if self.enforce_microsoft_hosts && !is_valid_teams_incoming_webhook_url(webhook_url) {
+            return Err(TeamsError::UntrustedWebhookUrl(webhook_url.to_owned()));
+        }
+        let card = build_incoming_webhook_message_card(title, markdown);
+        let resp = self
+            .client
+            .post(webhook_url)
+            .json(&card)
+            .send()
+            .await
+            .map_err(|e| TeamsError::Transport(e.to_string()))?;
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(TeamsError::Api {
+                status_code: status,
+                code: None,
+                message: text,
+            });
+        }
+        Ok(())
+    }
+}

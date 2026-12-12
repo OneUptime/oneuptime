@@ -27,6 +27,8 @@ members = [
     "crates/ou-telemetry",
     "crates/ou-ingest",
     "crates/ou-workers",
+    "crates/ou-markdown",
+    "crates/ou-notifications",
     "crates/ou-domain-platform",
     "bins/oneuptime",
     "bins/oneuptime-home",
@@ -118,6 +120,7 @@ ou-db-pg = { version = "18.7.0", path = "crates/ou-db-pg" }
 ou-home = { version = "18.7.0", path = "crates/ou-home" }
 ou-http-kit = { version = "18.7.0", path = "crates/ou-http-kit" }
 ou-jobs = { version = "18.7.0", path = "crates/ou-jobs" }
+ou-markdown = { version = "18.7.0", path = "crates/ou-markdown" }
 ou-probe = { version = "18.7.0", path = "crates/ou-probe" }
 ou-runtime = { version = "18.7.0", path = "crates/ou-runtime" }
 ou-schema-ir = { version = "18.7.0", path = "crates/ou-schema-ir" }
