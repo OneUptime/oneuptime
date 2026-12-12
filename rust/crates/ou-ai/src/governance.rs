@@ -383,9 +383,8 @@ impl AIBillingService {
             }
         }
 
-        let updated = self
-            .get_project(project_id)
-            .ok_or_else(|| GovernanceError::ProjectNotFound(project_id.to_string()))?;
+        // Projects are never removed, so the project read above is still here.
+        let updated = self.get_project(project_id).unwrap_or(state);
 
         if updated.balance_usd_cents < estimated_cost_cents.max(1) && estimated_cost_cents > 0 {
             if !updated.auto_recharge_enabled || updated.auto_recharge_amount_cents <= 0 {
@@ -471,21 +470,25 @@ impl AIBillingService {
                 .charge(project_id, state.auto_recharge_amount_cents)
                 .await
             {
+                // Projects are never removed, so the project read above is
+                // still here to update.
                 Ok(()) => {
-                    let mut guard = self.projects.write();
-                    if let Some(s) = guard.get_mut(project_id) {
-                        s.balance_usd_cents = s
-                            .balance_usd_cents
-                            .saturating_add(state.auto_recharge_amount_cents);
-                        s.auto_recharge_last_failed_at = None;
-                    }
+                    self.projects
+                        .write()
+                        .entry(project_id.to_string())
+                        .and_modify(|s| {
+                            s.balance_usd_cents = s
+                                .balance_usd_cents
+                                .saturating_add(state.auto_recharge_amount_cents);
+                            s.auto_recharge_last_failed_at = None;
+                        });
                     Ok(true)
                 }
                 Err(msg) => {
-                    let mut guard = self.projects.write();
-                    if let Some(s) = guard.get_mut(project_id) {
-                        s.auto_recharge_last_failed_at = Some(now);
-                    }
+                    self.projects
+                        .write()
+                        .entry(project_id.to_string())
+                        .and_modify(|s| s.auto_recharge_last_failed_at = Some(now));
                     Err(GovernanceError::RechargePaymentFailed(msg))
                 }
             }
@@ -1069,12 +1072,14 @@ impl ToolOutputPager {
             .insert(id.clone(), StoredOutput { label, chars });
         guard.order.push_back(id.clone());
 
+        // Every id in the order has its output, so each pass releases one.
         while guard.stored_chars > self.max_stored_chars && guard.order.len() > 1 {
-            if let Some(oldest_id) = guard.order.pop_front() {
-                if let Some(removed) = guard.outputs.remove(&oldest_id) {
-                    guard.stored_chars = guard.stored_chars.saturating_sub(removed.chars.len());
-                }
-            }
+            let released = guard
+                .order
+                .pop_front()
+                .and_then(|oldest_id| guard.outputs.remove(&oldest_id))
+                .map_or(0, |removed| removed.chars.len());
+            guard.stored_chars = guard.stored_chars.saturating_sub(released);
         }
         id
     }
@@ -1150,27 +1155,22 @@ pub fn canonical_arguments(value: &Value) -> String {
 
 fn stable_stringify(value: &Value) -> String {
     match value {
-        Value::Null => "null".to_string(),
         Value::Array(items) => {
             let parts: Vec<String> = items.iter().map(stable_stringify).collect();
             format!("[{}]", parts.join(","))
         }
         Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            let parts: Vec<String> = keys
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_unstable_by_key(|(key, _)| *key);
+            let parts: Vec<String> = entries
                 .into_iter()
-                .map(|k| {
-                    let key_json = serde_json::to_string(k).unwrap_or_else(|_| "\"\"".to_string());
-                    let val_str = map
-                        .get(k)
-                        .map_or_else(|| "null".to_string(), stable_stringify);
-                    format!("{key_json}:{val_str}")
+                .map(|(key, value)| {
+                    format!("{}:{}", Value::String(key.clone()), stable_stringify(value))
                 })
                 .collect();
             format!("{{{}}}", parts.join(","))
         }
-        other => serde_json::to_string(other).unwrap_or_else(|_| "null".to_string()),
+        other => other.to_string(),
     }
 }
 
@@ -1768,7 +1768,7 @@ pub fn untrusted_line(text: &str, max_length: usize) -> String {
 /// Sanitizes untrusted text onto a single redacted line wrapped as a JSON string literal.
 pub fn quoted_untrusted_line(text: &str, max_length: usize) -> String {
     let line = untrusted_line(text, max_length);
-    serde_json::to_string(&line).unwrap_or_else(|_| "\"\"".to_string())
+    Value::String(line).to_string()
 }
 
 /// Escapes `</untrusted_context` closing tags inside untrusted tool outputs.
