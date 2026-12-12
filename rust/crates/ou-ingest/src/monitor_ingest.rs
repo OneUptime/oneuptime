@@ -40,6 +40,10 @@ pub const MAX_VERIFICATION_ORIGIN_LEN: usize = 253;
 /// Redacted sentinel for masked third-party webhook signature headers.
 pub const REDACTED_VALUE: &str = "[REDACTED]";
 
+/// Node's answer to an `application/json` body that is not a JSON object or
+/// array (RequestBodyRefusal's invalidJson).
+pub const INVALID_JSON_BODY_MESSAGE: &str = "The request body is not valid JSON, so this did not finish. Check the JSON, and that the Content-Type header names what the body is, then send the request again.";
+
 /// Node's refusal when a monitor whose project requires a secret gets a
 /// request that presents none (INCOMING_REQUEST_SECRET_MISSING_MESSAGE).
 pub const INCOMING_REQUEST_SECRET_MISSING_MESSAGE: &str = "This project requires a secret on every incoming request. Send one of the project's incoming request secrets in the X-OneUptime-Secret header or as a Bearer token in the Authorization header, or sign the request with one (X-OneUptime-Signature). Whoever manages them finds them under Monitors > Settings > Inbound Webhook Secrets.";
@@ -651,7 +655,9 @@ async fn handle_incoming_request(
         Err(err) => return json_error(StatusCode::BAD_REQUEST, err.to_string()),
     };
 
-    let parsed_body = parse_incoming_body(&headers, &decoded);
+    let Some(parsed_body) = parse_incoming_body(&headers, &decoded) else {
+        return json_error(StatusCode::BAD_REQUEST, INVALID_JSON_BODY_MESSAGE);
+    };
     let raw_empty = decoded.is_empty();
     let sanitized = sanitize_incoming_headers(&headers);
 
@@ -833,39 +839,51 @@ fn timed_signature_time(value: &str) -> Option<i64> {
     time.filter(|_| has_digest)
 }
 
-fn parse_incoming_body(headers: &HeaderMap, bytes: &[u8]) -> Value {
+/// The body as Node's parsers leave it for the monitor: StartServer's JSON
+/// and form parsers, then WebhookRequestBody for `text/plain` and
+/// `application/*+json`; a body of any other type, or of none, is `{}`.
+/// `None` for an `application/json` body that is not a JSON object or
+/// array, which Node's JSON parser refuses.
+fn parse_incoming_body(headers: &HeaderMap, bytes: &[u8]) -> Option<Value> {
+    let content_type = header_str(headers, "content-type").unwrap_or("");
+    let media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     if bytes.is_empty() {
+        return Some(Value::Object(Map::new()));
+    }
+    let is_json_suffix = media_type.starts_with("application/") && media_type.ends_with("+json");
+    match media_type.as_str() {
+        "application/json" => serde_json::from_slice::<Value>(bytes)
+            .ok()
+            .filter(|v| v.is_object() || v.is_array()),
+        "application/x-www-form-urlencoded" => {
+            let form = url::form_urlencoded::parse(bytes)
+                .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())));
+            Some(Value::Object(form.collect()))
+        }
+        "text/plain" => Some(webhook_text_body(bytes)),
+        _ if is_json_suffix => Some(webhook_text_body(bytes)),
+        _ => Some(Value::Object(Map::new())),
+    }
+}
+
+/// Node's WebhookRequestBody.fromText: without a byte order mark, a blank
+/// body is `{}`, a JSON object or array is read as JSON (how Amazon SNS
+/// posts), anything else is the text.
+fn webhook_text_body(bytes: &[u8]) -> Value {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    if text.trim().is_empty() {
         return Value::Object(Map::new());
     }
-    let ct = header_str(headers, "content-type")
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
-    if ct.contains("json") {
-        if let Ok(v) = serde_json::from_slice::<Value>(bytes) {
-            return v;
-        }
+    match serde_json::from_str::<Value>(text) {
+        Ok(json @ (Value::Object(_) | Value::Array(_))) => json,
+        _ => Value::String(text.to_string()),
     }
-
-    if ct.contains("application/x-www-form-urlencoded") {
-        let mut map = Map::new();
-        for (k, v) in url::form_urlencoded::parse(bytes) {
-            map.insert(k.into_owned(), json!(v.into_owned()));
-        }
-        return Value::Object(map);
-    }
-
-    // text/plain (e.g. Amazon SNS sends JSON inside text/plain) or fallback
-    let text = String::from_utf8_lossy(bytes).into_owned();
-    if ct.starts_with("text/plain") || ct.is_empty() {
-        let trimmed = text.trim();
-        if trimmed.starts_with(['{', '[']) {
-            if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-                return v;
-            }
-        }
-    }
-    Value::String(text)
 }
 
 fn verify_incoming_webhook_signature(

@@ -10,9 +10,9 @@ use ou_ingest::auth::TelemetryState;
 use ou_ingest::build_combined_router;
 use ou_ingest::monitor_ingest::{
     self, recognize_webhook_verification, sanitize_incoming_headers, IncomingRequestMonitorPolicy,
-    MonitorIngestState, ServerMonitorRecord, INCOMING_REQUEST_SECRET_MISSING_MESSAGE,
-    INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE, INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE,
-    REDACTED_VALUE,
+    MonitorIngestState, ServerMonitorRecord, VerificationAnswer, VerificationProvider,
+    INCOMING_REQUEST_SECRET_MISSING_MESSAGE, INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE,
+    INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE, INVALID_JSON_BODY_MESSAGE, REDACTED_VALUE,
 };
 use ou_ingest::probe_ingest::{
     self, parse_probe_report_opening, read_probe_key_headers, ProbeIngestState, ProbeRecord,
@@ -2273,4 +2273,92 @@ async fn probe_queue_size_is_the_queue_backlog_and_503_when_it_cannot_be_read() 
         Some("5")
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn incoming_request_bodies_are_read_as_node_reads_them() -> TestResult {
+    let (state, jobs) = MonitorIngestState::in_memory();
+    let app = monitor_ingest::router(state);
+    // (Content-Type, body, what the monitor gets): StartServer's JSON and
+    // form parsers, WebhookRequestBody for text/plain and +json, else {}.
+    let cases: [(Option<&str>, &str, Value); 11] = [
+        (
+            Some("application/json; charset=utf-8"),
+            r#"{"a":1}"#,
+            json!({"a": 1}),
+        ),
+        (
+            Some("application/x-www-form-urlencoded"),
+            "a=1&b=x+y",
+            json!({"a": "1", "b": "x y"}),
+        ),
+        (Some("text/plain"), "{ nope", json!("{ nope")),
+        (Some("text/plain"), "  \n", json!({})),
+        (Some("text/plain"), "\u{feff}[1]", json!([1])),
+        (Some("text/plain"), "5", json!("5")),
+        (
+            Some("application/cloudevents+json"),
+            r#"{"id":"e"}"#,
+            json!({"id": "e"}),
+        ),
+        (
+            Some("application/cloudevents+json"),
+            "not json",
+            json!("not json"),
+        ),
+        (Some("application/xml"), "<a/>", json!({})),
+        (None, "hello", json!({})),
+        (Some("application/json"), "", json!({})),
+    ];
+    for (content_type, body, read) in cases {
+        jobs.clear();
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri("/incoming-request/any-key");
+        if let Some(content_type) = content_type {
+            req = req.header("content-type", content_type);
+        }
+        let (status, _, _) = send(&app, req.body(Body::from(body))?).await?;
+        assert_eq!(status, StatusCode::OK, "{content_type:?} {body}");
+        let job = jobs.snapshot().pop().ok_or("expected a job")?;
+        assert_eq!(job.payload["requestBody"], read, "{content_type:?} {body}");
+    }
+    // Node's JSON parser refuses what is not a JSON object or array.
+    for body in ["not json", "5"] {
+        jobs.clear();
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/incoming-request/any-key")
+            .header("content-type", "application/json")
+            .body(Body::from(body))?;
+        let (status, _, answer) = send(&app, req).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&answer)?["message"],
+            INVALID_JSON_BODY_MESSAGE
+        );
+        assert!(jobs.snapshot().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_verification_answer_drops_headers_it_cannot_send() {
+    let answer = VerificationAnswer {
+        provider: VerificationProvider::CloudEvents,
+        json_body: None,
+        text_body: None,
+        extra_headers: vec![
+            ("bad name".to_string(), "x".to_string()),
+            ("x-good".to_string(), "line\nbreak".to_string()),
+            ("Allow".to_string(), "GET".to_string()),
+        ],
+    };
+    let resp = answer.into_response();
+    assert_eq!(
+        resp.headers().get("allow").and_then(|v| v.to_str().ok()),
+        Some("GET")
+    );
+    assert!(resp.headers().get("x-good").is_none());
+    assert_eq!(resp.headers().len(), 3);
 }
