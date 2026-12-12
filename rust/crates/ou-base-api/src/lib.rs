@@ -5,6 +5,7 @@
 //! 659 CRUD-enabled PostgreSQL models generated in `ou-schema-ir`.
 
 pub mod auth;
+mod js;
 pub mod router;
 
 pub use auth::{

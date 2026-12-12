@@ -2,6 +2,7 @@
 //! models (out of 707 Postgres tables in `ou-schema-ir::pg_tables()`).
 
 use crate::auth::{authenticate_request, extract_request_id, AuthRequestInput, AuthResolver};
+use crate::js::{js_parse_int, js_string};
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -18,7 +19,7 @@ use ou_db_pg::{
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use ou_wire::{
     deserialize_value, format_fields_left_out, serialize_value, ErrorField, ListData,
-    PaginationQuery, DEFAULT_LIMIT, HEADER_FIELDS_LEFT_OUT, LIMIT_MAX,
+    PaginationQuery, DEFAULT_LIMIT, HEADER_FIELDS_LEFT_OUT, LIMIT_PER_PROJECT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -449,29 +450,21 @@ async fn auth_for(
     authenticate_request(state.auth_resolver.as_ref(), &input).await
 }
 
-fn parse_u64_param(
+/// A list's `skip` or `limit` as `BaseAPI.getList` reads it: the query string's when it is not
+/// empty, else the body's when it is there, as `parseInt(value, 10) || fallback`. There is no
+/// `offset`.
+fn list_param(
     qp: &HashMap<String, String>,
     body: &Map<String, Value>,
-    keys: &[&str],
-) -> Option<i64> {
-    for &k in keys {
-        if let Some(s) = qp.get(k) {
-            if let Ok(v) = s.trim().parse::<i64>() {
-                return Some(v);
-            }
-        }
-        if let Some(v) = body.get(k) {
-            if let Some(n) = v.as_i64() {
-                return Some(n);
-            }
-            if let Some(s) = v.as_str() {
-                if let Ok(n) = s.trim().parse::<i64>() {
-                    return Some(n);
-                }
-            }
-        }
-    }
-    None
+    key: &str,
+    fallback: i64,
+) -> i64 {
+    let text = match (qp.get(key).filter(|q| !q.is_empty()), body.get(key)) {
+        (Some(query), _) => query.clone(),
+        (None, Some(value)) => js_string(value),
+        (None, None) => return fallback,
+    };
+    js_parse_int(&text).filter(|n| *n != 0).unwrap_or(fallback)
 }
 
 fn parse_bool_param(qp: &HashMap<String, String>, body: &Map<String, Value>, key: &str) -> bool {
@@ -592,23 +585,25 @@ async fn handle_get_list(
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
 
-    let skip_raw = parse_u64_param(&qp, &body, &["skip", "offset"]).unwrap_or(0);
-    if skip_raw < 0 {
+    // A limit of 0 is the default one; `new PositiveNumber(...)` refuses a negative skip or
+    // limit, then `getList` a limit over the most a list holds.
+    let skip = list_param(&qp, &body, "skip", 0);
+    let limit = list_param(&qp, &body, "limit", i64::from(DEFAULT_LIMIT));
+    if skip < 0 || limit < 0 {
         return error_response(
-            &DbError::BadData("Skip should be greater than or equal to 0.".to_string()),
+            &DbError::BadData("positiveNumber cannot be less than 0".to_string()),
             req_id.as_deref(),
         );
     }
-    let limit_raw = parse_u64_param(&qp, &body, &["limit"]).unwrap_or(i64::from(DEFAULT_LIMIT));
-    if limit_raw <= 0 || limit_raw > i64::from(LIMIT_MAX) {
+    if limit > i64::from(LIMIT_PER_PROJECT) {
         return error_response(
-            &DbError::BadData(format!("Limit must be between 1 and {LIMIT_MAX}.")),
+            &DbError::BadData(format!("Limit should be less than {LIMIT_PER_PROJECT}")),
             req_id.as_deref(),
         );
     }
-    let pagination = match PaginationQuery::new(Some(skip_raw as u64), Some(limit_raw as u32)) {
-        Ok(p) => p,
-        Err(e) => return error_response(&DbError::BadData(e.to_string()), req_id.as_deref()),
+    let pagination = PaginationQuery {
+        skip: skip.unsigned_abs(),
+        limit: limit as u32,
     };
 
     let count_up_to = match parse_count_up_to(&qp, &body) {
@@ -698,6 +693,9 @@ async fn handle_get_list(
         return csv_response(render_rows_as_csv(&list.rows));
     }
 
+    // The skip and limit the list was read with. (Node's `Response.sendJsonArrayResponse` reads
+    // them again from the query string alone, so a list paged by its body says skip 0 and
+    // limit 10 there, whatever it served; this says what it served.)
     let envelope = ListData::new(list.rows, count.count, pagination.skip, pagination.limit)
         .with_count_capped(count.is_capped);
     let body_json = serde_json::to_value(envelope).unwrap_or_else(|_| json!({}));
@@ -2018,6 +2016,118 @@ mod tests {
         .await?;
         assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 
+        Ok(())
+    }
+
+    /// A user of P1 owning every incident there, with the app serving them.
+    async fn app_with_incidents(
+        titles: &[&str],
+    ) -> Result<(TestApp, Vec<(&'static str, String)>), Box<dyn std::error::Error>> {
+        let test_app = build_test_app()?;
+        let jwt = test_app.auth.sign_user_jwt(&UserSessionClaims {
+            user_id: U1.into(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let headers = vec![
+            ("authorization", format!("Bearer {jwt}")),
+            ("tenantid", P1.to_string()),
+        ];
+        for title in titles {
+            let (status, _, _) = send_req(
+                &test_app.app,
+                Method::POST,
+                "/api/incident",
+                &borrowed(&headers),
+                Some(json!({"data": {"title": title}})),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::OK);
+        }
+        Ok((test_app, headers))
+    }
+
+    fn borrowed<'a>(headers: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+        headers.iter().map(|(k, v)| (*k, v.as_str())).collect()
+    }
+
+    /// POSTs `body` to `uri` and answers the status and the JSON answer.
+    async fn post_json(
+        app: &Router,
+        uri: &str,
+        headers: &[(&'static str, String)],
+        body: Value,
+    ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+        let (status, _, raw) =
+            send_req(app, Method::POST, uri, &borrowed(headers), Some(body)).await?;
+        Ok((status, serde_json::from_slice(&raw)?))
+    }
+
+    #[tokio::test]
+    async fn a_list_reads_skip_and_limit_as_base_api_get_list_does(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (test_app, headers) = app_with_incidents(&["one", "two", "three"]).await?;
+        let app = &test_app.app;
+        let rows = |answer: &Value| answer["data"].as_array().map_or(0, Vec::len);
+
+        // `parseInt(value, 10) || fallback`, query string first, and no `offset`.
+        for (uri, body, skip, limit, served) in [
+            ("/api/incident/get-list", json!({}), 0, 10, 3),
+            ("/api/incident/get-list?limit=0", json!({}), 0, 10, 3),
+            ("/api/incident/get-list?skip=1abc", json!({}), 1, 10, 2),
+            ("/api/incident/get-list?skip=%201.9", json!({}), 1, 10, 2),
+            (
+                "/api/incident/get-list?skip=abc",
+                json!({"skip": 2}),
+                0,
+                10,
+                3,
+            ),
+            ("/api/incident/get-list?skip=", json!({"skip": 2}), 2, 10, 1),
+            ("/api/incident/get-list", json!({"skip": "2"}), 2, 10, 1),
+            ("/api/incident/get-list", json!({"limit": 1.9}), 0, 1, 1),
+            ("/api/incident/get-list", json!({"limit": [2]}), 0, 2, 2),
+            ("/api/incident/get-list", json!({"limit": true}), 0, 10, 3),
+            ("/api/incident/get-list", json!({"skip": null}), 0, 10, 3),
+            ("/api/incident/get-list", json!({"offset": 2}), 0, 10, 3),
+            (
+                "/api/incident/get-list?limit=10000",
+                json!({}),
+                0,
+                10_000,
+                3,
+            ),
+        ] {
+            let (status, answer) = post_json(app, uri, &headers, body.clone()).await?;
+            assert_eq!(status, StatusCode::OK, "{uri} {body}");
+            assert_eq!(answer["skip"], json!(skip), "{uri} {body}");
+            assert_eq!(answer["limit"], json!(limit), "{uri} {body}");
+            assert_eq!(rows(&answer), served, "{uri} {body}");
+            assert_eq!(answer["count"], json!(3), "{uri} {body}");
+        }
+
+        for (uri, body, message) in [
+            (
+                "/api/incident/get-list?skip=-1",
+                json!({}),
+                "positiveNumber cannot be less than 0",
+            ),
+            (
+                "/api/incident/get-list",
+                json!({"limit": -5}),
+                "positiveNumber cannot be less than 0",
+            ),
+            (
+                "/api/incident/get-list?limit=10001",
+                json!({}),
+                "Limit should be less than 10000",
+            ),
+        ] {
+            let (status, answer) = post_json(app, uri, &headers, body.clone()).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {body}");
+            assert_eq!(answer["message"], json!(message), "{uri} {body}");
+        }
         Ok(())
     }
 }
