@@ -7,7 +7,7 @@
 //! - `StatusPageContentSecurityPolicy`
 //! - `RedirectTarget` (same-origin redirect validation + raw query preservation)
 
-use crate::node_text::js_trim;
+use crate::node_env::parse_boolean;
 use axum::body::Body;
 use axum::http::{
     header, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode,
@@ -986,11 +986,9 @@ impl CaptchaVerifier {
     ///
     /// `CAPTCHA_ENABLED` is read as `parseBooleanEnvVar` reads it: `true` or `false`
     /// in any case, whitespace around it ignored. Anything else, `1` and `yes`
-    /// included, keeps the default, off.
+    /// included, keeps the default, off, and is logged with Node's warning.
     pub fn from_env(env: &EnvSource) -> Self {
-        let enabled = env
-            .get("CAPTCHA_ENABLED")
-            .is_some_and(|raw| js_trim(raw).eq_ignore_ascii_case("true"));
+        let enabled = parse_boolean(env, "CAPTCHA_ENABLED", false);
         let secret = env.get_non_empty("CAPTCHA_SECRET_KEY");
         Self::new(enabled, secret)
     }

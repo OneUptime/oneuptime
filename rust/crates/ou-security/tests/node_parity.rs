@@ -1197,3 +1197,93 @@ async fn only_a_rendered_status_page_document_carries_the_fallback_policy() -> T
     assert!(elsewhere.is_empty());
     Ok(())
 }
+
+/// What is logged while `read` runs, one line for each event, as a plain
+/// subscriber writes it.
+fn logged_while(read: impl FnOnce()) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    #[derive(Clone, Default)]
+    struct Lines(Arc<parking_lot::Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .finish();
+    tracing::subscriber::with_default(subscriber, read);
+    let text = String::from_utf8(lines.0.lock().clone())?;
+    Ok(text.lines().map(|line| line.trim().to_string()).collect())
+}
+
+/// `parseBooleanEnvVar` refuses a `CAPTCHA_ENABLED` it cannot read with
+/// `refuseEnvValue`'s warning, once for each value, and says nothing of `true`,
+/// `false` or a blank setting.
+#[test]
+fn a_captcha_setting_node_cannot_read_is_warned_of_in_nodes_words() -> TestResult {
+    let read = |raw: &'static str| {
+        logged_while(|| {
+            CaptchaVerifier::from_env(&EnvSource::from_pairs([("CAPTCHA_ENABLED", raw)]));
+        })
+    };
+    assert_eq!(
+        read("Yes")?,
+        [
+            "WARN Invalid environment variable CAPTCHA_ENABLED=\"Yes\" (expected true or false). \
+             Falling back to default false. Set CAPTCHA_ENABLED=true or CAPTCHA_ENABLED=false."
+        ]
+    );
+    // The value is quoted as it was set, spaces and all.
+    assert_eq!(
+        read(" 1 ")?,
+        [
+            "WARN Invalid environment variable CAPTCHA_ENABLED=\" 1 \" (expected true or false). \
+             Falling back to default false. Set CAPTCHA_ENABLED=true or CAPTCHA_ENABLED=false."
+        ]
+    );
+    // Read again, the same value is not warned of again.
+    assert!(read("Yes")?.is_empty());
+    for quiet in ["true", " FALSE ", "", " "] {
+        assert!(read(quiet)?.is_empty(), "{quiet:?}");
+    }
+    Ok(())
+}
+
+/// `parseNumberEnvVar("TRUSTED_PROXY_HOPS", 1, { min: 0, isInteger: true })`
+/// refuses a value it cannot read with `refuseEnvValue`'s warning, saying why.
+#[test]
+fn a_trusted_proxy_hops_setting_node_cannot_read_is_warned_of_in_nodes_words() -> TestResult {
+    let read = |raw: &'static str| {
+        logged_while(|| {
+            ClientIpResolver::from_env(&EnvSource::from_pairs([("TRUSTED_PROXY_HOPS", raw)]));
+        })
+    };
+    for (raw, reason) in [
+        ("-2", "must be at least 0"),
+        ("2.5", "expected a whole number"),
+        (" two ", "expected a whole number"),
+        ("9007199254740993", "expected a whole number"),
+    ] {
+        assert_eq!(
+            read(raw)?,
+            [format!(
+                "WARN Invalid environment variable TRUSTED_PROXY_HOPS=\"{raw}\" ({reason}). \
+                 Falling back to default 1."
+            )],
+            "{raw:?}"
+        );
+    }
+    for quiet in ["2", "0", "-0", "0x2", "", " "] {
+        assert!(read(quiet)?.is_empty(), "{quiet:?}");
+    }
+    Ok(())
+}

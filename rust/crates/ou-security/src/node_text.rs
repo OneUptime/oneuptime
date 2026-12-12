@@ -23,13 +23,17 @@ pub(crate) fn is_hyphenated_uuid(id: &str) -> bool {
         })
 }
 
-/// `Number(text)` when that is a whole number from 0 to `Number.MAX_SAFE_INTEGER`,
-/// as `parseNumberEnvVar(name, default, { min: 0, isInteger: true })` keeps it:
-/// decimal digits with an optional sign, fraction and exponent, or `0x`, `0o` or
-/// `0b` digits, with JavaScript's spaces around them. `None` for anything else,
+/// `Number.MAX_SAFE_INTEGER`, the largest whole number a JavaScript number holds
+/// exactly.
+pub(crate) const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+/// `Number(text)` when `Number.isSafeInteger` takes it, as
+/// `parseNumberEnvVar(name, default, { isInteger: true })` keeps it: decimal
+/// digits with an optional sign, fraction and exponent, or `0x`, `0o` or `0b`
+/// digits, with JavaScript's spaces around them, whose value is a whole number
+/// within `Number.MAX_SAFE_INTEGER` of 0 (`-0` is 0). `None` for anything else,
 /// blank text included, which that parser answers with its default.
-pub(crate) fn js_whole_number(text: &str) -> Option<u64> {
-    const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+pub(crate) fn js_safe_integer(text: &str) -> Option<i64> {
     let text = js_trim(text);
     let radix = match text.get(..2) {
         Some("0x" | "0X") => Some(16),
@@ -43,17 +47,17 @@ pub(crate) fn js_whole_number(text: &str) -> Option<u64> {
             if !digits.chars().all(|c| c.is_digit(radix)) {
                 return None;
             }
-            u64::from_str_radix(digits, radix).ok()?
+            i64::from_str_radix(digits, radix).ok()?
         }
         None => {
             // Rust's float grammar is JavaScript's StrDecimalLiteral for every finite
             // value; the infinities and NaN it also reads are refused below.
             let number: f64 = text.parse().ok()?;
-            if number.fract() != 0.0 || !(0.0..=MAX_SAFE_INTEGER as f64).contains(&number) {
+            if number.fract() != 0.0 || number.abs() > MAX_SAFE_INTEGER as f64 {
                 return None;
             }
-            number as u64
+            number as i64
         }
     };
-    (value <= MAX_SAFE_INTEGER).then_some(value)
+    (value.unsigned_abs() <= MAX_SAFE_INTEGER).then_some(value)
 }

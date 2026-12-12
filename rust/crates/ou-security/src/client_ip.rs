@@ -5,7 +5,7 @@
 //! `packages/Common/Utils/IpCanonicalUtil.ts`, and
 //! `packages/Common/Server/Utils/PrivateNetworkAddress.ts`.
 
-use crate::node_text::js_whole_number;
+use crate::node_env::{parse_whole_number, Least};
 use axum::extract::ConnectInfo;
 use http::HeaderMap;
 use ou_config::EnvSource;
@@ -77,15 +77,17 @@ impl ClientIpResolver {
     /// Reads `TRUSTED_PROXY_HOPS` from `env` as Node's
     /// `parseNumberEnvVar("TRUSTED_PROXY_HOPS", 1, { min: 0, isInteger: true })` does:
     /// any whole number from 0 up that JavaScript's `Number()` reads, so `2.0` and
-    /// `0x2` are 2. Unset, blank or anything else keeps the default, 1.
+    /// `0x2` are 2. Unset or blank keeps the default, 1; anything else keeps it too,
+    /// and is logged with Node's warning.
     pub fn from_env(env: &EnvSource) -> Self {
-        let hops = env
-            .get("TRUSTED_PROXY_HOPS")
-            .and_then(js_whole_number)
-            .and_then(|hops| usize::try_from(hops).ok())
-            .unwrap_or(DEFAULT_TRUSTED_PROXY_HOPS);
+        let hops = parse_whole_number(
+            env,
+            "TRUSTED_PROXY_HOPS",
+            DEFAULT_TRUSTED_PROXY_HOPS as u64,
+            Least::Zero,
+        );
         Self {
-            trusted_proxy_hops: hops,
+            trusted_proxy_hops: usize::try_from(hops).unwrap_or(usize::MAX),
         }
     }
 
