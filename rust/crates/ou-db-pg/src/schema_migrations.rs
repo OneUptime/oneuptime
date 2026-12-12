@@ -15,8 +15,10 @@ use crate::migration_lock::{acquire_advisory_lock, release_advisory_lock, Adviso
 use crate::sql_script::split_statements;
 use crate::{baseline::preview, validate_online_ddl, PgError, SCHEMA_MIGRATION_ADVISORY_LOCK_ID};
 use serde::{Deserialize, Serialize};
-use sqlx::{Connection, PgConnection, PgPool};
+use sqlx::{Connection, Executor, PgConnection, PgPool};
 use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::Pin;
 
 /// A migration of this release, applied after the baseline.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,23 +84,41 @@ pub struct SchemaMigrationPlan {
     pub pending: Vec<String>,
 }
 
+/// A future that can move between threads, as `tokio::spawn` asks. The
+/// runners hand theirs over boxed and `Send`, so this crate's build checks
+/// that they are: a statement run in a way the compiler cannot prove `Send`
+/// (as `sqlx::raw_sql` is, awaited in another future) fails here, and not
+/// in a caller's `tokio::spawn` far away.
+pub type SendFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
 /// Brings the database to this release's schema: the embedded baseline,
 /// then `migrations`.
-pub async fn run_schema_migrations(
-    pool: &PgPool,
-    migrations: &[SqlMigration],
-) -> Result<SchemaMigrationReport, PgError> {
-    run_schema_migrations_with(
-        pool,
-        Baseline::embedded()?,
-        migrations,
-        MigrationOptions::default(),
-    )
-    .await
+pub fn run_schema_migrations<'a>(
+    pool: &'a PgPool,
+    migrations: &'a [SqlMigration],
+) -> SendFuture<'a, Result<SchemaMigrationReport, PgError>> {
+    Box::pin(async move {
+        run_schema_migrations_with(
+            pool,
+            Baseline::embedded()?,
+            migrations,
+            MigrationOptions::default(),
+        )
+        .await
+    })
 }
 
 /// Brings the database to `baseline`, then `migrations`.
-pub async fn run_schema_migrations_with(
+pub fn run_schema_migrations_with<'a>(
+    pool: &'a PgPool,
+    baseline: &'a Baseline,
+    migrations: &'a [SqlMigration],
+    options: MigrationOptions,
+) -> SendFuture<'a, Result<SchemaMigrationReport, PgError>> {
+    Box::pin(run_locked(pool, baseline, migrations, options))
+}
+
+async fn run_locked(
     pool: &PgPool,
     baseline: &Baseline,
     migrations: &[SqlMigration],
@@ -127,7 +147,15 @@ pub async fn run_schema_migrations_with(
 }
 
 /// What `run_schema_migrations_with` would do, without changing anything.
-pub async fn plan_schema_migrations(
+pub fn plan_schema_migrations<'a>(
+    pool: &'a PgPool,
+    baseline: &'a Baseline,
+    migrations: &'a [SqlMigration],
+) -> SendFuture<'a, Result<SchemaMigrationPlan, PgError>> {
+    Box::pin(plan(pool, baseline, migrations))
+}
+
+async fn plan(
     pool: &PgPool,
     baseline: &Baseline,
     migrations: &[SqlMigration],
@@ -216,14 +244,14 @@ async fn migrate_locked(
         }
     }
 
-    sqlx::raw_sql(
-        "CREATE TABLE IF NOT EXISTS public.ou_schema_migrations (\
+    (&mut *conn)
+        .execute(
+            "CREATE TABLE IF NOT EXISTS public.ou_schema_migrations (\
             name character varying PRIMARY KEY, \
             \"timestamp\" bigint NOT NULL, \
             \"appliedAt\" timestamp with time zone NOT NULL DEFAULT now())",
-    )
-    .execute(&mut *conn)
-    .await?;
+        )
+        .await?;
     let applied = applied_migrations(conn).await?;
 
     for migration in migrations {
@@ -266,8 +294,8 @@ async fn apply_migration(conn: &mut PgConnection, migration: &SqlMigration) -> R
 
     if migration.non_transactional {
         for statement in split_statements(&migration.sql) {
-            sqlx::raw_sql(&statement)
-                .execute(&mut *conn)
+            (&mut *conn)
+                .execute(statement.as_str())
                 .await
                 .map_err(|err| failed(&statement, err))?;
         }
@@ -281,8 +309,8 @@ async fn apply_migration(conn: &mut PgConnection, migration: &SqlMigration) -> R
 
     let mut tx = conn.begin().await?;
     for statement in split_statements(&migration.sql) {
-        sqlx::raw_sql(&statement)
-            .execute(&mut *tx)
+        (&mut *tx)
+            .execute(statement.as_str())
             .await
             .map_err(|err| failed(&statement, err))?;
     }

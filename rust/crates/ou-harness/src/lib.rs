@@ -233,9 +233,7 @@ impl TestTargetServer {
 
     /// Gracefully stops the background server task and awaits completion.
     pub async fn stop(mut self) {
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
-        }
+        let _ = self.shutdown_tx.take().map(|tx| tx.send(()));
         let _ = self.handle.await;
     }
 }
@@ -304,9 +302,7 @@ mod tests {
     #[tokio::test]
     async fn pg_upgrade_fixture_on_a_migrated_database() -> Result<(), Box<dyn std::error::Error>> {
         // A database as `oneuptime migrate` (or the Node release) leaves it.
-        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-            return Ok(());
-        };
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
         let rep = verify_pg_upgrade_fixture(&pool).await?;
         assert!(rep.existing_database);
         assert!(!rep.baseline_applied);

@@ -160,10 +160,8 @@ fn copy_quoted(chars: &mut Chars<'_>, out: &mut String, quote: char, backslash_e
             continue;
         }
         if ch == quote {
-            if matches!(chars.peek(), Some((_, next)) if *next == quote) {
-                if let Some((_, doubled)) = chars.next() {
-                    out.push(doubled);
-                }
+            if let Some((_, doubled)) = chars.next_if(|(_, next)| *next == quote) {
+                out.push(doubled);
                 continue;
             }
             return;

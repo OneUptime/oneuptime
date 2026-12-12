@@ -37,13 +37,22 @@ pub fn client_for(db: &TestClickHouseDatabase) -> Result<ClickHouseClient, Click
 /// A database of the test's own holding the embedded baseline; `None` to skip.
 pub async fn fresh_clickhouse(
 ) -> Result<Option<(TestClickHouseDatabase, ClickHouseClient)>, TestingError> {
-    let Some(db) = TestClickHouseDatabase::reserve()? else {
-        return Ok(None);
-    };
-    let client = client_for(&db)?;
-    let target = ClusterTarget::new(db.database(), TEST_CLUSTER, None)?;
-    apply_clickhouse_baseline(&client, ClickHouseBaseline::embedded()?, &target).await?;
-    Ok(Some((db, client)))
+    with_baseline(TestClickHouseDatabase::reserve()?).await
+}
+
+/// `db`, if there is one, holding the embedded baseline, and a client of it.
+pub async fn with_baseline(
+    db: Option<TestClickHouseDatabase>,
+) -> Result<Option<(TestClickHouseDatabase, ClickHouseClient)>, TestingError> {
+    match db {
+        Some(db) => {
+            let client = client_for(&db)?;
+            let target = ClusterTarget::new(db.database(), TEST_CLUSTER, None)?;
+            apply_clickhouse_baseline(&client, ClickHouseBaseline::embedded()?, &target).await?;
+            Ok(Some((db, client)))
+        }
+        None => Ok(None),
+    }
 }
 
 #[cfg(test)]
@@ -60,5 +69,11 @@ mod tests {
             TestingError::from(ClickHouseError::Schema("y".into())).to_string(),
             "clickhouse: ClickHouse schema: y"
         );
+    }
+
+    #[tokio::test]
+    async fn without_a_server_there_is_no_database() -> Result<(), TestingError> {
+        assert!(with_baseline(None).await?.is_none());
+        Ok(())
     }
 }

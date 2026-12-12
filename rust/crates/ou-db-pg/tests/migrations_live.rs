@@ -113,9 +113,8 @@ async fn names(pool: &PgPool, sql: &str) -> Result<Vec<String>, sqlx::Error> {
 
 #[tokio::test]
 async fn an_empty_database_gets_the_baseline_and_its_rows() -> TestResult {
-    let Some((_db, pool)) = empty_database().await? else {
-        return Ok(());
-    };
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(empty_database().await?);
     let baseline = tiny()?;
     let first = migration(
         1_900_000_000_001,
@@ -274,9 +273,8 @@ async fn an_empty_database_gets_the_baseline_and_its_rows() -> TestResult {
 
 #[tokio::test]
 async fn an_interrupted_run_is_taken_up_where_it_stopped() -> TestResult {
-    let Some((_db, pool)) = empty_database().await? else {
-        return Ok(());
-    };
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(empty_database().await?);
     let baseline = gated()?;
     let gate = baseline.statements().len() - 1;
 
@@ -328,9 +326,8 @@ async fn an_interrupted_run_is_taken_up_where_it_stopped() -> TestResult {
 
 #[tokio::test]
 async fn a_run_stopped_before_its_first_chunk_starts_over() -> TestResult {
-    let Some((_db, pool)) = empty_database().await? else {
-        return Ok(());
-    };
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(empty_database().await?);
     // A progress table and nothing else: stopped right after making it.
     sqlx::query(
         "CREATE TABLE public.ou_baseline_progress (next_statement integer PRIMARY KEY, fingerprint text NOT NULL, \"appliedAt\" timestamp with time zone NOT NULL DEFAULT now())",
@@ -345,9 +342,8 @@ async fn a_run_stopped_before_its_first_chunk_starts_over() -> TestResult {
 
 #[tokio::test]
 async fn databases_of_something_else_are_left_alone() -> TestResult {
-    let Some((_db, pool)) = empty_database().await? else {
-        return Ok(());
-    };
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(empty_database().await?);
     // This release's own tables do not count.
     sqlx::query("CREATE TABLE public.ou_jobs (id bigint)")
         .execute(&pool)
@@ -377,9 +373,8 @@ async fn databases_of_something_else_are_left_alone() -> TestResult {
 
 #[tokio::test]
 async fn an_existing_database_must_hold_the_whole_baseline() -> TestResult {
-    let Some((_db, pool)) = empty_database().await? else {
-        return Ok(());
-    };
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(empty_database().await?);
     let baseline = tiny()?;
     run_schema_migrations_with(&pool, &baseline, &[], options(4)).await?;
 
@@ -419,6 +414,20 @@ async fn an_existing_database_must_hold_the_whole_baseline() -> TestResult {
         vec!["FromTheFuture1900000000000".to_string()]
     );
 
+    // Only the Node release has migrated it: this release's own migrations
+    // are all still to come.
+    sqlx::query("DROP TABLE public.ou_schema_migrations")
+        .execute(&pool)
+        .await?;
+    let later = SqlMigration {
+        timestamp: 1_900_000_000_001,
+        name: "AddRustColumn1900000000001".to_string(),
+        sql: "ALTER TABLE public.\"GlobalConfig\" ADD COLUMN \"rustOnly\" integer".to_string(),
+        non_transactional: false,
+    };
+    let plan = plan_schema_migrations(&pool, &baseline, std::slice::from_ref(&later)).await?;
+    assert_eq!(plan.pending, vec![later.name.clone()]);
+
     // No DataMigrations table at all: from before data migrations were recorded.
     sqlx::query("DROP TABLE public.\"DataMigrations\"")
         .execute(&pool)
@@ -432,9 +441,8 @@ async fn an_existing_database_must_hold_the_whole_baseline() -> TestResult {
 
 #[tokio::test]
 async fn a_failing_migration_names_its_statement_and_is_not_recorded() -> TestResult {
-    let Some((_db, pool)) = empty_database().await? else {
-        return Ok(());
-    };
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(empty_database().await?);
     let baseline = tiny()?;
     let partial = migration(
         1_900_000_000_010,
@@ -475,9 +483,8 @@ async fn a_failing_migration_names_its_statement_and_is_not_recorded() -> TestRe
 
 #[tokio::test]
 async fn migrations_take_turns_with_other_processes() -> TestResult {
-    let Some((db, pool)) = empty_database().await? else {
-        return Ok(());
-    };
+    ou_testkit::trace_everything();
+    let (db, pool) = ou_testkit::or_skip!(empty_database().await?);
     let baseline = tiny()?;
 
     // Another process holds the lock for the whole wait.
@@ -561,9 +568,8 @@ impl PgDataMigration for Failing {
 #[tokio::test]
 async fn data_migrations_run_once_and_are_recorded_as_the_node_release_records_them() -> TestResult
 {
-    let Some((db, pool)) = empty_database().await? else {
-        return Ok(());
-    };
+    ou_testkit::trace_everything();
+    let (db, pool) = ou_testkit::or_skip!(empty_database().await?);
     run_schema_migrations_with(&pool, &tiny()?, &[], options(8)).await?;
 
     assert_eq!(
@@ -616,9 +622,8 @@ async fn data_migrations_run_once_and_are_recorded_as_the_node_release_records_t
 
 #[tokio::test]
 async fn the_real_baseline_is_the_node_release_s_database() -> TestResult {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let baseline = Baseline::embedded()?;
 
     let tables: i64 = sqlx::query_scalar(

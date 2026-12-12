@@ -21,4 +21,5 @@ tokio.workspace = true
 
 [dev-dependencies]
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
 reqwest.workspace = true

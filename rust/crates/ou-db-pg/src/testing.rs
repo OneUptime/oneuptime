@@ -34,18 +34,35 @@ pub enum TestingError {
 
 /// A database of the test's own, holding the embedded baseline; `None` to skip.
 pub async fn fresh_database() -> Result<Option<TestPgDatabase>, TestingError> {
-    let Some(admin_url) = service_url(PG_URL_VAR)? else {
-        return Ok(None);
-    };
-    let template = baseline_template(&admin_url).await?;
-    Ok(Some(
-        TestPgDatabase::create_on(&admin_url, Some(&template)).await?,
-    ))
+    fresh_database_on(service_url(PG_URL_VAR)?, Baseline::embedded()?).await
+}
+
+/// A database holding `baseline` on the server `admin_url` names, if it names one.
+pub async fn fresh_database_on(
+    admin_url: Option<String>,
+    baseline: &Baseline,
+) -> Result<Option<TestPgDatabase>, TestingError> {
+    match admin_url {
+        Some(admin_url) => {
+            let template = template_for(&admin_url, baseline).await?;
+            Ok(Some(
+                TestPgDatabase::create_on(&admin_url, Some(&template)).await?,
+            ))
+        }
+        None => Ok(None),
+    }
 }
 
 /// `fresh_database`, with a pool of connections to it.
 pub async fn fresh_pool() -> Result<Option<(TestPgDatabase, PgPool)>, TestingError> {
-    match fresh_database().await? {
+    with_pool(fresh_database().await?).await
+}
+
+/// `db`, if there is one, with a pool of connections to it.
+pub async fn with_pool(
+    db: Option<TestPgDatabase>,
+) -> Result<Option<(TestPgDatabase, PgPool)>, TestingError> {
+    match db {
         Some(db) => {
             let pool = db.connect().await?;
             Ok(Some((db, pool)))
@@ -55,11 +72,15 @@ pub async fn fresh_pool() -> Result<Option<(TestPgDatabase, PgPool)>, TestingErr
 }
 
 /// The name of the template holding the embedded baseline on the server
-/// `admin_url` names, built first if it is not there. Processes that start
-/// at once take turns at building it, under an advisory lock of the admin
-/// database.
+/// `admin_url` names, built first if it is not there.
 pub async fn baseline_template(admin_url: &str) -> Result<String, TestingError> {
-    let baseline = Baseline::embedded()?;
+    template_for(admin_url, Baseline::embedded()?).await
+}
+
+/// The name of the template holding `baseline` on the server `admin_url`
+/// names, built first if it is not there. Processes that start at once take
+/// turns at building it, under an advisory lock of the admin database.
+pub async fn template_for(admin_url: &str, baseline: &Baseline) -> Result<String, TestingError> {
     let template = format!("ou_tpl_{}", &baseline.fingerprint()[..24]);
 
     let mut admin = PgConnection::connect(admin_url).await?;
@@ -112,7 +133,12 @@ async fn build_template_unless_there(
     let applied =
         run_schema_migrations_with(&pool, baseline, &[], MigrationOptions::default()).await;
     pool.close().await;
-    applied?;
+    if let Err(err) = applied {
+        // A template that is not whole is no use to anyone.
+        let drop = format!("DROP DATABASE {} WITH (FORCE)", quote_pg_ident(&building));
+        execute_admin(admin_url, &drop).await?;
+        return Err(err.into());
+    }
     execute_admin(
         admin_url,
         &format!(
@@ -178,6 +204,78 @@ mod tests {
             baseline_template("postgres://u:p@127.0.0.1:1/postgres").await,
             Err(TestingError::Sqlx(_))
         ));
+    }
+
+    /// The least a baseline holds, under a name no other run has used, so
+    /// its template is built here and now.
+    fn small_baseline(extra: &str) -> Result<Baseline, PgError> {
+        let schema = format!(
+            r#"CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA public;
+CREATE TABLE public.migrations (id serial PRIMARY KEY, "timestamp" bigint NOT NULL, name varchar NOT NULL);
+CREATE TABLE public."DataMigrations" (_id uuid DEFAULT public.uuid_generate_v4() NOT NULL, version integer NOT NULL, name varchar NOT NULL, executed boolean NOT NULL, "executedAt" timestamptz NOT NULL, "createdByActorType" varchar);
+CREATE TABLE public."GlobalConfig" (_id uuid NOT NULL, "createdAt" timestamptz, "updatedAt" timestamptz, "instanceId" uuid);
+CREATE TABLE public.{} (id integer);
+{extra}"#,
+            unique_name("only_here")
+        );
+        Baseline::parse(
+            &schema,
+            "1717605043663\tInitialMigration1717605043663\n",
+            "AddDefaultGlobalConfig\n",
+            r#"{"_id": "00000000-0000-0000-0000-000000000000"}"#,
+        )
+    }
+
+    #[tokio::test]
+    async fn without_a_server_there_is_no_database() -> Result<(), TestingError> {
+        assert!(fresh_database_on(None, Baseline::embedded()?)
+            .await?
+            .is_none());
+        assert!(with_pool(None).await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn templates_are_built_once_and_copied() -> Result<(), Box<dyn std::error::Error>> {
+        let admin_url = ou_testkit::or_skip!(service_url(PG_URL_VAR)?);
+        let baseline = small_baseline("")?;
+        let template = template_for(&admin_url, &baseline).await?;
+        assert_eq!(template_for(&admin_url, &baseline).await?, template);
+
+        let copy = fresh_database_on(Some(admin_url.clone()), &baseline).await?;
+        let (db, pool) = ou_testkit::or_skip!(with_pool(copy).await?);
+        let migrations: i64 = sqlx::query_scalar("SELECT count(*) FROM public.migrations")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(migrations, 1);
+        pool.close().await;
+        drop(db);
+        execute_admin(
+            &admin_url,
+            &format!("DROP DATABASE {}", quote_pg_ident(&template)),
+        )
+        .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_template_that_cannot_be_built_is_not_left_behind(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let admin_url = ou_testkit::or_skip!(service_url(PG_URL_VAR)?);
+        let baseline = small_baseline("SELECT no_such_function();")?;
+        assert!(matches!(
+            template_for(&admin_url, &baseline).await,
+            Err(TestingError::Pg(PgError::BaselineStatement { .. }))
+        ));
+        let mut admin = PgConnection::connect(&admin_url).await?;
+        let template = format!("ou_tpl_{}", &baseline.fingerprint()[..24]);
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_database WHERE datname = $1")
+            .bind(&template)
+            .fetch_one(&mut admin)
+            .await?;
+        assert_eq!(left, 0);
+        admin.close().await?;
+        Ok(())
     }
 
     #[test]

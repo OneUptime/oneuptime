@@ -26,9 +26,7 @@ fn reserve(
 
 #[tokio::test]
 async fn a_new_database_gets_every_table_and_view_once() -> TestResult {
-    let Some((db, client)) = reserve()? else {
-        return Ok(());
-    };
+    let (db, client) = ou_testkit::or_skip!(reserve()?);
     let baseline = ClickHouseBaseline::parse(SAMPLE)?;
     let target = ClusterTarget::new(db.database(), TEST_CLUSTER, Some("rand()"))?;
 
@@ -88,9 +86,7 @@ async fn a_new_database_gets_every_table_and_view_once() -> TestResult {
 
 #[tokio::test]
 async fn a_server_without_the_cluster_is_refused() -> TestResult {
-    let Some((db, client)) = reserve()? else {
-        return Ok(());
-    };
+    let (db, client) = ou_testkit::or_skip!(reserve()?);
     let baseline = ClickHouseBaseline::parse(SAMPLE)?;
     let target = ClusterTarget::new(db.database(), "no_such_cluster", None)?;
     let plan = plan_clickhouse_baseline(&client, &baseline, &target).await?;
@@ -104,9 +100,7 @@ async fn a_server_without_the_cluster_is_refused() -> TestResult {
 
 #[tokio::test]
 async fn a_statement_clickhouse_refuses_is_named() -> TestResult {
-    let Some((db, client)) = reserve()? else {
-        return Ok(());
-    };
+    let (db, client) = ou_testkit::or_skip!(reserve()?);
     let broken = ClickHouseBaseline::parse(
         "-- ou:statement Broken\nCREATE TABLE __OU_DATABASE__.Broken\n(\n    `x` NoSuchType\n)\nENGINE = MergeTree ORDER BY x\n",
     )?;
@@ -130,9 +124,7 @@ async fn an_unreachable_server_is_reported() -> TestResult {
         .await
         .is_err());
     // ClickHouse answers, but not to this user.
-    let Some((db, _)) = reserve()? else {
-        return Ok(());
-    };
+    let (db, _) = ou_testkit::or_skip!(reserve()?);
     let mut config = ClickHouseConfig::new(db.server().base_url.clone());
     config.username = "nobody".into();
     config.password = "wrong".into();
@@ -147,9 +139,7 @@ async fn an_unreachable_server_is_reported() -> TestResult {
 #[tokio::test]
 async fn the_real_baseline_creates_the_node_release_s_tables() -> TestResult {
     let started = std::time::Instant::now();
-    let Some((db, client)) = fresh_clickhouse().await? else {
-        return Ok(());
-    };
+    let (db, client) = ou_testkit::or_skip!(fresh_clickhouse().await?);
     eprintln!("baseline applied in {:?}", started.elapsed());
     let baseline = ClickHouseBaseline::embedded()?;
     let tables = client

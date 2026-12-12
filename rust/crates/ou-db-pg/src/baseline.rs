@@ -26,7 +26,7 @@ use crate::sql_script::split_statements;
 use crate::PgError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{Connection, PgConnection, Row};
+use sqlx::{Connection, Executor, PgConnection, Row};
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -87,16 +87,16 @@ impl Baseline {
         static EMBEDDED: OnceLock<Result<Baseline, String>> = OnceLock::new();
         EMBEDDED
             .get_or_init(|| {
-                Baseline::parse(
+                Baseline::read(
                     SCHEMA_SQL,
                     TYPEORM_MIGRATIONS_TSV,
                     DATA_MIGRATIONS_TXT,
                     GLOBAL_CONFIG_JSON,
                 )
-                .map_err(|err| err.to_string())
             })
             .as_ref()
-            .map_err(|reason| PgError::InvalidBaseline(reason.clone()))
+            .map_err(String::clone)
+            .map_err(PgError::InvalidBaseline)
     }
 
     /// Reads a baseline from the contents of its four files.
@@ -106,7 +106,23 @@ impl Baseline {
         data_migrations_txt: &str,
         global_config_json: &str,
     ) -> Result<Self, PgError> {
-        let invalid = |reason: String| PgError::InvalidBaseline(reason);
+        Self::read(
+            schema_sql,
+            typeorm_migrations_tsv,
+            data_migrations_txt,
+            global_config_json,
+        )
+        .map_err(PgError::InvalidBaseline)
+    }
+
+    /// `parse`, saying what is wrong with a broken baseline.
+    fn read(
+        schema_sql: &str,
+        typeorm_migrations_tsv: &str,
+        data_migrations_txt: &str,
+        global_config_json: &str,
+    ) -> Result<Self, String> {
+        let invalid = |reason: String| reason;
 
         let statements = split_statements(schema_sql);
         if statements.is_empty() {
@@ -418,25 +434,23 @@ pub async fn apply_baseline(
     from: usize,
     chunk_statements: usize,
 ) -> Result<(), PgError> {
-    sqlx::raw_sql(
-        "CREATE TABLE IF NOT EXISTS public.ou_baseline_progress (\
+    (&mut *conn)
+        .execute(
+            "CREATE TABLE IF NOT EXISTS public.ou_baseline_progress (\
             next_statement integer PRIMARY KEY, \
             fingerprint text NOT NULL, \
             \"appliedAt\" timestamp with time zone NOT NULL DEFAULT now())",
-    )
-    .execute(&mut *conn)
-    .await?;
+        )
+        .await?;
 
     let mut next = from;
     let rest = baseline.statements.get(from..).unwrap_or_default();
     for chunk in rest.chunks(chunk_statements.max(1)) {
         let mut tx = conn.begin().await?;
-        sqlx::raw_sql(TRANSACTION_SETTINGS)
-            .execute(&mut *tx)
-            .await?;
+        (&mut *tx).execute(TRANSACTION_SETTINGS).await?;
         for (offset, statement) in chunk.iter().enumerate() {
-            sqlx::raw_sql(statement)
-                .execute(&mut *tx)
+            (&mut *tx)
+                .execute(statement.as_str())
                 .await
                 .map_err(|err| PgError::BaselineStatement {
                     index: next + offset,
@@ -467,9 +481,7 @@ pub async fn apply_baseline(
 /// and drops the progress table, in one transaction.
 async fn seed(conn: &mut PgConnection, baseline: &Baseline) -> Result<(), PgError> {
     let mut tx = conn.begin().await?;
-    sqlx::raw_sql(TRANSACTION_SETTINGS)
-        .execute(&mut *tx)
-        .await?;
+    (&mut *tx).execute(TRANSACTION_SETTINGS).await?;
 
     let timestamps: Vec<i64> = baseline
         .typeorm_migrations
@@ -518,8 +530,8 @@ async fn seed(conn: &mut PgConnection, baseline: &Baseline) -> Result<(), PgErro
     .execute(&mut *tx)
     .await?;
 
-    sqlx::raw_sql("DROP TABLE public.ou_baseline_progress")
-        .execute(&mut *tx)
+    (&mut *tx)
+        .execute("DROP TABLE public.ou_baseline_progress")
         .await?;
     tx.commit().await?;
     Ok(())
@@ -549,10 +561,7 @@ mod tests {
     }
 
     fn reason(result: Result<Baseline, PgError>) -> String {
-        match result {
-            Err(PgError::InvalidBaseline(reason)) => reason,
-            other => format!("unexpected: {other:?}"),
-        }
+        result.err().map(|err| err.to_string()).unwrap_or_default()
     }
 
     #[test]

@@ -84,7 +84,8 @@ impl ClickHouseBaseline {
         EMBEDDED
             .get_or_init(|| ClickHouseBaseline::parse(BASELINE_SQL).map_err(|e| e.to_string()))
             .as_ref()
-            .map_err(|reason| ClickHouseError::Schema(reason.clone()))
+            .map_err(String::clone)
+            .map_err(ClickHouseError::Schema)
     }
 
     /// Reads a baseline written as `baseline/schema.sql` is.
@@ -405,11 +406,10 @@ async fn existing_columns(
         .await?;
     let mut tables: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for line in text.lines() {
-        let (table, column) = line.split_once('\t').unwrap_or((line, ""));
-        let columns = tables.entry(table.to_string()).or_default();
-        if !column.is_empty() {
-            columns.insert(column.to_string());
-        }
+        let mut fields = line.split('\t');
+        let table = fields.next().unwrap_or_default().to_string();
+        let columns = tables.entry(table).or_default();
+        columns.extend(fields.filter(|c| !c.is_empty()).map(str::to_string));
     }
     Ok(tables)
 }
@@ -463,10 +463,11 @@ mod tests {
         let log = baseline
             .objects()
             .iter()
-            .find(|o| o.name() == "LogItemV3Local")
-            .ok_or_else(|| ClickHouseError::Schema("no LogItemV3Local".into()))?;
-        assert!(log.columns().iter().any(|c| c == "projectId"));
-        assert!(log.statement().contains("ReplicatedMergeTree"));
+            .find(|o| o.name() == "LogItemV3Local");
+        assert!(
+            log.is_some_and(|log| log.columns().iter().any(|c| c == "projectId")
+                && log.statement().contains("ReplicatedMergeTree"))
+        );
         Ok(())
     }
 
@@ -483,9 +484,11 @@ mod tests {
 
     #[test]
     fn broken_baselines_are_refused() {
-        let reason = |text: &str| match ClickHouseBaseline::parse(text) {
-            Err(ClickHouseError::Schema(reason)) => reason,
-            other => format!("unexpected {other:?}"),
+        let reason = |text: &str| {
+            ClickHouseBaseline::parse(text)
+                .err()
+                .map(|err| err.to_string())
+                .unwrap_or_default()
         };
         assert!(reason("-- nothing here").contains("creates nothing"));
         assert!(reason("-- ou:statement A\nCREATE TABLE __OU_DATABASE__.A\n(\n    `x` String\n)\n-- ou:statement A\nCREATE TABLE __OU_DATABASE__.A\n(\n    `x` String\n)").contains("A is created twice"));

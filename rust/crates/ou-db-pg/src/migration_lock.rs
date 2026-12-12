@@ -12,7 +12,7 @@
 //! The Node release and this one use the same keys, so a Node migrate job
 //! and a Rust one never run the same migrations at the same time.
 
-use sqlx::{PgConnection, Row};
+use sqlx::{Executor, PgConnection};
 use std::time::{Duration, Instant};
 
 /// How long a process waits for its turn, how often it tries the lock while
@@ -121,12 +121,10 @@ pub async fn acquire_advisory_lock(
         }
         match said_at {
             None => {
+                let holder = describe_holder(conn, lock_id).await;
                 tracing::info!(
                     lock_id,
-                    holder = describe_holder(conn, lock_id)
-                        .await
-                        .as_deref()
-                        .unwrap_or("unknown"),
+                    holder = holder.as_deref().unwrap_or("unknown"),
                     wait_timeout_s = policy.wait_timeout.as_secs(),
                     "another OneUptime process holds the lock; waiting for its turn"
                 );
@@ -157,30 +155,29 @@ pub async fn release_advisory_lock(conn: &mut PgConnection, lock_id: i64) {
 }
 
 async fn try_lock(conn: &mut PgConnection, lock_id: i64) -> Result<bool, sqlx::Error> {
-    let row = sqlx::query("SELECT pg_try_advisory_lock($1) AS locked")
+    sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
         .bind(lock_id)
         .fetch_one(conn)
-        .await?;
-    row.try_get::<bool, _>("locked")
+        .await
 }
 
 /// Best effort: a failure costs the session's settings, never the work.
 async fn prepare_lock_session(conn: &mut PgConnection) {
-    let _ = sqlx::raw_sql(
-        "SELECT set_config('tcp_keepalives_idle', '30', false), \
+    let _ = conn
+        .execute(
+            "SELECT set_config('tcp_keepalives_idle', '30', false), \
                 set_config('tcp_keepalives_interval', '10', false), \
                 set_config('tcp_keepalives_count', '3', false), \
                 CASE WHEN current_setting('idle_session_timeout', true) IS NULL THEN NULL \
                      ELSE set_config('idle_session_timeout', '0', false) END",
-    )
-    .execute(conn)
-    .await;
+        )
+        .await;
 }
 
 async fn describe_holder(conn: &mut PgConnection, lock_id: i64) -> Option<String> {
     let (class_id, obj_id) = advisory_lock_parts(lock_id);
-    let row = sqlx::query(
-        "SELECT l.pid AS pid, host(a.client_addr) AS client \
+    sqlx::query_scalar::<_, String>(
+        "SELECT 'Postgres session ' || l.pid || COALESCE(' from ' || host(a.client_addr), '') \
            FROM pg_locks l \
            LEFT JOIN pg_stat_activity a ON a.pid = l.pid \
           WHERE l.locktype = 'advisory' AND l.granted \
@@ -192,18 +189,14 @@ async fn describe_holder(conn: &mut PgConnection, lock_id: i64) -> Option<String
     .bind(i64::from(obj_id))
     .fetch_optional(conn)
     .await
-    .ok()??;
-    let pid: i32 = row.try_get("pid").ok()?;
-    let client: Option<String> = row.try_get("client").ok().flatten();
-    Some(match client {
-        Some(client) if !client.is_empty() => format!("Postgres session {pid} from {client}"),
-        _ => format!("Postgres session {pid}"),
-    })
+    .ok()
+    .flatten()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::Connection;
 
     #[test]
     fn lock_parts_match_the_node_release() {
@@ -238,6 +231,23 @@ mod tests {
             AdvisoryLockError::from(sqlx::Error::PoolClosed).to_string(),
             format!("postgres error: {}", sqlx::Error::PoolClosed)
         );
+    }
+
+    #[tokio::test]
+    async fn the_holder_is_named_while_there_is_one() -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let mut holder = PgConnection::connect(db.url()).await?;
+        let mut waiter = PgConnection::connect(db.url()).await?;
+        let lock_id = 4_242_424_242_i64;
+        assert_eq!(describe_holder(&mut waiter, lock_id).await, None);
+        acquire_advisory_lock(&mut holder, lock_id, AdvisoryLockPolicy::default()).await?;
+        let named = describe_holder(&mut waiter, lock_id).await;
+        assert!(named.is_some_and(|n| n.starts_with("Postgres session ") && n.contains(" from ")));
+        release_advisory_lock(&mut holder, lock_id).await;
+        assert_eq!(describe_holder(&mut waiter, lock_id).await, None);
+        holder.close().await?;
+        waiter.close().await?;
+        Ok(())
     }
 
     #[test]

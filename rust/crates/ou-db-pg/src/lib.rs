@@ -22,7 +22,7 @@ pub use baseline::{
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};
 pub use schema_migrations::{
     plan_schema_migrations, run_schema_migrations, run_schema_migrations_with, MigrationOptions,
-    SchemaMigrationPlan, SchemaMigrationReport, SqlMigration,
+    SchemaMigrationPlan, SchemaMigrationReport, SendFuture, SqlMigration,
 };
 pub use sql_script::split_statements;
 
@@ -339,15 +339,23 @@ pub trait PgDataMigration: Send + Sync {
 /// `DATA_MIGRATION_ADVISORY_LOCK_ID` (`8029466109966647297`), which the
 /// Node release's data migrations hold too, and records each in
 /// `"DataMigrations"` as the Node release does.
-pub async fn run_data_migrations(
-    pool: &PgPool,
-    migrations: &[&dyn PgDataMigration],
-) -> Result<Vec<String>, PgError> {
-    run_data_migrations_with(pool, migrations, AdvisoryLockPolicy::migrations()).await
+pub fn run_data_migrations<'a>(
+    pool: &'a PgPool,
+    migrations: &'a [&'a dyn PgDataMigration],
+) -> SendFuture<'a, Result<Vec<String>, PgError>> {
+    run_data_migrations_with(pool, migrations, AdvisoryLockPolicy::migrations())
 }
 
 /// `run_data_migrations`, waiting for the lock as `policy` says.
-pub async fn run_data_migrations_with(
+pub fn run_data_migrations_with<'a>(
+    pool: &'a PgPool,
+    migrations: &'a [&'a dyn PgDataMigration],
+    policy: AdvisoryLockPolicy,
+) -> SendFuture<'a, Result<Vec<String>, PgError>> {
+    Box::pin(run_data_migrations_locking(pool, migrations, policy))
+}
+
+async fn run_data_migrations_locking(
     pool: &PgPool,
     migrations: &[&dyn PgDataMigration],
     policy: AdvisoryLockPolicy,
@@ -406,6 +414,8 @@ mod tests {
         let safe_sql = r#"
             -- Safe online DDL statements
             CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_queue ON "ou_jobs" ("queue");
+            CREATE   INDEX
+                CONCURRENTLY idx_spaced ON "ou_jobs" ("runAt");
             DROP INDEX CONCURRENTLY IF EXISTS idx_old;
             ALTER TABLE "Project" ADD CONSTRAINT fk_test FOREIGN KEY ("_id") REFERENCES "User"("_id") NOT VALID;
             ALTER TABLE "Project" ADD CONSTRAINT chk_name CHECK ("name" <> '') NOT VALID;
@@ -530,9 +540,7 @@ mod tests {
         unreachable.acquire_timeout = Duration::from_millis(50);
         assert!(connect_pool(&unreachable).await.is_err());
 
-        let Some(db) = ou_testkit::TestPgDatabase::create_empty().await? else {
-            return Ok(());
-        };
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
         let mut config = PgPoolConfig::new(db.url());
         config.lock_timeout_ms = 1_234;
         let pool = connect_pool(&config).await?;
