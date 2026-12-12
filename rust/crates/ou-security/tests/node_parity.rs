@@ -623,3 +623,64 @@ async fn captcha_is_switched_on_only_by_true() -> TestResult {
     }
     Ok(())
 }
+
+/// `TrustedProxyHops` is `parseNumberEnvVar("TRUSTED_PROXY_HOPS", 1, { min: 0,
+/// isInteger: true })`: whatever whole number from 0 up `Number()` reads, with no
+/// ceiling, and the default, 1, for anything else. Each answer here is Node's.
+#[test]
+fn trusted_proxy_hops_are_read_as_node_reads_them() {
+    let hops = |raw: &str| {
+        ClientIpResolver::from_env(&EnvSource::from_pairs([("TRUSTED_PROXY_HOPS", raw)]))
+            .trusted_proxy_hops
+    };
+    for (raw, expected) in [
+        ("2", 2),
+        (" 3 ", 3),
+        ("\u{a0}2\u{a0}", 2),
+        ("2.0", 2),
+        ("2e0", 2),
+        ("1e1", 10),
+        (".5e1", 5),
+        ("1.", 1),
+        ("+2", 2),
+        ("00012", 12),
+        ("0x2", 2),
+        ("0X1F", 31),
+        ("0o7", 7),
+        ("0b11", 3),
+        ("150", 150),
+        ("0", 0),
+        ("-0", 0),
+        ("0.0e5", 0),
+        ("9007199254740991", 9_007_199_254_740_991),
+    ] {
+        assert_eq!(hops(raw), expected, "{raw:?}");
+    }
+    for refused in [
+        "",
+        "  ",
+        "-1",
+        "1.5",
+        "5e-1",
+        "abc",
+        "1_0",
+        "0x",
+        "0x+1",
+        "-0x2",
+        "0xg",
+        "Infinity",
+        "1e400",
+        "NaN",
+        "9007199254740992",
+        "0x20000000000000",
+        "0x10000000000000000",
+    ] {
+        assert_eq!(hops(refused), DEFAULT_TRUSTED_PROXY_HOPS, "{refused:?}");
+    }
+    // Unset is the default too.
+    assert_eq!(
+        ClientIpResolver::from_env(&EnvSource::from_pairs(Vec::<(&str, &str)>::new()))
+            .trusted_proxy_hops,
+        DEFAULT_TRUSTED_PROXY_HOPS
+    );
+}
