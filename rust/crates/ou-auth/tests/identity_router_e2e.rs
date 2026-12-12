@@ -754,7 +754,7 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(ver_reg["backupCodes"].as_array().map(Vec::len), Some(8));
+    assert_eq!(ver_reg["backupCodes"].as_array().map(Vec::len), Some(10));
 
     // Security key sign-in options + verify-webauthn-auth (2FA with UV=0 allowed!)
     let (st, _, sk_opts) = app

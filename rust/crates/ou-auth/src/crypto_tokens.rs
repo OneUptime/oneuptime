@@ -11,7 +11,6 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha1::Sha1;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use subtle::ConstantTimeEq;
 
@@ -1582,32 +1581,78 @@ pub fn verify_totp_code(
     Ok(false)
 }
 
-/// Generates `count` 8-character uppercase alphanumeric backup codes and returns `(display, sha256_hex)`.
-pub fn generate_backup_codes(count: usize) -> Vec<(String, String)> {
-    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let mut out = Vec::with_capacity(count);
-    for _ in 0..count {
-        let mut raw = [0u8; 8];
+/// The characters of a backup code (`TwoFactorBackupCode.ts`
+/// `BackupCodeAlphabet`): Crockford's base 32, with no `I`, `L`, `O` or `U`.
+pub const BACKUP_CODE_ALPHABET: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// Characters in a backup code (`BackupCodeLength`): 50 bits.
+pub const BACKUP_CODE_LENGTH: usize = 10;
+
+/// Backup codes in a set (`BackupCodeSetSize`).
+pub const BACKUP_CODE_SET_SIZE: usize = 10;
+
+/// Characters between the dashes of a code as it is shown.
+const BACKUP_CODE_DISPLAY_GROUP_LENGTH: usize = 5;
+
+/// Generates a set of `BACKUP_CODE_SET_SIZE` distinct codes for `user_id`, as
+/// `(shown, hash)`: the code in groups of five (`ABCDE-FGHJK`), and its
+/// `hash_backup_code` under `encryption_secret` (`generateCodeSet`).
+pub fn generate_backup_codes(user_id: &str, encryption_secret: &str) -> Vec<(String, String)> {
+    let alphabet = BACKUP_CODE_ALPHABET.as_bytes();
+    let mut codes: Vec<String> = Vec::with_capacity(BACKUP_CODE_SET_SIZE);
+    while codes.len() < BACKUP_CODE_SET_SIZE {
+        let mut raw = [0u8; BACKUP_CODE_LENGTH];
         rand::rngs::OsRng.fill_bytes(&mut raw);
+        // 256 is a multiple of the alphabet's 32 characters: no bias.
         let code: String = raw
             .iter()
-            .map(|b| ALPHABET[usize::from(*b) % ALPHABET.len()] as char)
+            .map(|b| char::from(alphabet[usize::from(*b) % alphabet.len()]))
             .collect();
-        let display = format!("{}-{}", &code[..4], &code[4..]);
-        let hash = hash_backup_code(&code);
-        out.push((display, hash));
+        if !codes.contains(&code) {
+            codes.push(code);
+        }
     }
-    out
+    codes
+        .into_iter()
+        .map(|code| {
+            let hash = hash_backup_code(&code, user_id, encryption_secret);
+            let shown = code
+                .as_bytes()
+                .chunks(BACKUP_CODE_DISPLAY_GROUP_LENGTH)
+                .map(String::from_utf8_lossy)
+                .collect::<Vec<_>>()
+                .join("-");
+            (shown, hash)
+        })
+        .collect()
 }
 
-/// Normalizes and hashes a backup code with SHA-256 hex.
-pub fn hash_backup_code(code: &str) -> String {
-    let normalized: String = code
+/// A typed backup code as it is hashed (`normalizeCode`): upper case, `I`
+/// and `L` read as `1` and `O` as `0`, and every character outside the
+/// alphabet (dashes, spaces) dropped.
+pub fn normalize_backup_code(raw: &str) -> String {
+    raw.to_uppercase()
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_uppercase())
+        .map(|c| match c {
+            'I' | 'L' => '1',
+            'O' => '0',
+            other => other,
+        })
+        .filter(|c| BACKUP_CODE_ALPHABET.contains(*c))
+        .collect()
+}
+
+/// A backup code's stored hash, as Node's `TwoFactorBackupCode.hashCode`
+/// writes it: HMAC-SHA256 keyed by `ENCRYPTION_SECRET` over the scheme, the
+/// account and the normalized code, each as `<length>:<text>`. Keyed, so a
+/// copy of the table does not give the codes away to a 2^50 search; bound to
+/// the account, so one user's code is no other's.
+pub fn hash_backup_code(code: &str, user_id: &str, encryption_secret: &str) -> String {
+    let message: String = ["v1", user_id, &normalize_backup_code(code)]
+        .iter()
+        .map(|part| format!("{}:{part}", part.len()))
         .collect();
-    hex::encode(Sha256::digest(normalized.as_bytes()))
+    hex::encode(ou_crypto::derive_purpose_key(encryption_secret, &message))
 }
 
 /// Generates a CSPRNG opaque token encoded as 64 lowercase hex chars.
@@ -2321,9 +2366,12 @@ mod tests {
         assert!(!verify_totp_code(&secret, "000000", 1_700_000_999)?);
         assert!(!verify_totp_code(&secret, "bad", 1_700_000_000)?);
 
-        let codes = generate_backup_codes(4);
-        assert_eq!(codes.len(), 4);
-        assert_eq!(hash_backup_code(&codes[0].0), codes[0].1);
+        let codes = generate_backup_codes("user-1", "secret-1");
+        assert_eq!(codes.len(), BACKUP_CODE_SET_SIZE);
+        assert_eq!(
+            hash_backup_code(&codes[0].0, "user-1", "secret-1"),
+            codes[0].1
+        );
         assert_eq!(generate_opaque_token().len(), 64);
 
         // Additional edge branches: parse_cookie_header, CredentialGuard arrays/objects/all_present ok,

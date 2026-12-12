@@ -165,3 +165,90 @@ fn a_user_session_names_its_user_and_session_as_node_reads_them() {
         status_page
     ));
 }
+
+/// A backup code's hash as Node's `TwoFactorBackupCode.hashCode` writes it:
+/// HMAC-SHA256 keyed by `ENCRYPTION_SECRET` over `2:v1`, `<len>:<userId>`
+/// and `<len>:<code>` (computed with Node's `crypto` for this secret, user
+/// and code).
+const NODE_BACKUP_CODE_USER: &str = "0b0f2c3e-58a5-4c3e-9a4b-2a7f0f6f3a11";
+const NODE_BACKUP_CODE: &str = "7KQ2MZ9XA4";
+const NODE_BACKUP_CODE_HASH: &str =
+    "6e9e51e0d6cb2fddacd342fa44f9dccca388eee9c43a2b53f4a9fe1622186043";
+
+/// A code Node issued (and hashed) signs in once, typed as the user reads it
+/// off the list Node showed (`7KQ2M-Z9XA4`, any case), and never again.
+#[tokio::test]
+async fn backup_codes_node_issued_sign_in_once() -> TestResult {
+    let app = App::new()?;
+    let mut account = user("backup@example.com", "Backup-Password-1")?;
+    account.id = NODE_BACKUP_CODE_USER.to_string();
+    account.backup_code_hashes = vec![NODE_BACKUP_CODE_HASH.to_string()];
+    app.store.upsert_user(account).await?;
+
+    let attempt = json!({ "data": {
+        "email": "backup@example.com",
+        "password": "Backup-Password-1",
+        "code": "7kq2m-z9xa4",
+    }});
+    let (status, _, body) = app
+        .post("/api/identity/verify-backup-code", attempt.clone(), &[])
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["token"].is_string());
+    let (status, _, _) = app
+        .post("/api/identity/verify-backup-code", attempt, &[])
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+/// Node's `TwoFactorBackupCode`: the hash, the reading of a typed code, and
+/// the set a user is shown.
+#[test]
+fn backup_codes_are_hashed_read_and_issued_as_node_does() {
+    use ou_auth::crypto_tokens::{
+        generate_backup_codes, hash_backup_code, normalize_backup_code, BACKUP_CODE_ALPHABET,
+        BACKUP_CODE_LENGTH, BACKUP_CODE_SET_SIZE,
+    };
+    let secret = f5_common::SECRET;
+    let user = NODE_BACKUP_CODE_USER;
+    assert_eq!(
+        hash_backup_code(NODE_BACKUP_CODE, user, secret),
+        NODE_BACKUP_CODE_HASH
+    );
+    assert_eq!(
+        hash_backup_code(" 7kq2m-z9xa4 ", user, secret),
+        NODE_BACKUP_CODE_HASH
+    );
+    // Keyed by the secret and bound to the account.
+    assert_ne!(
+        hash_backup_code(NODE_BACKUP_CODE, user, "another-secret"),
+        NODE_BACKUP_CODE_HASH
+    );
+    assert_ne!(
+        hash_backup_code(
+            NODE_BACKUP_CODE,
+            "9c6a1f0e-1d0b-4c43-8a54-55f3a3b8f7d2",
+            secret
+        ),
+        NODE_BACKUP_CODE_HASH
+    );
+    // I and L read as 1, O as 0, and anything outside the alphabet is dropped.
+    assert_eq!(normalize_backup_code("iLoO-uu 2z"), "11002Z");
+    assert_eq!(normalize_backup_code("--"), "");
+
+    let set = generate_backup_codes(user, secret);
+    assert_eq!(set.len(), BACKUP_CODE_SET_SIZE);
+    let mut seen = std::collections::BTreeSet::new();
+    for (shown, hash) in &set {
+        let (first, second) = shown.split_once('-').unwrap_or_default();
+        assert_eq!(first.len() + second.len(), BACKUP_CODE_LENGTH, "{shown}");
+        assert_eq!(first.len(), 5, "{shown}");
+        assert!(format!("{first}{second}")
+            .chars()
+            .all(|c| BACKUP_CODE_ALPHABET.contains(c)));
+        assert_eq!(&hash_backup_code(shown, user, secret), hash);
+        seen.insert(shown.clone());
+    }
+    assert_eq!(seen.len(), BACKUP_CODE_SET_SIZE);
+}

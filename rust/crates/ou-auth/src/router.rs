@@ -1250,7 +1250,7 @@ async fn handle_verify_totp_enrolment(
             "Invalid TOTP enrolment code.".to_string(),
         ));
     }
-    let generated_codes = generate_backup_codes(8);
+    let generated_codes = generate_backup_codes(&user.id, &state.config.encryption_secret);
     let display_codes: Vec<String> = generated_codes.iter().map(|(d, _)| d.clone()).collect();
     user.totp_secret = Some(pending);
     user.pending_totp_secret = None;
@@ -1283,7 +1283,7 @@ async fn handle_verify_backup_code(
         "Backup Code",
         None,
     )?;
-    let presented_hash = hash_backup_code(code);
+    let presented_hash = hash_backup_code(code, &user.id, &state.config.encryption_secret);
     let idx = user
         .backup_code_hashes
         .iter()
@@ -1454,7 +1454,7 @@ async fn handle_verify_security_key_enrolment(
         })
         .await?;
 
-    let generated = generate_backup_codes(8);
+    let generated = generate_backup_codes(&user.id, &state.config.encryption_secret);
     let display: Vec<String> = generated.iter().map(|(d, _)| d.clone()).collect();
     user.enable_two_factor_auth = true;
     user.backup_code_hashes = generated.into_iter().map(|(_, h)| h).collect();
@@ -4332,7 +4332,7 @@ async fn handle_webauthn_verify_reg(
         .await?;
 
     let backup_codes: Vec<String> = if user.backup_code_hashes.is_empty() {
-        let generated = generate_backup_codes(8);
+        let generated = generate_backup_codes(&user.id, &state.config.encryption_secret);
         let disp: Vec<String> = generated.iter().map(|(d, _)| d.clone()).collect();
         user.backup_code_hashes = generated.into_iter().map(|(_, h)| h).collect();
         let _ = state.store.upsert_user(user).await?;
