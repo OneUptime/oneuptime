@@ -567,6 +567,25 @@ pub struct StateDefinition {
     pub is_resolved_state: bool,
 }
 
+/// Whether a record in state `state_id` is resolved, by the one rule
+/// (`ResolvedStateUtil.isResolved`, Common/Utils/ResolvedState.ts): among the
+/// project's `states`, the state flagged resolved, or one placed at or after the
+/// first state flagged resolved, flagged or not (`getStateListReachedBuiltIn`).
+/// A state the list does not have is not resolved.
+pub fn is_resolved_among(states: &[StateDefinition], state_id: &str) -> bool {
+    let id = state_id.trim().to_lowercase();
+    let Some(state) = states.iter().find(|s| s.id.to_lowercase() == id) else {
+        return false;
+    };
+    let resolved_order = states
+        .iter()
+        .filter(|s| s.is_resolved_state)
+        .filter_map(|s| s.order)
+        .min();
+    state.is_resolved_state
+        || matches!((state.order, resolved_order), (Some(order), Some(first)) if order >= first)
+}
+
 /// Record kind participating in `StateTimelineEngine`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StateTimelineRecordKind {

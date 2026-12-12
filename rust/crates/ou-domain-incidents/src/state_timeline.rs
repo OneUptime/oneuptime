@@ -3,8 +3,9 @@
 //! project numbering (`take_next_number`, `NumberPrefixUtil`).
 
 use crate::state::{
-    holds_any_of, holds_any_permission, DomainClock, DomainError, IncidentsStore, NumberKind,
-    PrivacyScope, StateDefinition, StateTimelineRecordKind, StateTimelineRow,
+    holds_any_of, holds_any_permission, is_resolved_among, DomainClock, DomainError, EpisodeKind,
+    IncidentsStore, NumberKind, PrivacyScope, StateDefinition, StateTimelineRecordKind,
+    StateTimelineRow,
 };
 use chrono::{DateTime, Utc};
 use ou_db_pg::{InteractionProps, UserType};
@@ -679,11 +680,10 @@ impl StateTimelineEngine {
 
         // Update current state on parent if this row is the latest (no successor).
         if successor.is_none() {
-            let resolved_at = if target_state.is_resolved_state {
-                Some(starts_at)
-            } else {
-                None
-            };
+            let resolved = is_resolved_among(&states, &target_state.id);
+            let resolved_at = self
+                .resolved_at_of(req.record_kind, &req.record_id, resolved, self.clock.now())
+                .await?;
             self.store
                 .set_record_current_state(
                     req.record_kind,
@@ -745,21 +745,7 @@ impl StateTimelineEngine {
             StateRowDeleteEffect::PreviousIsCurrentAgain => {
                 if let Some(mut prev) = rows.get(target_idx - 1).cloned() {
                     prev.ends_at = None;
-                    let prev_state_id = prev.state_id.clone();
-                    let prev_resolved_at = if prev.is_resolved_state {
-                        Some(prev.starts_at)
-                    } else {
-                        None
-                    };
                     self.store.save_timeline_row(prev).await?;
-                    self.store
-                        .set_record_current_state(
-                            record_kind,
-                            record_id,
-                            &prev_state_id,
-                            prev_resolved_at,
-                        )
-                        .await?;
                 }
             }
             StateRowDeleteEffect::PreviousTakesOver => {
@@ -773,7 +759,55 @@ impl StateTimelineEngine {
             StateRowDeleteEffect::NothingMoves | StateRowDeleteEffect::OnlyState => {}
         }
 
+        // The record is where its latest row now puts it (`onDeleteSuccess`): deleting the
+        // row that resolved it reopens it, and one resolved again keeps the time it was
+        // resolved at, or takes the time its latest row started.
+        if let Some((_, latest)) = rows.iter().enumerate().rfind(|(i, _)| *i != target_idx) {
+            let states = self
+                .store
+                .list_states(&latest.project_id, record_kind)
+                .await?;
+            let resolved = is_resolved_among(&states, &latest.state_id);
+            let resolved_at = self
+                .resolved_at_of(record_kind, record_id, resolved, latest.starts_at)
+                .await?;
+            self.store
+                .set_record_current_state(record_kind, record_id, &latest.state_id, resolved_at)
+                .await?;
+        }
+
         Ok(effect)
+    }
+
+    /// When a record whose latest row is in a `resolved` state was resolved
+    /// (`IncidentEpisodeStateTimelineService`, `AlertEpisodeStateTimelineService`): an
+    /// episode keeps the time it was resolved at while it moves on from one resolved
+    /// state to another, and takes `at` when it had none; one not resolved has none.
+    /// Incidents and alerts keep no such time here.
+    async fn resolved_at_of(
+        &self,
+        record_kind: StateTimelineRecordKind,
+        record_id: &str,
+        resolved: bool,
+        at: DateTime<Utc>,
+    ) -> Result<Option<DateTime<Utc>>, DomainError> {
+        if !resolved {
+            return Ok(None);
+        }
+        let episode = match record_kind {
+            StateTimelineRecordKind::IncidentEpisode => {
+                self.store
+                    .get_episode(EpisodeKind::Incident, record_id)
+                    .await?
+            }
+            StateTimelineRecordKind::AlertEpisode => {
+                self.store
+                    .get_episode(EpisodeKind::Alert, record_id)
+                    .await?
+            }
+            _ => None,
+        };
+        Ok(Some(episode.and_then(|e| e.resolved_at).unwrap_or(at)))
     }
 
     /// Bulk / retention delete for a record's timeline rows older than `cutoff`

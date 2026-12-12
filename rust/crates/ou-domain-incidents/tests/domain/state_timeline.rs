@@ -3,7 +3,7 @@
 
 use crate::common::{
     api_key_in, at, episode, in_memory, incident, root, state, three_states, user_in, with_rows,
-    TestResult, PROJ, ST_ACK, ST_CREATED, ST_RES, TEAM_1, TEAM_2, USER_A, USER_B,
+    TestResult, PROJ, ST_ACK, ST_CLOSED, ST_CREATED, ST_RES, TEAM_1, TEAM_2, USER_A, USER_B,
 };
 use chrono::Duration;
 use ou_db_pg::{InteractionProps, PermissionScope, UserPermission, UserType};
@@ -577,12 +577,26 @@ async fn a_backdated_state_runs_up_to_the_one_after_it_and_leaves_the_current_st
     Ok(())
 }
 
+async fn episode_resolved_at(
+    store: &dyn IncidentsStore,
+    kind: EpisodeKind,
+) -> Result<(String, Option<chrono::DateTime<chrono::Utc>>), crate::common::AnyError> {
+    let ep = store.get_episode(kind, EP).await?.ok_or("episode")?;
+    Ok((ep.current_state_id, ep.resolved_at))
+}
+
 #[tokio::test]
-async fn an_episode_moving_into_a_resolved_state_is_resolved_then() -> TestResult {
-    let (domain, store, ..) = in_memory();
-    seeded_states(store.as_ref(), Kind::IncidentEpisode).await?;
-    seeded_states(store.as_ref(), Kind::AlertEpisode).await?;
+async fn an_episode_is_resolved_when_it_first_reaches_a_resolved_state() -> TestResult {
+    let (domain, store, _, _, _, clock) = in_memory();
+    for kind in [Kind::IncidentEpisode, Kind::AlertEpisode] {
+        seeded_states(store.as_ref(), kind).await?;
+        // Placed after the resolved state, unflagged: resolved too (ResolvedStateUtil).
+        store
+            .upsert_state(kind, state(ST_CLOSED, "Closed", Some(4), false, false))
+            .await?;
+    }
     let t0 = at(2026, 6, 1, 10, 0)?;
+    let now = at(2026, 6, 2, 9, 0)?;
     store
         .upsert_episode(episode(EP, EpisodeKind::Incident, t0))
         .await?;
@@ -594,28 +608,44 @@ async fn an_episode_moving_into_a_resolved_state_is_resolved_then() -> TestResul
         (Kind::IncidentEpisode, EpisodeKind::Incident),
         (Kind::AlertEpisode, EpisodeKind::Alert),
     ] {
+        clock.set(now);
         engine
             .transition_state(request(kind, EP, ST_CREATED, Some(t0)), &root())
             .await?;
-        let open = store
-            .get_episode(episode_kind, EP)
-            .await?
-            .ok_or("episode")?;
         assert_eq!(
-            (open.current_state_id.as_str(), open.resolved_at),
-            (ST_CREATED, None)
+            episode_resolved_at(store.as_ref(), episode_kind).await?,
+            (ST_CREATED.to_string(), None)
         );
-        let resolved_at = t0 + Duration::hours(1);
+        // Stamped with the time it is resolved at (getCurrentDate), not its row's start.
         engine
-            .transition_state(request(kind, EP, ST_RES, Some(resolved_at)), &root())
+            .transition_state(
+                request(kind, EP, ST_RES, Some(t0 + Duration::hours(1))),
+                &root(),
+            )
             .await?;
-        let done = store
-            .get_episode(episode_kind, EP)
-            .await?
-            .ok_or("episode")?;
         assert_eq!(
-            (done.current_state_id.as_str(), done.resolved_at),
-            (ST_RES, Some(resolved_at))
+            episode_resolved_at(store.as_ref(), episode_kind).await?,
+            (ST_RES.to_string(), Some(now))
+        );
+        // Moving on from one resolved state to another keeps that time.
+        clock.advance(Duration::hours(1));
+        engine
+            .transition_state(
+                request(kind, EP, ST_CLOSED, Some(t0 + Duration::hours(2))),
+                &root(),
+            )
+            .await?;
+        assert_eq!(
+            episode_resolved_at(store.as_ref(), episode_kind).await?,
+            (ST_CLOSED.to_string(), Some(now))
+        );
+        // Reopened into a state that is not resolved: cleared.
+        let mut reopen = request(kind, EP, ST_ACK, Some(t0 + Duration::hours(3)));
+        reopen.is_grouping_rule_reopen = true;
+        engine.transition_state(reopen, &root()).await?;
+        assert_eq!(
+            episode_resolved_at(store.as_ref(), episode_kind).await?,
+            (ST_ACK.to_string(), None)
         );
     }
     Ok(())
@@ -905,14 +935,16 @@ async fn deleting_rows_keeps_the_record_in_a_known_state() -> TestResult {
 }
 
 #[tokio::test]
-async fn deleting_the_newest_row_into_a_resolved_state_keeps_the_record_resolved() -> TestResult {
-    let (domain, store, ..) = in_memory();
+async fn deleting_a_row_leaves_an_episode_where_its_latest_row_puts_it() -> TestResult {
+    let (domain, store, _, _, _, clock) = in_memory();
     let kind = Kind::AlertEpisode;
     store
-        .upsert_state(kind, state(ST_CLOSED_ALIAS, "Closed", Some(4), false, true))
+        .upsert_state(kind, state(ST_CLOSED, "Closed", Some(4), false, true))
         .await?;
     seeded_states(store.as_ref(), kind).await?;
     let t0 = at(2026, 6, 1, 10, 0)?;
+    let now = at(2026, 6, 3, 8, 0)?;
+    clock.set(now);
     store
         .upsert_episode(episode(EP, EpisodeKind::Alert, t0))
         .await?;
@@ -922,23 +954,32 @@ async fn deleting_the_newest_row_into_a_resolved_state_keeps_the_record_resolved
         .await?;
     let closed = engine
         .transition_state(
-            request(kind, EP, ST_CLOSED_ALIAS, Some(t0 + Duration::minutes(5))),
+            request(kind, EP, ST_CLOSED, Some(t0 + Duration::minutes(5))),
             &root(),
         )
         .await?;
+    // Still resolved once the newest row is gone: it keeps the time it was resolved at.
     engine.delete_timeline_row(kind, EP, &closed.id).await?;
-    let ep = store
-        .get_episode(EpisodeKind::Alert, EP)
-        .await?
-        .ok_or("episode")?;
     assert_eq!(
-        (ep.current_state_id.as_str(), ep.resolved_at),
-        (ST_RES, Some(t0))
+        episode_resolved_at(store.as_ref(), EpisodeKind::Alert).await?,
+        (ST_RES.to_string(), Some(now))
+    );
+
+    // A reopen undone by deleting it: resolved again, at the time its latest row started.
+    let mut reopen = request(kind, EP, ST_CREATED, Some(t0 + Duration::minutes(10)));
+    reopen.is_grouping_rule_reopen = true;
+    let reopened = engine.transition_state(reopen, &root()).await?;
+    assert_eq!(
+        episode_resolved_at(store.as_ref(), EpisodeKind::Alert).await?,
+        (ST_CREATED.to_string(), None)
+    );
+    engine.delete_timeline_row(kind, EP, &reopened.id).await?;
+    assert_eq!(
+        episode_resolved_at(store.as_ref(), EpisodeKind::Alert).await?,
+        (ST_RES.to_string(), Some(t0))
     );
     Ok(())
 }
-
-const ST_CLOSED_ALIAS: &str = crate::common::ST_CLOSED;
 
 #[tokio::test]
 async fn a_clean_up_deletes_what_is_over_and_always_keeps_the_current_row() -> TestResult {

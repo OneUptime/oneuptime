@@ -2,8 +2,9 @@
 //! in-memory stores (src/state.rs).
 
 use crate::common::{
-    alert, api_key_in, at, episode, in_memory, incident, root, user_in, with_rows, TestResult,
-    OTHER_PROJ, PROJ, ST_CREATED, TEAM_1, TEAM_2, USER_A, USER_B, USER_C,
+    alert, api_key_in, at, episode, in_memory, incident, root, state, three_states, user_in,
+    with_rows, TestResult, OTHER_PROJ, PROJ, ST_ACK, ST_CLOSED, ST_CREATED, ST_RES, TEAM_1, TEAM_2,
+    USER_A, USER_B, USER_C,
 };
 use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
@@ -19,11 +20,11 @@ use ou_domain_incidents::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
     assert_tenant_scoped, get_openable_project_ids, has_project_access, holds_any_permission,
-    json_no_cache, parse_uuid, AffectedResourceEntry, AiActivityLogEntry, CallSummaryStatus,
-    DomainClock, DomainError, EpisodeKind, EscalationRuleRecord, IncidentVideoCallRecord,
-    IncidentsDomainState, IncidentsStore, ManualClock, MonitorSummary, NotificationDispatcher,
-    OnCallPolicyRecord, OnCallScheduleRecord, OnCallStore, PagingLadderStep,
-    PostmortemActionItemRecord, ProjectRecord, ProviderTranscriptResult,
+    is_resolved_among, json_no_cache, parse_uuid, AffectedResourceEntry, AiActivityLogEntry,
+    CallSummaryStatus, DomainClock, DomainError, EpisodeKind, EscalationRuleRecord,
+    IncidentVideoCallRecord, IncidentsDomainState, IncidentsStore, ManualClock, MonitorSummary,
+    NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord, OnCallStore,
+    PagingLadderStep, PostmortemActionItemRecord, ProjectRecord, ProviderTranscriptResult,
     RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
     StateTimelineRecordKind as Kind, StateTimelineRow, StoredUserOverride, SystemClock, TeamRecord,
     TranscriptProvider,
@@ -480,6 +481,34 @@ fn a_project_listed_twice_in_two_cases_is_opened_once() {
         },
     );
     assert_eq!(get_openable_project_ids(&caller), vec![PROJ.to_string()]);
+}
+
+// ---------------------------------------------------------------------------
+// The resolved-state rule (Common/Utils/ResolvedState.ts)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_state_is_resolved_when_flagged_or_placed_at_or_after_the_resolved_one() {
+    let unplaced = "c5555555-5555-4555-8555-555555555555";
+    let mut states = three_states();
+    states.push(state(ST_CLOSED, "Closed", Some(4), false, false));
+    states.push(state(unplaced, "Parked", None, false, false));
+    assert!(!is_resolved_among(&states, ST_CREATED));
+    assert!(!is_resolved_among(&states, ST_ACK));
+    assert!(is_resolved_among(&states, ST_RES));
+    assert!(is_resolved_among(
+        &states,
+        &format!(" {} ", ST_CLOSED.to_uppercase())
+    ));
+    // Unplaced, or not in the list: not resolved.
+    assert!(!is_resolved_among(&states, unplaced));
+    assert!(!is_resolved_among(
+        &states,
+        "c9999999-9999-4999-8999-999999999999"
+    ));
+    // With no state flagged resolved, no order reaches one.
+    let unflagged: Vec<_> = states.into_iter().filter(|s| s.id != ST_RES).collect();
+    assert!(!is_resolved_among(&unflagged, ST_CLOSED));
 }
 
 // ---------------------------------------------------------------------------
