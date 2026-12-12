@@ -1548,18 +1548,27 @@ async fn compatible_reads_take_what_their_rows_and_parameters_hold(
     .await?;
     assert_eq!(series["data"], json!([{"job": "api"}, {}]));
 
-    // A ClickHouse failure reading lines is a server error, in Loki's text.
+    // A ClickHouse failure is a server error Node cannot explain: its words,
+    // which name the database and the query, stay in the log.
     mock.set_responder(|_| (500, "Code: 62. DB::Exception: Syntax error".to_string()));
-    let (status, failed) = send_json(
-        &router,
-        Method::GET,
-        "/loki/loki/api/v1/query_range?query=%7Bjob%3D%22api%22%7D",
-        &owner_headers(),
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(failed.contains("Syntax error"), "{failed}");
+    for (method, uri, body) in [
+        (
+            Method::GET,
+            "/loki/loki/api/v1/query_range?query=%7Bjob%3D%22api%22%7D",
+            None,
+        ),
+        (Method::GET, "/prometheus/api/v1/query?query=up", None),
+        (Method::POST, "/logs/get-list", Some(json!({"query": {}}))),
+    ] {
+        let (status, failed) = send_json(&router, method, uri, &owner_headers(), body).await?;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+        assert!(!failed.contains("Syntax error"), "{uri}: {failed}");
+        assert!(!failed.contains("DB::Exception"), "{uri}: {failed}");
+        assert!(
+            failed.contains("The server ran into a problem it could not explain"),
+            "{uri}: {failed}"
+        );
+    }
 
     // A count ClickHouse quotes, in a bucket it does not name, of no level.
     mock.set_responder(|_| (200, ndjson(&[json!({"cnt": "3", "detected_level": ""})])));

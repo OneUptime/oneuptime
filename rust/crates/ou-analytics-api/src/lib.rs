@@ -136,14 +136,17 @@ impl From<ClickHouseError> for AnalyticsApiError {
 impl IntoResponse for AnalyticsApiError {
     fn into_response(self) -> Response {
         let code = self.exception_code();
-        let envelope = build_error_response(
-            code,
-            &self.to_string(),
-            ErrorField::Message,
-            None,
-            None,
-            None,
-        );
+        let message = match &self {
+            // Node keeps what it cannot explain in its log and answers the
+            // unexplained-error sentence (`sendUnexplainedError`): the
+            // detail names the database, its queries and where it runs.
+            Self::Internal(detail) => {
+                tracing::error!(error = %detail, "an analytics request failed");
+                String::new()
+            }
+            other => other.to_string(),
+        };
+        let envelope = build_error_response(code, &message, ErrorField::Message, None, None, None);
         let status =
             StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         (status, Json(Value::Object(envelope.body))).into_response()
@@ -159,4 +162,21 @@ pub fn analytics_router(state: Arc<AnalyticsApiState>) -> Router {
         .merge(base_api::build_base_analytics_router(Arc::clone(&state)))
         .merge(telemetry_api::build_telemetry_router(Arc::clone(&state)))
         .merge(promql_loki::build_promql_loki_router(state))
+}
+
+/// A failure a Prometheus or Loki route cannot explain, answered as Node's
+/// `next(error)` is (`sendUnexplainedError`): 500 and a sentence that names no
+/// detail, the detail kept in the log.
+pub(crate) fn unexplained_failure(detail: &dyn std::fmt::Display) -> Response {
+    tracing::error!(error = %detail, "a compatible query failed");
+    let envelope = build_error_response(
+        ExceptionCode::ServerException,
+        "",
+        ErrorField::Error,
+        None,
+        None,
+        None,
+    );
+    let status = StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(Value::Object(envelope.body))).into_response()
 }

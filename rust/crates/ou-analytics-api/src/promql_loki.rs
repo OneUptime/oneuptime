@@ -18,7 +18,7 @@
 use crate::caller::RequestCaller;
 use crate::scope::TelemetryServiceFilter;
 use crate::telemetry_api::authorize_guarded_read;
-use crate::AnalyticsApiState;
+use crate::{unexplained_failure, AnalyticsApiState};
 use axum::body::Bytes;
 use axum::extract::{Path, Query as AxumQuery, State};
 use axum::http::{header, StatusCode};
@@ -1742,13 +1742,7 @@ async fn prom_query(
         Err(ClickHouseError::BadQuery(m)) => {
             return prom_error(StatusCode::BAD_REQUEST, "bad_data", &m);
         }
-        Err(e) => {
-            return prom_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "execution",
-                &e.to_string(),
-            )
-        }
+        Err(e) => return unexplained_failure(&e),
     };
 
     let result: Vec<Value> = series
@@ -1833,13 +1827,7 @@ async fn prom_query_range(
         Err(ClickHouseError::BadQuery(m)) => {
             return prom_error(StatusCode::BAD_REQUEST, "bad_data", &m);
         }
-        Err(e) => {
-            return prom_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "execution",
-                &e.to_string(),
-            )
-        }
+        Err(e) => return unexplained_failure(&e),
     };
 
     let result: Vec<Value> = series
@@ -1900,11 +1888,7 @@ async fn prom_series(
                 series.into_iter().map(|s| s.labels).collect();
             prom_success(json!(label_sets))
         }
-        Err(e) => prom_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "execution",
-            &e.to_string(),
-        ),
+        Err(e) => unexplained_failure(&e),
     }
 }
 
@@ -1939,11 +1923,7 @@ async fn prom_labels(
             }
             prom_success(json!(labels.into_iter().collect::<Vec<_>>()))
         }
-        Err(e) => prom_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "execution",
-            &e.to_string(),
-        ),
+        Err(e) => unexplained_failure(&e),
     }
 }
 
@@ -1992,11 +1972,7 @@ async fn prom_label_values(
                 .collect();
             prom_success(json!(vals))
         }
-        Err(e) => prom_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "execution",
-            &e.to_string(),
-        ),
+        Err(e) => unexplained_failure(&e),
     }
 }
 
@@ -2064,11 +2040,7 @@ async fn prom_metadata(
             }
             prom_success(Value::Object(meta))
         }
-        Err(e) => prom_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "execution",
-            &e.to_string(),
-        ),
+        Err(e) => unexplained_failure(&e),
     }
 }
 
@@ -2549,7 +2521,7 @@ async fn loki_query_range(
                     return loki_text_error(StatusCode::GATEWAY_TIMEOUT, "Request timed out");
                 }
                 Err(e) => {
-                    return loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+                    return unexplained_failure(&e);
                 }
             };
 
@@ -2654,7 +2626,7 @@ async fn run_loki_metric_query(
         Err(e) if e.is_timeout() => {
             return loki_text_error(StatusCode::GATEWAY_TIMEOUT, "Request timed out");
         }
-        Err(e) => return loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => return unexplained_failure(&e),
     };
 
     let range_secs = (range_ms as f64 / 1000.0).max(1.0);
@@ -2773,7 +2745,7 @@ async fn loki_labels(
             )
                 .into_response()
         }
-        Err(e) => loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => unexplained_failure(&e),
     }
 }
 
@@ -2822,7 +2794,7 @@ async fn loki_label_values(
             )
                 .into_response()
         }
-        Err(e) => loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => unexplained_failure(&e),
     }
 }
 
@@ -2893,7 +2865,7 @@ async fn loki_series(
             )
                 .into_response()
         }
-        Err(e) => loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => unexplained_failure(&e),
     }
 }
 
