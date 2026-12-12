@@ -2088,6 +2088,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-ingest"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "flate2",
+ "hex",
+ "hmac",
+ "http-body-util",
+ "ou-blob",
+ "ou-db-ch",
+ "ou-http-kit",
+ "ou-jobs",
+ "parking_lot",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "sqlx",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tower",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "ou-jobs"
 version = "18.7.0"
 dependencies = [

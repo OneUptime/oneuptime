@@ -25,6 +25,7 @@ members = [
     "crates/ou-security",
     "crates/ou-realtime",
     "crates/ou-telemetry",
+    "crates/ou-ingest",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
@@ -104,6 +105,7 @@ uuid = { version = "1", features = ["v4", "v7", "serde"] }
 webpki-roots = "0.26"
 
 ou-agent = { version = "18.7.0", path = "crates/ou-agent" }
+ou-blob = { version = "18.7.0", path = "crates/ou-blob" }
 ou-cache = { version = "18.7.0", path = "crates/ou-cache" }
 ou-cli = { version = "18.7.0", path = "crates/ou-cli" }
 ou-config = { version = "18.7.0", path = "crates/ou-config" }
@@ -112,6 +114,7 @@ ou-db-ch = { version = "18.7.0", path = "crates/ou-db-ch" }
 ou-db-pg = { version = "18.7.0", path = "crates/ou-db-pg" }
 ou-home = { version = "18.7.0", path = "crates/ou-home" }
 ou-http-kit = { version = "18.7.0", path = "crates/ou-http-kit" }
+ou-jobs = { version = "18.7.0", path = "crates/ou-jobs" }
 ou-probe = { version = "18.7.0", path = "crates/ou-probe" }
 ou-runtime = { version = "18.7.0", path = "crates/ou-runtime" }
 ou-schema-ir = { version = "18.7.0", path = "crates/ou-schema-ir" }

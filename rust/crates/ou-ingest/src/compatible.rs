@@ -1,0 +1,1529 @@
+//! Phase 3.3 (#13717): Compatible Observability Protocols:
+//! - Prometheus Remote Write (`POST /prometheus/api/v1/write`)
+//! - Loki (`POST /loki/api/v1/push`)
+//! - Splunk HEC (`POST /services/collector{,/event,/event/1.0,/raw}`, `GET /services/collector/health`)
+//! - Datadog (logs, series v1/v2, sketches, check_run, validate, intake, metadata, traces v0.2/v0.3/v0.4/v0.5, stats)
+//! - Sentry (`POST /sentry/api/{sentryProjectId}/{envelope,store}`)
+
+use crate::auth::{
+    authenticate_http, authenticate_telemetry_token, check_signal_shed_429, read_oneuptime_token,
+    IngestSignal, TelemetryAuthPolicy, TelemetryState,
+};
+use crate::secondary::{severity_number_from_text, LARGE_BODY_LIMIT};
+use crate::wire::{
+    decode_body_http, extract_basic_credentials, extract_bearer_token, extract_splunk_token,
+    header_str, json_error, json_error_with_retry_after, snappy_decompress, write_ch_rows,
+    write_rows_http, ProtoReader, WireCodecError,
+};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use uuid::Uuid;
+
+/// Builds the Axum router mounting all compatible observability protocols
+/// under `["/telemetry", "/"]`.
+pub fn router(state: TelemetryState) -> Router {
+    let prefixed = Router::new()
+        .route("/prometheus/api/v1/write", post(prometheus_remote_write))
+        .route("/loki/api/v1/push", post(loki_push))
+        .route("/services/collector", post(splunk_hec_events))
+        .route("/services/collector/event", post(splunk_hec_events))
+        .route("/services/collector/event/1.0", post(splunk_hec_events))
+        .route("/services/collector/raw", post(splunk_hec_raw))
+        .route("/services/collector/health", get(splunk_hec_health))
+        .route("/datadog/api/v2/logs", post(datadog_logs))
+        .route("/api/v2/logs", post(datadog_root_logs))
+        .route("/datadog/api/v1/series", post(datadog_series_v1))
+        .route("/datadog/api/v2/series", post(datadog_series_v2))
+        .route("/datadog/api/beta/sketches", post(datadog_sketches))
+        .route("/datadog/api/v1/check_run", post(datadog_check_run))
+        .route("/datadog/api/v1/validate", get(datadog_validate))
+        .route("/datadog/intake", post(datadog_accept_metadata))
+        .route("/datadog/api/v1/metadata", post(datadog_accept_metadata))
+        .route("/datadog/api/v0.2/traces", post(datadog_agent_traces))
+        .route("/datadog/api/v0.2/stats", post(datadog_accept_stats))
+        .route(
+            "/datadog/v0.3/traces",
+            post(datadog_tracer_traces).put(datadog_tracer_traces),
+        )
+        .route(
+            "/datadog/v0.4/traces",
+            post(datadog_tracer_traces).put(datadog_tracer_traces),
+        )
+        .route(
+            "/datadog/v0.5/traces",
+            post(datadog_tracer_traces).put(datadog_tracer_traces),
+        )
+        .route(
+            "/sentry/api/{sentryProjectId}/envelope",
+            post(sentry_envelope),
+        )
+        .route("/sentry/api/{sentryProjectId}/store", post(sentry_store))
+        .with_state(state);
+
+    Router::new()
+        .nest("/telemetry", prefixed.clone())
+        .merge(prefixed)
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+}
+
+fn bearer_or_basic_token(headers: &HeaderMap) -> Option<String> {
+    if let Some(tok) = read_oneuptime_token(headers) {
+        return Some(tok);
+    }
+    if let Some(tok) = extract_bearer_token(headers) {
+        return Some(tok);
+    }
+    if let Some((user, pass)) = extract_basic_credentials(headers) {
+        let candidate = if !pass.trim().is_empty() { pass } else { user };
+        if !candidate.trim().is_empty() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+// ============================================================================
+// 1. Prometheus Remote Write (`POST /prometheus/api/v1/write`)
+// ============================================================================
+
+async fn prometheus_remote_write(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+
+    let token = bearer_or_basic_token(&headers);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+
+    // Prometheus retries 503 with Retry-After as text/plain (not 429).
+    if let Some(retry) = state.shedding.shed_retry_after(IngestSignal::Metrics) {
+        let mut resp = (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            "OneUptime is temporarily busy; retry remote write.",
+        )
+            .into_response();
+        if let Ok(val) = HeaderValue::from_str(&retry.to_string()) {
+            resp.headers_mut().insert(header::RETRY_AFTER, val);
+        }
+        return Ok(resp);
+    }
+
+    let encoding = header_str(&headers, "content-encoding")
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let proto_bytes = if encoding.is_empty() {
+        // Prometheus Remote Write defaults to snappy unless raw protobuf is sent directly.
+        snappy_decompress(&body, LARGE_BODY_LIMIT).unwrap_or_else(|_| body.to_vec())
+    } else {
+        decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, true)?
+    };
+
+    let rows =
+        decode_prometheus_write_request(&policy.project_id, &proto_bytes).map_err(|msg| {
+            (
+                StatusCode::BAD_REQUEST,
+                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                msg,
+            )
+                .into_response()
+        })?;
+
+    if let Err(err) = write_ch_rows(state.ingest_buffer.as_ref(), "MetricItemV3", &rows).await {
+        let mut resp = (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            err.to_string(),
+        )
+            .into_response();
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+        return Ok(resp);
+    }
+
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Decodes `prometheus.WriteRequest` (`timeseries = 1`, `metadata = 3`) into `MetricItemV3` rows.
+pub fn decode_prometheus_write_request(
+    project_id: &str,
+    proto_bytes: &[u8],
+) -> Result<Vec<Value>, String> {
+    decode_prometheus_write_request_wire(project_id, proto_bytes).map_err(|e| e.to_string())
+}
+
+fn decode_prometheus_write_request_wire(
+    project_id: &str,
+    proto_bytes: &[u8],
+) -> Result<Vec<Value>, WireCodecError> {
+    let mut reader = ProtoReader::new(proto_bytes);
+    let mut rows = Vec::new();
+
+    while reader.has_remaining() {
+        let (field, wt) = reader.read_tag()?;
+        if field == 1 && wt == 2 {
+            let mut ts_reader = reader.read_submessage()?;
+            let mut metric_name = String::new();
+            let mut labels = Map::new();
+            let mut samples: Vec<(f64, i64)> = Vec::new();
+
+            while ts_reader.has_remaining() {
+                let (tf, twt) = ts_reader.read_tag()?;
+                match (tf, twt) {
+                    (1, 2) => {
+                        let mut lbl = ts_reader.read_submessage()?;
+                        let mut k = String::new();
+                        let mut v = String::new();
+                        while lbl.has_remaining() {
+                            let (lf, lwt) = lbl.read_tag()?;
+                            match (lf, lwt) {
+                                (1, 2) => k = lbl.read_string()?,
+                                (2, 2) => v = lbl.read_string()?,
+                                _ => lbl.skip_field(lwt)?,
+                            }
+                        }
+                        if k == "__name__" {
+                            metric_name = v;
+                        } else if !k.is_empty() {
+                            labels.insert(k, json!(v));
+                        }
+                    }
+                    (2, 2) => {
+                        let mut samp = ts_reader.read_submessage()?;
+                        let mut val = 0.0f64;
+                        let mut ts_ms = 0i64;
+                        while samp.has_remaining() {
+                            let (sf, swt) = samp.read_tag()?;
+                            match (sf, swt) {
+                                (1, 1) => val = samp.read_f64()?,
+                                (2, 0) => ts_ms = samp.read_varint()? as i64,
+                                _ => samp.skip_field(swt)?,
+                            }
+                        }
+                        if val.is_finite() {
+                            samples.push((val, ts_ms));
+                        }
+                    }
+                    _ => ts_reader.skip_field(twt)?,
+                }
+            }
+
+            if metric_name.is_empty() {
+                metric_name = "prometheus_metric".to_string();
+            }
+            for (val, ts_ms) in samples {
+                let time = DateTime::from_timestamp_millis(ts_ms)
+                    .unwrap_or_else(Utc::now)
+                    .to_rfc3339();
+                rows.push(json!({
+                    "projectId": project_id,
+                    "time": time,
+                    "name": metric_name,
+                    "value": val,
+                    "attributes": labels,
+                    "source": "prometheus",
+                }));
+            }
+        } else {
+            reader.skip_field(wt)?;
+        }
+    }
+
+    Ok(rows)
+}
+
+// ============================================================================
+// 2. Loki (`POST /loki/api/v1/push`)
+// ============================================================================
+
+async fn loki_push(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+
+    let token = bearer_or_basic_token(&headers);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+    check_signal_shed_429(
+        &state.shedding,
+        IngestSignal::Logs,
+        "Loki log ingestion is temporarily throttled.",
+    )?;
+
+    let ct = header_str(&headers, "content-type")
+        .unwrap_or("application/json")
+        .to_ascii_lowercase();
+    let is_proto = ct.contains("protobuf") || ct.contains("x-protobuf");
+
+    let decoded = if is_proto && header_str(&headers, "content-encoding").is_none() {
+        // Loki protobuf pushes are often snappy-compressed without a Content-Encoding header.
+        snappy_decompress(&body, LARGE_BODY_LIMIT).unwrap_or_else(|_| body.to_vec())
+    } else {
+        decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, true)?
+    };
+
+    let rows = if is_proto {
+        decode_loki_proto(&policy.project_id, &decoded)
+    } else {
+        decode_loki_json(&policy.project_id, &decoded)
+    }
+    .map_err(|msg| json_error(StatusCode::BAD_REQUEST, msg))?;
+
+    write_rows_http(state.ingest_buffer.as_ref(), "LogItemV3", &rows).await?;
+
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn decode_loki_json(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, String> {
+    let val: Value =
+        serde_json::from_slice(bytes).map_err(|_| "Malformed Loki JSON payload.".to_string())?;
+    let streams = val
+        .get("streams")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Loki payload requires a streams array.".to_string())?;
+    let now_iso = Utc::now().to_rfc3339();
+    let mut rows = Vec::new();
+
+    for stream in streams {
+        let mut labels = Map::new();
+        if let Some(obj) = stream.get("stream").and_then(Value::as_object) {
+            for (k, v) in obj {
+                if let Some(s) = v.as_str() {
+                    labels.insert(k.clone(), json!(s));
+                }
+            }
+        }
+        let sev = labels
+            .get("level")
+            .or_else(|| labels.get("severity"))
+            .and_then(Value::as_str)
+            .unwrap_or("INFO")
+            .to_ascii_uppercase();
+        if let Some(values) = stream.get("values").and_then(Value::as_array) {
+            for entry in values {
+                if let Some(pair) = entry.as_array() {
+                    let ts_ns = pair
+                        .first()
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.parse::<i64>().ok());
+                    let line = pair.get(1).and_then(Value::as_str).unwrap_or("");
+                    let time = ts_ns
+                        .map(DateTime::from_timestamp_nanos)
+                        .unwrap_or_else(Utc::now)
+                        .to_rfc3339();
+                    rows.push(json!({
+                        "projectId": project_id,
+                        "time": time,
+                        "observedTime": now_iso,
+                        "severityText": sev,
+                        "severityNumber": severity_number_from_text(&sev),
+                        "body": line,
+                        "attributes": labels,
+                        "source": "loki",
+                    }));
+                }
+            }
+        }
+    }
+
+    Ok(rows)
+}
+
+/// Decodes `logproto.PushRequest` (`streams = 1` -> `labels = 1`, `entries = 2` -> `timestamp = 1`, `line = 2`).
+pub fn decode_loki_proto(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, String> {
+    decode_loki_proto_wire(project_id, bytes).map_err(|e| e.to_string())
+}
+
+fn decode_loki_proto_wire(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, WireCodecError> {
+    let mut reader = ProtoReader::new(bytes);
+    let now_iso = Utc::now().to_rfc3339();
+    let mut rows = Vec::new();
+
+    while reader.has_remaining() {
+        let (field, wt) = reader.read_tag()?;
+        if field == 1 && wt == 2 {
+            let mut stream = reader.read_submessage()?;
+            let mut labels_str = String::new();
+            let mut entries: Vec<(Option<DateTime<Utc>>, String)> = Vec::new();
+            while stream.has_remaining() {
+                let (sf, swt) = stream.read_tag()?;
+                match (sf, swt) {
+                    (1, 2) => labels_str = stream.read_string()?,
+                    (2, 2) => {
+                        let mut entry = stream.read_submessage()?;
+                        let mut ts: Option<DateTime<Utc>> = None;
+                        let mut line = String::new();
+                        while entry.has_remaining() {
+                            let (ef, ewt) = entry.read_tag()?;
+                            match (ef, ewt) {
+                                (1, 2) => {
+                                    let mut tsr = entry.read_submessage()?;
+                                    let mut secs = 0i64;
+                                    let mut nanos = 0u32;
+                                    while tsr.has_remaining() {
+                                        let (tf, twt) = tsr.read_tag()?;
+                                        match (tf, twt) {
+                                            (1, 0) => secs = tsr.read_varint()? as i64,
+                                            (2, 0) => nanos = tsr.read_varint()? as u32,
+                                            _ => tsr.skip_field(twt)?,
+                                        }
+                                    }
+                                    ts = DateTime::from_timestamp(secs, nanos);
+                                }
+                                (2, 2) => line = entry.read_string()?,
+                                _ => entry.skip_field(ewt)?,
+                            }
+                        }
+                        entries.push((ts, line));
+                    }
+                    _ => stream.skip_field(swt)?,
+                }
+            }
+            let labels = parse_loki_label_set(&labels_str);
+            let sev = labels
+                .get("level")
+                .and_then(Value::as_str)
+                .unwrap_or("INFO")
+                .to_ascii_uppercase();
+            for (ts, line) in entries {
+                rows.push(json!({
+                    "projectId": project_id,
+                    "time": ts.unwrap_or_else(Utc::now).to_rfc3339(),
+                    "observedTime": now_iso,
+                    "severityText": sev,
+                    "severityNumber": severity_number_from_text(&sev),
+                    "body": line,
+                    "attributes": labels,
+                    "source": "loki",
+                }));
+            }
+        } else {
+            reader.skip_field(wt)?;
+        }
+    }
+
+    Ok(rows)
+}
+
+fn parse_loki_label_set(s: &str) -> Map<String, Value> {
+    let mut map = Map::new();
+    let inner = s.trim().trim_start_matches('{').trim_end_matches('}');
+    for pair in inner.split(',') {
+        if let Some((k, v)) = pair.split_once('=') {
+            let key = k.trim();
+            let val = v.trim().trim_matches('"');
+            if !key.is_empty() {
+                map.insert(key.to_string(), json!(val));
+            }
+        }
+    }
+    map
+}
+
+// ============================================================================
+// 3. Splunk HEC (`/services/collector*`)
+// ============================================================================
+
+#[derive(Debug, Deserialize, Default)]
+struct SplunkHecQuery {
+    host: Option<String>,
+    source: Option<String>,
+    sourcetype: Option<String>,
+    index: Option<String>,
+}
+
+fn splunk_json(status: StatusCode, text: &str, code: u32) -> Response {
+    (status, Json(json!({ "text": text, "code": code }))).into_response()
+}
+
+fn splunk_invalid_event(text: &str, code: u32, event_num: usize) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "text": text,
+            "code": code,
+            "invalid-event-number": event_num,
+        })),
+    )
+        .into_response()
+}
+
+fn splunk_shed_response(retry_after: u64) -> Response {
+    let mut resp = splunk_json(StatusCode::SERVICE_UNAVAILABLE, "Server is busy", 9);
+    if let Ok(val) = HeaderValue::from_str(&retry_after.max(1).to_string()) {
+        resp.headers_mut().insert(header::RETRY_AFTER, val);
+    }
+    resp
+}
+
+async fn authenticate_splunk(
+    state: &TelemetryState,
+    headers: &HeaderMap,
+) -> Result<crate::auth::TelemetryKeyPolicy, Response> {
+    let token = extract_splunk_token(headers).or_else(|| bearer_or_basic_token(headers));
+    if token.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        return Err(splunk_json(
+            StatusCode::UNAUTHORIZED,
+            "Token is required",
+            2,
+        ));
+    }
+    authenticate_telemetry_token(
+        state.key_store.as_ref(),
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+        None,
+    )
+    .await
+    .map_err(|_| splunk_json(StatusCode::FORBIDDEN, "Invalid token", 4))
+}
+
+async fn splunk_hec_health() -> Response {
+    splunk_json(StatusCode::OK, "HEC is healthy", 17)
+}
+
+async fn splunk_hec_events(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    Query(query): Query<SplunkHecQuery>,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok(splunk_json(StatusCode::OK, "Success", 0));
+    }
+    let policy = authenticate_splunk(&state, &headers).await?;
+
+    if let (Some(r_logs), Some(r_metrics)) = (
+        state.shedding.shed_retry_after(IngestSignal::Logs),
+        state.shedding.shed_retry_after(IngestSignal::Metrics),
+    ) {
+        return Ok(splunk_shed_response(r_logs.max(r_metrics)));
+    }
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let text = String::from_utf8_lossy(&decoded);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(splunk_json(StatusCode::BAD_REQUEST, "No data", 5));
+    }
+
+    let events: Vec<Value> = if trimmed.starts_with('[') {
+        match serde_json::from_str::<Vec<Value>>(trimmed) {
+            Ok(arr) if arr.is_empty() => {
+                return Ok(splunk_json(StatusCode::BAD_REQUEST, "No data", 5))
+            }
+            Ok(arr) => arr,
+            Err(_) => return Ok(splunk_invalid_event("Invalid data format", 6, 0)),
+        }
+    } else {
+        let mut out = Vec::new();
+        for (idx, item) in serde_json::Deserializer::from_str(trimmed)
+            .into_iter::<Value>()
+            .enumerate()
+        {
+            match item {
+                Ok(v) => out.push(v),
+                Err(_) => return Ok(splunk_invalid_event("Invalid data format", 6, idx)),
+            }
+        }
+        out
+    };
+
+    let now_iso = Utc::now().to_rfc3339();
+    let mut log_rows = Vec::new();
+    let mut metric_rows = Vec::new();
+
+    for (idx, item) in events.into_iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            return Ok(splunk_invalid_event("Invalid data format", 6, idx));
+        };
+        let Some(ev_field) = obj.get("event") else {
+            return Ok(splunk_invalid_event("Event field is required", 12, idx));
+        };
+        let is_blank = match ev_field {
+            Value::Null => true,
+            Value::String(s) => s.trim().is_empty(),
+            Value::Array(a) => a.is_empty(),
+            Value::Object(m) => m.is_empty(),
+            _ => false,
+        };
+        if is_blank {
+            return Ok(splunk_invalid_event("Event field cannot be blank", 13, idx));
+        }
+
+        let time = obj
+            .get("time")
+            .and_then(Value::as_f64)
+            .and_then(|secs| DateTime::from_timestamp_millis((secs * 1000.0) as i64))
+            .map(|dt| dt.to_rfc3339())
+            .unwrap_or_else(|| now_iso.clone());
+
+        let mut attrs = Map::new();
+        if let Some(h) = obj
+            .get("host")
+            .and_then(Value::as_str)
+            .or(query.host.as_deref())
+        {
+            attrs.insert("host.name".to_string(), json!(h));
+        }
+        if let Some(s) = obj
+            .get("source")
+            .and_then(Value::as_str)
+            .or(query.source.as_deref())
+        {
+            attrs.insert("com.splunk.source".to_string(), json!(s));
+        }
+        if let Some(st) = obj
+            .get("sourcetype")
+            .and_then(Value::as_str)
+            .or(query.sourcetype.as_deref())
+        {
+            attrs.insert("com.splunk.sourcetype".to_string(), json!(st));
+        }
+        if let Some(ix) = obj
+            .get("index")
+            .and_then(Value::as_str)
+            .or(query.index.as_deref())
+        {
+            attrs.insert("com.splunk.index".to_string(), json!(ix));
+        }
+
+        if ev_field.as_str() == Some("metric") {
+            if let Some(fields) = obj.get("fields").and_then(Value::as_object) {
+                if let (Some(name), Some(val)) = (
+                    fields.get("metric_name").and_then(Value::as_str),
+                    fields.get("_value").and_then(Value::as_f64),
+                ) {
+                    metric_rows.push(json!({
+                        "projectId": policy.project_id,
+                        "time": time,
+                        "name": name,
+                        "value": val,
+                        "attributes": attrs,
+                        "source": "splunk-hec",
+                    }));
+                }
+                for (fk, fv) in fields {
+                    if let Some(mname) = fk.strip_prefix("metric_name:") {
+                        if let Some(val) = fv.as_f64() {
+                            metric_rows.push(json!({
+                                "projectId": policy.project_id,
+                                "time": time,
+                                "name": mname,
+                                "value": val,
+                                "attributes": attrs,
+                                "source": "splunk-hec",
+                            }));
+                        }
+                    }
+                }
+            }
+        } else {
+            let body_text = match ev_field {
+                Value::String(s) => s.clone(),
+                Value::Object(m) => m
+                    .get("message")
+                    .or_else(|| m.get("msg"))
+                    .or_else(|| m.get("log"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| ev_field.to_string()),
+                other => other.to_string(),
+            };
+            log_rows.push(json!({
+                "projectId": policy.project_id,
+                "time": time,
+                "observedTime": now_iso,
+                "severityText": "INFO",
+                "severityNumber": 9,
+                "body": body_text,
+                "attributes": attrs,
+                "source": "splunk-hec",
+            }));
+        }
+    }
+
+    if !log_rows.is_empty()
+        && write_ch_rows(state.ingest_buffer.as_ref(), "LogItemV3", &log_rows)
+            .await
+            .is_err()
+    {
+        return Ok(splunk_shed_response(5));
+    }
+    if !metric_rows.is_empty()
+        && write_ch_rows(state.ingest_buffer.as_ref(), "MetricItemV3", &metric_rows)
+            .await
+            .is_err()
+    {
+        return Ok(splunk_shed_response(5));
+    }
+
+    Ok(splunk_json(StatusCode::OK, "Success", 0))
+}
+
+async fn splunk_hec_raw(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    Query(query): Query<SplunkHecQuery>,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok(splunk_json(StatusCode::OK, "Success", 0));
+    }
+    let policy = authenticate_splunk(&state, &headers).await?;
+    if let Some(retry) = state.shedding.shed_retry_after(IngestSignal::Logs) {
+        return Ok(splunk_shed_response(retry));
+    }
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let text = String::from_utf8_lossy(&decoded);
+    let now_iso = Utc::now().to_rfc3339();
+    let mut attrs = Map::new();
+    if let Some(h) = query.host {
+        attrs.insert("host.name".to_string(), json!(h));
+    }
+    if let Some(s) = query.source {
+        attrs.insert("com.splunk.source".to_string(), json!(s));
+    }
+
+    let rows: Vec<Value> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|line| {
+            json!({
+                "projectId": policy.project_id,
+                "time": now_iso,
+                "observedTime": now_iso,
+                "severityText": "INFO",
+                "severityNumber": 9,
+                "body": line,
+                "attributes": attrs,
+                "source": "splunk-hec-raw",
+            })
+        })
+        .collect();
+
+    if !rows.is_empty()
+        && write_ch_rows(state.ingest_buffer.as_ref(), "LogItemV3", &rows)
+            .await
+            .is_err()
+    {
+        return Ok(splunk_shed_response(5));
+    }
+
+    Ok(splunk_json(StatusCode::OK, "Success", 0))
+}
+
+// ============================================================================
+// 4. Datadog Compatible Endpoints
+// ============================================================================
+
+fn extract_datadog_token(headers: &HeaderMap, allow_tracer_auth: bool) -> Option<String> {
+    if let Some(key) = header_str(headers, "dd-api-key")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(key.to_string());
+    }
+    if allow_tracer_auth {
+        return bearer_or_basic_token(headers);
+    }
+    read_oneuptime_token(headers)
+}
+
+async fn datadog_root_logs(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    // `/api/v2/logs` at root ONLY handles requests carrying `DD-API-KEY`.
+    if header_str(&headers, "dd-api-key")
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+    {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    datadog_logs(State(state), headers, body).await
+}
+
+async fn datadog_logs(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok((StatusCode::ACCEPTED, Json(json!({}))).into_response());
+    }
+    let token = extract_datadog_token(&headers, false);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+    check_signal_shed_429(
+        &state.shedding,
+        IngestSignal::Logs,
+        "Datadog logs throttled.",
+    )?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let val: Value = serde_json::from_slice(&decoded)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid Datadog logs JSON."))?;
+    let entries: Vec<Value> = match val {
+        Value::Array(arr) => arr,
+        Value::Object(_) => vec![val],
+        _ => {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "Expected JSON object or array.",
+            ))
+        }
+    };
+    let now_iso = Utc::now().to_rfc3339();
+    let rows: Vec<Value> = entries
+        .into_iter()
+        .map(|entry| {
+            let msg = entry
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let sev = entry
+                .get("status")
+                .or_else(|| entry.get("level"))
+                .and_then(Value::as_str)
+                .unwrap_or("INFO")
+                .to_ascii_uppercase();
+            let mut attrs = Map::new();
+            if let Some(svc) = entry.get("service").and_then(Value::as_str) {
+                attrs.insert("service.name".to_string(), json!(svc));
+            }
+            if let Some(host) = entry.get("hostname").and_then(Value::as_str) {
+                attrs.insert("host.name".to_string(), json!(host));
+            }
+            if let Some(tags) = entry.get("ddtags").and_then(Value::as_str) {
+                attrs.insert("datadog.tags".to_string(), json!(tags));
+            }
+            json!({
+                "projectId": policy.project_id,
+                "time": now_iso,
+                "observedTime": now_iso,
+                "severityText": sev,
+                "severityNumber": severity_number_from_text(&sev),
+                "body": msg,
+                "attributes": attrs,
+                "source": "datadog",
+            })
+        })
+        .collect();
+
+    write_rows_http(state.ingest_buffer.as_ref(), "LogItemV3", &rows).await?;
+
+    Ok((StatusCode::ACCEPTED, Json(json!({}))).into_response())
+}
+
+async fn datadog_series_v1(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok((StatusCode::ACCEPTED, Json(json!({ "status": "ok" }))).into_response());
+    }
+    let token = extract_datadog_token(&headers, false);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+    check_signal_shed_429(
+        &state.shedding,
+        IngestSignal::Metrics,
+        "Datadog metrics throttled.",
+    )?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let val: Value = serde_json::from_slice(&decoded)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid Datadog v1 series JSON."))?;
+    let mut rows = Vec::new();
+    if let Some(series) = val.get("series").and_then(Value::as_array) {
+        for s in series {
+            let name = s
+                .get("metric")
+                .and_then(Value::as_str)
+                .unwrap_or("dd.metric");
+            let attrs = datadog_tags_to_attrs(
+                s.get("tags").and_then(Value::as_array),
+                s.get("host").and_then(Value::as_str),
+            );
+            if let Some(points) = s.get("points").and_then(Value::as_array) {
+                for pt in points {
+                    if let Some(arr) = pt.as_array() {
+                        let ts_s = arr.first().and_then(Value::as_i64).unwrap_or(0);
+                        let val_f = arr.get(1).and_then(Value::as_f64).unwrap_or(0.0);
+                        let time = DateTime::from_timestamp(ts_s, 0)
+                            .unwrap_or_else(Utc::now)
+                            .to_rfc3339();
+                        rows.push(json!({
+                            "projectId": policy.project_id,
+                            "time": time,
+                            "name": name,
+                            "value": val_f,
+                            "attributes": attrs,
+                            "source": "datadog-v1",
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    write_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", &rows).await?;
+
+    Ok((StatusCode::ACCEPTED, Json(json!({ "status": "ok" }))).into_response())
+}
+
+async fn datadog_series_v2(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok((StatusCode::ACCEPTED, Json(json!({ "errors": [] }))).into_response());
+    }
+    let token = extract_datadog_token(&headers, false);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+    check_signal_shed_429(
+        &state.shedding,
+        IngestSignal::Metrics,
+        "Datadog metrics throttled.",
+    )?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let val: Value = serde_json::from_slice(&decoded)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid Datadog v2 series JSON."))?;
+    let mut rows = Vec::new();
+    if let Some(series) = val.get("series").and_then(Value::as_array) {
+        for s in series {
+            let name = s
+                .get("metric")
+                .and_then(Value::as_str)
+                .unwrap_or("dd.metric");
+            let attrs = datadog_tags_to_attrs(s.get("tags").and_then(Value::as_array), None);
+            if let Some(points) = s.get("points").and_then(Value::as_array) {
+                for pt in points {
+                    let ts_s = pt.get("timestamp").and_then(Value::as_i64).unwrap_or(0);
+                    let val_f = pt.get("value").and_then(Value::as_f64).unwrap_or(0.0);
+                    let time = DateTime::from_timestamp(ts_s, 0)
+                        .unwrap_or_else(Utc::now)
+                        .to_rfc3339();
+                    rows.push(json!({
+                        "projectId": policy.project_id,
+                        "time": time,
+                        "name": name,
+                        "value": val_f,
+                        "attributes": attrs,
+                        "source": "datadog-v2",
+                    }));
+                }
+            }
+        }
+    }
+
+    write_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", &rows).await?;
+
+    Ok((StatusCode::ACCEPTED, Json(json!({ "errors": [] }))).into_response())
+}
+
+async fn datadog_sketches(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok((StatusCode::ACCEPTED, Json(json!({}))).into_response());
+    }
+    let token = extract_datadog_token(&headers, false);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let mut rows = Vec::new();
+    let now_iso = Utc::now().to_rfc3339();
+    if let Ok(val) = serde_json::from_slice::<Value>(&decoded) {
+        if let Some(sketches) = val.get("sketches").and_then(Value::as_array) {
+            for sk in sketches {
+                let metric = sk
+                    .get("metric")
+                    .and_then(Value::as_str)
+                    .unwrap_or("dd.sketch");
+                let avg = sk.get("avg").and_then(Value::as_f64).unwrap_or(0.0);
+                rows.push(json!({
+                    "projectId": policy.project_id,
+                    "time": now_iso,
+                    "name": metric,
+                    "value": avg,
+                    "attributes": {},
+                    "source": "datadog-sketch",
+                }));
+            }
+        }
+    }
+    write_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", &rows).await?;
+    Ok((StatusCode::ACCEPTED, Json(json!({}))).into_response())
+}
+
+async fn datadog_check_run(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok((StatusCode::ACCEPTED, Json(json!({ "status": "ok" }))).into_response());
+    }
+    let token = extract_datadog_token(&headers, false);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let val: Value = serde_json::from_slice(&decoded)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid check_run JSON."))?;
+    let checks: Vec<Value> = match val {
+        Value::Array(arr) => arr,
+        Value::Object(_) => vec![val],
+        _ => Vec::new(),
+    };
+    let now_iso = Utc::now().to_rfc3339();
+    let rows: Vec<Value> = checks
+        .into_iter()
+        .map(|chk| {
+            let name = chk
+                .get("check")
+                .and_then(Value::as_str)
+                .unwrap_or("service");
+            let status_num = chk.get("status").and_then(Value::as_f64).unwrap_or(0.0);
+            let attrs = datadog_tags_to_attrs(
+                chk.get("tags").and_then(Value::as_array),
+                chk.get("host_name").and_then(Value::as_str),
+            );
+            json!({
+                "projectId": policy.project_id,
+                "time": now_iso,
+                "name": format!("datadog.check.{name}"),
+                "value": status_num,
+                "attributes": attrs,
+                "source": "datadog-check",
+            })
+        })
+        .collect();
+
+    write_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", &rows).await?;
+
+    Ok((StatusCode::ACCEPTED, Json(json!({ "status": "ok" }))).into_response())
+}
+
+async fn datadog_validate(State(state): State<TelemetryState>, headers: HeaderMap) -> Response {
+    let token = extract_datadog_token(&headers, false);
+    match authenticate_telemetry_token(
+        state.key_store.as_ref(),
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+        None,
+    )
+    .await
+    {
+        Ok(_) => (StatusCode::OK, Json(json!({ "valid": true }))).into_response(),
+        Err(_) => (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "errors": ["Invalid API key"] })),
+        )
+            .into_response(),
+    }
+}
+
+async fn datadog_accept_metadata(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let token = extract_datadog_token(&headers, false);
+    authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+    Ok((StatusCode::ACCEPTED, Json(json!({}))).into_response())
+}
+
+async fn datadog_accept_stats(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let token = extract_datadog_token(&headers, false);
+    authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+    Ok((StatusCode::OK, Json(json!({}))).into_response())
+}
+
+async fn datadog_agent_traces(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    handle_datadog_traces(state, headers, body, false).await
+}
+
+async fn datadog_tracer_traces(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    handle_datadog_traces(state, headers, body, true).await
+}
+
+async fn handle_datadog_traces(
+    state: TelemetryState,
+    headers: HeaderMap,
+    body: Bytes,
+    allow_tracer_auth: bool,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok((StatusCode::OK, Json(json!({}))).into_response());
+    }
+    let token = extract_datadog_token(&headers, allow_tracer_auth);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+    check_signal_shed_429(
+        &state.shedding,
+        IngestSignal::Traces,
+        "Datadog traces throttled.",
+    )?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+
+    let mut span_rows = Vec::new();
+    let now_iso = Utc::now().to_rfc3339();
+    if let Ok(val) = serde_json::from_slice::<Value>(&decoded) {
+        let traces: Vec<&Value> = if let Some(arr) = val.as_array() {
+            arr.iter().collect()
+        } else if let Some(chunks) = val.get("tracerPayloads").and_then(Value::as_array) {
+            chunks.iter().collect()
+        } else {
+            vec![&val]
+        };
+
+        for trace in traces {
+            let spans: Vec<&Value> = if let Some(arr) = trace.as_array() {
+                arr.iter().collect()
+            } else if let Some(arr) = trace.get("spans").and_then(Value::as_array) {
+                arr.iter().collect()
+            } else {
+                vec![trace]
+            };
+            for sp in spans {
+                let name = sp.get("name").and_then(Value::as_str).unwrap_or("dd.span");
+                let service = sp
+                    .get("service")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let trace_id = sp
+                    .get("trace_id")
+                    .or_else(|| sp.get("traceId"))
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                let span_id = sp
+                    .get("span_id")
+                    .or_else(|| sp.get("spanId"))
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                let duration_ns = sp.get("duration").and_then(Value::as_u64).unwrap_or(0);
+                span_rows.push(json!({
+                    "projectId": policy.project_id,
+                    "startTime": now_iso,
+                    "traceId": trace_id,
+                    "spanId": span_id,
+                    "name": name,
+                    "serviceName": service,
+                    "durationUnixNano": duration_ns,
+                    "source": "datadog",
+                }));
+            }
+        }
+    }
+
+    write_rows_http(state.ingest_buffer.as_ref(), "SpanItemV3", &span_rows).await?;
+
+    Ok((StatusCode::OK, Json(json!({}))).into_response())
+}
+
+fn datadog_tags_to_attrs(tags: Option<&Vec<Value>>, host: Option<&str>) -> Map<String, Value> {
+    let mut attrs = Map::new();
+    if let Some(h) = host.filter(|s| !s.is_empty()) {
+        attrs.insert("host.name".to_string(), json!(h));
+    }
+    if let Some(list) = tags {
+        for tag in list.iter().filter_map(Value::as_str) {
+            if let Some((k, v)) = tag.split_once(':') {
+                attrs.insert(k.trim().to_string(), json!(v.trim()));
+            } else if !tag.trim().is_empty() {
+                attrs.insert(tag.trim().to_string(), json!("true"));
+            }
+        }
+    }
+    attrs
+}
+
+// ============================================================================
+// 5. Sentry (`POST /sentry/api/{sentryProjectId}/{envelope,store}`)
+// ============================================================================
+
+#[derive(Debug, Deserialize, Default)]
+struct SentryQuery {
+    sentry_key: Option<String>,
+}
+
+fn extract_sentry_key(headers: &HeaderMap, query: &SentryQuery) -> Option<String> {
+    if let Some(auth) = header_str(headers, "x-sentry-auth") {
+        for part in auth.split(',') {
+            let cleaned = part
+                .trim()
+                .strip_prefix("Sentry ")
+                .or_else(|| part.trim().strip_prefix("sentry "))
+                .unwrap_or(part.trim())
+                .trim();
+            if let Some(val) = cleaned.strip_prefix("sentry_key=") {
+                let k = val.trim();
+                if !k.is_empty() {
+                    return Some(k.to_string());
+                }
+            }
+        }
+    }
+    if let Some(ref k) = query.sentry_key {
+        let trimmed = k.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    read_oneuptime_token(headers)
+}
+
+async fn write_sentry_rows(
+    state: &TelemetryState,
+    exc_rows: &[Value],
+    span_rows: &[Value],
+    log_rows: &[Value],
+) -> Result<(), Response> {
+    write_rows_http(state.ingest_buffer.as_ref(), "ExceptionItemV3", exc_rows).await?;
+    write_rows_http(state.ingest_buffer.as_ref(), "SpanItemV3", span_rows).await?;
+    write_rows_http(state.ingest_buffer.as_ref(), "LogItemV3", log_rows).await?;
+    Ok(())
+}
+
+async fn sentry_envelope(
+    State(state): State<TelemetryState>,
+    Path(_sentry_project_id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<SentryQuery>,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok((StatusCode::OK, Json(json!({ "id": "" }))).into_response());
+    }
+    let key = extract_sentry_key(&headers, &query);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        key.as_deref(),
+        TelemetryAuthPolicy::BROWSER_ALLOWED,
+    )
+    .await?;
+
+    if let (Some(r_traces), Some(r_logs)) = (
+        state.shedding.shed_retry_after(IngestSignal::Traces),
+        state.shedding.shed_retry_after(IngestSignal::Logs),
+    ) {
+        return Err(json_error_with_retry_after(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Sentry ingestion is temporarily throttled.",
+            r_traces.max(r_logs),
+        ));
+    }
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let (event_id, exc_rows, span_rows, log_rows) =
+        parse_sentry_envelope(&policy.project_id, &decoded)
+            .map_err(|msg| json_error(StatusCode::BAD_REQUEST, msg))?;
+
+    write_sentry_rows(&state, &exc_rows, &span_rows, &log_rows).await?;
+
+    Ok((StatusCode::OK, Json(json!({ "id": event_id }))).into_response())
+}
+
+async fn sentry_store(
+    State(state): State<TelemetryState>,
+    Path(_sentry_project_id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<SentryQuery>,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok((StatusCode::OK, Json(json!({ "id": "" }))).into_response());
+    }
+    let key = extract_sentry_key(&headers, &query);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        key.as_deref(),
+        TelemetryAuthPolicy::BROWSER_ALLOWED,
+    )
+    .await?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let ev: Value = serde_json::from_slice(&decoded)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid Sentry store JSON."))?;
+    let event_id = ev
+        .get("event_id")
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+        .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+
+    let mut exc_rows = Vec::new();
+    let mut span_rows = Vec::new();
+    let mut log_rows = Vec::new();
+    route_sentry_event(
+        &policy.project_id,
+        &ev,
+        &mut exc_rows,
+        &mut span_rows,
+        &mut log_rows,
+    );
+
+    write_sentry_rows(&state, &exc_rows, &span_rows, &log_rows).await?;
+
+    Ok((StatusCode::OK, Json(json!({ "id": event_id }))).into_response())
+}
+
+type SentryEnvelopeParsed = (String, Vec<Value>, Vec<Value>, Vec<Value>);
+
+fn parse_sentry_envelope(project_id: &str, bytes: &[u8]) -> Result<SentryEnvelopeParsed, String> {
+    let first_nl = bytes
+        .iter()
+        .position(|&b| b == b'\n')
+        .unwrap_or(bytes.len());
+    let env_hdr: Value = serde_json::from_slice(&bytes[..first_nl])
+        .map_err(|_| "Malformed Sentry envelope header JSON.".to_string())?;
+    let event_id = env_hdr
+        .get("event_id")
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+        .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+
+    let mut exc_rows = Vec::new();
+    let mut span_rows = Vec::new();
+    let mut log_rows = Vec::new();
+
+    let mut pos = (first_nl + 1).min(bytes.len());
+    while pos < bytes.len() {
+        while pos < bytes.len() && (bytes[pos] == b'\n' || bytes[pos] == b'\r') {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let hdr_end = bytes[pos..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(bytes.len(), |i| pos + i);
+        let item_hdr: Value = serde_json::from_slice(&bytes[pos..hdr_end])
+            .map_err(|_| "Malformed Sentry envelope item header.".to_string())?;
+        pos = (hdr_end + 1).min(bytes.len());
+
+        let item_type = item_hdr.get("type").and_then(Value::as_str).unwrap_or("");
+        let payload_slice = if let Some(len) = item_hdr.get("length").and_then(Value::as_u64) {
+            let len_usize =
+                usize::try_from(len).map_err(|_| "Sentry item length overflow.".to_string())?;
+            let end = pos
+                .checked_add(len_usize)
+                .filter(|&e| e <= bytes.len())
+                .ok_or_else(|| "Sentry item payload truncated.".to_string())?;
+            let slice = &bytes[pos..end];
+            pos = end;
+            slice
+        } else {
+            let line_end = bytes[pos..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(bytes.len(), |i| pos + i);
+            let slice = &bytes[pos..line_end];
+            pos = (line_end + 1).min(bytes.len());
+            slice
+        };
+
+        if let Ok(item_json) = serde_json::from_slice::<Value>(payload_slice) {
+            match item_type {
+                "event" => route_sentry_event(
+                    project_id,
+                    &item_json,
+                    &mut exc_rows,
+                    &mut span_rows,
+                    &mut log_rows,
+                ),
+                "transaction" => {
+                    span_rows.push(sentry_transaction_to_span(project_id, &item_json));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok((event_id, exc_rows, span_rows, log_rows))
+}
+
+fn route_sentry_event(
+    project_id: &str,
+    ev: &Value,
+    exc_rows: &mut Vec<Value>,
+    span_rows: &mut Vec<Value>,
+    log_rows: &mut Vec<Value>,
+) {
+    let now_iso = Utc::now().to_rfc3339();
+    if ev.get("type").and_then(Value::as_str) == Some("transaction") {
+        span_rows.push(sentry_transaction_to_span(project_id, ev));
+        return;
+    }
+
+    if let Some(values) = ev
+        .get("exception")
+        .and_then(|e| e.get("values"))
+        .and_then(Value::as_array)
+    {
+        for exc in values {
+            let exc_type = exc.get("type").and_then(Value::as_str).unwrap_or("Error");
+            let exc_val = exc.get("value").and_then(Value::as_str).unwrap_or("");
+            exc_rows.push(json!({
+                "projectId": project_id,
+                "time": now_iso,
+                "exceptionType": exc_type,
+                "message": exc_val,
+                "release": ev.get("release").and_then(Value::as_str).unwrap_or(""),
+                "environment": ev.get("environment").and_then(Value::as_str).unwrap_or(""),
+                "stacktrace": exc.get("stacktrace").cloned().unwrap_or(Value::Null),
+                "source": "sentry",
+            }));
+        }
+        return;
+    }
+
+    let msg = ev
+        .get("message")
+        .and_then(|m| {
+            m.as_str()
+                .or_else(|| m.get("formatted").and_then(Value::as_str))
+        })
+        .unwrap_or("Sentry event");
+    let level = ev
+        .get("level")
+        .and_then(Value::as_str)
+        .unwrap_or("INFO")
+        .to_ascii_uppercase();
+    log_rows.push(json!({
+        "projectId": project_id,
+        "time": now_iso,
+        "observedTime": now_iso,
+        "severityText": level,
+        "severityNumber": severity_number_from_text(&level),
+        "body": msg,
+        "attributes": { "sentry.platform": ev.get("platform").and_then(Value::as_str).unwrap_or("") },
+        "source": "sentry",
+    }));
+}
+
+fn sentry_transaction_to_span(project_id: &str, tx: &Value) -> Value {
+    let now_iso = Utc::now().to_rfc3339();
+    let name = tx
+        .get("transaction")
+        .and_then(Value::as_str)
+        .unwrap_or("sentry.transaction");
+    let trace_ctx = tx.get("contexts").and_then(|c| c.get("trace"));
+    let trace_id = trace_ctx
+        .and_then(|t| t.get("trace_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let span_id = trace_ctx
+        .and_then(|t| t.get("span_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let spans_count = tx
+        .get("spans")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    json!({
+        "projectId": project_id,
+        "startTime": now_iso,
+        "traceId": trace_id,
+        "spanId": span_id,
+        "name": name,
+        "childSpanCount": spans_count,
+        "source": "sentry",
+    })
+}

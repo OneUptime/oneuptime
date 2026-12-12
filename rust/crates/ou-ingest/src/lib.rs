@@ -1,0 +1,38 @@
+//! OneUptime Native Telemetry & Monitoring Ingest Protocols (`ou-ingest`):
+//! - **Phase 3.3 (#13717)**: Secondary Telemetry Protocols (`secondary`), Compatible
+//!   Observability Protocols (`compatible`), pure-Rust MQTT v3.1.1 broker (TCP + WS),
+//!   Syslog RFC 3164/5424 UDP/TCP listener, Cloud Streams (AWS Firehose, GCP Pub/Sub,
+//!   Azure Event Hubs, Vercel Log Drain), Pyroscope, and Specialized Feeds.
+//! - **Phase 3.4 (#13718)**: Session Replay Ingest & `ou-blob` Large Chunk Offload
+//!   (`session_replay`), Source Map Upload & Pure-Rust VLQ JS Stack-Trace Symbolication
+//!   (`source_maps`).
+//! - **Phase 3.5 (#13719)**: `ProbeAuthorization` & All 19 `ProbeIngest/*` Route Groups
+//!   (`probe_ingest`), `ServerMonitorIngest` & `IncomingRequestIngest` (`monitor_ingest`).
+
+pub mod auth;
+pub mod compatible;
+pub mod monitor_ingest;
+pub mod probe_ingest;
+pub mod secondary;
+pub mod session_replay;
+pub mod source_maps;
+pub mod wire;
+
+use axum::Router;
+
+/// Builds a combined Axum router mounting every Phase 3.3–3.5 ingest surface cleanly.
+pub fn build_combined_router(
+    telemetry_state: auth::TelemetryState,
+    replay_state: session_replay::SessionReplayState,
+    source_map_state: source_maps::SourceMapState,
+    probe_state: probe_ingest::ProbeIngestState,
+    monitor_state: monitor_ingest::MonitorIngestState,
+) -> Router {
+    Router::new()
+        .merge(secondary::router(telemetry_state.clone()))
+        .merge(compatible::router(telemetry_state))
+        .merge(session_replay::router(replay_state))
+        .merge(source_maps::router(source_map_state))
+        .merge(probe_ingest::router(probe_state))
+        .merge(monitor_ingest::router(monitor_state))
+}
