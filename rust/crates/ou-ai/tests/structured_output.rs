@@ -71,3 +71,106 @@ fn structured_output_is_asked_for_and_repaired_in_node_words() -> TestResult {
     assert!(repair.ends_with("\n{}"));
     Ok(())
 }
+
+fn refused(schema: serde_json::Value) -> String {
+    parse_output_json_schema(&schema).err().unwrap_or_default()
+}
+
+#[test]
+fn a_schema_is_read_as_parse_output_json_schema_reads_it() -> TestResult {
+    assert_eq!(
+        refused(serde_json::Value::Null),
+        "Output JSON Schema is empty."
+    );
+    assert_eq!(refused(json!(" \u{feff} ")), "Output JSON Schema is empty.");
+    // JSON text is read as the schema it holds.
+    assert_eq!(
+        parse_output_json_schema(&json!(" {\"type\": \"string\"}\n"))?,
+        json!({"type": "string"})
+    );
+    let too_big = format!("Output JSON Schema exceeds the {MAX_OUTPUT_SCHEMA_BYTES} byte maximum.");
+    assert_eq!(
+        refused(json!("x".repeat(MAX_OUTPUT_SCHEMA_BYTES + 1))),
+        too_big
+    );
+    assert_eq!(
+        refused(json!({"type": "string", "description": "x".repeat(MAX_OUTPUT_SCHEMA_BYTES)})),
+        too_big
+    );
+    assert!(refused(json!("{oops")).starts_with("Output JSON Schema must be valid JSON: "));
+    assert_eq!(
+        refused(json!([1])),
+        "Output JSON Schema must be a JSON object."
+    );
+    assert_eq!(
+        refused(json!("[1]")),
+        "Output JSON Schema must be a JSON object."
+    );
+    Ok(())
+}
+
+#[test]
+fn a_schema_is_checked_as_validate_schema_node_checks_it() -> TestResult {
+    let cases = [
+        (json!({"description": "no keywords"}), "$: schema must specify at least one JSON Schema keyword (such as \"type\", \"properties\", \"enum\", or \"anyOf\")."),
+        (json!({"type": "bogus"}), "$.type: unsupported type \"bogus\"."),
+        (json!({"type": ["string", "bogus"]}), "$.type: unsupported type entry \"bogus\"."),
+        (json!({"type": ["string", 5]}), "$.type: unsupported type entry \"5\"."),
+        (json!({"type": []}), "$.type: must be a supported type name or a non-empty array of type names."),
+        (json!({"type": 5}), "$.type: must be a supported type name or a non-empty array of type names."),
+        (json!({"nullable": "yes"}), "$.nullable: must be a boolean."),
+        (json!({"required": ["a", ""]}), "$.required: must be an array of non-empty property names."),
+        (json!({"required": "a"}), "$.required: must be an array of non-empty property names."),
+        (json!({"properties": []}), "$.properties: must be an object mapping property names to sub-schemas."),
+        (json!({"properties": {"a": {}, "b": 5}}), "$.properties.b: schema must be a JSON object."),
+        (json!({"items": [{"type": "string"}, 5]}), "$.items[1]: schema must be a JSON object."),
+        (json!({"items": 5}), "$.items: schema must be a JSON object."),
+        (json!({"enum": []}), "$.enum: must be a non-empty array."),
+        (json!({"enum": "a"}), "$.enum: must be a non-empty array."),
+        (json!({"anyOf": []}), "$.anyOf: must be a non-empty array of sub-schemas."),
+        (json!({"allOf": {"type": "string"}}), "$.allOf: must be a non-empty array of sub-schemas."),
+        (json!({"oneOf": [{}, 5]}), "$.oneOf[1]: schema must be a JSON object."),
+        (json!({"not": 5}), "$.not: schema must be a JSON object."),
+        (json!({"pattern": 5}), "$.pattern: must be a string."),
+        (json!({"pattern": "a".repeat(MAX_PATTERN_LENGTH + 1)}), "$.pattern: exceeds maximum length of 256 characters."),
+        (json!({"minLength": -1}), "$.minLength: must be a non-negative integer."),
+        (json!({"maxItems": 1.5}), "$.maxItems: must be a non-negative integer."),
+        (json!({"maxProperties": "3"}), "$.maxProperties: must be a non-negative integer."),
+        (json!({"minimum": "0"}), "$.minimum: must be a finite number."),
+        (json!({"exclusiveMaximum": "x"}), "$.exclusiveMaximum: must be a finite number."),
+        (json!({"multipleOf": 0}), "$.multipleOf: must be a positive finite number."),
+        (json!({"multipleOf": "2"}), "$.multipleOf: must be a positive finite number."),
+        (json!({"uniqueItems": "yes"}), "$.uniqueItems: must be a boolean."),
+        (json!({"format": 5}), "$.format: must be a string."),
+    ];
+    for (schema, message) in cases {
+        assert_eq!(refused(schema.clone()), message, "{schema}");
+    }
+
+    let mut deep = json!({"type": "string"});
+    for _ in 0..=MAX_SCHEMA_DEPTH {
+        deep = json!({ "items": deep });
+    }
+    let path = format!("${}", ".items".repeat(MAX_SCHEMA_DEPTH + 1));
+    assert_eq!(
+        refused(deep),
+        format!("{path}: schema nesting exceeds maximum depth of 16.")
+    );
+
+    let rich = json!({
+        "type": ["object", "null"],
+        "nullable": true,
+        "required": ["a"],
+        "properties": {"a": {"type": "string", "pattern": "^a+$", "minLength": 1, "format": "email"}},
+        "items": {"type": "number", "minimum": 0, "exclusiveMinimum": true, "maximum": 9, "multipleOf": 0.5},
+        "enum": [{"a": "a"}],
+        "anyOf": [{"type": "object"}],
+        "oneOf": [{"type": "object"}],
+        "allOf": [{"type": "object"}],
+        "not": {"type": "string"},
+        "uniqueItems": true,
+        "additionalProperties": false
+    });
+    assert_eq!(parse_output_json_schema(&rich)?, rich);
+    Ok(())
+}

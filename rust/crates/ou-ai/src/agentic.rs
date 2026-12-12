@@ -212,76 +212,240 @@ pub struct ExtractedJson {
     pub method: JsonExtractionMethod,
 }
 
-/// Validates that `schema` is a well-formed JSON Schema within `MAX_OUTPUT_SCHEMA_BYTES` and `MAX_SCHEMA_DEPTH`.
+const SUPPORTED_JSON_SCHEMA_TYPES: &[&str] = &[
+    "object", "array", "string", "number", "integer", "boolean", "null",
+];
+
+const RECOGNIZED_SCHEMA_KEYWORDS: &[&str] = &[
+    "type",
+    "properties",
+    "required",
+    "items",
+    "enum",
+    "const",
+    "anyOf",
+    "oneOf",
+    "allOf",
+    "not",
+    "additionalProperties",
+    "minLength",
+    "maxLength",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minItems",
+    "maxItems",
+    "uniqueItems",
+    "minProperties",
+    "maxProperties",
+    "pattern",
+    "format",
+    "nullable",
+];
+
+/// Node's `MAX_PATTERN_LENGTH`: the longest `pattern` a schema may give.
+pub const MAX_PATTERN_LENGTH: usize = 256;
+
+/// Node's `parseOutputJsonSchema`: a schema given as an object, or as JSON
+/// text, checked by `validateSchemaNode`. A string that is not JSON is
+/// refused in serde_json's words, where Node gives V8's.
 pub fn parse_output_json_schema(schema: &Value) -> Result<Value, String> {
-    let serialized = schema.to_string();
-    if serialized.len() > MAX_OUTPUT_SCHEMA_BYTES {
-        return Err(format!(
-            "outputSchema exceeds maximum allowed size of {MAX_OUTPUT_SCHEMA_BYTES} bytes ({} bytes)",
-            serialized.len()
-        ));
+    let too_big =
+        || format!("Output JSON Schema exceeds the {MAX_OUTPUT_SCHEMA_BYTES} byte maximum.");
+    let parsed = match schema {
+        Value::Null => return Err("Output JSON Schema is empty.".to_string()),
+        Value::String(text) => {
+            let trimmed = text.trim_matches(crate::llm::is_js_white_space);
+            if trimmed.is_empty() {
+                return Err("Output JSON Schema is empty.".to_string());
+            }
+            if trimmed.len() > MAX_OUTPUT_SCHEMA_BYTES {
+                return Err(too_big());
+            }
+            serde_json::from_str::<Value>(trimmed)
+                .map_err(|e| format!("Output JSON Schema must be valid JSON: {e}"))?
+        }
+        other => other.clone(),
+    };
+    if !parsed.is_object() {
+        return Err("Output JSON Schema must be a JSON object.".to_string());
     }
-    if !schema.is_object() {
-        return Err("outputSchema must be a JSON object".to_string());
+    if parsed.to_string().len() > MAX_OUTPUT_SCHEMA_BYTES {
+        return Err(too_big());
     }
-    validate_schema_node(schema, 0)?;
-    Ok(schema.clone())
+    validate_schema_node(&parsed, "$", 0, true)?;
+    Ok(parsed)
 }
 
-fn validate_schema_node(node: &Value, depth: usize) -> Result<(), String> {
+/// Node's `validateSchemaNode`. A non-string `type` entry is shown as JSON
+/// where Node shows JavaScript's `String()` of it (they differ only for
+/// objects and arrays). `pattern` is checked to be a string within
+/// `MAX_PATTERN_LENGTH`; Node also refuses nested quantifiers and patterns
+/// its linear regex engine cannot compile, which needs a regex engine this
+/// crate does not have.
+fn validate_schema_node(
+    node: &Value,
+    path: &str,
+    depth: usize,
+    require_keyword: bool,
+) -> Result<(), String> {
     if depth > MAX_SCHEMA_DEPTH {
         return Err(format!(
-            "outputSchema exceeds maximum nesting depth of {MAX_SCHEMA_DEPTH}"
+            "{path}: schema nesting exceeds maximum depth of {MAX_SCHEMA_DEPTH}."
         ));
     }
     let Some(obj) = node.as_object() else {
-        return Ok(());
+        return Err(format!("{path}: schema must be a JSON object."));
     };
-    const VALID_TYPES: &[&str] = &[
-        "object", "array", "string", "number", "integer", "boolean", "null",
-    ];
-    if let Some(ty) = obj.get("type") {
-        match ty {
-            Value::String(s) => {
-                if !VALID_TYPES.contains(&s.as_str()) {
-                    return Err(format!("unsupported JSON Schema type '{s}'"));
-                }
+    if require_keyword
+        && !RECOGNIZED_SCHEMA_KEYWORDS
+            .iter()
+            .any(|keyword| obj.contains_key(*keyword))
+    {
+        return Err(format!(
+            "{path}: schema must specify at least one JSON Schema keyword (such as \"type\", \"properties\", \"enum\", or \"anyOf\")."
+        ));
+    }
+    match obj.get("type") {
+        None => {}
+        Some(Value::String(name)) => {
+            if !SUPPORTED_JSON_SCHEMA_TYPES.contains(&name.as_str()) {
+                return Err(format!("{path}.type: unsupported type \"{name}\"."));
             }
-            Value::Array(arr) => {
-                for item in arr {
-                    let s = item
+        }
+        Some(Value::Array(entries)) if !entries.is_empty() => {
+            for entry in entries {
+                if !entry
+                    .as_str()
+                    .is_some_and(|name| SUPPORTED_JSON_SCHEMA_TYPES.contains(&name))
+                {
+                    let shown = entry
                         .as_str()
-                        .ok_or_else(|| "JSON Schema type array must contain strings".to_string())?;
-                    if !VALID_TYPES.contains(&s) {
-                        return Err(format!("unsupported JSON Schema type '{s}'"));
-                    }
+                        .map_or_else(|| entry.to_string(), str::to_string);
+                    return Err(format!("{path}.type: unsupported type entry \"{shown}\"."));
                 }
             }
-            _ => return Err("JSON Schema 'type' must be a string or array of strings".to_string()),
+        }
+        Some(_) => {
+            return Err(format!(
+                "{path}.type: must be a supported type name or a non-empty array of type names."
+            ));
         }
     }
-    if let Some(Value::Object(props)) = obj.get("properties") {
-        for sub in props.values() {
-            validate_schema_node(sub, depth + 1)?;
+    if obj.get("nullable").is_some_and(|v| !v.is_boolean()) {
+        return Err(format!("{path}.nullable: must be a boolean."));
+    }
+    if let Some(required) = obj.get("required") {
+        let names_ok = required.as_array().is_some_and(|names| {
+            names
+                .iter()
+                .all(|n| n.as_str().is_some_and(|s| !s.is_empty()))
+        });
+        if !names_ok {
+            return Err(format!(
+                "{path}.required: must be an array of non-empty property names."
+            ));
         }
     }
-    if let Some(items) = obj.get("items") {
-        validate_schema_node(items, depth + 1)?;
-    }
-    if let Some(ap) = obj.get("additionalProperties") {
-        if ap.is_object() {
-            validate_schema_node(ap, depth + 1)?;
+    if let Some(properties) = obj.get("properties") {
+        let Some(properties) = properties.as_object() else {
+            return Err(format!(
+                "{path}.properties: must be an object mapping property names to sub-schemas."
+            ));
+        };
+        for (key, sub) in properties {
+            validate_schema_node(sub, &format!("{path}.properties.{key}"), depth + 1, false)?;
         }
     }
-    for kw in ["anyOf", "oneOf", "allOf"] {
-        if let Some(Value::Array(branches)) = obj.get(kw) {
-            for b in branches {
-                validate_schema_node(b, depth + 1)?;
+    match obj.get("items") {
+        None => {}
+        Some(Value::Array(items)) => {
+            for (i, item) in items.iter().enumerate() {
+                validate_schema_node(item, &format!("{path}.items[{i}]"), depth + 1, false)?;
             }
         }
+        Some(items) => validate_schema_node(items, &format!("{path}.items"), depth + 1, false)?,
     }
-    if let Some(not_sub) = obj.get("not") {
-        validate_schema_node(not_sub, depth + 1)?;
+    if obj
+        .get("enum")
+        .is_some_and(|e| e.as_array().is_none_or(Vec::is_empty))
+    {
+        return Err(format!("{path}.enum: must be a non-empty array."));
+    }
+    for combinator in ["anyOf", "oneOf", "allOf"] {
+        let Some(branches) = obj.get(combinator) else {
+            continue;
+        };
+        let Some(branches) = branches.as_array().filter(|b| !b.is_empty()) else {
+            return Err(format!(
+                "{path}.{combinator}: must be a non-empty array of sub-schemas."
+            ));
+        };
+        for (i, branch) in branches.iter().enumerate() {
+            validate_schema_node(
+                branch,
+                &format!("{path}.{combinator}[{i}]"),
+                depth + 1,
+                false,
+            )?;
+        }
+    }
+    if let Some(not) = obj.get("not") {
+        validate_schema_node(not, &format!("{path}.not"), depth + 1, false)?;
+    }
+    if let Some(pattern) = obj.get("pattern") {
+        let Some(pattern) = pattern.as_str() else {
+            return Err(format!("{path}.pattern: must be a string."));
+        };
+        if pattern.encode_utf16().count() > MAX_PATTERN_LENGTH {
+            return Err(format!(
+                "{path}.pattern: exceeds maximum length of {MAX_PATTERN_LENGTH} characters."
+            ));
+        }
+    }
+    for count_key in [
+        "minLength",
+        "maxLength",
+        "minItems",
+        "maxItems",
+        "minProperties",
+        "maxProperties",
+    ] {
+        let bad = obj
+            .get(count_key)
+            .is_some_and(|v| !v.as_f64().is_some_and(|n| n.fract() == 0.0 && n >= 0.0));
+        if bad {
+            return Err(format!(
+                "{path}.{count_key}: must be a non-negative integer."
+            ));
+        }
+    }
+    for bound_key in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"] {
+        let Some(bound) = obj.get(bound_key) else {
+            continue;
+        };
+        if bound_key.starts_with("exclusive") && bound.is_boolean() {
+            continue;
+        }
+        if !bound.is_number() {
+            return Err(format!("{path}.{bound_key}: must be a finite number."));
+        }
+    }
+    if obj
+        .get("multipleOf")
+        .is_some_and(|v| !v.as_f64().is_some_and(|n| n > 0.0))
+    {
+        return Err(format!(
+            "{path}.multipleOf: must be a positive finite number."
+        ));
+    }
+    if obj.get("uniqueItems").is_some_and(|v| !v.is_boolean()) {
+        return Err(format!("{path}.uniqueItems: must be a boolean."));
+    }
+    if obj.get("format").is_some_and(|v| !v.is_string()) {
+        return Err(format!("{path}.format: must be a string."));
     }
     Ok(())
 }
