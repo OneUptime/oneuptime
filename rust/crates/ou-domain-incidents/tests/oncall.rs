@@ -1695,3 +1695,50 @@ async fn an_override_ends_now_at_the_start_of_the_minute() -> TestResult {
     assert_eq!(message_of(&body), "Invalid override ID.");
     Ok(())
 }
+
+#[tokio::test]
+async fn an_override_is_ended_by_who_may_change_overrides() -> TestResult {
+    let w = world().await?;
+    let id = "66666666-6666-4666-8666-666666666620";
+    let uri = format!("/on-call-duty-policy-user-override/{id}/end-now");
+    w.override_of_member(id, t0() - Duration::hours(1), t0() + Duration::hours(2))
+        .await?;
+    // A Viewer reads it but may not change it; one who reads no overrides does not find it.
+    let (status, body) = w.post(&uri, Who::Viewer, json!({})).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        message_of(&body),
+        "You do not have permission to end this override."
+    );
+    let (status, body) = w.post(&uri, Who::Responder, json!({})).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        message_of(&body),
+        "This user override was not found. It may have been deleted: read the overrides again."
+    );
+    // Why it cannot end is told before who may end it.
+    let ended = "66666666-6666-4666-8666-666666666621";
+    w.override_of_member(ended, t0() - Duration::hours(2), t0() - Duration::hours(1))
+        .await?;
+    let (status, _) = w
+        .post(
+            &format!("/on-call-duty-policy-user-override/{ended}/end-now"),
+            Who::Viewer,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Another project member ends MEMBER's override.
+    let (status, body) = w.post(&uri, Who::Third, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        w.store
+            .get_override(id)
+            .await?
+            .ok_or("override")?
+            .record
+            .ends_at,
+        t0()
+    );
+    Ok(())
+}

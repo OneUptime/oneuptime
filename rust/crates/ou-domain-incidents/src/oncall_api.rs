@@ -139,6 +139,33 @@ const PAGING_LADDER_NOT_ALLOWED: &str = "You can change your own ladder. To chan
 const HOLIDAY_CALENDAR_NOT_FOUND: &str =
     "Holiday calendar not found, or you do not have access to it.";
 
+/// Who may read an override, and so find it to end it: the read permissions of
+/// `OnCallDutyPolicyUserOverride` (`Models/DatabaseModels/OnCallDutyPolicyUserOverride.ts`).
+const OVERRIDE_READ_PERMS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "OnCallAdmin",
+    "OnCallMember",
+    "OnCallViewer",
+    "ReadOnCallDutyPolicyUserOverride",
+];
+
+/// Who may change an override, and so end it: its update permissions, but
+/// `ManageTeamOnCallDutyPolicyUserOverride`, which reaches only the overrides of policies the
+/// holder's team owns (`@OwnedThrough`), a scope this port does not read.
+const OVERRIDE_UPDATE_PERMS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "OnCallAdmin",
+    "OnCallMember",
+    "EditOnCallDutyPolicyUserOverride",
+];
+
+/// Who may add an override for somebody else (`add-access`'s own answer, which Node words as
+/// the policies the caller may add one on).
 const OVERRIDE_WRITE_PERMS: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
@@ -547,7 +574,10 @@ async fn override_end_now(
         .oncall_store
         .get_override(&override_id)
         .await?
-        .filter(|o| o.project_id.eq_ignore_ascii_case(&project_id))
+        .filter(|o| {
+            o.project_id.eq_ignore_ascii_case(&project_id)
+                && holds_any_permission(&props, &project_id, OVERRIDE_READ_PERMS)
+        })
         .ok_or_else(|| {
             DomainError::NotFound(
                 "This user override was not found. It may have been deleted: read the overrides again."
@@ -555,17 +585,12 @@ async fn override_end_now(
             )
         })?;
 
-    let caller_is_self = props
-        .user_id
-        .as_deref()
-        .is_some_and(|u| u.eq_ignore_ascii_case(&ov.record.override_user_id));
-    if !caller_is_self && !holds_any_permission(&props, &project_id, OVERRIDE_WRITE_PERMS) {
+    let ends_at = end_now(ov.record.starts_at, ov.record.ends_at, state.clock.now())?;
+    if !holds_any_permission(&props, &project_id, OVERRIDE_UPDATE_PERMS) {
         return Err(DomainError::NotAuthorized(
             "You do not have permission to end this override.".to_string(),
         ));
     }
-
-    let ends_at = end_now(ov.record.starts_at, ov.record.ends_at, state.clock.now())?;
     ov.record.ends_at = ends_at;
     state.oncall_store.upsert_override(ov.clone()).await?;
     Ok(json_no_cache(&json!({
