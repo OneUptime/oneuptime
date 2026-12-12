@@ -644,9 +644,9 @@ describe("an email the server sends with them (MailService)", () => {
       port: 587,
       auth: { user: "env-user", pass: ENV_PASSWORD },
     });
-    expect((sendMail.mock.calls[0]![0] as { from: string }).from).toContain(
-      "env@example.com",
-    );
+    expect(
+      (sendMail.mock.calls[0]![0] as { from: { address: string } }).from,
+    ).toEqual({ name: "Environment Sender", address: "env@example.com" });
     expect(outcomes).toEqual([
       {
         channel: ServerSendingChannel.Email,

@@ -11,6 +11,8 @@ import Handlebars from "handlebars";
 import fs from "fs";
 import Path from "path";
 import nodemailer, { Transporter } from "nodemailer";
+import addressparser from "nodemailer/lib/addressparser";
+import MailComposer from "nodemailer/lib/mail-composer";
 import SendgridMail from "@sendgrid/mail";
 import Hostname from "Common/Types/API/Hostname";
 import OneUptimeDate from "Common/Types/Date";
@@ -122,7 +124,7 @@ jest.mock("../../FeatureSet/Notification/Services/SMTPOAuthService", () => {
 });
 
 interface CapturedMail {
-  from: string;
+  from: { name: string; address: string };
   to: string;
   subject: string;
   html: string;
@@ -244,9 +246,10 @@ describe("account emails through MailService.send", () => {
 
     expect(sendMail).toHaveBeenCalledTimes(1);
     expect(payload.to).toBe("alice@example.test");
-    expect(payload.from).toBe(
-      "OneUptime Notifications <notifications@example.test>",
-    );
+    expect(payload.from).toEqual({
+      name: "OneUptime Notifications",
+      address: "notifications@example.test",
+    });
     expect(payload.subject).toBe("Update for Alice");
     expect(payload.html).toContain("<!DOCTYPE html>");
     expect(payload.html).toContain("</html>");
@@ -471,13 +474,78 @@ describe("subscriber emails through MailService.send", () => {
     );
 
     expect(nodemailer.createTransport).toHaveBeenCalledTimes(1);
-    expect(first.from).toBe(
-      "OneUptime Notifications <notifications@example.test>",
-    );
-    expect(second.from).toBe("Beta Support <support@beta.example.test>");
+    expect(first.from).toEqual({
+      name: "OneUptime Notifications",
+      address: "notifications@example.test",
+    });
+    expect(second.from).toEqual({
+      name: "Beta Support",
+      address: "support@beta.example.test",
+    });
     expect(second.html).toContain("Second update");
     expect(second.html).not.toContain("First update");
   });
+
+  /*
+   * nodemailer writes the From header from what MailService hands it. As one
+   * "Name <address>" text it was read back as an address list, so a name with
+   * a quote and angle brackets became "Acme Ops status@acme.example.test" at
+   * the address "Status" (#13847). Built here with nodemailer's own composer.
+   */
+  test.each([
+    [
+      'Acme "Ops" <Status>',
+      '"Acme \\"Ops\\" <Status>" <status@acme.example.test>',
+    ],
+    ["Acme, Inc.", '"Acme, Inc." <status@acme.example.test>'],
+    [
+      "\u00c9quipe Op\u00e9rations",
+      "=?UTF-8?Q?=C3=89quipe_Op=C3=A9rations?= <status@acme.example.test>",
+    ],
+    // A line break is a space: the name cannot start a Bcc header of its own.
+    [
+      "Acme\r\nBcc: x@evil.test",
+      '"Acme  Bcc: x@evil.test" <status@acme.example.test>',
+    ],
+  ])(
+    "the sender name %j reaches the From header whole",
+    async (fromName: string, header: string) => {
+      const payload: CapturedMail = await deliver(
+        message(EmailTemplateType.SimpleMessage, { message: "Update" }),
+        {
+          ...SMTP_SERVER,
+          fromName: fromName,
+          fromEmail: new Email("status@acme.example.test"),
+        },
+      );
+
+      const raw: string = (
+        await new MailComposer({
+          from: payload.from,
+          to: payload.to,
+          subject: payload.subject,
+          text: "Update",
+        })
+          .compile()
+          .build()
+      ).toString();
+      const fromLine: string | undefined = raw
+        .split("\r\n")
+        .find((line: string): boolean => {
+          return line.startsWith("From: ");
+        });
+
+      expect(fromLine).toBe(`From: ${header}`);
+      expect(
+        addressparser(fromLine!.slice("From: ".length), { flatten: true }),
+      ).toEqual([
+        {
+          name: expect.any(String),
+          address: "status@acme.example.test",
+        },
+      ]);
+    },
+  );
 
   test.each([true, false])(
     "the actual delivery pipeline renders grouped-report hasGroups=%s",

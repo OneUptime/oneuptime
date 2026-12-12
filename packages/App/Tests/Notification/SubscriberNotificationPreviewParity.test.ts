@@ -229,7 +229,7 @@ import "../../FeatureSet/Notification/API/Mail";
 import { renderPreview } from "../../FeatureSet/Notification/API/SubscriberNotificationPreview";
 
 interface CapturedMail {
-  from: string;
+  from: { name: string; address: string };
   to: string;
   subject: string;
   html: string;
@@ -636,7 +636,10 @@ describe("the previewed email is the sent email", () => {
         mailServer: PAGE_SMTP,
       });
 
-      expect(delivered.from).toBe("Acme Status <status@acme.test>");
+      expect(delivered.from).toEqual({
+        name: "Acme Status",
+        address: "status@acme.test",
+      });
       expect(delivered.subject).toBe(preview.subject);
       expect(delivered.html).toBe(preview.html);
 
