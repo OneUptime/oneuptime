@@ -1585,3 +1585,43 @@ async fn update_answers_as_node_does() -> TestResult {
     }
     Ok(())
 }
+
+// App/FeatureSet/Workflow/API/ModelSchema.ts getModelSchema: its refusal, its
+// access and which columns it reads.
+#[tokio::test]
+async fn model_schema_answers_as_node_does() -> TestResult {
+    let f = fixture();
+    let get = |uri: &str| Request::builder().uri(uri).body(Body::empty());
+    let missing = send(&f.app, get("/workflow/model-schema/NoSuchTable")?).await?;
+    assert_eq!(missing.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        missing.message()?,
+        "No model found for tableName: NoSuchTable"
+    );
+
+    for (query, access) in [
+        ("", "read"),
+        ("?access=write", "write"),
+        ("?access=WRITE", "read"),
+        ("?access[]=write", "read"),
+    ] {
+        let answer = send(&f.app, get(&format!("/workflow/model-schema/User{query}"))?).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{query}");
+        let body = answer.json()?;
+        assert_eq!(body["access"], Value::from(access), "{query}");
+        assert_eq!(body["tableName"], Value::from("User"));
+        assert!(body.get("singularName").is_none());
+        let columns: Vec<&str> = body["columns"]
+            .as_array()
+            .ok_or("no columns")?
+            .iter()
+            .filter_map(|column| column["id"].as_str())
+            .collect();
+        assert!(!columns.is_empty(), "{query}");
+        if access == "read" {
+            // Read by the user alone: no workflow reads it for anyone else.
+            assert!(!columns.contains(&"companyName"), "{query}");
+        }
+    }
+    Ok(())
+}

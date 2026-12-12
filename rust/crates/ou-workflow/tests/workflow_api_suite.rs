@@ -367,7 +367,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 .body(Body::empty())?,
         )
         .await?;
-    assert_eq!(missing_schema.status(), StatusCode::NOT_FOUND);
+    assert_eq!(missing_schema.status(), StatusCode::BAD_REQUEST);
 
     Ok(())
 }

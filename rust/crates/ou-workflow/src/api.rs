@@ -16,7 +16,7 @@ use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
 use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError};
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, RawQuery, State},
+    extract::{DefaultBodyLimit, Path, RawQuery, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -25,12 +25,12 @@ use axum::{
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
-use ou_schema_ir::{find_pg_table, pg_tables, PgTableDescriptor};
+use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 
@@ -1193,32 +1193,46 @@ struct ModelSchemaColumnDto {
 async fn handle_model_schema(
     State(state): State<Arc<WorkflowState>>,
     Path(table_name): Path<String>,
-    Query(query): Query<HashMap<String, String>>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
-    // Behind getUserMiddleware only: no member is needed, but a token that is no
-    // session's is refused.
-    if let Err(refusal) = read_session(&state, &headers) {
-        return refusal;
-    }
-    let Some(table) = find_pg_table(&table_name) else {
-        return json_err(
-            StatusCode::NOT_FOUND,
-            &format!("Model schema not found for table '{table_name}'."),
-        );
-    };
+    answer(model_schema(
+        &state,
+        &table_name,
+        raw_query.as_deref(),
+        &headers,
+    ))
+}
 
-    let access = query.get("access").map(String::as_str).unwrap_or("read");
-    let cols: Vec<ModelSchemaColumnDto> = table
+/// `ModelSchemaAPI.getModelSchema`, behind getUserMiddleware only: no member is needed,
+/// but a token that is no session's is refused.
+///
+/// Not ported: Node's column descriptors (`describeColumns`) - titles, descriptions,
+/// relations and their columns, linked records, defaults and examples, sorted by title -
+/// which ou-schema-ir does not hold. These are the columns as ou-schema-ir describes them,
+/// chosen by Node's access rule.
+fn model_schema(
+    state: &WorkflowState,
+    table_name: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+) -> Result<Response, Response> {
+    read_session(state, headers)?;
+    let Some(table) = find_pg_table(table_name) else {
+        return Err(bad_request(&format!(
+            "No model found for tableName: {table_name}"
+        )));
+    };
+    // parseAccess: write only when the query says exactly that.
+    let access = if express_query(raw_query).get("access") == Some(&json!("write")) {
+        "write"
+    } else {
+        "read"
+    };
+    let columns: Vec<ModelSchemaColumnDto> = table
         .columns()
         .iter()
-        .filter(|c| {
-            if access == "write" {
-                !c.create_permissions().is_empty() || !c.update_permissions().is_empty()
-            } else {
-                !c.read_permissions().is_empty()
-            }
-        })
+        .filter(|column| has_column_access(column, access))
         .map(|c| ModelSchemaColumnDto {
             id: c.name,
             sql_type: c.sql_type,
@@ -1236,16 +1250,25 @@ async fn handle_model_schema(
         })
         .collect();
 
-    (
+    Ok((
         StatusCode::OK,
         Json(json!({
             "tableName": table.table_name,
-            "singularName": table.singular_name,
-            "pluralName": table.plural_name,
-            "columns": cols
+            "access": access,
+            "columns": columns
         })),
     )
-        .into_response()
+        .into_response())
+}
+
+/// `hasAccess`: write is a create or update permission; read is a read permission held by
+/// someone other than the current user alone.
+fn has_column_access(column: &PgColumnDescriptor, access: &str) -> bool {
+    if access == "write" {
+        return !column.create_permissions().is_empty() || !column.update_permissions().is_empty();
+    }
+    let readers = column.read_permissions();
+    !readers.is_empty() && !readers.iter().all(|reader| *reader == "CurrentUser")
 }
 
 // ============================================================================
