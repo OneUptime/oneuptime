@@ -525,3 +525,78 @@ fn in_response_to_is_what_every_confirmation_for_this_provider_agrees_on() -> Te
     assert_eq!(doc.verify(&s)??.in_response_to.as_deref(), Some("_req_a"));
     Ok(())
 }
+
+/// SSOUtil.getResponseElement, assertNoEncryptedElements and
+/// getSingleAssertion: assertions are counted across the whole document in
+/// any namespace - the decoy every signature-wrapping variant needs - and
+/// the one there is must be a SAML assertion directly under the Response.
+#[test]
+fn the_document_holds_one_saml_assertion_in_any_namespace() -> TestResult {
+    let s = setup()?;
+    let mut doc = Doc::new(&s);
+
+    doc.before_status =
+        r#"<samlp:Extensions><x:Assertion xmlns:x="urn:example:decoy"/></samlp:Extensions>"#
+            .to_string();
+    assert_eq!(
+        doc.refusal(&s)?,
+        "Expected exactly one Assertion in SAML Response"
+    );
+
+    let signed = Doc::new(&s).build(&s.idp)?;
+    let foreign = signed
+        .replace(
+            &format!(r#"<saml:Assertion xmlns:saml="{SAML2_ASSERTION_NS}""#),
+            r#"<saml:Assertion xmlns:saml="urn:example:not-saml""#,
+        )
+        .replace(
+            "<saml:Issuer>",
+            "<saml:Issuer xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\">",
+        );
+    assert_eq!(
+        refusal_of(&s, &foreign),
+        "SAML Assertion has an invalid namespace"
+    );
+
+    let none = format!(
+        r#"<samlp:Response xmlns:samlp="{SAML_PROTOCOL_NS}" ID="_r1" Version="2.0">{}</samlp:Response>"#,
+        status(SAML_STATUS_SUCCESS)
+    );
+    assert_eq!(refusal_of(&s, &none), "SAML Assertion not found");
+
+    let nested = signed
+        .replacen("<saml:Assertion ", "<samlp:Extensions><saml:Assertion ", 1)
+        .replacen(
+            "</saml:Assertion>",
+            "</saml:Assertion></samlp:Extensions>",
+            1,
+        );
+    assert_eq!(
+        refusal_of(&s, &nested),
+        "SAML Assertion must be a direct child of the SAML Response"
+    );
+
+    let wrong_root = signed
+        .replacen("<samlp:Response ", "<samlp:LogoutResponse ", 1)
+        .replacen("</samlp:Response>", "</samlp:LogoutResponse>", 1);
+    assert_eq!(
+        refusal_of(&s, &wrong_root),
+        "SAML Response must be a samlp:Response element in the urn:oasis:names:tc:SAML:2.0:protocol namespace"
+    );
+
+    doc.before_status =
+        r#"<samlp:Extensions><x:EncryptedAttribute xmlns:x="urn:example"/></samlp:Extensions>"#
+            .to_string();
+    assert_eq!(
+        doc.refusal(&s)?,
+        "Encrypted SAML Responses are not supported. Please configure this SSO provider to send an unencrypted, signed assertion."
+    );
+    Ok(())
+}
+
+fn refusal_of(s: &Setup, xml: &str) -> String {
+    match verify_saml_response(xml, &s.idp.cert_pem, &s.sp, s.now) {
+        Ok(_) => "accepted".to_string(),
+        Err(err) => err.to_string(),
+    }
+}

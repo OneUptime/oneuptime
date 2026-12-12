@@ -384,7 +384,8 @@ pub fn verify_saml_response(
     // Rule 2: Root MUST be <Response> in SAML 2.0 protocol namespace.
     if response.local_name != "Response" || response.namespace_uri != SAML_PROTOCOL_NS {
         return Err(AuthError::BadData(
-            "SAML document root must be <Response> in SAML 2.0 protocol namespace.".to_string(),
+            "SAML Response must be a samlp:Response element in the urn:oasis:names:tc:SAML:2.0:protocol namespace"
+                .to_string(),
         ));
     }
 
@@ -430,12 +431,10 @@ pub fn verify_saml_response(
     let object_id = extract_object_id(&attributes)?;
     let (session_index, authn_instant) = extract_authn_statement(&verified_assertion_dom);
 
-    let assertion_id = verified_assertion_dom
-        .id_attr()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AuthError::BadData("SAML Assertion has no ID".to_string()))?
-        .to_string();
+    let assertion_id = id_attribute(&verified_assertion_dom).trim().to_string();
+    if assertion_id.is_empty() {
+        return Err(AuthError::BadData("SAML Assertion has no ID".to_string()));
+    }
 
     // Rules 10, 11, 12: Audience, Recipient/Destination, and Time Windows.
     let (acceptable_until, in_response_to) = verify_audience_recipient_and_time(
@@ -476,31 +475,40 @@ fn assert_no_encrypted_elements(root: &XmlElement) -> Result<(), AuthError> {
     );
     if !encrypted.is_empty() {
         return Err(AuthError::BadData(
-            "Encrypted SAML assertions, IDs, and attributes are not supported.".to_string(),
+            "Encrypted SAML Responses are not supported. Please configure this SSO provider to send an unencrypted, signed assertion."
+                .to_string(),
         ));
     }
     Ok(())
 }
 
+/// As `SSOUtil.getSingleAssertion`: assertions are counted across the whole
+/// document in any namespace, which removes the decoy every
+/// signature-wrapping variant needs, and the one there is must be a SAML
+/// assertion directly under the Response - the only place SAML allows it.
 fn get_single_direct_assertion(response: &XmlElement) -> Result<&XmlElement, AuthError> {
     let mut all_assertions = Vec::new();
-    response.find_all(
-        &|e| e.local_name == "Assertion" && is_saml_assertion_ns(&e.namespace_uri),
-        &mut all_assertions,
-    );
-    if all_assertions.len() != 1 {
-        return Err(AuthError::BadData(format!(
-            "SAML Response must contain exactly one Assertion (found {}).",
-            all_assertions.len()
-        )));
-    }
-    let single = all_assertions[0];
-    let is_direct = response
-        .child_elements()
-        .any(|child| child.node_id == single.node_id);
-    if !is_direct {
+    response.find_all(&|e| e.local_name == "Assertion", &mut all_assertions);
+    let single = match all_assertions.as_slice() {
+        [] => return Err(AuthError::BadData("SAML Assertion not found".to_string())),
+        [single] => *single,
+        _ => {
+            return Err(AuthError::BadData(
+                "Expected exactly one Assertion in SAML Response".to_string(),
+            ))
+        }
+    };
+    if !is_saml_assertion_ns(&single.namespace_uri) {
         return Err(AuthError::BadData(
-            "SAML Assertion must be a direct child of the root <Response>.".to_string(),
+            "SAML Assertion has an invalid namespace".to_string(),
+        ));
+    }
+    if !response
+        .child_elements()
+        .any(|child| child.node_id == single.node_id)
+    {
+        return Err(AuthError::BadData(
+            "SAML Assertion must be a direct child of the SAML Response".to_string(),
         ));
     }
     Ok(single)
@@ -769,38 +777,50 @@ fn looks_like_status_code(code: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b":._/-".contains(&b))
 }
 
+/// As `SSOUtil.getAssertionFromSignedBytes`: the assertion read back out of
+/// the canonical bytes the signature covers - rooted at the Assertion or at
+/// the Response - which must be the one assertion there, in its place, and
+/// the very assertion the document-level checks were made about.
 fn extract_verified_assertion_from_signed_bytes(
     signed_reference_xml: &str,
     original_assertion: &XmlElement,
 ) -> Result<XmlElement, AuthError> {
     let signed_dom = parse_xml_strict(signed_reference_xml)?;
-    let expected_id = original_assertion
-        .id_attr()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let candidate = if signed_dom.local_name == "Assertion"
-        && is_saml_assertion_ns(&signed_dom.namespace_uri)
-    {
-        signed_dom
-    } else if signed_dom.local_name == "Response" && signed_dom.namespace_uri == SAML_PROTOCOL_NS {
-        let single = get_single_direct_assertion(&signed_dom)?.clone();
-        single
-    } else {
+    let mut assertions = Vec::new();
+    signed_dom.find_all(&|e| e.local_name == "Assertion", &mut assertions);
+    let [assertion] = assertions.as_slice() else {
         return Err(AuthError::BadData(
-            "Signed XML reference is neither <Response> nor <Assertion>.".to_string(),
+            "Expected exactly one Assertion in the signed SAML content".to_string(),
         ));
     };
-
-    if let Some(exp_id) = expected_id {
-        if candidate.id_attr().map(str::trim) != Some(exp_id) {
-            return Err(AuthError::BadData(
-                "Signed Assertion ID does not match verified Assertion ID.".to_string(),
-            ));
-        }
+    if !is_saml_assertion_ns(&assertion.namespace_uri) {
+        return Err(AuthError::BadData(
+            "SAML Assertion has an invalid namespace".to_string(),
+        ));
     }
+    if assertion.node_id != signed_dom.node_id
+        && !signed_dom
+            .child_elements()
+            .any(|child| child.node_id == assertion.node_id)
+    {
+        return Err(AuthError::BadData(
+            "SAML Assertion must be a direct child of the SAML Response".to_string(),
+        ));
+    }
+    if id_attribute(assertion) != id_attribute(original_assertion) {
+        return Err(AuthError::BadData(
+            "The signed SAML Assertion is not the Assertion in the SAML Response".to_string(),
+        ));
+    }
+    Ok((*assertion).clone())
+}
 
-    Ok(candidate)
+/// The first non-empty `ID`, `Id` or `id` attribute, or `""` (`SSOUtil.getIdAttribute`).
+fn id_attribute(element: &XmlElement) -> &str {
+    ["ID", "Id", "id"]
+        .into_iter()
+        .find_map(|name| element.attr(name).filter(|value| !value.is_empty()))
+        .unwrap_or("")
 }
 
 fn extract_issuer(assertion: &XmlElement) -> Result<String, AuthError> {
