@@ -3,6 +3,7 @@
 //! `/workflow/*` HTTP API (`ou-workflow`).
 
 pub mod api;
+mod api_step;
 mod approval;
 mod base_model;
 mod child_workflow;
@@ -15,6 +16,8 @@ mod json_steps;
 pub mod redaction;
 mod sleep;
 pub mod template;
+#[cfg(test)]
+mod test_step_context;
 mod transform;
 pub mod types;
 

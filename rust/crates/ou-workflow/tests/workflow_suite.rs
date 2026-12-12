@@ -1413,9 +1413,9 @@ async fn component_registry_static_builtins_schema_ir_models_and_execution(
                 "api-get-by-id",
                 false,
                 json!({
-                    "url": format!("http://wf-api.test:{port}/items"),
+                    "url": format!("http://wf-api.test:{port}/items/{{id}}"),
                     "id": "id-42",
-                    "headers": { "x-test": "1" }
+                    "request-headers": { "x-test": "1" }
                 }),
             ),
             make_node(

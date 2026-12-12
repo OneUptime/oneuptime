@@ -5,26 +5,15 @@
 use crate::types::WorkflowError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
+use ou_http_kit::SsrfPolicy;
 use ou_sandbox::{DnsLookup, HttpBridge, SandboxOptions, SandboxRunner, TokioDnsLookup};
 use ou_schema_ir::pg_tables;
 use parking_lot::Mutex;
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-
-/// RFC 3986 unreserved path-segment set: preserves `-`, `_`, `.`, `~` while percent-encoding
-/// `/`, `?`, `#`, `%`, spaces, etc. to prevent path traversal in `api-get-by-id`.
-const PATH_SEGMENT_SET: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'~');
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::sync::Arc;
-use std::time::Duration;
-use url::Url;
 use uuid::Uuid;
 
 pub use crate::base_model::base_model_descriptors_for_table;
@@ -613,12 +602,9 @@ impl ComponentRegistry {
             "log" => Ok(crate::json_steps::run_log(args, ctx.logs)),
 
             // --- 6 HTTP / API Components ---
-            "api-get" => execute_api_component("GET", false, args, ctx).await,
-            "api-get-by-id" => execute_api_component("GET", true, args, ctx).await,
-            "api-post" => execute_api_component("POST", false, args, ctx).await,
-            "api-put" => execute_api_component("PUT", false, args, ctx).await,
-            "api-patch" => execute_api_component("PATCH", false, args, ctx).await,
-            "api-delete" => execute_api_component("DELETE", false, args, ctx).await,
+            "api-get" | "api-get-by-id" | "api-post" | "api-put" | "api-patch" | "api-delete" => {
+                crate::api_step::run_api_step(component_id, args, ctx).await
+            }
 
             // --- 2 JavaScript Components ---
             "javascript" => execute_javascript(args, ctx).await,
@@ -843,7 +829,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             false,
             false,
             &["success", "error"],
-            &["headers"],
+            &["request-body"],
             &["headers"],
             &[],
         ),
@@ -854,7 +840,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             false,
             false,
             &["success", "error"],
-            &["headers"],
+            &[],
             &["headers"],
             &[],
         ),
@@ -865,7 +851,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             false,
             false,
             &["success", "error"],
-            &["headers", "body"],
+            &["request-body"],
             &["headers"],
             &[],
         ),
@@ -876,7 +862,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             false,
             false,
             &["success", "error"],
-            &["headers", "body"],
+            &["request-body"],
             &["headers"],
             &[],
         ),
@@ -887,7 +873,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             false,
             false,
             &["success", "error"],
-            &["headers", "body"],
+            &["request-body"],
             &["headers"],
             &[],
         ),
@@ -898,7 +884,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             false,
             false,
             &["success", "error"],
-            &["headers", "body"],
+            &["request-body"],
             &["headers"],
             &[],
         ),
@@ -1184,152 +1170,6 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
 }
 
 // ============================================================================
-// HTTP / API Components (SSRF-guarded, DNS-pinned, no redirects, 10 MiB cap)
-// ============================================================================
-
-async fn execute_api_component(
-    method_str: &str,
-    append_id: bool,
-    args: &Map<String, Value>,
-    ctx: &mut ComponentRunContext<'_>,
-) -> Result<ComponentRunOutcome, WorkflowError> {
-    let mut raw_url = args
-        .get("url")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
-    if raw_url.is_empty() {
-        return Ok(ComponentRunOutcome::ok(
-            "error",
-            json!({ "error": "URL is required." }),
-        ));
-    }
-    if append_id {
-        let id = args
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if id.is_empty() {
-            return Ok(ComponentRunOutcome::ok(
-                "error",
-                json!({ "error": "ID is required for API Get By ID." }),
-            ));
-        }
-        let encoded_id = utf8_percent_encode(id, PATH_SEGMENT_SET).to_string();
-        raw_url = format!("{}/{}", raw_url.trim_end_matches('/'), encoded_id);
-    }
-
-    let parsed = match Url::parse(&raw_url) {
-        Ok(u) => u,
-        Err(e) => {
-            return Ok(ComponentRunOutcome::ok(
-                "error",
-                json!({ "error": format!("Invalid URL: {e}") }),
-            ));
-        }
-    };
-    let host = parsed
-        .host_str()
-        .unwrap_or("")
-        .trim_start_matches('[')
-        .trim_end_matches(']');
-    let port = parsed.port_or_known_default().unwrap_or(80);
-
-    let resolved_ips = match ctx.dns_lookup.lookup(host, port).await {
-        Ok(ips) => ips,
-        Err(e) => {
-            return Ok(ComponentRunOutcome::ok(
-                "error",
-                json!({ "error": e.to_string() }),
-            ));
-        }
-    };
-
-    let mut headers = http::HeaderMap::new();
-    let header_obj = match args.get("headers") {
-        Some(Value::Object(m)) => Some(m.clone()),
-        Some(Value::String(s)) => serde_json::from_str::<Map<String, Value>>(s).ok(),
-        _ => None,
-    };
-    if let Some(hmap) = header_obj {
-        for (k, v) in hmap {
-            let val_str = value_to_plain_text(&v);
-            if let (Ok(hn), Ok(hv)) = (
-                http::HeaderName::from_bytes(k.as_bytes()),
-                http::HeaderValue::from_str(&val_str),
-            ) {
-                headers.insert(hn, hv);
-            }
-        }
-    }
-
-    let body = args.get("body").and_then(|v| match v {
-        Value::Null => None,
-        Value::String(s) => Some(bytes::Bytes::from(s.clone().into_bytes())),
-        other => serde_json::to_vec(other).ok().map(bytes::Bytes::from),
-    });
-
-    let max_attempts = args
-        .get("retries")
-        .and_then(Value::as_u64)
-        .map(|r| (r as u32).saturating_add(1).clamp(1, 5))
-        .unwrap_or(1);
-
-    let retry = RetryConfig {
-        max_attempts,
-        base_delay: Duration::from_millis(50),
-        max_delay: Duration::from_secs(2),
-        request_timeout: Duration::from_millis(ctx.remaining_workflow_ms.max(1)),
-        max_response_bytes: API_COMPONENT_MAX_RESPONSE_BYTES,
-    };
-
-    let method = http::Method::from_bytes(method_str.as_bytes()).unwrap_or(http::Method::GET);
-
-    match send_pinned_request(
-        ctx.ssrf_policy,
-        &retry,
-        method,
-        &raw_url,
-        resolved_ips,
-        headers,
-        body,
-    )
-    .await
-    {
-        Ok(resp) => {
-            let mut resp_headers = Map::new();
-            for (k, v) in &resp.headers {
-                if let Ok(s) = v.to_str() {
-                    resp_headers.insert(k.as_str().to_string(), Value::String(s.to_string()));
-                }
-            }
-            let body_json = serde_json::from_slice::<Value>(&resp.body).unwrap_or_else(|_| {
-                Value::String(String::from_utf8_lossy(&resp.body).into_owned())
-            });
-            let port_id = if resp.status.is_success() {
-                "success"
-            } else {
-                "error"
-            };
-            Ok(ComponentRunOutcome::ok(
-                port_id,
-                json!({
-                    "response-status": resp.status.as_u16(),
-                    "response-headers": Value::Object(resp_headers),
-                    "response-body": body_json,
-                }),
-            ))
-        }
-        Err(err) => Ok(ComponentRunOutcome::ok(
-            "error",
-            json!({ "error": err.to_string() }),
-        )),
-    }
-}
-
-// ============================================================================
 // JavaScript & JavaScriptCheck wired to `ou-sandbox`
 // ============================================================================
 
@@ -1436,16 +1276,6 @@ async fn execute_integration_step(
             ctx.logs.push(format!("{component_id} failed: {msg}"));
             Ok(ComponentRunOutcome::ok("error", json!({ "error": msg })))
         }
-    }
-}
-
-fn value_to_plain_text(v: &Value) -> String {
-    match v {
-        Value::Null => String::new(),
-        Value::String(s) => s.clone(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
-        other => serde_json::to_string(other).unwrap_or_default(),
     }
 }
 
