@@ -1035,7 +1035,7 @@ async fn search_members(
         .unwrap_or("");
     if query.chars().count() < 2 {
         return Err(DomainError::BadData(
-            "Search query must be at least 2 characters.".to_string(),
+            MEMBER_SEARCH_TOO_SHORT_MESSAGE.to_string(),
         ));
     }
     let needle = query.to_ascii_lowercase();

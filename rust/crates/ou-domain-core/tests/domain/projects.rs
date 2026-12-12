@@ -1041,10 +1041,9 @@ async fn searching_members_finds_accepted_people_by_name_or_email_once() -> Test
     assert_eq!(pending.json["count"], 0);
 
     for body in [json!({}), json!({ "query": " m " })] {
-        search(body).await?.assert_error(
-            StatusCode::BAD_REQUEST,
-            "Search query must be at least 2 characters.",
-        );
+        search(body)
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, TOO_SHORT);
     }
     fx.post("/api/team-member/search-members")
         .as_outsider()
