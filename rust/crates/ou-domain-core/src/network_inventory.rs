@@ -1279,6 +1279,11 @@ async fn traffic_link_appliance(
     )?;
     state
         .store
+        .get_network_device(&project_id, &device_id)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Network device not found".to_string()))?;
+    state
+        .store
         .set_linked_appliance(&project_id, appliance_id, Some(device_id.clone()))
         .await?;
     Ok(Json(json!({

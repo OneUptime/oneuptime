@@ -2033,6 +2033,25 @@ async fn an_appliance_is_linked_to_a_device_and_unlinked() -> TestResult {
     Ok(())
 }
 
+/// An appliance is linked only to a device of the caller's project: Node
+/// reads the device by project and id first
+/// (`NetworkControllerApplianceLink.findDevice`).
+#[tokio::test]
+async fn an_appliance_is_never_linked_to_another_projects_device() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    for missing in [DEVICE_ELSEWHERE, "0d000000-0000-4000-8000-0000000000ff"] {
+        fx.post("/api/network-traffic/link-appliance")
+            .as_owner()
+            .json(json!({ "applianceId": "Q2XX-0001", "networkDeviceId": missing }))
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Network device not found");
+    }
+    assert!(fx.store.list_linked_appliances(PROJECT).await?.is_empty());
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Network rules
 // ---------------------------------------------------------------------------
