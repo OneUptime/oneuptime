@@ -1854,6 +1854,7 @@ dependencies = [
 name = "oneuptime-runner"
 version = "18.7.0"
 dependencies = [
+ "axum",
  "clap",
  "ou-config",
  "ou-runbook",

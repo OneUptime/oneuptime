@@ -91,6 +91,14 @@ where
     T: Into<OsString> + Clone,
 {
     let cli = RunnerCli::try_parse_from(args).map_err(|e| e.to_string())?;
+    run_runner_cli(cli, env, shutdown_rx).await
+}
+
+async fn run_runner_cli(
+    cli: RunnerCli,
+    env: &EnvSource,
+    shutdown_rx: watch::Receiver<bool>,
+) -> Result<String, String> {
     let cfg = build_config_from_cli(&cli, env)?;
 
     if cli.check_config {
@@ -125,25 +133,57 @@ where
     .to_string())
 }
 
+/// Asks the runner to sign off on `SIGINT` (Ctrl-C) or `SIGTERM` (`docker stop`, a Kubernetes
+/// rolling restart), as `packages/Runner/Index.ts` does. Both handlers are registered before
+/// this returns.
+#[cfg(unix)]
+fn shutdown_on_signals() -> Result<watch::Receiver<bool>, String> {
+    use tokio::signal::unix::{signal, SignalKind};
+    const CANNOT_LISTEN: &str = "cannot listen for SIGINT/SIGTERM";
+    let mut interrupt = signal(SignalKind::interrupt()).ok().ok_or(CANNOT_LISTEN)?;
+    let mut terminate = signal(SignalKind::terminate()).ok().ok_or(CANNOT_LISTEN)?;
+    let (tx, rx) = watch::channel(false);
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+        let _ = tx.send(true);
+    });
+    Ok(rx)
+}
+
+/// Asks the runner to sign off on Ctrl-C.
+#[cfg(not(unix))]
+fn shutdown_on_signals() -> Result<watch::Receiver<bool>, String> {
+    let (tx, rx) = watch::channel(false);
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        let _ = tx.send(true);
+    });
+    Ok(rx)
+}
+
+/// Reads the process environment (expanding `*_FILE` secrets) and starts listening for the
+/// signals that end the runner.
+fn start() -> Result<(EnvSource, watch::Receiver<bool>), String> {
+    let env = EnvSource::from_process_env().map_err(|e| e.to_string())?;
+    Ok((env, shutdown_on_signals()?))
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .try_init();
 
-    let env = match EnvSource::from_process_env() {
-        Ok(env) => env,
+    let (env, rx) = match start() {
+        Ok(started) => started,
         Err(err) => {
             eprintln!("{err}");
             return ExitCode::FAILURE;
         }
     };
-
-    let (tx, rx) = watch::channel(false);
-    tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
-        let _ = tx.send(true);
-    });
 
     match run_runner_cli_async(std::env::args_os(), &env, rx).await {
         Ok(out) => {
@@ -253,6 +293,42 @@ mod tests {
         let bind_err = run_runner_cli_async(["oneuptime-runner"], &env, rx).await;
         assert!(bind_err.is_err());
         drop(occupied);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unparseable_oneuptime_url_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let (_tx, rx) = watch::channel(false);
+        let env = EnvSource::from_pairs([("ONEUPTIME_URL", "not a url")]);
+        let err = run_runner_cli_async(["oneuptime-runner", "--check-config"], &env, rx)
+            .await
+            .err()
+            .ok_or("expected a configuration error")?;
+        assert!(err.contains("invalid ONEUPTIME_URL `not a url`"), "{err}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_global_runner_refuses_to_start_on_the_host_sandbox(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_tx, rx) = watch::channel(false);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_RUNNER_IS_GLOBAL", "true"),
+            (
+                "ONEUPTIME_RUNNER_ID",
+                "11111111-1111-1111-1111-111111111111",
+            ),
+            ("ONEUPTIME_RUNNER_KEY", "test-key-12345678"),
+            ("ONEUPTIME_URL", "http://127.0.0.1:9"),
+        ]);
+        let err = run_runner_cli_async(["oneuptime-runner"], &env, rx)
+            .await
+            .err()
+            .ok_or("a global runner started on the host sandbox")?;
+        assert!(
+            err.contains("un-sandboxed host command execution is not permitted on a Global Runner"),
+            "{err}"
+        );
         Ok(())
     }
 }
