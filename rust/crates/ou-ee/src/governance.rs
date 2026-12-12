@@ -13,7 +13,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::DistributedLock;
-use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
+use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -568,7 +568,10 @@ where
 
     let outcome = (|| {
         let batch = select_exportable_audit_batch(entries, cfg, now);
-        let Some(batch_id) = deterministic_audit_batch_id(&cfg.id, &batch) else {
+        // Both or neither: an empty batch has no id and no last entry.
+        let (Some(batch_id), Some(last)) =
+            (deterministic_audit_batch_id(&cfg.id, &batch), batch.last())
+        else {
             return Ok(None);
         };
         let expected_gen = cfg.cursor_generation;
@@ -597,13 +600,11 @@ where
 
         cfg.consecutive_failures = 0;
         cfg.failing_since = None;
-        if let Some(last) = batch.last() {
-            let next_cursor = AuditExportCursor {
-                created_at: last.created_at,
-                id: last.id.clone(),
-            };
-            cfg.advance_cursor_cas(expected_gen, next_cursor);
-        }
+        let next_cursor = AuditExportCursor {
+            created_at: last.created_at,
+            id: last.id.clone(),
+        };
+        cfg.advance_cursor_cas(expected_gen, next_cursor);
         Ok(Some(batch_id))
     })();
 
@@ -1210,9 +1211,8 @@ async fn custom_channel_send_handler(
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    if is_shipped_secret_value(Some(&state.internal_service_secret)) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+    // A shipped or empty secret (the only one that does not encode)
+    // authenticates nobody.
     let Ok(expected) = encode_cluster_key_header_value(&state.internal_service_secret) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
