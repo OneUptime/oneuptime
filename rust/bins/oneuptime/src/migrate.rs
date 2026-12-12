@@ -112,6 +112,8 @@ pub fn clickhouse_client(settings: &ClickHouseSettings) -> Result<ClickHouseClie
     config.username = settings.username.clone();
     config.password = settings.password.clone();
     config.request_timeout = Duration::from_secs(600);
+    config.tls_ca_pem = settings.tls.as_ref().map(|tls| tls.ca_pem.clone());
+    config.tls_client_pem = settings.tls.as_ref().and_then(|tls| tls.client_pem.clone());
     ClickHouseClient::new(config).map_err(say)
 }
 
@@ -312,7 +314,8 @@ pub async fn record_migrated_version(pool: &PgPool, version: &str, recorded: Opt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_config::PostgresTls;
+    use ou_config::{ClickHouseTls, PostgresTls};
+    use ou_db_ch::tls::testing::TestTls;
     use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 
     #[test]
@@ -428,17 +431,38 @@ mod tests {
         assert!(matches!(unchecked.get_ssl_mode(), PgSslMode::Require));
     }
 
-    #[test]
-    fn clickhouse_clients_take_the_settings() -> Result<(), String> {
-        let client = clickhouse_client(&ClickHouseSettings {
+    #[tokio::test]
+    async fn clickhouse_clients_take_the_settings(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let mut settings = ClickHouseSettings {
             url: "http://ch.internal:8123".into(),
             username: "writer".into(),
             password: "t0ken".into(),
             database: "telemetry".into(),
             cluster: "oneuptime".into(),
             sharding_key: None,
-        })?;
-        assert_eq!(client.database(), "telemetry");
+            tls: None,
+        };
+        assert_eq!(clickhouse_client(&settings)?.database(), "telemetry");
+
+        let tls = TestTls::generate()?;
+        settings.tls = Some(ClickHouseTls {
+            ca_pem: tls.ca_pem.clone(),
+            client_pem: Some((tls.client_cert_pem.clone(), tls.client_key_pem.clone())),
+        });
+        let url = tls.serve_once(true).await?;
+        settings.url = url;
+        clickhouse_client(&settings)?.ping().await?;
+
+        settings.tls = Some(ClickHouseTls {
+            ca_pem: "not a certificate".into(),
+            client_pem: None,
+        });
+        let refused = clickhouse_client(&settings).err();
+        assert_eq!(
+            refused.as_deref(),
+            Some("ClickHouse HTTP error: CLICKHOUSE_TLS_CA holds no PEM certificate")
+        );
         Ok(())
     }
 
