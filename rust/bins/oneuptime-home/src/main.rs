@@ -429,7 +429,7 @@ mod tests {
         });
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         ctrl.trigger(&gate);
-        let stopped = handle.await??;
+        let stopped = tokio::time::timeout(std::time::Duration::from_secs(10), handle).await???;
         assert!(stopped.starts_with("stopped 127.0.0.1:"));
 
         // Jobs config parsing (dev vs disabled)
