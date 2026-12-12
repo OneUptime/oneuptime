@@ -592,20 +592,21 @@ async fn access_credentials_readers_lru_audience_sessions_and_batcher(
     );
     headers.insert("x-global-sso-token", HeaderValue::from_static("g-hdr"));
 
+    // The cookies come first, as UserMiddleware reads them.
     let creds = HandshakeCredentials::from_headers(&headers);
-    assert_eq!(creds.access_token(), Some("bearer-tok"));
+    assert_eq!(creds.access_token(), Some("cookie-tok"));
     assert_eq!(creds.sso_token_for(TENANT_1), Some("sso-1"));
     assert_eq!(creds.sso_token_for(TENANT_2), Some("sso-2"));
-    assert_eq!(creds.global_sso_token.as_deref(), Some("g-hdr"));
+    assert_eq!(creds.global_sso_token.as_deref(), Some("g1"));
 
-    // Also test comma-separated x-sso-tokens fallback
+    // An x-sso-tokens header that is not JSON holds no sign-in (#12175).
     let mut csv_hdrs = HeaderMap::new();
     csv_hdrs.insert(
         "x-sso-tokens",
         HeaderValue::from_str(&format!("{TENANT_1}=csv-sso"))?,
     );
     let csv_creds = HandshakeCredentials::from_headers(&csv_hdrs);
-    assert_eq!(csv_creds.sso_token_for(TENANT_1), Some("csv-sso"));
+    assert_eq!(csv_creds.sso_token_for(TENANT_1), None);
 
     // RealtimeReaders: 30s TTL + LRU eviction + forget_user / forget_project
     let clock = Arc::new(ManualRealtimeClock::new(1_700_000_000_000));
@@ -2044,7 +2045,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
     let parsed_creds = HandshakeCredentials::from_headers(&hdrs);
     assert_eq!(parsed_creds.access_token(), None);
     assert_eq!(parsed_creds.sso_token_for("proj1"), Some("s1"));
-    assert_eq!(parsed_creds.sso_token_for("p2"), Some("v2"));
+    assert_eq!(parsed_creds.sso_token_for("p2"), None);
 
     // Bearer with whitespace-only token + JSON x-sso-tokens with blank entry
     let mut hdrs2 = HeaderMap::new();
@@ -2059,7 +2060,9 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
     let parsed_creds2 = HandshakeCredentials::from_headers(&hdrs2);
     assert_eq!(parsed_creds2.access_token(), None);
     assert_eq!(parsed_creds2.sso_token_for("p4"), Some("tok4"));
-    assert_eq!(parsed_creds2.sso_token_for("p3"), None);
+    // Handed on as sent, as Node hands it to decodeSsoSignIn: the provider refuses it.
+    assert_eq!(parsed_creds2.sso_token_for("p3"), Some("   "));
+    assert_eq!(parsed_creds2.sso_tokens.len(), 2);
 
     // 2. RealtimeAudience fail-closed when get_readable_ids fails after load_reader succeeds
     let clock = Arc::new(ManualRealtimeClock::new(1_700_000_000_000));
@@ -3065,5 +3068,130 @@ async fn a_join_is_held_to_node_s_session_length_rules() -> Result<(), Box<dyn s
     );
     let (outcome, _) = join(session_with_facts(now, Some(sso)), Some(apart)).await;
     assert_eq!(outcome, JoinOutcome::Joined);
+    Ok(())
+}
+
+fn handshake(
+    lines: &[(&'static str, &[u8])],
+) -> Result<HandshakeCredentials, Box<dyn std::error::Error>> {
+    let mut headers = HeaderMap::new();
+    for (name, value) in lines {
+        headers.append(*name, HeaderValue::from_bytes(value)?);
+    }
+    Ok(HandshakeCredentials::from_headers(&headers))
+}
+
+#[test]
+fn a_handshake_is_read_as_the_api_reads_a_request() -> Result<(), Box<dyn std::error::Error>> {
+    let token =
+        |lines: &[(&'static str, &[u8])]| -> Result<Option<String>, Box<dyn std::error::Error>> {
+            Ok(handshake(lines)?.access_token().map(str::to_string))
+        };
+    // getAccessTokenFromExpressRequest: the user-token cookie first, then "Bearer <token>".
+    assert_eq!(
+        token(&[
+            ("cookie", b"user-token=from-cookie"),
+            ("authorization", b"Bearer from-header")
+        ])?,
+        Some("from-cookie".to_string())
+    );
+    assert_eq!(
+        token(&[("authorization", b"Bearer from-header")])?,
+        Some("from-header".to_string())
+    );
+    // An empty cookie is no token, so the header is read.
+    assert_eq!(
+        token(&[
+            ("cookie", b"user-token=\"\""),
+            ("authorization", b"Bearer from-header")
+        ])?,
+        Some("from-header".to_string())
+    );
+    // "Bearer " exactly, and the rest as it is.
+    assert_eq!(token(&[("authorization", b"bearer from-header")])?, None);
+    assert_eq!(
+        token(&[("authorization", b"Bearer  spaced")])?,
+        Some(" spaced".to_string())
+    );
+    assert_eq!(token(&[("authorization", b"Bearer ")])?, None);
+    // The first Authorization header, as Node keeps it.
+    assert_eq!(
+        token(&[
+            ("authorization", b"Bearer first"),
+            ("authorization", b"Bearer second")
+        ])?,
+        Some("first".to_string())
+    );
+
+    // cookie-parser: lines joined, the first value of a name wins, spaces and one pair of
+    // quotes go, %-escapes are decoded where they can be, pairs without "=" are skipped.
+    assert_eq!(
+        token(&[
+            ("cookie", b"theme=dark; user-token=one"),
+            ("cookie", b"user-token=two")
+        ])?,
+        Some("one".to_string())
+    );
+    assert_eq!(
+        token(&[("cookie", b"flag; user-token=\t\"a%20b\" ")])?,
+        Some("a b".to_string())
+    );
+    assert_eq!(
+        token(&[("cookie", b"user-token=a%zzb")])?,
+        Some("a%zzb".to_string())
+    );
+    assert_eq!(
+        token(&[("cookie", b"user-token=%E9")])?,
+        Some("%E9".to_string())
+    );
+    assert_eq!(
+        token(&[("cookie", b"user-token=%C3%A9")])?,
+        Some("\u{e9}".to_string())
+    );
+    assert_eq!(token(&[("cookie", b"user-token=\"")])?, None);
+    // A byte past ASCII elsewhere in the header is read as Latin-1, not a reason to drop it.
+    assert_eq!(
+        token(&[("cookie", b"name=caf\xe9; user-token=tok")])?,
+        Some("tok".to_string())
+    );
+
+    // The global SSO sign-in: its cookie first, then x-global-sso-token.
+    let global =
+        |lines: &[(&'static str, &[u8])]| -> Result<Option<String>, Box<dyn std::error::Error>> {
+            Ok(handshake(lines)?.global_sso_token)
+        };
+    assert_eq!(
+        global(&[
+            ("cookie", b"global-sso-token=cookie"),
+            ("x-global-sso-token", b"header")
+        ])?,
+        Some("cookie".to_string())
+    );
+    assert_eq!(
+        global(&[("x-global-sso-token", b"header")])?,
+        Some("header".to_string())
+    );
+    assert_eq!(global(&[("x-global-sso-token", b"")])?, None);
+
+    // Project SSO sign-ins: sso-<project> cookies, then x-sso-tokens, a JSON object whose
+    // string values are sign-ins; a header that is not one holds none.
+    let creds = handshake(&[
+        (
+            "cookie",
+            format!("sso-{TENANT_1}=from-cookie; sso-=nameless").as_bytes(),
+        ),
+        (
+            "x-sso-tokens",
+            format!(r#"{{"{TENANT_2}": "from-header", "{USER_1}": 5, "{USER_2}": ""}}"#).as_bytes(),
+        ),
+    ])?;
+    assert_eq!(creds.sso_token_for(TENANT_1), Some("from-cookie"));
+    assert_eq!(
+        creds.sso_token_for(&TENANT_2.to_ascii_uppercase()),
+        Some("from-header")
+    );
+    assert_eq!(creds.sso_tokens.len(), 2);
+    let not_json = handshake(&[("x-sso-tokens", format!("{TENANT_1}=token").as_bytes())])?;
+    assert!(not_json.sso_tokens.is_empty());
     Ok(())
 }

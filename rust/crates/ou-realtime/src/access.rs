@@ -105,7 +105,7 @@ pub struct HandshakeCredentials {
     /// `user-token` cookie value, if present.
     pub user_token_cookie: Option<String>,
     /// Project-scoped SSO tokens keyed by lowercased `project_id`
-    /// (from `sso-<projectId>` cookies and `x-sso-tokens` header).
+    /// (from `sso-<projectId>` cookies, then the `x-sso-tokens` header).
     pub sso_tokens: HashMap<String, String>,
     /// Instance-wide global SSO token (from `global-sso-token` cookie or `x-global-sso-token`).
     pub global_sso_token: Option<String>,
@@ -113,96 +113,63 @@ pub struct HandshakeCredentials {
 
 impl HandshakeCredentials {
     /// Extracts access and SSO tokens from HTTP handshake headers (`Cookie`,
-    /// `Authorization: Bearer`, `x-sso-tokens`, `x-global-sso-token`).
+    /// `Authorization: Bearer`, `x-sso-tokens`, `x-global-sso-token`), as the API reads
+    /// them from a request of the same browser (`RealtimeJoinAccess.getHandshakeRequest`):
+    /// headers as Node's HTTP parser hands them on, cookies as cookie-parser reads them.
+    ///
+    /// Two differences, both because only the provider can read an SSO token: a
+    /// `sso-<project>` cookie or an `x-sso-tokens` entry is kept for the project its name
+    /// or key gives, where Node keeps it for the project inside the token after verifying
+    /// it; the provider verifies it for the project it is asked about. And cookie-parser's
+    /// `j:` JSON cookies are taken as they are: no OneUptime cookie is one.
     pub fn from_headers(headers: &HeaderMap) -> Self {
-        let mut creds = Self::default();
+        let cookies = parse_cookies(headers);
+        let cookie = |name: &str| cookies.get(name).filter(|v| !v.is_empty()).cloned();
 
-        // Parse all Cookie headers
-        for cookie_hdr in headers.get_all(http::header::COOKIE) {
-            if let Ok(raw) = cookie_hdr.to_str() {
-                for pair in raw.split(';') {
-                    let Some((raw_k, raw_v)) = pair.split_once('=') else {
-                        continue;
-                    };
-                    let key = raw_k.trim();
-                    let val = raw_v.trim().trim_matches('"');
-                    if val.is_empty() {
-                        continue;
-                    }
-                    if key == "user-token" {
-                        creds.user_token_cookie = Some(val.to_string());
-                    } else if key == "global-sso-token" {
-                        creds.global_sso_token = Some(val.to_string());
-                    } else if let Some(proj) = key.strip_prefix("sso-") {
-                        let proj_clean = proj.trim().to_ascii_lowercase();
-                        if !proj_clean.is_empty() {
-                            creds.sso_tokens.insert(proj_clean, val.to_string());
-                        }
+        let mut sso_tokens = HashMap::new();
+        for (name, value) in &cookies {
+            let project = name
+                .strip_prefix("sso-")
+                .map(|p| p.trim().to_ascii_lowercase());
+            if let Some(project) = project.filter(|p| !p.is_empty() && !value.is_empty()) {
+                sso_tokens.insert(project, value.clone());
+            }
+        }
+        // A JSON object of project ids to sign-ins; a header that is not one holds none.
+        let header_tokens = joined_header(headers, "x-sso-tokens", ", ")
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+        if let Some(serde_json::Value::Object(entries)) = header_tokens {
+            for (project, token) in entries {
+                // No project is "", so no sign-in is kept for it.
+                if let serde_json::Value::String(token) = token {
+                    if !token.is_empty() && !project.is_empty() {
+                        sso_tokens.insert(project.to_ascii_lowercase(), token);
                     }
                 }
             }
         }
 
-        // Authorization: Bearer <token>
-        if let Some(auth_val) = headers
-            .get(http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-        {
-            if auth_val.len() > 7 && auth_val[..7].eq_ignore_ascii_case("bearer ") {
-                let tok = auth_val[7..].trim();
-                if !tok.is_empty() {
-                    creds.bearer_token = Some(tok.to_string());
-                }
-            }
+        Self {
+            // Node keeps the first Authorization header, and takes "Bearer " exactly.
+            bearer_token: headers
+                .get(http::header::AUTHORIZATION)
+                .map(node_value)
+                .and_then(|value| value.strip_prefix("Bearer ").map(str::to_string))
+                .filter(|token| !token.is_empty()),
+            user_token_cookie: cookie("user-token"),
+            sso_tokens,
+            global_sso_token: cookie("global-sso-token").or_else(|| {
+                joined_header(headers, "x-global-sso-token", ", ").filter(|v| !v.is_empty())
+            }),
         }
-
-        // x-sso-tokens header (JSON object {"<projectId>": "<token>"} or comma-separated k=v)
-        if let Some(raw_sso) = headers
-            .get("x-sso-tokens")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(raw_sso) {
-                for (k, v) in map {
-                    let k_clean = k.trim().to_ascii_lowercase();
-                    let v_clean = v.trim();
-                    if !k_clean.is_empty() && !v_clean.is_empty() {
-                        creds.sso_tokens.insert(k_clean, v_clean.to_string());
-                    }
-                }
-            } else {
-                for entry in raw_sso.split(',') {
-                    if let Some((k, v)) = entry.split_once('=') {
-                        let k_clean = k.trim().to_ascii_lowercase();
-                        let v_clean = v.trim();
-                        if !k_clean.is_empty() && !v_clean.is_empty() {
-                            creds.sso_tokens.insert(k_clean, v_clean.to_string());
-                        }
-                    }
-                }
-            }
-        }
-
-        // x-global-sso-token header
-        if let Some(global_tok) = headers
-            .get("x-global-sso-token")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            creds.global_sso_token = Some(global_tok.to_string());
-        }
-
-        creds
     }
 
-    /// Returns the active access token (`Authorization: Bearer` preferred, else `user-token` cookie).
+    /// Returns the active access token: the `user-token` cookie, else `Authorization: Bearer`
+    /// (`getAccessTokenFromExpressRequest`).
     pub fn access_token(&self) -> Option<&str> {
-        self.bearer_token
+        self.user_token_cookie
             .as_deref()
-            .or(self.user_token_cookie.as_deref())
+            .or(self.bearer_token.as_deref())
     }
 
     /// Returns the project-specific SSO token for `project_id`, if present.
@@ -211,6 +178,67 @@ impl HandshakeCredentials {
             .get(&project_id.trim().to_ascii_lowercase())
             .map(String::as_str)
     }
+}
+
+/// A header value as Node's HTTP parser hands it on: its bytes read as Latin-1, without the
+/// spaces and tabs around it.
+fn node_value(value: &http::HeaderValue) -> String {
+    let text: String = value
+        .as_bytes()
+        .iter()
+        .map(|&byte| char::from(byte))
+        .collect();
+    text.trim_matches([' ', '\t']).to_string()
+}
+
+/// Every line of a header joined as Node joins a repeated one, or `None` without one.
+fn joined_header(headers: &HeaderMap, name: &str, separator: &str) -> Option<String> {
+    let lines: Vec<String> = headers.get_all(name).iter().map(node_value).collect();
+    (!lines.is_empty()).then(|| lines.join(separator))
+}
+
+/// A request's cookies as cookie-parser reads them (cookie 0.7.2): the `Cookie` lines joined
+/// with `; `, pairs without `=` skipped, the first value of a name kept, spaces and tabs
+/// and one pair of quotes around a value dropped, and `%`-escapes decoded where
+/// `decodeURIComponent` can decode them.
+fn parse_cookies(headers: &HeaderMap) -> HashMap<String, String> {
+    let mut cookies = HashMap::new();
+    let header = joined_header(headers, "cookie", "; ").unwrap_or_default();
+    for pair in header.split(';') {
+        let Some((name, value)) = pair.split_once('=') else {
+            continue;
+        };
+        let mut value = value.trim_matches([' ', '\t']);
+        if value.starts_with('"') && value.ends_with('"') {
+            // A lone `"` is both quotes, and leaves nothing.
+            value = value.get(1..value.len() - 1).unwrap_or_default();
+        }
+        cookies
+            .entry(name.trim_matches([' ', '\t']).to_string())
+            .or_insert_with(|| decode_uri_component(value).unwrap_or_else(|| value.to_string()));
+    }
+    cookies
+}
+
+/// JavaScript's `decodeURIComponent`: `None` where it throws (a `%` not followed by two hex
+/// digits, or escapes that are not UTF-8).
+fn decode_uri_component(text: &str) -> Option<String> {
+    let mut decoded = String::with_capacity(text.len());
+    let mut escaped: Vec<u8> = Vec::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            let high = chars.next().and_then(|h| h.to_digit(16))?;
+            let low = chars.next().and_then(|l| l.to_digit(16))?;
+            escaped.push(u8::try_from(high * 16 + low).ok()?);
+            continue;
+        }
+        decoded.push_str(std::str::from_utf8(&escaped).ok()?);
+        escaped.clear();
+        decoded.push(c);
+    }
+    decoded.push_str(std::str::from_utf8(&escaped).ok()?);
+    Some(decoded)
 }
 
 // ============================================================================
