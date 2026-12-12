@@ -1332,6 +1332,12 @@ async fn create_user_inner(
     scim_json_response(StatusCode::CREATED, out)
 }
 
+/// Node's 404 for a user the project's connection does not hold.
+const PROJECT_USER_NOT_FOUND: &str = "User not found or not part of this project";
+
+/// Node's 404 for a group the project's connection does not hold.
+const PROJECT_GROUP_NOT_FOUND: &str = "Group not found or not part of this project";
+
 async fn project_scim_get_user(
     State(state): State<Arc<ScimApiState>>,
     AxumPath((scim_id, user_id)): AxumPath<(String, String)>,
@@ -1343,7 +1349,7 @@ async fn project_scim_get_user(
     };
     let guard = state.users.read();
     let Some(u) = guard.get(&conn.id).and_then(|m| m.get(&user_id)) else {
-        return scim_error_response(StatusCode::NOT_FOUND, None, "User not found");
+        return scim_error_response(StatusCode::NOT_FOUND, None, PROJECT_USER_NOT_FOUND);
     };
     scim_json_response(StatusCode::OK, user_to_scim_json(u))
 }
@@ -1372,7 +1378,7 @@ async fn project_scim_put_user(
         };
     let mut guard = state.users.write();
     let Some(u) = guard.get_mut(&conn.id).and_then(|m| m.get_mut(&user_id)) else {
-        return scim_error_response(StatusCode::NOT_FOUND, None, "User not found");
+        return scim_error_response(StatusCode::NOT_FOUND, None, PROJECT_USER_NOT_FOUND);
     };
     if let Some(active) = requested_user_active(&effective, true) {
         u.active = active;
@@ -1407,7 +1413,7 @@ async fn project_scim_patch_user(
         };
     let mut guard = state.users.write();
     let Some(u) = guard.get_mut(&conn.id).and_then(|m| m.get_mut(&user_id)) else {
-        return scim_error_response(StatusCode::NOT_FOUND, None, "User not found");
+        return scim_error_response(StatusCode::NOT_FOUND, None, PROJECT_USER_NOT_FOUND);
     };
     if let Some(active) = requested_user_active(&effective, false) {
         u.active = active;
@@ -1424,8 +1430,13 @@ async fn project_scim_delete_user(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    if let Some(m) = state.users.write().get_mut(&conn.id) {
-        m.remove(&user_id);
+    let removed = state
+        .users
+        .write()
+        .get_mut(&conn.id)
+        .and_then(|m| m.remove(&user_id));
+    if removed.is_none() {
+        return scim_error_response(StatusCode::NOT_FOUND, None, PROJECT_USER_NOT_FOUND);
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -1439,8 +1450,13 @@ async fn status_page_scim_delete_user(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    if let Some(m) = state.users.write().get_mut(&conn.id) {
-        m.remove(&user_id);
+    let removed = state
+        .users
+        .write()
+        .get_mut(&conn.id)
+        .and_then(|m| m.remove(&user_id));
+    if removed.is_none() {
+        return scim_error_response(StatusCode::NOT_FOUND, None, "User not found");
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -1542,7 +1558,7 @@ async fn project_scim_get_group(
     };
     let guard = state.groups.read();
     let Some(g) = guard.get(&conn.id).and_then(|m| m.get(&group_id)) else {
-        return scim_error_response(StatusCode::NOT_FOUND, None, "Group not found");
+        return scim_error_response(StatusCode::NOT_FOUND, None, PROJECT_GROUP_NOT_FOUND);
     };
     scim_json_response(StatusCode::OK, group_to_scim_json(g))
 }
@@ -1571,7 +1587,7 @@ async fn project_scim_patch_group(
         };
     let mut guard = state.groups.write();
     let Some(g) = guard.get_mut(&conn.id).and_then(|m| m.get_mut(&group_id)) else {
-        return scim_error_response(StatusCode::NOT_FOUND, None, "Group not found");
+        return scim_error_response(StatusCode::NOT_FOUND, None, PROJECT_GROUP_NOT_FOUND);
     };
     let removed = removed_member_ids(&effective);
     g.members
@@ -1669,8 +1685,13 @@ async fn project_scim_delete_group(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    if let Some(m) = state.groups.write().get_mut(&conn.id) {
-        m.remove(&group_id);
+    let removed = state
+        .groups
+        .write()
+        .get_mut(&conn.id)
+        .and_then(|m| m.remove(&group_id));
+    if removed.is_none() {
+        return scim_error_response(StatusCode::NOT_FOUND, None, PROJECT_GROUP_NOT_FOUND);
     }
     StatusCode::NO_CONTENT.into_response()
 }

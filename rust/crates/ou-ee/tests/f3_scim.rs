@@ -1134,7 +1134,9 @@ async fn users_created_inactive_stay_inactive() -> TestResult {
 /// strings with escapes, and refuses anything else without guessing.
 #[test]
 fn filters_are_read_or_refused_whole() -> TestResult {
-    let terms = parse_scim_filter(r#"emails[type eq "work"] and userName eq "a\"b" and active eq false and x eq 42"#)?;
+    let terms = parse_scim_filter(
+        r#"emails[type eq "work"] and userName eq "a\"b" and active eq false and x eq 42"#,
+    )?;
     let read: Vec<(String, Option<String>, Value)> = terms
         .into_iter()
         .map(|t| (t.attribute, t.sub_attribute, t.value))
@@ -1142,7 +1144,11 @@ fn filters_are_read_or_refused_whole() -> TestResult {
     assert_eq!(
         read,
         vec![
-            ("emails".to_string(), Some("type".to_string()), json!("work")),
+            (
+                "emails".to_string(),
+                Some("type".to_string()),
+                json!("work")
+            ),
             ("username".to_string(), None, json!("a\"b")),
             ("active".to_string(), None, json!(false)),
             ("x".to_string(), None, json!(42)),
@@ -1170,18 +1176,28 @@ fn filters_are_read_or_refused_whole() -> TestResult {
 #[test]
 fn below_the_plan_only_taking_access_away_goes_through() {
     let refused = BelowPlanDecision::Reject402;
-    assert_eq!(evaluate_below_plan_scim(true, &Method::PUT, "Users", None), refused);
+    assert_eq!(
+        evaluate_below_plan_scim(true, &Method::PUT, "Users", None),
+        refused
+    );
     assert_eq!(
         evaluate_below_plan_scim(
             true,
             &Method::PATCH,
             "Groups",
-            Some(&json!({ "Operations": [{ "op": "add", "path": "members", "value": [{ "value": "u" }] }] }))
+            Some(
+                &json!({ "Operations": [{ "op": "add", "path": "members", "value": [{ "value": "u" }] }] })
+            )
         ),
         refused
     );
     assert_eq!(
-        evaluate_below_plan_scim(true, &Method::POST, "Bulk", Some(&json!({ "Operations": [{ "method": "POST" }] }))),
+        evaluate_below_plan_scim(
+            true,
+            &Method::POST,
+            "Bulk",
+            Some(&json!({ "Operations": [{ "method": "POST" }] }))
+        ),
         refused
     );
     assert_eq!(
@@ -1243,18 +1259,56 @@ async fn scim_routes_refuse_strangers_and_answer_owners() -> TestResult {
         (Method::PATCH, format!("{base}/Groups/g")),
         (Method::DELETE, format!("{base}/Groups/g")),
     ] {
-        let (status, _, body) = send(&identity, scim_send(method.clone(), &uri, "stranger", &json!({}))?).await?;
-        assert_eq!((status, &body["detail"]), (StatusCode::UNAUTHORIZED, &json!(NOT_FOUND)), "{method} {uri}");
+        let (status, _, body) = send(
+            &identity,
+            scim_send(method.clone(), &uri, "stranger", &json!({}))?,
+        )
+        .await?;
+        assert_eq!(
+            (status, &body["detail"]),
+            (StatusCode::UNAUTHORIZED, &json!(NOT_FOUND)),
+            "{method} {uri}"
+        );
     }
 
     let ask = |method: Method, uri: String, body: Value| scim_send(method, &uri, "bearer-a", &body);
-    let missing = |what: &str| (StatusCode::NOT_FOUND, json!(format!("{what} not found")));
+    let missing = |what: &str| {
+        (
+            StatusCode::NOT_FOUND,
+            json!(format!("{what} not found or not part of this project")),
+        )
+    };
     for (method, uri, body, (status, detail)) in [
-        (Method::GET, format!("{base}/Users/nobody"), nobody.clone(), missing("User")),
-        (Method::PUT, format!("{base}/Users/nobody"), json!({}), missing("User")),
-        (Method::PATCH, format!("{base}/Users/nobody"), json!({}), missing("User")),
-        (Method::GET, format!("{base}/Groups/nothing"), nobody.clone(), missing("Group")),
-        (Method::PATCH, format!("{base}/Groups/nothing"), json!({}), missing("Group")),
+        (
+            Method::GET,
+            format!("{base}/Users/nobody"),
+            nobody.clone(),
+            missing("User"),
+        ),
+        (
+            Method::PUT,
+            format!("{base}/Users/nobody"),
+            json!({}),
+            missing("User"),
+        ),
+        (
+            Method::PATCH,
+            format!("{base}/Users/nobody"),
+            json!({}),
+            missing("User"),
+        ),
+        (
+            Method::GET,
+            format!("{base}/Groups/nothing"),
+            nobody.clone(),
+            missing("Group"),
+        ),
+        (
+            Method::PATCH,
+            format!("{base}/Groups/nothing"),
+            json!({}),
+            missing("Group"),
+        ),
         (
             Method::POST,
             format!("{base}/Users"),
@@ -1263,16 +1317,36 @@ async fn scim_routes_refuse_strangers_and_answer_owners() -> TestResult {
         ),
     ] {
         let (got, _, answer) = send(&identity, ask(method.clone(), uri.clone(), body)?).await?;
-        assert_eq!((got, &answer["detail"]), (status, &detail), "{method} {uri}");
+        assert_eq!(
+            (got, &answer["detail"]),
+            (status, &detail),
+            "{method} {uri}"
+        );
     }
 
-    let (_, _, user) = send(&identity, ask(Method::POST, format!("{base}/Users"), json!({ "userName": "alice@acme.com" }))?).await?;
+    let (_, _, user) = send(
+        &identity,
+        ask(
+            Method::POST,
+            format!("{base}/Users"),
+            json!({ "userName": "alice@acme.com" }),
+        )?,
+    )
+    .await?;
     let user_uri = format!("{base}/Users/{}", user["id"].as_str().ok_or("user id")?);
-    let (status, _, fetched) = send(&identity, ask(Method::GET, user_uri.clone(), nobody.clone())?).await?;
+    let (status, _, fetched) = send(
+        &identity,
+        ask(Method::GET, user_uri.clone(), nobody.clone())?,
+    )
+    .await?;
     assert_eq!((status, &fetched), (StatusCode::OK, &user));
     let (_, _, group) = send(
         &identity,
-        ask(Method::POST, format!("{base}/Groups"), json!({ "displayName": "Ops", "members": [{ "value": user["id"] }] }))?,
+        ask(
+            Method::POST,
+            format!("{base}/Groups"),
+            json!({ "displayName": "Ops", "members": [{ "value": user["id"] }] }),
+        )?,
     )
     .await?;
     let group_uri = format!("{base}/Groups/{}", group["id"].as_str().ok_or("group id")?);
@@ -1303,15 +1377,28 @@ async fn scim_routes_refuse_strangers_and_answer_owners() -> TestResult {
         )?,
     )
     .await?;
-    assert_eq!((status, member_ids(&kept)), (StatusCode::OK, member_ids(&group)));
+    assert_eq!(
+        (status, member_ids(&kept)),
+        (StatusCode::OK, member_ids(&group))
+    );
 
     // Below the plan.
     if let Some(c) = state.project_connections.write().get_mut(&id) {
         c.below_plan = true;
     }
     for (method, uri, body, detail) in [
-        (Method::PUT, user_uri.clone(), json!({ "displayName": "Mallory" }), "Upgrade your plan to update SCIM users"),
-        (Method::POST, format!("{base}/Groups"), json!({ "displayName": "New" }), "Upgrade your plan to create SCIM groups"),
+        (
+            Method::PUT,
+            user_uri.clone(),
+            json!({ "displayName": "Mallory" }),
+            "Upgrade your plan to update SCIM users",
+        ),
+        (
+            Method::POST,
+            format!("{base}/Groups"),
+            json!({ "displayName": "New" }),
+            "Upgrade your plan to create SCIM groups",
+        ),
         (
             Method::PATCH,
             group_uri.clone(),
@@ -1326,7 +1413,11 @@ async fn scim_routes_refuse_strangers_and_answer_owners() -> TestResult {
         ),
     ] {
         let (status, _, answer) = send(&identity, ask(method.clone(), uri.clone(), body)?).await?;
-        assert_eq!((status, &answer["detail"]), (StatusCode::PAYMENT_REQUIRED, &json!(detail)), "{method} {uri}");
+        assert_eq!(
+            (status, &answer["detail"]),
+            (StatusCode::PAYMENT_REQUIRED, &json!(detail)),
+            "{method} {uri}"
+        );
     }
     let (status, _, emptied) = send(
         &identity,
@@ -1340,10 +1431,17 @@ async fn scim_routes_refuse_strangers_and_answer_owners() -> TestResult {
         )?,
     )
     .await?;
-    assert_eq!((status, member_ids(&emptied)), (StatusCode::OK, Vec::<String>::new()));
+    assert_eq!(
+        (status, member_ids(&emptied)),
+        (StatusCode::OK, Vec::<String>::new())
+    );
     let (status, _, bulk) = send(
         &identity,
-        ask(Method::POST, format!("{base}/Bulk"), json!({ "Operations": [{ "method": "DELETE", "path": "/Users/x" }] }))?,
+        ask(
+            Method::POST,
+            format!("{base}/Bulk"),
+            json!({ "Operations": [{ "method": "DELETE", "path": "/Users/x" }] }),
+        )?,
     )
     .await?;
     assert_eq!((status, &bulk["Operations"]), (StatusCode::OK, &json!([])));
@@ -1358,13 +1456,159 @@ async fn basic_credentials_read_either_base64_alphabet() -> TestResult {
     let identity = build_scim_identity_router(state_with(trial_license(), vec![conn], vec![]));
     let standard = BASE64_STD.encode("client-a:?????>");
     assert!(standard.ends_with("Pz8/Pz8+"));
-    for encoded in [standard.clone(), standard.replace('/', "_").replace('+', "-")] {
+    for encoded in [
+        standard.clone(),
+        standard.replace('/', "_").replace('+', "-"),
+    ] {
         let (status, _, _) = send(
             &identity,
-            token_request(Some(&format!("Basic {encoded}")), "grant_type=client_credentials")?,
+            token_request(
+                Some(&format!("Basic {encoded}")),
+                "grant_type=client_credentials",
+            )?,
         )
         .await?;
         assert_eq!(status, StatusCode::OK, "{encoded}");
+    }
+    Ok(())
+}
+
+/// Node answers a lookup, change or deletion of a user or group the
+/// connection does not hold with a 404 (`deleteProjectScimUser`, the group
+/// routes, `StatusPageSCIM.ts`), as RFC 7644 §3.6 asks of DELETE: an identity
+/// provider learns its delete found nothing.
+#[tokio::test]
+async fn what_the_connection_does_not_hold_is_not_found() -> TestResult {
+    let conn = connection("project-a", "bearer-a", "client-a", "secret-a");
+    let page = connection("project-a", "bearer-p", "client-p", "secret-p");
+    let (id, page_id) = (conn.id, page.id);
+    let identity = build_scim_identity_router(state_with(trial_license(), vec![conn], vec![page]));
+    let user_missing = "User not found or not part of this project";
+    let group_missing = "Group not found or not part of this project";
+    let base = format!("/scim/v2/{id}");
+    let page_users = format!("/status-page-scim/v2/{page_id}/Users");
+    for (method, uri, bearer, detail) in [
+        (
+            Method::DELETE,
+            format!("{base}/Users/nobody"),
+            "bearer-a",
+            user_missing,
+        ),
+        (
+            Method::GET,
+            format!("{base}/Users/nobody"),
+            "bearer-a",
+            user_missing,
+        ),
+        (
+            Method::PUT,
+            format!("{base}/Users/nobody"),
+            "bearer-a",
+            user_missing,
+        ),
+        (
+            Method::PATCH,
+            format!("{base}/Users/nobody"),
+            "bearer-a",
+            user_missing,
+        ),
+        (
+            Method::DELETE,
+            format!("{base}/Groups/nothing"),
+            "bearer-a",
+            group_missing,
+        ),
+        (
+            Method::GET,
+            format!("{base}/Groups/nothing"),
+            "bearer-a",
+            group_missing,
+        ),
+        (
+            Method::PATCH,
+            format!("{base}/Groups/nothing"),
+            "bearer-a",
+            group_missing,
+        ),
+        (
+            Method::DELETE,
+            format!("{page_users}/nobody"),
+            "bearer-p",
+            "User not found",
+        ),
+    ] {
+        let (status, _, body) = send(
+            &identity,
+            scim_send(method.clone(), &uri, bearer, &json!({}))?,
+        )
+        .await?;
+        assert_eq!(
+            (status, &body["detail"]),
+            (StatusCode::NOT_FOUND, &json!(detail)),
+            "{method} {uri}"
+        );
+    }
+
+    // A deletion that finds its user or group is a 204, once.
+    let (_, _, user) = send(
+        &identity,
+        scim_send(
+            Method::POST,
+            &format!("{base}/Users"),
+            "bearer-a",
+            &json!({ "userName": "a@acme.com" }),
+        )?,
+    )
+    .await?;
+    let (_, _, group) = send(
+        &identity,
+        scim_send(
+            Method::POST,
+            &format!("{base}/Groups"),
+            "bearer-a",
+            &json!({ "displayName": "Ops" }),
+        )?,
+    )
+    .await?;
+    let (_, _, page_user) = send(
+        &identity,
+        scim_send(
+            Method::POST,
+            &page_users,
+            "bearer-p",
+            &json!({ "userName": "p@acme.com" }),
+        )?,
+    )
+    .await?;
+    for (uri, bearer) in [
+        (
+            format!("{base}/Users/{}", user["id"].as_str().ok_or("user")?),
+            "bearer-a",
+        ),
+        (
+            format!("{base}/Groups/{}", group["id"].as_str().ok_or("group")?),
+            "bearer-a",
+        ),
+        (
+            format!(
+                "{page_users}/{}",
+                page_user["id"].as_str().ok_or("page user")?
+            ),
+            "bearer-p",
+        ),
+    ] {
+        let (status, _, _) = send(
+            &identity,
+            scim_send(Method::DELETE, &uri, bearer, &json!({}))?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{uri}");
+        let (status, _, _) = send(
+            &identity,
+            scim_send(Method::DELETE, &uri, bearer, &json!({}))?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
     }
     Ok(())
 }
