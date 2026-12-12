@@ -49,6 +49,16 @@ pub enum DomainError {
     /// HTTP 400 Bad Data.
     #[error("{0}")]
     BadData(String),
+    /// HTTP 400 Bad Data with fields beside the message (Node's
+    /// `BadDataExceptionWithDetails`): a refusal's code a client reads in
+    /// place of the sentence, and what goes with it.
+    #[error("{message}")]
+    Refused {
+        /// What the person is told.
+        message: String,
+        /// The fields sent beside it (`refusalCode`, ...).
+        details: Map<String, Value>,
+    },
     /// HTTP 401 Not Authenticated.
     #[error("{0}")]
     NotAuthenticated(String),
@@ -92,7 +102,7 @@ impl DomainError {
     /// Returns the exact OneUptime `ExceptionCode`.
     pub const fn exception_code(&self) -> ExceptionCode {
         match self {
-            Self::BadData(_) => ExceptionCode::BadDataException,
+            Self::BadData(_) | Self::Refused { .. } => ExceptionCode::BadDataException,
             Self::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
             Self::PaymentRequired(_) => ExceptionCode::PaymentRequiredException,
             Self::Forbidden(_) => ExceptionCode::ForbiddenException,
@@ -116,14 +126,19 @@ impl DomainError {
 }
 
 impl IntoResponse for DomainError {
-    /// `{"message": ...}` with the error's status. No error here carries a
-    /// retry delay, so no answer has a `Retry-After` header.
+    /// `{"message": ...}` with the error's status, and a refusal's details
+    /// beside the message. No error here carries a retry delay, so no answer
+    /// has a `Retry-After` header.
     fn into_response(self) -> Response {
+        let details = match &self {
+            Self::Refused { details, .. } => Some(details),
+            _ => None,
+        };
         let wire = build_error_response(
             self.exception_code(),
             &self.to_string(),
             ErrorField::Message,
-            None,
+            details,
             None,
             None,
         );
@@ -132,12 +147,42 @@ impl IntoResponse for DomainError {
     }
 }
 
+/// The field of a refusal's answer that carries its code (Node's
+/// `REFUSAL_CODE_FIELD`).
+pub const REFUSAL_CODE_FIELD: &str = "refusalCode";
+
 impl From<DbError> for DomainError {
+    /// A taken name or value keeps the code a program tells it by, as Node's
+    /// `PostgresErrorTranslator` answers a unique violation:
+    /// `NameTakenException` (`refusalCode: "name_taken"`) when the index
+    /// holds a name, else `ValueTakenException` (`"value_taken"`, with the
+    /// `field` when the index holds one beside the project).
     fn from(err: DbError) -> Self {
         match err {
-            DbError::BadData(m)
-            | DbError::NameTaken { message: m, .. }
-            | DbError::ValueTaken { message: m, .. } => Self::BadData(m),
+            DbError::NameTaken { message, .. } => Self::Refused {
+                message,
+                details: Map::from_iter([(
+                    REFUSAL_CODE_FIELD.to_string(),
+                    Value::from("name_taken"),
+                )]),
+            },
+            DbError::ValueTaken {
+                message,
+                key_columns,
+                ..
+            } => {
+                let mut details =
+                    Map::from_iter([(REFUSAL_CODE_FIELD.to_string(), Value::from("value_taken"))]);
+                let fields: Vec<String> = key_columns
+                    .into_iter()
+                    .filter(|column| column != "projectId")
+                    .collect();
+                if let [field] = fields.as_slice() {
+                    details.insert("field".to_string(), Value::from(field.as_str()));
+                }
+                Self::Refused { message, details }
+            }
+            DbError::BadData(m) => Self::BadData(m),
             DbError::NotAuthenticated(m) => Self::NotAuthenticated(m),
             DbError::PaymentRequired(m) => Self::PaymentRequired(m),
             DbError::Forbidden(m) => Self::Forbidden(m),

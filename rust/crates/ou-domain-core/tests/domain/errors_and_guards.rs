@@ -131,6 +131,58 @@ fn database_and_auth_errors_keep_their_status_and_their_words() {
     }
 }
 
+/// A taken name or value is answered as Node's `PostgresErrorTranslator`
+/// answers a unique violation: 400 with the code a program tells it by
+/// beside the message (`NameTakenException`, `ValueTakenException`), and,
+/// for a value, the field the index holds beside the project.
+#[tokio::test]
+async fn a_taken_name_or_value_keeps_its_refusal_code() -> TestResult {
+    let cases = [
+        (
+            DbError::NameTaken {
+                message: "A Monitor with the same project ID, name already exists. Please use different values and try again.".to_string(),
+                key_columns: vec!["projectId".to_string(), "name".to_string()],
+                constraint: Some("UQ_monitor_name".to_string()),
+            },
+            json!({
+                "message": "A Monitor with the same project ID, name already exists. Please use different values and try again.",
+                "refusalCode": "name_taken",
+            }),
+        ),
+        (
+            DbError::ValueTaken {
+                message: "A Status Page Domain with the same project ID, full domain already exists. Please use different values and try again.".to_string(),
+                key_columns: vec!["projectId".to_string(), "fullDomain".to_string()],
+                constraint: None,
+            },
+            json!({
+                "message": "A Status Page Domain with the same project ID, full domain already exists. Please use different values and try again.",
+                "refusalCode": "value_taken",
+                "field": "fullDomain",
+            }),
+        ),
+        (
+            DbError::ValueTaken {
+                message: "A record with these values already exists. Please use different values and try again.".to_string(),
+                key_columns: vec!["host".to_string(), "port".to_string()],
+                constraint: None,
+            },
+            json!({
+                "message": "A record with these values already exists. Please use different values and try again.",
+                "refusalCode": "value_taken",
+            }),
+        ),
+    ];
+    for (db_error, expected) in cases {
+        let response = DomainError::from(db_error).into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body: Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(body, expected);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_cryptographic_failure_is_a_server_error() {
     let error = DomainError::from(ou_crypto::CryptoError::InvalidPasswordInput(
