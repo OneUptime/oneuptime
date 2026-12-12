@@ -753,14 +753,47 @@ pub fn build_cloud_marketplace_identity_router(state: Arc<CloudMarketplaceState>
         .with_state(state)
 }
 
-fn check_same_origin(headers: &HeaderMap, expected_origin: &str) -> bool {
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        return origin.eq_ignore_ascii_case(expected_origin);
+/// What `Sec-Fetch-Site` says of a request this instance's own page, or the visitor
+/// (address bar, bookmark), made.
+const SAME_ORIGIN_FETCH_SITES: [&str; 2] = ["same-origin", "none"];
+
+/// Whether a browser sent the request from a page that is not this instance's own
+/// (`SameOriginRequest.isForeignPageRequest`): `Sec-Fetch-Site` names another page, or
+/// the `Origin` is not `instance_origin`'s origin (an opaque `null`, or anything when the
+/// instance has no origin, never is). A request carrying neither header is not refused:
+/// over plain HTTP a browser sends no `Sec-Fetch-Site`, and every POST carries its
+/// `Origin`. The `Referer` is not read.
+fn is_foreign_page_request(headers: &HeaderMap, instance_origin: &str) -> bool {
+    let fetch_site = joined_header(headers, "sec-fetch-site").to_ascii_lowercase();
+    if !fetch_site.is_empty() && !SAME_ORIGIN_FETCH_SITES.contains(&fetch_site.as_str()) {
+        return true;
     }
-    if let Some(referer) = headers.get(header::REFERER).and_then(|v| v.to_str().ok()) {
-        return referer.starts_with(expected_origin);
+    let origin = joined_header(headers, "origin");
+    if origin.is_empty() {
+        return false;
     }
-    false
+    match (origin_of(&origin), origin_of(instance_origin)) {
+        (Some(request_origin), Some(ours)) => request_origin != ours,
+        _ => true,
+    }
+}
+
+/// A header as one string, `""` when it was not sent. A header sent twice is joined
+/// with `,`, so it matches no accepted value: in an access decision every doubt is a no.
+fn joined_header(headers: &HeaderMap, name: &str) -> String {
+    let values: Vec<String> = headers
+        .get_all(name)
+        .iter()
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+        .collect();
+    values.join(",").trim().to_string()
+}
+
+/// The origin an http(s) URL names, written as a browser writes an `Origin` header:
+/// scheme and host in lower case, an IDN in punycode, the scheme's default port left out.
+fn origin_of(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    matches!(parsed.scheme(), "http" | "https").then(|| parsed.origin().ascii_serialization())
 }
 
 fn extract_claim_cookie(headers: &HeaderMap) -> Option<String> {
@@ -1003,7 +1036,7 @@ async fn purchase_details_handler(
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !check_same_origin(&headers, &state.public_origin) {
+    if is_foreign_page_request(&headers, &state.public_origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if !headers.contains_key("x-user-id") {
@@ -1025,7 +1058,7 @@ async fn purchase_complete_handler(
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !check_same_origin(&headers, &state.public_origin) {
+    if is_foreign_page_request(&headers, &state.public_origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if !headers.contains_key("x-user-id") {
@@ -1053,7 +1086,7 @@ async fn purchase_dismiss_handler(
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !check_same_origin(&headers, &state.public_origin) {
+    if is_foreign_page_request(&headers, &state.public_origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if !headers.contains_key("x-user-id") {

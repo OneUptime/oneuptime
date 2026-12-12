@@ -7,7 +7,8 @@ use axum::Router;
 use http_body_util::BodyExt;
 use ou_ee::marketplace::{
     build_cloud_marketplace_api_router, sign_vercel_webhook_payload,
-    verify_vercel_webhook_signature, CloudMarketplaceState,
+    verify_vercel_webhook_signature, CloudMarketplaceKind, CloudMarketplaceState,
+    PendingMarketplaceClaim, MARKETPLACE_CLAIM_COOKIE,
 };
 use parking_lot::RwLock;
 use serde_json::{json, Value};
@@ -171,5 +172,111 @@ async fn a_webhook_vercel_signed_is_received() -> TestResult {
     .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(reply, json!({"received": true}));
+    Ok(())
+}
+
+fn with_claim(state: &CloudMarketplaceState, token: &str) {
+    state.claims.write().insert(
+        token.to_string(),
+        PendingMarketplaceClaim {
+            marketplace: CloudMarketplaceKind::Aws,
+            external_id: "aws-customer-1".to_string(),
+            completed: false,
+        },
+    );
+}
+
+/// Asks for the claim's details as signed-in user u1 holding the claim cookie,
+/// with the browser headers given.
+async fn purchase_details_status(
+    app: &Router,
+    browser_headers: &[(&str, &str)],
+) -> Result<StatusCode, Box<dyn std::error::Error>> {
+    let cookie = format!("{MARKETPLACE_CLAIM_COOKIE}=claim-1");
+    let mut headers = vec![("x-user-id", "u1"), ("cookie", cookie.as_str())];
+    headers.extend_from_slice(browser_headers);
+    let (status, _) = send(
+        app,
+        request(Method::POST, "/marketplace/purchase/details", &headers, "")?,
+    )
+    .await?;
+    Ok(status)
+}
+
+#[tokio::test]
+async fn purchase_routes_refuse_pages_that_are_not_oneuptimes_own() -> TestResult {
+    // SameOriginRequest.isForeignPageRequest, with the instance's origin
+    // https://oneuptime.example.
+    let state = marketplace_state(true, false);
+    with_claim(&state, "claim-1");
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    let ours = "https://oneuptime.example";
+    let allowed: &[&[(&str, &str)]] = &[
+        &[("origin", ours)],
+        // An Origin is compared as the origin it names.
+        &[("origin", "HTTPS://OneUptime.Example:443")],
+        &[("origin", "https://oneuptime.example/billing")],
+        &[("sec-fetch-site", "same-origin"), ("origin", ours)],
+        &[("sec-fetch-site", " SAME-ORIGIN "), ("origin", ours)],
+        // The visitor's own request (address bar, bookmark), and a request
+        // from no browser at all, carry no Origin to refuse.
+        &[("sec-fetch-site", "none")],
+        &[],
+        &[("origin", "")],
+        // The Referer is not read.
+        &[("referer", "https://evil.example/")],
+    ];
+    for headers in allowed {
+        assert_eq!(
+            purchase_details_status(&app, headers).await?,
+            StatusCode::OK,
+            "{headers:?}"
+        );
+    }
+    let refused: &[&[(&str, &str)]] = &[
+        // The browser says another page sent it, whatever else it says.
+        &[("sec-fetch-site", "cross-site")],
+        &[("sec-fetch-site", "same-site"), ("origin", ours)],
+        &[
+            ("sec-fetch-site", "cross-site"),
+            ("referer", "https://oneuptime.example.evil.example/"),
+        ],
+        &[
+            ("sec-fetch-site", "same-origin"),
+            ("sec-fetch-site", "same-origin"),
+            ("origin", ours),
+        ],
+        // An Origin that is not ours, or not an origin.
+        &[("origin", "https://oneuptime.example.evil.example")],
+        &[("origin", "http://oneuptime.example")],
+        &[("origin", "https://oneuptime.example:8443")],
+        &[("origin", "null")],
+        &[("origin", "chrome-extension://abcdef")],
+        &[("origin", "not a url")],
+        &[("origin", ours), ("origin", ours)],
+    ];
+    for headers in refused {
+        assert_eq!(
+            purchase_details_status(&app, headers).await?,
+            StatusCode::FORBIDDEN,
+            "{headers:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_an_origin_of_its_own_the_instance_refuses_every_origin() -> TestResult {
+    let mut unconfigured = marketplace_state(true, false);
+    if let Some(state) = Arc::get_mut(&mut unconfigured) {
+        state.public_origin = String::new();
+    }
+    with_claim(&unconfigured, "claim-1");
+    let app = build_cloud_marketplace_api_router(unconfigured);
+    assert_eq!(
+        purchase_details_status(&app, &[("origin", "https://oneuptime.example")]).await?,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(purchase_details_status(&app, &[]).await?, StatusCode::OK);
     Ok(())
 }
