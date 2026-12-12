@@ -2,11 +2,11 @@
 //! and the StateTimelineEngine (src/state_timeline.rs).
 
 use crate::common::{
-    at, episode, in_memory, incident, root, state, three_states, user_in, TestResult, PROJ, ST_ACK,
-    ST_CREATED, ST_RES, TEAM_1, TEAM_2, USER_A, USER_B,
+    api_key_in, at, episode, in_memory, incident, root, state, three_states, user_in, with_rows,
+    TestResult, PROJ, ST_ACK, ST_CREATED, ST_RES, TEAM_1, TEAM_2, USER_A, USER_B,
 };
 use chrono::Duration;
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{InteractionProps, PermissionScope, UserPermission, UserType};
 use ou_domain_incidents::state::{
     DomainError, EpisodeKind, IncidentsStore, NumberKind, NumberSequenceConfig, PrivacyScope,
     ProjectRecord, StateTimelineRecordKind as Kind, StateTimelineRow,
@@ -343,6 +343,61 @@ fn a_private_record_is_read_by_its_owners_and_the_members_of_its_teams() {
         &user_in(USER_A, PROJ, &["ProjectMember"]),
         &[TEAM_2.to_string()]
     ));
+}
+
+#[test]
+fn only_a_project_wide_unblocked_owner_or_admin_grant_reads_every_private_record() {
+    let private = private_owned_by(&[USER_B], &[]);
+    // Node asks holdsAnyOf([ProjectOwner, ProjectAdmin], { projectWideOnly }):
+    // a grant limited to some labels does not reach every private record ...
+    let labelled = with_rows(
+        user_in(USER_A, PROJ, &["ProjectMember"]),
+        PROJ,
+        vec![UserPermission::allow("ProjectAdmin")
+            .with_labels(["0a0a0a0a-0000-4000-8000-000000000001"])
+            .with_scope(PermissionScope::Labels)],
+    );
+    assert!(!can_access_related_record(&private, PROJ, &labelled, &[]));
+    // ... and a block with no labels on either role takes the bypass away.
+    let blocked = with_rows(
+        user_in(USER_A, PROJ, &["ProjectOwner"]),
+        PROJ,
+        vec![UserPermission::block("ProjectAdmin")],
+    );
+    assert!(!can_access_related_record(&private, PROJ, &blocked, &[]));
+}
+
+#[test]
+fn a_caller_that_is_no_person_reads_no_private_record_by_team() {
+    let private = private_owned_by(&[], &[TEAM_1]);
+    // A workflow's step acts as a project admin, but never reads a private record.
+    let mut workflow = user_in(USER_A, PROJ, &["ProjectAdmin"]);
+    workflow.user_type = UserType::Workflow;
+    assert!(!can_access_related_record(
+        &private,
+        PROJ,
+        &workflow,
+        &[TEAM_1.to_string()]
+    ));
+    // An API key owns nothing and is on no team.
+    let key = api_key_in(PROJ, &["ProjectMember"]);
+    assert!(!can_access_related_record(
+        &private,
+        PROJ,
+        &key,
+        &[TEAM_1.to_string()]
+    ));
+}
+
+#[test]
+fn a_request_across_projects_reads_private_records_as_their_owner_only() {
+    let private = private_owned_by(&[USER_B], &[]);
+    let mut across = user_in(USER_A, PROJ, &["ProjectOwner"]);
+    across.is_multi_tenant_request = true;
+    assert!(!can_access_related_record(&private, PROJ, &across, &[]));
+    let mut no_tenant = user_in(USER_A, PROJ, &["ProjectOwner"]);
+    no_tenant.tenant_id = None;
+    assert!(!can_access_related_record(&private, PROJ, &no_tenant, &[]));
 }
 
 // ---------------------------------------------------------------------------

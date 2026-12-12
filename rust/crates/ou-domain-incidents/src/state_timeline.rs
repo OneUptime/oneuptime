@@ -3,14 +3,14 @@
 //! project numbering (`take_next_number`, `NumberPrefixUtil`).
 
 use crate::state::{
-    holds_any_permission, DomainClock, DomainError, IncidentsStore, NumberKind, PrivacyScope,
-    StateDefinition, StateTimelineRecordKind, StateTimelineRow,
+    holds_any_of, holds_any_permission, DomainClock, DomainError, IncidentsStore, NumberKind,
+    PrivacyScope, StateDefinition, StateTimelineRecordKind, StateTimelineRow,
 };
 use chrono::{DateTime, Utc};
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{InteractionProps, UserType};
 use parking_lot::Mutex as SyncMutex;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use tokio::sync::Mutex as AsyncMutex;
@@ -247,40 +247,63 @@ pub const fn decide_state_row_delete(
 // Private Record Related-Record Privacy Filter
 // ============================================================================
 
-/// Evaluates `applyIncidentRelatedRecordPrivacyFilter` / `applyAlertRelatedRecordPrivacyFilter`:
-/// - Public records are visible to any project reader.
-/// - Private records are visible ONLY to root, master admin, ProjectOwner, ProjectAdmin,
-///   direct record owners (`owner_user_ids`), or accepted members of `owner_team_ids`.
+/// Whether the caller may read a record with this privacy, by Node's rule for a
+/// private record held in memory (`PrivacyFilterUtil.canReadPrivateRecordWithOwners`):
+/// - a record that is not private, by anyone who reads the project;
+/// - a private one, by a caller who sees every private record of the project
+///   (`should_bypass_record_privacy`);
+/// - or by a person (no workflow's step, no API key) who owns it, or who is on one of
+///   its owner teams: `caller_team_ids` are the teams whose invitation the caller has
+///   accepted.
 pub fn can_access_related_record(
     privacy: &PrivacyScope,
     project_id: &str,
     props: &InteractionProps,
     caller_team_ids: &[String],
 ) -> bool {
-    if !privacy.is_private || props.is_root || props.is_master_admin {
+    if !privacy.is_private || should_bypass_record_privacy(project_id, props) {
         return true;
     }
-    if holds_any_permission(props, project_id, &["ProjectOwner", "ProjectAdmin"]) {
+    if props.user_type == UserType::Workflow {
+        return false;
+    }
+    let Some(uid) = props.user_id.as_deref() else {
+        return false;
+    };
+    if privacy
+        .owner_user_ids
+        .iter()
+        .any(|o| o.eq_ignore_ascii_case(uid))
+    {
         return true;
     }
-    if let Some(uid) = props.user_id.as_deref() {
-        let uid_lower = uid.to_lowercase();
-        if privacy
-            .owner_user_ids
-            .iter()
-            .any(|o| o.eq_ignore_ascii_case(&uid_lower))
-        {
-            return true;
-        }
-    }
-    let owner_teams: HashSet<String> = privacy
+    privacy
         .owner_team_ids
         .iter()
-        .map(|t| t.to_lowercase())
-        .collect();
-    caller_team_ids
-        .iter()
-        .any(|t| owner_teams.contains(&t.to_lowercase()))
+        .any(|t| caller_team_ids.iter().any(|c| c.eq_ignore_ascii_case(t)))
+}
+
+/// `PrivacyFilterUtil.shouldBypassRecordPrivacy`: root and master admins see every
+/// private record; a workflow's step never does, though it acts as a project admin
+/// (#8914); nor does a request that names no project or reads across projects,
+/// whose private records are read by their owners alone. Anyone else does when it
+/// holds Project Owner or Project Admin by a grant that reaches the whole project,
+/// with no block on either (`holdsAnyOf` with `projectWideOnly`).
+///
+/// Node reads that grant in the project the request names (`tenantid`); every caller
+/// here passes that project as `project_id`, or reads across projects, where no grant
+/// counts.
+fn should_bypass_record_privacy(project_id: &str, props: &InteractionProps) -> bool {
+    if props.is_root || props.is_master_admin {
+        return true;
+    }
+    if props.user_type == UserType::Workflow
+        || props.normalized_tenant_id().is_none()
+        || props.is_multi_tenant_request
+    {
+        return false;
+    }
+    holds_any_of(props, project_id, &["ProjectOwner", "ProjectAdmin"], true)
 }
 
 // ============================================================================
