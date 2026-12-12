@@ -3590,3 +3590,123 @@ async fn who_is_told_for_a_group_lists_the_monitors_the_caller_may_read() -> Tes
     );
     Ok(())
 }
+
+/// `readDraftFromBody` and `WhoIsToldService.getDraftMonitor`: a type that is one of
+/// `MonitorType`'s, a saved monitor named by its ID and read with the caller's props, and for a
+/// monitor not saved yet, what creating one takes.
+#[tokio::test]
+async fn who_is_told_drafts_take_what_reading_or_creating_the_monitor_takes() -> TestResult {
+    let w = World::new().await?;
+    policy(&w, POLICY_1, PROJ, 1).await?;
+    policy(&w, POLICY_2, OTHER_PROJ, 1).await?;
+    w.store.upsert_monitor(monitor(MON_1, PROJ, &[])).await?;
+    w.store
+        .upsert_monitor(monitor(MON_2, OTHER_PROJ, &[]))
+        .await?;
+    let owner = w.owner()?;
+    let draft = |pairs: &[(&str, Value)]| {
+        let mut body = json!({
+            "monitorType": "API",
+            "name": "Checkout",
+            "monitorSteps": { "onCallPolicyIds": [POLICY_1, POLICY_2, POLICY_3] },
+        });
+        for (key, value) in pairs {
+            body[*key] = value.clone();
+        }
+        body
+    };
+    let told = (
+        StatusCode::OK,
+        json!({ "monitorType": "API", "name": "Checkout", "policies": [{ "policyId": POLICY_1, "policyName": "Policy 61" }] }),
+    );
+
+    for monitor_type in [json!("api"), json!(""), json!(7), Value::Null] {
+        let answer = w
+            .post(
+                "/who-is-told/draft",
+                &owner,
+                draft(&[("monitorType", monitor_type)]),
+            )
+            .await?;
+        assert_refused(
+            &answer,
+            StatusCode::BAD_REQUEST,
+            "Send the monitor's type as monitorType.",
+        );
+    }
+    for monitor_id in [
+        json!("42"),
+        json!(7),
+        json!(format!(" {MON_1}")),
+        json!(MON_1.replace('-', "")),
+    ] {
+        let answer = w
+            .post(
+                "/who-is-told/draft",
+                &owner,
+                draft(&[("monitorId", monitor_id)]),
+            )
+            .await?;
+        assert_refused(
+            &answer,
+            StatusCode::BAD_REQUEST,
+            "Send monitorId as the monitor's ID, or leave it out for a monitor not saved yet.",
+        );
+    }
+    for steps in [Value::Null, json!([POLICY_1])] {
+        let answer = w
+            .post(
+                "/who-is-told/draft",
+                &owner,
+                draft(&[("monitorSteps", steps)]),
+            )
+            .await?;
+        assert_refused(
+            &answer,
+            StatusCode::BAD_REQUEST,
+            "Send the monitor's steps as monitorSteps.",
+        );
+    }
+
+    // A saved monitor: read as the caller reads it.
+    let monitor_viewer = w.sign_in(MEMBER, &["ProjectUser", "MonitorViewer"])?;
+    let saved = draft(&[("monitorId", json!(MON_1.to_uppercase()))]);
+    assert_eq!(
+        w.post("/who-is-told/draft", &monitor_viewer, saved.clone())
+            .await?,
+        told
+    );
+    let incident_viewer = w.sign_in(LIMITED, &["ProjectUser", "IncidentViewer"])?;
+    assert_refused(
+        &w.post("/who-is-told/draft", &incident_viewer, saved).await?,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &refusal("read", "monitors", "Project Owner, Project Admin, Project Member, Viewer, Monitor Admin, Monitor Member, Monitor Viewer, Read Monitor"),
+    );
+    let elsewhere = draft(&[("monitorId", json!(MON_2))]);
+    assert_refused(
+        &w.post("/who-is-told/draft", &monitor_viewer, elsewhere)
+            .await?,
+        StatusCode::BAD_REQUEST,
+        "Monitor not found.",
+    );
+
+    // A monitor not saved yet: what creating it takes.
+    for unsaved in [
+        draft(&[]),
+        draft(&[("monitorId", Value::Null)]),
+        draft(&[("monitorId", json!(""))]),
+    ] {
+        assert_eq!(w.post("/who-is-told/draft", &owner, unsaved).await?, told);
+    }
+    assert_refused(
+        &w.post("/who-is-told/draft", &monitor_viewer, draft(&[])).await?,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &refusal("create", "monitors", "Project Owner, Project Admin, Project Member, Monitor Admin, Monitor Member, Create Monitor"),
+    );
+    let read_only_key = w.api_key(KEY_1, &["ProjectOwner"], true)?;
+    let answer = w
+        .post("/who-is-told/draft", &read_only_key, draft(&[]))
+        .await?;
+    assert_eq!(answer.0, StatusCode::UNPROCESSABLE_ENTITY);
+    Ok(())
+}

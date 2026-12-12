@@ -335,6 +335,16 @@ fn parse_body_obj(body: Option<Json<Value>>) -> Map<String, Value> {
     }
 }
 
+/// Whether `text` is an ID as `ObjectID.isValidUUID` reads one: a hyphenated UUID, nothing
+/// around it.
+fn is_uuid_text(text: &str) -> bool {
+    text.len() == 36
+        && text.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
 /// The text of an ID as `IncidentAPI.parseObjectID` reads one: a string, or a serialized
 /// `ObjectID` (`{"_type": "ObjectID", "value": ...}`). Any other value is no ID.
 fn id_text(value: &Value) -> Option<&str> {
@@ -445,6 +455,63 @@ pub(crate) const MONITOR_READ: TableAccess = TableAccess {
         ("ReadProjectMonitor", "Read Monitor"),
     ],
 };
+
+/// `Monitor` create permissions.
+pub(crate) const MONITOR_CREATE: TableAccess = TableAccess {
+    records: "monitors",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("MonitorAdmin", "Monitor Admin"),
+        ("MonitorMember", "Monitor Member"),
+        ("CreateProjectMonitor", "Create Monitor"),
+    ],
+};
+
+/// `MonitorType`'s values: the kinds of monitor there are.
+const MONITOR_TYPES: &[&str] = &[
+    "Manual",
+    "Website",
+    "API",
+    "Ping",
+    "Kubernetes",
+    "Docker",
+    "Host",
+    "Podman",
+    "Docker Swarm",
+    "Proxmox",
+    "OpenStack",
+    "VMware",
+    "XCP-ng",
+    "Ceph",
+    "Storage Array",
+    "IoT Device",
+    "IP",
+    "Incoming Request",
+    "Incoming Email",
+    "Port",
+    "Server",
+    "SSL Certificate",
+    "SQL Query",
+    "Database",
+    "Synthetic Monitor",
+    "Custom JavaScript Code",
+    "Logs",
+    "Metrics",
+    "Traces",
+    "Exceptions",
+    "Profiles",
+    "Security Events",
+    "AI / LLM",
+    "Network Device",
+    "DNS",
+    "DNSSEC",
+    "NTP",
+    "Domain",
+    "External Status Page",
+    "Probe Status",
+];
 
 /// `MonitorGroup` read permissions.
 pub(crate) const MONITOR_GROUP_READ: TableAccess = TableAccess {
@@ -2774,13 +2841,26 @@ async fn who_is_told_draft(
     .await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
 
+    // `readDraftFromBody`: a type that is one of `MonitorType`'s, and the saved monitor's ID
+    // when the draft edits one.
     let monitor_type = body_map
         .get("monitorType")
         .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
+        .filter(|s| MONITOR_TYPES.contains(s))
         .ok_or_else(|| {
             DomainError::BadData("Send the monitor's type as monitorType.".to_string())
         })?;
+    let saved_monitor_id = match body_map.get("monitorId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) if id.is_empty() => None,
+        Some(Value::String(id)) if is_uuid_text(id) => Some(id.to_lowercase()),
+        Some(_) => {
+            return Err(DomainError::BadData(
+                "Send monitorId as the monitor's ID, or leave it out for a monitor not saved yet."
+                    .to_string(),
+            ));
+        }
+    };
 
     let steps = body_map
         .get("monitorSteps")
@@ -2790,6 +2870,22 @@ async fn who_is_told_draft(
         })?;
 
     let policy_ids = parse_uuid_list(steps.get("onCallPolicyIds"), "onCallPolicyIds", 100)?;
+
+    // `WhoIsToldService.getDraftMonitor`: a saved monitor is read with the caller's props;
+    // seeing who a new one tells takes what creating it takes (`checkCallerMayCreate`).
+    if let Some(monitor_id) = saved_monitor_id {
+        MONITOR_READ.assert_held(&props, &project_id, "read")?;
+        state
+            .incidents_store
+            .get_monitor(&monitor_id)
+            .await?
+            .filter(|m| m.project_id.eq_ignore_ascii_case(&project_id))
+            .ok_or_else(|| DomainError::BadData("Monitor not found.".to_string()))?;
+    } else {
+        assert_credential_can_write(&props)?;
+        MONITOR_CREATE.assert_held(&props, &project_id, "create")?;
+    }
+
     let mut policies = Vec::new();
     for pid in policy_ids {
         if let Some(pol) = state.oncall_store.get_policy(&pid).await? {
