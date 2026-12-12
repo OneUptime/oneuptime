@@ -179,3 +179,49 @@ async fn only_a_200_answer_is_a_success() -> TestResult {
     assert_eq!(client.get_pending_task().await?, json!({ "task": null }));
     Ok(())
 }
+
+/// A server answering the pending-task count with `answer`.
+async fn count_client(
+    answer: serde_json::Value,
+) -> Result<CodeFixBackendClient, Box<dyn std::error::Error>> {
+    let app = Router::new().route(
+        "/api/ai-agent-task/get-pending-task-count",
+        post(move || async move { Json(answer) }),
+    );
+    let addr = serve(app).await?;
+    Ok(CodeFixBackendClient::new(
+        &format!("http://{addr}"),
+        "agent-1",
+        "key-1",
+    )?)
+}
+
+#[tokio::test]
+async fn the_pending_task_count_is_read_as_the_server_sends_it() -> TestResult {
+    // Node's server sends the count as a PositiveNumber (AIAgentTaskAPI.ts).
+    let wrapped = json!({
+        "count": { "_type": "PositiveNumber", "value": 4 },
+        "message": "Pending task count fetched successfully",
+    });
+    for (answer, expected) in [
+        (wrapped, 4),
+        (json!({ "count": 3 }), 3),
+        // Text reads as JavaScript's parseInt reads it: its leading digits.
+        (json!({ "count": "12" }), 12),
+        (json!({ "count": " 7 tasks" }), 7),
+        (json!({ "count": "+5" }), 5),
+        (json!({ "count": "none" }), 0),
+        (json!({ "count": "" }), 0),
+        // No count, a count below 0 or not a whole number: no tasks.
+        (json!({}), 0),
+        (json!({ "count": -2 }), 0),
+        (json!({ "count": "-2" }), 0),
+        (json!({ "count": 2.5 }), 0),
+        (json!({ "count": { "_type": "Other", "value": 9 } }), 0),
+        (json!({ "count": null }), 0),
+    ] {
+        let client = count_client(answer.clone()).await?;
+        assert_eq!(client.get_pending_task_count().await?, expected, "{answer}");
+    }
+    Ok(())
+}

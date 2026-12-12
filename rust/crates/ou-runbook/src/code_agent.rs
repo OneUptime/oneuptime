@@ -501,14 +501,56 @@ impl CodeFixBackendClient {
         let val = self
             .post_endpoint("/api/ai-agent-task/get-pending-task-count", json!({}))
             .await?;
-        if let Some(n) = val.get("count").and_then(Value::as_u64) {
-            return Ok(n);
-        }
-        if let Some(s) = val.get("count").and_then(Value::as_str) {
-            return Ok(s.parse::<u64>().unwrap_or(0));
-        }
-        Ok(0)
+        Ok(read_pending_task_count(val.get("count")))
     }
+}
+
+/// The pending-task count in the server's answer.
+///
+/// Node's server sends it as a PositiveNumber (`{"_type":"PositiveNumber","value":n}`,
+/// AIAgentTaskAPI.ts). Node's Runner hands that object on to KEDA as it came
+/// (API/Metrics.ts), and KEDA reads no number from an object; here its value is the
+/// count, the number KEDA scales on. A count written as text is read as Node reads it,
+/// with JavaScript's parseInt (its leading digits). A count below 0 or not a whole
+/// number, which Node would pass on, is no number of tasks, so it reads as 0, as does
+/// no count at all.
+fn read_pending_task_count(count: Option<&Value>) -> u64 {
+    match count {
+        Some(Value::Object(wrapper))
+            if wrapper.get("_type").and_then(Value::as_str) == Some("PositiveNumber") =>
+        {
+            read_pending_task_count(wrapper.get("value"))
+        }
+        Some(Value::Number(number)) => number.as_u64().unwrap_or(0),
+        Some(Value::String(text)) => parse_int_count(text),
+        _ => 0,
+    }
+}
+
+/// JavaScript's `parseInt(text, 10)` for a count: white space, an optional sign, then
+/// the digits up to the first that is not one. No digits, or a minus sign, read as 0.
+fn parse_int_count(text: &str) -> u64 {
+    let unsigned = text.trim_start_matches(is_js_whitespace);
+    let digits = unsigned.strip_prefix('+').unwrap_or(unsigned);
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    digits[..end].parse().unwrap_or(0)
+}
+
+/// JavaScript's white space (`\s`, which parseInt and `trim` skip).
+fn is_js_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
 }
 
 /// Request payload for server-mediated PR opening (`/api/ai-agent-data/open-pull-request`).
