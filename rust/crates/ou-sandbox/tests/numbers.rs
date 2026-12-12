@@ -94,3 +94,79 @@ async fn printing_big_numbers_takes_a_few_characters_each() {
     assert_eq!(result.script_error, None, "{result:?}");
     assert_eq!(result.return_value, json!(20_000 * 7 - 1));
 }
+
+#[tokio::test]
+async fn math_rounds_compares_and_raises_as_javascript_does() {
+    let result = SandboxRunner::new()
+        .run_code(
+            "return [
+                 Math.round(-2.5), Math.round(2.5), 1 / Math.round(-0.5), Math.round(0.49999999999999994),
+                 1 / Math.round(-0.4), Math.round(1.5), Math.round(-1.5), Math.round(4503599627370495.5),
+                 Math.round(-4503599627370495.5), 1 / Math.round(-0),
+                 Math.max(NaN, 1), Math.min(1, NaN), Math.max(), Math.min(), 1 / Math.max(-0, 0),
+                 1 / Math.min(0, -0), Math.max('3', 2), Math.max(1, undefined), Math.min(null, 1),
+                 Math.round(), Math.pow(1, NaN), Math.pow(-1, Infinity), Math.pow(1, Infinity), 1 ** NaN,
+                 (-1) ** Infinity, Math.pow(NaN, 0), Math.pow(1, -Infinity), 2 ** 10, Math.pow(2, 0.5),
+             ].map(String);",
+            SandboxOptions::default(),
+        )
+        .await;
+    assert_eq!(result.script_error, None, "{result:?}");
+    assert_eq!(
+        result.return_value,
+        json!([
+            "-2",
+            "3",
+            "-Infinity",
+            "0",
+            "-Infinity",
+            "2",
+            "-1",
+            "4503599627370496",
+            "-4503599627370495",
+            "-Infinity",
+            "NaN",
+            "NaN",
+            "-Infinity",
+            "Infinity",
+            "Infinity",
+            "-Infinity",
+            "3",
+            "NaN",
+            "0",
+            "NaN",
+            "NaN",
+            "NaN",
+            "NaN",
+            "NaN",
+            "NaN",
+            "1",
+            "NaN",
+            "1024",
+            "1.4142135623730951",
+        ])
+    );
+}
+
+#[tokio::test]
+async fn math_random_has_the_digits_of_a_double() {
+    // VMRunner's Math.random is V8's: 53 random bits, printing as some 17
+    // digits. One of a million values never prints longer than 0.123456.
+    let result = SandboxRunner::new()
+        .run_code(
+            "let long = 0;
+             for (let i = 0; i < 20; i++) {
+                 const x = Math.random();
+                 if (x < 0 || x >= 1) return 'out of range: ' + x;
+                 if (String(x).length > 10) long++;
+             }
+             return long;",
+            SandboxOptions::default(),
+        )
+        .await;
+    assert_eq!(result.script_error, None, "{result:?}");
+    assert!(
+        result.return_value.as_u64().is_some_and(|long| long > 0),
+        "{result:?}"
+    );
+}

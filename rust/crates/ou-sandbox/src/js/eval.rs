@@ -894,7 +894,7 @@ impl Evaluator {
             BinOp::Mul => JsValue::Number(left.to_number() * right.to_number()),
             BinOp::Div => JsValue::Number(left.to_number() / right.to_number()),
             BinOp::Mod => JsValue::Number(left.to_number() % right.to_number()),
-            BinOp::Pow => JsValue::Number(left.to_number().powf(right.to_number())),
+            BinOp::Pow => JsValue::Number(js_pow(left.to_number(), right.to_number())),
             BinOp::StrictEq => JsValue::Bool(left.strict_eq(right)),
             BinOp::StrictNe => JsValue::Bool(!left.strict_eq(right)),
             BinOp::LooseEq => JsValue::Bool(left.loose_eq(right)),
@@ -1775,22 +1775,38 @@ impl Evaluator {
                     "abs" => n.abs(),
                     "floor" => n.floor(),
                     "ceil" => n.ceil(),
-                    "round" => n.round(),
+                    "round" => js_round(n),
                     "trunc" => n.trunc(),
                     "sqrt" => n.sqrt(),
-                    "pow" => n.powf(args.get(1).map(JsValue::to_number).unwrap_or(f64::NAN)),
+                    "pow" => js_pow(n, args.get(1).map_or(f64::NAN, JsValue::to_number)),
+                    // NaN wins, and -0 is less than +0.
                     "min" => args
                         .iter()
                         .map(JsValue::to_number)
-                        .fold(f64::INFINITY, f64::min),
-                    "max" => args
-                        .iter()
-                        .map(JsValue::to_number)
-                        .fold(f64::NEG_INFINITY, f64::max),
-                    "random" => {
-                        let r = random_int(0, 1_000_000).unwrap_or(0);
-                        (r as f64) / 1_000_000.0
+                        .fold(f64::INFINITY, |least, n| {
+                            if least.is_nan() || n.is_nan() {
+                                f64::NAN
+                            } else if n < least || (n == least && n.is_sign_negative()) {
+                                n
+                            } else {
+                                least
+                            }
+                        }),
+                    "max" => {
+                        args.iter()
+                            .map(JsValue::to_number)
+                            .fold(f64::NEG_INFINITY, |most, n| {
+                                if most.is_nan() || n.is_nan() {
+                                    f64::NAN
+                                } else if n > most || (n == most && most.is_sign_negative()) {
+                                    n
+                                } else {
+                                    most
+                                }
+                            })
                     }
+                    // 53 random bits, as V8's; this gave one of a million values.
+                    "random" => rand::random::<f64>(),
                     _ => {
                         return Err(callee.not_a_function());
                     }
@@ -2592,6 +2608,29 @@ fn not_iterable(expr: &Expr) -> SandboxError {
         _ => format!("{} is not iterable", source_text(expr)),
     };
     SandboxError::RuntimeError(format!("TypeError: {message}"))
+}
+
+/// `Math.round`: the nearest integer, a tie rounded up (`Math.round(-2.5)`
+/// is -2), and -0 for what rounds to zero from below.
+fn js_round(n: f64) -> f64 {
+    let floor = n.floor();
+    // Exact: a double's distance to its floor is a double.
+    let rounded = if n - floor >= 0.5 { floor + 1.0 } else { floor };
+    if rounded == 0.0 && n.is_sign_negative() {
+        -0.0
+    } else {
+        rounded
+    }
+}
+
+/// JavaScript's `base ** exponent`: C's `pow` but for a NaN exponent and for
+/// 1 or -1 to an infinite power, which are NaN.
+fn js_pow(base: f64, exponent: f64) -> f64 {
+    if exponent.is_nan() || (base.abs() == 1.0 && exponent.is_infinite()) {
+        f64::NAN
+    } else {
+        base.powf(exponent)
+    }
 }
 
 /// JavaScript's `parseInt(text, radix)`: the integer the longest run of
