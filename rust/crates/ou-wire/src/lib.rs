@@ -354,7 +354,9 @@ mod tests {
             format_fields_left_out(["createdAt", " ", "version", "createdAt"]),
             Some("createdAt, version".to_string())
         );
-        assert_eq!(format_fields_left_out(["  "]), None);
+        // Only blank names: no header at all. (Same array type as above, so one
+        // instantiation of the generic function covers both outcomes.)
+        assert_eq!(format_fields_left_out(["  ", "", "\t", " "]), None);
 
         assert_eq!(
             sanitize_write_warning("  warn\t\ninvalid\x07chars  "),
