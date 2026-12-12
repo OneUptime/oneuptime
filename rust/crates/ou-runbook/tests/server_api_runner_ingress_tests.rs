@@ -451,3 +451,41 @@ async fn the_legacy_route_remembers_at_most_a_thousand_callers() -> TestResult {
     assert!(!seen.contains("old-agent-1000"));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_heartbeat_tells_a_runner_what_node_tells_it() -> TestResult {
+    let ingress = Ingress::new();
+    let project = ingress.runner("rk", false, caps(true, false, true));
+    let global = ingress.runner("gk", true, caps(true, true, true));
+    let heartbeat = |id: Uuid, key: &'static str| {
+        ingress.post("/runner-ingest/heartbeat", with_auth(id, key, json!({})))
+    };
+    let project_answer = json!({
+        "status": "ok",
+        "capabilities": { "canRunRunbooks": true, "canRunCodeFixTasks": false, "canRunAiCommands": true },
+    });
+
+    // A project's Runner: its capabilities, and nothing about global work.
+    let (status, body) = heartbeat(project, "rk").await?;
+    assert_eq!((status, body), (StatusCode::OK, project_answer.clone()));
+
+    // A global Runner: told it is one, what it runs, never AI commands, and
+    // a log level only while one is raised.
+    let mut global_answer = json!({
+        "status": "ok",
+        "isGlobalRunner": true,
+        "globalStepTypes": ["JavaScript"],
+        "capabilities": { "canRunRunbooks": true, "canRunCodeFixTasks": true, "canRunAiCommands": false },
+    });
+    let (status, body) = heartbeat(global, "gk").await?;
+    assert_eq!((status, body), (StatusCode::OK, global_answer.clone()));
+    ingress
+        .state
+        .set_raised_log_level(Some("debug".to_string()));
+    global_answer["raisedLogLevel"] = json!("debug");
+    let (status, body) = heartbeat(global, "gk").await?;
+    assert_eq!((status, body), (StatusCode::OK, global_answer));
+    let (status, body) = heartbeat(project, "rk").await?;
+    assert_eq!((status, body), (StatusCode::OK, project_answer));
+    Ok(())
+}

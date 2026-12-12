@@ -1548,34 +1548,28 @@ async fn handle_runner_heartbeat(
     // getHeartbeatAnswer answers from the authenticated row: a heartbeat
     // changes neither its capabilities nor whether it is global.
     let (caps, is_global) = (runner.capabilities, runner.is_global_runner);
-    let effective_caps = if is_global {
-        RunnerCapabilitySet {
-            can_run_runbooks: caps.can_run_runbooks,
-            can_run_code_fix_tasks: caps.can_run_code_fix_tasks,
-            // Global runners NEVER run AI commands on customer infrastructure.
-            can_run_ai_commands: false,
-        }
-    } else {
-        caps
-    };
-
-    let raised = if is_global {
-        state.raised_log_level.read().clone()
-    } else {
-        None
-    };
-
-    (
-        StatusCode::OK,
-        Json(json!({
+    // Node's getHeartbeatAnswer: a project's Runner is told its
+    // capabilities only; a global Runner that it is one, the step types
+    // global Runners run, that it never runs AI commands, and its log level
+    // while one is raised.
+    let answer = if is_global {
+        let mut answer = json!({
             "status": "ok",
-            "capabilities": effective_caps,
-            "isGlobalRunner": is_global,
+            "isGlobalRunner": true,
             "globalStepTypes": ["JavaScript"],
-            "raisedLogLevel": raised,
-        })),
-    )
-        .into_response()
+            "capabilities": RunnerCapabilitySet {
+                can_run_ai_commands: false,
+                ..caps
+            },
+        });
+        if let Some(level) = state.raised_log_level.read().clone() {
+            answer["raisedLogLevel"] = json!(level);
+        }
+        answer
+    } else {
+        json!({ "status": "ok", "capabilities": caps })
+    };
+    (StatusCode::OK, Json(answer)).into_response()
 }
 
 /// Every step type a Runner runs (Node's `RUNNER_EXECUTED_STEP_TYPES`).
