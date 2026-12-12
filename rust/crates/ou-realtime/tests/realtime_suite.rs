@@ -2805,3 +2805,33 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
     handle.abort();
     Ok(())
 }
+
+// ============================================================================
+// Node parity: what each piece does, held to the Node code it ports
+// ============================================================================
+
+#[test]
+fn an_access_change_names_ids_in_the_form_object_id_takes() {
+    // ObjectID.isValidUUID: the hyphenated form, in any case, and nothing else.
+    let account = |user_id: &str| AccessChange::AccountChanged {
+        user_id: user_id.to_string(),
+    };
+    assert!(account(USER_1).is_valid());
+    assert!(account(&USER_1.to_ascii_uppercase()).is_valid());
+    for other_form in [
+        USER_1.replace('-', ""),
+        format!("{{{USER_1}}}"),
+        format!("urn:uuid:{USER_1}"),
+    ] {
+        assert!(!account(&other_form).is_valid(), "{other_form}");
+        assert!(!AccessChange::SessionsEnded {
+            user_id: None,
+            session_ids: Some(vec![other_form.clone()]),
+        }
+        .is_valid());
+        assert!(!AccessChange::ProjectUsageChanged {
+            project_id: other_form.clone(),
+        }
+        .is_valid());
+    }
+}

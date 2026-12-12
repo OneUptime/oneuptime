@@ -1272,7 +1272,8 @@ impl AccessChange {
     /// Validates that required UUID fields are present and well-formed
     /// (`RealtimeAccessChanges.validate` parity).
     pub fn is_valid(&self) -> bool {
-        let is_uuid = |s: &str| Uuid::parse_str(s).is_ok();
+        // ObjectID.isValidUUID: the hyphenated form only, in any case.
+        let is_uuid = |s: &str| s.len() == 36 && Uuid::try_parse(s).is_ok();
         let opt_uuid = |opt: &Option<String>| opt.as_deref().is_none_or(is_uuid);
 
         match self {
