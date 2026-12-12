@@ -1793,108 +1793,182 @@ pub fn build_provider_request_body(
     }
 }
 
+/// Node's `PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST`: the only Additional
+/// Parameters sent for a provider whose request parameters are protected.
+const PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST: [&str; 24] = [
+    "frequency_penalty",
+    "length_penalty",
+    "logit_bias",
+    "logprobs",
+    "max_completion_tokens",
+    "min_p",
+    "min_tokens",
+    "output_config",
+    "presence_penalty",
+    "random_seed",
+    "reasoning_effort",
+    "repetition_penalty",
+    "response_format",
+    "safe_prompt",
+    "seed",
+    "stop",
+    "stop_sequences",
+    "stream",
+    "stream_options",
+    "thinking",
+    "top_k",
+    "top_logprobs",
+    "top_p",
+    "verbosity",
+];
+
+/// Node's `LLMService.THINKING_ROOM_TOKENS`: the output budget added on the
+/// OpenAI wire for a model known to reason.
+pub const THINKING_ROOM_TOKENS: u32 = 8_192;
+
+/// Node's `toOpenAIMessages`.
+fn to_openai_messages(messages: &[LLMMessage]) -> Value {
+    let messages = messages.iter().map(|m| match (m.role, &m.tool_calls) {
+        (MessageRole::Assistant, Some(calls)) if !calls.is_empty() => json!({
+            "role": "assistant",
+            "content": if m.content.is_empty() { Value::Null } else { Value::String(m.content.clone()) },
+            "tool_calls": calls.iter().map(|c| json!({
+                "id": c.id,
+                "type": "function",
+                "function": {
+                    "name": c.name,
+                    "arguments": Value::Object(c.arguments.clone()).to_string()
+                }
+            })).collect::<Vec<Value>>(),
+        }),
+        (MessageRole::Tool, _) => json!({
+            "role": "tool",
+            "tool_call_id": m.tool_call_id.clone().unwrap_or_default(),
+            "content": m.content,
+        }),
+        _ => json!({ "role": m.role, "content": m.content }),
+    });
+    Value::Array(messages.collect())
+}
+
+/// Node's `buildOpenAIRequestBody`. A protected provider's Additional
+/// Parameters are only those on the allowlist, which holds none of the
+/// fields Node then deletes (tools, tool_choice, functions, function_call,
+/// parallel_tool_calls, best_of) or sets again (model, messages,
+/// temperature), so those steps are left out.
 fn build_openai_request_body(
     request: &LLMCompletionRequest,
     model: &str,
     adaptation: &RequestAdaptation,
 ) -> Value {
-    let mut body = Map::new();
-    if !request.protect_request_parameters {
-        if let Some(ref extra) = request.additional_params {
-            for (k, v) in extra {
-                if !adaptation.unsupported_params.contains(k) {
-                    body.insert(k.clone(), v.clone());
-                }
-            }
-        }
+    let max_tokens = request.max_tokens.filter(|n| *n > 0);
+    let mut data = Map::new();
+    data.insert("model".to_string(), Value::String(model.to_string()));
+    data.insert(
+        "messages".to_string(),
+        to_openai_messages(&request.messages),
+    );
+    data.insert(
+        "temperature".to_string(),
+        json!(request.temperature.unwrap_or(0.7)),
+    );
+    if let Some(n) = max_tokens {
+        data.insert("max_tokens".to_string(), json!(n));
     }
-
-    body.insert("model".to_string(), Value::String(model.to_string()));
-    let messages: Vec<Value> = request
-        .messages
-        .iter()
-        .map(|m| {
-            let mut obj = Map::new();
-            obj.insert("role".to_string(), json!(m.role));
-            obj.insert("content".to_string(), Value::String(m.content.clone()));
-            if let Some(ref id) = m.tool_call_id {
-                obj.insert("tool_call_id".to_string(), Value::String(id.clone()));
-            }
-            if let Some(ref calls) = m.tool_calls {
-                let arr: Vec<Value> = calls
-                    .iter()
-                    .map(|c| {
-                        json!({
-                            "id": c.id,
-                            "type": "function",
-                            "function": {
-                                "name": c.name,
-                                "arguments": Value::Object(c.arguments.clone()).to_string()
-                            }
-                        })
-                    })
-                    .collect();
-                obj.insert("tool_calls".to_string(), Value::Array(arr));
-            }
-            Value::Object(obj)
-        })
-        .collect();
-    body.insert("messages".to_string(), Value::Array(messages));
-
-    if let Some(temp) = request.temperature {
-        if !adaptation.unsupported_params.contains("temperature") {
-            body.insert("temperature".to_string(), json!(temp));
-        }
-    }
-    if let Some(max_tokens) = request.max_tokens {
-        match adaptation.token_limit_param {
-            TokenLimitParam::MaxCompletionTokens => {
-                body.remove("max_tokens");
-                body.insert("max_completion_tokens".to_string(), json!(max_tokens));
-            }
-            TokenLimitParam::Default | TokenLimitParam::MaxTokens => {
-                body.remove("max_completion_tokens");
-                body.insert("max_tokens".to_string(), json!(max_tokens));
-            }
-        }
-    }
-    if let Some(ref key) = request.prompt_cache_key {
-        if request.llm_provider_config.llm_type == LlmType::OpenAI
-            && !adaptation.unsupported_params.contains("prompt_cache_key")
-        {
-            body.insert("prompt_cache_key".to_string(), Value::String(key.clone()));
-        }
-    }
-    if let Some(ref tools) = request.tools {
-        if !tools.is_empty() {
-            let arr: Vec<Value> = tools
-                .iter()
-                .map(|t| {
-                    json!({
-                        "type": "function",
-                        "function": {
-                            "name": t.name,
-                            "description": t.description,
-                            "parameters": t.input_schema
-                        }
-                    })
+    if let Some(tools) = request.tools.as_ref().filter(|t| !t.is_empty()) {
+        let tools: Vec<Value> = tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.input_schema
+                    }
                 })
-                .collect();
-            body.insert("tools".to_string(), Value::Array(arr));
+            })
+            .collect();
+        data.insert("tools".to_string(), Value::Array(tools));
+    }
+    for (key, value) in request.additional_params.iter().flatten() {
+        if !request.protect_request_parameters
+            || PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST.contains(&key.as_str())
+        {
+            data.insert(key.clone(), value.clone());
         }
     }
 
     if request.protect_request_parameters {
-        if let Some(ref extra) = request.additional_params {
-            for (k, v) in extra {
-                if !body.contains_key(k) && !adaptation.unsupported_params.contains(k) {
-                    body.insert(k.clone(), v.clone());
-                }
-            }
+        let stream = data.get("stream") == Some(&Value::Bool(true));
+        data.insert("stream".to_string(), Value::Bool(stream));
+        data.insert("n".to_string(), json!(1));
+        if let Some(n) = max_tokens.filter(|_| data.contains_key("max_completion_tokens")) {
+            data.insert("max_completion_tokens".to_string(), json!(n));
+            data.remove("max_tokens");
         }
     }
 
-    Value::Object(body)
+    if request.llm_provider_config.llm_type == LlmType::OpenAI
+        && !data.contains_key("prompt_cache_key")
+    {
+        if let Some(key) = request.prompt_cache_key.as_ref().filter(|k| !k.is_empty()) {
+            data.insert("prompt_cache_key".to_string(), Value::String(key.clone()));
+        }
+    }
+    if data.get("stream") == Some(&Value::Bool(true)) && !data.contains_key("stream_options") {
+        data.insert(
+            "stream_options".to_string(),
+            json!({ "include_usage": true }),
+        );
+    }
+    if data.contains_key("max_completion_tokens") {
+        data.remove("max_tokens");
+    }
+
+    // Node's getOpenAIThinkingRoom: room for a model known to reason, unless
+    // reasoning is turned off or the operator set the token limit.
+    let operator_sets_token_limit = !request.protect_request_parameters
+        && request.additional_params.as_ref().is_some_and(|params| {
+            params.contains_key("max_tokens") || params.contains_key("max_completion_tokens")
+        });
+    let reasoning_off = data.get("reasoning_effort") == Some(&json!("none"))
+        || data.get("enable_thinking") == Some(&Value::Bool(false));
+    if let Some(n) = max_tokens {
+        if adaptation.reserves_thinking_room && !reasoning_off && !operator_sets_token_limit {
+            let key = if data.contains_key("max_completion_tokens") {
+                "max_completion_tokens"
+            } else {
+                "max_tokens"
+            };
+            data.insert(
+                key.to_string(),
+                json!(n.saturating_add(THINKING_ROOM_TOKENS)),
+            );
+        }
+    }
+
+    apply_request_adaptation(&mut data, adaptation);
+    Value::Object(data)
+}
+
+/// Node's `applyRequestAdaptation`: the token limit under the name the
+/// model takes (`??` passes over null), and the parameters it rejects left
+/// out.
+fn apply_request_adaptation(data: &mut Map<String, Value>, adaptation: &RequestAdaptation) {
+    let rename = match adaptation.token_limit_param {
+        TokenLimitParam::MaxCompletionTokens => Some(("max_tokens", "max_completion_tokens")),
+        TokenLimitParam::MaxTokens => Some(("max_completion_tokens", "max_tokens")),
+        TokenLimitParam::Default => None,
+    };
+    if let Some((from, to)) = rename {
+        if let Some(limit) = data.remove(from).filter(|limit| !limit.is_null()) {
+            data.insert(to.to_string(), limit);
+        }
+    }
+    for param in &adaptation.unsupported_params {
+        data.remove(param);
+    }
 }
 
 fn build_anthropic_request_body(
