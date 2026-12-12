@@ -44,6 +44,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+/// Written into the log of a run queued before its workflow was archived
+/// (`WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE`).
+pub const WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE: &str =
+    "Workflow was archived before this run started, so it did not run.";
+/// Written into the log of a run that was waiting when its workflow was
+/// archived (`WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE`).
+pub const WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE: &str =
+    "Workflow was archived while it was waiting. Cancelling the run.";
+/// Written into the log of a run that was waiting when its workflow was turned off.
+pub const WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE: &str =
+    "Workflow was disabled while it was waiting. Cancelling the run.";
+/// The refusal of a run of a workflow that is turned off (`WORKFLOW_TURNED_OFF_MESSAGE`).
+pub const WORKFLOW_TURNED_OFF_MESSAGE: &str = "This workflow is turned off, so its trigger can't start it. Turn it on with the Enabled switch at the top of its Builder, then try again.";
+
 /// Default batch size for cursor-paginated `Workflow:TimeoutJobs` sweeps.
 pub const TIMEOUT_SWEEPER_BATCH_SIZE: usize = 500;
 /// Grace period for `Scheduled` runs before timing out (`5 minutes`).
@@ -535,22 +549,7 @@ impl WorkflowEngine {
             .store
             .get_workflow(&req.workflow_id)
             .await?
-            .ok_or_else(|| {
-                WorkflowError::NotFound(format!("Workflow '{}' not found.", req.workflow_id))
-            })?;
-
-        if workflow.is_archived {
-            return Err(WorkflowError::BadData(
-                "Archived workflows cannot run.".to_string(),
-            ));
-        }
-
-        // Disabled-workflow gate (bypassed only for member-initiated test runs).
-        if !workflow.is_enabled && !req.is_test_run {
-            return Err(WorkflowError::BadData(
-                "Workflow is disabled and cannot run unless isTestRun is true.".to_string(),
-            ));
-        }
+            .ok_or_else(|| WorkflowError::NotFound("Workflow not found".to_string()))?;
 
         // Sub-workflow depth and cycle checks.
         if req.call_chain.contains(&workflow.id) {
@@ -575,6 +574,50 @@ impl WorkflowEngine {
             .clone()
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         let existing_log = self.store.get_log(&log_id).await?;
+
+        // An archived workflow never runs, and a waiting run of one turned
+        // off is cancelled: the run's log says so, as Node's runner writes it.
+        let is_resume = req.resume_state.is_some()
+            || existing_log
+                .as_ref()
+                .is_some_and(|log| log.resume_data.is_some());
+        let was_test_run = existing_log
+            .as_ref()
+            .map_or(req.is_test_run, |log| log.is_test_run);
+        let cancellation = if workflow.is_archived {
+            Some(if is_resume {
+                WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE
+            } else {
+                WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE
+            })
+        } else if is_resume && !workflow.is_enabled && !was_test_run {
+            Some(WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE)
+        } else {
+            None
+        };
+        if let Some(message) = cancellation {
+            // Node skips a scheduled run, which has no log, without writing one.
+            let mut log = existing_log.ok_or(WorkflowError::BadData(message.to_string()))?;
+            log.logs = [log.logs.as_str(), message]
+                .into_iter()
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            log.workflow_status = WorkflowStatus::Error;
+            log.updated_at = now;
+            log.completed_at = Some(now);
+            log.resume_data = None;
+            log.resume_at = None;
+            self.store.save_log(log.clone()).await?;
+            return Ok(log);
+        }
+        // Only a person's test run starts a workflow that is turned off
+        // (QueueWorkflow refuses everything else before a run exists).
+        if !workflow.is_enabled && !req.is_test_run && !is_resume {
+            return Err(WorkflowError::BadData(
+                WORKFLOW_TURNED_OFF_MESSAGE.to_string(),
+            ));
+        }
 
         let timeout_ms = req
             .timeout_ms

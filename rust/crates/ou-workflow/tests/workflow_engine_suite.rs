@@ -3,15 +3,20 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_workflow::engine::{
+    WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE, WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE,
+    WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE, WORKFLOW_TURNED_OFF_MESSAGE,
+};
 use ou_workflow::{
     default_dns_lookup, ApprovalStore, ChildWorkflowInvoker, ComponentRegistry,
     ComponentRunContext, ExecuteWorkflowRequest, InMemoryBaseModelStore, InMemoryWorkflowQueue,
-    InMemoryWorkflowStore, IntegrationBackend, RecordingIntegrationBackend, WorkflowDefinition,
-    WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowLogRecord, WorkflowNode,
-    WorkflowRunAs, WorkflowStatus, WorkflowStore, WorkflowVariable,
+    InMemoryWorkflowStore, IntegrationBackend, RecordingIntegrationBackend, ResumeState,
+    WorkflowDefinition, WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph,
+    WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowStore,
+    WorkflowVariable,
 };
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -66,6 +71,29 @@ fn request(workflow_id: &str) -> ExecuteWorkflowRequest {
         started_by_user_id: None,
         caller_run_as: None,
         timeout_ms: None,
+    }
+}
+
+fn log_record(id: &str, workflow_id: &str, status: WorkflowStatus) -> WorkflowLogRecord {
+    let now = Utc::now();
+    WorkflowLogRecord {
+        id: id.to_string(),
+        project_id: "project".to_string(),
+        workflow_id: workflow_id.to_string(),
+        workflow_status: status,
+        logs: String::new(),
+        step_trace: Vec::new(),
+        trigger_values: json!({}),
+        resume_data: None,
+        resume_at: None,
+        created_at: now,
+        started_at: None,
+        updated_at: now,
+        completed_at: None,
+        started_by_user_id: None,
+        run_as: WorkflowRunAs::Default,
+        is_test_run: false,
+        is_dry_run: false,
     }
 }
 
@@ -351,6 +379,111 @@ async fn steps_failing_with_nothing_on_their_error_output_fail_the_run() -> Test
                 Some("The run failed: steps one (text-to-json), two (text-to-json) failed, and nothing is connected to their Error outputs. Their entries in Steps say why.")
             ),
         ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn archived_and_turned_off_workflows_are_stopped_in_their_logs() -> TestResult {
+    let mut archived = workflow("archived", vec![node("t", "manual", json!({}))], Vec::new());
+    archived.is_archived = true;
+    let mut off = workflow(
+        "off",
+        vec![
+            node("t", "manual", json!({})),
+            node("l", "log", json!({ "text": "ran" })),
+        ],
+        vec![edge("t", "out", "l")],
+    );
+    off.is_enabled = false;
+    let (engine, store) = engine_with(vec![archived, off]);
+
+    let waiting = |id: &str, workflow_id: &str, is_test_run: bool| {
+        let mut log = log_record(id, workflow_id, WorkflowStatus::Waiting);
+        log.logs = "Earlier line".to_string();
+        let state = ResumeState {
+            pending_stack: VecDeque::from(["l".to_string()]),
+            executed_components: vec!["t".to_string()],
+            ..ResumeState::default()
+        };
+        log.resume_data = serde_json::to_value(state).ok();
+        log.resume_at = Some(Utc::now());
+        log.is_test_run = is_test_run;
+        log
+    };
+    store
+        .save_log(log_record("queued", "archived", WorkflowStatus::Scheduled))
+        .await?;
+    store
+        .save_log(waiting("sleeping", "archived", false))
+        .await?;
+    store.save_log(waiting("paused", "off", false)).await?;
+    store.save_log(waiting("tested", "off", true)).await?;
+
+    let mut stopped = Vec::new();
+    for (log_id, workflow_id) in [
+        ("queued", "archived"),
+        ("sleeping", "archived"),
+        ("paused", "off"),
+    ] {
+        let mut run = request(workflow_id);
+        run.workflow_log_id = Some(log_id.to_string());
+        let log = engine.execute(run).await?;
+        assert!(log.completed_at.is_some() && log.resume_data.is_none() && log.resume_at.is_none());
+        assert_eq!(
+            store.get_log(log_id).await?.map(|kept| kept.logs),
+            Some(log.logs.clone())
+        );
+        stopped.push((log.workflow_status, log.logs));
+    }
+    let error = |logs: String| (WorkflowStatus::Error, logs);
+    assert_eq!(
+        stopped,
+        [
+            error(WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE.to_string()),
+            error(format!(
+                "Earlier line\n{WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE}"
+            )),
+            error(format!(
+                "Earlier line\n{WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE}"
+            )),
+        ]
+    );
+
+    // A person's test run of a workflow that is turned off carries on.
+    let mut tested = request("off");
+    tested.workflow_log_id = Some("tested".to_string());
+    let log = engine.execute(tested).await?;
+    assert_eq!(
+        (log.workflow_status, steps(&log)),
+        (WorkflowStatus::Success, vec!["l"])
+    );
+
+    // Without a log there is nothing to write the reason in.
+    let refusals = [
+        engine.execute(request("archived")).await,
+        engine.execute(request("off")).await,
+        engine.execute(request("nowhere")).await,
+    ]
+    .map(|result| {
+        result
+            .map(|log| log.workflow_status)
+            .map_err(|err| err.to_string())
+    });
+    assert_eq!(
+        refusals,
+        [
+            Err(WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE.to_string()),
+            Err(WORKFLOW_TURNED_OFF_MESSAGE.to_string()),
+            Err("Workflow not found".to_string()),
+        ]
+    );
+    let mut test_run = request("off");
+    test_run.is_test_run = true;
+    let log = engine.execute(test_run).await?;
+    assert_eq!(
+        (log.workflow_status, steps(&log)),
+        (WorkflowStatus::Success, vec!["t", "l"])
     );
     Ok(())
 }
