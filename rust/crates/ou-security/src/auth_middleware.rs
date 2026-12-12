@@ -26,7 +26,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
-use uuid::Uuid;
 
 /// Key derivation label for fallback installation cluster keys (`ClusterKeyAuthorization.ts`).
 pub const INSTALLATION_CLUSTER_KEY_LABEL: &str = "oneuptime-installation-cluster-key";
@@ -543,10 +542,10 @@ pub fn verify_mcp_delegation_token(
     }
 
     let c = envelope.c;
-    if Uuid::parse_str(&c.u).is_err()
-        || Uuid::parse_str(&c.p).is_err()
-        || Uuid::parse_str(&c.g).is_err()
-        || !is_plausible_email(&c.e)
+    if !is_hyphenated_uuid(&c.u)
+        || !is_hyphenated_uuid(&c.p)
+        || !is_hyphenated_uuid(&c.g)
+        || !is_valid_email(&c.e)
         || c.ci.is_empty()
     {
         return None;
@@ -576,15 +575,74 @@ fn is_base64url(s: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn is_plausible_email(email: &str) -> bool {
-    let trimmed = email.trim();
-    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
+/// `ObjectID.isValidUUID`: the hyphenated form only, hex digits in any case.
+fn is_hyphenated_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(at, b)| match at {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+/// `Email.isValid` (`Types/Email.ts`): at most 254 characters, and one address as its
+/// `ONE_EMAIL_ADDRESS` pattern reads one: a dot-atom or quoted local part, then a
+/// host of two or more labels or a bracketed literal.
+fn is_valid_email(email: &str) -> bool {
+    let bytes = email.as_bytes();
+    if bytes.is_empty() || bytes.len() > 254 {
         return false;
     }
-    let Some((local, domain)) = trimmed.split_once('@') else {
-        return false;
-    };
-    !local.is_empty() && !domain.is_empty() && !domain.contains('@') && domain.contains('.')
+    local_part_length(bytes)
+        .is_some_and(|at| bytes.get(at) == Some(&b'@') && is_email_domain(&bytes[at + 1..]))
+}
+
+/// How many bytes the local part `address` opens with takes, if it opens with one.
+fn local_part_length(address: &[u8]) -> Option<usize> {
+    if address.first() == Some(&b'"') {
+        let mut at = 1;
+        loop {
+            match *address.get(at)? {
+                b'"' => return Some(at + 1),
+                b'\\' if matches!(address.get(at + 1)?, 0x01..=0x09 | 0x0b | 0x0c | 0x0e..=0x7f) => {
+                    at += 2;
+                }
+                0x01..=0x08 | 0x0b | 0x0c | 0x0e..=0x1f | 0x21 | 0x23..=0x5b | 0x5d..=0x7f => {
+                    at += 1
+                }
+                _ => return None,
+            }
+        }
+    }
+    let atom_text = |b: &u8| b.is_ascii_alphanumeric() || b"!#$%&'*+/=?^_`{|}~-".contains(b);
+    let length = address
+        .iter()
+        .position(|b| !atom_text(b) && *b != b'.')
+        .unwrap_or(address.len());
+    let local = &address[..length];
+    local
+        .split(|b| *b == b'.')
+        .all(|atom| !atom.is_empty())
+        .then_some(length)
+}
+
+/// A host of two or more labels (letters, digits and inner hyphens), or a literal
+/// of 1 to 64 letters, digits, `:`, `.`, `_` and `-` in brackets.
+fn is_email_domain(domain: &[u8]) -> bool {
+    if let Some(literal) = domain.strip_prefix(b"[").and_then(|d| d.strip_suffix(b"]")) {
+        return (1..=64).contains(&literal.len())
+            && literal
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'));
+    }
+    let mut labels = 0;
+    domain.split(|b| *b == b'.').all(|label| {
+        labels += 1;
+        label.first().is_some_and(u8::is_ascii_alphanumeric)
+            && label.last().is_some_and(u8::is_ascii_alphanumeric)
+            && label
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+    }) && labels >= 2
 }
 
 /// Axum middleware enforcing `x-oneuptime-mcp-delegation` authorization rules.
@@ -660,11 +718,17 @@ impl McpDelegationAuthorization {
         };
 
         if self.policy.is_user_blocked(&claims.user_id).await {
-            return json_error(StatusCode::UNAUTHORIZED, "User is blocked.");
+            return json_error(
+                StatusCode::UNAUTHORIZED,
+                "Your account has been blocked. Please contact your administrator.",
+            );
         }
 
         if self.policy.is_project_blocked(&claims.project_id).await {
-            return json_error(StatusCode::FORBIDDEN, "Project is blocked.");
+            return json_error(
+                StatusCode::FORBIDDEN,
+                "This project has been blocked. Please contact your administrator.",
+            );
         }
 
         if !self

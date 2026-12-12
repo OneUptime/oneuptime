@@ -225,3 +225,181 @@ fn a_cluster_key_in_the_url_is_found_under_every_name_express_reads() -> TestRes
     }
     Ok(())
 }
+
+fn delegation_claims() -> McpDelegationClaims {
+    McpDelegationClaims {
+        user_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+        user_email: "someone@example.com".to_string(),
+        user_name: "Someone".to_string(),
+        project_id: "6ba7b810-9dad-11d1-80b4-00c04fd430c8".to_string(),
+        grant_id: "6ba7b811-9dad-11d1-80b4-00c04fd430c8".to_string(),
+        client_id: "client-1".to_string(),
+        client_name: "Client".to_string(),
+        can_write: false,
+    }
+}
+
+const NOW_MS: i64 = 1_800_000_000_000;
+
+/// `McpDelegationToken.verify` takes ids `ObjectID.isValidUUID` accepts (the
+/// hyphenated form only) and an address `Email.isValid` accepts; `sign` refuses
+/// claims its own `verify` would not take back.
+#[test]
+fn delegation_tokens_hold_only_ids_and_addresses_node_accepts() {
+    let sign = |claims: &McpDelegationClaims| {
+        sign_mcp_delegation_token(claims, "signing-key", NOW_MS, MCP_DELEGATION_TTL_SECONDS)
+    };
+    assert!(sign(&delegation_claims()).is_some());
+    assert!(sign(&McpDelegationClaims {
+        user_id: "550E8400-E29B-41D4-A716-446655440000".to_string(),
+        user_email: "First.Last+tag@Sub.Example.COM".to_string(),
+        ..delegation_claims()
+    })
+    .is_some());
+    for quoted in ["\"odd@name\"@[192.0.2.1]", "\"a\\\"b\"@c.d", "\"\"@c.d"] {
+        let claims = McpDelegationClaims {
+            user_email: quoted.to_string(),
+            ..delegation_claims()
+        };
+        assert!(sign(&claims).is_some(), "{quoted:?}");
+    }
+
+    for id in [
+        "550e8400e29b41d4a716446655440000",
+        "{550e8400-e29b-41d4-a716-446655440000}",
+        "urn:uuid:550e8400-e29b-41d4-a716-446655440000",
+        "550e8400-e29b-41d4-a716-44665544000g",
+    ] {
+        for claims in [
+            McpDelegationClaims {
+                user_id: id.to_string(),
+                ..delegation_claims()
+            },
+            McpDelegationClaims {
+                project_id: id.to_string(),
+                ..delegation_claims()
+            },
+            McpDelegationClaims {
+                grant_id: id.to_string(),
+                ..delegation_claims()
+            },
+        ] {
+            assert!(sign(&claims).is_none(), "{claims:?}");
+        }
+    }
+    for email in [
+        "a@b..c",
+        "a@-b.c",
+        "a@b-.c",
+        "a@localhost",
+        ".a@b.c",
+        "a.@b.c",
+        "a..b@c.d",
+        " a@b.c",
+        "a@b.c ",
+        "a b@c.d",
+        "a@[]",
+        "a@[a b]",
+        "é@b.c",
+        "\"unterminated@b.c",
+        "\"bad\\\u{0}\"@b.c",
+        "\"\u{0}\"@b.c",
+        "",
+    ] {
+        let claims = McpDelegationClaims {
+            user_email: email.to_string(),
+            ..delegation_claims()
+        };
+        assert!(sign(&claims).is_none(), "{email:?}");
+    }
+    let long_local = format!("{}@example.com", "a".repeat(242));
+    assert_eq!(long_local.len(), 254);
+    assert!(sign(&McpDelegationClaims {
+        user_email: long_local.clone(),
+        ..delegation_claims()
+    })
+    .is_some());
+    assert!(sign(&McpDelegationClaims {
+        user_email: format!("a{long_local}"),
+        ..delegation_claims()
+    })
+    .is_none());
+    let literal = format!("a@[{}]", "1".repeat(65));
+    assert!(sign(&McpDelegationClaims {
+        user_email: literal,
+        ..delegation_claims()
+    })
+    .is_none());
+}
+
+#[derive(Debug)]
+struct Blocks {
+    user: bool,
+    project: bool,
+}
+
+#[async_trait::async_trait]
+impl McpDelegationPolicyCheck for Blocks {
+    async fn is_user_blocked(&self, _user_id: &str) -> bool {
+        self.user
+    }
+    async fn is_project_blocked(&self, _project_id: &str) -> bool {
+        self.project
+    }
+    async fn is_project_member(&self, _user_id: &str, _project_id: &str) -> bool {
+        true
+    }
+}
+
+/// `McpDelegationAuthorization.authorize` refuses a blocked user with
+/// `ExceptionMessages.UserBlocked` (401) and a blocked project with
+/// `ProjectBlockedException` (403, `ExceptionMessages.ProjectBlocked`).
+#[tokio::test]
+async fn blocked_users_and_projects_are_refused_in_nodes_words() -> TestResult {
+    let token = sign_mcp_delegation_token(
+        &delegation_claims(),
+        "signing-key",
+        i64::try_from(SystemClock.now_ms())?,
+        MCP_DELEGATION_TTL_SECONDS,
+    )
+    .ok_or("unsigned")?;
+    for (blocks, status, message) in [
+        (
+            Blocks {
+                user: true,
+                project: false,
+            },
+            StatusCode::UNAUTHORIZED,
+            "Your account has been blocked. Please contact your administrator.",
+        ),
+        (
+            Blocks {
+                user: false,
+                project: true,
+            },
+            StatusCode::FORBIDDEN,
+            "This project has been blocked. Please contact your administrator.",
+        ),
+    ] {
+        let auth = Arc::new(McpDelegationAuthorization::new(
+            true,
+            "signing-key",
+            Arc::new(blocks),
+        ));
+        let app = Router::new()
+            .route("/api", post(|| async { StatusCode::OK }))
+            .layer(from_fn(move |req, next| {
+                auth.clone().authorize_request(req, next)
+            }));
+        let response = app
+            .oneshot(
+                Request::post("/api")
+                    .header(MCP_DELEGATION_HEADER, &token)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), status);
+        assert_eq!(json_body(response).await?["message"], message);
+    }
+    Ok(())
+}
