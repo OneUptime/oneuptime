@@ -234,3 +234,76 @@ fn a_signed_sign_out_message_must_name_its_destination() -> TestResult {
     assert!(!response.is_signed);
     Ok(())
 }
+
+const ANSWERS_NOTHING: &str = "The sign-out response answers no sign-out request OneUptime sent for this provider, or came too late.";
+
+/// SamlSingleLogout.assertConfirmsSignOut: a LogoutResponse confirms a
+/// sign-out only when it answers a LogoutRequest OneUptime sent for this
+/// provider, while that request waits, and says Success - signed or not.
+#[test]
+fn a_logout_response_must_answer_our_own_request_with_success() -> TestResult {
+    let p = parties()?;
+    let to_us = format!(
+        r#" IssueInstant="{}" Destination="{SLO_URL}""#,
+        p.now.to_rfc3339()
+    );
+    let ours = SamlSingleLogout::create_request_id(PROVIDER_TYPE, PROVIDER_ID, &p.sp, p.now);
+    let success = status(ou_auth::saml::SAML_STATUS_SUCCESS);
+
+    // Signed, but answering a request OneUptime never sent.
+    let foreign = logout_response(&format!(r#"{to_us} InResponseTo="_foreign""#), &success);
+    let foreign = sign(&p, &foreign, "_resp1")?;
+    assert_eq!(refusal(post_response(&p, &foreign))?, ANSWERS_NOTHING);
+
+    // Signed, answering no request at all.
+    let unanswered = sign(&p, &logout_response(&to_us, &success), "_resp1")?;
+    assert_eq!(refusal(post_response(&p, &unanswered))?, ANSWERS_NOTHING);
+
+    // Our request, for another provider, or after it stopped waiting.
+    let other = SamlSingleLogout::create_request_id(PROVIDER_TYPE, "s2", &p.sp, p.now);
+    let late = SamlSingleLogout::create_request_id(
+        PROVIDER_TYPE,
+        PROVIDER_ID,
+        &p.sp,
+        p.now - Duration::minutes(13),
+    );
+    for request_id in [other, late] {
+        let xml = logout_response(&format!(r#"{to_us} InResponseTo="{request_id}""#), &success);
+        assert_eq!(refusal(post_response(&p, &xml))?, ANSWERS_NOTHING);
+    }
+
+    let answering = format!(r#"{to_us} InResponseTo="{ours}""#);
+    let responder = sign(
+        &p,
+        &logout_response(&answering, &status(ou_auth::saml::SAML_STATUS_RESPONDER)),
+        "_resp1",
+    )?;
+    assert_eq!(
+        refusal(post_response(&p, &responder))?,
+        "The identity provider did not sign the person out: urn:oasis:names:tc:SAML:2.0:status:Responder."
+    );
+
+    // A status that is not one, or not exactly one, is "no status".
+    for body in [
+        status("&lt;b&gt;bold&lt;/b&gt;"),
+        status(""),
+        String::new(),
+        format!("{success}{success}"),
+        r#"<samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>"#.to_string(),
+    ] {
+        let xml = logout_response(&answering, &body);
+        assert_eq!(
+            refusal(post_response(&p, &xml))?,
+            "The identity provider did not sign the person out: no status."
+        );
+    }
+
+    let confirmed = sign(&p, &logout_response(&answering, &success), "_resp1")?;
+    let response = post_response(&p, &confirmed)?
+        .err()
+        .ok_or("not a response")?;
+    assert!(response.is_signed);
+    assert_eq!(response.in_response_to.as_deref(), Some(ours.as_str()));
+    assert_eq!(response.status_code, ou_auth::saml::SAML_STATUS_SUCCESS);
+    Ok(())
+}

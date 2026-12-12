@@ -2106,43 +2106,66 @@ impl SamlSingleLogout {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string);
-                if !is_signed
-                    && !Self::is_own_request_id(
-                        in_response_to.as_deref(),
-                        provider_type,
-                        provider_id,
-                        sp_signing_key,
-                        now,
-                    )
-                {
+                // As `SamlSingleLogout.assertConfirmsSignOut`: a response
+                // confirms a sign-out only when it answers a request
+                // OneUptime sent for this provider, while that request
+                // waits, and says Success - whether it is signed or not.
+                if !Self::is_own_request_id(
+                    in_response_to.as_deref(),
+                    provider_type,
+                    provider_id,
+                    sp_signing_key,
+                    now,
+                ) {
                     return Err(AuthError::BadData(
-                        "Unsigned SAML LogoutResponse does not match a fresh LogoutRequest issued by OneUptime."
+                        "The sign-out response answers no sign-out request OneUptime sent for this provider, or came too late."
                             .to_string(),
                     ));
                 }
-                let status_code = root
-                    .direct_children_ns(SAML_PROTOCOL_NS, "Status")
-                    .into_iter()
-                    .next()
-                    .and_then(|s| {
-                        s.direct_children_ns(SAML_PROTOCOL_NS, "StatusCode")
-                            .into_iter()
-                            .next()
-                    })
-                    .and_then(|sc| sc.attr("Value"))
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .to_string();
+                let status_code = logout_status_code(&root);
+                if status_code != Some(SAML_STATUS_SUCCESS) {
+                    return Err(AuthError::BadData(format!(
+                        "The identity provider did not sign the person out: {}.",
+                        describe_status_code(status_code)
+                    )));
+                }
                 Ok(Err(VerifiedLogoutResponse {
                     id,
                     is_signed,
                     in_response_to,
                     issuer,
-                    status_code,
+                    status_code: SAML_STATUS_SUCCESS.to_string(),
                 }))
             }
         }
     }
+}
+
+/// The top-level `StatusCode` of a `LogoutResponse`: its one `Status`'s one
+/// `StatusCode`, or `None` (`SamlSingleLogout.getStatusCode`).
+fn logout_status_code(root: &XmlElement) -> Option<&str> {
+    let statuses = root.direct_children_ns(SAML_PROTOCOL_NS, "Status");
+    let [status] = statuses.as_slice() else {
+        return None;
+    };
+    let codes = status.direct_children_ns(SAML_PROTOCOL_NS, "StatusCode");
+    let [code] = codes.as_slice() else {
+        return None;
+    };
+    code.attr("Value").map(str::trim).filter(|v| !v.is_empty())
+}
+
+/// A status code to name in a refusal: only when it looks like one, so a
+/// message cannot put its own words there (`SamlSingleLogout.describeStatusCode`).
+fn describe_status_code(status_code: Option<&str>) -> &str {
+    status_code
+        .filter(|code| {
+            (1..=200).contains(&code.len())
+                && code
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b":._/-".contains(&b))
+        })
+        .unwrap_or("no status")
 }
 
 /// Checks exact issuer match, OR Microsoft Entra ID multi-cloud tenant GUID equivalence
