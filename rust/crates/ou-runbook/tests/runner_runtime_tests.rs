@@ -17,9 +17,9 @@ use ou_runbook::{
     ClaimedRunnerJob, JobHeartbeatOutcome, KubectlPosture, RegisteredRunner, Runbook,
     RunbookExecutionEngine, RunbookExecutionStatus, RunbookServerState, RunbookStep,
     RunbookStepType, RunbookTriggerType, RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus,
-    RunnerIngestClient, RunnerJobOrigin, RunnerJobResult, RunnerLocalCapabilityOverrides,
-    RunnerMetricsState, RunnerRuntime, RunnerStepExecutor, SandboxRuntimeMode, SshTransport,
-    StartRunbookRequest, MAX_BASH_OUTPUT_BYTES,
+    RunnerHeartbeatReply, RunnerIngestClient, RunnerJobOrigin, RunnerJobResult,
+    RunnerLocalCapabilityOverrides, RunnerMetricsState, RunnerRuntime, RunnerStepExecutor,
+    SandboxRuntimeMode, SshTransport, StartRunbookRequest, MAX_BASH_OUTPUT_BYTES,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -249,6 +249,16 @@ async fn step_executors_bash_js_kubectl_ssh_and_mcp_proxy() -> Result<(), Box<dy
 
     let mut exec = RunnerStepExecutor::new(cfg.clone(), "runner-own-secret-123");
     exec.base_env_override = Some(base_env);
+    // The dashboard granted this Runner AI commands.
+    exec.standing.note_heartbeat(&RunnerHeartbeatReply {
+        capabilities: Some(RunnerCapabilitySet {
+            can_run_runbooks: true,
+            can_run_code_fix_tasks: false,
+            can_run_ai_commands: true,
+        }),
+        is_global_runner: None,
+        raised_log_level: None,
+    });
 
     // 1. Bash strips RunnerOwnEnvironment, injects ONEUPTIME_INPUT_* strictly via env,
     //    enforces 50 KiB cap, and scrubs secretValues + runnerKey!

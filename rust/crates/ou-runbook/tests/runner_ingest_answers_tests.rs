@@ -68,15 +68,18 @@ async fn a_heartbeat_answer_is_read_as_node_reads_it() -> TestResult {
         set(&answer, StatusCode::OK, body);
         let reply = client.heartbeat("1.0.0", Value::Null, false).await?;
         assert_eq!(reply.capabilities, expected, "{body}");
-        assert!(!reply.is_global_runner, "{body}");
+        // An answer that does not say whether the Runner is global leaves it as it was.
+        assert_eq!(reply.is_global_runner, None, "{body}");
     }
-    set(&answer, StatusCode::OK, "{\"isGlobalRunner\": true}");
-    assert!(
-        client
-            .heartbeat("1.0.0", Value::Null, false)
-            .await?
-            .is_global_runner
-    );
+    for (body, said) in [
+        ("{\"isGlobalRunner\": true}", Some(true)),
+        ("{\"isGlobalRunner\": false}", Some(false)),
+        ("{\"isGlobalRunner\": \"yes\"}", None),
+    ] {
+        set(&answer, StatusCode::OK, body);
+        let reply = client.heartbeat("1.0.0", Value::Null, false).await?;
+        assert_eq!(reply.is_global_runner, said, "{body}");
+    }
     Ok(())
 }
 

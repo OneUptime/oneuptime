@@ -360,6 +360,60 @@ pub fn resolve_effective_capabilities(
     }
 }
 
+/// What OneUptime last told the Runner about itself, which both its loop and
+/// its executor read (Node's `RunnerCapabilities` and `GlobalRunnerMode`):
+/// the capabilities it granted, and whether it is a global Runner. An answer
+/// that says neither leaves what was said before.
+#[derive(Debug)]
+pub struct RunnerStanding {
+    overrides: RunnerLocalCapabilityOverrides,
+    is_kubernetes_agent: bool,
+    /// `ONEUPTIME_RUNNER_IS_GLOBAL`: a Rust-only switch, which can only make
+    /// the Runner do less; OneUptime's word decides otherwise.
+    configured_global: bool,
+    granted: RwLock<Option<RunnerCapabilitySet>>,
+    said_global: RwLock<Option<bool>>,
+}
+
+impl RunnerStanding {
+    /// What a Runner started with `config` knows before OneUptime answers.
+    pub fn new(config: &RunnerConfig) -> Self {
+        Self {
+            overrides: config.local_overrides,
+            is_kubernetes_agent: config.is_kubernetes_agent_mode,
+            configured_global: config.is_global_runner,
+            granted: RwLock::new(None),
+            said_global: RwLock::new(None),
+        }
+    }
+
+    /// Takes in a heartbeat's answer, as Node's Heartbeat job does
+    /// (`GlobalRunnerMode.setFromServer`, `RunnerCapabilities.setGrantedByServer`).
+    pub fn note_heartbeat(&self, reply: &RunnerHeartbeatReply) {
+        if let Some(is_global) = reply.is_global_runner {
+            *self.said_global.write() = Some(is_global);
+        }
+        if let Some(granted) = reply.capabilities {
+            *self.granted.write() = Some(granted);
+        }
+    }
+
+    /// Whether this is a global Runner: OneUptime says so, or this host does.
+    pub fn is_global_runner(&self) -> bool {
+        self.configured_global || *self.said_global.read() == Some(true)
+    }
+
+    /// What the Runner may do now (Node's `RunnerCapabilities.resolve`).
+    pub fn capabilities(&self) -> RunnerCapabilitySet {
+        resolve_effective_capabilities(
+            *self.granted.read(),
+            self.overrides,
+            self.is_global_runner(),
+            self.is_kubernetes_agent,
+        )
+    }
+}
+
 /// A local capability override, read as Node's `parseCapabilityOverride`
 /// (Runner/Config.ts): unset or empty says nothing; "false", "0", "no" and
 /// "off" (any case, surrounding whitespace ignored) turn the capability off;
@@ -490,9 +544,10 @@ pub struct RunnerHeartbeatReply {
     /// the Runner keeps the ones it has.
     #[serde(default)]
     pub capabilities: Option<RunnerCapabilitySet>,
-    /// Whether server classifies this Runner as a Global Runner.
+    /// Whether the server classifies this Runner as a Global Runner; `None`
+    /// when the answer does not say, and the Runner keeps what it was told.
     #[serde(default)]
-    pub is_global_runner: bool,
+    pub is_global_runner: Option<bool>,
     /// Optional raised diagnostic log level for Global Runners.
     #[serde(default)]
     pub raised_log_level: Option<String>,
@@ -514,7 +569,7 @@ impl RunnerHeartbeatReply {
             });
         Self {
             capabilities,
-            is_global_runner: answer.get("isGlobalRunner") == Some(&Value::Bool(true)),
+            is_global_runner: answer.get("isGlobalRunner").and_then(Value::as_bool),
             raised_log_level: answer
                 .get("raisedLogLevel")
                 .and_then(Value::as_str)
@@ -1412,12 +1467,16 @@ pub struct RunnerStepExecutor {
     pub base_env_override: Option<BTreeMap<String, String>>,
     /// SSRF policy for HTTP/SSE `McpProxy` requests (allows private VPC by default, blocks loopback/metadata).
     pub mcp_ssrf_policy: SsrfPolicy,
+    /// What OneUptime last told the Runner (its grants, whether it is
+    /// global), shared with the loop that hears it.
+    pub standing: Arc<RunnerStanding>,
 }
 
 impl RunnerStepExecutor {
     /// Creates a production step executor from `config` and `runner_key`.
     pub fn new(config: RunnerConfig, runner_key: impl Into<String>) -> Self {
         Self {
+            standing: Arc::new(RunnerStanding::new(&config)),
             config,
             runner_key: runner_key.into(),
             js_evaluator: Arc::new(DefaultJsStepEvaluator),
@@ -1431,19 +1490,21 @@ impl RunnerStepExecutor {
         }
     }
 
-    /// Why this Runner refuses `job` without running it, in Node's words
-    /// (`GlobalRunnerMode.getJobRefusal` and `prepareStep`,
-    /// RunbookExecutor.ts): a Global Runner runs only a runbook's own
-    /// JavaScript steps, never with a credential; no Runner runs a step
-    /// type the server runs itself.
+    /// Why this Runner refuses `job` without running it, in Node's words and
+    /// order (`prepareStep`, RunbookExecutor.ts), whatever the server sent:
+    /// the Kubernetes agent's in-cluster Runner runs kubectl only
+    /// (`KubernetesAgentMode`); a Global Runner runs only a runbook's own
+    /// JavaScript steps, never with a credential (`GlobalRunnerMode`); an AI
+    /// command is checked again here (`ai_command_refusal`); no Runner runs a
+    /// step type the server runs itself.
     fn refusal(&self, job: &ClaimedRunnerJob) -> Option<String> {
-        let step_type = serde_json::to_value(job.step_type)
-            .ok()
-            .as_ref()
-            .and_then(Value::as_str)
-            .unwrap_or("unknown")
-            .to_string();
-        if self.config.is_global_runner {
+        let step_type = step_type_name(job.step_type);
+        if self.config.is_kubernetes_agent_mode && job.step_type != RunbookStepType::Kubectl {
+            return Some(format!(
+                "This Runner is the Kubernetes agent's in-cluster Runner: it only runs policy-tiered kubectl for OneUptime AI and never {step_type} steps. Bash and SSH commands need a Runner installed on a host (Runbooks > Runners)."
+            ));
+        }
+        if self.standing.is_global_runner() {
             if !job.step_type.is_global_runner_allowed() {
                 return Some(format!(
                     "This is a global Runner: it runs JavaScript steps for every project, in a sandbox, and never {step_type} steps. Pick one of your own Runners for this step (Runbooks > Runners)."
@@ -1460,7 +1521,47 @@ impl RunnerStepExecutor {
                 return Some("This is a global Runner: it is never handed a credential. Pick one of your own Runners for a step that needs one (Runbooks > Runners).".to_string());
             }
         }
+        if job.origin.is_ai_origin() {
+            if let Some(refusal) = self.ai_command_refusal(job, &step_type) {
+                return Some(refusal);
+            }
+        }
         (!job.step_type.is_runner_side()).then(|| format!("Unsupported step type: {step_type}"))
+    }
+
+    /// Node's defence in depth for a command OneUptime AI composed
+    /// (`prepareStep`): this host's own refusal of AI commands, an
+    /// investigation that is anything but kubectl, a step type AI may not
+    /// use, an SSH job that carries a script, and the command denylist, all
+    /// checked here, where no server can skip them.
+    fn ai_command_refusal(&self, job: &ClaimedRunnerJob, step_type: &str) -> Option<String> {
+        if !self.standing.capabilities().can_run_ai_commands {
+            return Some(
+                "This Runner does not accept AI-composed commands (disabled locally or by the dashboard).".to_string(),
+            );
+        }
+        if job.origin == RunnerJobOrigin::AiInvestigation
+            && job.step_type != RunbookStepType::Kubectl
+        {
+            return Some(format!(
+                "AI investigation jobs may only run read-only kubectl, not {step_type}."
+            ));
+        }
+        let command = match job.step_type {
+            RunbookStepType::Kubectl => return None,
+            RunbookStepType::Bash => job.script.clone(),
+            RunbookStepType::Ssh if ssh_script(&job.payload).is_some() => {
+                return Some("AI-composed SSH jobs carry a command, never a script.".to_string());
+            }
+            RunbookStepType::Ssh => ssh_command_to_run(&job.payload),
+            _ => {
+                return Some(format!(
+                    "AI-composed jobs may not use step type {step_type}."
+                ));
+            }
+        };
+        CommandPolicy::get_deny_reason(&command)
+            .map(|deny| format!("Refused by the Runner's command policy: {deny}."))
     }
 
     /// Executes a claimed job and guarantees Runner-side secret redaction of output & error.
@@ -1600,7 +1701,12 @@ impl RunnerStepExecutor {
         let timeout = Duration::from_millis(job.timeout_in_ms.max(1_000));
         match self
             .js_evaluator
-            .evaluate(&job.script, &args, self.config.is_global_runner, timeout)
+            .evaluate(
+                &job.script,
+                &args,
+                self.standing.is_global_runner(),
+                timeout,
+            )
             .await
         {
             Ok(out) => RunnerJobResult {
@@ -1842,7 +1948,7 @@ impl RunnerStepExecutor {
     }
 
     async fn execute_mcp_proxy(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
-        if self.config.is_global_runner || self.config.is_kubernetes_agent_mode {
+        if self.standing.is_global_runner() || self.config.is_kubernetes_agent_mode {
             return RunnerJobResult {
                 success: false,
                 output: String::new(),
@@ -1999,6 +2105,49 @@ impl RunnerStepExecutor {
                 error_message: Some(format!("MCP proxy request refused/failed: {err}")),
             },
         }
+    }
+}
+
+/// A step type as a job names it (`Bash`, `SSH`, ...).
+fn step_type_name(step_type: RunbookStepType) -> String {
+    serde_json::to_value(step_type)
+        .ok()
+        .as_ref()
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+/// An SSH step's script (`payload.script`), when it has one that is not blank.
+fn ssh_script(payload: &Value) -> Option<&str> {
+    payload
+        .get("script")
+        .and_then(Value::as_str)
+        .filter(|script| !script.trim().is_empty())
+}
+
+/// Node's `shellQuote` (Common/Types/Runbook/ShellWord.ts): a word of plain
+/// characters as it is, anything else in single quotes.
+fn shell_quote(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '/');
+    if !word.is_empty() && word.chars().all(plain) {
+        return word.to_string();
+    }
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+/// What an SSH step runs on its machine, as Node's `getSshCommandToRun`
+/// (SSHExecutor.ts): a script with bash, quoted once and whole; otherwise
+/// the command as it was written (`String(payload.command || "")`).
+fn ssh_command_to_run(payload: &Value) -> String {
+    if let Some(script) = ssh_script(payload) {
+        return format!("bash -c {}", shell_quote(script));
+    }
+    match payload.get("command") {
+        Some(Value::String(command)) => command.clone(),
+        Some(Value::Number(number)) if number.as_f64() != Some(0.0) => number.to_string(),
+        Some(Value::Bool(true)) => "true".to_string(),
+        _ => String::new(),
     }
 }
 
@@ -2348,14 +2497,11 @@ impl RunnerRuntime {
         } else {
             None
         };
-        let initial_caps = resolve_effective_capabilities(
-            None,
-            config.local_overrides,
-            config.is_global_runner,
-            config.is_kubernetes_agent_mode,
-        );
-        let metrics = Arc::new(RunnerMetricsState::new(initial_caps, code_fix_client));
         let executor = Arc::new(RunnerStepExecutor::new(config.clone(), runner_key));
+        let metrics = Arc::new(RunnerMetricsState::new(
+            executor.standing.capabilities(),
+            code_fix_client,
+        ));
         Ok(Self {
             config,
             ingest_client,
@@ -2397,6 +2543,7 @@ impl RunnerRuntime {
                 .await;
         });
 
+        let standing = self.executor.standing.clone();
         let concurrency_sem = Arc::new(Semaphore::new(self.config.concurrency));
         let mut hb_interval =
             tokio::time::interval(Duration::from_millis(self.config.heartbeat_interval_ms));
@@ -2412,14 +2559,10 @@ impl RunnerRuntime {
                     break;
                 }
                 _ = hb_interval.tick() => {
-                    // Capabilities the server gives replace the ones it gave
-                    // before; an answer without them leaves them (Node's
-                    // Heartbeat job).
-                    if let Ok(RunnerHeartbeatReply {
-                        capabilities: Some(granted),
-                        is_global_runner,
-                        ..
-                    }) = self.ingest_client.heartbeat(
+                    // What the server says replaces what it said before; an
+                    // answer that says nothing of one leaves it (Node's
+                    // Heartbeat job). The executor reads the same standing.
+                    if let Ok(reply) = self.ingest_client.heartbeat(
                         &self.config.runner_version,
                         json!({
                             "sandboxMode": self.config.sandbox_mode,
@@ -2427,17 +2570,12 @@ impl RunnerRuntime {
                         }),
                         self.config.takes_code_fixes(),
                     ).await {
-                        let effective = resolve_effective_capabilities(
-                            Some(granted),
-                            self.config.local_overrides,
-                            is_global_runner || self.config.is_global_runner,
-                            self.config.is_kubernetes_agent_mode,
-                        );
-                        *self.metrics.capabilities.write() = effective;
+                        standing.note_heartbeat(&reply);
+                        *self.metrics.capabilities.write() = standing.capabilities();
                     }
                 }
                 _ = poll_interval.tick() => {
-                    let caps = *self.metrics.capabilities.read();
+                    let caps = standing.capabilities();
                     let mut origins = Vec::new();
                     if caps.can_run_runbooks {
                         origins.push(RunnerJobOrigin::Runbook);
@@ -2452,7 +2590,7 @@ impl RunnerRuntime {
                     let Ok(permit) = concurrency_sem.clone().try_acquire_owned() else {
                         continue;
                     };
-                    let step_types = if self.config.is_global_runner {
+                    let step_types = if standing.is_global_runner() {
                         vec![RunbookStepType::JavaScript]
                     } else if self.config.is_kubernetes_agent_mode {
                         vec![RunbookStepType::Kubectl, RunbookStepType::Kubernetes]
