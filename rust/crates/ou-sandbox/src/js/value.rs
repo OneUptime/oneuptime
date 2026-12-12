@@ -368,8 +368,9 @@ pub enum NativeHandle {
     Console,
     /// `oneuptime` helper object.
     OneUptime,
-    /// `axios` callable object.
-    Axios,
+    /// `axios`, or an instance `axios.create` made, with the defaults it
+    /// merges into every request's config.
+    Axios(Option<Arc<JsValue>>),
     /// `crypto` helper object.
     Crypto,
     /// What `crypto.createHash` and `crypto.createHmac` return in VMRunner's
@@ -530,7 +531,7 @@ impl JsValue {
             Self::String(_) => "string",
             Self::Function(_) => "function",
             Self::Native(
-                NativeHandle::Axios
+                NativeHandle::Axios(_)
                 | NativeHandle::BuiltinFn(_)
                 | NativeHandle::NativeMethod { .. },
             ) => "function",

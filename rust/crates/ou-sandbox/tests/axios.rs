@@ -596,3 +596,92 @@ async fn a_json_body_is_read_within_the_memory_the_run_has_left() {
     assert_eq!(result.script_error, None, "{result:?}");
     assert_eq!(result.return_value, json!(400_001));
 }
+
+/// Answers with what it was asked, as the Node probe's echo server does.
+#[derive(Debug)]
+struct EchoingRequest;
+
+#[async_trait]
+impl HttpBridge for EchoingRequest {
+    async fn execute(
+        &self,
+        request: HttpBridgeRequest,
+    ) -> Result<HttpBridgeResponse, SandboxError> {
+        let url = Url::parse(&request.url).map_err(|e| SandboxError::HttpError(e.to_string()))?;
+        let path = match url.query() {
+            Some(query) => format!("{}?{query}", url.path()),
+            None => url.path().to_string(),
+        };
+        let headers: serde_json::Map<String, Value> = request
+            .headers
+            .iter()
+            .map(|(name, value)| (name.to_ascii_lowercase(), json!(value)))
+            .collect();
+        let body = request
+            .body
+            .map(|body| String::from_utf8_lossy(&body).into_owned());
+        let echo =
+            json!({ "path": path, "method": request.method, "headers": headers, "body": body });
+        Ok(HttpBridgeResponse {
+            status: 200,
+            status_text: "OK".to_string(),
+            headers: vec![("content-type".to_string(), "application/json".to_string())],
+            body: echo.to_string().into_bytes(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_instance_merges_its_defaults_as_vmrunners_shim_does() {
+    let result = SandboxRunner::new()
+        .run_code(
+            "const base = 'http://example.com';
+             const c = axios.create({ baseURL: base, headers: { 'x-a': '1', 'x-o': 'base' }, params: { p: 'base' } });
+             const r1 = await c.get('/one', { headers: { 'x-b': '2', 'x-o': 'call' } });
+             const r2 = await c.post('/two', { n: 1 });
+             const c2 = c.create({ headers: { 'x-c': '3' } });
+             const r3 = await c2.request({ url: '/three', method: 'put' });
+             const r4 = await c2('/four');
+             const r5 = await axios(base + '/five', { method: 'delete' });
+             const r6 = await axios(base + '/six');
+             const r7 = await c2.delete('/seven', { params: { q: 1 } });
+             let refused; try { axios.create({ headers: { x: () => 1 } }); } catch (e) { refused = [e.name, e.message]; }
+             let inCall; try { await c.get('/x', { transformResponse: [() => 1] }); } catch (e) { inCall = e.message; }
+             return [
+               [r1.data.path, r1.data.method, r1.data.headers['x-a'], r1.data.headers['x-b'], r1.data.headers['x-o']],
+               [r2.data.path, r2.data.method, r2.data.body, r2.data.headers['x-a'], r2.data.headers['x-o']],
+               [r3.data.path, r3.data.method, r3.data.headers['x-a'], r3.data.headers['x-c']],
+               [r4.data.path, r4.data.method, r4.data.headers['x-c']],
+               [r5.data.path, r5.data.method, r5.data.headers['x-a'] === undefined],
+               [r6.data.path, r6.data.method],
+               [r7.data.path, r7.data.method],
+               typeof c, typeof c2.get, c.isAxiosError({ isAxiosError: true }), refused, inCall,
+             ];",
+            SandboxOptions {
+                http_bridge: Some(Arc::new(EchoingRequest)),
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    let found = |path: &str| {
+        format!("Functions are not supported in axios config because of security. Found a function at \"{path}\". Please remove it or replace it with a plain value.")
+    };
+    assert_eq!(
+        result.return_value,
+        json!([
+            ["/one?p=base", "GET", "1", "2", "call"],
+            ["/two?p=base", "POST", "{\"n\":1}", "1", "base"],
+            ["/three?p=base", "PUT", "1", "3"],
+            ["/four?p=base", "GET", "3"],
+            ["/five", "DELETE", true],
+            ["/six", "GET"],
+            ["/seven?q=1", "DELETE"],
+            "function",
+            "function",
+            true,
+            ["Error", found("defaults.headers.x")],
+            found("config.transformResponse[0]"),
+        ]),
+        "{result:?}"
+    );
+}

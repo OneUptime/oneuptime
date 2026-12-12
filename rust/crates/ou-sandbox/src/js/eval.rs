@@ -183,7 +183,7 @@ impl Evaluator {
         EnvFrame::define(
             &env,
             "axios".to_string(),
-            JsValue::Native(NativeHandle::Axios),
+            JsValue::Native(NativeHandle::Axios(None)),
         )?;
         EnvFrame::define(
             &env,
@@ -1338,7 +1338,25 @@ impl Evaluator {
     ) -> Result<JsValue, SandboxError> {
         match func {
             JsValue::Function(func) => self.call_user_fn(func, args, depth + 1).await,
-            JsValue::Native(NativeHandle::Axios) => self.call_axios("request", args).await,
+            // `axios(config)`, or `axios(url, config)`: the config with the url.
+            JsValue::Native(NativeHandle::Axios(defaults)) => {
+                let mut args = args.into_iter();
+                let config = match args.next() {
+                    Some(config @ (JsValue::Object(_) | JsValue::Array(_) | JsValue::Null)) => {
+                        config
+                    }
+                    url => {
+                        let mut config = match args.next() {
+                            Some(JsValue::Object(config)) => config.into_inner(),
+                            _ => BTreeMap::new(),
+                        };
+                        config.insert("url".to_string(), url.unwrap_or(JsValue::Undefined));
+                        JsValue::object(config)
+                    }
+                };
+                self.call_axios(defaults.as_deref(), "request", vec![config])
+                    .await
+            }
             JsValue::Native(NativeHandle::BuiltinFn(name)) => {
                 self.call_builtin_fn(*name, args, depth).await
             }
@@ -1656,7 +1674,9 @@ impl Evaluator {
                 }
                 _ => Err(callee.not_a_function()),
             },
-            NativeHandle::Axios => self.call_axios(method, args).await,
+            NativeHandle::Axios(defaults) => {
+                self.call_axios(defaults.as_deref(), method, args).await
+            }
             NativeHandle::Crypto => match method {
                 // As in VMRunner's shim, nothing is checked until the digest
                 // is made.
@@ -1918,6 +1938,7 @@ impl Evaluator {
 
     async fn call_axios(
         &self,
+        defaults: Option<&JsValue>,
         method_name: &str,
         args: Vec<JsValue>,
     ) -> Result<JsValue, SandboxError> {
@@ -1928,6 +1949,15 @@ impl Evaluator {
                 Some(JsValue::Object(map))
                     if matches!(map.get("isAxiosError"), Some(JsValue::Bool(true)))
             )));
+        }
+        if method_name == "create" {
+            // An instance whose defaults are these merged over this one's.
+            let given = args.first().filter(|given| given.is_truthy());
+            if let Some(path) = given.and_then(|given| given.function_path("defaults")) {
+                return Err(axios::function_refused(&path));
+            }
+            let merged = axios::merge_config(defaults, given);
+            return Ok(JsValue::Native(NativeHandle::Axios(merged.map(Arc::new))));
         }
         let lower_method = method_name.to_ascii_lowercase();
         let valid_methods = [
@@ -1940,7 +1970,7 @@ impl Evaluator {
         }
 
         let has_body_arg = matches!(lower_method.as_str(), "post" | "put" | "patch");
-        let (positional_url, raw_body_val, raw_config_val) = if lower_method == "request" {
+        let (positional_url, raw_body_val, given_config) = if lower_method == "request" {
             (None, None, args.first())
         } else if has_body_arg {
             (
@@ -1951,6 +1981,8 @@ impl Evaluator {
         } else {
             (args.first().map(JsValue::to_js_string), None, args.get(1))
         };
+        let merged_config = axios::merge_config(defaults, given_config);
+        let raw_config_val = merged_config.as_ref();
 
         // VMRunner's shim refuses a function anywhere in the body, then in
         // the config, naming where it found it.
@@ -1958,9 +1990,7 @@ impl Evaluator {
             .and_then(|body| body.function_path("data"))
             .or_else(|| raw_config_val.and_then(|config| config.function_path("config")));
         if let Some(path) = function_at {
-            return Err(SandboxError::HttpError(format!(
-                "Functions are not supported in axios config because of security. Found a function at \"{path}\". Please remove it or replace it with a plain value."
-            )));
+            return Err(axios::function_refused(&path));
         }
 
         let config_json = raw_config_val.and_then(JsValue::to_json);

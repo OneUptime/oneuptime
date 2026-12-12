@@ -290,3 +290,36 @@ pub fn status_error(status: u16, config: JsValue, response: JsValue) -> JsValue 
         response,
     )
 }
+
+/// The config a request made through an axios instance carries, as VMRunner's
+/// shim merges it: the instance's `defaults` with what the call gave over
+/// them, `headers` and `transitional` merged one level down.
+pub fn merge_config(defaults: Option<&JsValue>, given: Option<&JsValue>) -> Option<JsValue> {
+    let given = given.filter(|given| given.is_truthy());
+    let Some(defaults) = defaults else {
+        return given.cloned();
+    };
+    let (JsValue::Object(base), Some(JsValue::Object(over))) = (defaults, given) else {
+        return Some(defaults.clone());
+    };
+    let mut merged = BTreeMap::clone(base);
+    for (key, value) in over.iter() {
+        let value = match (key.as_str(), base.get(key), value) {
+            ("headers" | "transitional", Some(JsValue::Object(under)), JsValue::Object(over)) => {
+                let mut both = BTreeMap::clone(under);
+                both.extend(over.iter().map(|(k, v)| (k.clone(), v.clone())));
+                JsValue::object(both)
+            }
+            _ => value.clone(),
+        };
+        merged.insert(key.clone(), value);
+    }
+    Some(JsValue::object(merged))
+}
+
+/// VMRunner's refusal of a function found at `path` in a request.
+pub fn function_refused(path: &str) -> SandboxError {
+    SandboxError::HttpError(format!(
+        "Functions are not supported in axios config because of security. Found a function at \"{path}\". Please remove it or replace it with a plain value."
+    ))
+}
