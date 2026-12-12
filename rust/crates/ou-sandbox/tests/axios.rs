@@ -823,8 +823,13 @@ impl HttpBridge for EchoingRequest {
         let body = request
             .body
             .map(|body| String::from_utf8_lossy(&body).into_owned());
-        let echo =
-            json!({ "path": path, "method": request.method, "headers": headers, "body": body });
+        let echo = json!({
+            "path": path,
+            "method": request.method,
+            "headers": headers,
+            "body": body,
+            "rejectUnauthorized": request.reject_unauthorized,
+        });
         Ok(HttpBridgeResponse {
             status: 200,
             status_text: "OK".to_string(),
@@ -884,6 +889,52 @@ async fn an_instance_merges_its_defaults_as_vmrunners_shim_does() {
             true,
             ["Error", found("defaults.headers.x")],
             found("config.transformResponse[0]"),
+        ]),
+        "{result:?}"
+    );
+}
+
+/// Only an agent `https.Agent` made (or an object marked as one) says how
+/// TLS is checked, and only `rejectUnauthorized: false` turns checking off.
+/// VMRunner, asked against a server with a self-signed certificate, reached
+/// it only for `agentFalse` and `handMade`.
+#[tokio::test]
+async fn only_an_https_agent_turns_tls_checking_off() {
+    let result = run_with(
+        "const out = [];
+         const agents = [
+           ['none', undefined],
+           ['agentFalse', new https.Agent({ rejectUnauthorized: false })],
+           ['agentEmpty', new https.Agent({})],
+           ['agentNone', new https.Agent()],
+           ['agentZero', new https.Agent({ rejectUnauthorized: 0 })],
+           ['plainFalse', { rejectUnauthorized: false }],
+           ['handMade', { __agentType: '__https_agent__', options: { rejectUnauthorized: false } }],
+           ['httpAgentFalse', new http.Agent({ rejectUnauthorized: false })],
+           ['optionsOnly', { options: { rejectUnauthorized: false } }],
+           ['agentStringFalse', new https.Agent({ rejectUnauthorized: 'false' })],
+         ];
+         for (const [name, httpsAgent] of agents) {
+           const r = await axios.get('https://example.com/', { httpsAgent });
+           out.push([name, r.data.rejectUnauthorized]);
+         }
+         return out;",
+        Arc::new(EchoingRequest),
+    )
+    .await;
+    assert_eq!(
+        result.return_value,
+        json!([
+            ["none", true],
+            ["agentFalse", false],
+            ["agentEmpty", true],
+            ["agentNone", true],
+            ["agentZero", true],
+            ["plainFalse", true],
+            ["handMade", false],
+            ["httpAgentFalse", true],
+            ["optionsOnly", true],
+            ["agentStringFalse", true]
         ]),
         "{result:?}"
     );

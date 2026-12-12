@@ -12,7 +12,7 @@ use ou_http_kit::{
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::net::{IpAddr, Ipv6Addr};
@@ -562,15 +562,14 @@ pub fn validate_and_strip_config(
         }
     }
 
-    if let Some(agent) = map.get("httpsAgent").and_then(Value::as_object) {
-        let opts = agent
-            .get("options")
-            .and_then(Value::as_object)
-            .unwrap_or(agent);
-        if let Some(ru) = opts.get("rejectUnauthorized").and_then(Value::as_bool) {
-            sanitized.reject_unauthorized = ru;
-        }
-    }
+    // As VMHttpBridge reads it: only an agent `https.Agent` made says how TLS
+    // is checked, and only `rejectUnauthorized: false` turns checking off.
+    let agent_options = map
+        .get("httpsAgent")
+        .filter(|agent| agent.get("__agentType") == Some(&json!("__https_agent__")))
+        .and_then(|agent| agent.get("options"));
+    sanitized.reject_unauthorized =
+        agent_options.and_then(|options| options.get("rejectUnauthorized")) != Some(&json!(false));
 
     Ok(sanitized)
 }
