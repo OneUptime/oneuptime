@@ -1103,9 +1103,18 @@ pub fn render_docs_markdown(
         if let Some(level) = in_heading {
             match event {
                 Event::End(TagEnd::Heading(_)) => {
+                    // Markdown.ts renderer.heading: the heading's own Markdown in a
+                    // docs-heading__text span, and a "#" link to its anchor on h2 to h4.
                     let anchor = slugify_heading(&heading_text);
+                    let anchor_link = if (2..=4).contains(&level) {
+                        format!(
+                            "<a class=\"docs-anchor\" href=\"#{anchor}\" aria-hidden=\"true\" tabindex=\"-1\">#</a>"
+                        )
+                    } else {
+                        String::new()
+                    };
                     html_out.push_str(&format!(
-                        "<h{level} id=\"{anchor}\" class=\"docs-heading docs-h{level}\">{heading_inner_html}</h{level}>\n"
+                        "<h{level} id=\"{anchor}\" class=\"docs-heading docs-h{level}\"><span class=\"docs-heading__text\">{heading_inner_html}</span>{anchor_link}</h{level}>\n"
                     ));
                     in_heading = None;
                     heading_text.clear();
@@ -1125,7 +1134,32 @@ pub fn render_docs_markdown(
                     heading_text.push(' ');
                     heading_inner_html.push(' ');
                 }
-                _ => {}
+                // A picture in a heading is left out, as it always was here.
+                Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image) => {}
+                Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }) => {
+                    let localized = localize_docs_href(&dest_url, lang);
+                    pulldown_cmark::html::push_html(
+                        &mut heading_inner_html,
+                        std::iter::once(Event::Start(Tag::Link {
+                            link_type,
+                            dest_url: localized.into(),
+                            title,
+                            id,
+                        })),
+                    );
+                }
+                // Emphasis, strong, struck-out text, links' ends, inline HTML: as drawn.
+                other => {
+                    pulldown_cmark::html::push_html(
+                        &mut heading_inner_html,
+                        std::iter::once(other),
+                    );
+                }
             }
             continue;
         }

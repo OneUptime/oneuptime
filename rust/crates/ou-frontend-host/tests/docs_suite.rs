@@ -617,3 +617,27 @@ async fn translated_headings_answer_english_anchors_only_for_the_same_shape() ->
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_heading_is_drawn_as_the_docs_renderer_draws_it() -> TestResult {
+    // Markdown.ts renderer.heading: the heading's inline Markdown in a
+    // docs-heading__text span, and a "#" link to its anchor on h2 to h4.
+    let html = render(
+        "# Page\n\n## The *real* [guide](/docs/monitor/api-monitor) `code`\n\n##### Small\n",
+        "de",
+        "de",
+    );
+    assert!(
+        html.contains(concat!(
+            r#"<h2 id="the-real-guide-code" class="docs-heading docs-h2"><span class="docs-heading__text">"#,
+            r#"The <em>real</em> <a href="/docs/de/monitor/api-monitor">guide</a> <code>code</code></span>"#,
+            r##"<a class="docs-anchor" href="#the-real-guide-code" aria-hidden="true" tabindex="-1">#</a></h2>"##
+        )),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<h5 id="small" class="docs-heading docs-h5"><span class="docs-heading__text">Small</span></h5>"#),
+        "{html}"
+    );
+    Ok(())
+}
