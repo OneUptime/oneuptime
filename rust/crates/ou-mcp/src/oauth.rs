@@ -708,6 +708,34 @@ fn is_loopback_host(url: &Url) -> bool {
     LOOPBACK_HOSTNAMES.contains(&url.host_str().unwrap_or_default())
 }
 
+/// Whether the redirect URI on a request is one the client registered (`RedirectUri.matches`).
+///
+/// An exact match, with the one exception RFC 8252 section 7.3 requires: a loopback URI matches
+/// on any port, because a native client is given its port when it starts listening. Only the
+/// port is relaxed - scheme, host, path and query still agree, `localhost` does not match
+/// `127.0.0.1`, and the request may not carry credentials or a fragment.
+pub fn redirect_uri_matches(requested: &str, registered: &str) -> bool {
+    if requested == registered {
+        return true;
+    }
+    if !is_printable_ascii(requested) || requested.contains('#') {
+        return false;
+    }
+    let (Ok(requested), Ok(registered)) = (Url::parse(requested), Url::parse(registered)) else {
+        return false;
+    };
+    let is_loopback = |url: &Url| matches!(url.scheme(), "http" | "https") && is_loopback_host(url);
+    let search = |url: &Url| url.query().filter(|q| !q.is_empty()).map(str::to_string);
+    is_loopback(&requested)
+        && is_loopback(&registered)
+        && requested.scheme() == registered.scheme()
+        && requested.host_str() == registered.host_str()
+        && requested.path() == registered.path()
+        && search(&requested) == search(&registered)
+        && requested.username().is_empty()
+        && requested.password().is_none()
+}
+
 /// Validates a redirect URI for registration: the URI itself, or `invalid_redirect_uri`
 /// saying why not.
 pub fn validate_redirect_uri(uri: &str) -> Result<String, OAuthError> {
@@ -1946,7 +1974,7 @@ impl McpOAuthServer {
         if !client
             .redirect_uris
             .iter()
-            .any(|u| u == &params.redirect_uri)
+            .any(|registered| redirect_uri_matches(&params.redirect_uri, registered))
         {
             return Err(OAuthError::new(
                 StatusCode::BAD_REQUEST,

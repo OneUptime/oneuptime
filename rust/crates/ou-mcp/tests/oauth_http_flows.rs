@@ -2066,3 +2066,61 @@ async fn the_resource_indicator_is_compared_as_a_url() -> TestResult {
     assert_eq!(status, StatusCode::OK, "{body}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_loopback_redirect_uri_matches_on_any_port_and_nothing_else_is_relaxed() -> TestResult {
+    let h = harness();
+    let (status, body) = register(
+        &h.app,
+        &json!({
+            "redirect_uris": [
+                "http://127.0.0.1/callback",
+                "http://localhost:8080/cb?app=1",
+                "https://client.example:8443/cb",
+                "cursor://anysphere/callback",
+            ],
+            "token_endpoint_auth_method": "none",
+        })
+        .to_string(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let client = body["client_id"].as_str().ok_or("client_id")?.to_string();
+    let authorize = |redirect_uri: &str| {
+        let oauth = Arc::clone(&h.state.oauth);
+        let params = authorize_params(&client, redirect_uri, None);
+        async move { oauth.start_authorization(params, Utc::now()).await }
+    };
+
+    // A native client learns its port when it starts listening (RFC 8252 section 7.3).
+    for accepted in [
+        "http://127.0.0.1:53682/callback",
+        "http://127.0.0.1/callback",
+        "http://localhost:9999/cb?app=1",
+        "http://localhost/cb?app=1",
+        "https://client.example:8443/cb",
+        "cursor://anysphere/callback",
+    ] {
+        let pending = authorize(accepted).await?;
+        // The code goes where the request said, port and all.
+        assert_eq!(pending.redirect_uri, accepted);
+    }
+    // Only the port is relaxed, and only for loopback.
+    for refused in [
+        "http://localhost:53682/callback",
+        "http://127.0.0.1:53682/other",
+        "http://127.0.0.1:53682/callback?x=1",
+        "https://127.0.0.1:53682/callback",
+        "http://user@127.0.0.1:53682/callback",
+        "http://127.0.0.1:53682/callback#frag",
+        "http://127.0.0.1:5368 2/callback",
+        "http://localhost:9999/cb?app=2",
+        "https://client.example:9443/cb",
+        "cursor://anysphere/other",
+        "127.0.0.1/callback",
+    ] {
+        let err = authorize(refused).await.err().ok_or(refused)?;
+        assert_eq!(err.code, "invalid_redirect_uri", "{refused}");
+    }
+    Ok(())
+}
