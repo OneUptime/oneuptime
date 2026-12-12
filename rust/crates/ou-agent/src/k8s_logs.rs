@@ -7,7 +7,8 @@
 //! - Namespace glob filter (`*` -> `.*`), self-exclusion, `oneuptime.com/pod-logs: "false"`,
 //!   node OS filter, and `service.name` derivation stripping ReplicaSet `-[a-f0-9]{6,10}$`
 //! - Polls each container's log and resumes after the newest line already read (`sinceTime`),
-//!   so every line ships once; failed node lookups and log reads are retried next poll
+//!   so every line ships once; a failed log read is retried next poll, a failed node lookup
+//!   once 30 s have passed
 //! - RFC3339Nano timestamp splitting, 256 KiB line cap, multiline recombination (`^[^\s})\]]`),
 //!   all 19 ordered severity regex readers + OTel 1..24 + `MIN_SEVERITY` filter
 //! - OTLP-HTTP JSON payload builder under scope `"oneuptime.kubernetes-log-tailer"`
@@ -31,12 +32,18 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tracing::warn;
 
 /// Pod annotation opting a pod out of log collection (`"false"` exact match).
 pub const POD_LOGS_OPT_OUT_ANNOTATION: &str = "oneuptime.com/pod-logs";
+
+/// How long a node whose OS could not be read waits before it is asked again
+/// (`NODE_OS_RETRY_MS` in the TypeScript tailer).
+const NODE_OS_RETRY: Duration = Duration::from_secs(30);
+
+const NODE_OS_READ_FAILED: &str = "failed to read node OS; will retry";
 
 /// Minimum hard cap on a single unterminated log line (256 KiB).
 pub const MIN_MAX_LINE_BYTES: usize = 256 * 1024;
@@ -718,6 +725,10 @@ fn map_ptr(v: &Value, ptr: &str) -> BTreeMap<String, String> {
 struct TailState {
     /// Node OS cache enforcing `NODE_OS_INCLUDE`.
     os_filter: NodeOsFilter,
+    /// When each node whose OS could not be read was last asked.
+    node_os_failed_at: HashMap<String, Instant>,
+    /// How long such a node waits before it is asked again.
+    node_os_retry: Duration,
     /// Timestamp (Unix nanos) of the newest line read, per `pod_uid/container`.
     cursors: HashMap<String, i64>,
 }
@@ -726,8 +737,20 @@ impl TailState {
     fn new(node_os_include: &[String]) -> Self {
         Self {
             os_filter: NodeOsFilter::new(node_os_include),
+            node_os_failed_at: HashMap::new(),
+            node_os_retry: NODE_OS_RETRY,
             cursors: HashMap::new(),
         }
+    }
+
+    /// Whether to ask the API for `node_name`'s OS now: its OS is not known, and no
+    /// lookup for it failed within `node_os_retry`.
+    fn node_os_due(&self, node_name: &str) -> bool {
+        self.os_filter.lookup(node_name) == NodeOsVerdict::Unknown
+            && self
+                .node_os_failed_at
+                .get(node_name)
+                .is_none_or(|at| at.elapsed() >= self.node_os_retry)
     }
 }
 
@@ -770,25 +793,24 @@ fn read_bearer_token(path: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Reads a node's `kubernetes.io/os` label (`""` when it has none), or `None` when the
-/// lookup fails, so that a failure is retried instead of cached as a verdict.
+/// Reads a node's `kubernetes.io/os` label (`""` when it has none). A failed lookup is an
+/// error, so that it is retried later instead of cached as a verdict.
 async fn read_node_os(
     k8s_http: &Client,
     api_base: &str,
     bearer: Option<&str>,
     node_name: &str,
-) -> Option<String> {
+) -> reqwest::Result<String> {
     let url = format!("{api_base}/api/v1/nodes/{node_name}");
     let resp = authorized(k8s_http.get(url), bearer)
         .send()
         .await
-        .and_then(Response::error_for_status)
-        .ok()?;
-    let node: Value = resp.json().await.ok()?;
+        .and_then(Response::error_for_status)?;
+    let node: Value = resp.json().await?;
     let os = node
         .pointer("/metadata/labels/kubernetes.io~1os")
         .and_then(Value::as_str);
-    Some(os.unwrap_or_default().to_string())
+    Ok(os.unwrap_or_default().to_string())
 }
 
 /// GETs a container log, or `None` when the request, its status or the body read fails.
@@ -862,11 +884,22 @@ impl K8sLogsCollector {
                 if pod.node_name.is_empty() {
                     continue;
                 }
-                if state.os_filter.lookup(&pod.node_name) == NodeOsVerdict::Unknown {
-                    // Only a successful read is cached; a failed one is retried next poll.
-                    let os = read_node_os(k8s_http, api_base, bearer, &pod.node_name).await;
-                    if let Some(os) = os {
-                        state.os_filter.record_node_os(pod.node_name.clone(), &os);
+                if state.node_os_due(&pod.node_name) {
+                    // A failed read is no verdict, but it holds off further reads for that
+                    // node, rather than one per pod on it every poll.
+                    match read_node_os(k8s_http, api_base, bearer, &pod.node_name).await {
+                        Ok(os) => {
+                            state.node_os_failed_at.remove(&pod.node_name);
+                            state.os_filter.record_node_os(pod.node_name.clone(), &os);
+                        }
+                        Err(err) => {
+                            let (message, node) = (NODE_OS_READ_FAILED, pod.node_name.as_str());
+                            warn!(message, node, error = %err);
+                            let failed_at = Instant::now();
+                            state
+                                .node_os_failed_at
+                                .insert(pod.node_name.clone(), failed_at);
+                        }
                     }
                 }
                 if state.os_filter.lookup(&pod.node_name) != NodeOsVerdict::Allowed {
@@ -1034,6 +1067,7 @@ mod tests {
     use crate::framework::build_http_client;
     use crate::health::HealthState;
     use crate::otlp::{OtlpExporter, OtlpExporterConfig};
+    use crate::test_support::LogCapture;
     use axum::routing::{get, post};
     use axum::Router;
     use flate2::read::GzDecoder;
@@ -1312,16 +1346,64 @@ mod tests {
             );
         let base = format!("http://{}", serve(app).await?);
         let mut state = TailState::new(&["linux".to_string()]);
+        // Ask again as soon as a lookup fails.
+        state.node_os_retry = Duration::ZERO;
         let otlp = || OtlpExporterConfig::new(&base, "k");
         assert_eq!(poll(&base, otlp(), &mut state, &[]).await??, 0);
-        // A 500 or an unreadable body leaves the node unknown, so the next poll asks
-        // again; only a node that really lacks the label is cached (as denied).
+        // A 500 or an unreadable body leaves the node unknown, so it is asked again;
+        // only a node that really lacks the label is cached (as denied).
         assert_eq!(state.os_filter.lookup("flaky"), NodeOsVerdict::Unknown);
         assert_eq!(state.os_filter.lookup("garbage"), NodeOsVerdict::Unknown);
         assert_eq!(state.os_filter.lookup("bare"), NodeOsVerdict::Denied);
         assert_eq!(poll(&base, otlp(), &mut state, &[]).await??, 1);
         assert_eq!(state.os_filter.lookup("flaky"), NodeOsVerdict::Allowed);
         assert_eq!(*flaky_calls.lock(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_node_whose_os_lookup_failed_is_asked_again_only_after_30_seconds() -> TestResult {
+        let logs = LogCapture::start()?;
+        let lookups = Arc::new(Mutex::new(0u32));
+        let counter = lookups.clone();
+        let pods = json!({"items": [pod_json("a", "locked"), pod_json("b", "locked")]});
+        let app = Router::new()
+            .route("/api/v1/pods", get(move || async move { axum::Json(pods) }))
+            .route(
+                "/api/v1/nodes/locked",
+                get(move || {
+                    let counter = counter.clone();
+                    async move {
+                        *counter.lock() += 1;
+                        axum::http::StatusCode::FORBIDDEN
+                    }
+                }),
+            );
+        let base = format!("http://{}", serve(app).await?);
+        let mut state = TailState::new(&["windows".to_string()]);
+        let otlp = || OtlpExporterConfig::new("http://127.0.0.1:1", "k");
+        // Both pods wait on the node, but it is asked once, and not again on the next poll.
+        assert_eq!(poll(&base, otlp(), &mut state, &[]).await??, 0);
+        assert_eq!(*lookups.lock(), 1);
+        assert_eq!(poll(&base, otlp(), &mut state, &[]).await??, 0);
+        assert_eq!(*lookups.lock(), 1);
+        assert_eq!(state.os_filter.lookup("locked"), NodeOsVerdict::Unknown);
+        let text = logs.text()?;
+        assert!(
+            text.contains("failed to read node OS; will retry node=\"locked\"")
+                && text.contains("403 Forbidden"),
+            "{text}"
+        );
+        // Once 30 seconds have passed since the failure, the node is asked again, once.
+        let failed_at = state
+            .node_os_failed_at
+            .get_mut("locked")
+            .ok_or("no failed lookup recorded")?;
+        *failed_at = failed_at
+            .checked_sub(Duration::from_secs(31))
+            .ok_or("the clock started under 31 seconds ago")?;
+        assert_eq!(poll(&base, otlp(), &mut state, &[]).await??, 0);
+        assert_eq!(*lookups.lock(), 2);
         Ok(())
     }
 
