@@ -468,20 +468,7 @@ impl Evaluator {
                 } => {
                     let val = self.eval_expr(target, Arc::clone(&env), depth + 1).await?;
                     let items: Vec<JsValue> = if *is_of {
-                        match val {
-                            JsValue::Array(arr) => arr.into_inner(),
-                            JsValue::String(s) => self.chars_of(&s)?,
-                            JsValue::Bytes(bytes) => {
-                                self.host.memory.ensure_room(
-                                    bytes.len().saturating_mul(size_of::<JsValue>()),
-                                )?;
-                                bytes
-                                    .iter()
-                                    .map(|byte| JsValue::Number(f64::from(*byte)))
-                                    .collect()
-                            }
-                            _ => return Err(not_iterable(target)),
-                        }
+                        self.iterated(val)?.ok_or_else(|| not_iterable(target))?
                     } else {
                         match val {
                             JsValue::Object(map) => {
@@ -723,9 +710,8 @@ impl Evaluator {
                             }
                             ArrayItem::Spread(e) => {
                                 let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
-                                if let JsValue::Array(arr) = v {
-                                    out.edit(|out| out.extend(arr.into_inner()));
-                                }
+                                let items = self.iterated(v)?.ok_or_else(|| not_iterable(e))?;
+                                out.edit(|out| out.extend(items));
                             }
                         }
                         self.host.memory.check()?;
@@ -741,10 +727,24 @@ impl Evaluator {
                                 map.edit(|map| map.insert(k.clone(), v));
                             }
                             ObjEntry::Spread(e) => {
-                                let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
-                                if let JsValue::Object(src) = v {
-                                    map.edit(|map| map.extend(src.into_inner()));
-                                }
+                                // An array or string spreads its elements
+                                // by index; anything else but an object,
+                                // nothing.
+                                let entries: Vec<(String, JsValue)> = match self
+                                    .eval_expr(e, Arc::clone(&env), depth + 1)
+                                    .await?
+                                {
+                                    JsValue::Object(src) => src.into_inner().into_iter().collect(),
+                                    other => match self.iterated(other)? {
+                                        Some(items) => items
+                                            .into_iter()
+                                            .enumerate()
+                                            .map(|(index, item)| (index.to_string(), item))
+                                            .collect(),
+                                        None => Vec::new(),
+                                    },
+                                };
+                                map.edit(|map| map.extend(entries));
                             }
                         }
                         self.host.memory.check()?;
@@ -1249,9 +1249,7 @@ impl Evaluator {
                 }
                 ArrayItem::Spread(e) => {
                     let v = self.eval_expr(e, Arc::clone(&env), depth).await?;
-                    if let JsValue::Array(arr) = v {
-                        out.extend(arr.into_inner());
-                    }
+                    out.extend(self.iterated(v)?.ok_or_else(spread_not_iterable)?);
                 }
             }
         }
@@ -2118,6 +2116,26 @@ impl Evaluator {
 
     /// The characters of `s` as one-character strings, once they fit in the
     /// memory limit: a script can ask for this of a string near the limit.
+    /// The values `for (x of value)` and `...value` go over: an array's
+    /// elements, a string's characters, a buffer's bytes. `None` if `value`
+    /// cannot be iterated.
+    fn iterated(&self, value: JsValue) -> Result<Option<Vec<JsValue>>, SandboxError> {
+        Ok(Some(match value {
+            JsValue::Array(items) => items.into_inner(),
+            JsValue::String(text) => self.chars_of(&text)?,
+            JsValue::Bytes(bytes) => {
+                self.host
+                    .memory
+                    .ensure_room(bytes.len().saturating_mul(size_of::<JsValue>()))?;
+                bytes
+                    .iter()
+                    .map(|byte| JsValue::Number(f64::from(*byte)))
+                    .collect()
+            }
+            _ => return Ok(None),
+        }))
+    }
+
     fn chars_of(&self, s: &str) -> Result<Vec<JsValue>, SandboxError> {
         self.ensure_room_for_strings(s.len(), s.chars().count())?;
         Ok(s.chars().map(|c| JsValue::string(c.to_string())).collect())
@@ -2628,6 +2646,14 @@ fn array_index(key: &JsValue) -> Option<usize> {
             .filter(|index| index.to_string() == text.as_str()),
         _ => None,
     }
+}
+
+/// V8's TypeError for spreading what cannot be iterated into a call.
+fn spread_not_iterable() -> SandboxError {
+    SandboxError::RuntimeError(
+        "TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function"
+            .to_string(),
+    )
 }
 
 /// The TypeError for calling what is not a function, named as V8 names it.

@@ -74,3 +74,28 @@ async fn operators_convert_their_operands_as_javascript_does() {
         assert_eq!(result.script_error.as_deref(), Some(message), "{code}");
     }
 }
+
+#[tokio::test]
+async fn spread_goes_over_what_for_of_goes_over() {
+    let result = run("const f = (a, b, c) => [a, b, c];
+         return [f(...[1, 2], 3), f(...'ab'), Math.max(...[1, 5, 3]), [...'ab'], [...[1, 2], 3],
+                 [...Buffer.from('A')], {...{a: 1}, b: 2}, {...[1, 2]}, {...'ab'}, {...null}, {...5}];")
+    .await;
+    assert_eq!(result.script_error, None);
+    assert_eq!(
+        result.return_value,
+        json!([[1, 2, 3], ["a", "b", null], 5, ["a", "b"], [1, 2, 3], [65],
+               {"a": 1, "b": 2}, {"0": 1, "1": 2}, {"0": "a", "1": "b"}, {}, {}])
+    );
+    for (code, message) in [
+        ("return [...5];", "5 is not iterable"),
+        ("const o = {a: 1}; return [...o];", "o is not iterable"),
+        (
+            "const f = (x) => x; return f(...5);",
+            "Spread syntax requires ...iterable[Symbol.iterator] to be a function",
+        ),
+    ] {
+        let result = run(code).await;
+        assert_eq!(result.script_error.as_deref(), Some(message), "{code}");
+    }
+}
