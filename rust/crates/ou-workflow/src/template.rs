@@ -99,6 +99,16 @@ impl EmptyValueOptions {
     }
 }
 
+/// A JSON, Query or Select argument whose text does not read as JSON: why,
+/// and the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableJsonArgument {
+    /// What the JSON reader said.
+    pub reason: String,
+    /// The text, once its placeholders were filled in.
+    pub text: String,
+}
+
 /// Single-pass non-recursive template interpolation engine.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TemplateEngine;
@@ -164,22 +174,24 @@ impl TemplateEngine {
     /// A step's argument as `getComponentArguments` resolves it:
     /// [`TemplateEngine::replace_value_in_place`], then, for a JSON, Query or
     /// Select argument (`is_json_arg`) that came out as text, that text read
-    /// as JSON.
-    ///
-    /// Where that text does not read as JSON, Node fails the run ("Invalid
-    /// JSON provided for argument ..."); the engine has no such error yet,
-    /// so the text is given as it is.
+    /// as JSON. Text that does not read as JSON is refused with why, as
+    /// Node's `JSON.parse` refuses it and fails the run; a value Node skips
+    /// as empty (`!argument`) is never read, and is given as it is.
     pub fn render_value(
         storage: &Map<String, Value>,
         value: &Value,
         is_json_arg: bool,
         empty_values: Option<&mut EmptyValueOptions>,
-    ) -> Value {
+    ) -> Result<Value, UnreadableJsonArgument> {
+        let is_read = is_json_arg && js::is_truthy(value);
         match Self::replace_value_in_place(storage, value, is_json_arg, empty_values) {
-            Value::String(text) if is_json_arg => {
-                serde_json::from_str(&text).unwrap_or(Value::String(text))
+            Value::String(text) if is_read => {
+                serde_json::from_str(&text).map_err(|err| UnreadableJsonArgument {
+                    reason: err.to_string(),
+                    text,
+                })
             }
-            other => other,
+            other => Ok(other),
         }
     }
 
@@ -1604,7 +1616,8 @@ mod tests {
             // list as indented JSON text.
             TemplateEngine::render_value(&data, &json!("{{a.c}}"), false, Some(&mut empty)),
             TemplateEngine::render_value(&data, &json!(" {{list[0].tags}} "), false, None),
-        ];
+        ]
+        .map(|value| value.unwrap_or_default());
         assert_eq!(
             resolved,
             [
@@ -1815,15 +1828,36 @@ mod tests {
             .map(|value| TemplateEngine::replace_value_in_place(&data, &value, false, None));
         assert_eq!(resolved, values);
         // A JSON argument that came out as text is read as JSON; a value it
-        // named is as it is. Text that is not JSON stays text here, where
-        // Node fails the run (see `render_value`).
+        // named is as it is. Text that is not JSON is refused, with the
+        // text it came to; an empty argument is never read.
         let arguments = [
             json!("[1, {{a.b}}]"),
             json!("not {{a.b}}"),
             json!("{{a.b}}"),
+            json!("{{a.empty}}"),
+            json!(""),
+            json!(false),
         ]
-        .map(|value| TemplateEngine::render_value(&data, &value, true, None));
-        assert_eq!(arguments, [json!([1, 5]), json!("not 5"), json!(5)]);
+        .map(|value| {
+            TemplateEngine::render_value(&data, &value, true, None).map_err(|unreadable| {
+                let read_as_json: Result<Value, _> = serde_json::from_str(&unreadable.text);
+                (
+                    unreadable.text,
+                    read_as_json.err().map(|err| err.to_string()) == Some(unreadable.reason),
+                )
+            })
+        });
+        assert_eq!(
+            arguments,
+            [
+                Ok(json!([1, 5])),
+                Err(("not 5".to_string(), true)),
+                Ok(json!(5)),
+                Err((String::new(), true)),
+                Ok(json!("")),
+                Ok(json!(false)),
+            ]
+        );
     }
 
     #[test]

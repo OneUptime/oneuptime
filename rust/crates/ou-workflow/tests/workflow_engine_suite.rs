@@ -1545,3 +1545,77 @@ async fn a_trigger_whose_read_runs_out_of_time_ends_the_run_as_timed_out() -> Te
     assert!(log.logs.contains("Step 't' failed: "));
     Ok(())
 }
+
+/// A JSON argument whose text does not read as JSON stops the run before its
+/// step starts, as Node's `getComponentArguments` stops it: the trace ends on
+/// that step, failed, and a sensitive argument's text is never said.
+#[tokio::test]
+async fn an_argument_that_is_not_json_stops_the_run_before_its_step() -> TestResult {
+    let text = "{{local.components.t.returnValues.text}}";
+    let (engine, _) = engine_with(vec![
+        workflow(
+            "plain",
+            vec![
+                node("t", "manual", json!({})),
+                node("m", "merge-json", json!({ "json1": text, "json2": "{}" })),
+                node("after", "log", json!({ "value": "after" })),
+            ],
+            vec![edge("t", "out", "m"), edge("m", "success", "after")],
+        ),
+        workflow(
+            "sensitive",
+            vec![
+                node("t", "manual", json!({})),
+                node(
+                    "ai",
+                    "ai-generate-text",
+                    json!({ "prompt": "p", "context": text }),
+                ),
+            ],
+            vec![edge("t", "out", "ai")],
+        ),
+    ]);
+    let failed_step = |log: &WorkflowLogRecord| {
+        log.step_trace.last().map(|entry| {
+            (
+                entry.node_id.clone(),
+                entry.status.clone(),
+                entry.execute_port.clone(),
+                entry.arguments.clone(),
+                entry.error_message.clone().unwrap_or_default(),
+            )
+        })
+    };
+
+    let mut run = request("plain");
+    run.data = json!({ "text": "not json" });
+    let log = engine.execute(run).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Error);
+    assert_eq!(steps(&log), ["t", "m"]);
+    let (node_id, status, port, arguments, message) = failed_step(&log).ok_or("no trace")?;
+    assert_eq!(
+        (node_id.as_str(), status.as_str(), port.as_str(), arguments),
+        ("m", "Error", "", json!({}))
+    );
+    assert!(
+        message.starts_with("Invalid JSON provided for argument json1. JSON parse error: ")
+            && message.ends_with(". JSON: not json"),
+        "{message}"
+    );
+    assert!(log.logs.contains(&message));
+
+    let mut run = request("sensitive");
+    run.data = json!({ "text": "token {" });
+    let log = engine.execute(run).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Error);
+    let (node_id, _, _, _, message) = failed_step(&log).ok_or("no trace")?;
+    assert_eq!(
+        (node_id.as_str(), message.as_str()),
+        (
+            "ai",
+            "Invalid JSON provided for sensitive argument context. The value has been redacted."
+        )
+    );
+    assert!(log.logs.ends_with(&message));
+    Ok(())
+}

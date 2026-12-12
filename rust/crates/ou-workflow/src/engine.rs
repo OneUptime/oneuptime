@@ -28,7 +28,7 @@ use crate::redaction::{
 };
 use crate::template::{
     refresh_referenced_oauth_variables, EmptyValueOptions, OAuth2TokenRefresher, StorageMap,
-    TemplateEngine,
+    TemplateEngine, UnreadableJsonArgument,
 };
 use crate::types::{
     ExecuteWorkflowRequest, ResumeState, UnhandledStepFailure, WorkflowDefinition, WorkflowError,
@@ -883,15 +883,49 @@ impl WorkflowEngine {
             let storage_obj = storage.to_json_object();
             let mut resolved_args = Map::new();
             let mut empty_opts = EmptyValueOptions::default();
+            let mut unreadable_argument = None;
             for (arg_id, raw_val) in configured_args {
                 let is_json_arg = desc.json_argument_ids.iter().any(|id| id == arg_id);
-                let interpolated = TemplateEngine::render_value(
+                match TemplateEngine::render_value(
                     &storage_obj,
                     raw_val,
                     is_json_arg,
                     Some(&mut empty_opts),
-                );
-                resolved_args.insert(arg_id.clone(), interpolated);
+                ) {
+                    Ok(interpolated) => {
+                        resolved_args.insert(arg_id.clone(), interpolated);
+                    }
+                    Err(unreadable) => {
+                        let is_sensitive =
+                            desc.sensitive_argument_ids.iter().any(|id| id == arg_id);
+                        unreadable_argument = Some(unreadable_argument_message(
+                            arg_id,
+                            is_sensitive,
+                            &unreadable,
+                        ));
+                        break;
+                    }
+                }
+            }
+            // An argument that cannot be read stops the run before its step
+            // starts; the trace ends on that step, which failed (Node's
+            // getComponentArguments and the recordStep before its rethrow).
+            if let Some(message) = unreadable_argument {
+                let all_redaction_texts = combine_redaction_texts(&secrets, &sensitive_values);
+                step_trace.push(WorkflowStepTraceEntry {
+                    node_id: node.id.clone(),
+                    component_id: node.component_id.clone(),
+                    status: "Error".to_string(),
+                    execute_port: String::new(),
+                    arguments: json!({}),
+                    return_values: json!({}),
+                    warnings: Vec::new(),
+                    error_message: Some(redact_secrets_from_string(&message, &all_redaction_texts)),
+                    finished_at: Utc::now(),
+                });
+                raw_logs.push(message);
+                final_status = WorkflowStatus::Error;
+                break;
             }
             // A trigger's values are handed to it as they came, over its own
             // arguments: they are never read as templates (as in Node).
@@ -1323,6 +1357,24 @@ fn timed_out_lines(timeout_ms: u64) -> [String; 2] {
         format!("Workflow execution time was more than {timeout_ms}ms and workflow timed-out."),
         "Workflow Timed out.".to_string(),
     ]
+}
+
+/// Why a JSON, Query or Select argument stopped the run, in Node's words: a
+/// sensitive one without its text.
+fn unreadable_argument_message(
+    arg_id: &str,
+    is_sensitive: bool,
+    unreadable: &UnreadableJsonArgument,
+) -> String {
+    if is_sensitive {
+        return format!(
+            "Invalid JSON provided for sensitive argument {arg_id}. The value has been redacted."
+        );
+    }
+    format!(
+        "Invalid JSON provided for argument {arg_id}. JSON parse error: {}. JSON: {}",
+        unreadable.reason, unreadable.text
+    )
 }
 
 /// Node's refusal of a step whose component it does not have.
