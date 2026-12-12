@@ -13,8 +13,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-/// Runtime configuration for `ou-domain-core`.
-#[derive(Debug, Clone)]
+/// Runtime configuration for `ou-domain-core`. Its `Debug` output leaves the
+/// secrets out, so a configuration (or the state holding one) written to a
+/// log by mistake never puts them there.
+#[derive(Clone)]
 pub struct CoreDomainConfig {
     /// Encryption secret used to derive keyed HMAC digests (verification codes, API keys, etc.).
     pub encryption_secret: String,
@@ -42,6 +44,39 @@ pub struct CoreDomainConfig {
     pub server_version: String,
     /// Master admin global 2FA requirement toggle.
     pub require_two_factor_for_master_admins: bool,
+}
+
+impl std::fmt::Debug for CoreDomainConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const REDACTED: &str = "<redacted>";
+        f.debug_struct("CoreDomainConfig")
+            .field("encryption_secret", &REDACTED)
+            .field(
+                "github_webhook_secret",
+                &self.github_webhook_secret.as_ref().map(|_| REDACTED),
+            )
+            .field("ip_whitelist_csv", &self.ip_whitelist_csv)
+            .field("status_page_cname_record", &self.status_page_cname_record)
+            .field("dashboard_cname_record", &self.dashboard_cname_record)
+            .field("form_cname_record", &self.form_cname_record)
+            .field(
+                "verification_code_expiry_minutes",
+                &self.verification_code_expiry_minutes,
+            )
+            .field("verification_max_attempts", &self.verification_max_attempts)
+            .field(
+                "verification_resend_cooldown_seconds",
+                &self.verification_resend_cooldown_seconds,
+            )
+            .field("active_monitor_limit", &self.active_monitor_limit)
+            .field("billing_enabled", &self.billing_enabled)
+            .field("server_version", &self.server_version)
+            .field(
+                "require_two_factor_for_master_admins",
+                &self.require_two_factor_for_master_admins,
+            )
+            .finish()
+    }
 }
 
 impl Default for CoreDomainConfig {

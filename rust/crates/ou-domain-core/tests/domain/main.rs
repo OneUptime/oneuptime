@@ -8,6 +8,7 @@ mod files_settings;
 mod monitors_probes;
 mod network_inventory;
 mod projects;
+mod store;
 mod support;
 mod users_accounts;
 mod users_methods;
