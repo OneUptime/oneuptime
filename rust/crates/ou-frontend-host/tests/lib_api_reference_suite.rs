@@ -11,6 +11,7 @@ use axum::Router;
 use flate2::read::GzDecoder;
 use http_body_util::BodyExt;
 use ou_config::EnvSource;
+use ou_frontend_host::api_reference::pascal_case_to_dashes;
 use ou_frontend_host::api_reference::REFERENCE_DATA_TYPES;
 use ou_frontend_host::api_reference::{
     generate_model_code_examples, ApiReferenceEngine, ReferenceCatalog, ReferenceColumnDoc,
@@ -1467,4 +1468,36 @@ async fn data_types_are_data_types_ts_own() -> TestResult {
         .contains("<h1>Domain</h1>\n<p>Database resource `Domain` served at `/api/domain`.</p>"));
     assert_eq!(engine.render_page_html("en", "json").await, None);
     Ok(())
+}
+
+/// Text.pascalCaseToDashes, as Node gives it: a dash before every capital, a dash for every
+/// space, one dash taken off each end, then lower case and JavaScript's trim.
+#[test]
+fn names_are_dashed_as_text_pascal_case_to_dashes_dashes_them() {
+    for (word, dashed) in [
+        ("Monitor", "monitor"),
+        ("StatusPageDomain", "status-page-domain"),
+        ("IncidentStateTimeline", "incident-state-timeline"),
+        ("APIKey", "a-p-i-key"),
+        ("OAuth2Client", "o-auth2-client"),
+        ("Foo Bar", "foo--bar"),
+        ("foo bar", "foo-bar"),
+        ("A B", "a--b"),
+        ("--x", "-x"),
+        ("x--", "x-"),
+        ("Monitor ", "monitor"),
+        (" Monitor", "-monitor"),
+        ("\u{c9}Cole", "\u{e9}-cole"),
+        ("\u{c9}a", "\u{e9}a"),
+        ("aB C", "a-b--c"),
+        ("On-Call Duty", "on--call--duty"),
+        ("already-dashed", "already-dashed"),
+        ("", ""),
+        ("-", ""),
+        ("--", ""),
+        ("\tTab", "-tab"),
+        ("Big  Gap", "big---gap"),
+    ] {
+        assert_eq!(pascal_case_to_dashes(word), dashed, "{word:?}");
+    }
 }

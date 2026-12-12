@@ -75,22 +75,22 @@ pub const STATIC_GUIDE_PAGES: &[(&str, &str)] = &[
 /// Self-hosted-only static guide slug (omitted when `is_billing_enabled = true`).
 pub const MASTER_ADMIN_GUIDE_PAGE: (&str, &str) = ("master-admin-apis", "Master Admin APIs");
 
-/// Converts PascalCase table names to dash-separated API doc slugs (parity with `Text.pascalCaseToDashes`).
+/// A table's name as its page's path, as `Text.pascalCaseToDashes` gives it: a dash before
+/// every capital (A to Z) and a dash for every space, then the first dash at either end turned
+/// into a space, lower case, and JavaScript's trim ("StatusPageDomain" is
+/// "status-page-domain", "APIKey" is "a-p-i-key").
 pub fn pascal_case_to_dashes(word: &str) -> String {
-    let mut out = String::with_capacity(word.len() + 8);
+    let mut dashed = String::with_capacity(word.len() + 8);
     for ch in word.chars() {
         if ch.is_ascii_uppercase() {
-            if !out.is_empty() && !out.ends_with('-') {
-                out.push('-');
-            }
-            out.push(ch.to_ascii_lowercase());
-        } else if ch == ' ' {
-            out.push('-');
-        } else {
-            out.push(ch);
+            dashed.push('-');
         }
+        dashed.push(if ch == ' ' { '-' } else { ch });
     }
-    out.trim_matches('-').to_string()
+    // A dash turned into a space at an end is one the trim takes off.
+    let dashed = dashed.strip_prefix('-').unwrap_or(&dashed);
+    let dashed = dashed.strip_suffix('-').unwrap_or(dashed);
+    dashed.to_lowercase().trim_matches(is_js_space).to_string()
 }
 
 /// Returns `true` if a table name is a MasterAdmin-only API doc model.
