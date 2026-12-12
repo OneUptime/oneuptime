@@ -508,17 +508,39 @@ impl Parser {
         }
 
         // Parenthesized params arrow: `(a, b = 1) => ...`
-        if matches!(self.peek(), TokenKind::LParen) {
-            if let Ok(params) = self.parse_params() {
-                if self.eat(&TokenKind::Arrow) {
-                    let body = self.parse_arrow_body()?;
-                    return Ok(Some(Expr::Function { params, body }));
-                }
-            }
+        if matches!(self.peek(), TokenKind::LParen) && self.paren_opens_arrow_params() {
+            let params = self.parse_params()?;
+            self.expect(&TokenKind::Arrow)?;
+            let body = self.parse_arrow_body()?;
+            return Ok(Some(Expr::Function { params, body }));
         }
 
         self.pos = saved;
         Ok(None)
+    }
+
+    /// Whether the `(` at the cursor opens an arrow function's parameters:
+    /// whether `=>` follows its matching `)`. Decided by scanning the tokens,
+    /// never by parsing the parameters and backtracking when no `=>` follows:
+    /// that parsed every `(a = (a = ...))` level twice, so time doubled with
+    /// each level, before the script's deadline had even started.
+    fn paren_opens_arrow_params(&self) -> bool {
+        let mut depth = 0usize;
+        let mut offset = 0usize;
+        loop {
+            match self.peek_at(offset) {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return matches!(self.peek_at(offset + 1), TokenKind::Arrow);
+                    }
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            offset += 1;
+        }
     }
 
     fn parse_arrow_body(&mut self) -> Result<Vec<Stmt>, SandboxError> {

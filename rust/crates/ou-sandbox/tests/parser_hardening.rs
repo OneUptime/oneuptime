@@ -4,6 +4,9 @@
 
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use serde_json::json;
+use std::error::Error;
+use std::sync::mpsc;
+use std::time::Duration;
 
 async fn run(code: &str) -> SandboxResult {
     SandboxRunner::new()
@@ -102,4 +105,58 @@ async fn ordinary_nesting_still_parses_and_runs() {
 
     let templates = format!("return {}7{};", "`${".repeat(20), "}`".repeat(20));
     assert_eq!(run(&templates).await.return_value, json!("7"));
+}
+
+/// Runs `code` on a thread of its own and waits at most `limit` for it, so a
+/// parser that never finishes fails the test instead of hanging it.
+fn run_within(code: String, limit: Duration) -> Result<SandboxResult, Box<dyn Error>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            let result =
+                runtime.block_on(SandboxRunner::new().run_code(&code, SandboxOptions::default()));
+            let _ = tx.send(result);
+        }
+    });
+    Ok(rx.recv_timeout(limit)?)
+}
+
+#[test]
+fn nested_parentheses_are_parsed_in_linear_time() -> Result<(), Box<dyn Error>> {
+    // Each `(a = ...)` level used to be parsed once as arrow parameters and
+    // again as an expression: 2^40 steps here, for ever in practice.
+    let code = format!("let a; return {}1{};", "(a = ".repeat(40), ")".repeat(40));
+    let result = run_within(code, Duration::from_secs(30))?;
+    assert_eq!(result.script_error, None);
+    assert_eq!(result.return_value, json!(1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn arrow_functions_are_still_told_from_parenthesised_expressions() {
+    let result = run(r#"
+        const withDefaults = (a = (1), b = [2, (3)], c = { d: (4) }) => a + b[1] + c.d;
+        const asyncArrow = async (x) => x * 2;
+        const grouped = (1 + 2) * (3);
+        const called = ((x) => x + 1)(1);
+        return [withDefaults(), await asyncArrow(4), grouped, called];
+        "#)
+    .await;
+    assert_eq!(result.script_error, None);
+    assert_eq!(result.return_value, json!([8, 8, 9, 2]));
+
+    // Arrow parameters must be names, as in JavaScript.
+    let bad = run("const f = (1) => 2;").await;
+    assert!(bad
+        .script_error
+        .as_deref()
+        .is_some_and(|e| e.starts_with("SyntaxError: Expected identifier")));
+    let unclosed = run("const f = (a, b").await;
+    assert!(unclosed
+        .script_error
+        .as_deref()
+        .is_some_and(|e| e.starts_with("SyntaxError")));
 }
