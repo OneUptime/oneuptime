@@ -1,0 +1,21 @@
+[package]
+name = "ou-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+ou-config.workspace = true
+ou-crypto.workspace = true
+ou-schema-ir.workspace = true
+regex-automata.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true

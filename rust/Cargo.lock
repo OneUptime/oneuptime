@@ -2877,6 +2877,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-setup"
+version = "18.7.0"
+dependencies = [
+ "chrono",
+ "ou-config",
+ "ou-crypto",
+ "ou-schema-ir",
+ "regex-automata",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ou-telemetry"
 version = "18.7.0"
 dependencies = [
