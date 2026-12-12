@@ -1576,26 +1576,63 @@ pub struct PlannedWorkspaceAction {
     pub matched_rule_ids: Vec<String>,
 }
 
+/// A text as Node's `Number(text)` reads it, `None` where that is `NaN`, so that the two
+/// compare as numbers exactly where `doesConditionMatch` does: a blank text is 0,
+/// `Infinity` is a number, and so are `0x`, `0o` and `0b` integers.
+fn js_number(text: &str) -> Option<f64> {
+    // JavaScript's white space and line ends: Unicode's, less U+0085 and with U+FEFF.
+    let trimmed =
+        text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
+    if trimmed.is_empty() {
+        return Some(0.0);
+    }
+    for (prefix, radix) in [
+        ("0x", 16),
+        ("0X", 16),
+        ("0o", 8),
+        ("0O", 8),
+        ("0b", 2),
+        ("0B", 2),
+    ] {
+        if let Some(digits) = trimmed.strip_prefix(prefix) {
+            if digits.is_empty() {
+                return None;
+            }
+            return digits.chars().try_fold(0.0, |number: f64, digit| {
+                digit
+                    .to_digit(radix)
+                    .map(|d| number * f64::from(radix) + f64::from(d))
+            });
+        }
+    }
+    let unsigned = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    if unsigned == "Infinity" {
+        return Some(if trimmed.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+    // Rust also reads `inf`, `infinity` and `NaN` in any case, which Node does not.
+    if !unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    trimmed.parse().ok()
+}
+
 /// Evaluate a single condition matching OneUptime's `doesConditionMatch` semantics.
 pub fn does_condition_match(
     record_values: &[String],
     condition: ConditionType,
     filter_values: &[String],
 ) -> bool {
-    let parse_f64 = |s: &str| -> Option<f64> {
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        trimmed.parse::<f64>().ok().filter(|n| n.is_finite())
-    };
-
+    // Two numbers compare as numbers; anything else as text.
     let compare_pair = |val: &str,
                         fval: &str,
                         by_num: fn(f64, f64) -> bool,
                         by_str: fn(&str, &str) -> bool|
      -> bool {
-        if let (Some(a), Some(b)) = (parse_f64(val), parse_f64(fval)) {
+        if let (Some(a), Some(b)) = (js_number(val), js_number(fval)) {
             by_num(a, b)
         } else {
             by_str(val, fval)
@@ -1620,7 +1657,7 @@ pub fn does_condition_match(
     };
 
     match condition {
-        ConditionType::EqualTo => every_pair(|a, b| (a - b).abs() == 0.0, |a, b| a == b),
+        ConditionType::EqualTo => every_pair(|a, b| a == b, |a, b| a == b),
         ConditionType::NotEqualTo => {
             if record_values.is_empty() {
                 return true;
