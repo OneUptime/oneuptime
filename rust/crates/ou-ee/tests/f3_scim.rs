@@ -317,3 +317,160 @@ async fn a_lapsed_license_issues_no_access_token() -> TestResult {
     }
     Ok(())
 }
+
+fn scim_get(uri: &str, bearer: &str) -> Result<Request<Body>, http::Error> {
+    Request::builder()
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .body(Body::empty())
+}
+
+fn scim_send(
+    method: Method,
+    uri: &str,
+    bearer: &str,
+    body: &Value,
+) -> Result<Request<Body>, http::Error> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .header(header::CONTENT_TYPE, "application/scim+json")
+        .body(Body::from(body.to_string()))
+}
+
+fn user_names(list: &Value) -> Vec<String> {
+    let mut names: Vec<String> = list["Resources"]
+        .as_array()
+        .map(|users| {
+            users
+                .iter()
+                .filter_map(|u| u["userName"].as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+fn encode_query(filter: &str) -> String {
+    url::form_urlencoded::byte_serialize(filter.as_bytes()).collect()
+}
+
+/// Node (`listProjectScimUsers`, `getStatusPageUserNameFilter`): a project's
+/// users are filtered by userName, externalId and id, a status page's by one
+/// userName equality. Any other filter is an invalid filter, never "every
+/// user": an identity provider looking up a user it has not created yet must
+/// get none, or it would update somebody else.
+#[tokio::test]
+async fn user_lists_answer_only_the_filters_oneuptime_keeps() -> TestResult {
+    let conn = connection("project-a", "bearer-a", "client-a", "secret-a");
+    let page = connection("project-a", "bearer-a", "client-pa", "secret-pa");
+    let (id, page_id) = (conn.id, page.id);
+    let state = state_with(trial_license(), vec![conn], vec![page]);
+    let identity = build_scim_identity_router(state);
+    let users = format!("/scim/v2/{id}/Users");
+    let page_users = format!("/status-page-scim/v2/{page_id}/Users");
+    let mut alice_id = String::new();
+    for (uri, name) in [
+        (&users, "alice@acme.com"),
+        (&users, "bob@acme.com"),
+        (&page_users, "alice@acme.com"),
+    ] {
+        let (status, _, body) = send(
+            &identity,
+            scim_send(Method::POST, uri, "bearer-a", &json!({ "userName": name }))?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CREATED);
+        if uri == &users && name.starts_with("alice") {
+            alice_id = body["id"].as_str().ok_or("id")?.to_string();
+        }
+    }
+
+    let filtered = |base: &str, filter: &str| format!("{base}?filter={}", encode_query(filter));
+    for (filter, expected) in [
+        (
+            r#"userName eq "ALICE@acme.com""#.to_string(),
+            vec!["alice@acme.com"],
+        ),
+        (
+            format!(r#"id eq "{}""#, alice_id.to_uppercase()),
+            vec!["alice@acme.com"],
+        ),
+        (r#"externalId eq "entra-123""#.to_string(), vec![]),
+        (
+            format!(r#"userName eq "bob@acme.com" and id eq "{alice_id}""#),
+            vec![],
+        ),
+        (r#"userName eq 42"#.to_string(), vec![]),
+        (String::new(), vec!["alice@acme.com", "bob@acme.com"]),
+    ] {
+        let (status, _, body) =
+            send(&identity, scim_get(&filtered(&users, &filter), "bearer-a")?).await?;
+        assert_eq!(status, StatusCode::OK, "{filter}");
+        assert_eq!(user_names(&body), expected, "{filter}");
+        assert_eq!(body["totalResults"], json!(expected.len()), "{filter}");
+    }
+
+    let invalid = |detail: &str| {
+        json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+            "status": "400",
+            "scimType": "invalidFilter",
+            "detail": detail,
+        })
+    };
+    let project_only = invalid("OneUptime filters users by userName, externalId and id.");
+    for filter in [
+        r#"displayName eq "Alice""#,
+        r#"emails[value eq "alice@acme.com"]"#,
+        r#"active eq true"#,
+        r#"userName[value eq "alice@acme.com"]"#,
+        r#"userName eq "alice@acme.com" and name.givenName eq "Alice""#,
+    ] {
+        let (status, _, body) =
+            send(&identity, scim_get(&filtered(&users, filter), "bearer-a")?).await?;
+        assert_eq!(
+            (status, body),
+            (StatusCode::BAD_REQUEST, project_only.clone()),
+            "{filter}"
+        );
+    }
+    // A filter of nothing but spaces is no filter at all: invalid.
+    let (status, _, body) =
+        send(&identity, scim_get(&filtered(&users, "   "), "bearer-a")?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["scimType"], json!("invalidFilter"));
+
+    let (status, _, body) = send(
+        &identity,
+        scim_get(
+            &filtered(&page_users, r#"userName eq "Alice@Acme.com""#),
+            "bearer-a",
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(user_names(&body), vec!["alice@acme.com"]);
+    let page_only = invalid(
+        r#"A status page's private users are filtered by userName only, as in userName eq "someone@example.com"."#,
+    );
+    for filter in [
+        format!(r#"id eq "{alice_id}""#),
+        r#"userName eq "alice@acme.com" and userName eq "alice@acme.com""#.to_string(),
+        r#"externalId eq "entra-123""#.to_string(),
+    ] {
+        let (status, _, body) = send(
+            &identity,
+            scim_get(&filtered(&page_users, &filter), "bearer-a")?,
+        )
+        .await?;
+        assert_eq!(
+            (status, body),
+            (StatusCode::BAD_REQUEST, page_only.clone()),
+            "{filter}"
+        );
+    }
+    Ok(())
+}

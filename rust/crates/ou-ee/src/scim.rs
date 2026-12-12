@@ -1016,34 +1016,28 @@ async fn list_users_inner(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let terms = match filter {
-        Some(f) => match parse_scim_filter(f) {
-            Ok(t) => t,
-            Err(_) => {
-                return scim_error_response(
-                    StatusCode::BAD_REQUEST,
-                    Some("invalidFilter"),
-                    "Invalid SCIM filter expression",
-                );
-            }
-        },
+    // An empty `filter=` is no filter, as in Node; one of nothing but spaces
+    // parses to no equality at all, which Node refuses as an empty filter.
+    let terms = match filter.filter(|f| !f.is_empty()).map(parse_scim_filter) {
+        Some(Ok(t)) if !t.is_empty() => t,
+        Some(_) => {
+            return scim_error_response(
+                StatusCode::BAD_REQUEST,
+                Some("invalidFilter"),
+                "Invalid SCIM filter expression",
+            );
+        }
         None => Vec::new(),
     };
+    if let Some(detail) = unanswered_user_filter(&terms, is_status_page) {
+        return scim_error_response(StatusCode::BAD_REQUEST, Some("invalidFilter"), detail);
+    }
     let users_guard = state.users.read();
     let list: Vec<serde_json::Value> = users_guard
         .get(&conn.id)
         .into_iter()
         .flat_map(|m| m.values())
-        .filter(|u| {
-            terms.iter().all(|t| match t.attribute.as_str() {
-                "username" | "emails" => t
-                    .value
-                    .as_str()
-                    .is_some_and(|v| v.eq_ignore_ascii_case(&u.user_name)),
-                "active" => t.value.as_bool() == Some(u.active),
-                _ => true,
-            })
-        })
+        .filter(|u| terms.iter().all(|t| user_meets(u, t)))
         .map(user_to_scim_json)
         .collect();
     scim_json_response(
@@ -1054,6 +1048,49 @@ async fn list_users_inner(
             "Resources": list
         }),
     )
+}
+
+/// Why a user list refuses `terms`, or `None` when it answers them. Node
+/// filters a project's users by `userName`, `externalId` and `id`
+/// (`USER_FILTER_ATTRIBUTES`) and a status page's by one `userName` equality
+/// (`getStatusPageUserNameFilter`). Any other filter is invalid, never "every
+/// user": an identity provider looking up a user it has not created yet must
+/// get none, or it goes on to update somebody else.
+fn unanswered_user_filter(terms: &[ScimFilterTerm], is_status_page: bool) -> Option<&'static str> {
+    let plain = |term: &ScimFilterTerm, attribute: &str| {
+        term.sub_attribute.is_none() && term.attribute == attribute
+    };
+    if is_status_page {
+        let answered = match terms {
+            [] => true,
+            [only] => plain(only, "username"),
+            _ => false,
+        };
+        return (!answered).then_some(
+            r#"A status page's private users are filtered by userName only, as in userName eq "someone@example.com"."#,
+        );
+    }
+    let answered = terms
+        .iter()
+        .all(|t| ["username", "externalid", "id"].iter().any(|a| plain(t, a)));
+    (!answered).then_some("OneUptime filters users by userName, externalId and id.")
+}
+
+/// Whether `user` meets one answered equality (`matchesUserFilter`): the text
+/// compared is a string as written, or a number or boolean as JSON writes it.
+/// The users kept here have no external id, so an `externalId` equality, the
+/// one attribute left, matches none of them.
+fn user_meets(user: &ScimUserRecord, term: &ScimFilterTerm) -> bool {
+    let text = term
+        .value
+        .as_str()
+        .map_or_else(|| term.value.to_string(), ToString::to_string)
+        .to_lowercase();
+    match term.attribute.as_str() {
+        "username" => user.user_name.to_lowercase() == text,
+        "id" => user.id.to_lowercase() == text,
+        _ => false,
+    }
 }
 
 async fn project_scim_create_user(
