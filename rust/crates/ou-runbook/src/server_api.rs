@@ -1125,31 +1125,20 @@ async fn handle_reset_webhook_secret(
 // Runner Ingress (`/runner-ingest/*` & legacy `/runbook-agent-ingest/*`)
 // ============================================================================
 
-fn extract_agent_credentials(
+/// A credential a request presents, as Node's ingress middlewares read it:
+/// the body's field when the body names one (`body[field] ?? header`), else
+/// the header; only a non-empty string is a credential.
+fn presented_credential(
     headers: &HeaderMap,
     body: &Value,
-) -> (Option<String>, Option<String>) {
-    let id = body
-        .get("agentId")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            headers
-                .get("x-agent-id")
-                .and_then(|v| v.to_str().ok())
-                .map(ToOwned::to_owned)
-        });
-    let key = body
-        .get("agentKey")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            headers
-                .get("x-agent-key")
-                .and_then(|v| v.to_str().ok())
-                .map(ToOwned::to_owned)
-        });
-    (id, key)
+    field: &str,
+    header_name: &str,
+) -> Option<String> {
+    let presented = match body.get(field) {
+        Some(value) if !value.is_null() => value.as_str(),
+        _ => headers.get(header_name).and_then(|v| v.to_str().ok()),
+    };
+    presented.filter(|s| !s.is_empty()).map(ToOwned::to_owned)
 }
 
 fn record_legacy_agent_if_needed(
@@ -1167,79 +1156,98 @@ fn record_legacy_agent_if_needed(
     }
 }
 
-/// Shared UUID + constant-time key + `WrongComponentKeyLimit` authentication helper.
-fn verify_component_credentials<T>(
-    state: &RunbookServerState,
-    prefix: &str,
-    headers: &HeaderMap,
-    body: &Value,
-    lookup: impl FnOnce(Uuid) -> Option<(String, T)>,
-) -> Result<T, Response> {
-    let now = Utc::now();
-    let ip = extract_client_ip(headers);
-    let (raw_id, raw_key) = extract_agent_credentials(headers, body);
-    let bucket = format!("{prefix}:{ip}:{}", raw_id.as_deref().unwrap_or("missing"));
-    if let Some(retry_after) = state.key_lockout.check_locked(&bucket, now) {
-        return Err(json_error_with_retry_after(
-            StatusCode::TOO_MANY_REQUESTS,
-            json!({ "message": "Too many invalid credentials. Try again later." }),
-            retry_after,
-        ));
-    }
+/// What a caller locked out for its wrong keys is told (Node's
+/// `WRONG_AGENT_KEYS_MESSAGE`, WrongComponentKeyLimit.ts).
+const WRONG_AGENT_KEYS_MESSAGE: &str = "This address has sent too many different wrong keys for this Runner, so its requests for this Runner are refused for now. Wait for the time in the Retry-After header, then send the key the Runner has in OneUptime.";
 
-    let Some(id) = raw_id.and_then(|s| Uuid::parse_str(&s).ok()) else {
-        return Err(json_error(
-            StatusCode::UNAUTHORIZED,
-            "Invalid or missing agentId UUID.",
-        ));
-    };
-    let Some(key) = raw_key.filter(|k| !k.is_empty()) else {
-        return Err(json_error(StatusCode::UNAUTHORIZED, "Missing agentKey."));
-    };
-
-    let found = lookup(id);
-    let expected = found.as_ref().map(|(k, _)| k.as_str()).unwrap_or("");
-    if !timing_safe_equal(&key, expected) || found.is_none() {
-        if let Some(retry_after) = state.key_lockout.record_failure(
-            &bucket,
-            state.security.wrong_key_max_attempts,
-            state.security.wrong_key_lockout_secs,
-            now,
-        ) {
-            return Err(json_error_with_retry_after(
-                StatusCode::TOO_MANY_REQUESTS,
-                json!({ "message": "Too many invalid credentials. Locked out." }),
-                retry_after,
-            ));
-        }
-        return Err(json_error(
-            StatusCode::UNAUTHORIZED,
-            "Invalid agentId or agentKey.",
-        ));
-    }
-
-    state.key_lockout.record_success(&bucket);
-    found
-        .map(|(_, rec)| rec)
-        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Invalid credentials."))
+fn wrong_agent_keys_refusal(retry_after_secs: u64) -> Response {
+    json_error_with_retry_after(
+        StatusCode::TOO_MANY_REQUESTS,
+        json!({ "message": WRONG_AGENT_KEYS_MESSAGE }),
+        retry_after_secs,
+    )
 }
 
+/// Node's `RunnerAuthorization.isAuthorizedAgent`: the Runner's id and key,
+/// each refused with a 400 that says what was wrong, and a caller that sent
+/// too many wrong keys for one Runner refused before its key is looked at
+/// (`WrongComponentKeyLimit`). An id no Runner has lets nothing in, so it is
+/// never counted.
 fn authenticate_runner(
     state: &RunbookServerState,
     headers: &HeaderMap,
     body: &Value,
     is_legacy: bool,
 ) -> Result<RegisteredRunner, Response> {
-    let (raw_id, _) = extract_agent_credentials(headers, body);
+    let raw_id = presented_credential(headers, body, "agentId", "x-agent-id");
     record_legacy_agent_if_needed(state, is_legacy, raw_id.as_deref());
-    verify_component_credentials(state, "runner", headers, body, |id| {
-        state
-            .runners
-            .read()
-            .get(&id)
-            .cloned()
-            .map(|r| (r.key.clone(), r))
-    })
+    let key = presented_credential(headers, body, "agentKey", "x-agent-key");
+    let (Some(raw_id), Some(key)) = (raw_id, key) else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "agentId or agentKey is missing",
+        ));
+    };
+    let Ok(id) = Uuid::parse_str(&raw_id) else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "agentId is not a valid identifier",
+        ));
+    };
+
+    let now = Utc::now();
+    let bucket = format!("runner:{}:{id}", extract_client_ip(headers));
+    if let Some(retry_after) = state.key_lockout.check_locked(&bucket, now) {
+        return Err(wrong_agent_keys_refusal(retry_after));
+    }
+    let found = state.runners.read().get(&id).cloned();
+    match found {
+        Some(runner) if timing_safe_equal(&key, &runner.key) => {
+            state.key_lockout.record_success(&bucket);
+            Ok(runner)
+        }
+        Some(_) => match state.key_lockout.record_failure(
+            &bucket,
+            state.security.wrong_key_max_attempts,
+            state.security.wrong_key_lockout_secs,
+            now,
+        ) {
+            Some(retry_after) => Err(wrong_agent_keys_refusal(retry_after)),
+            None => Err(invalid_runner_credentials()),
+        },
+        None => Err(invalid_runner_credentials()),
+    }
+}
+
+fn invalid_runner_credentials() -> Response {
+    json_error(StatusCode::BAD_REQUEST, "Invalid agentId or agentKey")
+}
+
+/// Node's `KubernetesAiAgentAuthorization` / `ResourceAiAgentAuthorization`:
+/// every failure is a 401 (the agent registers again on it), a missing pair
+/// saying so and anything else `invalid_message`. An agent's key is never
+/// counted: it holds a fresh random key, and a wrong one is answered alike
+/// however often it comes.
+fn authenticate_ai_agent<T>(
+    headers: &HeaderMap,
+    body: &Value,
+    invalid_message: &str,
+    lookup: impl FnOnce(Uuid) -> Option<(String, T)>,
+) -> Result<T, Response> {
+    let id = presented_credential(headers, body, "agentId", "x-agent-id");
+    let key = presented_credential(headers, body, "agentKey", "x-agent-key");
+    let (Some(id), Some(key)) = (id, key) else {
+        return Err(json_error(
+            StatusCode::UNAUTHORIZED,
+            "agentId and agentKey are required.",
+        ));
+    };
+    Uuid::parse_str(&id)
+        .ok()
+        .and_then(lookup)
+        .filter(|(expected, _)| timing_safe_equal(&key, expected))
+        .map(|(_, agent)| agent)
+        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, invalid_message))
 }
 
 fn job_heartbeat_response(
@@ -1769,14 +1777,19 @@ fn authenticate_k8s_ai_agent(
     headers: &HeaderMap,
     body: &Value,
 ) -> Result<RegisteredKubernetesAiAgent, Response> {
-    verify_component_credentials(state, "k8sai", headers, body, |id| {
-        state
-            .k8s_ai_agents
-            .read()
-            .get(&id)
-            .cloned()
-            .map(|a| (a.key.clone(), a))
-    })
+    authenticate_ai_agent(
+        headers,
+        body,
+        "This Kubernetes AI agent's id or key is not valid (the agent may have been reset or registered again). Register again.",
+        |id| {
+            state
+                .k8s_ai_agents
+                .read()
+                .get(&id)
+                .cloned()
+                .map(|a| (a.key.clone(), a))
+        },
+    )
 }
 
 async fn handle_k8s_ai_register(
@@ -1947,14 +1960,19 @@ fn authenticate_resource_ai_agent(
     headers: &HeaderMap,
     body: &Value,
 ) -> Result<RegisteredResourceAiAgent, Response> {
-    verify_component_credentials(state, "resai", headers, body, |id| {
-        state
-            .resource_ai_agents
-            .read()
-            .get(&id)
-            .cloned()
-            .map(|a| (a.key.clone(), a))
-    })
+    authenticate_ai_agent(
+        headers,
+        body,
+        "This resource AI agent's id or key is not valid (the agent may have been reset or registered again). Register again.",
+        |id| {
+            state
+                .resource_ai_agents
+                .read()
+                .get(&id)
+                .cloned()
+                .map(|a| (a.key.clone(), a))
+        },
+    )
 }
 
 async fn handle_resource_ai_register(

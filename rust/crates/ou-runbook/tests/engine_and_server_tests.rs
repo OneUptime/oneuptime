@@ -912,7 +912,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         )
         .await?;
         if attempt == 0 {
-            assert_eq!(st, StatusCode::UNAUTHORIZED);
+            assert_eq!(st, StatusCode::BAD_REQUEST);
         } else {
             assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
             assert!(hdrs.contains_key(header::RETRY_AFTER));
@@ -2006,7 +2006,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         assert!(body["job"].is_null());
     }
 
-    // Runner missing/bad credentials -> 401
+    // Runner missing/bad credentials -> 400
     assert_eq!(
         send_req(
             &app,
@@ -2017,7 +2017,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         )
         .await?
         .0,
-        StatusCode::UNAUTHORIZED
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         send_req(
@@ -2029,7 +2029,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         )
         .await?
         .0,
-        StatusCode::UNAUTHORIZED
+        StatusCode::BAD_REQUEST
     );
     // Global runner asking ONLY for AiRemediation -> empty allowed_origins -> `{ job: null }`
     let (st_empty, _, empty_body) = send_req(
