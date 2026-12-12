@@ -51,6 +51,8 @@ const COLUMN_NAMERS: Record<string, string> = {
     "the migration that added the column",
   "packages/App/FeatureSet/Workers/DataMigrations/AddIsSubscriptionConfirmedToSubscribers.ts":
     "a data migration that ran once, when the column came, and marked every subscriber of then confirmed: a confirmed subscription's code confirms nothing, and every link it could carry is long past its day",
+  "packages/SDK/src/generated/DatabaseModels/StatusPageSubscriber.ts":
+    "the SDK's interface and descriptor of the model, which `oneuptime generate ts-sdk` writes from ou-schema-ir: they declare the column as the model does, secret and server-owned, and look nothing up by it",
 };
 
 interface ColumnUse {

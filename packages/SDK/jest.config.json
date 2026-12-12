@@ -1,0 +1,38 @@
+{
+  "preset": "ts-jest",
+  "testEnvironment": "node",
+  "roots": [
+    "<rootDir>/Tests"
+  ],
+  "testMatch": [
+    "**/*.test.ts"
+  ],
+  "modulePathIgnorePatterns": [
+    "<rootDir>/build/"
+  ],
+  "collectCoverageFrom": [
+    "<rootDir>/src/runtime/**/*.ts",
+    "<rootDir>/src/index.ts"
+  ],
+  "coverageReporters": [
+    "text",
+    "lcov"
+  ],
+  "coverageThreshold": {
+    "global": {
+      "statements": 100,
+      "branches": 100,
+      "functions": 100,
+      "lines": 100
+    }
+  },
+  "testTimeout": 60000,
+  "transform": {
+    "^.+\\.ts$": [
+      "ts-jest",
+      {
+        "tsconfig": "<rootDir>/Tests/tsconfig.json"
+      }
+    ]
+  }
+}

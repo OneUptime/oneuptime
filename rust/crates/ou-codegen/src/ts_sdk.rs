@@ -1,7 +1,8 @@
 //! The `@oneuptime/sdk` TypeScript generator (`oneuptime generate ts-sdk`).
 //!
-//! For every Postgres model (`PG_TABLES`) and ClickHouse model (`CH_TABLES`) in ou-schema-ir it
-//! writes `src/generated/<DatabaseModels|AnalyticsModels>/<Model>.ts`, holding
+//! For every Postgres model (`PG_TABLES`) and every ClickHouse model of Common's AnalyticsModels
+//! registry (`CH_TABLES` with `is_exported`) in ou-schema-ir it writes
+//! `src/generated/<DatabaseModels|AnalyticsModels>/<Model>.ts`, holding
 //!
 //! - `interface <Model>`: the record as the API sends and receives it, every field optional (a
 //!   read returns the fields it selected) and `| null` where the column can hold null;
@@ -12,6 +13,12 @@
 //! and `src/generated/Index.ts`, which exports them all and lists every descriptor. The output
 //! depends on nothing but ou-schema-ir (not the release version), so it changes only when a
 //! model does.
+//!
+//! A ClickHouse model kept out of the registry (`Models/AnalyticsModels/Index.ts`) is kept out of
+//! the SDK too: the API, MCP, CLI, OpenAPI and live-update generators read only the registry, and
+//! the models left out of it - the Security Events vaults, whose tables only their own modules may
+//! name (SecurityUserVaultGuard, SecurityAddressVaultGuard) - have no API to call. Every Postgres
+//! model in ou-schema-ir is one of Common's registry (`AllModelTypes`).
 
 use crate::files::GeneratedFiles;
 use ou_schema_ir::{ChTableDescriptor, PgTableDescriptor, CH_TABLES, PG_TABLES};
@@ -100,6 +107,121 @@ const RESERVED_TYPE_NAMES: &[&str] = &[
     "while",
     "with",
     "yield",
+];
+
+/// Every name the SDK's `src/index.ts` exports besides the models' own: the hand-written runtime's
+/// (`src/runtime/*.ts`, which `Tests/RuntimeExports.test.ts` in the package keeps this list in step
+/// with) and the generated index's. A model whose names would be one of these is exported as
+/// `<Name>Model`, as one with a reserved name is.
+pub const RUNTIME_EXPORTS: &[&str] = &[
+    "ANALYTICS_MODEL_DESCRIPTORS",
+    "AnalyticsColumnDescriptor",
+    "AnalyticsModelDescriptor",
+    "AnyAnalyticsModelDescriptor",
+    "AnyDatabaseModelDescriptor",
+    "AnyModelDescriptor",
+    "ClientOptions",
+    "ColumnAccess",
+    "ColumnQuery",
+    "ComparisonFilter",
+    "ComparisonFilterType",
+    "CountOptions",
+    "DATABASE_MODEL_DESCRIPTORS",
+    "DEFAULT_LIMIT",
+    "DatabaseColumnDescriptor",
+    "DatabaseModelDescriptor",
+    "FILTER_GROUPS_QUERY_KEY",
+    "FILTER_TYPES",
+    "FetchFunction",
+    "FetchRequest",
+    "FetchResponse",
+    "FieldFilter",
+    "FieldShape",
+    "FieldTsTypeName",
+    "Filter",
+    "FilterGroupsFilter",
+    "GroupBy",
+    "GroupMatch",
+    "GroupsFilter",
+    "InBetweenFilter",
+    "JOIN_ANSWER_TIMEOUT_IN_MS",
+    "JSONArray",
+    "JSONObject",
+    "JSONPrimitive",
+    "JSONValue",
+    "JoinResult",
+    "LinkedToFilter",
+    "ListFilter",
+    "ListOptions",
+    "ListResult",
+    "ListenOutcome",
+    "ModelClient",
+    "ModelEvent",
+    "ModelEventRequest",
+    "ModelEventType",
+    "ModelRegistry",
+    "MultiSearchFilter",
+    "NullFilter",
+    "OneUptimeApiError",
+    "OneUptimeClient",
+    "OneUptimeSdkError",
+    "OwnedByFilter",
+    "OwnedByMatch",
+    "PatternFilter",
+    "PermissionList",
+    "Purpose",
+    "Query",
+    "QueryOperators",
+    "REALTIME_SOCKET_PATH",
+    "RawRequest",
+    "ReadOptions",
+    "RealtimeClient",
+    "RealtimeClientOptions",
+    "RealtimeConnectionOptions",
+    "RealtimeEventName",
+    "RealtimeSocket",
+    "RelatedRecord",
+    "RelatedSelect",
+    "RelationDescriptor",
+    "RelationShape",
+    "RequestOptions",
+    "Select",
+    "SessionEvent",
+    "SessionEventName",
+    "SocketFactory",
+    "Sort",
+    "SortOrder",
+    "TEXT_FILTER_TYPES",
+    "TableAccess",
+    "TextFilter",
+    "TsTypeName",
+    "TsTypeNameOf",
+    "TsTypes",
+    "WatchlistFilter",
+    "WireType",
+    "WorkflowEvents",
+    "WriteOptions",
+    "createModelRegistry",
+    "decodeBytes",
+    "decodeDate",
+    "decodeField",
+    "decodeNumber",
+    "decodeRecord",
+    "decodeText",
+    "decodeWireValue",
+    "encodeBuffer",
+    "encodeDateTime",
+    "encodeHashedString",
+    "encodeObjectId",
+    "encodeQuery",
+    "encodeRecord",
+    "encodeValue",
+    "getModelRoomId",
+    "getProjectUsageRoomId",
+    "getRecordRoomId",
+    "isPlainObject",
+    "setOwn",
+    "wireTypeOf",
 ];
 
 /// Why the SDK could not be generated.
@@ -360,17 +482,15 @@ pub struct AnalyticsColumnSpec {
     pub key: String,
     /// Common's analytics `TableColumnType` value (`"DateTime64"`, `"Map(String, String)"`, ...).
     pub column_type: String,
-    /// The ClickHouse type (`LowCardinality(Nullable(String))`, ...).
+    /// The ClickHouse type (`LowCardinality(Nullable(String))`, ...), which says whether the
+    /// column can hold null. (Only that is read from it: ou-schema-ir records the arrays, maps
+    /// and big numbers as `String`.)
     pub clickhouse_type: String,
     /// Whether an insert must set it.
     pub required: bool,
     /// Whether it holds the project.
     pub is_tenant_id: bool,
-    /// Whether it is `LowCardinality`.
-    pub is_low_cardinality: bool,
-    /// The column codec (a JSON document, as ou-schema-ir holds it).
-    pub codec: Option<String>,
-    /// The column's default expression.
+    /// The expression ClickHouse fills it with when an insert leaves it out.
     pub default_expression: Option<String>,
 }
 
@@ -385,29 +505,22 @@ pub struct AnalyticsModelSpec {
     pub singular_name: String,
     /// Records, in words.
     pub plural_name: String,
-    /// The table engine (`MergeTree`, ...).
-    pub table_engine: String,
     /// The CRUD path under `/api` (`/logs`), if the model has an API.
     pub crud_api_path: Option<String>,
-    /// The partition key expression.
-    pub partition_key: String,
     /// The primary key columns.
     pub primary_keys: Vec<String>,
-    /// The sort key columns.
+    /// The sort key columns (a list sorted by them is read in storage order).
     pub sort_keys: Vec<String>,
-    /// The sharding key expression.
-    pub sharding_key: Option<String>,
     /// The column lists are sorted by by default.
     pub default_sort_column: String,
-    /// The TTL expression.
-    pub ttl_expression: Option<String>,
     /// `@EnableDocumentation`.
     pub enable_documentation: bool,
     /// `@EnableMCP`.
     pub enable_mcp: bool,
     /// `@IsOperationalResource`.
     pub is_operational_resource: bool,
-    /// Whether the model's data is exported.
+    /// Whether the model is in Common's AnalyticsModels registry (`Models/AnalyticsModels/Index.ts`):
+    /// the SDK describes only those.
     pub is_exported: bool,
     /// The columns, in order.
     pub columns: Vec<AnalyticsColumnSpec>,
@@ -421,14 +534,10 @@ impl AnalyticsModelSpec {
             table_name: table.table_name.to_string(),
             singular_name: table.singular_name.to_string(),
             plural_name: table.plural_name.to_string(),
-            table_engine: table.table_engine.to_string(),
             crud_api_path: table.crud_api_path.map(str::to_string),
-            partition_key: table.partition_key.to_string(),
             primary_keys: table.primary_keys().iter().map(|s| s.to_string()).collect(),
             sort_keys: table.sort_keys().iter().map(|s| s.to_string()).collect(),
-            sharding_key: table.sharding_key.map(str::to_string),
             default_sort_column: table.default_sort_column.to_string(),
-            ttl_expression: table.ttl_expression.map(str::to_string),
             enable_documentation: table.enable_documentation,
             enable_mcp: table.enable_mcp,
             is_operational_resource: table.is_operational_resource,
@@ -442,8 +551,6 @@ impl AnalyticsModelSpec {
                     clickhouse_type: col.clickhouse_type.to_string(),
                     required: col.required,
                     is_tenant_id: col.is_tenant_id,
-                    is_low_cardinality: col.is_low_cardinality,
-                    codec: col.codec.map(str::to_string),
                     default_expression: col.default_expression.map(str::to_string),
                 })
                 .collect(),
@@ -697,11 +804,20 @@ struct ModelNames {
 
 impl ModelNames {
     fn new(class_name: &str, folder: &'static str) -> Self {
-        Self {
+        let mut names = Self {
             class_name: class_name.to_string(),
             type_name: type_identifier(class_name),
             folder,
+        };
+        // `src/index.ts` exports the runtime's names and every model's from the same place.
+        while names
+            .exports()
+            .iter()
+            .any(|name| RUNTIME_EXPORTS.contains(&name.as_str()))
+        {
+            names.type_name.push_str("Model");
         }
+        names
     }
 
     fn descriptor(&self) -> String {
@@ -902,13 +1018,13 @@ fn render_database_model(
     render_union(
         &mut out,
         &names.column(),
-        &format!("The columns of a {}, by name.", names.type_name),
+        &format!("The names of {}'s columns.", names.type_name),
         &columns,
     );
     render_union(
         &mut out,
         &names.relation(),
-        &format!("The relations of a {}, by name.", names.type_name),
+        &format!("The names of {}'s relations.", names.type_name),
         &relations,
     );
 
@@ -1009,9 +1125,11 @@ fn render_database_model(
 
 fn database_column_literal(column: &DatabaseColumnSpec, table: &TableAccessSpec) -> String {
     let column_type = column.column_type.as_deref().unwrap_or(&column.sql_type);
+    let ts = pg_ts_type(column.column_type.as_deref(), &column.sql_type);
     let mut parts = vec![
         format!("type: {}", string_literal(column_type)),
         format!("sqlType: {}", string_literal(&column.sql_type)),
+        format!("tsType: {}", string_literal(ts.as_typescript())),
     ];
     for (key, set) in [
         ("nullable", column.nullable),
@@ -1125,7 +1243,7 @@ fn render_analytics_model(model: &AnalyticsModelSpec, names: &ModelNames) -> Str
     render_union(
         &mut out,
         &names.column(),
-        &format!("The columns of a {}, by name.", names.type_name),
+        &format!("The names of {}'s columns.", names.type_name),
         &columns,
     );
 
@@ -1136,7 +1254,7 @@ fn render_analytics_model(model: &AnalyticsModelSpec, names: &ModelNames) -> Str
         .map(|c| c.key.as_str());
     let _ = write!(
         out,
-        "/** How the `{}` table is stored and read. */\nexport const {}: AnalyticsModelDescriptor<\n  {},\n  {}\n> = {{\n",
+        "/** How the `{}` table is read. */\nexport const {}: AnalyticsModelDescriptor<\n  {},\n  {}\n> = {{\n",
         comment_text(&model.table_name),
         names.descriptor(),
         names.type_name,
@@ -1150,14 +1268,10 @@ fn render_analytics_model(model: &AnalyticsModelSpec, names: &ModelNames) -> Str
         ("pluralName", Some(model.plural_name.as_str())),
         ("crudApiPath", model.crud_api_path.as_deref()),
         ("tenantColumn", tenant_column),
-        ("tableEngine", Some(model.table_engine.as_str())),
-        ("partitionKey", Some(model.partition_key.as_str())),
-        ("shardingKey", model.sharding_key.as_deref()),
         (
             "defaultSortColumn",
             Some(model.default_sort_column.as_str()),
         ),
-        ("ttlExpression", model.ttl_expression.as_deref()),
     ] {
         let _ = writeln!(out, "  {key}: {},", optional_literal(value));
     }
@@ -1167,7 +1281,6 @@ fn render_analytics_model(model: &AnalyticsModelSpec, names: &ModelNames) -> Str
         ("enableDocumentation", model.enable_documentation),
         ("enableMcp", model.enable_mcp),
         ("isOperationalResource", model.is_operational_resource),
-        ("isExported", model.is_exported),
     ] {
         let _ = writeln!(out, "  {key}: {value},");
     }
@@ -1188,22 +1301,18 @@ fn analytics_column_literal(column: &AnalyticsColumnSpec) -> String {
     let mut parts = vec![
         format!("type: {}", string_literal(&column.column_type)),
         format!(
-            "clickhouseType: {}",
-            string_literal(&column.clickhouse_type)
+            "tsType: {}",
+            string_literal(ch_ts_type(&column.column_type).as_typescript())
         ),
     ];
     for (key, set) in [
         ("nullable", ch_is_nullable(&column.clickhouse_type)),
         ("required", column.required),
         ("tenantId", column.is_tenant_id),
-        ("lowCardinality", column.is_low_cardinality),
     ] {
         if set {
             parts.push(format!("{key}: true"));
         }
-    }
-    if let Some(codec) = column.codec.as_deref() {
-        parts.push(format!("codec: {}", string_literal(codec)));
     }
     if let Some(default_expression) = column.default_expression.as_deref() {
         parts.push(format!(
@@ -1243,11 +1352,13 @@ fn render_index(database: &[ModelNames], analytics: &[ModelNames]) -> String {
 }
 
 /// Generates the SDK's `src/generated` tree (paths relative to the SDK package) from model
-/// specifications. `src/generated` is owned: a file in it the models no longer produce is stale.
+/// specifications: every Postgres model, and the ClickHouse models of the registry
+/// (`is_exported`). `src/generated` is owned: a file in it the models no longer produce is stale.
 pub fn generate_ts_sdk(
     database: &[DatabaseModelSpec],
     analytics: &[AnalyticsModelSpec],
 ) -> Result<GeneratedFiles, TsSdkError> {
+    let analytics: Vec<&AnalyticsModelSpec> = analytics.iter().filter(|m| m.is_exported).collect();
     let database_names: Vec<ModelNames> = database
         .iter()
         .map(|m| ModelNames::new(&m.class_name, DATABASE_MODELS_DIRECTORY))
@@ -1605,15 +1716,12 @@ mod tests {
             table_name: "LogItemV3".to_string(),
             singular_name: "Log".to_string(),
             plural_name: "Logs".to_string(),
-            table_engine: "MergeTree".to_string(),
             crud_api_path: Some("/logs".to_string()),
-            partition_key: "toYYYYMM(time)".to_string(),
             primary_keys: vec!["projectId".to_string()],
             sort_keys: vec!["projectId".to_string(), "time".to_string()],
-            sharding_key: None,
             default_sort_column: "time".to_string(),
-            ttl_expression: Some("toDateTime(time) + INTERVAL 15 DAY".to_string()),
             enable_documentation: true,
+            is_exported: true,
             columns: vec![
                 AnalyticsColumnSpec {
                     key: "projectId".to_string(),
@@ -1627,8 +1735,6 @@ mod tests {
                     key: "severity text".to_string(),
                     column_type: "Text".to_string(),
                     clickhouse_type: "LowCardinality(Nullable(String))".to_string(),
-                    is_low_cardinality: true,
-                    codec: Some("{\"codec\":\"ZSTD\",\"level\":1}".to_string()),
                     default_expression: Some("'info'".to_string()),
                     ..AnalyticsColumnSpec::default()
                 },
@@ -1678,9 +1784,9 @@ mod tests {
             "const TABLE_CREATE: PermissionList = [\"ProjectOwner\", \"ProjectAdmin\"];"
         ));
         assert!(plan.contains("const TABLE_DELETE: PermissionList = [];"));
-        assert!(plan.contains("    \"odd-name\": { type: \"Text\", sqlType: \"varchar\", length: 100, access: { create: TABLE_CREATE, read: [\"Viewer\"] } },"));
+        assert!(plan.contains("    \"odd-name\": { type: \"Text\", sqlType: \"varchar\", tsType: \"string\", length: 100, access: { create: TABLE_CREATE, read: [\"Viewer\"] } },"));
         // A length that is no number is left out.
-        assert!(plan.contains("    settings: { type: \"jsonb\", sqlType: \"jsonb\", nullable: true, required: true, primary: true, unique: true, computed: true, encrypted: true, hashed: true, secret: true, shownOnce: true, serverOwned: \"always\", relationColumn: \"settingsId\" },"));
+        assert!(plan.contains("    settings: { type: \"jsonb\", sqlType: \"jsonb\", tsType: \"JSONValue\", nullable: true, required: true, primary: true, unique: true, computed: true, encrypted: true, hashed: true, secret: true, shownOnce: true, serverOwned: \"always\", relationColumn: \"settingsId\" },"));
         assert!(plan.contains("    parent: { type: \"many-to-one\", target: \"Reseller \\\"Plan\\\"\", joinColumn: \"parentId\", nullable: true, onDelete: \"CASCADE\" },"));
         assert!(plan.contains("    elsewhere: { type: \"many-to-many\", target: \"NotAModel\", joinTable: \"PlanElsewhere\" },"));
         assert!(plan.contains(
@@ -1701,10 +1807,13 @@ mod tests {
         assert!(log.contains("  \"severity text\"?: string | null;\n"));
         assert!(log.contains("  attributes?: JSONObject;\n"));
         assert!(log.contains("  tenantColumn: \"projectId\",\n"));
-        assert!(log.contains("  shardingKey: null,\n"));
-        assert!(log.contains("  ttlExpression: \"toDateTime(time) + INTERVAL 15 DAY\",\n"));
-        assert!(log.contains("    \"severity text\": { type: \"Text\", clickhouseType: \"LowCardinality(Nullable(String))\", nullable: true, lowCardinality: true, codec: \"{\\\"codec\\\":\\\"ZSTD\\\",\\\"level\\\":1}\", defaultExpression: \"'info'\" },"));
-        assert!(log.contains("    projectId: { type: \"Object ID\", clickhouseType: \"String\", required: true, tenantId: true },"));
+        assert!(log.contains("  defaultSortColumn: \"time\",\n"));
+        assert!(log
+            .contains("  primaryKeys: [\"projectId\"],\n  sortKeys: [\"projectId\", \"time\"],\n"));
+        assert!(log.contains("    \"severity text\": { type: \"Text\", tsType: \"string\", nullable: true, defaultExpression: \"'info'\" },"));
+        assert!(
+            log.contains("    projectId: { type: \"Object ID\", tsType: \"string\", required: true, tenantId: true },")
+        );
 
         let index = files.get_text("src/generated/Index.ts").ok_or("Index.ts")?;
         assert!(index
@@ -1718,6 +1827,7 @@ mod tests {
             &[],
             &[AnalyticsModelSpec {
                 class_name: "Bare".to_string(),
+                is_exported: true,
                 ..AnalyticsModelSpec::default()
             }],
         )?;
@@ -1756,6 +1866,7 @@ mod tests {
             &[named("Probe")],
             &[AnalyticsModelSpec {
                 class_name: "probe".to_string(),
+                is_exported: true,
                 ..AnalyticsModelSpec::default()
             }],
         );
@@ -1797,12 +1908,104 @@ mod tests {
     }
 
     #[test]
+    fn models_named_like_the_runtime_are_exported_with_model_appended() -> TestResult {
+        let named = |class_name: &str| DatabaseModelSpec {
+            class_name: class_name.to_string(),
+            table_name: class_name.to_string(),
+            ..DatabaseModelSpec::default()
+        };
+        let files = generate_ts_sdk(
+            &[
+                // The runtime's own names, ...
+                named("Filter"),
+                named("OneUptimeClient"),
+                // ... a name whose descriptor is one (DatabaseColumnDescriptor), ...
+                named("DatabaseColumn"),
+                // ... one whose type is one only once suffixed once (QueryModel is free), ...
+                named("Query"),
+                // ... and a name that clashes with nothing.
+                named("Monitor"),
+            ],
+            &[AnalyticsModelSpec {
+                class_name: "ModelEvent".to_string(),
+                table_name: "ModelEvent".to_string(),
+                is_exported: true,
+                ..AnalyticsModelSpec::default()
+            }],
+        )?;
+        for path in [
+            "src/generated/DatabaseModels/FilterModel.ts",
+            "src/generated/DatabaseModels/OneUptimeClientModel.ts",
+            "src/generated/DatabaseModels/DatabaseColumnModel.ts",
+            "src/generated/DatabaseModels/QueryModel.ts",
+            "src/generated/DatabaseModels/Monitor.ts",
+            "src/generated/AnalyticsModels/ModelEventModel.ts",
+        ] {
+            assert!(files.get_text(path).is_some(), "{path} is written");
+        }
+        let filter = files
+            .get_text("src/generated/DatabaseModels/FilterModel.ts")
+            .ok_or("FilterModel.ts")?;
+        assert!(filter.contains("export interface FilterModel {"));
+        assert!(filter.contains("export const FilterModelDescriptor: DatabaseModelDescriptor<"));
+        assert!(filter.contains("  className: \"Filter\",\n  tableName: \"Filter\","));
+        // Every name a model exports is free of the runtime's.
+        let index = files.get_text("src/generated/Index.ts").ok_or("Index.ts")?;
+        for name in RUNTIME_EXPORTS {
+            assert!(
+                !index.contains(&format!("{{ {name} }}")),
+                "no model exports {name}"
+            );
+        }
+        assert!(RUNTIME_EXPORTS.windows(2).all(|pair| pair[0] < pair[1]));
+        Ok(())
+    }
+
+    #[test]
+    fn clickhouse_models_outside_the_registry_are_left_out() -> TestResult {
+        let vault = AnalyticsModelSpec {
+            class_name: "SecretVault".to_string(),
+            table_name: "SecretVaultV1".to_string(),
+            is_exported: false,
+            ..AnalyticsModelSpec::default()
+        };
+        let files = generate_ts_sdk(&[], &[odd_analytics_model(), vault])?;
+        assert_eq!(
+            files.files().keys().collect::<Vec<_>>(),
+            vec![
+                "src/generated/AnalyticsModels/Log.ts",
+                "src/generated/Index.ts"
+            ]
+        );
+        for (path, bytes) in files.files() {
+            let text = std::str::from_utf8(bytes)?;
+            assert!(!text.contains("SecretVault"), "{path} names the vault");
+        }
+        let index = files.get_text("src/generated/Index.ts").ok_or("Index.ts")?;
+        assert!(index.contains("  LogDescriptor,\n];\n"));
+        Ok(())
+    }
+
+    /// The ClickHouse models of Common's registry, which the SDK describes.
+    fn registry_ch_tables() -> usize {
+        CH_TABLES.iter().filter(|table| table.is_exported).count()
+    }
+
+    #[test]
     fn schema_ir_output_is_deterministic_and_complete() -> TestResult {
         let first = generate_ts_sdk_from_schema_ir()?;
         let second = generate_ts_sdk_from_schema_ir()?;
         assert_eq!(first, second);
-        // One file per model, and the index.
-        assert_eq!(first.len(), PG_TABLES.len() + CH_TABLES.len() + 1);
+        // One file per model, and the index: the models outside the registry, the vaults among
+        // them, are named nowhere.
+        assert!(registry_ch_tables() < CH_TABLES.len());
+        assert_eq!(first.len(), PG_TABLES.len() + registry_ch_tables() + 1);
+        for (path, bytes) in first.files() {
+            let text = std::str::from_utf8(bytes)?;
+            for vault in ["SecurityUserVaultV1", "SecurityAddressVaultV1"] {
+                assert!(!text.contains(vault), "{path} names {vault}");
+            }
+        }
 
         let incident = first
             .get_text("src/generated/DatabaseModels/Incident.ts")
@@ -1840,7 +2043,7 @@ mod tests {
         let index = first.get_text("src/generated/Index.ts").ok_or("Index.ts")?;
         assert_eq!(
             index.matches("export * from").count(),
-            PG_TABLES.len() + CH_TABLES.len()
+            PG_TABLES.len() + registry_ch_tables()
         );
         // Every file ends with a newline and has no trailing spaces.
         for (path, bytes) in first.files() {

@@ -68,6 +68,7 @@ const MUST_STAY_IGNORED = {
   "packages/Runner/jest.config.json": ["build/dist/Tests/Fixture.test.ts"],
   "packages/TestServer/jest.config.json": ["build/dist/Tests/Fixture.test.ts"],
   "packages/CLI/jest.config.json": ["build/dist/Tests/Fixture.test.ts"],
+  "packages/SDK/jest.config.json": ["build/dist/Tests/Fixture.test.ts"],
   // esbuild writes the recorder bundle to public/.
   "packages/App/FeatureSet/BrowserRecorder/jest.config.json": [
     "public/dist/Tests/Fixture.test.ts",

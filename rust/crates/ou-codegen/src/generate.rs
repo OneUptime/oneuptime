@@ -368,6 +368,17 @@ mod tests {
         }
     }
 
+    /// The files `generate ts-sdk` writes: a model each (the ClickHouse ones of the registry) and
+    /// the index.
+    fn sdk_file_count() -> usize {
+        ou_schema_ir::PG_TABLES.len()
+            + ou_schema_ir::CH_TABLES
+                .iter()
+                .filter(|table| table.is_exported)
+                .count()
+            + 1
+    }
+
     #[test]
     fn targets_parse_from_the_command_line_and_name_their_place() -> TestResult {
         let cli = Cli::try_parse_from(["generate", "ts-sdk", "--out", "sdk", "--check"])?;
@@ -505,7 +516,10 @@ mod tests {
         fs::write(&extra, "export {};\n")?;
         let rewritten = run_generate_in(&args(GenerateTarget::TsSdk, None, false), cwd)?;
         assert!(
-            rewritten.contains("(742 already up to date, 1 removed)"),
+            rewritten.contains(&format!(
+                "({} already up to date, 1 removed)",
+                sdk_file_count() - 1
+            )),
             "{rewritten}"
         );
         assert!(!extra.exists());
@@ -521,7 +535,10 @@ mod tests {
             assert!(line.starts_with(&format!("{target}: skipped, ")), "{line}");
         }
         assert!(
-            lines[4].starts_with("ts-sdk: the 743 generated files in "),
+            lines[4].starts_with(&format!(
+                "ts-sdk: the {} generated files in ",
+                sdk_file_count()
+            )),
             "{}",
             lines[4]
         );

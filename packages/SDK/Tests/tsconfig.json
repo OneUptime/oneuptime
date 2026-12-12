@@ -1,0 +1,17 @@
+{
+  /*
+   * The project the SDK's tests belong to, for `npm run compile` (which
+   * type-checks them: jest only transpiles), editors and ESLint's typed
+   * linting, which take a file's nearest tsconfig.json. Same compiler
+   * options as the SDK, with Node's and jest's types, and the SDK's sources
+   * in reach.
+   */
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "..",
+    "types": ["node", "jest"]
+  },
+  "include": ["**/*.ts", "../src/**/*.ts"],
+  "exclude": ["node_modules", "Fixtures/Uncompiled"]
+}
