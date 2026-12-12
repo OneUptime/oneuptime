@@ -1485,11 +1485,10 @@ impl LLMClient {
             .to_string();
         let port = parsed_url.port_or_known_default().unwrap_or(443);
 
+        // send_pinned_request checks the URL and these addresses against the
+        // policy before it connects, and refuses them as HttpClientError::Ssrf.
         let policy = build_llm_ssrf_policy(cfg.is_global_provider, self.extra_allowlist.clone());
         let resolved_ips = self.dns.resolve(&host, port).await?;
-        policy
-            .validate_url_and_ips(&endpoint, &resolved_ips)
-            .map_err(|e| LlmError::SsrfBlocked(scrub_internal_addresses(&e.to_string())))?;
 
         let timeout = cfg.effective_timeout(request.request_timeout_in_ms);
         let retries = request.request_retries.unwrap_or(1);
@@ -1505,13 +1504,12 @@ impl LLMClient {
             .adaptations
             .get_or_init(cfg.llm_type, &endpoint, &model);
 
-        // Allow up to 4 adaptation rounds on HTTP 400 (token param, sampling params, cache_control tiers, thinking room).
-        for attempt_adapt in 0..5u8 {
-            let body_json = build_provider_request_body(request, &model, &adaptation);
-            let body_bytes = Bytes::from(
-                serde_json::to_vec(&body_json)
-                    .map_err(|e| LlmError::InvalidConfig(e.to_string()))?,
-            );
+        // Up to 4 adaptation rounds on HTTP 400 (token param, sampling params,
+        // cache_control tiers, thinking room); a 400 after them is the answer.
+        let mut adaptations_left = 4u8;
+        loop {
+            let body_bytes =
+                Bytes::from(build_provider_request_body(request, &model, &adaptation).to_string());
 
             let response = send_pinned_request(
                 &policy,
@@ -1537,13 +1535,14 @@ impl LLMClient {
                 return Err(LlmError::RedirectRefused(response.status.as_u16()));
             }
 
-            if response.status == StatusCode::BAD_REQUEST && attempt_adapt < 4 {
-                let err_text = String::from_utf8_lossy(&response.body);
-                if adaptation.learn_from_400(cfg.llm_type, &err_text) {
-                    self.adaptations
-                        .store(cfg.llm_type, &endpoint, &model, adaptation.clone());
-                    continue;
-                }
+            if response.status == StatusCode::BAD_REQUEST
+                && adaptations_left > 0
+                && adaptation.learn_from_400(cfg.llm_type, &String::from_utf8_lossy(&response.body))
+            {
+                adaptations_left -= 1;
+                self.adaptations
+                    .store(cfg.llm_type, &endpoint, &model, adaptation.clone());
+                continue;
             }
 
             if !response.status.is_success() {
@@ -1563,11 +1562,6 @@ impl LLMClient {
 
             return parse_provider_response(cfg.llm_type, &model, &response.body);
         }
-
-        Err(LlmError::ProviderHttp {
-            status: 400,
-            message: "request adaptation exhausted".to_string(),
-        })
     }
 }
 
@@ -1833,7 +1827,7 @@ fn build_openai_request_body(
                             "type": "function",
                             "function": {
                                 "name": c.name,
-                                "arguments": serde_json::to_string(&c.arguments).unwrap_or_else(|_| "{}".to_string())
+                                "arguments": Value::Object(c.arguments.clone()).to_string()
                             }
                         })
                     })
