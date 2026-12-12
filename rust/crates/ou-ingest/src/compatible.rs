@@ -1614,6 +1614,11 @@ fn datadog_point_value(value: Option<&Value>) -> Option<f64> {
     }
 }
 
+/// The Agent's distribution metrics. Node reads its protobuf
+/// `SketchPayload` (each sketch a summary point: count, sum, minimum and
+/// maximum); that is not ported, and this reads only a JSON stand-in,
+/// `{"sketches": [{"metric", "avg"}]}`: any other body stores nothing and
+/// is answered as taken (a follow-up).
 async fn datadog_sketches(
     State(state): State<TelemetryState>,
     headers: HeaderMap,

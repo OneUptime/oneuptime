@@ -1749,3 +1749,27 @@ async fn datadog_trace_batches_that_are_not_json_are_answered_and_not_stored() -
     assert!(buffer.rows_for_table("SpanItemV3").is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn datadog_sketches_that_are_not_json_store_nothing() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "dd-key"));
+    let app = compatible::router(state);
+
+    // The Agent's sketches are protobuf, which is not read yet
+    // (datadog_sketches says so): answered as taken, nothing stored.
+    for body in [vec![0x0a_u8, 0x00], br#"{"other":[]}"#.to_vec()] {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/datadog/api/beta/sketches")
+            .header("dd-api-key", "dd-key")
+            .body(Body::from(body))?;
+        let (status, _, answer) = send(&app, req).await?;
+        assert_eq!(
+            (status, answer.as_slice()),
+            (StatusCode::ACCEPTED, &b"{}"[..])
+        );
+    }
+    assert!(buffer.rows_for_table("MetricItemV3").is_empty());
+    Ok(())
+}
