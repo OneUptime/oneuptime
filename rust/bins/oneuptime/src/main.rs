@@ -147,10 +147,10 @@ where
         return Ok(serde_json::to_string(&config).unwrap_or_default());
     }
 
-    let app_name = if config.role == AppRole::Home {
-        "home"
-    } else {
-        "api"
+    let app_name = match config.role {
+        AppRole::Home => "home",
+        AppRole::Probe => "probe",
+        _ => "api",
     };
     let commit = env
         .get_non_empty("GIT_SHA")
@@ -162,6 +162,16 @@ where
         commit,
     );
     let signal = shutdown.subscribe();
+
+    if config.role == AppRole::Probe {
+        let probe_cfg =
+            ou_probe::config::ProbeConfig::from_env(env, cli.port).map_err(|e| e.to_string())?;
+        return Box::pin(ou_probe::daemon::run_probe_daemon_with_shutdown(
+            probe_cfg, state, signal,
+        ))
+        .await;
+    }
+
     serve_with_shutdown(&config, state, signal).await
 }
 
@@ -347,6 +357,55 @@ mod tests {
         shutdown.trigger(&gate);
         let res = task.await??;
         assert!(res.starts_with("stopped 127.0.0.1:"));
+        // Exercise probe role startup and graceful shutdown via --role=probe
+        let cp_app = Router::new().route(
+            "/probe-ingest/alive",
+            axum::routing::post(|| async { Json(json!({ "status": "ok" })) }),
+        );
+        let cp_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let cp_url = format!("http://{}", cp_listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(cp_listener, cp_app).await;
+        });
+
+        let mut probe_env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_url.as_str()),
+            ("PROBE_ID", "probe-cli-test"),
+            ("PROBE_KEY", "a-strong-random-key-for-cli-test"),
+            ("BIND_HOST", "127.0.0.1"),
+            ("PROBE_SNMP_TRAP_RECEIVER_ENABLED", "false"),
+            ("PROBE_SYSLOG_RECEIVER_ENABLED", "false"),
+            ("PROBE_NETFLOW_RECEIVER_ENABLED", "false"),
+        ]);
+        // Pick an ephemeral free port for probe control server
+        let tmp_probe_sock = TcpListener::bind("127.0.0.1:0").await?;
+        let probe_port = tmp_probe_sock.local_addr()?.port().to_string();
+        drop(tmp_probe_sock);
+
+        let probe_shutdown = Arc::new(ShutdownController::new());
+        let probe_shutdown_trigger = Arc::clone(&probe_shutdown);
+        let probe_task = tokio::spawn(async move {
+            run_cli_with_shutdown(
+                ["oneuptime", "--role", "probe", "--port", &probe_port],
+                &mut probe_env,
+                probe_shutdown,
+            )
+            .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        let dummy_gate = ou_runtime::StartupGate::new("OneUptime", "done");
+        probe_shutdown_trigger.trigger(&dummy_gate);
+        let probe_res = probe_task.await??;
+        assert!(probe_res.starts_with("stopped probe 127.0.0.1:"));
+
+        // Invalid probe config fails cleanly
+        let mut bad_probe_env = EnvSource::new();
+        assert!(
+            run_cli(["oneuptime", "--role", "probe"], &mut bad_probe_env)
+                .await
+                .is_err()
+        );
+
         Ok(())
     }
 }

@@ -38,6 +38,7 @@ const {
   readNginxConf,
   readTemplate,
   sslTlsEnvironment,
+  resolverValidEnvironment,
   stripComments,
   withoutOtlpGrpcPort,
   withoutProxyProtocol,
@@ -431,6 +432,7 @@ test(
         NGINX_LISTEN_ADDRESS: "127.0.0.1:",
         NGINX_LISTEN_OPTIONS: "",
         NGINX_RESOLVER: "127.0.0.1",
+        NGINX_RESOLVER_VALID: "30s",
         SERVER_APP_HOSTNAME: "127.0.0.1",
         SERVER_APP_REALTIME_HOSTNAME: "127.0.0.1",
         SERVER_INGEST_HOSTNAME: "127.0.0.1",
@@ -449,6 +451,7 @@ test(
         ...primaryServerNameEnvironment(host),
         ...primaryHttp2Environment("on"),
         ...sslTlsEnvironment(),
+        ...resolverValidEnvironment(),
         PROVISION_SSL_CERTIFICATE_DIRECTIVE: `    ssl_certificate ${cert.certificate};`,
         PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: `    ssl_certificate_key ${cert.key};`,
       };

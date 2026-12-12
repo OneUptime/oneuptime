@@ -1,0 +1,687 @@
+//! Probe runtime configuration parsed from `ou_config::EnvSource`, matching
+//! `packages/Probe/Config.ts` defaults and shipped-secret refusal rules.
+
+use ou_config::{ConfigError, ConfigWarning, EnvSource};
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+/// Placeholder fallback string shipped in the repository.
+pub const SHIPPED_SECRET_FALLBACK: &str = "secret";
+/// Substring marking unreplaced `config.example.env` placeholder secrets.
+pub const SHIPPED_SECRET_PLACEHOLDER_MARK: &str = "please-change-this-to-random-value";
+
+/// Returns `true` if `value` is empty or matches a secret value shipped in the
+/// OneUptime repository (`"secret"` or containing `"please-change-this-to-random-value"`).
+pub fn is_shipped_secret_value(value: Option<&str>) -> bool {
+    let Some(raw) = value else {
+        return true;
+    };
+    let trimmed = raw.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case(SHIPPED_SECRET_FALLBACK)
+        || trimmed
+            .to_ascii_lowercase()
+            .contains(SHIPPED_SECRET_PLACEHOLDER_MARK)
+}
+
+/// Complete validated probe configuration matching `packages/Probe/Config.ts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeConfig {
+    /// Base OneUptime URL (`ONEUPTIME_URL` or `PROBE_INGEST_URL` stripped of `/probe-ingest`).
+    pub oneuptime_base_url: String,
+    /// Full Probe Ingest base URL (guaranteed to end in `/probe-ingest`).
+    pub probe_ingest_url: String,
+    /// Pre-configured Probe ID (`PROBE_ID`), if not auto-registering as global probe.
+    pub probe_id: Option<String>,
+    /// Shared probe secret key (`PROBE_KEY`).
+    pub probe_key: String,
+    /// Optional global probe auto-registration key (`REGISTER_PROBE_KEY`).
+    pub register_probe_key: Option<String>,
+    /// Optional probe name for registration (`PROBE_NAME`).
+    pub probe_name: Option<String>,
+    /// Optional probe description for registration (`PROBE_DESCRIPTION`).
+    pub probe_description: Option<String>,
+    /// Probe host name (`HOSTNAME`, default `"localhost"`).
+    pub hostname: String,
+    /// Control HTTP server bind host (`BIND_HOST`, default `"0.0.0.0"`).
+    pub bind_host: String,
+    /// Control HTTP server port (`PORT`, default `3874`).
+    pub port: u16,
+    /// Optional incoming-request/heartbeat ingress port (`PROBE_INGRESS_PORT`).
+    pub ingress_port: Option<u16>,
+    /// Number of monitor polling workers (`PROBE_MONITORING_WORKERS`, default `10`).
+    pub monitoring_workers: usize,
+    /// Monitors claimed per fetch (`PROBE_MONITOR_FETCH_LIMIT`, default `50`).
+    pub monitor_fetch_limit: usize,
+    /// Batch size for `/probe/response/ingest-batch` (`PROBE_INGEST_BATCH_SIZE`, default `50`).
+    pub ingest_batch_size: usize,
+    /// Periodic batch flush interval in ms (`PROBE_INGEST_FLUSH_INTERVAL_MS`, default `300`).
+    pub ingest_flush_interval_ms: u64,
+    /// Bounded response queue size (`PROBE_INGEST_MAX_QUEUE_SIZE`, default `2000`).
+    pub ingest_max_queue_size: usize,
+    /// Concurrent network device polls (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, default `25`).
+    pub network_device_poll_concurrency: usize,
+    /// Concurrent synthetic browser checks (`PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, default `4`).
+    pub synthetic_max_concurrency: usize,
+    /// Bounded synthetic waiter queue (`PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE`, default `max(4, concurrency * 4)`).
+    pub synthetic_max_queue_size: usize,
+    /// Synthetic monitor script timeout in ms (`PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS`, default `60_000`).
+    pub synthetic_script_timeout_ms: u64,
+    /// Custom code script timeout in ms (`PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS`, default `60_000`).
+    pub custom_code_script_timeout_ms: u64,
+    /// Control-plane HTTP timeout in ms (`PROBE_API_REQUEST_TIMEOUT_IN_MS`, default `45_000`).
+    pub api_request_timeout_ms: u64,
+    /// Per-monitor check timeout in ms (`PROBE_MONITOR_CHECK_TIMEOUT_IN_MS`, default `60_000`).
+    pub monitor_check_timeout_ms: u64,
+    /// Default monitor check retry limit (`PROBE_MONITOR_RETRY_LIMIT`, default `3`).
+    pub monitor_retry_limit: u32,
+    /// Whether HTTP/CustomCode/Synthetic monitors may reach RFC 1918/private IPs
+    /// (`PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`, default `false`; forced `false` on multi-tenant global probes).
+    pub allow_private_network_monitors: bool,
+    /// Maximum concurrent traceroute executions (`PROBE_MAX_CONCURRENT_TRACEROUTES`, default `4`).
+    pub max_concurrent_traceroutes: usize,
+    /// Timeout for forwarding incoming requests (`PROBE_INGRESS_FORWARD_TIMEOUT_MS`, default `10_000`).
+    pub ingress_forward_timeout_ms: u64,
+    /// Retry limit for forwarding incoming requests (`PROBE_INGRESS_FORWARD_RETRY_LIMIT`, default `3`).
+    pub ingress_forward_retry_limit: u32,
+    /// Enable SNMP trap receiver (`PROBE_SNMP_TRAP_RECEIVER_ENABLED`, default `true`).
+    pub snmp_trap_receiver_enabled: bool,
+    /// UDP port for SNMP trap receiver (`PROBE_SNMP_TRAP_RECEIVER_PORT`, default `162`).
+    pub snmp_trap_receiver_port: u16,
+    /// Rate limit for SNMP traps per minute (`PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE`, default `300`).
+    pub snmp_trap_rate_limit_per_minute: u32,
+    /// Optional explicit hex SNMPv3 engine ID (`PROBE_SNMP_ENGINE_ID`).
+    pub snmp_engine_id: Option<String>,
+    /// Enable Syslog receiver (`PROBE_SYSLOG_RECEIVER_ENABLED`, default `true`).
+    pub syslog_receiver_enabled: bool,
+    /// UDP/TCP port for Syslog receiver (`PROBE_SYSLOG_RECEIVER_PORT`, default `5140`).
+    pub syslog_receiver_port: u16,
+    /// Rate limit for Syslog messages per minute (`PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, default `3000`).
+    pub syslog_rate_limit_per_minute: u32,
+    /// Enable NetFlow/IPFIX/sFlow collector (`PROBE_NETFLOW_RECEIVER_ENABLED`, default `true`).
+    pub netflow_receiver_enabled: bool,
+    /// UDP port for NetFlow (`PROBE_NETFLOW_RECEIVER_PORT`, default `2055`, `0` disables).
+    pub netflow_receiver_port: u16,
+    /// UDP port for IPFIX (`PROBE_IPFIX_RECEIVER_PORT`, default `4739`, `0` disables).
+    pub ipfix_receiver_port: u16,
+    /// UDP port for sFlow (`PROBE_SFLOW_RECEIVER_PORT`, default `6343`, `0` disables).
+    pub sflow_receiver_port: u16,
+    /// Rate limit for flow datagrams per minute (`PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE`, default `6000`).
+    pub netflow_rate_limit_per_minute: u32,
+    /// Optional `oneuptime-browser-runner` sidecar endpoint (`PROBE_BROWSER_RUNNER_URL`),
+    /// supporting `http://...` or `unix:///path/to.sock`.
+    pub browser_runner_url: Option<String>,
+    /// Reported probe build version (`APP_VERSION` or crate version).
+    pub probe_version: String,
+    /// Whether structured JSON logs are enabled (`LOG_FORMAT=json`).
+    pub json_logs: bool,
+    /// Non-fatal configuration warnings collected while parsing.
+    pub warnings: Vec<ConfigWarning>,
+}
+
+impl ProbeConfig {
+    /// Parses `ProbeConfig` from `env` with an optional CLI `--port` override.
+    pub fn from_env(env: &EnvSource, port_override: Option<u16>) -> Result<Self, ConfigError> {
+        let mut warnings = Vec::new();
+
+        let raw_url = env
+            .get_non_empty("ONEUPTIME_URL")
+            .or_else(|| env.get_non_empty("PROBE_INGEST_URL"))
+            .ok_or_else(|| ConfigError::InvalidValue {
+                key: "ONEUPTIME_URL".to_string(),
+                reason: "either ONEUPTIME_URL or PROBE_INGEST_URL must be set".to_string(),
+            })?;
+
+        let (oneuptime_base_url, probe_ingest_url) = normalize_ingest_urls(&raw_url)?;
+
+        let probe_key =
+            env.get_non_empty("PROBE_KEY")
+                .ok_or_else(|| ConfigError::InvalidValue {
+                    key: "PROBE_KEY".to_string(),
+                    reason: "PROBE_KEY is required".to_string(),
+                })?;
+
+        let probe_id = env.get_non_empty("PROBE_ID");
+        let register_probe_key = env.get_non_empty("REGISTER_PROBE_KEY");
+
+        let port = match port_override {
+            Some(0) => {
+                return Err(ConfigError::InvalidValue {
+                    key: "PORT".to_string(),
+                    reason: "port must be between 1 and 65535".to_string(),
+                });
+            }
+            Some(p) => p,
+            None => env.parse_port("PORT", 3874, &mut warnings),
+        };
+
+        let ingress_port = match env.get_non_empty("PROBE_INGRESS_PORT") {
+            Some(_) => {
+                let raw =
+                    env.parse_int("PROBE_INGRESS_PORT", 0, Some(0), Some(65535), &mut warnings);
+                if raw > 0 {
+                    u16::try_from(raw).ok()
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+
+        let monitoring_workers = usize::try_from(env.parse_int(
+            "PROBE_MONITORING_WORKERS",
+            10,
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(10);
+
+        let monitor_fetch_limit = usize::try_from(env.parse_int(
+            "PROBE_MONITOR_FETCH_LIMIT",
+            50,
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(50);
+
+        let ingest_batch_size = usize::try_from(env.parse_int(
+            "PROBE_INGEST_BATCH_SIZE",
+            50,
+            Some(1),
+            Some(200),
+            &mut warnings,
+        ))
+        .unwrap_or(50);
+
+        let ingest_flush_interval_ms = u64::try_from(env.parse_int(
+            "PROBE_INGEST_FLUSH_INTERVAL_MS",
+            300,
+            Some(0),
+            Some(10_000),
+            &mut warnings,
+        ))
+        .unwrap_or(300);
+
+        let ingest_max_queue_size = usize::try_from(env.parse_int(
+            "PROBE_INGEST_MAX_QUEUE_SIZE",
+            2000,
+            Some(1),
+            Some(50_000),
+            &mut warnings,
+        ))
+        .unwrap_or(2000);
+
+        let network_device_poll_concurrency = usize::try_from(env.parse_int(
+            "PROBE_NETWORK_DEVICE_POLL_CONCURRENCY",
+            25,
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(25);
+
+        let synthetic_max_concurrency = usize::try_from(env.parse_int(
+            "PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
+            4,
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(4);
+
+        let default_synthetic_queue = i64::try_from(synthetic_max_concurrency.saturating_mul(4))
+            .unwrap_or(16)
+            .max(4);
+        let synthetic_max_queue_size = usize::try_from(env.parse_int(
+            "PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE",
+            default_synthetic_queue,
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(16);
+
+        let synthetic_script_timeout_ms = u64::try_from(env.parse_int(
+            "PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS",
+            60_000,
+            Some(1),
+            Some(300_000),
+            &mut warnings,
+        ))
+        .unwrap_or(60_000);
+
+        let custom_code_script_timeout_ms = u64::try_from(env.parse_int(
+            "PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS",
+            60_000,
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(60_000);
+
+        let api_request_timeout_ms = u64::try_from(env.parse_int(
+            "PROBE_API_REQUEST_TIMEOUT_IN_MS",
+            45_000,
+            Some(1_000),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(45_000);
+
+        let monitor_check_timeout_ms = u64::try_from(env.parse_int(
+            "PROBE_MONITOR_CHECK_TIMEOUT_IN_MS",
+            60_000,
+            Some(1_000),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(60_000);
+
+        let monitor_retry_limit = u32::try_from(env.parse_int(
+            "PROBE_MONITOR_RETRY_LIMIT",
+            3,
+            Some(0),
+            Some(20),
+            &mut warnings,
+        ))
+        .unwrap_or(3);
+
+        let requested_private = env.parse_bool(
+            "PROBE_ALLOW_PRIVATE_NETWORK_MONITORS",
+            false,
+            false,
+            &mut warnings,
+        );
+        let billing_enabled = env.parse_bool("BILLING_ENABLED", false, false, &mut warnings);
+        let allow_private_network_monitors =
+            if requested_private && register_probe_key.is_some() && billing_enabled {
+                warnings.push(ConfigWarning {
+                    key: "PROBE_ALLOW_PRIVATE_NETWORK_MONITORS".to_string(),
+                    message: "ignoring private-network monitoring on a multi-tenant global probe"
+                        .to_string(),
+                });
+                false
+            } else {
+                requested_private
+            };
+
+        let max_concurrent_traceroutes = usize::try_from(env.parse_int(
+            "PROBE_MAX_CONCURRENT_TRACEROUTES",
+            4,
+            Some(1),
+            Some(64),
+            &mut warnings,
+        ))
+        .unwrap_or(4);
+
+        let ingress_forward_timeout_ms = u64::try_from(env.parse_int(
+            "PROBE_INGRESS_FORWARD_TIMEOUT_MS",
+            10_000,
+            Some(1_000),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(10_000);
+
+        let ingress_forward_retry_limit = u32::try_from(env.parse_int(
+            "PROBE_INGRESS_FORWARD_RETRY_LIMIT",
+            3,
+            Some(0),
+            Some(10),
+            &mut warnings,
+        ))
+        .unwrap_or(3);
+
+        let snmp_trap_receiver_enabled = env.parse_bool(
+            "PROBE_SNMP_TRAP_RECEIVER_ENABLED",
+            true,
+            false,
+            &mut warnings,
+        );
+        let snmp_trap_receiver_port =
+            env.parse_port("PROBE_SNMP_TRAP_RECEIVER_PORT", 162, &mut warnings);
+        let snmp_trap_rate_limit_per_minute = u32::try_from(env.parse_int(
+            "PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE",
+            300,
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(300);
+
+        let syslog_receiver_enabled =
+            env.parse_bool("PROBE_SYSLOG_RECEIVER_ENABLED", true, false, &mut warnings);
+        let syslog_receiver_port =
+            env.parse_port("PROBE_SYSLOG_RECEIVER_PORT", 5140, &mut warnings);
+        let syslog_rate_limit_per_minute = u32::try_from(env.parse_int(
+            "PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE",
+            3000,
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(3000);
+
+        let netflow_receiver_enabled =
+            env.parse_bool("PROBE_NETFLOW_RECEIVER_ENABLED", true, false, &mut warnings);
+        let netflow_receiver_port = u16::try_from(env.parse_int(
+            "PROBE_NETFLOW_RECEIVER_PORT",
+            2055,
+            Some(0),
+            Some(65535),
+            &mut warnings,
+        ))
+        .unwrap_or(2055);
+        let ipfix_receiver_port = u16::try_from(env.parse_int(
+            "PROBE_IPFIX_RECEIVER_PORT",
+            4739,
+            Some(0),
+            Some(65535),
+            &mut warnings,
+        ))
+        .unwrap_or(4739);
+        let sflow_receiver_port = u16::try_from(env.parse_int(
+            "PROBE_SFLOW_RECEIVER_PORT",
+            6343,
+            Some(0),
+            Some(65535),
+            &mut warnings,
+        ))
+        .unwrap_or(6343);
+        let netflow_rate_limit_per_minute = u32::try_from(env.parse_int(
+            "PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE",
+            6000,
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(6000);
+
+        let log_format = env.parse_enum("LOG_FORMAT", &["text", "json"], "text", &mut warnings);
+
+        Ok(Self {
+            oneuptime_base_url,
+            probe_ingest_url,
+            probe_id,
+            probe_key,
+            register_probe_key,
+            probe_name: env.get_non_empty("PROBE_NAME"),
+            probe_description: env.get_non_empty("PROBE_DESCRIPTION"),
+            hostname: env
+                .get_non_empty("HOSTNAME")
+                .unwrap_or_else(|| "localhost".to_string()),
+            bind_host: env
+                .get_non_empty("BIND_HOST")
+                .unwrap_or_else(|| "0.0.0.0".to_string()),
+            port,
+            ingress_port,
+            monitoring_workers,
+            monitor_fetch_limit,
+            ingest_batch_size,
+            ingest_flush_interval_ms,
+            ingest_max_queue_size,
+            network_device_poll_concurrency,
+            synthetic_max_concurrency,
+            synthetic_max_queue_size,
+            synthetic_script_timeout_ms,
+            custom_code_script_timeout_ms,
+            api_request_timeout_ms,
+            monitor_check_timeout_ms,
+            monitor_retry_limit,
+            allow_private_network_monitors,
+            max_concurrent_traceroutes,
+            ingress_forward_timeout_ms,
+            ingress_forward_retry_limit,
+            snmp_trap_receiver_enabled,
+            snmp_trap_receiver_port,
+            snmp_trap_rate_limit_per_minute,
+            snmp_engine_id: env.get_non_empty("PROBE_SNMP_ENGINE_ID"),
+            syslog_receiver_enabled,
+            syslog_receiver_port,
+            syslog_rate_limit_per_minute,
+            netflow_receiver_enabled,
+            netflow_receiver_port,
+            ipfix_receiver_port,
+            sflow_receiver_port,
+            netflow_rate_limit_per_minute,
+            browser_runner_url: env.get_non_empty("PROBE_BROWSER_RUNNER_URL"),
+            probe_version: env
+                .get_non_empty("APP_VERSION")
+                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
+            json_logs: log_format == "json",
+            warnings,
+        })
+    }
+
+    /// Rejects shipped placeholder secrets (`"secret"`, `"please-change-this-to-random-value"`)
+    /// before the probe sends any control-plane request.
+    pub fn validate_secrets(&self) -> Result<(), ConfigError> {
+        if let Some(ref reg_key) = self.register_probe_key {
+            if is_shipped_secret_value(Some(reg_key)) {
+                return Err(ConfigError::InvalidValue {
+                    key: "REGISTER_PROBE_KEY".to_string(),
+                    reason: "REGISTER_PROBE_KEY is still a shipped placeholder secret; set a strong random value".to_string(),
+                });
+            }
+        }
+        if is_shipped_secret_value(Some(&self.probe_key)) {
+            return Err(ConfigError::InvalidValue {
+                key: "PROBE_KEY".to_string(),
+                reason:
+                    "PROBE_KEY is still a shipped placeholder secret; set a strong random value"
+                        .to_string(),
+            });
+        }
+        if self.register_probe_key.is_none() && self.probe_id.is_none() {
+            return Err(ConfigError::InvalidValue {
+                key: "PROBE_ID".to_string(),
+                reason: "PROBE_ID is required when REGISTER_PROBE_KEY is not set".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Returns the total concurrent lightweight monitor check ceiling.
+    pub fn max_concurrent_monitor_checks(&self) -> usize {
+        self.monitoring_workers
+            .saturating_mul(self.monitor_fetch_limit)
+            .max(1)
+    }
+
+    /// Returns an actionable warning if classic monitor batching is inverted
+    /// (`monitoring_workers > 10 && monitor_fetch_limit < 10`), matching `Config.ts`.
+    pub fn inverted_monitor_batching_warning(&self) -> Option<String> {
+        if self.monitoring_workers > 10 && self.monitor_fetch_limit < 10 {
+            let total = self.monitoring_workers * self.monitor_fetch_limit;
+            let rec_limit = self.monitor_fetch_limit.max(50);
+            let rec_workers = total.div_ceil(rec_limit).clamp(1, 10);
+            Some(format!(
+                "Inverted monitor batching detected: PROBE_MONITORING_WORKERS={} (> 10) with PROBE_MONITOR_FETCH_LIMIT={} (< 10). Increase PROBE_MONITOR_FETCH_LIMIT (e.g. {rec_limit}) and reduce PROBE_MONITORING_WORKERS (e.g. {rec_workers}).",
+                self.monitoring_workers, self.monitor_fetch_limit
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// Returns the distinct non-zero UDP ports the flow collector should bind.
+    pub fn netflow_listening_ports(&self) -> Vec<u16> {
+        let mut ports = Vec::new();
+        for p in [
+            self.netflow_receiver_port,
+            self.ipfix_receiver_port,
+            self.sflow_receiver_port,
+        ] {
+            if p > 0 && !ports.contains(&p) {
+                ports.push(p);
+            }
+        }
+        ports
+    }
+}
+
+fn normalize_ingest_urls(raw: &str) -> Result<(String, String), ConfigError> {
+    let parsed = Url::parse(raw.trim()).map_err(|err| ConfigError::InvalidValue {
+        key: "ONEUPTIME_URL".to_string(),
+        reason: format!("invalid URL '{raw}': {err}"),
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(ConfigError::InvalidValue {
+            key: "ONEUPTIME_URL".to_string(),
+            reason: format!("URL must use http or https with a host: '{raw}'"),
+        });
+    }
+    let trimmed = parsed.as_str().trim_end_matches('/');
+    if let Some(base) = trimmed.strip_suffix("/probe-ingest") {
+        Ok((base.to_string(), trimmed.to_string()))
+    } else {
+        Ok((trimmed.to_string(), format!("{trimmed}/probe-ingest")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_probe_config_ts() -> Result<(), Box<dyn std::error::Error>> {
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "https://oneuptime.example.com/"),
+            ("PROBE_ID", "11111111-2222-3333-4444-555555555555"),
+            ("PROBE_KEY", "a-long-random-production-probe-key-12345"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        cfg.validate_secrets()?;
+
+        assert_eq!(cfg.oneuptime_base_url, "https://oneuptime.example.com");
+        assert_eq!(
+            cfg.probe_ingest_url,
+            "https://oneuptime.example.com/probe-ingest"
+        );
+        assert_eq!(cfg.port, 3874);
+        assert_eq!(cfg.monitoring_workers, 10);
+        assert_eq!(cfg.monitor_fetch_limit, 50);
+        assert_eq!(cfg.ingest_batch_size, 50);
+        assert_eq!(cfg.ingest_flush_interval_ms, 300);
+        assert_eq!(cfg.ingest_max_queue_size, 2000);
+        assert_eq!(cfg.network_device_poll_concurrency, 25);
+        assert_eq!(cfg.synthetic_max_concurrency, 4);
+        assert_eq!(cfg.synthetic_max_queue_size, 16);
+        assert!(!cfg.allow_private_network_monitors);
+        assert_eq!(cfg.ingress_port, None);
+        assert_eq!(cfg.snmp_trap_receiver_port, 162);
+        assert_eq!(cfg.syslog_receiver_port, 5140);
+        assert_eq!(cfg.netflow_listening_ports(), vec![2055, 4739, 6343]);
+        assert_eq!(cfg.max_concurrent_monitor_checks(), 500);
+        assert!(cfg.inverted_monitor_batching_warning().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn probe_ingest_url_suffix_and_overrides() -> Result<(), Box<dyn std::error::Error>> {
+        let env = EnvSource::from_pairs([
+            ("PROBE_INGEST_URL", "http://127.0.0.1:3002/probe-ingest/"),
+            ("PROBE_KEY", "real-key-987654321"),
+            ("REGISTER_PROBE_KEY", "real-reg-key-987654321"),
+            ("PROBE_INGRESS_PORT", "3875"),
+            ("PROBE_MONITORING_WORKERS", "20"),
+            ("PROBE_MONITOR_FETCH_LIMIT", "5"),
+            ("PROBE_ALLOW_PRIVATE_NETWORK_MONITORS", "true"),
+            ("BILLING_ENABLED", "true"),
+            ("PROBE_NETFLOW_RECEIVER_PORT", "2055"),
+            ("PROBE_IPFIX_RECEIVER_PORT", "2055"),
+            ("PROBE_SFLOW_RECEIVER_PORT", "0"),
+            ("PROBE_BROWSER_RUNNER_URL", "unix:///tmp/runner.sock"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, Some(4000))?;
+        cfg.validate_secrets()?;
+
+        assert_eq!(cfg.oneuptime_base_url, "http://127.0.0.1:3002");
+        assert_eq!(cfg.probe_ingest_url, "http://127.0.0.1:3002/probe-ingest");
+        assert_eq!(cfg.port, 4000);
+        assert_eq!(cfg.ingress_port, Some(3875));
+        assert!(!cfg.allow_private_network_monitors);
+        assert!(!cfg.warnings.is_empty());
+        assert!(cfg.inverted_monitor_batching_warning().is_some());
+        assert_eq!(cfg.netflow_listening_ports(), vec![2055]);
+        assert_eq!(
+            cfg.browser_runner_url.as_deref(),
+            Some("unix:///tmp/runner.sock")
+        );
+
+        // Zero ingress port disables listener
+        let env_zero_ingress = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:3002"),
+            ("PROBE_KEY", "real-key-987654321"),
+            ("PROBE_ID", "id-1"),
+            ("PROBE_INGRESS_PORT", "0"),
+            ("PROBE_ALLOW_PRIVATE_NETWORK_MONITORS", "true"),
+        ]);
+        let cfg2 = ProbeConfig::from_env(&env_zero_ingress, None)?;
+        assert_eq!(cfg2.ingress_port, None);
+        assert!(cfg2.allow_private_network_monitors);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_missing_or_shipped_secrets_and_bad_urls() {
+        assert!(is_shipped_secret_value(None));
+        assert!(is_shipped_secret_value(Some("")));
+        assert!(is_shipped_secret_value(Some("secret")));
+        assert!(is_shipped_secret_value(Some(
+            "please-change-this-to-random-value-abc"
+        )));
+        assert!(!is_shipped_secret_value(Some("9f3a1c2e4b8d7a6f5e012345")));
+
+        // Missing URL
+        assert!(ProbeConfig::from_env(&EnvSource::new(), None).is_err());
+
+        // Bad scheme URL
+        let bad_url = EnvSource::from_pairs([("ONEUPTIME_URL", "ftp://bad"), ("PROBE_KEY", "ok")]);
+        assert!(ProbeConfig::from_env(&bad_url, None).is_err());
+
+        // Unparseable URL
+        let bad_url2 = EnvSource::from_pairs([("ONEUPTIME_URL", "not a url"), ("PROBE_KEY", "ok")]);
+        assert!(ProbeConfig::from_env(&bad_url2, None).is_err());
+
+        // Missing PROBE_KEY
+        let no_key = EnvSource::from_pairs([("ONEUPTIME_URL", "http://localhost:3002")]);
+        assert!(ProbeConfig::from_env(&no_key, None).is_err());
+
+        // Port override 0 rejected
+        let valid_env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://localhost:3002"),
+            ("PROBE_KEY", "ok-key-123456"),
+            ("PROBE_ID", "probe-1"),
+        ]);
+        assert!(ProbeConfig::from_env(&valid_env, Some(0)).is_err());
+
+        // Shipped PROBE_KEY rejected
+        let shipped_probe_key = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://localhost:3002"),
+            ("PROBE_KEY", "secret"),
+            ("PROBE_ID", "probe-1"),
+        ]);
+        let cfg = ProbeConfig::from_env(&shipped_probe_key, None);
+        assert!(cfg.is_ok_and(|c| c.validate_secrets().is_err()));
+
+        // Shipped REGISTER_PROBE_KEY rejected
+        let shipped_reg_key = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://localhost:3002"),
+            ("PROBE_KEY", "ok-random-key-123456"),
+            ("REGISTER_PROBE_KEY", "please-change-this-to-random-value"),
+        ]);
+        let cfg = ProbeConfig::from_env(&shipped_reg_key, None);
+        assert!(cfg.is_ok_and(|c| c.validate_secrets().is_err()));
+
+        // Missing PROBE_ID when REGISTER_PROBE_KEY unset
+        let no_id = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://localhost:3002"),
+            ("PROBE_KEY", "ok-random-key-123456"),
+        ]);
+        let cfg = ProbeConfig::from_env(&no_id, None);
+        assert!(cfg.is_ok_and(|c| c.validate_secrets().is_err()));
+    }
+}

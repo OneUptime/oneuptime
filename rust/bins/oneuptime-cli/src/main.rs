@@ -1,46 +1,17 @@
-//! OneUptime CLI binary skeleton (Phase 2 & Phase 8 ops CLI target).
+//! Native Rust `oneuptime-cli` binary (Phase 2.7 `#13728`, replacing `packages/CLI`).
 
-use clap::{Parser, Subcommand};
+use ou_cli::{run_cli, CliOutput, CliRuntime};
 use ou_config::EnvSource;
-use serde_json::json;
+use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
 
-/// Top-level CLI options for `oneuptime-cli`.
-#[derive(Debug, Parser)]
-#[command(name = "oneuptime-cli", version, about = "OneUptime CLI")]
-pub struct OneUptimeCli {
-    /// Subcommand to execute.
-    #[command(subcommand)]
-    pub command: CliCommand,
+/// Runs `oneuptime-cli` with explicit arguments and environment (testable entrypoint).
+pub async fn run_oneuptime_cli_with_runtime(args: &[String], runtime: &CliRuntime) -> CliOutput {
+    run_cli(args, runtime).await
 }
 
-/// Supported CLI subcommands.
-#[derive(Debug, Subcommand, PartialEq, Eq)]
-pub enum CliCommand {
-    /// Print CLI version and configured endpoint.
-    Info,
-}
-
-/// Executes `oneuptime-cli`.
-pub fn run_oneuptime_cli<I, T>(args: I, env: &EnvSource) -> Result<String, String>
-where
-    I: IntoIterator<Item = T>,
-    T: Into<std::ffi::OsString> + Clone,
-{
-    let cli = OneUptimeCli::try_parse_from(args).map_err(|e| e.to_string())?;
-    let CliCommand::Info = cli.command;
-    let url = env
-        .get_non_empty("ONEUPTIME_URL")
-        .unwrap_or_else(|| "http://localhost".to_string());
-    Ok(json!({
-        "binary": "oneuptime-cli",
-        "version": env!("CARGO_PKG_VERSION"),
-        "oneuptimeUrl": url,
-    })
-    .to_string())
-}
-
-fn main() -> ExitCode {
+#[tokio::main]
+async fn main() -> ExitCode {
     let env = match EnvSource::from_process_env() {
         Ok(env) => env,
         Err(err) => {
@@ -48,26 +19,40 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match run_oneuptime_cli(std::env::args_os(), &env) {
-        Ok(out) => {
-            println!("{out}");
-            ExitCode::SUCCESS
-        }
-        Err(err) => {
-            eprintln!("{err}");
-            ExitCode::FAILURE
+    let args: Vec<String> = std::env::args().collect();
+    let stdout_is_tty = std::io::stdout().is_terminal();
+    let mut runtime = CliRuntime::from_process(env, stdout_is_tty);
+    if !std::io::stdin().is_terminal() && args.iter().any(|a| a == "--api-key-stdin") {
+        let mut buf = String::new();
+        if std::io::stdin().read_to_string(&mut buf).is_ok() {
+            runtime.stdin_data = Some(buf);
         }
     }
+    let output = run_oneuptime_cli_with_runtime(&args, &runtime).await;
+    if !output.stdout.is_empty() {
+        println!("{}", output.stdout);
+    }
+    if !output.stderr.is_empty() {
+        eprintln!("{}", output.stderr);
+    }
+    output.exit_code.to_process_code()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_cli::CliExitCode;
 
-    #[test]
-    fn cli_info_runs() -> Result<(), Box<dyn std::error::Error>> {
-        let out = run_oneuptime_cli(["oneuptime-cli", "info"], &EnvSource::new())?;
-        assert!(out.contains("oneuptime-cli"));
-        Ok(())
+    #[tokio::test]
+    async fn binary_entrypoint_executes_commands() {
+        let rt = CliRuntime::from_process(EnvSource::new(), false);
+        let out = run_oneuptime_cli_with_runtime(&["oneuptime".into(), "info".into()], &rt).await;
+        assert_eq!(out.exit_code, CliExitCode::Success);
+        assert!(out.stdout.contains("oneuptime-cli"));
+
+        let ver =
+            run_oneuptime_cli_with_runtime(&["oneuptime".into(), "version".into()], &rt).await;
+        assert_eq!(ver.exit_code, CliExitCode::Success);
+        assert_eq!(ver.stdout, env!("CARGO_PKG_VERSION"));
     }
 }

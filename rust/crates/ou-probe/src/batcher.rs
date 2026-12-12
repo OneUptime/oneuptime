@@ -1,0 +1,708 @@
+//! Client-side monitor response batcher matching `packages/Probe/Utils/Monitors/ProbeResponseBatcher.ts`.
+//!
+//! Coalesces completed `ProbeMonitorResponse` items into `POST /probe/response/ingest-batch`
+//! requests with:
+//! - Count (`PROBE_INGEST_BATCH_SIZE`) and byte (`10 MiB`) limits per batch
+//! - Periodic flush interval (`PROBE_INGEST_FLUSH_INTERVAL_MS`) + explicit graceful `flush()`
+//! - Bounded queue (`PROBE_INGEST_MAX_QUEUE_SIZE`) shedding excess items to cap RSS
+//! - Retry with `Retry-After` + exponential backoff on `408`, `429`, `503`, `5xx`, and transport errors
+//! - Automatic single-item split to `/probe/response/ingest` on `400` or `413` when `batch.len() > 1`
+//! - Rolling-upgrade fallback to `/probe/response/ingest` for 5 minutes on `404` or `405`
+
+use crate::client::{ProbeApiClient, ProbeClientError};
+use crate::config::ProbeConfig;
+use crate::wire::ProbeMonitorResponse;
+use futures::stream::{self, StreamExt};
+use http::StatusCode;
+use parking_lot::Mutex;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use thiserror::Error;
+use tokio::sync::{oneshot, Notify, Semaphore};
+
+/// Maximum estimated JSON bytes per batch (`10 MiB`, matching `DEFAULT_MAX_BATCH_BYTES`).
+pub const DEFAULT_MAX_BATCH_BYTES: usize = 10 * 1024 * 1024;
+/// Default maximum retries per batch/item (`3`).
+pub const DEFAULT_MAX_RETRIES: u32 = 3;
+/// Default base exponential retry delay (`250ms`).
+pub const DEFAULT_BASE_RETRY_DELAY: Duration = Duration::from_millis(250);
+/// Default maximum retry backoff delay (`10s`).
+pub const DEFAULT_MAX_RETRY_DELAY: Duration = Duration::from_secs(10);
+/// Default rolling-upgrade fallback TTL when `/ingest-batch` returns 404/405 (`5m`).
+pub const DEFAULT_BATCH_FALLBACK_TTL: Duration = Duration::from_secs(5 * 60);
+/// Default concurrency when falling back to single-item delivery (`10`).
+pub const DEFAULT_FALLBACK_CONCURRENCY: usize = 10;
+/// Default maximum concurrent batch flushes (`4`).
+pub const DEFAULT_MAX_CONCURRENT_FLUSHES: usize = 4;
+
+/// Configuration knobs for `ProbeResponseBatcher`.
+#[derive(Debug, Clone)]
+pub struct BatcherConfig {
+    /// Maximum items per batch (`1..=200`).
+    pub batch_size: usize,
+    /// Periodic flush delay (`0` flushes immediately).
+    pub flush_interval: Duration,
+    /// Hard queue ceiling (`1..=50_000`).
+    pub max_queue_size: usize,
+    /// Hard serialized byte ceiling per batch.
+    pub max_batch_bytes: usize,
+    /// Maximum retries after initial attempt.
+    pub max_retries: u32,
+    /// Initial retry backoff delay.
+    pub base_retry_delay: Duration,
+    /// Maximum retry delay (including `Retry-After`).
+    pub max_retry_delay: Duration,
+    /// Duration to bypass `/ingest-batch` after receiving 404/405.
+    pub batch_fallback_ttl: Duration,
+    /// Parallelism for single-item `/ingest` fallback.
+    pub fallback_concurrency: usize,
+    /// Maximum simultaneous in-flight batch POSTs.
+    pub max_concurrent_flushes: usize,
+}
+
+impl BatcherConfig {
+    /// Builds a `BatcherConfig` from `ProbeConfig`.
+    pub fn from_probe_config(cfg: &ProbeConfig) -> Self {
+        Self {
+            batch_size: cfg.ingest_batch_size.clamp(1, 200),
+            flush_interval: Duration::from_millis(cfg.ingest_flush_interval_ms),
+            max_queue_size: cfg.ingest_max_queue_size.max(1),
+            max_batch_bytes: DEFAULT_MAX_BATCH_BYTES,
+            max_retries: DEFAULT_MAX_RETRIES,
+            base_retry_delay: DEFAULT_BASE_RETRY_DELAY,
+            max_retry_delay: DEFAULT_MAX_RETRY_DELAY,
+            batch_fallback_ttl: DEFAULT_BATCH_FALLBACK_TTL,
+            fallback_concurrency: DEFAULT_FALLBACK_CONCURRENCY,
+            max_concurrent_flushes: DEFAULT_MAX_CONCURRENT_FLUSHES,
+        }
+    }
+}
+
+/// Errors returned to callers awaiting `ProbeResponseBatcher::enqueue`.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum BatcherError {
+    /// Queue was full; item was rejected to keep memory bounded.
+    #[error("reporting check of {what} step {step_id} failed: probe ingest buffer is full ({max_queue_size} pending responses)")]
+    QueueFull {
+        /// Human-readable monitor description.
+        what: String,
+        /// Monitor step ID.
+        step_id: String,
+        /// Configured queue cap.
+        max_queue_size: usize,
+    },
+    /// Batch or single-item delivery failed after exhausting retries.
+    #[error("reporting check of {what} step {step_id} to OneUptime failed: {reason}")]
+    DeliveryFailed {
+        /// Human-readable monitor description.
+        what: String,
+        /// Monitor step ID.
+        step_id: String,
+        /// Scrubbed error reason (never carries `probeKey`).
+        reason: String,
+    },
+}
+
+struct QueuedItem {
+    response: ProbeMonitorResponse,
+    what: String,
+    estimated_bytes: usize,
+    tx: oneshot::Sender<Result<(), BatcherError>>,
+}
+
+#[derive(Default)]
+struct QueueState {
+    items: VecDeque<QueuedItem>,
+    queued_bytes: usize,
+    batch_unsupported_until: Option<Instant>,
+    in_flight: usize,
+}
+
+/// Thread-safe, memory-bounded response batcher for `ProbeMonitorResponse`.
+#[derive(Clone)]
+pub struct ProbeResponseBatcher {
+    client: ProbeApiClient,
+    config: BatcherConfig,
+    state: Arc<Mutex<QueueState>>,
+    flush_sem: Arc<Semaphore>,
+    drain_done: Arc<Notify>,
+    dropped_count: Arc<AtomicU64>,
+    batches_delivered: Arc<AtomicU64>,
+    fallback_deliveries: Arc<AtomicU64>,
+}
+
+impl std::fmt::Debug for ProbeResponseBatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeResponseBatcher")
+            .field("config", &self.config)
+            .field("pending", &self.pending_count())
+            .field("dropped_count", &self.dropped_count())
+            .finish()
+    }
+}
+
+impl ProbeResponseBatcher {
+    /// Creates a new `ProbeResponseBatcher` backed by `client`.
+    pub fn new(client: ProbeApiClient, config: BatcherConfig) -> Self {
+        let max_flushes = config.max_concurrent_flushes.max(1);
+        Self {
+            client,
+            config,
+            state: Arc::new(Mutex::new(QueueState::default())),
+            flush_sem: Arc::new(Semaphore::new(max_flushes)),
+            drain_done: Arc::new(Notify::new()),
+            dropped_count: Arc::new(AtomicU64::new(0)),
+            batches_delivered: Arc::new(AtomicU64::new(0)),
+            fallback_deliveries: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Number of responses currently queued awaiting dispatch.
+    pub fn pending_count(&self) -> usize {
+        self.state.lock().items.len()
+    }
+
+    /// Cumulative number of dropped responses (queue full + delivery failure).
+    pub fn dropped_count(&self) -> u64 {
+        self.dropped_count.load(Ordering::Relaxed)
+    }
+
+    /// Cumulative number of successful batch deliveries.
+    pub fn batches_delivered(&self) -> u64 {
+        self.batches_delivered.load(Ordering::Relaxed)
+    }
+
+    /// Cumulative number of fallback single-item batch deliveries.
+    pub fn fallback_deliveries(&self) -> u64 {
+        self.fallback_deliveries.load(Ordering::Relaxed)
+    }
+
+    /// Returns `true` if `/probe/response/ingest-batch` is currently bypassed due to 404/405.
+    pub fn is_batch_fallback_active(&self) -> bool {
+        let guard = self.state.lock();
+        guard
+            .batch_unsupported_until
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Enqueues a single `ProbeMonitorResponse` and resolves when its batch settles.
+    pub async fn enqueue(
+        &self,
+        response: ProbeMonitorResponse,
+        what: impl Into<String>,
+    ) -> Result<(), BatcherError> {
+        let what_str = what.into();
+        let step_id = response.monitor_step_id.as_str().to_string();
+        let estimated_bytes = serde_json::to_vec(&response)
+            .map(|v| v.len())
+            .unwrap_or(512)
+            .min(self.config.max_batch_bytes);
+
+        let (tx, rx) = oneshot::channel();
+        let trigger_now;
+        let spawn_timer;
+
+        {
+            let mut guard = self.state.lock();
+            if guard.items.len() >= self.config.max_queue_size {
+                self.dropped_count.fetch_add(1, Ordering::Relaxed);
+                return Err(BatcherError::QueueFull {
+                    what: what_str,
+                    step_id,
+                    max_queue_size: self.config.max_queue_size,
+                });
+            }
+            let was_empty = guard.items.is_empty();
+            guard.items.push_back(QueuedItem {
+                response,
+                what: what_str,
+                estimated_bytes,
+                tx,
+            });
+            guard.queued_bytes = guard.queued_bytes.saturating_add(estimated_bytes);
+            trigger_now = self.config.flush_interval.is_zero()
+                || guard.items.len() >= self.config.batch_size
+                || guard.queued_bytes >= self.config.max_batch_bytes;
+            spawn_timer = !trigger_now && was_empty;
+        }
+
+        if trigger_now {
+            self.spawn_drain();
+        } else if spawn_timer {
+            let this = self.clone();
+            let interval = self.config.flush_interval;
+            tokio::spawn(async move {
+                tokio::time::sleep(interval).await;
+                this.spawn_drain();
+            });
+        }
+
+        match rx.await {
+            Ok(res) => res,
+            Err(_) => Err(BatcherError::DeliveryFailed {
+                what: "monitor".to_string(),
+                step_id,
+                reason: "batcher channel closed".to_string(),
+            }),
+        }
+    }
+
+    /// Forces every queued item to be flushed and waits until all in-flight batches finish.
+    pub async fn flush(&self) {
+        loop {
+            let (has_items, has_in_flight) = {
+                let guard = self.state.lock();
+                (!guard.items.is_empty(), guard.in_flight > 0)
+            };
+            if !has_items && !has_in_flight {
+                return;
+            }
+            if has_items {
+                self.spawn_drain();
+            }
+            let notified = self.drain_done.notified();
+            {
+                let guard = self.state.lock();
+                if guard.items.is_empty() && guard.in_flight == 0 {
+                    return;
+                }
+            }
+            notified.await;
+        }
+    }
+
+    fn slice_next_batch(&self) -> Vec<QueuedItem> {
+        let mut guard = self.state.lock();
+        if guard.items.is_empty() {
+            return Vec::new();
+        }
+        let mut batch = Vec::new();
+        let mut batch_bytes = 0usize;
+        while let Some(front) = guard.items.front() {
+            if batch.len() >= self.config.batch_size {
+                break;
+            }
+            if !batch.is_empty()
+                && batch_bytes.saturating_add(front.estimated_bytes) > self.config.max_batch_bytes
+            {
+                break;
+            }
+            if let Some(item) = guard.items.pop_front() {
+                batch_bytes = batch_bytes.saturating_add(item.estimated_bytes);
+                guard.queued_bytes = guard.queued_bytes.saturating_sub(item.estimated_bytes);
+                batch.push(item);
+            }
+        }
+        if !batch.is_empty() {
+            guard.in_flight = guard.in_flight.saturating_add(1);
+        }
+        batch
+    }
+
+    fn spawn_drain(&self) {
+        while let Ok(permit) = self.flush_sem.clone().try_acquire_owned() {
+            let batch = self.slice_next_batch();
+            if batch.is_empty() {
+                drop(permit);
+                break;
+            }
+            let this = self.clone();
+            tokio::spawn(async move {
+                this.deliver_batch(batch).await;
+                drop(permit);
+                let should_continue = {
+                    let mut guard = this.state.lock();
+                    guard.in_flight = guard.in_flight.saturating_sub(1);
+                    let remaining = !guard.items.is_empty();
+                    if !remaining && guard.in_flight == 0 {
+                        this.drain_done.notify_waiters();
+                    }
+                    remaining
+                };
+                if should_continue {
+                    this.spawn_drain();
+                } else {
+                    this.drain_done.notify_waiters();
+                }
+            });
+        }
+    }
+
+    async fn deliver_batch(&self, batch: Vec<QueuedItem>) {
+        if self.is_batch_fallback_active() {
+            self.deliver_items_individually(batch).await;
+            self.fallback_deliveries.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+
+        let responses: Vec<ProbeMonitorResponse> =
+            batch.iter().map(|i| i.response.clone()).collect();
+
+        for attempt in 0..=self.config.max_retries {
+            match self.client.ingest_response_batch(&responses).await {
+                Ok(()) => {
+                    self.batches_delivered.fetch_add(1, Ordering::Relaxed);
+                    for item in batch {
+                        let _ = item.tx.send(Ok(()));
+                    }
+                    return;
+                }
+                Err(ProbeClientError::HttpStatus { status, .. })
+                    if status == StatusCode::NOT_FOUND
+                        || status == StatusCode::METHOD_NOT_ALLOWED =>
+                {
+                    {
+                        let mut guard = self.state.lock();
+                        guard.batch_unsupported_until =
+                            Some(Instant::now() + self.config.batch_fallback_ttl);
+                    }
+                    tracing::warn!(
+                        %status,
+                        "ingest-batch unsupported by control plane; falling back to /probe/response/ingest"
+                    );
+                    self.deliver_items_individually(batch).await;
+                    self.fallback_deliveries.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                Err(ProbeClientError::HttpStatus { status, .. })
+                    if (status == StatusCode::BAD_REQUEST
+                        || status == StatusCode::PAYLOAD_TOO_LARGE)
+                        && batch.len() > 1 =>
+                {
+                    tracing::warn!(
+                        %status,
+                        batch_len = batch.len(),
+                        "batch rejected with 400/413; splitting and delivering items individually"
+                    );
+                    self.deliver_items_individually(batch).await;
+                    self.fallback_deliveries.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                Err(err)
+                    if is_retryable_client_error(&err) && attempt < self.config.max_retries =>
+                {
+                    let delay = compute_retry_delay(&self.config, attempt, retry_after_of(&err));
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+                Err(err) => {
+                    let reason = err.to_string();
+                    self.dropped_count
+                        .fetch_add(batch.len() as u64, Ordering::Relaxed);
+                    for item in batch {
+                        let err = BatcherError::DeliveryFailed {
+                            what: item.what,
+                            step_id: item.response.monitor_step_id.as_str().to_string(),
+                            reason: reason.clone(),
+                        };
+                        let _ = item.tx.send(Err(err));
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn deliver_items_individually(&self, batch: Vec<QueuedItem>) {
+        let concurrency = self.config.fallback_concurrency.max(1);
+        stream::iter(batch)
+            .for_each_concurrent(concurrency, |item| async move {
+                self.deliver_single_item(item).await;
+            })
+            .await;
+    }
+
+    async fn deliver_single_item(&self, item: QueuedItem) {
+        for attempt in 0..=self.config.max_retries {
+            match self.client.ingest_single_response(&item.response).await {
+                Ok(()) => {
+                    let _ = item.tx.send(Ok(()));
+                    return;
+                }
+                Err(err)
+                    if is_retryable_client_error(&err) && attempt < self.config.max_retries =>
+                {
+                    let delay = compute_retry_delay(&self.config, attempt, retry_after_of(&err));
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+                Err(err) => {
+                    self.dropped_count.fetch_add(1, Ordering::Relaxed);
+                    let _ = item.tx.send(Err(BatcherError::DeliveryFailed {
+                        what: item.what,
+                        step_id: item.response.monitor_step_id.as_str().to_string(),
+                        reason: err.to_string(),
+                    }));
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Returns `true` for transient errors that merit retry (`408`, `429`, `503`, `5xx`, transport).
+pub fn is_retryable_client_error(err: &ProbeClientError) -> bool {
+    match err {
+        ProbeClientError::Transport(_) => true,
+        ProbeClientError::HttpStatus { status, .. } => {
+            *status == StatusCode::REQUEST_TIMEOUT
+                || *status == StatusCode::TOO_MANY_REQUESTS
+                || *status == StatusCode::SERVICE_UNAVAILABLE
+                || status.is_server_error()
+        }
+        ProbeClientError::Config(_) | ProbeClientError::Json(_) => false,
+    }
+}
+
+fn retry_after_of(err: &ProbeClientError) -> Option<Duration> {
+    match err {
+        ProbeClientError::HttpStatus { retry_after, .. } => *retry_after,
+        _ => None,
+    }
+}
+
+fn compute_retry_delay(
+    cfg: &BatcherConfig,
+    attempt: u32,
+    retry_after: Option<Duration>,
+) -> Duration {
+    if let Some(ra) = retry_after {
+        return ra.min(cfg.max_retry_delay);
+    }
+    let factor = 1u32.checked_shl(attempt.min(16)).unwrap_or(u32::MAX);
+    cfg.base_retry_delay
+        .saturating_mul(factor)
+        .min(cfg.max_retry_delay)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        extract::State,
+        http::{header, HeaderValue},
+        response::IntoResponse,
+        routing::post,
+        Json, Router,
+    };
+    use ou_config::EnvSource;
+    use serde_json::{json, Value};
+    use std::sync::atomic::AtomicUsize;
+    use tokio::net::TcpListener;
+
+    #[derive(Clone, Default)]
+    struct BatchServerState {
+        batch_mode: Arc<Mutex<&'static str>>,
+        batch_calls: Arc<AtomicUsize>,
+        single_calls: Arc<AtomicUsize>,
+        fail_first_n: Arc<AtomicUsize>,
+    }
+
+    async fn spawn_batch_server(
+        st: BatchServerState,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/response/ingest-batch",
+                post(|State(st): State<BatchServerState>| async move {
+                    st.batch_calls.fetch_add(1, Ordering::SeqCst);
+                    let remaining = st.fail_first_n.load(Ordering::SeqCst);
+                    if remaining > 0 {
+                        st.fail_first_n.fetch_sub(1, Ordering::SeqCst);
+                        let mut resp = (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({ "error": "slow down" })),
+                        )
+                            .into_response();
+                        resp.headers_mut()
+                            .insert(header::RETRY_AFTER, HeaderValue::from_static("0"));
+                        return resp;
+                    }
+                    match *st.batch_mode.lock() {
+                        "404" => StatusCode::NOT_FOUND.into_response(),
+                        "413" => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+                        "400" => StatusCode::BAD_REQUEST.into_response(),
+                        "500" => (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": "boom" })),
+                        )
+                            .into_response(),
+                        _ => Json(json!({ "ok": true })).into_response(),
+                    }
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/response/ingest",
+                post(
+                    |State(st): State<BatchServerState>, Json(body): Json<Value>| async move {
+                        st.single_calls.fetch_add(1, Ordering::SeqCst);
+                        if body
+                            .pointer("/probeMonitorResponse/monitorId/value")
+                            .and_then(Value::as_str)
+                            == Some("poison")
+                        {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({ "error": "malformed monitor" })),
+                            )
+                                .into_response();
+                        }
+                        Json(json!({ "ok": true })).into_response()
+                    },
+                ),
+            )
+            .with_state(st);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok(format!("http://{addr}"))
+    }
+
+    fn make_client(
+        base_url: &str,
+    ) -> Result<(ProbeConfig, ProbeApiClient), Box<dyn std::error::Error>> {
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base_url),
+            ("PROBE_ID", "probe-1"),
+            ("PROBE_KEY", "a-strong-random-key-for-batcher"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        Ok((cfg, client))
+    }
+
+    #[tokio::test]
+    async fn batches_retries_splits_on_413_and_falls_back_on_404(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let st = BatchServerState {
+            batch_mode: Arc::new(Mutex::new("ok")),
+            ..Default::default()
+        };
+        let base_url = spawn_batch_server(st.clone()).await?;
+        let (probe_cfg, client) = make_client(&base_url)?;
+
+        // 1. Retry on 429 honoring Retry-After, then succeed in a single batch
+        st.fail_first_n.store(1, Ordering::SeqCst);
+        let mut cfg = BatcherConfig::from_probe_config(&probe_cfg);
+        cfg.batch_size = 2;
+        cfg.flush_interval = Duration::from_millis(20);
+        cfg.base_retry_delay = Duration::from_millis(5);
+        let batcher = ProbeResponseBatcher::new(client.clone(), cfg.clone());
+        let _ = format!("{batcher:?}");
+
+        let b1 = batcher.clone();
+        let b2 = batcher.clone();
+        let r1 = ProbeMonitorResponse::new("p1", "m1", "s1", "probe-1");
+        let r2 = ProbeMonitorResponse::new("p1", "m2", "s2", "probe-1");
+        let (res1, res2) = tokio::join!(b1.enqueue(r1, "mon 1"), b2.enqueue(r2, "mon 2"));
+        res1?;
+        res2?;
+        batcher.flush().await;
+        assert_eq!(batcher.batches_delivered(), 1);
+        assert_eq!(st.batch_calls.load(Ordering::SeqCst), 2);
+
+        // 2. Split on 400/413 isolating one malformed item while delivering good item
+        *st.batch_mode.lock() = "413";
+        let b_split = ProbeResponseBatcher::new(client.clone(), cfg.clone());
+        let good = ProbeMonitorResponse::new("p1", "m-good", "s1", "probe-1");
+        let poison = ProbeMonitorResponse::new("p1", "poison", "s2", "probe-1");
+        let (g_res, p_res) = tokio::join!(
+            b_split.enqueue(good, "good"),
+            b_split.enqueue(poison, "poison")
+        );
+        assert!(g_res.is_ok());
+        assert!(matches!(p_res, Err(BatcherError::DeliveryFailed { .. })));
+        assert_eq!(b_split.fallback_deliveries(), 1);
+        assert_eq!(b_split.dropped_count(), 1);
+
+        // 3. 404 activates rolling-upgrade fallback to /probe/response/ingest
+        *st.batch_mode.lock() = "404";
+        let mut fb_cfg = cfg.clone();
+        fb_cfg.batch_size = 1;
+        fb_cfg.flush_interval = Duration::ZERO;
+        let b_fb = ProbeResponseBatcher::new(client.clone(), fb_cfg);
+        b_fb.enqueue(ProbeMonitorResponse::new("p1", "m3", "s3", "probe-1"), "m3")
+            .await?;
+        assert!(b_fb.is_batch_fallback_active());
+        // Second call uses active fallback directly without calling ingest-batch again
+        let before_batch_calls = st.batch_calls.load(Ordering::SeqCst);
+        b_fb.enqueue(ProbeMonitorResponse::new("p1", "m4", "s4", "probe-1"), "m4")
+            .await?;
+        assert_eq!(st.batch_calls.load(Ordering::SeqCst), before_batch_calls);
+
+        // 4. Exhausted 500 retries reject callers and increment dropped_count
+        *st.batch_mode.lock() = "500";
+        let mut fail_cfg = cfg.clone();
+        fail_cfg.batch_size = 1;
+        fail_cfg.max_retries = 1;
+        fail_cfg.flush_interval = Duration::ZERO;
+        let b_fail = ProbeResponseBatcher::new(client.clone(), fail_cfg);
+        let err = b_fail
+            .enqueue(ProbeMonitorResponse::new("p1", "m5", "s5", "probe-1"), "m5")
+            .await;
+        assert!(matches!(err, Err(BatcherError::DeliveryFailed { .. })));
+        assert_eq!(b_fail.dropped_count(), 1);
+
+        // 5. Queue full rejects immediately
+        let mut full_cfg = cfg;
+        full_cfg.max_queue_size = 1;
+        full_cfg.batch_size = 10;
+        full_cfg.flush_interval = Duration::from_secs(60);
+        let b_full = ProbeResponseBatcher::new(client, full_cfg);
+        let hold = {
+            let b_clone = b_full.clone();
+            tokio::spawn(async move {
+                let _ = b_clone
+                    .enqueue(ProbeMonitorResponse::new("p1", "m6", "s6", "probe-1"), "m6")
+                    .await;
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        let qf = b_full
+            .enqueue(ProbeMonitorResponse::new("p1", "m7", "s7", "probe-1"), "m7")
+            .await;
+        assert!(matches!(qf, Err(BatcherError::QueueFull { .. })));
+        assert_eq!(b_full.dropped_count(), 1);
+        *st.batch_mode.lock() = "ok";
+        b_full.flush().await;
+        let _ = hold.await;
+
+        assert!(!is_retryable_client_error(&ProbeClientError::Json(
+            "bad".to_string()
+        )));
+        assert!(is_retryable_client_error(&ProbeClientError::Transport(
+            "reset".to_string()
+        )));
+
+        // 6. Byte-capped batching + single in-flight continuation + individual fallback error
+        *st.batch_mode.lock() = "ok";
+        let mut byte_cfg = BatcherConfig::from_probe_config(&probe_cfg);
+        byte_cfg.batch_size = 10;
+        byte_cfg.max_batch_bytes = 200; // forces 1 item per batch slice
+        byte_cfg.max_concurrent_flushes = 1;
+        byte_cfg.flush_interval = Duration::from_millis(10);
+        byte_cfg.base_retry_delay = Duration::ZERO;
+        let b_byte = ProbeResponseBatcher::new(ProbeApiClient::new(&probe_cfg)?, byte_cfg);
+        let (r1, r2) = tokio::join!(
+            b_byte.enqueue(
+                ProbeMonitorResponse::new("p1", "mb1", "s1", "probe-1"),
+                "mb1"
+            ),
+            b_byte.enqueue(
+                ProbeMonitorResponse::new("p1", "mb2", "s2", "probe-1"),
+                "mb2"
+            ),
+        );
+        r1?;
+        r2?;
+        b_byte.flush().await;
+        Ok(())
+    }
+}

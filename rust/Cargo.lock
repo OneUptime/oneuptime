@@ -1693,6 +1693,7 @@ dependencies = [
  "http-body-util",
  "ou-config",
  "ou-home",
+ "ou-probe",
  "ou-runtime",
  "serde_json",
  "tempfile",
@@ -1705,18 +1706,24 @@ dependencies = [
 name = "oneuptime-agent"
 version = "18.7.0"
 dependencies = [
+ "async-trait",
  "clap",
+ "ou-agent",
  "ou-config",
  "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
 name = "oneuptime-cli"
 version = "18.7.0"
 dependencies = [
- "clap",
+ "ou-cli",
  "ou-config",
- "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1749,6 +1756,39 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "ou-agent"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "crc32fast",
+ "flate2",
+ "hex",
+ "http",
+ "http-body-util",
+ "ou-config",
+ "ou-db-ch",
+ "parking_lot",
+ "percent-encoding",
+ "rand 0.8.8",
+ "regex-automata",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "ou-blob"
 version = "18.7.0"
 dependencies = [
@@ -1773,6 +1813,27 @@ dependencies = [
  "parking_lot",
  "thiserror",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "ou-cli"
+version = "18.7.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "clap",
+ "flate2",
+ "http",
+ "ou-config",
+ "ou-schema-ir",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
  "uuid",
 ]
 
@@ -1931,6 +1992,52 @@ dependencies = [
  "sqlx",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "ou-probe"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "data-encoding",
+ "flate2",
+ "futures",
+ "hex",
+ "hmac",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "md-5",
+ "ou-config",
+ "ou-http-kit",
+ "ou-runtime",
+ "parking_lot",
+ "percent-encoding",
+ "quick-xml",
+ "rand 0.8.8",
+ "reqwest",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "sqlx",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "tracing",
+ "url",
+ "uuid",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]

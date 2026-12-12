@@ -52,6 +52,7 @@ const {
   primaryHttp2Environment,
   primaryServerNameEnvironment,
   sslTlsEnvironment,
+  resolverValidEnvironment,
   readNginxConf,
   readTemplate,
   resolveLocation,
@@ -691,7 +692,9 @@ const INGRESS_HOST = "oneuptime.example.com";
  * envsubst-on-templates.sh exports for the NGINX_LISTEN_ADDRESS it ends up
  * with, on a kernel with IPv6, and the primary server's name the one it
  * exports for HOST; an override names them to differ. NGINX_HTTP2 is what the
- * script exports for the setting (on unless an override says off).
+ * script exports for the setting (on unless an override says off), and
+ * NGINX_RESOLVER_VALID what it exports for that one (30s unless an override
+ * says otherwise).
  */
 function baseEnvironment(overrides = {}) {
   const environment = {};
@@ -710,6 +713,7 @@ function baseEnvironment(overrides = {}) {
     NGINX_LISTEN_OPTIONS: "",
     NGINX_UPSTREAM_SERVER_PARAMS: "",
     NGINX_RESOLVER: "127.0.0.11",
+    NGINX_RESOLVER_VALID: "30s",
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: "",
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: "",
     SERVER_APP_HOSTNAME: "app",
@@ -740,6 +744,7 @@ function baseEnvironment(overrides = {}) {
       protocols: overrides.NGINX_SSL_PROTOCOLS,
       ecdhCurve: overrides.NGINX_SSL_ECDH_CURVE,
     }),
+    ...resolverValidEnvironment(overrides.NGINX_RESOLVER_VALID),
   };
 }
 
@@ -1695,7 +1700,7 @@ function replacePorts(source, standIns) {
   let replaced = "";
   const found = new Set();
 
-  for (let at = 0; at < source.length; ) {
+  for (let at = 0; at < source.length;) {
     const address = addressAt(at);
 
     if (address === undefined) {

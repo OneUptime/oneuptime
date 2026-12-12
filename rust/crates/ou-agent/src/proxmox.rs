@@ -1,0 +1,952 @@
+//! Native Proxmox VE collector replacing `agents/ProxmoxAgent`.
+//!
+//! - Proxmox VE REST API client (`Authorization: PVEAPIToken=<id>=<secret>`)
+//! - Quorum failover probing `/api2/json/cluster/status` across `PVE_HOST` and `PVE_NODES`
+//!   (falls back to `/api2/json/version` when no API token is configured)
+//! - Collects `/api2/json/cluster/resources` into node, guest (qemu/lxc), and storage
+//!   OTLP metrics (`pve_up`, `pve_cpu_usage_ratio`, `pve_memory_*`, `pve_disk_*`, `pve_*_info`)
+//! - Exact `transform_pve_identity` (`pve.scope`, `pve.type`, `pve.id`) while stripping
+//!   `service.name` and `service.instance.id` from resource attributes!
+
+use crate::config::ConfigError;
+use crate::framework::{AgentError, AgentResult, Collector, CollectorContext};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::time::Duration;
+use tokio::sync::watch;
+use tracing::warn;
+
+/// Default Proxmox VE API port.
+pub const DEFAULT_PVE_PORT: u16 = 8006;
+
+/// Parsed Proxmox API endpoint candidate list (`PVE_HOST` followed by `PVE_NODES`).
+pub fn parse_pve_candidates(pve_host: Option<&str>, pve_nodes: Option<&str>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_unique = |raw: &str| {
+        let cleaned = raw.trim().trim_matches(['"', '\'']).trim();
+        if cleaned.is_empty() {
+            return;
+        }
+        if !out.iter().any(|existing: &String| existing == cleaned) {
+            out.push(cleaned.to_string());
+        }
+    };
+    if let Some(h) = pve_host {
+        push_unique(h);
+    }
+    if let Some(nodes) = pve_nodes {
+        let inner = nodes.trim().trim_start_matches('[').trim_end_matches(']');
+        for item in inner.split(',') {
+            push_unique(item);
+        }
+    }
+    out
+}
+
+/// Normalizes a candidate host/address into `https://host:port` (or preserves explicit `http://`/`https://`).
+pub fn format_pve_base_url(candidate: &str) -> String {
+    let c = candidate.trim().trim_end_matches('/');
+    if c.starts_with("http://") || c.starts_with("https://") {
+        return c.to_string();
+    }
+    if c.starts_with('[') {
+        if c.contains("]:") {
+            format!("https://{c}")
+        } else {
+            format!("https://{c}:{DEFAULT_PVE_PORT}")
+        }
+    } else if c.matches(':').count() >= 2 {
+        // Bare IPv6 address
+        format!("https://[{c}]:{DEFAULT_PVE_PORT}")
+    } else if c.contains(':') {
+        format!("https://{c}")
+    } else {
+        format!("https://{c}:{DEFAULT_PVE_PORT}")
+    }
+}
+
+/// Quorum evaluation level for a single Proxmox candidate node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PveProbeLevel {
+    /// Unreachable or TLS error.
+    Unreachable,
+    /// Answered HTTP, but non-quorate or returned error status.
+    Fallback,
+    /// Healthy and part of the quorate cluster (or standalone node).
+    Quorate,
+}
+
+/// Inspects a `/api2/json/cluster/status` JSON payload and determines whether
+/// the answering node is quorate (or standalone, with no `type: "cluster"` item).
+pub fn is_cluster_status_quorate(payload: &Value) -> bool {
+    let Some(items) = payload.get("data").and_then(Value::as_array) else {
+        return true;
+    };
+    let mut saw_cluster_row = false;
+    for item in items {
+        if item.get("type").and_then(Value::as_str) == Some("cluster") {
+            saw_cluster_row = true;
+            let q = item.get("quorate");
+            let is_q = q.and_then(Value::as_u64) == Some(1)
+                || q.and_then(Value::as_str) == Some("1")
+                || q.and_then(Value::as_bool) == Some(true);
+            if is_q {
+                return true;
+            }
+        }
+    }
+    !saw_cluster_row
+}
+
+/// Derived Proxmox identity attributes mirroring `transform/pve-identity` in
+/// `agents/ProxmoxAgent/otel-collector-config.yaml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PveIdentityAttributes {
+    /// `node` | `guest` | `storage` | `cluster`.
+    pub scope: Option<&'static str>,
+    /// `node` | `qemu` | `lxc` | `storage` (`None` for `cluster/*`).
+    pub pve_type: Option<&'static str>,
+    /// Everything after the first `/` of `id`.
+    pub pve_id: Option<String>,
+}
+
+/// Splits a Proxmox datapoint `id` (`node/pve1`, `qemu/100`, `lxc/101`, `storage/pve1/local`, `cluster/main`)
+/// into equality-filterable `pve.scope`, `pve.type`, and `pve.id` attributes.
+pub fn derive_pve_identity(id: &str) -> PveIdentityAttributes {
+    let (scope, pve_type) = if id.starts_with("node/") {
+        (Some("node"), Some("node"))
+    } else if id.starts_with("qemu/") {
+        (Some("guest"), Some("qemu"))
+    } else if id.starts_with("lxc/") {
+        (Some("guest"), Some("lxc"))
+    } else if id.starts_with("storage/") {
+        (Some("storage"), Some("storage"))
+    } else if id.starts_with("cluster/") {
+        (Some("cluster"), None)
+    } else {
+        (None, None)
+    };
+    let pve_id = id.split_once('/').map(|(_, rest)| rest.to_string());
+    PveIdentityAttributes {
+        scope,
+        pve_type,
+        pve_id,
+    }
+}
+
+/// Configuration for [`ProxmoxClient`].
+#[derive(Debug, Clone)]
+pub struct ProxmoxClientConfig {
+    /// Candidate node host/URLs in failover priority order (`PVE_HOST`, then `PVE_NODES`).
+    pub candidates: Vec<String>,
+    /// Optional `PVE_API_TOKEN_ID` (e.g., `monitoring@pve!oneuptime`).
+    pub token_id: Option<String>,
+    /// Optional `PVE_API_TOKEN_SECRET`.
+    pub token_secret: Option<String>,
+    /// Whether to verify Proxmox TLS certificates (`PVE_VERIFY_SSL`, default `false`).
+    pub verify_tls: bool,
+    /// Per-request timeout.
+    pub timeout: Duration,
+}
+
+/// Native Proxmox VE REST API client with quorum-aware failover.
+#[derive(Debug, Clone)]
+pub struct ProxmoxClient {
+    config: ProxmoxClientConfig,
+    http: Client,
+}
+
+impl ProxmoxClient {
+    /// Constructs a new `ProxmoxClient`.
+    pub fn new(config: ProxmoxClientConfig) -> AgentResult<Self> {
+        let http = Client::builder()
+            .timeout(config.timeout)
+            .danger_accept_invalid_certs(!config.verify_tls)
+            .build()
+            .map_err(|e| AgentError::Http(format!("failed to build Proxmox HTTP client: {e}")))?;
+        Ok(Self { config, http })
+    }
+
+    fn auth_header(&self) -> Option<String> {
+        let id = self
+            .config
+            .token_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let sec = self
+            .config
+            .token_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        Some(format!("PVEAPIToken={id}={sec}"))
+    }
+
+    /// Probes one candidate node via `/api2/json/cluster/status` (with token) or
+    /// `/api2/json/version` (without token).
+    pub async fn probe_candidate(&self, candidate: &str) -> PveProbeLevel {
+        let base = format_pve_base_url(candidate);
+        let auth = self.auth_header();
+        let url = if auth.is_some() {
+            format!("{base}/api2/json/cluster/status")
+        } else {
+            format!("{base}/api2/json/version")
+        };
+        let mut req = self.http.get(&url).header("Accept", "application/json");
+        if let Some(ref hdr) = auth {
+            req = req.header("Authorization", hdr);
+        }
+        let Ok(resp) = req.send().await else {
+            return PveProbeLevel::Unreachable;
+        };
+        let status = resp.status().as_u16();
+        match status {
+            200 => {
+                if auth.is_none() {
+                    return PveProbeLevel::Quorate;
+                }
+                match resp.json::<Value>().await {
+                    Ok(v) if is_cluster_status_quorate(&v) => PveProbeLevel::Quorate,
+                    _ => PveProbeLevel::Fallback,
+                }
+            }
+            401 if auth.is_none() => PveProbeLevel::Quorate,
+            100..=599 => PveProbeLevel::Fallback,
+            _ => PveProbeLevel::Unreachable,
+        }
+    }
+
+    /// Picks the best Proxmox node in candidate order:
+    /// 1. First quorate node;
+    /// 2. Else first responding fallback node;
+    /// 3. Else `previous` if set, otherwise first candidate.
+    pub async fn select_quorate_node(&self, previous: Option<&str>) -> Option<String> {
+        let mut fallback: Option<String> = None;
+        for candidate in &self.config.candidates {
+            match self.probe_candidate(candidate).await {
+                PveProbeLevel::Quorate => return Some(candidate.clone()),
+                PveProbeLevel::Fallback if fallback.is_none() => {
+                    fallback = Some(candidate.clone());
+                }
+                _ => {}
+            }
+        }
+        fallback
+            .or_else(|| previous.map(ToString::to_string))
+            .or_else(|| self.config.candidates.first().cloned())
+    }
+
+    /// Issues an authenticated GET request against `/api2/json<path>` on `candidate`.
+    pub async fn get_api_json(&self, candidate: &str, api_path: &str) -> AgentResult<Value> {
+        let base = format_pve_base_url(candidate);
+        let url = format!("{base}/api2/json{api_path}");
+        let mut req = self.http.get(&url).header("Accept", "application/json");
+        if let Some(hdr) = self.auth_header() {
+            req = req.header("Authorization", hdr);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| AgentError::Http(format!("Proxmox GET {api_path} failed: {e}")))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(AgentError::Http(format!(
+                "Proxmox GET {api_path} returned HTTP {}",
+                status.as_u16()
+            )));
+        }
+        let parsed: Value = resp
+            .json()
+            .await
+            .map_err(|e| AgentError::Http(format!("Proxmox JSON parse error: {e}")))?;
+        Ok(parsed)
+    }
+}
+
+/// Entry from `GET /api2/json/cluster/resources`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProxmoxResource {
+    /// Resource identifier (e.g., `"node/pve1"`, `"qemu/100"`, `"storage/pve1/local"`).
+    #[serde(default)]
+    pub id: String,
+    /// Resource type (`"node"`, `"qemu"`, `"lxc"`, `"storage"`, `"sdn"`, ...).
+    #[serde(rename = "type", default)]
+    pub resource_type: String,
+    /// Proxmox node name.
+    #[serde(default)]
+    pub node: String,
+    /// Display name (guest name or storage name).
+    #[serde(default)]
+    pub name: String,
+    /// Status (`"online"`, `"running"`, `"stopped"`, `"available"`).
+    #[serde(default)]
+    pub status: String,
+    /// Guest VMID when `qemu` or `lxc`.
+    pub vmid: Option<u64>,
+    /// Template flag (`1` for templates).
+    pub template: Option<u64>,
+    /// CPU ratio (0..1).
+    pub cpu: Option<f64>,
+    /// Max CPU cores.
+    pub maxcpu: Option<f64>,
+    /// Memory used bytes.
+    pub mem: Option<f64>,
+    /// Total memory bytes.
+    pub maxmem: Option<f64>,
+    /// Disk used bytes.
+    pub disk: Option<f64>,
+    /// Disk size bytes.
+    pub maxdisk: Option<f64>,
+    /// Uptime seconds.
+    pub uptime: Option<f64>,
+    /// Storage name.
+    #[serde(default)]
+    pub storage: String,
+    /// Storage plugin type.
+    #[serde(default)]
+    pub plugintype: String,
+    /// High-availability state.
+    #[serde(default)]
+    pub hastate: String,
+}
+
+/// Transforms `/api2/json/cluster/resources` into an OTLP JSON metrics payload,
+/// stamping `pve.scope`/`pve.type`/`pve.id` on every datapoint and ensuring
+/// `service.name` & `service.instance.id` are absent from resource attributes.
+pub fn build_proxmox_otlp_metrics(
+    cluster_name: &str,
+    agent_version: &str,
+    resources: &[ProxmoxResource],
+    now_utc: DateTime<Utc>,
+) -> Value {
+    let time_nano = format!("{}000000000", now_utc.timestamp().max(0));
+    let mut up_points = Vec::new();
+    let mut cpu_points = Vec::new();
+    let mut cpu_limit_points = Vec::new();
+    let mut mem_used_points = Vec::new();
+    let mut mem_size_points = Vec::new();
+    let mut disk_used_points = Vec::new();
+    let mut disk_size_points = Vec::new();
+    let mut uptime_points = Vec::new();
+    let mut node_info_points = Vec::new();
+    let mut guest_info_points = Vec::new();
+    let mut storage_info_points = Vec::new();
+
+    for r in resources {
+        if r.id.is_empty() {
+            continue;
+        }
+        let base_attrs = pve_datapoint_attributes(&r.id, &r.node);
+        let is_up = matches!(r.status.as_str(), "online" | "running" | "available");
+        up_points.push(dp(&time_nano, if is_up { 1.0 } else { 0.0 }, &base_attrs));
+
+        if let Some(cpu) = r.cpu {
+            cpu_points.push(dp(&time_nano, cpu, &base_attrs));
+        }
+        if let Some(maxcpu) = r.maxcpu {
+            cpu_limit_points.push(dp(&time_nano, maxcpu, &base_attrs));
+        }
+        if let Some(mem) = r.mem {
+            mem_used_points.push(dp(&time_nano, mem, &base_attrs));
+        }
+        if let Some(maxmem) = r.maxmem {
+            mem_size_points.push(dp(&time_nano, maxmem, &base_attrs));
+        }
+        if let Some(disk) = r.disk {
+            disk_used_points.push(dp(&time_nano, disk, &base_attrs));
+        }
+        if let Some(maxdisk) = r.maxdisk {
+            disk_size_points.push(dp(&time_nano, maxdisk, &base_attrs));
+        }
+        if let Some(uptime) = r.uptime {
+            uptime_points.push(dp(&time_nano, uptime, &base_attrs));
+        }
+
+        match r.resource_type.as_str() {
+            "node" => {
+                let mut attrs = base_attrs.clone();
+                attrs.insert("name".to_string(), r.node.clone());
+                node_info_points.push(dp(&time_nano, 1.0, &attrs));
+            }
+            "qemu" | "lxc" => {
+                let mut attrs = base_attrs.clone();
+                attrs.insert("name".to_string(), r.name.clone());
+                attrs.insert("type".to_string(), r.resource_type.clone());
+                attrs.insert(
+                    "template".to_string(),
+                    if r.template == Some(1) { "1" } else { "0" }.to_string(),
+                );
+                if !r.hastate.is_empty() {
+                    attrs.insert("hastate".to_string(), r.hastate.clone());
+                }
+                guest_info_points.push(dp(&time_nano, 1.0, &attrs));
+            }
+            "storage" => {
+                let mut attrs = base_attrs.clone();
+                attrs.insert("storage".to_string(), r.storage.clone());
+                if !r.plugintype.is_empty() {
+                    attrs.insert("plugintype".to_string(), r.plugintype.clone());
+                }
+                storage_info_points.push(dp(&time_nano, 1.0, &attrs));
+            }
+            _ => {}
+        }
+    }
+
+    let mut metrics = Vec::new();
+    push_gauge_if_nonempty(&mut metrics, "pve_up", "1", up_points);
+    push_gauge_if_nonempty(&mut metrics, "pve_cpu_usage_ratio", "1", cpu_points);
+    push_gauge_if_nonempty(&mut metrics, "pve_cpu_usage_limit", "1", cpu_limit_points);
+    push_gauge_if_nonempty(
+        &mut metrics,
+        "pve_memory_usage_bytes",
+        "By",
+        mem_used_points,
+    );
+    push_gauge_if_nonempty(&mut metrics, "pve_memory_size_bytes", "By", mem_size_points);
+    push_gauge_if_nonempty(&mut metrics, "pve_disk_usage_bytes", "By", disk_used_points);
+    push_gauge_if_nonempty(&mut metrics, "pve_disk_size_bytes", "By", disk_size_points);
+    push_gauge_if_nonempty(&mut metrics, "pve_uptime_seconds", "s", uptime_points);
+    push_gauge_if_nonempty(&mut metrics, "pve_node_info", "1", node_info_points);
+    push_gauge_if_nonempty(&mut metrics, "pve_guest_info", "1", guest_info_points);
+    push_gauge_if_nonempty(&mut metrics, "pve_storage_info", "1", storage_info_points);
+
+    // Strip `service.name` & `service.instance.id`: only stamp `proxmox.cluster.name` and agent version.
+    let resource_attrs = strip_service_resource_attrs(vec![
+        ("proxmox.cluster.name", cluster_name),
+        ("oneuptime.agent.version", agent_version),
+    ]);
+
+    json!({
+        "resourceMetrics": [{
+            "resource": { "attributes": resource_attrs },
+            "scopeMetrics": [{
+                "scope": { "name": "oneuptime.proxmox-agent" },
+                "metrics": metrics,
+            }]
+        }]
+    })
+}
+
+/// Removes `service.name` and `service.instance.id` from a resource attribute list
+/// (so OneUptime routes Proxmox batches by `proxmox.cluster.name`, never a phantom Service).
+pub fn strip_service_resource_attrs<'a>(
+    attrs: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Vec<Value> {
+    attrs
+        .into_iter()
+        .filter(|(k, _)| *k != "service.name" && *k != "service.instance.id")
+        .map(|(k, v)| json!({ "key": k, "value": { "stringValue": v } }))
+        .collect()
+}
+
+fn pve_datapoint_attributes(id: &str, node: &str) -> BTreeMap<String, String> {
+    let mut attrs = BTreeMap::new();
+    attrs.insert("id".to_string(), id.to_string());
+    if !node.is_empty() {
+        attrs.insert("node".to_string(), node.to_string());
+    }
+    let ident = derive_pve_identity(id);
+    if let Some(scope) = ident.scope {
+        attrs.insert("pve.scope".to_string(), scope.to_string());
+    }
+    if let Some(ty) = ident.pve_type {
+        attrs.insert("pve.type".to_string(), ty.to_string());
+    }
+    if let Some(pid) = ident.pve_id {
+        attrs.insert("pve.id".to_string(), pid);
+    }
+    attrs
+}
+
+fn dp(time_nano: &str, value: f64, attrs: &BTreeMap<String, String>) -> Value {
+    let kv: Vec<Value> = attrs
+        .iter()
+        .map(|(k, v)| json!({ "key": k, "value": { "stringValue": v } }))
+        .collect();
+    json!({
+        "timeUnixNano": time_nano,
+        "asDouble": value,
+        "attributes": kv,
+    })
+}
+
+fn push_gauge_if_nonempty(metrics: &mut Vec<Value>, name: &str, unit: &str, points: Vec<Value>) {
+    if !points.is_empty() {
+        metrics.push(json!({
+            "name": name,
+            "unit": unit,
+            "gauge": { "dataPoints": points }
+        }));
+    }
+}
+
+/// Native Proxmox VE collector (`--collector=proxmox`).
+#[derive(Debug)]
+pub struct ProxmoxCollector {
+    interval: Duration,
+}
+
+impl Default for ProxmoxCollector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProxmoxCollector {
+    /// Creates a `ProxmoxCollector` with the standard 30-second scrape interval.
+    pub fn new() -> Self {
+        Self {
+            interval: Duration::from_secs(30),
+        }
+    }
+
+    /// Overrides the scrape interval (for tests).
+    pub fn with_interval(mut self, interval: Duration) -> Self {
+        self.interval = interval;
+        self
+    }
+}
+
+#[async_trait]
+impl Collector for ProxmoxCollector {
+    fn name(&self) -> &'static str {
+        "proxmox"
+    }
+
+    async fn run(
+        &self,
+        ctx: CollectorContext,
+        mut shutdown: watch::Receiver<bool>,
+    ) -> AgentResult<()> {
+        let cluster_name = ctx
+            .env
+            .get_non_empty("PROXMOX_CLUSTER_NAME")
+            .unwrap_or_else(|| "proxmox-cluster".to_string());
+        let candidates = parse_pve_candidates(
+            ctx.env.get_non_empty("PVE_HOST").as_deref(),
+            ctx.env.get_non_empty("PVE_NODES").as_deref(),
+        );
+        if candidates.is_empty() {
+            return Err(AgentError::Config(ConfigError::MissingRequired(
+                "PVE_HOST or PVE_NODES".to_string(),
+            )));
+        }
+        let verify_tls = ctx.env.get_non_empty("PVE_VERIFY_SSL").is_some_and(|v| {
+            matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on")
+        });
+        let client = ProxmoxClient::new(ProxmoxClientConfig {
+            candidates,
+            token_id: ctx.env.get_non_empty("PVE_API_TOKEN_ID"),
+            token_secret: ctx.env.get_non_empty("PVE_API_TOKEN_SECRET"),
+            verify_tls,
+            timeout: Duration::from_secs(10),
+        })?;
+        let mut active_node: Option<String> = None;
+        let mut tick = tokio::time::interval(self.interval);
+
+        loop {
+            if *shutdown.borrow() {
+                break;
+            }
+            tokio::select! {
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                }
+                _ = tick.tick() => {
+                    let Some(chosen) = client.select_quorate_node(active_node.as_deref()).await else {
+                        continue;
+                    };
+                    active_node = Some(chosen.clone());
+                    match client.get_api_json(&chosen, "/cluster/resources").await {
+                        Ok(raw) => {
+                            let resources: Vec<ProxmoxResource> = raw
+                                .get("data")
+                                .cloned()
+                                .and_then(|v| serde_json::from_value(v).ok())
+                                .unwrap_or_default();
+                            let payload = build_proxmox_otlp_metrics(
+                                &cluster_name,
+                                &ctx.config.agent_version,
+                                &resources,
+                                Utc::now(),
+                            );
+                            if let Err(err) = ctx.otlp.export_metrics(&payload, resources.len() as u64).await {
+                                ctx.health.set_last_export_error(Some(err.to_string()));
+                                warn!(error = %err, "proxmox metrics export failed");
+                            }
+                        }
+                        Err(err) => {
+                            warn!(node = %chosen, error = %err, "proxmox cluster/resources scrape failed");
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{AgentRuntimeConfig, CollectorKind};
+    use crate::framework::build_http_client;
+    use crate::health::HealthState;
+    use crate::otlp::{OtlpExporter, OtlpExporterConfig};
+    use axum::routing::{get, post};
+    use axum::Router;
+    use ou_config::EnvSource;
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn pve_identity_candidates_url_formatting_and_service_stripping_work() {
+        assert_eq!(
+            parse_pve_candidates(Some("10.0.0.1"), Some("[10.0.0.1, 10.0.0.2, '10.0.0.3']")),
+            vec!["10.0.0.1", "10.0.0.2", "10.0.0.3"]
+        );
+        assert_eq!(format_pve_base_url("pve1.local"), "https://pve1.local:8006");
+        assert_eq!(
+            format_pve_base_url("pve1.local:9000"),
+            "https://pve1.local:9000"
+        );
+        assert_eq!(
+            format_pve_base_url("2001:db8::1"),
+            "https://[2001:db8::1]:8006"
+        );
+        assert_eq!(
+            format_pve_base_url("[2001:db8::1]"),
+            "https://[2001:db8::1]:8006"
+        );
+        assert_eq!(
+            format_pve_base_url("[2001:db8::1]:8007"),
+            "https://[2001:db8::1]:8007"
+        );
+        assert_eq!(
+            format_pve_base_url("http://127.0.0.1:8006/"),
+            "http://127.0.0.1:8006"
+        );
+
+        assert_eq!(
+            derive_pve_identity("node/pve1"),
+            PveIdentityAttributes {
+                scope: Some("node"),
+                pve_type: Some("node"),
+                pve_id: Some("pve1".to_string()),
+            }
+        );
+        assert_eq!(
+            derive_pve_identity("qemu/104"),
+            PveIdentityAttributes {
+                scope: Some("guest"),
+                pve_type: Some("qemu"),
+                pve_id: Some("104".to_string()),
+            }
+        );
+        assert_eq!(
+            derive_pve_identity("lxc/201"),
+            PveIdentityAttributes {
+                scope: Some("guest"),
+                pve_type: Some("lxc"),
+                pve_id: Some("201".to_string()),
+            }
+        );
+        assert_eq!(
+            derive_pve_identity("storage/pve1/local-lvm"),
+            PveIdentityAttributes {
+                scope: Some("storage"),
+                pve_type: Some("storage"),
+                pve_id: Some("pve1/local-lvm".to_string()),
+            }
+        );
+        assert_eq!(
+            derive_pve_identity("cluster/prod"),
+            PveIdentityAttributes {
+                scope: Some("cluster"),
+                pve_type: None,
+                pve_id: Some("prod".to_string()),
+            }
+        );
+        assert!(is_cluster_status_quorate(
+            &json!({"data":[{"type":"cluster","quorate":1}]})
+        ));
+        assert!(!is_cluster_status_quorate(
+            &json!({"data":[{"type":"cluster","quorate":0}]})
+        ));
+        assert!(is_cluster_status_quorate(
+            &json!({"data":[{"type":"node","name":"standalone"}]})
+        ));
+
+        let stripped = strip_service_resource_attrs([
+            ("proxmox.cluster.name", "pve-prod"),
+            ("service.name", "oneuptime-proxmox"),
+            ("service.instance.id", "pve-exporter:9221"),
+        ]);
+        assert_eq!(stripped.len(), 1);
+        assert_eq!(stripped[0]["key"], "proxmox.cluster.name");
+    }
+
+    #[tokio::test]
+    async fn proxmox_quorum_failover_and_collector_export_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Node A: partitioned (quorate: 0)
+        let app_a = Router::new().route(
+            "/api2/json/cluster/status",
+            get(|| async { axum::Json(json!({"data":[{"type":"cluster","quorate":0}]})) }),
+        );
+        let la = TcpListener::bind("127.0.0.1:0").await?;
+        let addr_a = la.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(la, app_a).await;
+        });
+
+        // Node B: quorate (quorate: 1) with resources
+        let app_b = Router::new()
+            .route(
+                "/api2/json/cluster/status",
+                get(|| async { axum::Json(json!({"data":[{"type":"cluster","quorate":1}]})) }),
+            )
+            .route(
+                "/api2/json/cluster/resources",
+                get(|| async {
+                    axum::Json(json!({
+                        "data": [
+                            {"id":"node/pve2","type":"node","node":"pve2","status":"online","cpu":0.25,"maxcpu":8.0,"mem":4096.0,"maxmem":16384.0,"uptime":86400.0},
+                            {"id":"qemu/100","type":"qemu","node":"pve2","name":"web-vm","status":"running","vmid":100,"cpu":0.1,"maxcpu":2.0,"mem":1024.0,"maxmem":2048.0,"hastate":"started"},
+                            {"id":"storage/pve2/local","type":"storage","node":"pve2","storage":"local","plugintype":"dir","status":"available","disk":500.0,"maxdisk":1000.0}
+                        ]
+                    }))
+                }),
+            );
+        let lb = TcpListener::bind("127.0.0.1:0").await?;
+        let addr_b = lb.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(lb, app_b).await;
+        });
+
+        let client = ProxmoxClient::new(ProxmoxClientConfig {
+            candidates: vec![format!("http://{addr_a}"), format!("http://{addr_b}")],
+            token_id: Some("monitor@pve!tok".to_string()),
+            token_secret: Some("sec".to_string()),
+            verify_tls: false,
+            timeout: Duration::from_secs(5),
+        })?;
+
+        let selected = client.select_quorate_node(None).await;
+        assert_eq!(
+            selected.as_deref(),
+            Some(format!("http://{addr_b}").as_str())
+        );
+
+        // Run ProxmoxCollector end-to-end against mock OTLP
+        let exported = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let exp_clone = exported.clone();
+        let otlp_app = Router::new().route(
+            "/otlp/v1/metrics",
+            post(move |body: axum::body::Bytes| {
+                let sink = exp_clone.clone();
+                async move {
+                    let mut dec = flate2::read::GzDecoder::new(&body[..]);
+                    let mut text = String::new();
+                    let _ = std::io::Read::read_to_string(&mut dec, &mut text);
+                    if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                        sink.lock().push(v);
+                    }
+                    axum::http::StatusCode::OK
+                }
+            }),
+        );
+        let lt = TcpListener::bind("127.0.0.1:0").await?;
+        let otlp_addr = lt.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(lt, otlp_app).await;
+        });
+        let base_url = format!("http://{otlp_addr}");
+
+        let mut env = EnvSource::new();
+        env.set("ONEUPTIME_URL", &base_url);
+        env.set("PROXMOX_CLUSTER_NAME", "lab-pve");
+        env.set("PVE_HOST", format!("http://{addr_a}"));
+        env.set("PVE_NODES", format!("[http://{addr_a}, http://{addr_b}]"));
+        env.set("PVE_API_TOKEN_ID", "monitor@pve!tok");
+        env.set("PVE_API_TOKEN_SECRET", "sec");
+        let env = Arc::new(env);
+        let cfg = Arc::new(AgentRuntimeConfig::from_env(
+            vec![CollectorKind::Proxmox],
+            &env,
+        )?);
+        let ctx = CollectorContext {
+            config: cfg,
+            env,
+            otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
+                &base_url, "tok",
+            ))?),
+            health: Arc::new(HealthState::new("test")),
+            http: build_http_client(None, Duration::from_secs(5), true)?,
+        };
+
+        let col = ProxmoxCollector::new().with_interval(Duration::from_millis(40));
+        let (tx, rx) = watch::channel(false);
+        let h = tokio::spawn(async move { col.run(ctx, rx).await });
+        for _ in 0..40 {
+            if !exported.lock().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let _ = tx.send(true);
+        h.await??;
+
+        let payloads = exported.lock();
+        assert!(!payloads.is_empty());
+        let serialized = payloads[0].to_string();
+        assert!(serialized.contains("proxmox.cluster.name"));
+        assert!(serialized.contains("lab-pve"));
+        assert!(serialized.contains("pve.scope"));
+        assert!(serialized.contains("pve.type"));
+        assert!(serialized.contains("pve.id"));
+        assert!(!serialized.contains("service.name"));
+        assert!(!serialized.contains("service.instance.id"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn proxmox_no_token_probes_error_paths_and_missing_config(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use axum::http::StatusCode;
+
+        // Candidate dedup & blank skip + missing data quorate fallback
+        assert_eq!(
+            parse_pve_candidates(Some("  "), Some("[, pve1 , pve1 , \"pve2\"]")),
+            vec!["pve1", "pve2"]
+        );
+        assert!(is_cluster_status_quorate(&json!({})));
+        assert!(!is_cluster_status_quorate(&json!({
+            "data": [{"type": "cluster", "quorate": 0}]
+        })));
+        assert!(is_cluster_status_quorate(&json!({
+            "data": [{"type": "node", "name": "standalone"}]
+        })));
+        assert_eq!(ProxmoxCollector::default().name(), "proxmox");
+
+        // Mock version & error endpoints without API token
+        let app = Router::new()
+            .route(
+                "/ok/api2/json/version",
+                get(|| async { axum::Json(json!({"data": {"version": "8.2"}})) }),
+            )
+            .route(
+                "/auth/api2/json/version",
+                get(|| async { StatusCode::UNAUTHORIZED }),
+            )
+            .route(
+                "/err/api2/json/version",
+                get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/err/api2/json/cluster/resources",
+                get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/badjson/api2/json/cluster/resources",
+                get(|| async { "not-json" }),
+            );
+        let l = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = l.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(l, app).await;
+        });
+
+        let no_tok = ProxmoxClient::new(ProxmoxClientConfig {
+            candidates: vec![
+                "http://127.0.0.1:1".to_string(),
+                format!("http://{addr}/err"),
+                format!("http://{addr}/auth"),
+            ],
+            token_id: None,
+            token_secret: None,
+            verify_tls: false,
+            timeout: Duration::from_secs(3),
+        })?;
+        assert_eq!(
+            no_tok.probe_candidate(&format!("http://{addr}/ok")).await,
+            PveProbeLevel::Quorate
+        );
+        assert_eq!(
+            no_tok.probe_candidate(&format!("http://{addr}/auth")).await,
+            PveProbeLevel::Quorate
+        );
+        assert_eq!(
+            no_tok.probe_candidate(&format!("http://{addr}/err")).await,
+            PveProbeLevel::Fallback
+        );
+        assert_eq!(
+            no_tok.probe_candidate("http://127.0.0.1:1").await,
+            PveProbeLevel::Unreachable
+        );
+        // select_quorate_node picks /auth over unreachable & fallback
+        assert_eq!(
+            no_tok.select_quorate_node(None).await.as_deref(),
+            Some(format!("http://{addr}/auth").as_str())
+        );
+        // When all unreachable, falls back to previous then first candidate
+        let dead = ProxmoxClient::new(ProxmoxClientConfig {
+            candidates: vec!["http://127.0.0.1:1".to_string()],
+            token_id: None,
+            token_secret: None,
+            verify_tls: false,
+            timeout: Duration::from_millis(200),
+        })?;
+        assert_eq!(
+            dead.select_quorate_node(Some("prev")).await.as_deref(),
+            Some("prev")
+        );
+        assert_eq!(
+            dead.select_quorate_node(None).await.as_deref(),
+            Some("http://127.0.0.1:1")
+        );
+
+        // get_api_json error paths
+        assert!(no_tok
+            .get_api_json("http://127.0.0.1:1", "/cluster/resources")
+            .await
+            .is_err());
+        assert!(no_tok
+            .get_api_json(&format!("http://{addr}/err"), "/cluster/resources")
+            .await
+            .is_err());
+        assert!(no_tok
+            .get_api_json(&format!("http://{addr}/badjson"), "/cluster/resources")
+            .await
+            .is_err());
+
+        // ProxmoxCollector fails cleanly when no PVE_HOST/PVE_NODES configured
+        let env = Arc::new(EnvSource::new());
+        let cfg = Arc::new(AgentRuntimeConfig::from_env(
+            vec![CollectorKind::Proxmox],
+            &env,
+        )?);
+        let ctx = CollectorContext {
+            config: cfg,
+            env,
+            otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
+                "http://127.0.0.1:1",
+                "tok",
+            ))?),
+            health: Arc::new(HealthState::new("test")),
+            http: build_http_client(None, Duration::from_secs(2), true)?,
+        };
+        let (_tx, rx) = watch::channel(true);
+        assert!(ProxmoxCollector::new().run(ctx, rx).await.is_err());
+        Ok(())
+    }
+}

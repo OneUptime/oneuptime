@@ -1,0 +1,642 @@
+//! Probe control HTTP endpoints (`/status/live`, `/status/ready`, `/metrics/queue-size`,
+//! `/metrics/network-device-poll`) and optional `IncomingRequestIngress` listener
+//! (`GET/POST /incoming-request/:secretkey`, `GET/POST /heartbeat/:secretkey`).
+
+use crate::client::ProbeApiClient;
+use crate::config::ProbeConfig;
+use axum::{
+    body::Bytes,
+    extract::{Path, State},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+    Json, Router,
+};
+use ou_runtime::{build_runtime_router, RuntimeState};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Maximum incoming request body forwarded by `IncomingRequestIngress` (`50 MiB`).
+pub const INGRESS_MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
+
+const STRIPPED_FORWARD_HEADERS: &[&str] = &[
+    "host",
+    "connection",
+    "content-length",
+    "transfer-encoding",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "upgrade",
+    "content-encoding",
+];
+
+/// Live network-device poll concurrency metrics exposed at `GET /metrics/network-device-poll`.
+#[derive(Debug, Clone, Default)]
+pub struct NetworkDevicePollTracker {
+    in_flight: Arc<AtomicUsize>,
+    queued: Arc<AtomicUsize>,
+    limit: usize,
+}
+
+/// JSON payload returned by `GET /metrics/network-device-poll`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDevicePollSnapshot {
+    /// Active concurrent network device polls.
+    pub in_flight: usize,
+    /// Configured concurrency ceiling (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`).
+    pub limit: usize,
+    /// True when all poll slots are busy.
+    pub saturated: bool,
+    /// Devices waiting for a poll slot.
+    pub queued: usize,
+}
+
+impl NetworkDevicePollTracker {
+    /// Creates a new tracker with concurrency limit `limit`.
+    pub fn new(limit: usize) -> Self {
+        Self {
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            queued: Arc::new(AtomicUsize::new(0)),
+            limit: limit.max(1),
+        }
+    }
+
+    /// Marks one poll active.
+    pub fn inc_in_flight(&self) {
+        self.in_flight.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Marks one poll complete.
+    pub fn dec_in_flight(&self) {
+        let _ = self
+            .in_flight
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                Some(v.saturating_sub(1))
+            });
+    }
+
+    /// Updates queued device count.
+    pub fn set_queued(&self, count: usize) {
+        self.queued.store(count, Ordering::Relaxed);
+    }
+
+    /// Captures the current concurrency snapshot.
+    pub fn snapshot(&self) -> NetworkDevicePollSnapshot {
+        let in_flight = self.in_flight.load(Ordering::Relaxed);
+        NetworkDevicePollSnapshot {
+            in_flight,
+            limit: self.limit,
+            saturated: in_flight >= self.limit,
+            queued: self.queued.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Shared state for the probe control HTTP server.
+#[derive(Debug, Clone)]
+pub struct ProbeControlState {
+    /// Control-plane API client for `/monitor/pending-count`.
+    pub client: ProbeApiClient,
+    /// Live network device poll concurrency tracker.
+    pub network_device_poll: NetworkDevicePollTracker,
+}
+
+/// Builds the probe control Axum router including `ou_runtime` health endpoints
+/// (`/status`, `/status/live`, `/status/ready`, `/metrics`, `/version`, `/app-name`)
+/// plus `GET /metrics/queue-size` and `GET /metrics/network-device-poll`.
+pub fn build_probe_control_router(
+    runtime_state: RuntimeState,
+    control_state: ProbeControlState,
+) -> Router {
+    let probe_routes = Router::new()
+        .route("/metrics/queue-size", get(queue_size_handler))
+        .route(
+            "/metrics/network-device-poll",
+            get(network_device_poll_handler),
+        )
+        .with_state(control_state);
+
+    build_runtime_router(runtime_state, probe_routes)
+}
+
+async fn queue_size_handler(State(state): State<ProbeControlState>) -> Response {
+    if state.client.probe_id().is_none() {
+        return (StatusCode::OK, Json(json!({ "queueSize": 0 }))).into_response();
+    }
+    match state.client.fetch_pending_count().await {
+        Ok(queue_size) => {
+            (StatusCode::OK, Json(json!({ "queueSize": queue_size }))).into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn network_device_poll_handler(State(state): State<ProbeControlState>) -> Response {
+    (StatusCode::OK, Json(state.network_device_poll.snapshot())).into_response()
+}
+
+/// Shared state for the optional `IncomingRequestIngress` listener (`PROBE_INGRESS_PORT`).
+#[derive(Debug, Clone)]
+pub struct IngressState {
+    /// Base OneUptime URL (without `/probe-ingest`).
+    pub oneuptime_base_url: String,
+    /// Control-plane client (used to read current registered `probe_id`).
+    pub client: ProbeApiClient,
+    /// HTTP client used to forward requests upstream.
+    pub forward_http: Client,
+    /// Retry limit for transient upstream failures.
+    pub forward_retry_limit: u32,
+    /// Base retry backoff delay (configurable for fast tests).
+    pub forward_retry_base_delay: Duration,
+    /// Maximum allowed incoming request body size in bytes.
+    pub max_body_bytes: usize,
+}
+
+impl IngressState {
+    /// Constructs an `IngressState` from `ProbeConfig` and `ProbeApiClient`.
+    pub fn new(config: &ProbeConfig, client: ProbeApiClient) -> Result<Self, String> {
+        let forward_http = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_millis(config.ingress_forward_timeout_ms))
+            .build()
+            .map_err(|e| format!("failed to build ingress forward HTTP client: {e}"))?;
+        Ok(Self {
+            oneuptime_base_url: config.oneuptime_base_url.trim_end_matches('/').to_string(),
+            client,
+            forward_http,
+            forward_retry_limit: config.ingress_forward_retry_limit,
+            forward_retry_base_delay: Duration::from_secs(2),
+            max_body_bytes: INGRESS_MAX_BODY_BYTES,
+        })
+    }
+}
+
+/// Builds the upstream OneUptime forward URL matching `IncomingRequestIngress.getForwardUrl`.
+pub fn build_ingress_forward_url(oneuptime_base_url: &str, secret_key: &str) -> String {
+    format!(
+        "{}/incoming-request-ingest/incoming-request/{}",
+        oneuptime_base_url.trim_end_matches('/'),
+        secret_key
+    )
+}
+
+/// Returns `true` for 4xx responses that will fail identically on retry (all 4xx except 408 and 429).
+pub fn is_permanent_ingress_refusal(status: StatusCode) -> bool {
+    status.is_client_error()
+        && status != StatusCode::REQUEST_TIMEOUT
+        && status != StatusCode::TOO_MANY_REQUESTS
+}
+
+/// Filters hop-by-hop and `content-encoding` headers and injects `OneUptime-Probe-Id`.
+pub fn build_forward_headers(incoming: &HeaderMap, probe_id: Option<&str>) -> HeaderMap {
+    let mut out = HeaderMap::new();
+    for (name, val) in incoming {
+        let lower = name.as_str().to_ascii_lowercase();
+        if STRIPPED_FORWARD_HEADERS.contains(&lower.as_str()) {
+            continue;
+        }
+        out.append(name.clone(), val.clone());
+    }
+    if let Some(id) = probe_id.filter(|s| !s.is_empty()) {
+        if let Ok(hv) = HeaderValue::from_str(id) {
+            out.insert(HeaderName::from_static("oneuptime-probe-id"), hv);
+        }
+    }
+    out
+}
+
+/// Builds the optional `IncomingRequestIngress` Axum router accepting
+/// `GET/POST /incoming-request/{secretkey}` and `GET/POST /heartbeat/{secretkey}`.
+pub fn build_incoming_request_ingress_router(state: IngressState) -> Router {
+    Router::new()
+        .route(
+            "/incoming-request/{secretkey}",
+            get(ingress_forward_handler).post(ingress_forward_handler),
+        )
+        .route(
+            "/heartbeat/{secretkey}",
+            get(ingress_forward_handler).post(ingress_forward_handler),
+        )
+        .with_state(state)
+}
+
+async fn ingress_forward_handler(
+    State(state): State<IngressState>,
+    Path(secret_key): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if secret_key.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid Secret Key" })),
+        )
+            .into_response();
+    }
+    if body.len() > state.max_body_bytes {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": "Request body exceeds ingress limit" })),
+        )
+            .into_response();
+    }
+
+    let forward_url = build_ingress_forward_url(&state.oneuptime_base_url, &secret_key);
+    let probe_id = state.client.probe_id();
+    let forward_headers = build_forward_headers(&headers, probe_id.as_deref());
+    let forward_method = if method == Method::POST {
+        reqwest::Method::POST
+    } else {
+        reqwest::Method::GET
+    };
+
+    tokio::spawn(async move {
+        forward_with_retry(&state, &forward_url, forward_method, forward_headers, body).await;
+    });
+
+    (StatusCode::OK, Json(json!({}))).into_response()
+}
+
+async fn forward_with_retry(
+    state: &IngressState,
+    forward_url: &str,
+    method: reqwest::Method,
+    headers: HeaderMap,
+    body: Bytes,
+) {
+    for attempt in 0..=state.forward_retry_limit {
+        let mut req = state
+            .forward_http
+            .request(method.clone(), forward_url)
+            .headers(headers.clone());
+        if method == reqwest::Method::POST && !body.is_empty() {
+            req = req.body(body.clone());
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => return,
+            Ok(resp) if is_permanent_ingress_refusal(resp.status()) => {
+                tracing::warn!(
+                    status = %resp.status(),
+                    url = forward_url,
+                    "probe ingress forward permanently refused by OneUptime; not retrying"
+                );
+                return;
+            }
+            Ok(resp) => {
+                tracing::warn!(
+                    status = %resp.status(),
+                    attempt,
+                    url = forward_url,
+                    "probe ingress forward returned retryable HTTP error"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    attempt,
+                    url = forward_url,
+                    "probe ingress forward transport error"
+                );
+            }
+        }
+        if attempt < state.forward_retry_limit {
+            let factor = 1u32.checked_shl(attempt.min(4)).unwrap_or(16);
+            let backoff = state
+                .forward_retry_base_delay
+                .saturating_mul(factor)
+                .min(Duration::from_secs(15));
+            if !backoff.is_zero() {
+                tokio::time::sleep(backoff).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use axum::routing::post;
+    use http_body_util::BodyExt;
+    use ou_config::EnvSource;
+    use parking_lot::Mutex;
+    use std::sync::atomic::AtomicUsize;
+    use tokio::net::TcpListener;
+    use tower::ServiceExt;
+
+    #[derive(Clone, Default)]
+    struct UpstreamState {
+        received_headers: Arc<Mutex<Vec<(String, String)>>>,
+        received_bodies: Arc<Mutex<Vec<Vec<u8>>>>,
+        forward_attempts: Arc<AtomicUsize>,
+        fail_first: Arc<AtomicUsize>,
+        refuse_401: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    async fn spawn_upstream(st: UpstreamState) -> Result<String, Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route(
+                "/probe-ingest/monitor/pending-count",
+                post(|| async { Json(json!({ "count": 17 })) }),
+            )
+            .route(
+                "/incoming-request-ingest/incoming-request/{secretkey}",
+                get(
+                    |State(st): State<UpstreamState>, headers: HeaderMap| async move {
+                        st.forward_attempts.fetch_add(1, Ordering::SeqCst);
+                        *st.received_headers.lock() = headers
+                            .iter()
+                            .map(|(k, v)| {
+                                (k.as_str().to_string(), v.to_str().unwrap_or("").to_string())
+                            })
+                            .collect();
+                        if st.refuse_401.load(Ordering::SeqCst) {
+                            return StatusCode::UNAUTHORIZED.into_response();
+                        }
+                        if st.fail_first.load(Ordering::SeqCst) > 0 {
+                            st.fail_first.fetch_sub(1, Ordering::SeqCst);
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
+                        StatusCode::OK.into_response()
+                    },
+                )
+                .post(
+                    |State(st): State<UpstreamState>, headers: HeaderMap, body: Bytes| async move {
+                        st.forward_attempts.fetch_add(1, Ordering::SeqCst);
+                        *st.received_headers.lock() = headers
+                            .iter()
+                            .map(|(k, v)| {
+                                (k.as_str().to_string(), v.to_str().unwrap_or("").to_string())
+                            })
+                            .collect();
+                        st.received_bodies.lock().push(body.to_vec());
+                        StatusCode::OK.into_response()
+                    },
+                ),
+            )
+            .with_state(st);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok(format!("http://{addr}"))
+    }
+
+    #[tokio::test]
+    async fn control_router_and_incoming_request_ingress_forward(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let up = UpstreamState::default();
+        let base_url = spawn_upstream(up.clone()).await?;
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base_url.as_str()),
+            ("PROBE_ID", "probe-ingress-1"),
+            ("PROBE_KEY", "a-strong-random-ingress-key-123"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+
+        // Control router endpoints
+        let runtime = RuntimeState::new("probe", "OneUptime", "18.7.0", "dev");
+        runtime.gate().open();
+        let tracker = NetworkDevicePollTracker::new(2);
+        tracker.inc_in_flight();
+        tracker.inc_in_flight();
+        tracker.set_queued(5);
+        assert!(tracker.snapshot().saturated);
+
+        let control_app = build_probe_control_router(
+            runtime,
+            ProbeControlState {
+                client: client.clone(),
+                network_device_poll: tracker.clone(),
+            },
+        );
+
+        let live = control_app
+            .clone()
+            .oneshot(Request::builder().uri("/status/live").body(Body::empty())?)
+            .await?;
+        assert_eq!(live.status(), StatusCode::OK);
+
+        let ready = control_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/status/ready")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(ready.status(), StatusCode::OK);
+
+        let qs = control_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics/queue-size")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(qs.status(), StatusCode::OK);
+        let qs_json: serde_json::Value =
+            serde_json::from_slice(&qs.into_body().collect().await?.to_bytes())?;
+        assert_eq!(qs_json["queueSize"], json!(17));
+
+        let ndp = control_app
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics/network-device-poll")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(ndp.status(), StatusCode::OK);
+        let ndp_json: NetworkDevicePollSnapshot =
+            serde_json::from_slice(&ndp.into_body().collect().await?.to_bytes())?;
+        assert_eq!(ndp_json.in_flight, 2);
+        assert_eq!(ndp_json.queued, 5);
+        assert!(ndp_json.saturated);
+        tracker.dec_in_flight();
+        assert!(!tracker.snapshot().saturated);
+
+        // IncomingRequestIngress POST preserves exact raw signed bytes + strips hop-by-hop + adds OneUptime-Probe-Id
+        let mut ingress_state = IngressState::new(&cfg, client)?;
+        ingress_state.forward_retry_base_delay = Duration::from_millis(5);
+        ingress_state.max_body_bytes = 1024;
+        let ingress_app = build_incoming_request_ingress_router(ingress_state);
+
+        let raw_payload = b"{\"event\":\"ping\", \"sig\":1}";
+        let resp = ingress_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/incoming-request/my-secret-key")
+                    .header("x-signature", "sha256=abc")
+                    .header("content-encoding", "gzip")
+                    .header("connection", "keep-alive")
+                    .body(Body::from(raw_payload.as_slice()))?,
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(
+            up.received_bodies.lock().as_slice(),
+            &[raw_payload.to_vec()]
+        );
+        let fwd_hdrs = up.received_headers.lock().clone();
+        assert!(fwd_hdrs
+            .iter()
+            .any(|(k, v)| k == "oneuptime-probe-id" && v == "probe-ingress-1"));
+        assert!(fwd_hdrs
+            .iter()
+            .any(|(k, v)| k == "x-signature" && v == "sha256=abc"));
+        assert!(!fwd_hdrs.iter().any(|(k, _)| k == "content-encoding"));
+
+        // Retry on 503 succeeds on retry
+        up.fail_first.store(1, Ordering::SeqCst);
+        let before = up.forward_attempts.load(Ordering::SeqCst);
+        let hb = ingress_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/heartbeat/hb-secret")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(hb.status(), StatusCode::OK);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(up.forward_attempts.load(Ordering::SeqCst), before + 2);
+
+        // Permanent 401 is not retried
+        up.refuse_401.store(true, Ordering::SeqCst);
+        let before_401 = up.forward_attempts.load(Ordering::SeqCst);
+        let _ = ingress_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/heartbeat/bad-secret")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(up.forward_attempts.load(Ordering::SeqCst), before_401 + 1);
+
+        // Body over limit rejected with 413
+        let too_big = ingress_app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/incoming-request/k")
+                    .body(Body::from(vec![b'x'; 2048]))?,
+            )
+            .await?;
+        assert_eq!(too_big.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        assert!(is_permanent_ingress_refusal(StatusCode::UNAUTHORIZED));
+        assert!(!is_permanent_ingress_refusal(StatusCode::TOO_MANY_REQUESTS));
+        assert!(!is_permanent_ingress_refusal(StatusCode::REQUEST_TIMEOUT));
+        assert!(!is_permanent_ingress_refusal(
+            StatusCode::INTERNAL_SERVER_ERROR
+        ));
+
+        // Unregistered probe returns queueSize: 0; unreachable control plane returns 502;
+        // blank secretKey rejected with 400; transport error retries with small backoff
+        let unreg_env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base_url.as_str()),
+            ("PROBE_KEY", "a-strong-random-key-for-unreg-ing"),
+            ("REGISTER_PROBE_KEY", "a-strong-random-register-ing"),
+        ]);
+        let unreg_client = ProbeApiClient::new(&ProbeConfig::from_env(&unreg_env, None)?)?;
+        let unreg_rt = RuntimeState::new("probe", "OneUptime", "18.7.0", "dev");
+        unreg_rt.gate().open();
+        let unreg_ctrl = build_probe_control_router(
+            unreg_rt,
+            ProbeControlState {
+                client: unreg_client,
+                network_device_poll: NetworkDevicePollTracker::new(4),
+            },
+        );
+        let q0 = unreg_ctrl
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics/queue-size")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(q0.status(), StatusCode::OK);
+        let q0_json: serde_json::Value =
+            serde_json::from_slice(&q0.into_body().collect().await?.to_bytes())?;
+        assert_eq!(q0_json["queueSize"], json!(0));
+
+        let dead_env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+            ("PROBE_ID", "probe-dead"),
+            ("PROBE_KEY", "a-strong-random-key-for-dead-ing"),
+        ]);
+        let dead_cfg = ProbeConfig::from_env(&dead_env, None)?;
+        let dead_client = ProbeApiClient::new(&dead_cfg)?;
+        let dead_rt = RuntimeState::new("probe", "OneUptime", "18.7.0", "dev");
+        dead_rt.gate().open();
+        let dead_ctrl = build_probe_control_router(
+            dead_rt,
+            ProbeControlState {
+                client: dead_client.clone(),
+                network_device_poll: NetworkDevicePollTracker::new(4),
+            },
+        );
+        let q502 = dead_ctrl
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics/queue-size")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(q502.status(), StatusCode::BAD_GATEWAY);
+
+        // Blank secret key -> 400; dead upstream forward transport retry with non-zero tiny delay
+        let mut dead_ing_state = IngressState::new(&dead_cfg, dead_client)?;
+        dead_ing_state.forward_retry_limit = 1;
+        dead_ing_state.forward_retry_base_delay = Duration::from_millis(5);
+        let dead_ing_app = build_incoming_request_ingress_router(dead_ing_state);
+        let blank_res = dead_ing_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/heartbeat/%20")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(blank_res.status(), StatusCode::BAD_REQUEST);
+
+        let err_fwd = dead_ing_app
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/heartbeat/transport-err")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(err_fwd.status(), StatusCode::OK);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        Ok(())
+    }
+}

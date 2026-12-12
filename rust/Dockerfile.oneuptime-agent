@@ -1,0 +1,19 @@
+# syntax=docker/dockerfile:1.7
+# Multi-arch distroless image for the unified `oneuptime-agent` Rust binary (<30 MB target).
+ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
+ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian12:nonroot
+
+FROM ${RUST_IMAGE} AS builder
+WORKDIR /src
+COPY rust/ ./rust/
+WORKDIR /src/rust
+RUN cargo build --release --bin oneuptime-agent
+
+FROM ${DISTROLESS_IMAGE} AS runtime
+WORKDIR /app
+COPY --from=builder /src/rust/target/release/oneuptime-agent /usr/local/bin/oneuptime-agent
+ENV HEALTH_HOST=0.0.0.0 \
+    HEALTH_PORT=13133
+EXPOSE 13133
+USER nonroot:nonroot
+ENTRYPOINT ["/usr/local/bin/oneuptime-agent"]
