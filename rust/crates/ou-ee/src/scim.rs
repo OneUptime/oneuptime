@@ -934,40 +934,99 @@ fn grant_scim_access_token(
     ))
 }
 
-/// The client's credentials, and whether they came by HTTP Basic: RFC 6749
-/// §2.3.1 takes them by HTTP Basic or as `client_id` and `client_secret` in the
-/// body, never both.
+/// The client's credentials, and whether they came by HTTP Basic, read as
+/// Node's `getClientCredentials` reads them. An `Authorization` header whose
+/// scheme is `basic`, in any case, carries them, base64 read as Node reads it,
+/// each half form-decoded (RFC 6749 §2.3.1); the body may name the same
+/// `client_id` again but send no `client_secret`. Without one, the body carries
+/// both.
 fn token_client_credentials(
     headers: &HeaderMap,
     params: &HashMap<String, String>,
 ) -> Result<(String, String, bool), TokenRefusal> {
+    let body_client_id = params.get("client_id");
+    let body_client_secret = params.get("client_secret");
     let basic = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Basic "))
-        .and_then(|b64| BASE64_STD.decode(b64.as_bytes()).ok())
-        .and_then(|raw| String::from_utf8(raw).ok())
-        .and_then(|s| {
-            s.split_once(':')
-                .map(|(a, b)| (a.to_string(), b.to_string()))
-        });
-    let form_has_creds = params.contains_key("client_id") || params.contains_key("client_secret");
-    if basic.is_some() && form_has_creds {
+        .and_then(|v| v.split_at_checked(6))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("basic "));
+    let Some((_, encoded)) = basic else {
+        return match (body_client_id, body_client_secret) {
+            (Some(client_id), Some(client_secret)) => {
+                Ok((client_id.clone(), client_secret.clone(), false))
+            }
+            _ => Err(TokenRefusal {
+                error: "invalid_client",
+                description: "Authenticate the client: HTTP Basic with the client ID and secret, or client_id and client_secret in the body.",
+            }),
+        };
+    };
+    if body_client_secret.is_some() {
         return Err(TokenRefusal {
             error: "invalid_request",
             description: "Authenticate the client with HTTP Basic or with client_id and client_secret in the body, not both.",
         });
     }
-    if let Some((client_id, client_secret)) = basic {
-        return Ok((client_id, client_secret, true));
+    let decoded = String::from_utf8_lossy(&node_base64_decode(encoded)).into_owned();
+    let (client_id, client_secret) = decoded
+        .split_once(':')
+        .and_then(|(id, secret)| Some((form_decode(id)?, form_decode(secret)?)))
+        .ok_or(INVALID_CLIENT)?;
+    if body_client_id.is_some_and(|id| *id != client_id) {
+        return Err(TokenRefusal {
+            error: "invalid_request",
+            description: "The client_id in the body is not the one HTTP Basic names.",
+        });
     }
-    match (params.get("client_id"), params.get("client_secret")) {
-        (Some(client_id), Some(client_secret)) => Ok((client_id.clone(), client_secret.clone(), false)),
-        _ => Err(TokenRefusal {
-            error: "invalid_client",
-            description: "Authenticate the client: HTTP Basic with the client ID and secret, or client_id and client_secret in the body.",
-        }),
+    Ok((client_id, client_secret, true))
+}
+
+/// `Buffer.from(text, "base64")`: Node reads both base64 alphabets, skips every
+/// other character, stops at the first `=` and drops the bits left over.
+fn node_base64_decode(text: &str) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut bits, mut held) = (0u32, 0u32);
+    for c in text.bytes().take_while(|&c| c != b'=') {
+        let sextet = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => continue,
+        };
+        bits = (bits << 6 | u32::from(sextet)) & 0xFFFF;
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            decoded.push((bits >> held).to_le_bytes()[0]);
+        }
     }
+    decoded
+}
+
+/// `decodeURIComponent(value.replace(/\+/g, " "))`, or `None` where it throws:
+/// a `%` not followed by two hex digits, or bytes that are not UTF-8.
+fn form_decode(value: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(value.len());
+    let mut rest = value.as_bytes();
+    while let Some((&c, tail)) = rest.split_first() {
+        rest = tail;
+        match c {
+            b'+' => bytes.push(b' '),
+            b'%' => {
+                let (hex, tail) = rest.split_at_checked(2)?;
+                let hex = std::str::from_utf8(hex)
+                    .ok()
+                    .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+                bytes.push(u8::from_str_radix(hex, 16).ok()?);
+                rest = tail;
+            }
+            _ => bytes.push(c),
+        }
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// A token response (RFC 6749 §5.1, §5.2), never cached: the token, or the

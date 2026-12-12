@@ -806,6 +806,86 @@ async fn token_refusals_say_what_node_says() -> TestResult {
     Ok(())
 }
 
+/// Node (`SCIMOAuthToken.ts`, `getClientCredentials`) takes the client's
+/// credentials by HTTP Basic whatever the scheme's case, base64 read as Node
+/// reads it (padding optional, other characters skipped), each half
+/// form-decoded as RFC 6749 §2.3.1 asks; the body may name the same
+/// `client_id` again. An `Authorization: Basic` header always means Basic: the
+/// body's credentials never stand in for a malformed one.
+#[tokio::test]
+async fn token_route_takes_the_credentials_node_takes() -> TestResult {
+    let conn = connection("project-a", "bearer-a", "client-a", "s3cr3t+/=%:é two");
+    let identity = build_scim_identity_router(state_with(trial_license(), vec![conn], vec![]));
+    let encoded = |text: &str| BASE64_STD.encode(text);
+    let form_encoded_secret = "s3cr3t%2B%2F%3D%25%3A%C3%A9+two";
+    let grant = "grant_type=client_credentials";
+    for (authorization, form) in [
+        (
+            format!(
+                "basic {}",
+                encoded(&format!("client-a:{form_encoded_secret}"))
+            ),
+            grant.to_string(),
+        ),
+        (
+            format!(
+                "BASIC  {} ",
+                encoded(&format!("client-a:{form_encoded_secret}")).trim_end_matches('=')
+            ),
+            format!("{grant}&client_id=client-a"),
+        ),
+        (
+            {
+                let text = encoded(&format!("client-a:{form_encoded_secret}"));
+                format!("Basic {}!*\t{}", &text[..4], &text[4..])
+            },
+            grant.to_string(),
+        ),
+    ] {
+        let (status, headers, body) =
+            send(&identity, token_request(Some(&authorization), &form)?).await?;
+        assert_eq!(status, StatusCode::OK, "{authorization} {body}");
+        assert_eq!(body["token_type"], json!("Bearer"));
+        assert_eq!(
+            headers
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+    }
+
+    let refusal = |error: &str, description: &str| json!({ "error": error, "error_description": description });
+    for (authorization, form, status, body) in [
+        (
+            basic("client-a", form_encoded_secret),
+            format!("{grant}&client_id=client-b"),
+            StatusCode::BAD_REQUEST,
+            refusal("invalid_request", "The client_id in the body is not the one HTTP Basic names."),
+        ),
+        // A header that is not Basic credentials does not let the body's in.
+        (
+            "Basic !!!".to_string(),
+            format!("{grant}&client_id=client-a&client_secret={form_encoded_secret}"),
+            StatusCode::BAD_REQUEST,
+            refusal(
+                "invalid_request",
+                "Authenticate the client with HTTP Basic or with client_id and client_secret in the body, not both.",
+            ),
+        ),
+        ("Basic !!!".to_string(), grant.to_string(), StatusCode::UNAUTHORIZED, refusal("invalid_client", INVALID_CLIENT)),
+        (basic("client-a", "%zz"), grant.to_string(), StatusCode::UNAUTHORIZED, refusal("invalid_client", INVALID_CLIENT)),
+        (basic("%E9", "secret"), grant.to_string(), StatusCode::UNAUTHORIZED, refusal("invalid_client", INVALID_CLIENT)),
+        (basic("client-a", "%+1"), grant.to_string(), StatusCode::UNAUTHORIZED, refusal("invalid_client", INVALID_CLIENT)),
+        (basic("client-a", "%4"), grant.to_string(), StatusCode::UNAUTHORIZED, refusal("invalid_client", INVALID_CLIENT)),
+    ] {
+        let (got_status, headers, got_body) = send(&identity, token_request(Some(&authorization), &form)?).await?;
+        assert_eq!((got_status, &got_body), (status, &body), "{authorization} {form}");
+        // Node names the Basic scheme only to a client whose Basic credentials it could read.
+        assert_eq!(headers.get(header::WWW_AUTHENTICATE), None, "{authorization}");
+    }
+    Ok(())
+}
+
 /// `ou_scim.<payload>.<signature>`: the payload's base64url JSON, signed with
 /// HMAC-SHA256 under the state's key, names the connection, the secret it was
 /// issued with and when it expires; only such a token, unexpired, for this
