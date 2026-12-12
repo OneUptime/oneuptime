@@ -2087,6 +2087,11 @@ impl McpOAuthServer {
         Ok(req)
     }
 
+    // The consent calls below are this port's own, keyed by the pending request's id. Node's
+    // ConsentEndpoint takes a signed request ticket, lists the member's projects with why each
+    // can or cannot be chosen, takes an access level rather than scopes and answers in the
+    // API's `{ message }` envelope; that contract is not ported yet.
+
     /// Reads pending consent request details (`POST /mcp/oauth/consent/details`).
     pub fn consent_details(
         &self,
@@ -2127,7 +2132,7 @@ impl McpOAuthServer {
             .live_access
             .check_live_access(user_id, project_id)
             .await
-            .map_err(|e| OAuthError::new(StatusCode::INTERNAL_SERVER_ERROR, "server_error", e))?
+            .map_err(|_| consent_failed())?
             .ok_or_else(|| {
                 OAuthError::new(
                     StatusCode::FORBIDDEN,
@@ -2832,6 +2837,17 @@ fn read_requested_scopes(scope: Option<&str>) -> Result<Vec<McpOAuthScope>, OAut
         scopes.insert(0, McpOAuthScope::Read);
     }
     Ok(scopes)
+}
+
+/// A consent call that failed for a reason nobody chose the words of - a lookup that could not
+/// be made - says only that it failed: its message can describe the inside of the server
+/// (`ConsentEndpoint.respond`).
+fn consent_failed() -> OAuthError {
+    OAuthError::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "server_error",
+        "Something went wrong on our side. Please try again in a few minutes.",
+    )
 }
 
 fn invalid_grant(description: &str) -> OAuthError {

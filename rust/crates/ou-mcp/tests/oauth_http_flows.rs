@@ -2951,3 +2951,35 @@ async fn an_authorization_request_is_read_in_nodes_order_and_words() -> TestResu
     assert_eq!(body["error_description"], "redirect_uri is required.");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_consent_that_fails_inside_the_server_says_only_that_it_failed() -> TestResult {
+    let (h, scripted) = scripted_harness();
+    let (_client, _verifier, request_id) = open_request(&h, "mcp:read").await?;
+    scripted
+        .fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let token = session_token(&h, "user-1")?;
+    let (status, headers, body) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/consent/approve",
+        &with_session(&token),
+        Some(json!({"requestId": request_id, "projectId": "proj-1"}).to_string()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    // Not "the database could not be reached": that describes the inside of the server.
+    assert_eq!(
+        body,
+        json!({
+            "error": "server_error",
+            "error_description": "Something went wrong on our side. Please try again in a few minutes."
+        })
+    );
+    assert_eq!(
+        headers.get(header::CACHE_CONTROL).ok_or("cache-control")?,
+        "no-store"
+    );
+    Ok(())
+}
