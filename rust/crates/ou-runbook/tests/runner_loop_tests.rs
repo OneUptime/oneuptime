@@ -10,7 +10,8 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -276,5 +277,56 @@ async fn a_runner_stops_when_nothing_can_tell_it_to_any_more() -> TestResult {
     let running = tokio::spawn(runtime.run_until(stopped));
     drop(stop);
     tokio::time::timeout(Duration::from_secs(10), running).await???;
+    Ok(())
+}
+
+/// Connects to the Runner's `/metrics` server on `port` once it listens.
+async fn connect_to_metrics(port: u16) -> Result<TcpStream, Box<dyn std::error::Error>> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match TcpStream::connect(("127.0.0.1", port)).await {
+            Ok(stream) => return Ok(stream),
+            Err(err) if Instant::now() >= deadline => return Err(err.into()),
+            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_connection_left_open_on_the_metrics_port_does_not_hold_the_runner_stop() -> TestResult {
+    // The metrics server listens on every address, so anyone who reaches the
+    // port can open a connection and send half a request.
+    let port = TcpListener::bind("0.0.0.0:0").await?.local_addr()?.port();
+    let env = runner_env(
+        "http://127.0.0.1:9",
+        &[
+            ("ONEUPTIME_RUNNER_ENABLE_RUNBOOKS", "false"),
+            ("PORT", &port.to_string()),
+        ],
+    );
+    let runtime = RunnerRuntime::from_config(RunnerConfig::from_env(&env)?)?;
+    let (stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(runtime.run_until(stopped));
+
+    let mut held = connect_to_metrics(port).await?;
+    held.write_all(b"GET /metrics HTTP/1.1\r\nHost: runner\r\n")
+        .await?;
+    // A whole request on a second connection, answered: the server accepts in
+    // turn, so the half-sent one is in its hands before the stop.
+    let mut scrape = connect_to_metrics(port).await?;
+    scrape
+        .write_all(b"GET /metrics HTTP/1.1\r\nHost: runner\r\nConnection: close\r\n\r\n")
+        .await?;
+    let mut answer = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), scrape.read_to_end(&mut answer))
+        .await
+        .map_err(|_| "the metrics server did not answer")??;
+    assert!(String::from_utf8_lossy(&answer).starts_with("HTTP/1.1 200"));
+
+    stop.send(true)?;
+    tokio::time::timeout(Duration::from_secs(20), running)
+        .await
+        .map_err(|_| "the Runner did not stop: an open metrics connection held it")???;
+    drop(held);
     Ok(())
 }

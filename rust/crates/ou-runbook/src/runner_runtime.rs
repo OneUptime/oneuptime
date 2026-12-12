@@ -76,6 +76,10 @@ pub const DEFAULT_JOB_HEARTBEAT_INTERVAL_MS: u64 = 10_000;
 pub const PRE_SPAWN_HEARTBEAT_TIMEOUT_MS: u64 = 5_000;
 /// Default metrics HTTP port (`PORT`).
 pub const DEFAULT_RUNNER_METRICS_PORT: u16 = 3875;
+/// How long the `/metrics` server is given, once the Runner has signed off, to
+/// answer what it is still answering before every connection left is cut
+/// (Node's `HTTP_SERVER_DRAIN_MS`, HttpServerDrain.ts).
+pub const METRICS_SERVER_DRAIN_MS: u64 = 5_000;
 /// Maximum output bytes kept from a `Bash`, `JavaScript`, `SSH` or MCP step
 /// (Node's `MAX_OUTPUT_BYTES`, Runner/Config.ts).
 pub const MAX_BASH_OUTPUT_BYTES: usize = 50_000;
@@ -2748,7 +2752,7 @@ impl RunnerRuntime {
 
         let metrics_router = build_metrics_router(self.metrics.clone());
         let mut srv_shutdown = shutdown_rx.clone();
-        let metrics_task = tokio::spawn(async move {
+        let mut metrics_task = tokio::spawn(async move {
             let _ = axum::serve(listener, metrics_router)
                 .with_graceful_shutdown(async move {
                     wait_for_shutdown(&mut srv_shutdown).await;
@@ -2841,7 +2845,19 @@ impl RunnerRuntime {
 
         // Clean shutdown sign-off (`/runner-ingest/disconnect`).
         let _ = self.ingest_client.disconnect().await;
-        let _ = metrics_task.await;
+        // The server took no connection after the stop, and closes each one as
+        // its answer goes out. One that has not sent a whole request is never
+        // answered (axum sets no time for a request's head to come), and would
+        // hold the stop for ever: what is left at the drain's end is cut.
+        if tokio::time::timeout(
+            Duration::from_millis(METRICS_SERVER_DRAIN_MS),
+            &mut metrics_task,
+        )
+        .await
+        .is_err()
+        {
+            metrics_task.abort();
+        }
         Ok(())
     }
 }
