@@ -1859,7 +1859,9 @@ dependencies = [
  "ou-config",
  "ou-runbook",
  "serde_json",
+ "tempfile",
  "tokio",
+ "tracing",
  "tracing-subscriber",
 ]
 
