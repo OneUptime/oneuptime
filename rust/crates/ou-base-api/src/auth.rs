@@ -281,77 +281,23 @@ pub async fn authenticate_request(
     let request_id = extract_request_id(&input.headers);
     let is_enterprise = resolver.is_enterprise_edition().await;
 
-    // ------------------------------------------------------------------------
+    let mut props = authenticate(resolver, input).await?;
+    props.is_enterprise_edition = is_enterprise;
+    props.request_id = request_id;
+    Ok(props)
+}
+
+/// Who the request is, by the first credential it carries (see the module's precedence list).
+async fn authenticate(
+    resolver: &dyn AuthResolver,
+    input: &AuthRequestInput,
+) -> Result<InteractionProps, DbError> {
     // Precedence 1: `x-oneuptime-mcp-delegation` (exclusive; claims request on presence)
-    // ------------------------------------------------------------------------
     if input.headers.contains_key(HEADER_MCP_DELEGATION) {
-        if !resolver.is_mcp_oauth_enabled().await {
-            return Err(DbError::NotAuthenticated(
-                "The MCP delegation token is invalid or has expired.".to_string(),
-            ));
-        }
-        if input.headers.contains_key(HEADER_API_KEY) {
-            return Err(DbError::BadData(
-                "A request cannot carry both an API key and an MCP delegation token.".to_string(),
-            ));
-        }
-        let raw_token = header_str(&input.headers, HEADER_MCP_DELEGATION).ok_or_else(|| {
-            DbError::NotAuthenticated(
-                "The MCP delegation token is invalid or has expired.".to_string(),
-            )
-        })?;
-        let claims = resolver.verify_mcp_delegation(raw_token).await?;
-        if resolver.is_user_blocked(&claims.user_id).await? {
-            return Err(DbError::NotAuthenticated(
-                "User account is blocked.".to_string(),
-            ));
-        }
-        let project = resolver
-            .get_project(&claims.project_id)
-            .await?
-            .ok_or_else(|| DbError::TenantNotFound("Project not found.".to_string()))?;
-        if project.is_blocked {
-            return Err(DbError::Forbidden("This project is blocked.".to_string()));
-        }
-
-        let Some(tenant_perms) = resolver
-            .get_user_tenant_permissions(&claims.user_id, &claims.project_id)
-            .await?
-        else {
-            return Err(DbError::NotAuthenticated(
-                "You are no longer a member of the project this MCP client is connected to."
-                    .to_string(),
-            ));
-        };
-        let mut global_perms = resolver
-            .get_user_global_permissions(&claims.user_id)
-            .await?;
-        global_perms.project_ids = vec![claims.project_id.to_ascii_lowercase()];
-        let team_ids = resolver
-            .get_user_team_ids(&claims.user_id, &claims.project_id)
-            .await?;
-
-        let mut props = InteractionProps::for_user(&claims.user_id, Some(&claims.project_id));
-        props.is_master_admin = false; // Always a User request, never MasterAdmin!
-        props.is_multi_tenant_request = false;
-        props.is_read_only_credential = !claims.can_write;
-        props.mcp_oauth_grant_id = Some(claims.grant_id);
-        props.mcp_client_name = Some(claims.client_name);
-        props.user_global_access_permission = Some(global_perms);
-        props
-            .user_tenant_access_permission
-            .insert(claims.project_id.to_ascii_lowercase(), tenant_perms);
-        props.user_team_ids = team_ids;
-        props.current_plan = project.current_plan;
-        props.is_subscription_unpaid = project.is_subscription_unpaid;
-        props.is_enterprise_edition = is_enterprise;
-        props.request_id = request_id;
-        return Ok(props);
+        return authenticate_mcp_delegation(resolver, &input.headers).await;
     }
 
-    // ------------------------------------------------------------------------
     // Precedence 2: `ProjectMiddleware` tenant extraction + mutual exclusion
-    // ------------------------------------------------------------------------
     let raw_tenant = extract_project_id_raw(input);
     let multi_tenant = is_multi_tenant_header(&input.headers);
     if raw_tenant.is_some() && multi_tenant {
@@ -364,85 +310,172 @@ pub async fn authenticate_request(
         None => None,
     };
 
-    // ------------------------------------------------------------------------
     // Precedence 3: `apikey` header (presence claims request -> never falls through!)
-    // ------------------------------------------------------------------------
     if input.headers.contains_key(HEADER_API_KEY) {
-        let raw_key = header_str(&input.headers, HEADER_API_KEY)
-            .map(str::trim)
-            .unwrap_or("");
-        let key_uuid = Uuid::parse_str(raw_key)
-            .map_err(|_| DbError::BadData("Invalid API Key".to_string()))?;
-        let Some(resolved) = resolver.resolve_api_key(key_uuid).await? else {
-            return Err(DbError::BadData("Invalid API Key".to_string()));
-        };
-
-        match resolved {
-            ResolvedApiKey::Master {
-                master_admin_user_id,
-            } => {
-                let mut props = InteractionProps::master_admin(master_admin_user_id);
-                props.tenant_id = validated_tenant;
-                props.is_multi_tenant_request = multi_tenant;
-                props.api_key_name = Some(MASTER_API_KEY_AUDIT_NAME.to_string());
-                props.is_enterprise_edition = is_enterprise;
-                props.request_id = request_id;
-                return Ok(props);
-            }
-            ResolvedApiKey::Project {
-                project_id,
-                api_key_id,
-                api_key_name,
-                permissions,
-                is_read_only,
-            } => {
-                let project = resolver
-                    .get_project(&project_id)
-                    .await?
-                    .ok_or_else(|| DbError::TenantNotFound("Project not found.".to_string()))?;
-                if project.is_blocked {
-                    return Err(DbError::Forbidden("This project is blocked.".to_string()));
-                }
-                let mut props =
-                    InteractionProps::for_api_key(&project_id, &api_key_id, Some(api_key_name));
-                props.is_multi_tenant_request = false;
-                props.is_read_only_credential = is_read_only;
-                props
-                    .user_tenant_access_permission
-                    .insert(project_id.to_ascii_lowercase(), permissions);
-                props.current_plan = project.current_plan;
-                props.is_subscription_unpaid = project.is_subscription_unpaid;
-                props.is_enterprise_edition = is_enterprise;
-                props.request_id = request_id;
-                return Ok(props);
-            }
-        }
+        return authenticate_api_key(resolver, &input.headers, validated_tenant, multi_tenant)
+            .await;
     }
 
-    // ------------------------------------------------------------------------
     // Precedence 4: User JWT (`user-token` cookie -> `Authorization: Bearer` -> anonymous `Public`)
-    // ------------------------------------------------------------------------
-    let Some(token) = extract_user_access_token(&input.headers) else {
-        let mut props = InteractionProps::public();
-        props.is_enterprise_edition = is_enterprise;
-        props.request_id = request_id;
-        props.is_multi_tenant_request = multi_tenant;
-        if let Some(ref tid) = validated_tenant {
+    match extract_user_access_token(&input.headers) {
+        Some(token) => {
+            authenticate_session(resolver, input, &token, validated_tenant, multi_tenant).await
+        }
+        None => authenticate_anonymous(resolver, validated_tenant, multi_tenant).await,
+    }
+}
+
+/// A request the MCP server makes for a member (`McpDelegationAuthorization.authorize`).
+async fn authenticate_mcp_delegation(
+    resolver: &dyn AuthResolver,
+    headers: &HeaderMap,
+) -> Result<InteractionProps, DbError> {
+    if !resolver.is_mcp_oauth_enabled().await {
+        return Err(DbError::NotAuthenticated(
+            "The MCP delegation token is invalid or has expired.".to_string(),
+        ));
+    }
+    if headers.contains_key(HEADER_API_KEY) {
+        return Err(DbError::BadData(
+            "A request cannot carry both an API key and an MCP delegation token.".to_string(),
+        ));
+    }
+    let raw_token = header_str(headers, HEADER_MCP_DELEGATION).ok_or_else(|| {
+        DbError::NotAuthenticated("The MCP delegation token is invalid or has expired.".to_string())
+    })?;
+    let claims = resolver.verify_mcp_delegation(raw_token).await?;
+    if resolver.is_user_blocked(&claims.user_id).await? {
+        return Err(DbError::NotAuthenticated(
+            "User account is blocked.".to_string(),
+        ));
+    }
+    let project = resolver
+        .get_project(&claims.project_id)
+        .await?
+        .ok_or_else(|| DbError::TenantNotFound("Project not found.".to_string()))?;
+    if project.is_blocked {
+        return Err(DbError::Forbidden("This project is blocked.".to_string()));
+    }
+
+    let Some(tenant_perms) = resolver
+        .get_user_tenant_permissions(&claims.user_id, &claims.project_id)
+        .await?
+    else {
+        return Err(DbError::NotAuthenticated(
+            "You are no longer a member of the project this MCP client is connected to."
+                .to_string(),
+        ));
+    };
+    let mut global_perms = resolver
+        .get_user_global_permissions(&claims.user_id)
+        .await?;
+    global_perms.project_ids = vec![claims.project_id.to_ascii_lowercase()];
+    let team_ids = resolver
+        .get_user_team_ids(&claims.user_id, &claims.project_id)
+        .await?;
+
+    let mut props = InteractionProps::for_user(&claims.user_id, Some(&claims.project_id));
+    props.is_master_admin = false; // Always a User request, never MasterAdmin!
+    props.is_multi_tenant_request = false;
+    props.is_read_only_credential = !claims.can_write;
+    props.mcp_oauth_grant_id = Some(claims.grant_id);
+    props.mcp_client_name = Some(claims.client_name);
+    props.user_global_access_permission = Some(global_perms);
+    props
+        .user_tenant_access_permission
+        .insert(claims.project_id.to_ascii_lowercase(), tenant_perms);
+    props.user_team_ids = team_ids;
+    props.current_plan = project.current_plan;
+    props.is_subscription_unpaid = project.is_subscription_unpaid;
+    Ok(props)
+}
+
+/// A request made with an `apikey` header (`ProjectMiddleware.isValidProjectIdAndApiKeyMiddleware`).
+async fn authenticate_api_key(
+    resolver: &dyn AuthResolver,
+    headers: &HeaderMap,
+    validated_tenant: Option<String>,
+    multi_tenant: bool,
+) -> Result<InteractionProps, DbError> {
+    let raw_key = header_str(headers, HEADER_API_KEY)
+        .map(str::trim)
+        .unwrap_or("");
+    let key_uuid =
+        Uuid::parse_str(raw_key).map_err(|_| DbError::BadData("Invalid API Key".to_string()))?;
+    let Some(resolved) = resolver.resolve_api_key(key_uuid).await? else {
+        return Err(DbError::BadData("Invalid API Key".to_string()));
+    };
+
+    match resolved {
+        ResolvedApiKey::Master {
+            master_admin_user_id,
+        } => {
+            let mut props = InteractionProps::master_admin(master_admin_user_id);
+            props.tenant_id = validated_tenant;
+            props.is_multi_tenant_request = multi_tenant;
+            props.api_key_name = Some(MASTER_API_KEY_AUDIT_NAME.to_string());
+            Ok(props)
+        }
+        ResolvedApiKey::Project {
+            project_id,
+            api_key_id,
+            api_key_name,
+            permissions,
+            is_read_only,
+        } => {
             let project = resolver
-                .get_project(tid)
+                .get_project(&project_id)
                 .await?
-                .ok_or_else(|| DbError::TenantNotFound("Tenant not found.".to_string()))?;
+                .ok_or_else(|| DbError::TenantNotFound("Project not found.".to_string()))?;
             if project.is_blocked {
                 return Err(DbError::Forbidden("This project is blocked.".to_string()));
             }
-            props.tenant_id = Some(tid.clone());
+            let mut props =
+                InteractionProps::for_api_key(&project_id, &api_key_id, Some(api_key_name));
+            props.is_multi_tenant_request = false;
+            props.is_read_only_credential = is_read_only;
+            props
+                .user_tenant_access_permission
+                .insert(project_id.to_ascii_lowercase(), permissions);
             props.current_plan = project.current_plan;
             props.is_subscription_unpaid = project.is_subscription_unpaid;
+            Ok(props)
         }
-        return Ok(props);
-    };
+    }
+}
 
-    let session = resolver.resolve_user_session(&token).await?;
+/// A request with no credential at all: anonymous (`UserType.Public`).
+async fn authenticate_anonymous(
+    resolver: &dyn AuthResolver,
+    validated_tenant: Option<String>,
+    multi_tenant: bool,
+) -> Result<InteractionProps, DbError> {
+    let mut props = InteractionProps::public();
+    props.is_multi_tenant_request = multi_tenant;
+    if let Some(tid) = validated_tenant {
+        let project = resolver
+            .get_project(&tid)
+            .await?
+            .ok_or_else(|| DbError::TenantNotFound("Tenant not found.".to_string()))?;
+        if project.is_blocked {
+            return Err(DbError::Forbidden("This project is blocked.".to_string()));
+        }
+        props.tenant_id = Some(tid);
+        props.current_plan = project.current_plan;
+        props.is_subscription_unpaid = project.is_subscription_unpaid;
+    }
+    Ok(props)
+}
+
+/// A signed-in user's request, by their access token (`UserMiddleware.resolveRequestUser`).
+async fn authenticate_session(
+    resolver: &dyn AuthResolver,
+    input: &AuthRequestInput,
+    token: &str,
+    validated_tenant: Option<String>,
+    multi_tenant: bool,
+) -> Result<InteractionProps, DbError> {
+    let session = resolver.resolve_user_session(token).await?;
     if resolver.is_user_blocked(&session.user_id).await? {
         return Err(DbError::NotAuthenticated(
             "User account is blocked.".to_string(),
@@ -458,8 +491,6 @@ pub async fn authenticate_request(
         u.session_id = session.session_id.clone();
         u
     };
-    props.is_enterprise_edition = is_enterprise;
-    props.request_id = request_id;
     props.is_multi_tenant_request = multi_tenant;
 
     if let Some(ref tid) = validated_tenant {
