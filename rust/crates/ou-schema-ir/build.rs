@@ -142,6 +142,9 @@ struct ChModel {
     enable_mcp: bool,
     is_operational_resource: bool,
     is_exported: bool,
+    /// The model's `accessControl`, null where it gives none.
+    #[serde(default)]
+    table_access_control: Option<AccessControl>,
     columns: Vec<ChColumn>,
     projections: Vec<String>,
     materialized_views: Vec<String>,
@@ -360,6 +363,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let sk_id = str_lists.intern(&model.sort_keys);
         let proj_id = str_lists.intern(&model.projections);
         let mv_id = str_lists.intern(&model.materialized_views);
+        // A model that gives no `accessControl` lets nobody in: AnalyticsBaseModel reads a
+        // missing list as empty.
+        let no_access: Vec<String> = Vec::new();
+        let (create, read, update, delete) = match &model.table_access_control {
+            Some(acl) => (&acl.create, &acl.read, &acl.update, &acl.delete),
+            None => (&no_access, &no_access, &no_access, &no_access),
+        };
+        let ac_create = str_lists.intern(create);
+        let ac_read = str_lists.intern(read);
+        let ac_update = str_lists.intern(update);
+        let ac_delete = str_lists.intern(delete);
 
         if let Some(ref crud) = model.crud_api_path {
             ch_crud_index.push((crud.clone(), ch_idx));
@@ -367,7 +381,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         writeln!(
             ch_tables_out,
-            "    ChTableDescriptor {{ class_name: {:?}, table_name: {:?}, singular_name: {:?}, plural_name: {:?}, table_engine: {:?}, crud_api_path: {}, partition_key: {:?}, primary_keys_id: {}, sort_keys_id: {}, sharding_key: {}, default_sort_column: {:?}, ttl_expression: {}, enable_documentation: {}, enable_mcp: {}, is_operational_resource: {}, is_exported: {}, columns_start: {}, columns_len: {}, projections_id: {}, materialized_views_id: {} }},",
+            "    ChTableDescriptor {{ class_name: {:?}, table_name: {:?}, singular_name: {:?}, plural_name: {:?}, table_engine: {:?}, crud_api_path: {}, partition_key: {:?}, primary_keys_id: {}, sort_keys_id: {}, sharding_key: {}, default_sort_column: {:?}, ttl_expression: {}, enable_documentation: {}, enable_mcp: {}, is_operational_resource: {}, is_exported: {}, columns_start: {}, columns_len: {}, projections_id: {}, materialized_views_id: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {}, delete_perms_id: {} }},",
             model.class_name,
             model.table_name,
             model.singular_name,
@@ -388,6 +402,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             len,
             proj_id,
             mv_id,
+            ac_create,
+            ac_read,
+            ac_update,
+            ac_delete,
         )?;
     }
     ch_crud_index.sort_by(|a, b| a.0.cmp(&b.0));

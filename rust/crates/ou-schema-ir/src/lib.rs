@@ -263,6 +263,10 @@ pub struct ChTableDescriptor {
     columns_len: usize,
     projections_id: u32,
     materialized_views_id: u32,
+    create_perms_id: u32,
+    read_perms_id: u32,
+    update_perms_id: u32,
+    delete_perms_id: u32,
 }
 
 impl ChTableDescriptor {
@@ -294,6 +298,27 @@ impl ChTableDescriptor {
     /// Materialized view names defined on this table.
     pub fn materialized_views(&self) -> &'static [&'static str] {
         STRING_LISTS[self.materialized_views_id as usize]
+    }
+
+    /// Table-level create permissions: the model's `accessControl.create`, empty for a model that
+    /// gives no `accessControl` (AnalyticsBaseModel reads a missing list as nobody's).
+    pub fn create_permissions(&self) -> &'static [&'static str] {
+        STRING_LISTS[self.create_perms_id as usize]
+    }
+
+    /// Table-level read permissions (`accessControl.read`; empty when the model gives none).
+    pub fn read_permissions(&self) -> &'static [&'static str] {
+        STRING_LISTS[self.read_perms_id as usize]
+    }
+
+    /// Table-level update permissions (`accessControl.update`; empty when the model gives none).
+    pub fn update_permissions(&self) -> &'static [&'static str] {
+        STRING_LISTS[self.update_perms_id as usize]
+    }
+
+    /// Table-level delete permissions (`accessControl.delete`; empty when the model gives none).
+    pub fn delete_permissions(&self) -> &'static [&'static str] {
+        STRING_LISTS[self.delete_perms_id as usize]
     }
 }
 
@@ -471,6 +496,29 @@ mod tests {
 
         let baseline = find_ch_table("LogCountBaseline").ok_or("missing LogCountBaseline")?;
         assert_eq!(baseline.materialized_views(), ["LogCountBaseline_mv"]);
+        Ok(())
+    }
+
+    #[test]
+    fn clickhouse_tables_carry_their_table_access() -> Result<(), Box<dyn std::error::Error>> {
+        // As the model gives it, and nobody's where it gives none.
+        let logs = find_ch_table("LogItemV3").ok_or("missing LogItemV3")?;
+        assert!(!logs.create_permissions().is_empty());
+        assert!(!logs.read_permissions().is_empty());
+        assert!(!logs.update_permissions().is_empty());
+        assert!(!logs.delete_permissions().is_empty());
+        let audit_log = find_ch_table("AuditLogV2").ok_or("missing AuditLogV2")?;
+        assert!(audit_log.create_permissions().is_empty());
+        assert!(audit_log.read_permissions().contains(&"ReadAuditLog"));
+        assert!(audit_log.update_permissions().is_empty());
+        assert!(audit_log.delete_permissions().is_empty());
+        for table_name in ["LogCountBaseline", "SecurityUserVaultV1"] {
+            let table = find_ch_table(table_name).ok_or(table_name)?;
+            assert!(table.create_permissions().is_empty(), "{table_name}");
+            assert!(table.read_permissions().is_empty(), "{table_name}");
+            assert!(table.update_permissions().is_empty(), "{table_name}");
+            assert!(table.delete_permissions().is_empty(), "{table_name}");
+        }
         Ok(())
     }
 
