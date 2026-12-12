@@ -9,6 +9,8 @@
 //!   session: the `REAUTHENTICATION_FAILURES_BEFORE_SIGN_OUT`th wrong
 //!   attempt ends that session (`CoreStore::revoke_live_session`), never
 //!   anybody else's sign-in.
+//! - [`assert_confirmed`]: the check every change to how somebody signs in
+//!   asks first, before it writes, counts or spends anything.
 //! - [`status`] and [`webauthn_options`]: what the prompt reads.
 //!
 //! A confirmation is kept for its session, never for the account, for
@@ -24,7 +26,7 @@
 
 use crate::state::{CoreDomainState, UserRecord};
 use crate::users::{iso_millis, require_user};
-use crate::DomainError;
+use crate::{DomainError, REFUSAL_CODE_FIELD};
 use async_trait::async_trait;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -53,6 +55,14 @@ pub const REAUTHENTICATION_WINDOW_IN_MINUTES: i64 = 10;
 /// Wrong attempts in one session before the next ends it
 /// (`REAUTHENTICATION_FAILURES_BEFORE_SIGN_OUT`).
 pub const REAUTHENTICATION_FAILURES_BEFORE_SIGN_OUT: u64 = 5;
+
+/// The code of the refusal of a change that waits for a confirmation
+/// (`REAUTHENTICATION_REQUIRED_REFUSAL_CODE`).
+pub const REAUTHENTICATION_REQUIRED_REFUSAL_CODE: &str = "reauthentication_required";
+
+/// The field that says what the refused change was for
+/// (`REAUTHENTICATION_PURPOSE_FIELD`).
+pub const REAUTHENTICATION_PURPOSE_FIELD: &str = "reauthenticationPurpose";
 
 /// `REAUTHENTICATION_MESSAGES.passwordRequired`.
 pub const PASSWORD_REQUIRED_MESSAGE: &str = "Enter your password to confirm it's you.";
@@ -103,6 +113,22 @@ pub enum ReauthenticationPurpose {
 }
 
 impl ReauthenticationPurpose {
+    /// The name Node writes it with.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OwnSignIn => "OwnSignIn",
+        }
+    }
+
+    /// `REAUTHENTICATION_REQUIRED_MESSAGES`.
+    pub const fn required_message(self) -> &'static str {
+        match self {
+            Self::OwnSignIn => {
+                "Confirm it's you before you change how you sign in, then try again."
+            }
+        }
+    }
+
     /// `REAUTHENTICATION_NOT_FROM_A_SESSION_MESSAGES`.
     pub const fn not_from_a_session_message(self) -> &'static str {
         match self {
@@ -324,13 +350,40 @@ fn methods_json(methods: &Methods) -> Value {
 // The check, the status and the prompt
 // ============================================================================
 
+/// THE CHECK (Node's `assertConfirmed`): refuses a change unless the
+/// session it comes from has confirmed it's its person's in the window,
+/// with the refusal whose code a client acts on. A request's props are never
+/// root here: every caller is a request.
+pub(crate) async fn assert_confirmed(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    purpose: ReauthenticationPurpose,
+) -> Result<(), DomainError> {
+    let session = session_of(props, purpose)?;
+    if confirmed_until(state, &session, None).await?.is_some() {
+        return Ok(());
+    }
+    let details = [
+        (REFUSAL_CODE_FIELD, REAUTHENTICATION_REQUIRED_REFUSAL_CODE),
+        (REAUTHENTICATION_PURPOSE_FIELD, purpose.as_str()),
+    ];
+    Err(DomainError::Refused {
+        message: purpose.required_message().to_string(),
+        details: details
+            .into_iter()
+            .map(|(field, value)| (field.to_string(), Value::from(value)))
+            .collect(),
+    })
+}
+
 /// Until when (epoch ms) the session is confirmed, or `None` (Node's
-/// `getConfirmedUntil`). A confirmation that cannot be read is unknown: the
-/// answer is then 503 for an account that could have confirmed in place.
+/// `getConfirmedUntil`), with what the account confirms with when it is
+/// known. A confirmation that cannot be read is unknown: the answer is then
+/// 503 for an account that could have confirmed in place.
 async fn confirmed_until(
     state: &CoreDomainState,
     session: &Session,
-    methods: Methods,
+    known: Option<Methods>,
 ) -> Result<Option<i64>, DomainError> {
     let key = confirmed_key(session);
     let (kept, is_unknown) = match state.reauthentication.get(&key).await {
@@ -342,6 +395,14 @@ async fn confirmed_until(
         .and_then(|value| confirmed_at(&value, &session.user_id))
         .map(|at| at.saturating_add(WINDOW_MS))
         .filter(|until| *until > now);
+    // Confirmed: the check needs nothing more, and reads nothing more.
+    if kept_until.is_some() && known.is_none() {
+        return Ok(kept_until);
+    }
+    let methods = match known {
+        Some(methods) => methods,
+        None => methods_of(state, &require_user(state, &session.user_id).await?),
+    };
     if kept_until.is_none() && is_unknown && !methods.sign_in_again {
         return Err(DomainError::ServiceUnavailable(
             UNAVAILABLE_MESSAGE.to_string(),
@@ -368,7 +429,7 @@ pub(crate) async fn status(
 ) -> Result<Value, DomainError> {
     let user = require_user(state, &session.user_id).await?;
     let methods = methods_of(state, &user);
-    let until = confirmed_until(state, session, methods).await?;
+    let until = confirmed_until(state, session, Some(methods)).await?;
     let sign_in_again = if methods.sign_in_again {
         let config = state.store.get_global_config().await?;
         json!({

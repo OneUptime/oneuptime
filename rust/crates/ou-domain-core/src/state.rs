@@ -1775,6 +1775,12 @@ pub trait CoreStore: Send + Sync + std::fmt::Debug {
     async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError>;
     /// Inserts or updates a user.
     async fn upsert_user(&self, user: UserRecord) -> Result<(), DomainError>;
+    /// The authenticator app with row ID `authenticator_id`, and the account
+    /// that holds it (Node's `UserTotpAuthService.findOneById`).
+    async fn find_totp_authenticator(
+        &self,
+        authenticator_id: &str,
+    ) -> Result<Option<(UserRecord, UserTotpAuthenticator)>, DomainError>;
     /// Spends `user_id`'s unused backup code whose hash is `code_hash`, in
     /// one step: whether one was spent (Node's
     /// `UserTwoFactorBackupCodeService.consumeCode`, a single `UPDATE`), so
@@ -2601,6 +2607,19 @@ impl CoreStore for InMemoryCoreStore {
             .users
             .insert(user.id.to_ascii_lowercase(), user);
         Ok(())
+    }
+
+    async fn find_totp_authenticator(
+        &self,
+        authenticator_id: &str,
+    ) -> Result<Option<(UserRecord, UserTotpAuthenticator)>, DomainError> {
+        let inner = self.inner.read();
+        let found = inner.users.values().find_map(|user| {
+            let mut apps = user.totp_authenticators.iter();
+            let app = apps.find(|app| app.id.eq_ignore_ascii_case(authenticator_id))?;
+            Some((user.clone(), app.clone()))
+        });
+        Ok(found)
     }
 
     async fn consume_backup_code(

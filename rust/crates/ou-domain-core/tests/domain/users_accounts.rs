@@ -5,10 +5,12 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
-use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret};
+use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, hash_backup_code};
 use ou_crypto::{generate_password_salt, hash_password, verify_password};
+use ou_domain_core::users::SSO_MANAGED_SIGN_IN_MESSAGE;
 use ou_domain_core::{
-    CoreDomainConfig, CoreStore, UserRecord, UserTotpAuthenticator, UserWebAuthnCredential,
+    CoreDomainConfig, CoreStore, ProjectRecord, UserRecord, UserTotpAuthenticator,
+    UserWebAuthnCredential,
 };
 use serde_json::json;
 
@@ -594,60 +596,194 @@ async fn an_administrator_requires_resets_and_clears_a_users_sign_in() -> TestRe
     Ok(())
 }
 
+const VALIDATE_TOTP: &str = "/api/user-totp-auth/validate";
+/// The ID of the authenticator app `authenticator` makes.
+const APP: &str = "0f000000-0000-4000-8000-000000000001";
+const MASTERS_APP: &str = "0f000000-0000-4000-8000-000000000002";
+
+/// `who` with a password and an authenticator app being set up, showing
+/// codes of `secret`.
+fn setting_up_an_app(fx: &Fixture, who: UserRecord, secret: &str) -> Res<()> {
+    let salt = generate_password_salt();
+    let mut who = who;
+    who.password_hash = Some(hash_password(
+        PASSWORD,
+        &salt,
+        &fx.state.config.encryption_secret,
+    )?);
+    who.password_salt = Some(salt);
+    who.totp_authenticators = vec![authenticator(secret, false)];
+    fx.store.insert_user(who);
+    Ok(())
+}
+
+fn milo() -> UserRecord {
+    UserRecord::new(MEMBER, "member@acme.test", "Milo Member")
+}
+
+/// Node's `UserTotpAuthAPI` validate: the code of the app its `id` names,
+/// from its owner's session once it confirmed it's them, verifies the app,
+/// and mints backup codes when the account has none.
 #[tokio::test]
-async fn a_valid_totp_code_turns_two_factor_authentication_on() -> TestResult {
+async fn a_code_verifies_the_app_it_names_once_its_owner_confirmed_its_them() -> TestResult {
     let fx = Fixture::new()?;
-    let uri = "/api/user-totp-auth/validate";
-    fx.post(uri)
-        .by_member()
-        .json(json!({}))
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "TOTP code is required.");
-    fx.post(uri)
-        .by_member()
-        .json(json!({ "code": "123456" }))
-        .send()
-        .await?
-        .assert_error(
-            StatusCode::BAD_REQUEST,
-            "No TOTP authenticator is configured.",
-        );
-
-    let mut broken = UserRecord::new(MEMBER, "member@acme.test", "Milo Member");
-    broken.totp_authenticators = vec![authenticator("not base32!", false)];
-    fx.store.insert_user(broken);
-    let reply = fx
-        .post(uri)
-        .by_member()
-        .json(json!({ "code": "123456" }))
-        .send()
-        .await?;
-    // An unreadable secret verifies no code, as Node's TotpAuth.verifyToken decides.
-    reply.assert_error(StatusCode::BAD_REQUEST, "Invalid TOTP code.");
-
     let secret = generate_totp_secret();
-    let mut enrolling = UserRecord::new(MEMBER, "member@acme.test", "Milo Member");
-    enrolling.totp_authenticators = vec![authenticator(&secret, false)];
-    fx.store.insert_user(enrolling);
-    fx.post(uri)
+    setting_up_an_app(&fx, milo(), &secret)?;
+    let validate = |body: serde_json::Value| fx.post(VALIDATE_TOTP).by_member().json(body).send();
+
+    for unknown in [json!({}), json!({ "id": NOBODY }), json!({ "id": 7 })] {
+        validate(unknown)
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, "TOTP auth not found");
+    }
+    for stranger in [
+        fx.post(VALIDATE_TOTP).by_owner(),
+        fx.post(VALIDATE_TOTP).with_api_key().project(PROJECT),
+    ] {
+        stranger
+            .json(json!({ "id": APP, "code": "123456" }))
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, "Two factor auth not found");
+    }
+    let unconfirmed = validate(json!({ "id": APP, "code": totp_now(&fx, &secret)? })).await?;
+    unconfirmed.assert_error(
+        StatusCode::BAD_REQUEST,
+        "Confirm it's you before you change how you sign in, then try again.",
+    );
+    assert_eq!(
+        (
+            &unconfirmed.json["refusalCode"],
+            &unconfirmed.json["reauthenticationPurpose"]
+        ),
+        (&json!("reauthentication_required"), &json!("OwnSignIn"))
+    );
+
+    fx.post("/api/user/reauthentication")
         .by_member()
-        .json(json!({ "code": "abcdef" }))
+        .json(json!({ "password": PASSWORD }))
         .send()
         .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Invalid TOTP code.");
-    assert!(!user(&fx, MEMBER).await?.enable_two_factor_auth);
+        .assert_ok();
+    // A code is text: Node's TotpAuth reads no number, nor nothing.
+    let right_as_a_number: u64 = totp_now(&fx, &secret)?.parse()?;
+    for wrong in [json!("abcdef"), json!(right_as_a_number), json!(null)] {
+        validate(json!({ "id": APP, "code": wrong }))
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, "Invalid code");
+    }
+    assert!(!user(&fx, MEMBER).await?.totp_authenticators[0].is_verified);
 
-    let reply = fx
-        .post(uri)
-        .by_member()
-        .json(json!({ "code": totp_now(&fx, &secret)? }))
-        .send()
-        .await?;
+    let reply =
+        validate(json!({ "id": APP.to_uppercase(), "code": totp_now(&fx, &secret)? })).await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "verified": true }));
-    let enrolled = user(&fx, MEMBER).await?;
-    assert!(enrolled.totp_authenticators[0].is_verified && enrolled.enable_two_factor_auth);
+    let shown: Vec<String> = serde_json::from_value(reply.json["backupCodes"].clone())?;
+    let saved = user(&fx, MEMBER).await?;
+    assert!(saved.totp_authenticators[0].is_verified);
+    assert!(!saved.enable_two_factor_auth, "turned on apart, as in Node");
+    let secret_key = &fx.state.config.encryption_secret;
+    let hashes: Vec<String> = shown
+        .iter()
+        .map(|code| hash_backup_code(code, MEMBER, secret_key))
+        .collect();
+    assert_eq!((shown.len(), &saved.backup_code_hashes), (10, &hashes));
+    assert_eq!(saved.backup_codes_generated_at_ms, Some(fx.now_ms()));
+    // Shown as Node's formatForDisplay shows them: two groups of five.
+    assert!(shown
+        .iter()
+        .all(|code| code.len() == 11 && code.find('-') == Some(5)));
+
+    // An account that has backup codes gets no new ones.
+    let again = validate(json!({ "id": APP, "code": totp_now(&fx, &secret)? })).await?;
+    assert_eq!(again.json, json!({ "backupCodes": [] }));
+    assert_eq!(user(&fx, MEMBER).await?.backup_code_hashes, hashes);
+
+    // An unreadable secret verifies no code, as Node's TotpAuth.verifyToken decides.
+    let mut broken = user(&fx, MEMBER).await?;
+    broken.totp_authenticators = vec![authenticator("not base32!", false)];
+    fx.store.insert_user(broken.clone());
+    validate(json!({ "id": APP, "code": "123456" }))
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid code");
+    broken.email = String::new();
+    fx.store.insert_user(broken);
+    validate(json!({ "id": APP, "code": "123456" }))
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "User email not found");
+    Ok(())
+}
+
+/// Where single sign-on manages a person's sign-in, their identity provider
+/// keeps their second step, so no app of theirs is set up here (Node's
+/// `SsoManagedSignIn.assertMayChangeLocalSignIn`), whatever their session
+/// confirmed.
+#[tokio::test]
+async fn no_app_is_set_up_where_single_sign_on_manages_sign_in() -> TestResult {
+    let fx = Fixture::new()?;
+    setting_up_an_app(&fx, milo(), &generate_totp_secret())?;
+    let mut mara = UserRecord::new(MASTER, "master@oneuptime.test", "Mara Master");
+    mara.is_master_admin = true;
+    setting_up_an_app(&fx, mara, &generate_totp_secret())?;
+    let mut mara = user(&fx, MASTER).await?;
+    mara.totp_authenticators[0].id = MASTERS_APP.to_string();
+    fx.store.insert_user(mara);
+    let body = json!({ "id": APP, "code": "123456" });
+    let required = "Confirm it's you before you change how you sign in, then try again.";
+
+    let mut sso = ProjectRecord::new(PROJECT, "Acme Prod");
+    sso.require_sso_for_login = true;
+    sso.manage_sign_in_with_sso = true;
+    fx.store.insert_project(sso.clone());
+    fx.post(VALIDATE_TOTP)
+        .by_member()
+        .json(body.clone())
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, SSO_MANAGED_SIGN_IN_MESSAGE);
+    // In a project that does not manage it too, their sign-in is their own.
+    let mut elsewhere = membership(
+        "0e000000-0000-4000-8000-000000000009",
+        OWNERS_TEAM,
+        MEMBER,
+        "member@acme.test",
+    );
+    elsewhere.project_id = OTHER_PROJECT.to_string();
+    fx.store.insert_team_member(elsewhere);
+    fx.post(VALIDATE_TOTP)
+        .by_member()
+        .json(body.clone())
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, required);
+    // A deleted project counts for nothing.
+    let mut gone = ProjectRecord::new(OTHER_PROJECT, "Other Co");
+    gone.is_deleted = true;
+    fx.store.insert_project(gone);
+    fx.post(VALIDATE_TOTP)
+        .by_member()
+        .json(body.clone())
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, SSO_MANAGED_SIGN_IN_MESSAGE);
+
+    // The server's requirement manages everybody's but a master admin's.
+    fx.store
+        .insert_project(ProjectRecord::new(PROJECT, "Acme Prod"));
+    let mut config = fx.store.get_global_config().await?;
+    config.require_sso_for_login = true;
+    fx.store.set_global_config(config).await?;
+    fx.post(VALIDATE_TOTP)
+        .by_member()
+        .json(body.clone())
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, SSO_MANAGED_SIGN_IN_MESSAGE);
+    fx.post(VALIDATE_TOTP)
+        .by_master()
+        .json(json!({ "id": MASTERS_APP, "code": "123456" }))
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, required);
     Ok(())
 }
 

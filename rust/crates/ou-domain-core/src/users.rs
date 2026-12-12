@@ -59,6 +59,20 @@ pub const CHANNEL_NO_ITEM_MESSAGE: &str =
 /// Message when `code` is omitted on verify.
 pub const CHANNEL_NO_CODE_MESSAGE: &str = "Enter the code from the message we sent.";
 
+/// What a person whose sign-in single sign-on manages is told when they
+/// change it (Node's `SSO_MANAGED_SIGN_IN_MESSAGE`).
+pub const SSO_MANAGED_SIGN_IN_MESSAGE: &str = "Your organization signs you in with single sign-on (SSO), so your password, passkeys and two-factor authentication are managed by your identity provider, not by OneUptime.";
+
+/// No authenticator app has the ID a validation names (Node's
+/// `UserTotpAuthAPI`).
+pub const TOTP_AUTH_NOT_FOUND_MESSAGE: &str = "TOTP auth not found";
+
+/// The authenticator app a validation names is somebody else's.
+pub const TWO_FACTOR_AUTH_NOT_FOUND_MESSAGE: &str = "Two factor auth not found";
+
+/// The code is not one the authenticator app shows now.
+pub const INVALID_TOTP_CODE_MESSAGE: &str = "Invalid code";
+
 /// Mounts all User, 2FA, Notification, ApiKey, and ChannelVerification routes.
 pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
     let mut router = Router::new()
@@ -991,6 +1005,12 @@ async fn admin_clear_local_sign_in(
 // 2FA Handlers (TOTP, Backup Codes, WebAuthn)
 // ============================================================================
 
+/// The code of an authenticator app being set up, which verifies it (Node's
+/// `UserTotpAuthAPI` `POST /user-totp-auth/validate`): the app named by its
+/// `id`, from its owner's session, on an account whose sign-in single
+/// sign-on does not manage, once the session confirmed it's them. It mints
+/// the account's backup codes when it has none, and shows them this once.
+/// Two-factor authentication is turned on apart, as in Node.
 async fn validate_totp(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -999,24 +1019,93 @@ async fn validate_totp(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    let uid = assert_authenticated_user(&props)?;
+    assert_credentials_present(&props)?;
+    let app_id = payload
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let (mut user, app) = state
+        .store
+        .find_totp_authenticator(app_id)
+        .await?
+        .ok_or_else(|| DomainError::BadData(TOTP_AUTH_NOT_FOUND_MESSAGE.to_string()))?;
+    let caller = props.user_id.as_deref().unwrap_or_default();
+    if !caller.eq_ignore_ascii_case(&user.id) {
+        return Err(DomainError::BadData(
+            TWO_FACTOR_AUTH_NOT_FOUND_MESSAGE.to_string(),
+        ));
+    }
+    assert_may_change_local_sign_in(&state, &user).await?;
+    reauthentication::assert_confirmed(&state, &props, ReauthenticationPurpose::OwnSignIn).await?;
+    if user.email.is_empty() {
+        return Err(DomainError::BadData("User email not found".to_string()));
+    }
     let code = payload
         .get("code")
         .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData("TOTP code is required.".to_string()))?;
-    let mut user = require_user(&state, &uid).await?;
-    let now_seconds = state.clock.now_ms() / 1_000;
-    let app = user
-        .totp_authenticators
-        .first_mut()
-        .ok_or_else(|| DomainError::BadData("No TOTP authenticator is configured.".to_string()))?;
-    if !verify_totp_code(&app.secret, code, now_seconds) {
-        return Err(DomainError::BadData("Invalid TOTP code.".to_string()));
+        .unwrap_or_default();
+    if !verify_totp_code(&app.secret, code, state.clock.now_ms() / 1_000) {
+        return Err(DomainError::BadData(INVALID_TOTP_CODE_MESSAGE.to_string()));
     }
-    app.is_verified = true;
-    user.enable_two_factor_auth = true;
+    let apps = user.totp_authenticators.iter_mut();
+    apps.filter(|row| row.id == app.id)
+        .for_each(|row| row.is_verified = true);
+    let mut backup_codes = Vec::new();
+    if user.backup_code_hashes.is_empty() {
+        let generated = generate_backup_codes(&user.id, &state.config.encryption_secret);
+        let (shown, hashes): (Vec<String>, Vec<String>) = generated.into_iter().unzip();
+        user.backup_code_hashes = hashes;
+        user.backup_codes_generated_at_ms = Some(state.now_ms());
+        backup_codes = shown;
+    }
     state.store.upsert_user(user).await?;
-    Ok(Json(json!({ "verified": true })))
+    Ok(Json(json!({ "backupCodes": backup_codes })))
+}
+
+/// Whether single sign-on manages `user`'s sign-in, so their password,
+/// passkeys and two-factor authentication are their identity provider's
+/// (Node's `SsoManagedSignIn.isManagedBySso`): never a master admin's;
+/// everybody else's while the server requires SSO; otherwise while every
+/// project they are in requires SSO and manages sign-in with it.
+pub(crate) async fn sso_manages_sign_in_of(
+    state: &CoreDomainState,
+    user: &UserRecord,
+) -> Result<bool, DomainError> {
+    if user.is_master_admin {
+        return Ok(false);
+    }
+    if state.store.get_global_config().await?.require_sso_for_login {
+        return Ok(true);
+    }
+    let memberships = state.store.list_team_members_for_user(&user.id).await?;
+    let project_ids: HashSet<String> = memberships
+        .into_iter()
+        .map(|membership| membership.project_id.to_ascii_lowercase())
+        .collect();
+    let (mut managing, mut others) = (0usize, 0usize);
+    for project_id in project_ids {
+        let project = state.store.get_project(&project_id).await?;
+        match project.filter(|project| !project.is_deleted) {
+            Some(p) if p.require_sso_for_login && p.manage_sign_in_with_sso => managing += 1,
+            Some(_) => others += 1,
+            None => {}
+        }
+    }
+    Ok(managing > 0 && others == 0)
+}
+
+/// Refuses a change to `user`'s own sign-in while single sign-on manages it
+/// (Node's `SsoManagedSignIn.assertMayChangeLocalSignIn`).
+pub(crate) async fn assert_may_change_local_sign_in(
+    state: &CoreDomainState,
+    user: &UserRecord,
+) -> Result<(), DomainError> {
+    if sso_manages_sign_in_of(state, user).await? {
+        return Err(DomainError::BadData(
+            SSO_MANAGED_SIGN_IN_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
 }
 
 async fn generate_user_backup_codes(
