@@ -742,6 +742,9 @@ async fn handle_call_and_sms_gateway_test(
     handle_call_and_sms_gateway_send(State(state), Json(req)).await
 }
 
+/// A Call & SMS Gateway status callback, held to the URL token and the gateway's
+/// `X-OneUptime-Signature`; Node's `API/CallAndSmsGateway.ts` refuses a request
+/// failing either with `403`.
 async fn handle_gateway_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path(token): Path<String>,
@@ -750,19 +753,16 @@ async fn handle_gateway_status_callback(
 ) -> Response {
     let Some(expected_token) = state.gateway_callback_token.as_deref() else {
         return json_error(
-            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
             "gateway callback token not configured",
         );
     };
     let Some(client) = &state.gateway_client else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "call and sms gateway not configured",
-        );
+        return json_error(StatusCode::FORBIDDEN, "call and sms gateway not configured");
     };
     let sig = header_str(&headers, "x-oneuptime-signature").unwrap_or("");
     if !verify_gateway_status_callback(&client.secret, sig, &body, expected_token, &token) {
-        return json_error(StatusCode::UNAUTHORIZED, "invalid gateway callback");
+        return json_error(StatusCode::FORBIDDEN, "invalid gateway callback");
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
