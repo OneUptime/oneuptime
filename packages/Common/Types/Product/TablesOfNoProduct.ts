@@ -207,6 +207,8 @@ export const TABLES_OF_NO_PRODUCT: Readonly<Record<string, string>> =
         "GlobalSSO",
         "GlobalSSOProject",
         "EnterpriseLicense",
+        "EnterpriseLicenseAccessLink",
+        "EnterpriseLicenseActivity",
         "EnterpriseLicenseInstance",
         "OpenSourceDeployment",
         "AcmeCertificate",
