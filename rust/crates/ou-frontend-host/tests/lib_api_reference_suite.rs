@@ -1,0 +1,492 @@
+//! The crate's top level (`lib.rs`: the ingress's configuration, its router and its HTTP and
+//! HTTPS servers) and the API reference (`api_reference.rs`), held to the nginx configuration
+//! (`packages/Nginx`) and the Node APIReference (`packages/App/FeatureSet/APIReference`) they
+//! port.
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::response::Response;
+use axum::Router;
+use flate2::read::GzDecoder;
+use http_body_util::BodyExt;
+use ou_frontend_host::api_reference::{
+    generate_model_code_examples, ApiReferenceEngine, ReferenceCatalog, ReferenceColumnDoc,
+    ReferenceResource, REFERENCE_SEARCH_INDEX_CACHE_CONTROL, REFERENCE_STATIC_CACHE_CONTROL,
+};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::convert::Infallible;
+use std::io::Read;
+use std::sync::Arc;
+use tempfile::tempdir;
+use tower::ServiceExt;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const ORIGIN: &str = "https://oneuptime.test";
+
+/// The reference's minimal 404 page, in `lang`, written `dir`.
+fn not_found_page(lang: &str, dir: &str) -> String {
+    format!(
+        r#"<!DOCTYPE html><html lang="{lang}" dir="{dir}"><head><meta charset="utf-8"><title>Page not found | OneUptime API Reference</title></head><body><h1>404 - Page not found</h1></body></html>"#
+    )
+}
+
+fn reference(is_billing_enabled: bool) -> Arc<ApiReferenceEngine> {
+    Arc::new(ApiReferenceEngine::new(
+        format!("{ORIGIN}/"),
+        is_billing_enabled,
+        None,
+    ))
+}
+
+fn get(uri: &str, headers: &[(&str, &str)]) -> Result<Request<Body>, axum::http::Error> {
+    headers
+        .iter()
+        .fold(Request::builder().uri(uri), |builder, (name, value)| {
+            builder.header(*name, *value)
+        })
+        .body(Body::empty())
+}
+
+async fn answer(app: &Router, request: Request<Body>) -> Result<Response, Infallible> {
+    app.clone().oneshot(request).await
+}
+
+fn header_of<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
+    response.headers().get(name).and_then(|v| v.to_str().ok())
+}
+
+async fn bytes_of(response: Response) -> Result<Vec<u8>, axum::Error> {
+    Ok(response.into_body().collect().await?.to_bytes().to_vec())
+}
+
+async fn text_of(response: Response) -> Result<String, Box<dyn std::error::Error>> {
+    Ok(String::from_utf8(bytes_of(response).await?)?)
+}
+
+fn column(name: &str, column_type: &str, secret: bool) -> ReferenceColumnDoc {
+    ReferenceColumnDoc {
+        name: name.to_string(),
+        column_type: column_type.to_string(),
+        required: false,
+        nullable: true,
+        secret,
+    }
+}
+
+fn widget(columns: Vec<ReferenceColumnDoc>) -> ReferenceResource {
+    ReferenceResource {
+        table_name: "Widget".to_string(),
+        name: "Widget".to_string(),
+        plural_name: "Widgets".to_string(),
+        path: "widget".to_string(),
+        crud_api_path: "/widget".to_string(),
+        is_analytics: false,
+        is_featured: false,
+        columns,
+    }
+}
+
+#[test]
+fn the_engine_says_what_it_documents() {
+    let engine = reference(true);
+    assert_eq!(
+        format!("{engine:?}"),
+        format!(
+            "ApiReferenceEngine {{ public_origin: \"{ORIGIN}\", is_billing_enabled: true, resource_count: {} }}",
+            engine.catalog.resources.len()
+        )
+    );
+}
+
+/// Resources.ts: every documented model, but no master-admin API on the billing-enabled build;
+/// a model at the dashed form of its table, an analytics model at its CRUD route.
+#[tokio::test]
+async fn models_are_documented_where_resources_ts_documents_them() -> TestResult {
+    let self_hosted = ReferenceCatalog::from_schema_ir(false);
+    let cloud = ReferenceCatalog::from_schema_ir(true);
+    for table in [
+        "Project",
+        "User",
+        "UserTotpAuth",
+        "UserTwoFactorBackupCode",
+        "UserWebAuthn",
+    ] {
+        assert!(self_hosted.resources.iter().any(|r| r.table_name == table));
+        assert!(!cloud.resources.iter().any(|r| r.table_name == table));
+    }
+    assert_eq!(self_hosted.resources.len(), cloud.resources.len() + 5);
+
+    let monitor = cloud.find_resource("monitor").ok_or("no monitor")?;
+    assert_eq!(
+        (
+            monitor.table_name.as_str(),
+            monitor.name.as_str(),
+            monitor.crud_api_path.as_str(),
+            monitor.is_analytics,
+            monitor.is_featured,
+        ),
+        ("Monitor", "Monitor", "/monitor", false, true)
+    );
+    let logs = cloud.find_resource("logs").ok_or("no logs")?;
+    assert_eq!(
+        (
+            logs.table_name.as_str(),
+            logs.name.as_str(),
+            logs.plural_name.as_str(),
+            logs.crud_api_path.as_str(),
+            logs.is_analytics,
+            logs.is_featured,
+        ),
+        ("LogItemV3", "Log", "Logs", "/logs", true, false)
+    );
+    assert!(!logs.columns.is_empty());
+    assert!(logs
+        .columns
+        .iter()
+        .all(|c| c.nullable == !c.required && !c.secret));
+    assert!(cloud.find_resource("log-item-v3").is_none());
+
+    let engine = reference(true);
+    let log_page = engine
+        .render_page_html("en", "logs")
+        .await
+        .ok_or("no logs page")?;
+    assert!(log_page.contains(
+        "<h1>Log</h1>\n<p>ClickHouse Analytics resource `LogItemV3` served at `/api/logs`.</p>"
+    ));
+    let monitor_page = engine
+        .render_page_html("en", "monitor")
+        .await
+        .ok_or("no monitor page")?;
+    assert!(monitor_page.contains(
+        "<h1>Monitor</h1>\n<p>Database resource `Monitor` served at `/api/monitor`.</p>"
+    ));
+    Ok(())
+}
+
+/// A page is drawn once for its language and address and kept; a page the reference does not
+/// have is drawn for no one.
+#[tokio::test]
+async fn a_page_is_drawn_once_and_kept() -> TestResult {
+    let engine = reference(true);
+    let first = engine
+        .render_page_html("de", "pagination")
+        .await
+        .ok_or("no page")?;
+    assert!(first.starts_with("<!DOCTYPE html>\n<html lang=\"de\" dir=\"ltr\">"));
+    assert!(first.contains("<title>Pagination | OneUptime API Reference</title>"));
+    assert!(first.contains(&format!(
+        "<link rel=\"canonical\" href=\"{ORIGIN}/reference/de/pagination\">"
+    )));
+    assert_eq!(
+        engine.render_page_html("de", "pagination").await,
+        Some(first)
+    );
+    assert_eq!(engine.render_page_html("en", "no-such-page").await, None);
+    assert_eq!(
+        engine.render_page_html("en", "master-admin-apis").await,
+        None
+    );
+    let self_hosted = reference(false);
+    let master = self_hosted
+        .render_page_html("fa", "master-admin-apis")
+        .await
+        .ok_or("no master admin page")?;
+    assert!(master.starts_with("<!DOCTYPE html>\n<html lang=\"fa\" dir=\"rtl\">"));
+    assert!(master.contains(
+        "<h1>Master Admin APIs</h1>\n<p>Self-hosted Master Admin API authentication and endpoints.</p>"
+    ));
+    Ok(())
+}
+
+/// The code examples are drawn from a model's first six columns that are not secret: each a
+/// value of its type, and the columns the server sets left out of what is created.
+#[test]
+fn code_examples_are_drawn_from_a_models_columns() -> TestResult {
+    let examples = generate_model_code_examples(
+        &widget(vec![
+            column("secretKey", "Very Long Text", true),
+            column("_id", "ObjectID", false),
+            column("isEnabled", "Boolean", false),
+            column("retryCount", "Small Number", false),
+            column("createdAt", "Date", false),
+            column("contactEmail", "Email", false),
+            column("homepage", "URL", false),
+            column("seventh", "Short Text", false),
+        ]),
+        "https://oneuptime.test/",
+    );
+    let endpoint = "https://oneuptime.test/api/widget";
+    assert_eq!(examples.endpoint_url, endpoint);
+    let list: serde_json::Value = serde_json::from_str(&examples.list_request_json)?;
+    assert_eq!(
+        list,
+        json!({
+            "query": {},
+            "select": {
+                "_id": true, "isEnabled": true, "retryCount": true, "createdAt": true,
+                "contactEmail": true, "homepage": true
+            },
+            "limit": 10,
+            "skip": 0
+        })
+    );
+    assert_eq!(examples.list_request_json, format!("{list:#}"));
+    let create: serde_json::Value = serde_json::from_str(&examples.create_request_json)?;
+    assert_eq!(
+        create,
+        json!({ "data": {
+            "isEnabled": true, "retryCount": 1, "contactEmail": "ops@example.com",
+            "homepage": "https://example.com"
+        }})
+    );
+    let response: serde_json::Value = serde_json::from_str(&examples.response_json)?;
+    assert_eq!(
+        response,
+        json!({ "data": [{
+            "_id": "01900000-0000-7000-8000-000000000001", "isEnabled": true, "retryCount": 1,
+            "createdAt": "2026-01-01T00:00:00.000Z", "contactEmail": "ops@example.com",
+            "homepage": "https://example.com"
+        }], "count": 1 })
+    );
+    assert_eq!(
+        examples.curl_list,
+        format!(
+            "curl -X POST \"{endpoint}/get-list\" \\\n  -H \"Content-Type: application/json\" \\\n  -H \"APIKey: YOUR_API_KEY\" \\\n  -d '{}'",
+            examples.list_request_json
+        )
+    );
+    assert_eq!(
+        examples.curl_create,
+        format!(
+            "curl -X POST \"{endpoint}\" \\\n  -H \"Content-Type: application/json\" \\\n  -H \"APIKey: YOUR_API_KEY\" \\\n  -d '{}'",
+            examples.create_request_json
+        )
+    );
+    assert_eq!(
+        examples.js_list,
+        format!(
+            "const response = await fetch(\"{endpoint}/get-list\", {{\n  method: \"POST\",\n  headers: {{ \"Content-Type\": \"application/json\", \"APIKey\": \"YOUR_API_KEY\" }},\n  body: JSON.stringify({}),\n}});\nconst data = await response.json();",
+            examples.list_request_json
+        )
+    );
+    assert_eq!(
+        examples.js_create,
+        format!(
+            "const response = await fetch(\"{endpoint}\", {{\n  method: \"POST\",\n  headers: {{ \"Content-Type\": \"application/json\", \"APIKey\": \"YOUR_API_KEY\" }},\n  body: JSON.stringify({}),\n}});\nconst data = await response.json();",
+            examples.create_request_json
+        )
+    );
+
+    // Without an _id among them, the list still selects it.
+    let others = generate_model_code_examples(
+        &widget(vec![
+            column("brandColor", "Color", false),
+            column("settings", "JSON", false),
+            column("tags", "Entity Array", false),
+            column("title", "Short Text", false),
+            column("version", "Version", false),
+            column("deletedAt", "Date", false),
+        ]),
+        ORIGIN,
+    );
+    let list: serde_json::Value = serde_json::from_str(&others.list_request_json)?;
+    assert_eq!(
+        list["select"],
+        json!({
+            "_id": true, "brandColor": true, "settings": true, "tags": true, "title": true,
+            "version": true, "deletedAt": true
+        })
+    );
+    let create: serde_json::Value = serde_json::from_str(&others.create_request_json)?;
+    assert_eq!(
+        create,
+        json!({ "data": {
+            "brandColor": "#2563eb", "settings": {}, "tags": [], "title": "Example title"
+        }})
+    );
+    let response: serde_json::Value = serde_json::from_str(&others.response_json)?;
+    assert_eq!(
+        response["data"][0],
+        json!({
+            "brandColor": "#2563eb", "settings": {}, "tags": [], "title": "Example title",
+            "version": "Example version", "deletedAt": "2026-01-01T00:00:00.000Z"
+        })
+    );
+    Ok(())
+}
+
+/// RenderContext.ts's search index payload: built once per language, kept raw and gzipped, its
+/// ETag the digest of the raw bytes (`-gzip` after it for the gzipped ones).
+#[tokio::test]
+async fn the_search_index_is_built_once_raw_and_gzipped() -> TestResult {
+    let engine = reference(true);
+    let payload = engine.get_search_index_payload("en");
+    assert!(Arc::ptr_eq(
+        &payload,
+        &engine.get_search_index_payload("en")
+    ));
+    assert!(!Arc::ptr_eq(
+        &payload,
+        &engine.get_search_index_payload("de")
+    ));
+    assert_eq!(payload.hash, hex::encode(Sha256::digest(&payload.body)));
+    assert_eq!(payload.etag(false), format!("\"{}\"", payload.hash));
+    assert_eq!(payload.etag(true), format!("\"{}-gzip\"", payload.hash));
+    let mut unzipped = Vec::new();
+    GzDecoder::new(payload.gzip.as_ref()).read_to_end(&mut unzipped)?;
+    assert_eq!(unzipped, payload.body.to_vec());
+
+    let app = engine.into_router();
+    let raw = answer(&app, get("/reference/search-index/en.json", &[])?).await?;
+    assert_eq!(raw.status(), StatusCode::OK);
+    assert_eq!(
+        header_of(&raw, "content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    assert_eq!(header_of(&raw, "content-encoding"), None);
+    assert_eq!(header_of(&raw, "vary"), Some("Accept-Encoding"));
+    assert_eq!(header_of(&raw, "etag"), Some(payload.etag(false).as_str()));
+    assert_eq!(
+        header_of(&raw, "cache-control"),
+        Some(REFERENCE_SEARCH_INDEX_CACHE_CONTROL)
+    );
+    assert_eq!(bytes_of(raw).await?, payload.body.to_vec());
+
+    let gzipped = answer(
+        &app,
+        get(
+            "/reference/search-index/en.json",
+            &[("accept-encoding", "br, gzip")],
+        )?,
+    )
+    .await?;
+    assert_eq!(gzipped.status(), StatusCode::OK);
+    assert_eq!(header_of(&gzipped, "content-encoding"), Some("gzip"));
+    assert_eq!(
+        header_of(&gzipped, "etag"),
+        Some(payload.etag(true).as_str())
+    );
+    assert_eq!(bytes_of(gzipped).await?, payload.gzip.to_vec());
+
+    let unsupported = answer(&app, get("/reference/search-index/xx.json", &[])?).await?;
+    assert_eq!(unsupported.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        header_of(&unsupported, "content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    assert_eq!(
+        text_of(unsupported).await?,
+        r#"{"error":"Unsupported language"}"#
+    );
+    Ok(())
+}
+
+/// Index.ts's routes: a language alone goes to its introduction, a page alone to its English
+/// address, both with the query they came with; anything else is the 404 page, in the address's
+/// language where it names one.
+#[tokio::test]
+async fn the_reference_answers_its_addresses_as_index_ts() -> TestResult {
+    let app = reference(true).into_router();
+    for (uri, location) in [
+        ("/reference/fr", "/reference/fr/introduction"),
+        ("/reference/fr?", "/reference/fr/introduction"),
+        (
+            "/reference/zh-TW?a=1&b=%20",
+            "/reference/zh-TW/introduction?a=1&b=%20",
+        ),
+        (
+            "/reference/permissions?x=1",
+            "/reference/en/permissions?x=1",
+        ),
+        ("/reference/status", "/reference/en/status"),
+        ("/reference/monitor", "/reference/en/monitor"),
+    ] {
+        let response = answer(&app, get(uri, &[])?).await?;
+        assert_eq!(response.status(), StatusCode::MOVED_PERMANENTLY, "{uri}");
+        assert_eq!(header_of(&response, "location"), Some(location), "{uri}");
+    }
+    for (uri, lang, dir) in [
+        ("/reference/no-such-page", "en", "ltr"),
+        ("/reference/master-admin-apis", "en", "ltr"),
+        ("/reference/xx/introduction", "en", "ltr"),
+        ("/reference/fa/no-such-page", "fa", "rtl"),
+        ("/reference/fa/page-not-found", "fa", "rtl"),
+        ("/reference/de/master-admin-apis", "de", "ltr"),
+        ("/reference/en/introduction/more", "en", "ltr"),
+    ] {
+        let response = answer(&app, get(uri, &[])?).await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(
+            header_of(&response, "content-type"),
+            Some("text/html; charset=utf-8"),
+            "{uri}"
+        );
+        assert_eq!(text_of(response).await?, not_found_page(lang, dir), "{uri}");
+    }
+    let page = answer(&app, get("/reference/ja/errors", &[])?).await?;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(
+        header_of(&page, "content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert!(text_of(page).await?.contains("<h1>Errors</h1>"));
+
+    let self_hosted = reference(false).into_router();
+    let master = answer(&self_hosted, get("/reference/master-admin-apis", &[])?).await?;
+    assert_eq!(master.status(), StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(
+        header_of(&master, "location"),
+        Some("/reference/en/master-admin-apis")
+    );
+    Ok(())
+}
+
+/// `/reference/static/*`: a file under the static root, kept 30 days; nothing outside it, no
+/// dotfile, and nothing at all without a root.
+#[tokio::test]
+async fn static_files_are_read_only_under_their_root() -> TestResult {
+    let none = reference(true).into_router();
+    let missing_root = answer(&none, get("/reference/static/ref.css", &[])?).await?;
+    assert_eq!(missing_root.status(), StatusCode::NOT_FOUND);
+
+    let root = tempdir()?;
+    std::fs::write(root.path().join("ref.css"), "body{}")?;
+    std::fs::create_dir_all(root.path().join("fonts"))?;
+    std::fs::write(root.path().join("fonts/mono.woff2"), b"wOF2")?;
+    std::fs::write(root.path().join(".env"), "SECRET=1")?;
+    let app = Arc::new(ApiReferenceEngine::new(
+        ORIGIN,
+        true,
+        Some(root.path().to_path_buf()),
+    ))
+    .into_router();
+    let css = answer(&app, get("/reference/static/ref.css", &[])?).await?;
+    assert_eq!(css.status(), StatusCode::OK);
+    assert_eq!(
+        header_of(&css, "content-type"),
+        Some("text/css; charset=utf-8")
+    );
+    assert_eq!(
+        header_of(&css, "cache-control"),
+        Some(REFERENCE_STATIC_CACHE_CONTROL)
+    );
+    assert_eq!(text_of(css).await?, "body{}");
+    let font = answer(&app, get("/reference/static/fonts/mono.woff2", &[])?).await?;
+    assert_eq!(font.status(), StatusCode::OK);
+    assert_eq!(bytes_of(font).await?, b"wOF2".to_vec());
+    for uri in [
+        "/reference/static/.env",
+        "/reference/static/fonts/../.env",
+        "/reference/static/nope.css",
+        "/reference/static/fonts",
+        "/reference/static//etc/hostname",
+    ] {
+        let response = answer(&app, get(uri, &[])?).await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        assert!(bytes_of(response).await?.is_empty(), "{uri}");
+    }
+    Ok(())
+}
