@@ -763,6 +763,12 @@ pub struct GlobalConfigState {
     pub master_api_key_hash: Option<String>,
     /// Last-4 hint of Master API Key.
     pub master_api_key_hint: Option<String>,
+    /// Whether the master API key lets anybody in (`isMasterApiKeyEnabled`).
+    pub is_master_api_key_enabled: bool,
+    /// When the master API key was made (`masterApiKeyCreatedAt`).
+    pub master_api_key_created_at_ms: Option<i64>,
+    /// Who made it (`masterApiKeyCreatedByUserId`).
+    pub master_api_key_created_by_user_id: Option<String>,
     /// Recent email log entries.
     pub email_logs: Vec<Value>,
     /// Whether people may not create projects (`disableUserProjectCreation`).
@@ -805,6 +811,9 @@ impl Default for GlobalConfigState {
             server_products,
             master_api_key_hash: None,
             master_api_key_hint: None,
+            is_master_api_key_enabled: false,
+            master_api_key_created_at_ms: None,
+            master_api_key_created_by_user_id: None,
             email_logs: Vec::new(),
             disable_user_project_creation: false,
             disable_push_notifications: false,
@@ -2209,6 +2218,11 @@ impl InMemoryCoreStore {
             .read()
             .revoked_sessions
             .contains(&session_id.to_ascii_lowercase())
+    }
+
+    /// Seeds the server's settings synchronously.
+    pub fn insert_global_config(&self, config: GlobalConfigState) {
+        self.inner.write().global_config = config;
     }
 
     /// Seeds an API key synchronously.

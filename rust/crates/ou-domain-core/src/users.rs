@@ -73,6 +73,15 @@ pub const TWO_FACTOR_AUTH_NOT_FOUND_MESSAGE: &str = "Two factor auth not found";
 /// The code is not one the authenticator app shows now.
 pub const INVALID_TOTP_CODE_MESSAGE: &str = "Invalid code";
 
+/// A master admin may not stop requiring two-factor authentication of a
+/// master admin the server requires it of (Node's
+/// `MASTER_ADMIN_TWO_FACTOR_STAYS_REQUIRED_MESSAGE`).
+pub const MASTER_ADMIN_TWO_FACTOR_STAYS_REQUIRED_MESSAGE: &str = "This server requires two-factor authentication of every master admin, so it stays required of this account. Stop requiring it of every master admin in the Admin Dashboard, under Settings > Authentication, first.";
+
+/// What clearing somebody's sign-in answers when its confirmation of a
+/// master admin's is not true or false.
+pub const CLEAR_LOCAL_SIGN_IN_CONFIRMATION_NOT_BOOLEAN_MESSAGE: &str = "Say whether you confirm clearing a master admin's sign-in settings with true or false (isMasterAdminConfirmed).";
+
 /// Mounts all User, 2FA, Notification, ApiKey, and ChannelVerification routes.
 pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
     let mut router = Router::new()
@@ -619,16 +628,25 @@ pub(crate) async fn require_user(
 }
 
 fn is_two_factor_required_for(state: &CoreDomainState, user: &UserRecord) -> bool {
-    let account = TwoFactorRequirementAccount {
+    user.is_two_factor_auth_required || two_factor_is_required(state, two_factor_account(user))
+}
+
+/// What `MasterAdminTwoFactorRequirement` reads of `user`.
+fn two_factor_account(user: &UserRecord) -> TwoFactorRequirementAccount {
+    TwoFactorRequirementAccount {
         is_master_admin: user.is_master_admin,
         enable_two_factor_auth: user.enable_two_factor_auth,
         is_password_generated: user.is_password_generated,
-    };
-    let server_requires = MasterAdminTwoFactorRequirement::is_required_of(account, || {
+    }
+}
+
+/// Whether two-factor authentication is required of `account`: its own, or
+/// the server's of the master admin it is.
+fn two_factor_is_required(state: &CoreDomainState, account: TwoFactorRequirementAccount) -> bool {
+    MasterAdminTwoFactorRequirement::is_required_of(account, || {
         Ok(state.config.require_two_factor_for_master_admins)
     })
-    .unwrap_or(true);
-    user.is_two_factor_auth_required || server_requires
+    .unwrap_or(true)
 }
 
 async fn sign_in_management(
@@ -876,10 +894,13 @@ async fn admin_set_password(
     let password = payload
         .get("password")
         .and_then(Value::as_str)
-        .filter(|p| p.len() >= 8)
-        .ok_or_else(|| {
-            DomainError::BadData("Password must be at least 8 characters.".to_string())
-        })?;
+        .ok_or_else(|| DomainError::BadData("Password is required".to_string()))?;
+    reauthentication::assert_session_confirmed(&state, &props).await?;
+    if password.len() < 8 {
+        return Err(DomainError::BadData(
+            "Password must be at least 8 characters.".to_string(),
+        ));
+    }
     let mut user = require_user(&state, &target_uid).await?;
     let salt = generate_password_salt();
     let hashed = hash_password(password, &salt, &state.config.encryption_secret)?;
@@ -919,6 +940,8 @@ async fn admin_set_password_link(
     let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
+    // The link signs its holder in to the account: theirs to confirm.
+    reauthentication::assert_session_confirmed(&state, &props).await?;
     let user = require_user(&state, &target_uid).await?;
     let token = generate_random_secret_uuid();
     Ok(no_store_json(
@@ -942,17 +965,29 @@ async fn admin_set_two_factor_auth_required(
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
     let required = payload
-        .get("required")
-        .or_else(|| payload.get("isTwoFactorAuthRequired"))
+        .get("isRequired")
         .and_then(Value::as_bool)
-        .ok_or_else(|| DomainError::BadData("required boolean is required.".to_string()))?;
+        .ok_or_else(|| {
+            DomainError::BadData("isRequired is required and must be a boolean.".to_string())
+        })?;
+    // Taking a step out of somebody's sign-in waits for a confirmation;
+    // requiring one does not.
+    if !required {
+        reauthentication::assert_session_confirmed(&state, &props).await?;
+    }
     let mut user = require_user(&state, &target_uid).await?;
-    user.is_two_factor_auth_required = required;
+    let stays_required = TwoFactorRequirementAccount {
+        enable_two_factor_auth: false,
+        ..two_factor_account(&user)
+    };
+    if !required && two_factor_is_required(&state, stays_required) {
+        return Err(DomainError::BadData(
+            MASTER_ADMIN_TWO_FACTOR_STAYS_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
+    user.enable_two_factor_auth = required;
     state.store.upsert_user(user).await?;
-    Ok(Json(json!({
-        "userId": target_uid,
-        "isTwoFactorAuthRequired": required,
-    })))
+    Ok(Json(json!({})))
 }
 
 async fn admin_reset_two_factor_auth(
@@ -964,6 +999,7 @@ async fn admin_reset_two_factor_auth(
     let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
+    reauthentication::assert_session_confirmed(&state, &props).await?;
     let mut user = require_user(&state, &target_uid).await?;
     user.enable_two_factor_auth = false;
     user.totp_authenticators.clear();
@@ -982,10 +1018,19 @@ async fn admin_clear_local_sign_in(
     Path(user_id): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
+    let confirmation = payload.get("isMasterAdminConfirmed");
+    if confirmation.is_some_and(|value| !value.is_boolean()) {
+        return Err(DomainError::BadData(
+            CLEAR_LOCAL_SIGN_IN_CONFIRMATION_NOT_BOOLEAN_MESSAGE.to_string(),
+        ));
+    }
+    reauthentication::assert_session_confirmed(&state, &props).await?;
     let mut user = require_user(&state, &target_uid).await?;
     user.password_hash = None;
     user.password_salt = None;

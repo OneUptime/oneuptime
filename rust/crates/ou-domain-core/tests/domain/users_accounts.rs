@@ -6,8 +6,12 @@
 use crate::support::*;
 use axum::http::StatusCode;
 use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, hash_backup_code};
+use ou_base_api::UserSessionClaims;
 use ou_crypto::{generate_password_salt, hash_password, verify_password};
-use ou_domain_core::users::SSO_MANAGED_SIGN_IN_MESSAGE;
+use ou_domain_core::users::{
+    CLEAR_LOCAL_SIGN_IN_CONFIRMATION_NOT_BOOLEAN_MESSAGE,
+    MASTER_ADMIN_TWO_FACTOR_STAYS_REQUIRED_MESSAGE, SSO_MANAGED_SIGN_IN_MESSAGE,
+};
 use ou_domain_core::{
     CoreDomainConfig, CoreStore, ProjectRecord, UserRecord, UserTotpAuthenticator,
     UserWebAuthnCredential,
@@ -428,17 +432,24 @@ async fn an_administrator_reads_a_users_authentication_status() -> TestResult {
 async fn an_administrator_sets_a_password_of_at_least_eight_characters() -> TestResult {
     let fx = Fixture::new()?;
     let uri = format!("/api/user/{MEMBER}/set-password");
-    for short in [json!({}), json!({ "password": "1234567" })] {
+    for not_text in [json!({}), json!({ "password": 12345678 })] {
         fx.post(&uri)
             .by_master()
-            .json(short)
+            .json(not_text)
             .send()
             .await?
-            .assert_error(
-                StatusCode::BAD_REQUEST,
-                "Password must be at least 8 characters.",
-            );
+            .assert_error(StatusCode::BAD_REQUEST, "Password is required");
     }
+    fx.confirm_master().await?;
+    fx.post(&uri)
+        .by_master()
+        .json(json!({ "password": "1234567" }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Password must be at least 8 characters.",
+        );
     fx.post(&format!("/api/user/{NOBODY}/set-password"))
         .by_master()
         .json(json!({ "password": PASSWORD }))
@@ -482,6 +493,7 @@ async fn an_administrator_sets_a_password_of_at_least_eight_characters() -> Test
 #[tokio::test]
 async fn an_administrator_gets_a_reset_or_set_password_link_for_a_user() -> TestResult {
     let fx = Fixture::new()?;
+    fx.confirm_master().await?;
     let reply = fx
         .post(&format!("/api/user/{MEMBER}/send-password-reset-link"))
         .by_master()
@@ -519,6 +531,109 @@ async fn an_administrator_gets_a_reset_or_set_password_link_for_a_user() -> Test
     Ok(())
 }
 
+/// A master admin's change to how somebody signs in waits until their own
+/// session confirmed it's them (Node's
+/// `MasterAdminAuthorization.assertSessionConfirmed`): setting a password,
+/// making a set-password link, no longer requiring two-factor
+/// authentication, resetting it and clearing somebody's sign-in. Requiring
+/// it takes nothing away, and asks nothing.
+#[tokio::test]
+async fn a_master_admins_change_to_a_sign_in_waits_until_they_confirm_its_them() -> TestResult {
+    let fx = Fixture::new()?;
+    let changes = [
+        ("set-password", json!({ "password": PASSWORD })),
+        ("set-password-link", json!({})),
+        (
+            "set-two-factor-auth-required",
+            json!({ "isRequired": false }),
+        ),
+        ("reset-two-factor-auth", json!({})),
+        (
+            "clear-local-sign-in",
+            json!({ "isMasterAdminConfirmed": false }),
+        ),
+    ];
+    let required = "Confirm it's you before you make this change, then try again.";
+    for (change, body) in &changes {
+        let reply = fx
+            .post(&format!("/api/user/{MEMBER}/{change}"))
+            .by_master()
+            .json(body.clone())
+            .send()
+            .await?;
+        reply.assert_error(StatusCode::BAD_REQUEST, required);
+        assert_eq!(
+            (
+                &reply.json["refusalCode"],
+                &reply.json["reauthenticationPurpose"]
+            ),
+            (&json!("reauthentication_required"), &json!("AdminChange")),
+            "{change}"
+        );
+    }
+    fx.post(&format!("/api/user/{MEMBER}/set-two-factor-auth-required"))
+        .by_master()
+        .json(json!({ "isRequired": true }))
+        .send()
+        .await?
+        .assert_ok();
+    assert!(user(&fx, MEMBER).await?.enable_two_factor_auth);
+    let sessionless = fx.resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: MASTER.to_string(),
+        session_id: None,
+        is_master_admin: true,
+        exp: None,
+    })?;
+    fx.post(&format!("/api/user/{MEMBER}/reset-two-factor-auth"))
+        .bearer(&sessionless)
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "This change can only be made from a session you signed in to, after you confirm it's you. An API key cannot make it.",
+        );
+    fx.post(&format!("/api/user/{MEMBER}/clear-local-sign-in"))
+        .by_master()
+        .json(json!({ "isMasterAdminConfirmed": "yes" }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            CLEAR_LOCAL_SIGN_IN_CONFIRMATION_NOT_BOOLEAN_MESSAGE,
+        );
+
+    fx.confirm_master().await?;
+    for (change, body) in changes {
+        fx.post(&format!("/api/user/{MEMBER}/{change}"))
+            .by_master()
+            .json(body)
+            .send()
+            .await?
+            .assert_ok();
+    }
+
+    // Two-factor authentication the server requires of a master admin stays required.
+    let strict = Fixture::build(
+        CoreDomainConfig {
+            require_two_factor_for_master_admins: true,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    strict.confirm_master().await?;
+    strict
+        .post(&format!("/api/user/{MASTER}/set-two-factor-auth-required"))
+        .by_master()
+        .json(json!({ "isRequired": false }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            MASTER_ADMIN_TWO_FACTOR_STAYS_REQUIRED_MESSAGE,
+        );
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_administrator_requires_resets_and_clears_a_users_sign_in() -> TestResult {
     let fx = Fixture::new()?;
@@ -530,25 +645,27 @@ async fn an_administrator_requires_resets_and_clears_a_users_sign_in() -> TestRe
     fx.store.insert_user(owner);
 
     let uri = format!("/api/user/{OWNER}/set-two-factor-auth-required");
-    fx.post(&uri)
-        .by_master()
-        .json(json!({ "required": "yes" }))
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "required boolean is required.");
-    for (body, required) in [
-        (json!({ "required": true }), true),
-        (json!({ "isTwoFactorAuthRequired": false }), false),
-    ] {
-        let reply = fx.post(&uri).by_master().json(body).send().await?;
-        assert_eq!(
-            reply.json,
-            json!({ "userId": OWNER, "isTwoFactorAuthRequired": required })
-        );
-        assert_eq!(
-            user(&fx, OWNER).await?.is_two_factor_auth_required,
-            required
-        );
+    for not_a_boolean in [json!({ "isRequired": "yes" }), json!({ "required": true })] {
+        fx.post(&uri)
+            .by_master()
+            .json(not_a_boolean)
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                "isRequired is required and must be a boolean.",
+            );
+    }
+    fx.confirm_master().await?;
+    for required in [false, true] {
+        let reply = fx
+            .post(&uri)
+            .by_master()
+            .json(json!({ "isRequired": required }))
+            .send()
+            .await?;
+        assert_eq!((reply.status, reply.json), (StatusCode::OK, json!({})));
+        assert_eq!(user(&fx, OWNER).await?.enable_two_factor_auth, required);
     }
 
     let reply = fx
@@ -588,7 +705,7 @@ async fn an_administrator_requires_resets_and_clears_a_users_sign_in() -> TestRe
     ] {
         fx.post(&uri)
             .by_master()
-            .json(json!({ "required": true }))
+            .json(json!({ "isRequired": true }))
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "User not found.");

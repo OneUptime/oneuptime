@@ -2,15 +2,18 @@
 //! `CustomFieldDefinitionAPI`, `NotificationAPI`, `CustomDomainRoutes` (`StatusPageDomain`,
 //! `DashboardDomain`, `FormDomain`), `DomainAPI`, `AcmeChallengeAPI`, and `GitHubAPI`.
 
+use crate::reauthentication;
 use crate::state::{
-    CoreDomainState, CustomDomainKind, CustomDomainRecord, ServerAlertDestination, StoredFileRecord,
+    CoreDomainState, CustomDomainKind, CustomDomainRecord, ServerAlertDestination,
+    StoredFileRecord, UserRecord,
 };
+use crate::users::iso_millis;
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
     assert_master_admin, assert_master_admin_or_master_api_key, assert_permitted_in_project,
     assert_tenant_scoped, authenticate, generate_random_secret_uuid, holds_any_project_permission,
-    keyed_secret_hash, no_cache_json, no_store_json, parse_json_object, parse_uuid, secret_hint,
+    master_api_key_hash, no_cache_json, no_store_json, parse_json_object, parse_uuid, secret_hint,
     DomainError,
 };
 use axum::body::Bytes;
@@ -1186,6 +1189,8 @@ async fn global_config_set_server_products(
     Ok(Json(json!({ "products": cfg.server_products })))
 }
 
+/// The server's master API key as a master admin reads it (Node's
+/// `GET /global-config/master-api-key`): never the key itself.
 async fn global_config_get_master_api_key(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1193,13 +1198,13 @@ async fn global_config_get_master_api_key(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
-    let cfg = state.store.get_global_config().await?;
-    Ok(Json(json!({
-        "configured": cfg.master_api_key_hash.is_some(),
-        "apiKeyHint": cfg.master_api_key_hint,
-    })))
+    Ok(Json(master_api_key_state(&state).await?))
 }
 
+/// A master admin makes a new master API key (Node's
+/// `POST /global-config/master-api-key`), once their session confirmed it's
+/// theirs: the key before it stops working at once. It is shown this once,
+/// and kept as Node keeps it, hashed.
 async fn global_config_rotate_master_api_key(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1207,24 +1212,49 @@ async fn global_config_rotate_master_api_key(
 ) -> Result<Response, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
-    let plaintext = generate_random_secret_uuid();
-    let hash = keyed_secret_hash(
-        &state.config.encryption_secret,
-        "master-api-key",
-        &plaintext,
-    );
-    let hint = secret_hint(&plaintext);
+    reauthentication::assert_session_confirmed(&state, &props).await?;
+    let key = generate_random_secret_uuid();
     let mut cfg = state.store.get_global_config().await?;
-    cfg.master_api_key_hash = Some(hash);
-    cfg.master_api_key_hint = Some(hint.clone());
+    cfg.master_api_key_hash = Some(master_api_key_hash(&key, &state.config.encryption_secret));
+    cfg.master_api_key_hint = Some(secret_hint(&key));
+    cfg.is_master_api_key_enabled = true;
+    cfg.master_api_key_created_at_ms = Some(state.now_ms());
+    cfg.master_api_key_created_by_user_id = props.user_id.clone();
     state.store.set_global_config(cfg).await?;
-    Ok(no_store_json(
-        StatusCode::OK,
-        json!({
-            "apiKey": plaintext,
-            "apiKeyHint": hint,
-        }),
-    ))
+    let mut answer = master_api_key_state(&state).await?;
+    answer["masterApiKey"] = Value::from(key);
+    Ok(no_store_json(StatusCode::OK, answer))
+}
+
+/// Node's `toMasterApiKeyStateJSON(getMasterApiKeyState())`: whether a key
+/// is set and on, when it was made and by whom, and its last characters.
+async fn master_api_key_state(state: &CoreDomainState) -> Result<Value, DomainError> {
+    let cfg = state.store.get_global_config().await?;
+    let is_set = cfg.master_api_key_hash.is_some_and(|hash| !hash.is_empty());
+    let maker = cfg.master_api_key_created_by_user_id.filter(|_| is_set);
+    let created_by_name = match maker {
+        Some(user_id) => state
+            .store
+            .get_user(&user_id)
+            .await?
+            .and_then(|user| maker_name(&user)),
+        None => None,
+    };
+    Ok(json!({
+        "isSet": is_set,
+        "isEnabled": cfg.is_master_api_key_enabled,
+        "createdAt": cfg.master_api_key_created_at_ms.filter(|_| is_set).and_then(iso_millis),
+        "createdByName": created_by_name,
+        "hint": cfg.master_api_key_hint.filter(|hint| is_set && !hint.is_empty()),
+    }))
+}
+
+/// What a master API key's maker is called: their name, else their email.
+fn maker_name(user: &UserRecord) -> Option<String> {
+    [user.name.trim(), user.email.trim()]
+        .into_iter()
+        .find(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 // ============================================================================

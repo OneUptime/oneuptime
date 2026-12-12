@@ -110,6 +110,9 @@ const WINDOW_MS: i64 = REAUTHENTICATION_WINDOW_IN_MINUTES * 60 * 1000;
 pub enum ReauthenticationPurpose {
     /// A change to how the person themself signs in.
     OwnSignIn,
+    /// A master admin's change to how someone else signs in, or to the
+    /// server's own keys (`MasterAdminAuthorization.assertSessionConfirmed`).
+    AdminChange,
 }
 
 impl ReauthenticationPurpose {
@@ -117,6 +120,7 @@ impl ReauthenticationPurpose {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::OwnSignIn => "OwnSignIn",
+            Self::AdminChange => "AdminChange",
         }
     }
 
@@ -126,6 +130,7 @@ impl ReauthenticationPurpose {
             Self::OwnSignIn => {
                 "Confirm it's you before you change how you sign in, then try again."
             }
+            Self::AdminChange => "Confirm it's you before you make this change, then try again.",
         }
     }
 
@@ -133,6 +138,7 @@ impl ReauthenticationPurpose {
     pub const fn not_from_a_session_message(self) -> &'static str {
         match self {
             Self::OwnSignIn => "How you sign in can only be changed from a session you signed in to, after you confirm it's you.",
+            Self::AdminChange => "This change can only be made from a session you signed in to, after you confirm it's you. An API key cannot make it.",
         }
     }
 }
@@ -374,6 +380,18 @@ pub(crate) async fn assert_confirmed(
             .map(|(field, value)| (field.to_string(), Value::from(value)))
             .collect(),
     })
+}
+
+/// A master admin's change waits until their own session confirmed it's
+/// theirs (Node's `MasterAdminAuthorization.assertSessionConfirmed`):
+/// whoever held their session - a laptop left unlocked, a stolen cookie -
+/// could otherwise hand anybody's account, or the server's keys, to whoever
+/// asks.
+pub(crate) async fn assert_session_confirmed(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+) -> Result<(), DomainError> {
+    assert_confirmed(state, props, ReauthenticationPurpose::AdminChange).await
 }
 
 /// Until when (epoch ms) the session is confirmed, or `None` (Node's

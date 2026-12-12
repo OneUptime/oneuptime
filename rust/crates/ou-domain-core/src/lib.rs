@@ -41,9 +41,9 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use ou_base_api::{authenticate_request, AuthRequestInput, MASTER_API_KEY_AUDIT_NAME};
-use ou_crypto::derive_purpose_key;
+use ou_crypto::{derive_purpose_key, legacy_hash_bare, timing_safe_equal};
 use ou_db_pg::{DbError, InteractionProps, UserType};
-use ou_wire::{build_error_response, ErrorField, ExceptionCode};
+use ou_wire::{build_error_response, ErrorField, ExceptionCode, HEADER_API_KEY};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -252,7 +252,42 @@ pub(crate) async fn authenticate(
         headers: headers.clone(),
         body,
     };
-    Ok(authenticate_request(state.auth.as_ref(), &input).await?)
+    let props = authenticate_request(state.auth.as_ref(), &input).await?;
+    if is_master_api_key(&props) {
+        assert_master_api_key_is_current(state, headers).await?;
+    }
+    Ok(props)
+}
+
+/// What a request with a key that is no key is told (Node's
+/// `ProjectMiddleware`).
+pub const INVALID_API_KEY_MESSAGE: &str = "Invalid API Key";
+
+/// The master API key a request came with is the server's only while it is
+/// the key the server keeps now, and on (Node's
+/// `ProjectMiddleware.isMasterApiKey`, which reads the stored hash): a key
+/// made over or turned off lets nobody in, whatever read it before.
+async fn assert_master_api_key_is_current(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+) -> Result<(), DomainError> {
+    let presented = headers.get(HEADER_API_KEY).and_then(|v| v.to_str().ok());
+    let hash = master_api_key_hash(
+        presented.unwrap_or_default(),
+        &state.config.encryption_secret,
+    );
+    let config = state.store.get_global_config().await?;
+    let stored = config.master_api_key_hash.unwrap_or_default();
+    if config.is_master_api_key_enabled && timing_safe_equal(&hash, &stored) {
+        return Ok(());
+    }
+    Err(DomainError::BadData(INVALID_API_KEY_MESSAGE.to_string()))
+}
+
+/// How the server keeps a master API key (Node's `HashedApiKey.hash`): the
+/// SHA-256 of the encryption secret and the key, written in lower case.
+pub fn master_api_key_hash(key: &str, encryption_secret: &str) -> String {
+    legacy_hash_bare(&key.trim().to_ascii_lowercase(), encryption_secret)
 }
 
 /// What an anonymous caller is told (Node's
@@ -354,9 +389,10 @@ pub(crate) fn assert_authenticated_project_principal(
     Ok(())
 }
 
-/// Whether the request came with the instance's master API key.
+/// Whether the request came with the instance's master API key: a master
+/// admin's props under the key's audit name, which no project key's are.
 pub(crate) fn is_master_api_key(props: &InteractionProps) -> bool {
-    props.api_key_name.as_deref() == Some(MASTER_API_KEY_AUDIT_NAME)
+    props.is_master_admin && props.api_key_name.as_deref() == Some(MASTER_API_KEY_AUDIT_NAME)
 }
 
 /// Requires a master admin's own session (or internal root), as Node's

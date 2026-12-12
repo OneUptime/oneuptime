@@ -11,11 +11,11 @@ use ou_domain_core::files_settings::{
     DOMAIN_NOT_CHANGEABLE_MESSAGE, SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
 };
 use ou_domain_core::{
-    AcmeChallengeRecord, CoreDomainConfig, CoreStore, CustomDomainKind, CustomDomainRecord,
-    CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount, CustomFieldRecordEntry,
-    DomainRecord, GlobalConfigState, InMemoryDomainVerifier, InMemorySslOrderer,
-    ServerAlertDestination, StoredFileRecord, UserRecord, UserTotpAuthenticator,
-    UserWebAuthnCredential,
+    master_api_key_hash, AcmeChallengeRecord, CoreDomainConfig, CoreStore, CustomDomainKind,
+    CustomDomainRecord, CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount,
+    CustomFieldRecordEntry, DomainRecord, GlobalConfigState, InMemoryDomainVerifier,
+    InMemorySslOrderer, ServerAlertDestination, StoredFileRecord, UserRecord,
+    UserTotpAuthenticator, UserWebAuthnCredential,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -1526,44 +1526,112 @@ async fn a_master_admin_switches_the_servers_products() -> TestResult {
 }
 
 /// The master API key is shown once, when it is made, and never again: the
-/// server keeps a hash of it and its last four characters, and no cache may
-/// keep the answer. Making another replaces it.
+/// server keeps Node's hash of it and its last four characters, no cache may
+/// keep the answer, and making it waits for the master admin to confirm it's
+/// them. Making another replaces it: the key before stops working at once.
 #[tokio::test]
-async fn the_master_api_key_is_shown_once_and_kept_as_a_hash() -> TestResult {
+async fn the_master_api_key_is_shown_once_and_the_one_before_stops_working() -> TestResult {
     let fx = Fixture::new()?;
     let uri = "/api/global-config/master-api-key";
+    // The key itself makes no key.
+    fx.post(uri)
+        .with_master_api_key()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized: Access token is required.",
+        );
+    let mut fresh = fx.store.get_global_config().await?;
+    fresh.master_api_key_hash = None;
+    fresh.master_api_key_hint = Some("abcd".to_string());
+    fx.store.set_global_config(fresh).await?;
     let reply = fx.get(uri).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "configured": false, "apiKeyHint": null })
+        json!({ "isSet": false, "isEnabled": true, "createdAt": null, "createdByName": null, "hint": null })
     );
+    let refused = fx.post(uri).by_master().send().await?;
+    refused.assert_error(
+        StatusCode::BAD_REQUEST,
+        "Confirm it's you before you make this change, then try again.",
+    );
+    assert_eq!(refused.json["reauthenticationPurpose"], "AdminChange");
 
+    fx.confirm_master().await?;
     let reply = fx.post(uri).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(reply.header("cache-control"), Some("no-store"));
-    let key = reply.json["apiKey"].as_str().ok_or("no key")?.to_string();
+    let key = reply.json["masterApiKey"]
+        .as_str()
+        .ok_or("no key")?
+        .to_string();
     uuid::Uuid::parse_str(&key)?;
     let hint = key[key.len() - 4..].to_string();
-    assert_eq!(reply.json, json!({ "apiKey": key, "apiKeyHint": hint }));
+    let state = json!({
+        "isSet": true,
+        "isEnabled": true,
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "createdByName": "Mara Master",
+        "hint": hint,
+    });
+    let mut shown = state.clone();
+    shown["masterApiKey"] = json!(key);
+    assert_eq!(reply.json, shown);
     let cfg = fx.store.get_global_config().await?;
-    let hash = cfg.master_api_key_hash.ok_or("no hash")?;
-    assert_eq!(hash.len(), 64);
-    assert!(!hash.contains(&key));
-    assert_eq!(cfg.master_api_key_hint.as_deref(), Some(hint.as_str()));
-    let reply = fx.get(uri).by_master().send().await?;
     assert_eq!(
-        reply.json,
-        json!({ "configured": true, "apiKeyHint": hint })
+        cfg.master_api_key_hash,
+        Some(master_api_key_hash(
+            &key,
+            &fx.state.config.encryption_secret
+        ))
     );
+    assert_eq!(
+        cfg.master_api_key_created_by_user_id.as_deref(),
+        Some(MASTER)
+    );
+    assert_eq!(fx.get(uri).by_master().send().await?.json, state);
 
-    let reply = fx.post(uri).by_master().send().await?;
-    let second = reply.json["apiKey"].as_str().ok_or("no key")?;
-    assert_ne!(second, key);
-    assert_ne!(
-        fx.store.get_global_config().await?.master_api_key_hash,
-        Some(hash)
-    );
+    // The key before is no key now, though whatever read it before says it is.
+    let members = format!("/api/user/{OWNER}/projects");
+    fx.post(&members)
+        .with_master_api_key()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid API Key");
+    // The new one is, once the server reads it.
+    fx.resolver
+        .set_master_api_key(uuid::Uuid::parse_str(&key)?, Some(MASTER.to_string()));
+    fx.post(&members)
+        .header("apikey", &key)
+        .send()
+        .await?
+        .assert_ok();
+
+    // A key turned off lets nobody in.
+    let mut off = fx.store.get_global_config().await?;
+    off.is_master_api_key_enabled = false;
+    fx.store.set_global_config(off).await?;
+    fx.post(&members)
+        .header("apikey", &key)
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid API Key");
+
+    // Made by somebody since gone, or with no name: who made it is said as
+    // far as it is known.
+    let gone = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    for (maker, name) in [(gone, Value::Null), (OUTSIDER, json!("outsider@else.test"))] {
+        let mut cfg = fx.store.get_global_config().await?;
+        cfg.master_api_key_created_by_user_id = Some(maker.to_string());
+        fx.store.set_global_config(cfg).await?;
+        let mut nameless = UserRecord::new(OUTSIDER, "outsider@else.test", " ");
+        nameless.name = " ".to_string();
+        fx.store.insert_user(nameless);
+        let reply = fx.get(uri).by_master().send().await?;
+        assert_eq!(reply.json["createdByName"], name);
+    }
     Ok(())
 }
 

@@ -8,6 +8,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_crypto::{generate_password_salt, hash_password};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::{
     build_router, AcmeChallengeRecord, CoreDomainConfig, CoreDomainState, CustomDomainKind,
@@ -39,6 +40,8 @@ const CH_EMAIL: &str = "e1111111-1111-4111-8111-111111111111";
 const CH_TG: &str = "e2222222-2222-4222-8222-222222222222";
 const CH_SLACK: &str = "e3333333-3333-4333-8333-333333333333";
 const CH_CUSTOM: &str = "e4444444-4444-4444-8444-444444444444";
+/// The master admin's password, which confirms it's them.
+const ADMIN_PASSWORD: &str = "correct horse battery";
 
 struct TestFixture {
     app: axum::Router,
@@ -146,6 +149,10 @@ fn setup_wave1() -> Result<TestFixture, Box<dyn std::error::Error>> {
 
     let mut admin_user = UserRecord::new(USER_ADMIN, "admin@acme.test", "Alice Admin");
     admin_user.is_master_admin = true;
+    let salt = generate_password_salt();
+    let secret = CoreDomainConfig::default().encryption_secret;
+    admin_user.password_hash = Some(hash_password(ADMIN_PASSWORD, &salt, &secret)?);
+    admin_user.password_salt = Some(salt);
     store.insert_user(admin_user);
     store.insert_user(UserRecord::new(USER_MEMBER, "bob@acme.test", "Bob Member"));
 
@@ -527,6 +534,16 @@ async fn wave1_projects_and_team_members_routes_and_invariants() -> TestResult {
 async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResult {
     let fx = setup_wave1()?;
     let admin = Some(fx.admin_jwt.as_str());
+    // A master admin's changes to somebody's sign-in wait for them to confirm it's them.
+    let (st_confirm, _) = send_req(
+        &fx.app,
+        Method::POST,
+        "/api/user/reauthentication",
+        admin,
+        Some(json!({ "password": ADMIN_PASSWORD })),
+    )
+    .await?;
+    assert_eq!(st_confirm, StatusCode::OK);
 
     let user_routes: Vec<(Method, String, Option<Value>)> = vec![
         (
@@ -537,7 +554,7 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
         (
             Method::POST,
             format!("/api/user/{USER_MEMBER}/set-two-factor-auth-required"),
-            Some(json!({ "required": true })),
+            Some(json!({ "isRequired": true })),
         ),
         (
             Method::POST,
