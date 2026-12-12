@@ -359,6 +359,37 @@ async fn assert_names_a_group_of_the_project(fx: &Fixture, verb: Verb, route: &s
     Ok(())
 }
 
+/// The refusals of a route for a master administrator's session: no
+/// credentials (401), the master API key (401), and anybody else (422).
+async fn assert_needs_a_master_administrators_session(
+    fx: &Fixture,
+    verb: Verb,
+    uri: &str,
+) -> TestResult {
+    request(fx, verb, uri)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+    request(fx, verb, uri)
+        .as_master_api_key()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized: Access token is required.",
+        );
+    for caller in [
+        request(fx, verb, uri).as_owner(),
+        request(fx, verb, uri).as_api_key(),
+    ] {
+        caller
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
+    }
+    Ok(())
+}
+
 fn probe(id: &str, project: Option<&str>, name: &str, is_global: bool) -> ProbeRecord {
     ProbeRecord {
         id: id.to_string(),
@@ -2112,251 +2143,7 @@ async fn a_master_administrator_reads_a_global_probes_recent_problems() -> TestR
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid probe ID.");
-    fx.get(&uri)
-        .send()
-        .await?
-        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
-    fx.get(&uri).as_master_api_key().send().await?.assert_error(
-        StatusCode::UNAUTHORIZED,
-        "Unauthorized: Access token is required.",
-    );
-    for caller in [fx.get(&uri).as_owner(), fx.get(&uri).as_api_key()] {
-        caller
-            .send()
-            .await?
-            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
-    }
-    Ok(())
-}
-
-// ============================================================================
-// PacketCaptureAPI
-// ============================================================================
-
-/// The capture's file, as base64, once the download is written to the
-/// project's audit log with who took it.
-#[tokio::test]
-async fn a_completed_captures_file_is_downloaded_and_audited() -> TestResult {
-    let fx = Fixture::new()?;
-    seed_captures(&fx);
-    let uri = format!("/api/packet-capture/{CAPTURE}/download");
-    let reply = fx.post(&uri).as_owner().send().await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({
-            "fileName": "capture.pcap",
-            "fileType": "application/vnd.tcpdump.pcap",
-            "sizeInBytes": 4,
-            "base64": "1MOyoQ==",
-        })
-    );
-    fx.store
-        .insert_file(pcap_file(PCAP_FILE, Some(PROJECT), " "));
-    let reply = fx.post(&uri).as_read_only_api_key().send().await?;
-    assert_eq!(reply.json["fileName"], "packet-capture.pcap");
-    assert_eq!(
-        fx.store.list_audit_logs().await?,
-        [
-            AuditLogEntry {
-                sequence: 1,
-                project_id: PROJECT.to_string(),
-                action: "PacketCapture.Download".to_string(),
-                item_id: CAPTURE.to_string(),
-                actor_type: "User".to_string(),
-                actor_id: Some(OWNER.to_string()),
-                recorded_at_ms: fx.now_ms(),
-            },
-            AuditLogEntry {
-                sequence: 2,
-                project_id: PROJECT.to_string(),
-                action: "PacketCapture.Download".to_string(),
-                item_id: CAPTURE.to_string(),
-                actor_type: "APIKey".to_string(),
-                actor_id: Some("0a000000-0000-4000-8000-0000000000a2".to_string()),
-                recorded_at_ms: fx.now_ms(),
-            },
-        ]
-    );
-    Ok(())
-}
-
-/// A capture with no file of its own project to send is refused as having
-/// none, and nothing is audited; a capture of another project is not found.
-#[tokio::test]
-async fn a_capture_without_a_file_of_its_project_is_not_downloaded() -> TestResult {
-    let fx = Fixture::new()?;
-    seed_captures(&fx);
-    fx.store.insert_packet_capture(capture(
-        "32000000-0000-4000-8000-000000000004",
-        PROJECT,
-        "Completed",
-        None,
-    ));
-    fx.store.insert_packet_capture(capture(
-        "32000000-0000-4000-8000-000000000005",
-        PROJECT,
-        "Completed",
-        Some(MISSING),
-    ));
-    fx.store.insert_packet_capture(capture(
-        "32000000-0000-4000-8000-000000000006",
-        PROJECT,
-        "Completed",
-        Some(FOREIGN_PCAP_FILE),
-    ));
-    fx.store.insert_file(pcap_file(
-        "33000000-0000-4000-8000-000000000007",
-        None,
-        "nobodys.pcap",
-    ));
-    fx.store.insert_packet_capture(capture(
-        "32000000-0000-4000-8000-000000000007",
-        PROJECT,
-        "Completed",
-        Some("33000000-0000-4000-8000-000000000007"),
-    ));
-    for id in [
-        RUNNING_CAPTURE,
-        PENDING_CAPTURE,
-        "32000000-0000-4000-8000-000000000004",
-        "32000000-0000-4000-8000-000000000005",
-        "32000000-0000-4000-8000-000000000006",
-        "32000000-0000-4000-8000-000000000007",
-    ] {
-        fx.post(&format!("/api/packet-capture/{id}/download"))
-            .as_owner()
-            .send()
-            .await?
-            .assert_error(StatusCode::BAD_REQUEST, PACKET_CAPTURE_FILE_GONE_MESSAGE);
-    }
-    for id in [FOREIGN_CAPTURE, MISSING] {
-        fx.post(&format!("/api/packet-capture/{id}/download"))
-            .as_owner()
-            .send()
-            .await?
-            .assert_error(StatusCode::BAD_REQUEST, PACKET_CAPTURE_NOT_FOUND_MESSAGE);
-    }
-    fx.post("/api/packet-capture/nope/download")
-        .as_owner()
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Invalid packetCaptureId.");
-    assert!(fx.store.list_audit_logs().await?.is_empty());
-
-    let uri = format!("/api/packet-capture/{CAPTURE}/download");
-    fx.post(&uri)
-        .project(PROJECT)
-        .send()
-        .await?
-        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
-    fx.post(&uri)
-        .bearer(&fx.owner)
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
-    Ok(())
-}
-
-/// Downloading a capture's file takes Project Owner, Project Admin,
-/// Download Packet Capture or Network Admin, as in Node: the file holds the
-/// traffic itself, so being a member, reading captures or starting them is
-/// not enough.
-#[tokio::test]
-async fn downloading_a_capture_takes_the_download_packet_capture_permission() -> TestResult {
-    let fx = Fixture::new()?;
-    seed_captures(&fx);
-    let uri = format!("/api/packet-capture/{CAPTURE}/download");
-    let refused: [&[&str]; 5] = [
-        &["ProjectMember"],
-        &["ReadPacketCapture"],
-        &["CreatePacketCapture"],
-        &["NetworkMember", "NetworkViewer"],
-        &["EditPacketCapture", "ManagePacketCapture"],
-    ];
-    for permissions in refused {
-        grant(&fx.resolver, MEMBER, PROJECT, permissions);
-        fx.post(&uri)
-            .as_member()
-            .send()
-            .await?
-            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, DOWNLOAD_REFUSED);
-    }
-    fx.post(&uri)
-        .as_outsider()
-        .send()
-        .await?
-        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, DOWNLOAD_REFUSED);
-    assert!(fx.store.list_audit_logs().await?.is_empty());
-
-    for permission in ["ProjectAdmin", "DownloadPacketCapture", "NetworkAdmin"] {
-        grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
-        fx.post(&uri).as_member().send().await?.assert_ok();
-    }
-    fx.post(&uri).as_master().send().await?.assert_ok();
-    assert_eq!(fx.store.list_audit_logs().await?.len(), 4);
-    Ok(())
-}
-
-/// Stopping a capture takes what starting one takes, as in Node: Project
-/// Owner, Project Admin, Create Packet Capture or Network Admin.
-#[tokio::test]
-async fn stopping_a_capture_takes_the_permission_to_start_one() -> TestResult {
-    let fx = Fixture::new()?;
-    seed_captures(&fx);
-    let uri = format!("/api/packet-capture/{RUNNING_CAPTURE}/stop");
-    let refused: [&[&str]; 5] = [
-        &["ProjectMember"],
-        &["ReadPacketCapture"],
-        &["DownloadPacketCapture"],
-        &["NetworkMember", "NetworkViewer"],
-        &["EditPacketCapture", "ManagePacketCapture"],
-    ];
-    for permissions in refused {
-        grant(&fx.resolver, MEMBER, PROJECT, permissions);
-        fx.post(&uri)
-            .as_member()
-            .send()
-            .await?
-            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, STOP_REFUSED);
-    }
-    fx.post(&uri)
-        .as_outsider()
-        .send()
-        .await?
-        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, STOP_REFUSED);
-    assert_eq!(
-        stored_capture(&fx, RUNNING_CAPTURE).await?.status,
-        "Running"
-    );
-    assert!(fx.store.list_audit_logs().await?.is_empty());
-
-    for permission in ["CreatePacketCapture", "NetworkAdmin", "ProjectAdmin"] {
-        grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
-        fx.post(&uri).as_member().send().await?.assert_ok();
-    }
-    fx.post(&uri).as_master().send().await?.assert_ok();
-
-    fx.post(&uri)
-        .project(PROJECT)
-        .send()
-        .await?
-        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
-    fx.post(&uri)
-        .bearer(&fx.owner)
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
-    for caller in [
-        fx.post(&uri).as_read_only_api_key(),
-        fx.post(&uri).as_read_only_mcp(),
-    ] {
-        caller
-            .send()
-            .await?
-            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
-    }
-    Ok(())
+    assert_needs_a_master_administrators_session(&fx, Verb::Get, &uri).await
 }
 
 /// The refusals of a project probe's own page: no credentials (401), no
@@ -2636,6 +2423,327 @@ async fn only_a_global_probe_is_added_to_every_projects_monitors() -> TestResult
         }
     }
     assert!(stored_monitor(&fx, MONITOR).await?.probe_ids.is_empty());
+    Ok(())
+}
+
+/// Moving a probe's monitors is a master administrator's, with a session,
+/// and names a destination: another probe than the one moved from, in any
+/// letter case.
+#[tokio::test]
+async fn moving_monitors_names_another_probe_to_move_them_to() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    let uri = format!("/api/probe/{GLOBAL_PROBE}/move-monitors");
+    let cases = [
+        (json!({}), "toProbeId is required."),
+        (json!({ "toProbeId": 7 }), "toProbeId is required."),
+        (json!({ "toProbeId": "nope" }), "Invalid toProbeId."),
+        (
+            json!({ "toProbeId": GLOBAL_PROBE.to_uppercase() }),
+            "Destination probe must differ from source probe.",
+        ),
+    ];
+    for (body, message) in cases {
+        fx.post(&uri)
+            .as_master()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, message);
+    }
+    fx.post(&uri)
+        .as_master()
+        .raw(b"{")
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid JSON request body.");
+    fx.post("/api/probe/nope/move-monitors")
+        .as_master()
+        .json(json!({ "toProbeId": OTHER_GLOBAL_PROBE }))
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid source probe ID.");
+    assert_needs_a_master_administrators_session(&fx, Verb::Post, &uri).await
+}
+
+/// Not ported from Node yet: a stand-in that adds a global probe to every
+/// monitor of every project it is not on, and counts them first (Node adds
+/// it only to the kinds of monitor a probe runs, in the projects that take
+/// global probes by default, and answers `monitorCount` and
+/// `addedMonitorCount`).
+#[tokio::test]
+async fn a_global_probe_is_added_to_every_monitor_it_is_not_on() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    fx.store.insert_monitor(on_probes(
+        monitor(MONITOR, PROJECT, "API", "API"),
+        &[GLOBAL_PROBE],
+    ));
+    fx.store.insert_monitor(on_probes(
+        monitor(SECOND_MONITOR, PROJECT, "Site", "Website"),
+        &[PROJECT_PROBE],
+    ));
+    fx.store
+        .insert_monitor(monitor(FOREIGN_MONITOR, OTHER_PROJECT, "Theirs", "API"));
+    let uri = format!("/api/probe/{GLOBAL_PROBE}/add-to-existing-monitors");
+    let reply = fx.get(&uri).as_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "probeId": GLOBAL_PROBE, "eligibleMonitors": 2 })
+    );
+    let reply = fx.post(&uri).bearer(&fx.master).send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "probeId": GLOBAL_PROBE, "addedMonitors": 2 })
+    );
+    assert_eq!(
+        probes_of(&fx, &[MONITOR, SECOND_MONITOR, FOREIGN_MONITOR]).await?,
+        [
+            vec![GLOBAL_PROBE],
+            vec![PROJECT_PROBE, GLOBAL_PROBE],
+            vec![GLOBAL_PROBE],
+        ]
+    );
+    for verb in [Verb::Get, Verb::Post] {
+        request(&fx, verb, "/api/probe/nope/add-to-existing-monitors")
+            .as_master()
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, "Invalid probe ID.");
+        assert_needs_a_master_administrators_session(&fx, verb, &uri).await?;
+    }
+    Ok(())
+}
+
+// ============================================================================
+// PacketCaptureAPI
+// ============================================================================
+
+/// The capture's file, as base64, once the download is written to the
+/// project's audit log with who took it.
+#[tokio::test]
+async fn a_completed_captures_file_is_downloaded_and_audited() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_captures(&fx);
+    let uri = format!("/api/packet-capture/{CAPTURE}/download");
+    let reply = fx.post(&uri).as_owner().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "fileName": "capture.pcap",
+            "fileType": "application/vnd.tcpdump.pcap",
+            "sizeInBytes": 4,
+            "base64": "1MOyoQ==",
+        })
+    );
+    fx.store
+        .insert_file(pcap_file(PCAP_FILE, Some(PROJECT), " "));
+    let reply = fx.post(&uri).as_read_only_api_key().send().await?;
+    assert_eq!(reply.json["fileName"], "packet-capture.pcap");
+    assert_eq!(
+        fx.store.list_audit_logs().await?,
+        [
+            AuditLogEntry {
+                sequence: 1,
+                project_id: PROJECT.to_string(),
+                action: "PacketCapture.Download".to_string(),
+                item_id: CAPTURE.to_string(),
+                actor_type: "User".to_string(),
+                actor_id: Some(OWNER.to_string()),
+                recorded_at_ms: fx.now_ms(),
+            },
+            AuditLogEntry {
+                sequence: 2,
+                project_id: PROJECT.to_string(),
+                action: "PacketCapture.Download".to_string(),
+                item_id: CAPTURE.to_string(),
+                actor_type: "APIKey".to_string(),
+                actor_id: Some("0a000000-0000-4000-8000-0000000000a2".to_string()),
+                recorded_at_ms: fx.now_ms(),
+            },
+        ]
+    );
+    Ok(())
+}
+
+/// A capture with no file of its own project to send is refused as having
+/// none, and nothing is audited; a capture of another project is not found.
+#[tokio::test]
+async fn a_capture_without_a_file_of_its_project_is_not_downloaded() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_captures(&fx);
+    fx.store.insert_packet_capture(capture(
+        "32000000-0000-4000-8000-000000000004",
+        PROJECT,
+        "Completed",
+        None,
+    ));
+    fx.store.insert_packet_capture(capture(
+        "32000000-0000-4000-8000-000000000005",
+        PROJECT,
+        "Completed",
+        Some(MISSING),
+    ));
+    fx.store.insert_packet_capture(capture(
+        "32000000-0000-4000-8000-000000000006",
+        PROJECT,
+        "Completed",
+        Some(FOREIGN_PCAP_FILE),
+    ));
+    fx.store.insert_file(pcap_file(
+        "33000000-0000-4000-8000-000000000007",
+        None,
+        "nobodys.pcap",
+    ));
+    fx.store.insert_packet_capture(capture(
+        "32000000-0000-4000-8000-000000000007",
+        PROJECT,
+        "Completed",
+        Some("33000000-0000-4000-8000-000000000007"),
+    ));
+    for id in [
+        RUNNING_CAPTURE,
+        PENDING_CAPTURE,
+        "32000000-0000-4000-8000-000000000004",
+        "32000000-0000-4000-8000-000000000005",
+        "32000000-0000-4000-8000-000000000006",
+        "32000000-0000-4000-8000-000000000007",
+    ] {
+        fx.post(&format!("/api/packet-capture/{id}/download"))
+            .as_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, PACKET_CAPTURE_FILE_GONE_MESSAGE);
+    }
+    for id in [FOREIGN_CAPTURE, MISSING] {
+        fx.post(&format!("/api/packet-capture/{id}/download"))
+            .as_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, PACKET_CAPTURE_NOT_FOUND_MESSAGE);
+    }
+    fx.post("/api/packet-capture/nope/download")
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid packetCaptureId.");
+    assert!(fx.store.list_audit_logs().await?.is_empty());
+
+    let uri = format!("/api/packet-capture/{CAPTURE}/download");
+    fx.post(&uri)
+        .project(PROJECT)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+    fx.post(&uri)
+        .bearer(&fx.owner)
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
+    Ok(())
+}
+
+/// Downloading a capture's file takes Project Owner, Project Admin,
+/// Download Packet Capture or Network Admin, as in Node: the file holds the
+/// traffic itself, so being a member, reading captures or starting them is
+/// not enough.
+#[tokio::test]
+async fn downloading_a_capture_takes_the_download_packet_capture_permission() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_captures(&fx);
+    let uri = format!("/api/packet-capture/{CAPTURE}/download");
+    let refused: [&[&str]; 5] = [
+        &["ProjectMember"],
+        &["ReadPacketCapture"],
+        &["CreatePacketCapture"],
+        &["NetworkMember", "NetworkViewer"],
+        &["EditPacketCapture", "ManagePacketCapture"],
+    ];
+    for permissions in refused {
+        grant(&fx.resolver, MEMBER, PROJECT, permissions);
+        fx.post(&uri)
+            .as_member()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, DOWNLOAD_REFUSED);
+    }
+    fx.post(&uri)
+        .as_outsider()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, DOWNLOAD_REFUSED);
+    assert!(fx.store.list_audit_logs().await?.is_empty());
+
+    for permission in ["ProjectAdmin", "DownloadPacketCapture", "NetworkAdmin"] {
+        grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
+        fx.post(&uri).as_member().send().await?.assert_ok();
+    }
+    fx.post(&uri).as_master().send().await?.assert_ok();
+    assert_eq!(fx.store.list_audit_logs().await?.len(), 4);
+    Ok(())
+}
+
+/// Stopping a capture takes what starting one takes, as in Node: Project
+/// Owner, Project Admin, Create Packet Capture or Network Admin.
+#[tokio::test]
+async fn stopping_a_capture_takes_the_permission_to_start_one() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_captures(&fx);
+    let uri = format!("/api/packet-capture/{RUNNING_CAPTURE}/stop");
+    let refused: [&[&str]; 5] = [
+        &["ProjectMember"],
+        &["ReadPacketCapture"],
+        &["DownloadPacketCapture"],
+        &["NetworkMember", "NetworkViewer"],
+        &["EditPacketCapture", "ManagePacketCapture"],
+    ];
+    for permissions in refused {
+        grant(&fx.resolver, MEMBER, PROJECT, permissions);
+        fx.post(&uri)
+            .as_member()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, STOP_REFUSED);
+    }
+    fx.post(&uri)
+        .as_outsider()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, STOP_REFUSED);
+    assert_eq!(
+        stored_capture(&fx, RUNNING_CAPTURE).await?.status,
+        "Running"
+    );
+    assert!(fx.store.list_audit_logs().await?.is_empty());
+
+    for permission in ["CreatePacketCapture", "NetworkAdmin", "ProjectAdmin"] {
+        grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
+        fx.post(&uri).as_member().send().await?.assert_ok();
+    }
+    fx.post(&uri).as_master().send().await?.assert_ok();
+
+    fx.post(&uri)
+        .project(PROJECT)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+    fx.post(&uri)
+        .bearer(&fx.owner)
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
+    for caller in [
+        fx.post(&uri).as_read_only_api_key(),
+        fx.post(&uri).as_read_only_mcp(),
+    ] {
+        caller
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
+    }
     Ok(())
 }
 
