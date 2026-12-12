@@ -1069,9 +1069,6 @@ fn read_segments(text: &str, limits: SlowMarkdownLimits) -> Vec<Segment> {
                           longest_u: &mut usize,
                           longest_ul: &mut usize,
                           total_work: &mut usize| {
-            if *u_lines == 0 {
-                return;
-            }
             *longest_u = (*longest_u).max(*u_chars);
             *longest_ul = (*longest_ul).max(*u_lines);
             let unit_work = u_starters
@@ -1267,6 +1264,15 @@ where
     FL: FnMut(&str) -> String,
     FC: FnMut(&str) -> String,
 {
+    hold_back_slow_markdown_with(text, limits, &mut hold_lines, &mut hold_code)
+}
+
+fn hold_back_slow_markdown_with(
+    text: &str,
+    limits: SlowMarkdownLimits,
+    hold_lines: &mut dyn FnMut(&str) -> String,
+    hold_code: &mut dyn FnMut(&str) -> String,
+) -> String {
     let mut applied = limits;
     if text.len() <= SLOW_MARKDOWN_MIN_LENGTH {
         if !has_line_nested_deeper_than(text, limits.max_nesting_depth) {
@@ -1311,7 +1317,7 @@ where
                          out: &mut String,
                          changed: &mut bool,
                          copied_up_to: &mut usize,
-                         hold_lines: &mut FL| {
+                         hold_lines: &mut dyn FnMut(&str) -> String| {
         if let Some((ss, se)) = stretch.take() {
             if !*changed {
                 out.reserve(text.len().min(64 * 1024));
@@ -1337,7 +1343,7 @@ where
             &mut out,
             &mut changed,
             &mut copied_up_to,
-            &mut hold_lines,
+            hold_lines,
         );
 
         if let Segment::Code(block) = seg {
@@ -1358,7 +1364,7 @@ where
         &mut out,
         &mut changed,
         &mut copied_up_to,
-        &mut hold_lines,
+        hold_lines,
     );
 
     if !changed {
