@@ -5,16 +5,21 @@
 use crate::support::*;
 use axum::http::StatusCode;
 use ou_base_api::ProjectAuthState;
-use ou_db_pg::PlanType;
+use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::files_settings::{
     CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE, CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE,
     DOMAIN_NOT_CHANGEABLE_MESSAGE, SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
 };
+use ou_domain_core::files_settings::{
+    GITHUB_CONNECT_PERMISSION_MESSAGE, PLAN_UNKNOWN_MESSAGE, RECHARGE_CANNOT_BE_PAID_MESSAGE,
+    SUBSCRIPTION_UNPAID_MESSAGE,
+};
 use ou_domain_core::{
-    AcmeChallengeRecord, CoreDomainConfig, CoreStore, CustomDomainKind, CustomDomainRecord,
-    CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount, CustomFieldRecordEntry,
-    DomainRecord, GlobalConfigState, InMemoryDomainVerifier, InMemorySslOrderer,
-    ServerAlertDestination, StoredFileRecord, UserRecord, UserWebAuthnCredential,
+    master_api_key_hash, AcmeChallengeRecord, CoreDomainConfig, CoreStore, CustomDomainKind,
+    CustomDomainRecord, CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount,
+    CustomFieldRecordEntry, DomainRecord, GlobalConfigState, InMemoryDomainVerifier,
+    InMemorySslOrderer, ServerAlertDestination, StoredFileRecord, UserRecord,
+    UserTotpAuthenticator, UserWebAuthnCredential,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -456,10 +461,12 @@ async fn a_private_image_is_opened_only_through_a_signed_in_session() -> TestRes
     Ok(())
 }
 
-/// Of the people signed in, a private image opens for its uploader, a
-/// master admin, and a member of its project who may read a record that
-/// shows it; everybody else - and anybody whose session cannot be read - is
-/// answered as for an image that does not exist.
+/// Of the people signed in, a private image opens for a master admin and
+/// for the members of its project as they are now: its uploader, and those
+/// who may read a record that shows it (Node's `FileViewerAccess`). What
+/// they hold is read from the image's own project, whatever project the
+/// request names; everybody else - and anybody whose session cannot be
+/// read - is answered as for an image that does not exist.
 #[tokio::test]
 async fn a_private_image_opens_for_its_uploader_and_the_readers_of_a_record_showing_it(
 ) -> TestResult {
@@ -469,34 +476,39 @@ async fn a_private_image_opens_for_its_uploader_and_the_readers_of_a_record_show
     fx.store.insert_file(unshown);
     let uri = image_by_token(FILE);
 
-    fx.get(&uri).by_owner().send().await?.assert_ok();
-    fx.get(&uri).bearer(&fx.owner).send().await?.assert_ok();
-    fx.get(&uri).by_master().send().await?.assert_ok();
+    for call in [
+        fx.get(&uri).by_owner(),
+        fx.get(&uri).bearer(&fx.owner),
+        fx.get(&uri).bearer(&fx.owner).project(UNKNOWN_PROJECT),
+        fx.get(&uri).by_master(),
+    ] {
+        call.send().await?.assert_ok();
+    }
     for call in [
         fx.get(&uri),
         fx.get(&uri).by_member(),
         fx.get(&uri).by_outsider(),
         fx.get(&uri).bearer("not-a-session"),
-        fx.get(&uri).bearer(&fx.member).project(UNKNOWN_PROJECT),
     ] {
         call.send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
     }
 
-    // Shown in a record of its project, it opens for that project's members,
-    // and only through that project.
+    // Shown in a record of its project, it opens for that project's members.
     fx.store.insert_file(private_image(FILE));
-    fx.get(&uri).by_member().send().await?.assert_ok();
     for call in [
+        fx.get(&uri).by_member(),
         fx.get(&uri).bearer(&fx.member),
         fx.get(&uri).bearer(&fx.member).project(OTHER_PROJECT),
-        fx.get(&uri).by_outsider(),
     ] {
-        call.send()
-            .await?
-            .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+        call.send().await?.assert_ok();
     }
+    fx.get(&uri)
+        .by_outsider()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
 
     // A record of another project showing it opens nothing.
     let mut elsewhere = private_image(FILE);
@@ -507,6 +519,48 @@ async fn a_private_image_opens_for_its_uploader_and_the_readers_of_a_record_show
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    Ok(())
+}
+
+/// Having uploaded a project's image opens it to nobody who has left the
+/// project (Node's `FileOwnership.maySeeFile` asks the project first); an
+/// image of no project is its uploader's alone; and an image of a project
+/// that cannot be opened - gone, say - is a master admin's alone.
+#[tokio::test]
+async fn an_uploader_who_left_the_project_no_longer_opens_its_private_image() -> TestResult {
+    let fx = Fixture::new()?;
+    let mut left_behind = private_image(FILE);
+    left_behind.uploader_user_id = Some(OUTSIDER.to_string());
+    fx.store.insert_file(left_behind);
+    let uri = image_by_token(FILE);
+    fx.get(&uri)
+        .by_outsider()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+
+    let mut own = private_image(OTHER_FILE);
+    own.project_id = None;
+    own.uploader_user_id = Some(OUTSIDER.to_string());
+    fx.store.insert_file(own);
+    let own_uri = image_by_token(OTHER_FILE);
+    fx.get(&own_uri).by_outsider().send().await?.assert_ok();
+    fx.get(&own_uri)
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+
+    let mut orphan = private_image(FILE);
+    orphan.project_id = Some(UNKNOWN_PROJECT.to_string());
+    orphan.readable_record_project_ids = vec![UNKNOWN_PROJECT.to_string()];
+    fx.store.insert_file(orphan);
+    fx.get(&uri)
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    fx.get(&uri).by_master().send().await?.assert_ok();
     Ok(())
 }
 
@@ -738,12 +792,23 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
     owner.password_hash = Some("scrypt-hash".to_string());
     owner.password_salt = Some("salt".to_string());
     owner.enable_two_factor_auth = true;
-    owner.totp_secret = Some("JBSWY3DPEHPK3PXP".to_string());
+    owner.totp_authenticators = vec![UserTotpAuthenticator {
+        id: "totp-1".to_string(),
+        name: "Phone".to_string(),
+        secret: "JBSWY3DPEHPK3PXP".to_string(),
+        is_verified: true,
+    }];
     owner.backup_code_hashes = vec!["backup-code-hash".to_string()];
     owner.webauthn_credentials = vec![UserWebAuthnCredential {
         id: "credential-1".to_string(),
         name: "Security key".to_string(),
         created_at_ms: fx.now_ms(),
+        credential_id: "Y3JlZGVudGlhbC0x".to_string(),
+        public_key: String::new(),
+        counter: 0,
+        is_passkey: false,
+        transports: Vec::new(),
+        is_verified: true,
     }];
     owner.sessions_without_sso = 3;
     fx.store.upsert_user(owner).await?;
@@ -784,11 +849,11 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
             owner.password_hash,
             owner.password_salt,
             owner.enable_two_factor_auth,
-            owner.totp_secret,
+            owner.totp_authenticators.len(),
             owner.backup_code_hashes.len(),
             owner.webauthn_credentials.len(),
         ),
-        (false, None, None, false, None, 0, 0)
+        (false, None, None, false, 0, 0, 0)
     );
     assert!(!user(&fx, MEMBER).await?.has_local_sign_in);
     assert_eq!(
@@ -1514,44 +1579,112 @@ async fn a_master_admin_switches_the_servers_products() -> TestResult {
 }
 
 /// The master API key is shown once, when it is made, and never again: the
-/// server keeps a hash of it and its last four characters, and no cache may
-/// keep the answer. Making another replaces it.
+/// server keeps Node's hash of it and its last four characters, no cache may
+/// keep the answer, and making it waits for the master admin to confirm it's
+/// them. Making another replaces it: the key before stops working at once.
 #[tokio::test]
-async fn the_master_api_key_is_shown_once_and_kept_as_a_hash() -> TestResult {
+async fn the_master_api_key_is_shown_once_and_the_one_before_stops_working() -> TestResult {
     let fx = Fixture::new()?;
     let uri = "/api/global-config/master-api-key";
+    // The key itself makes no key.
+    fx.post(uri)
+        .with_master_api_key()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized: Access token is required.",
+        );
+    let mut fresh = fx.store.get_global_config().await?;
+    fresh.master_api_key_hash = None;
+    fresh.master_api_key_hint = Some("abcd".to_string());
+    fx.store.set_global_config(fresh).await?;
     let reply = fx.get(uri).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "configured": false, "apiKeyHint": null })
+        json!({ "isSet": false, "isEnabled": true, "createdAt": null, "createdByName": null, "hint": null })
     );
+    let refused = fx.post(uri).by_master().send().await?;
+    refused.assert_error(
+        StatusCode::BAD_REQUEST,
+        "Confirm it's you before you make this change, then try again.",
+    );
+    assert_eq!(refused.json["reauthenticationPurpose"], "AdminChange");
 
+    fx.confirm_master().await?;
     let reply = fx.post(uri).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(reply.header("cache-control"), Some("no-store"));
-    let key = reply.json["apiKey"].as_str().ok_or("no key")?.to_string();
+    let key = reply.json["masterApiKey"]
+        .as_str()
+        .ok_or("no key")?
+        .to_string();
     uuid::Uuid::parse_str(&key)?;
     let hint = key[key.len() - 4..].to_string();
-    assert_eq!(reply.json, json!({ "apiKey": key, "apiKeyHint": hint }));
+    let state = json!({
+        "isSet": true,
+        "isEnabled": true,
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "createdByName": "Mara Master",
+        "hint": hint,
+    });
+    let mut shown = state.clone();
+    shown["masterApiKey"] = json!(key);
+    assert_eq!(reply.json, shown);
     let cfg = fx.store.get_global_config().await?;
-    let hash = cfg.master_api_key_hash.ok_or("no hash")?;
-    assert_eq!(hash.len(), 64);
-    assert!(!hash.contains(&key));
-    assert_eq!(cfg.master_api_key_hint.as_deref(), Some(hint.as_str()));
-    let reply = fx.get(uri).by_master().send().await?;
     assert_eq!(
-        reply.json,
-        json!({ "configured": true, "apiKeyHint": hint })
+        cfg.master_api_key_hash,
+        Some(master_api_key_hash(
+            &key,
+            &fx.state.config.encryption_secret
+        ))
     );
+    assert_eq!(
+        cfg.master_api_key_created_by_user_id.as_deref(),
+        Some(MASTER)
+    );
+    assert_eq!(fx.get(uri).by_master().send().await?.json, state);
 
-    let reply = fx.post(uri).by_master().send().await?;
-    let second = reply.json["apiKey"].as_str().ok_or("no key")?;
-    assert_ne!(second, key);
-    assert_ne!(
-        fx.store.get_global_config().await?.master_api_key_hash,
-        Some(hash)
-    );
+    // The key before is no key now, though whatever read it before says it is.
+    let members = format!("/api/user/{OWNER}/projects");
+    fx.post(&members)
+        .with_master_api_key()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid API Key");
+    // The new one is, once the server reads it.
+    fx.resolver
+        .set_master_api_key(uuid::Uuid::parse_str(&key)?, Some(MASTER.to_string()));
+    fx.post(&members)
+        .header("apikey", &key)
+        .send()
+        .await?
+        .assert_ok();
+
+    // A key turned off lets nobody in.
+    let mut off = fx.store.get_global_config().await?;
+    off.is_master_api_key_enabled = false;
+    fx.store.set_global_config(off).await?;
+    fx.post(&members)
+        .header("apikey", &key)
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid API Key");
+
+    // Made by somebody since gone, or with no name: who made it is said as
+    // far as it is known.
+    let gone = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    for (maker, name) in [(gone, Value::Null), (OUTSIDER, json!("outsider@else.test"))] {
+        let mut cfg = fx.store.get_global_config().await?;
+        cfg.master_api_key_created_by_user_id = Some(maker.to_string());
+        fx.store.set_global_config(cfg).await?;
+        let mut nameless = UserRecord::new(OUTSIDER, "outsider@else.test", " ");
+        nameless.name = " ".to_string();
+        fx.store.insert_user(nameless);
+        let reply = fx.get(uri).by_master().send().await?;
+        assert_eq!(reply.json["createdByName"], name);
+    }
     Ok(())
 }
 
@@ -1734,77 +1867,72 @@ async fn balance(fx: &Fixture, project: &str) -> Res<i64> {
         .sms_or_call_balance_cents)
 }
 
-/// The owner of a project, or somebody who manages its billing, adds
-/// between 20 and 1000 to its SMS and call balance, signed in themselves;
-/// a number or a numeric string is taken, for the project the request
-/// names or the one in its body.
+/// The owner of a project, or somebody who manages its billing, asks to
+/// add between 20 and 1000 to its SMS and call balance, as Node checks it.
+/// Node adds the amount only once the project's card - or its cloud
+/// marketplace - has paid it; this server cannot take that payment yet, so
+/// every recharge is refused and no balance is given away.
 #[tokio::test]
-async fn a_projects_owner_recharges_its_sms_and_call_balance() -> TestResult {
+async fn a_recharge_adds_nothing_while_the_server_cannot_take_its_payment() -> TestResult {
     let fx = Fixture::new()?;
-    let reply = fx
-        .post(RECHARGE)
-        .by_owner()
-        .json(json!({ "amount": 25 }))
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "recharged": true, "amount": 25.0, "balanceInCents": 7500 })
-    );
-    let reply = fx
-        .post(RECHARGE)
-        .bearer(&fx.owner)
-        .json(json!({ "amount": " 1000 ", "projectId": PROJECT }))
-        .send()
-        .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "recharged": true, "amount": 1000.0, "balanceInCents": 107500 })
-    );
     grant(&fx.resolver, MEMBER, PROJECT, &["ManageProjectBilling"]);
-    let reply = fx
-        .post(RECHARGE)
-        .by_member()
-        .json(json!({ "amount": 20.5 }))
+    let typed = json!({ "_type": "ObjectID", "value": PROJECT });
+    for (call, body) in [
+        (
+            fx.post(RECHARGE).by_owner(),
+            json!({ "amount": 25, "projectId": PROJECT }),
+        ),
+        (
+            fx.post(RECHARGE).by_owner(),
+            json!({ "amount": " 1000.75 ", "projectId": typed }),
+        ),
+        (
+            fx.post(RECHARGE).by_member(),
+            json!({ "amount": { "_type": "PositiveNumber", "value": 20 }, "projectId": PROJECT }),
+        ),
+        (
+            fx.post(RECHARGE).with_api_key(),
+            json!({ "amount": "0x20", "projectId": PROJECT }),
+        ),
+    ] {
+        call.json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, RECHARGE_CANNOT_BE_PAID_MESSAGE);
+    }
+    assert_eq!(balance(&fx, PROJECT).await?, 5000);
+
+    let free = Fixture::build(
+        CoreDomainConfig {
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    free.post(RECHARGE)
+        .by_owner()
+        .json(json!({ "amount": 25, "projectId": PROJECT }))
         .send()
-        .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "recharged": true, "amount": 20.5, "balanceInCents": 109550 })
-    );
-    let reply = fx
-        .post(RECHARGE)
-        .by_master()
-        .json(json!({ "amount": 30, "projectId": OTHER_PROJECT }))
-        .send()
-        .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "recharged": true, "amount": 30.0, "balanceInCents": 8000 })
-    );
-    assert_eq!(balance(&fx, PROJECT).await?, 109550);
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Billing is not enabled");
     Ok(())
 }
 
-/// A recharge is refused to anybody but a signed-in person who may manage
-/// the project's billing, for an amount that is not a number from 20 to
-/// 1000, and for a project that is not named or not there. The balance
-/// stays as it was.
+/// A recharge is refused to anybody who is not a member of the project the
+/// body names holding its owner's or billing permission - a master admin
+/// included, as Node asks the project's own permissions - for an amount
+/// that is not a number from 20 to 1000 as Node reads it (text read by
+/// `parseInt`), and for a project that is not named. The balance stays as
+/// it was.
 #[tokio::test]
 async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> TestResult {
     let fx = Fixture::new()?;
-    let fifty = json!({ "amount": 50 });
+    let fifty = json!({ "amount": 50, "projectId": PROJECT });
     for (call, status, message) in [
         (
             fx.post(RECHARGE).json(fifty.clone()),
             StatusCode::UNAUTHORIZED,
             SIGN_IN_FIRST,
-        ),
-        (
-            fx.post(RECHARGE).with_api_key().json(fifty.clone()),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "A logged-in user session is required.",
         ),
         (
             fx.post(RECHARGE)
@@ -1821,33 +1949,45 @@ async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> Tes
         (
             fx.post(RECHARGE).by_outsider().json(fifty.clone()),
             StatusCode::BAD_REQUEST,
-            NO_RECHARGE_PERMISSION,
+            "Permission for this user not found",
+        ),
+        (
+            fx.post(RECHARGE).by_master().json(fifty.clone()),
+            StatusCode::BAD_REQUEST,
+            "Permission for this user not found",
         ),
         (
             fx.post(RECHARGE)
                 .by_owner()
                 .json(json!({ "amount": 50, "projectId": OTHER_PROJECT })),
             StatusCode::BAD_REQUEST,
-            NO_RECHARGE_PERMISSION,
+            "Permission for this user not found",
         ),
         (
-            fx.post(RECHARGE).bearer(&fx.owner).json(fifty.clone()),
+            fx.post(RECHARGE).by_owner().json(json!({ "amount": 50 })),
             StatusCode::BAD_REQUEST,
             "Invalid projectId",
         ),
         (
             fx.post(RECHARGE)
                 .by_owner()
-                .json(json!({ "amount": 50, "projectId": "not-a-project" })),
+                .json(json!({ "amount": 50, "projectId": "" })),
             StatusCode::BAD_REQUEST,
             "Invalid projectId",
         ),
         (
             fx.post(RECHARGE)
-                .by_master()
-                .json(json!({ "amount": 50, "projectId": UNKNOWN_PROJECT })),
-            StatusCode::NOT_FOUND,
-            "Project not found.",
+                .by_owner()
+                .json(json!({ "amount": 50, "projectId": 7 })),
+            StatusCode::BAD_REQUEST,
+            "Permission for this user not found",
+        ),
+        (
+            fx.post(RECHARGE)
+                .by_owner()
+                .json(json!({ "amount": 50, "projectId": ["not", "an", "id"] })),
+            StatusCode::BAD_REQUEST,
+            "Invalid projectId",
         ),
         (
             fx.post(RECHARGE).by_owner().raw(b"[50]"),
@@ -1857,18 +1997,36 @@ async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> Tes
     ] {
         call.send().await?.assert_error(status, message);
     }
+    // A master admin is held to what the project gave them.
+    grant(&fx.resolver, MASTER, PROJECT, &["ProjectMember"]);
+    fx.post(RECHARGE)
+        .by_master()
+        .json(fifty.clone())
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, NO_RECHARGE_PERMISSION);
     for (amount, message) in [
         (json!(null), "Invalid amount"),
         (json!("fifty"), "Invalid amount"),
+        (json!(" "), "Invalid amount"),
+        (json!("-"), "Invalid amount"),
+        (json!("0x"), "Invalid amount"),
         (json!(true), "Invalid amount"),
         (json!(0), "Invalid amount"),
-        (json!(-25), "Invalid amount"),
+        (json!("-0"), "Invalid amount"),
+        (
+            json!({ "_type": "Nonsense", "value": 50 }),
+            "Invalid amount",
+        ),
+        (json!({ "_type": "Port", "value": 50 }), "Invalid amount"),
+        (json!(-25), "Amount cannot be less than 20"),
+        (json!("+19.99"), "Amount cannot be less than 20"),
         (json!(1000.01), "Amount cannot be greater than 1000"),
-        (json!("19.99"), "Amount cannot be less than 20"),
+        (json!("0X3E9"), "Amount cannot be greater than 1000"),
     ] {
         fx.post(RECHARGE)
             .by_owner()
-            .json(json!({ "amount": amount }))
+            .json(json!({ "amount": amount, "projectId": PROJECT }))
             .send()
             .await?
             .assert_error(StatusCode::BAD_REQUEST, message);
@@ -1879,17 +2037,34 @@ async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> Tes
 }
 
 /// What Auto Recharge of a project's SMS and call balance would do now -
-/// Off, Ready or Failed, anything else read as Off - for any signed-in
-/// member of the project.
+/// Off, Ready or Failed, anything else read as Off - for the project's
+/// members, whatever credential they came with, and for master admins
+/// (Node's `AutoRechargeStateRequest`). With billing off it does nothing.
 #[tokio::test]
 async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
     let fx = Fixture::new()?;
     let uri = "/api/notification/auto-recharge-state";
-    for call in [fx.get(uri).by_member(), fx.get(uri).by_master()] {
+    for call in [
+        fx.get(uri).by_member(),
+        fx.get(uri).by_master(),
+        fx.get(uri).with_api_key(),
+    ] {
         let reply = call.send().await?;
         reply.assert_ok();
         assert_eq!(reply.json, json!({ "state": "Ready" }));
     }
+    let free = Fixture::build(
+        CoreDomainConfig {
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    let reply = free.get(uri).by_member().send().await?;
+    assert_eq!(
+        (reply.status, reply.json),
+        (StatusCode::OK, json!({ "state": "Off" }))
+    );
     for (stored, read) in [
         ("Failed", "Failed"),
         ("Off", "Off"),
@@ -1915,26 +2090,35 @@ async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
         (
             fx.get(uri).bearer(&fx.member),
             StatusCode::BAD_REQUEST,
-            "Project ID is required. Please pass the project ID in the 'tenantid' header.",
-        ),
-        (
-            fx.get(uri).with_api_key(),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "A logged-in user session is required.",
+            "Project ID is required",
         ),
         (
             fx.get(uri).by_outsider(),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "You are not authorized to access this project's data.",
+            StatusCode::BAD_REQUEST,
+            "You do not have access to this project",
         ),
         (
             fx.get(uri).bearer(&fx.master).project(UNKNOWN_PROJECT),
-            StatusCode::NOT_FOUND,
-            "Project not found.",
+            StatusCode::BAD_REQUEST,
+            "Project not found",
         ),
     ] {
         call.send().await?.assert_error(status, message);
     }
+    // Somebody still to sign in with the project's SSO is no member yet.
+    fx.resolver.set_user_tenant_permissions(
+        MEMBER,
+        PROJECT,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectMember")],
+            is_sso_sign_in_awaited: true,
+        },
+        Vec::new(),
+    );
+    fx.get(uri).by_member().send().await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "You do not have access to this project",
+    );
     Ok(())
 }
 
@@ -2625,7 +2809,10 @@ async fn githubs_sign_in_callback_exchanges_the_code_it_brings() -> TestResult {
 }
 
 /// The addresses that install the GitHub app for a project, or connect an
-/// installation it already has, go to a signed-in member of the project.
+/// installation it already has, go to a member of the project who may add
+/// code repositories to it, with a credential that may write, on a plan
+/// that has them (Node's `GitHubConnectAccess.assertMayStart`). Whoever
+/// may not is told the one thing, whichever check refused them.
 #[tokio::test]
 async fn a_projects_members_get_the_addresses_that_connect_github() -> TestResult {
     let fx = Fixture::new()?;
@@ -2633,39 +2820,127 @@ async fn a_projects_members_get_the_addresses_that_connect_github() -> TestResul
         ("/api/github/install-url", "install"),
         ("/api/github/connect-existing-url", "connect-existing"),
     ] {
-        for call in [fx.get(uri).by_member(), fx.get(uri).by_master()] {
-            let reply = call.send().await?;
-            reply.assert_ok();
-            assert_eq!(
-                reply.json,
-                json!({
-                    "url": format!(
-                        "https://github.com/apps/oneuptime/installations/new?state={PROJECT}:{mode}"
-                    ),
-                })
-            );
-        }
+        let reply = fx.get(uri).by_member().send().await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({
+                "url": format!(
+                    "https://github.com/apps/oneuptime/installations/new?state={PROJECT}:{mode}"
+                ),
+            })
+        );
         for (call, status, message) in [
             (fx.get(uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
             (
                 fx.get(uri).bearer(&fx.member),
                 StatusCode::BAD_REQUEST,
-                "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+                "Project ID is required",
+            ),
+            (
+                fx.get(uri).by_master(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                GITHUB_CONNECT_PERMISSION_MESSAGE,
             ),
             (
                 fx.get(uri).with_api_key(),
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "A logged-in user session is required.",
+                GITHUB_CONNECT_PERMISSION_MESSAGE,
+            ),
+            (
+                fx.get(uri).through_read_only_mcp(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                GITHUB_CONNECT_PERMISSION_MESSAGE,
             ),
             (
                 fx.get(uri).by_outsider(),
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "You are not authorized to access this project's data.",
+                GITHUB_CONNECT_PERMISSION_MESSAGE,
             ),
         ] {
             call.send().await?.assert_error(status, message);
         }
     }
+    Ok(())
+}
+
+/// Adding code repositories takes a role that may create them, held with no
+/// team blocking it - a master admin who is a member holds every one - and
+/// the Growth plan or above, read as Node's `BillingPermissions` reads it.
+#[tokio::test]
+async fn connecting_github_takes_a_role_that_adds_code_repositories_on_the_growth_plan(
+) -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/github/install-url";
+    let refused = |reply: Reply| {
+        reply.assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            GITHUB_CONNECT_PERMISSION_MESSAGE,
+        )
+    };
+    grant(&fx.resolver, MEMBER, PROJECT, &["Viewer"]);
+    refused(fx.get(uri).by_member().send().await?);
+    grant_rows(
+        &fx.resolver,
+        MEMBER,
+        PROJECT,
+        vec![
+            UserPermission::allow("CreateCodeRepository"),
+            UserPermission::block("ProjectMember"),
+        ],
+    );
+    refused(fx.get(uri).by_member().send().await?);
+    grant(&fx.resolver, MEMBER, PROJECT, &["CreateCodeRepository"]);
+    fx.get(uri).by_member().send().await?.assert_ok();
+    grant(&fx.resolver, MASTER, PROJECT, &["Viewer"]);
+    fx.get(uri).by_master().send().await?.assert_ok();
+
+    let plan = |current_plan: Option<PlanType>, is_subscription_unpaid: bool| ProjectAuthState {
+        project_id: PROJECT.to_string(),
+        is_blocked: false,
+        current_plan,
+        is_subscription_unpaid,
+        requires_sso: false,
+    };
+    for (project, status, message) in [
+        (
+            plan(Some(PlanType::Free), false),
+            StatusCode::PAYMENT_REQUIRED,
+            "This feature needs the Growth plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.",
+        ),
+        (
+            plan(Some(PlanType::Growth), true),
+            StatusCode::PAYMENT_REQUIRED,
+            SUBSCRIPTION_UNPAID_MESSAGE,
+        ),
+        (
+            plan(None, false),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            PLAN_UNKNOWN_MESSAGE,
+        ),
+    ] {
+        fx.resolver.add_project(project);
+        fx.get(uri)
+            .by_member()
+            .send()
+            .await?
+            .assert_error(status, message);
+        // A master admin is held to no plan.
+        fx.get(uri).by_master().send().await?.assert_ok();
+    }
+    fx.resolver.add_project(plan(Some(PlanType::Growth), false));
+    fx.get(uri).by_member().send().await?.assert_ok();
+
+    // With billing off, no plan is asked about.
+    let free = Fixture::build(
+        CoreDomainConfig {
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    free.resolver.add_project(plan(Some(PlanType::Free), true));
+    free.get(uri).by_member().send().await?.assert_ok();
     Ok(())
 }
 

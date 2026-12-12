@@ -4,6 +4,7 @@
 //! a request helper that answers with status, headers and body.
 
 use axum::body::{Body, Bytes};
+use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
@@ -11,14 +12,16 @@ use ou_base_api::{
     InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
     HEADER_MCP_DELEGATION, HEADER_PROJECT_ID,
 };
+use ou_crypto::{generate_password_salt, hash_password};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::{
-    build_router, CoreDomainConfig, CoreDomainState, CoreStore, InMemoryCoreStore,
-    NotificationChannelRecord, ProjectRecord, TeamMemberRecord, TeamRecord, UserRecord,
-    VerificationChannelKind,
+    build_router, master_api_key_hash, CoreDomainConfig, CoreDomainState, CoreStore,
+    GlobalConfigState, InMemoryCoreStore, NotificationChannelRecord, ProjectRecord,
+    TeamMemberRecord, TeamRecord, UserRecord, VerificationChannelKind,
 };
 use ou_security::ManualClock;
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -48,6 +51,9 @@ pub const READ_ONLY_API_KEY: &str = "0a000000-0000-4000-8000-000000000002";
 pub const MASTER_API_KEY: &str = "0a000000-0000-4000-8000-000000000003";
 /// An MCP delegation token for `OWNER` in `PROJECT` whose grant cannot write.
 pub const MCP_READ_ONLY_TOKEN: &str = "mcp-read-only-token";
+
+/// The password `Fixture::confirm_master` gives the master administrator.
+pub const MASTER_PASSWORD: &str = "a master admin's own passphrase";
 
 /// 2026-01-01T00:00:00Z, where every fixture's clock starts.
 pub const START_MS: u64 = 1_767_225_600_000;
@@ -145,6 +151,15 @@ impl Fixture {
         let outsider = sign(&resolver, OUTSIDER, false)?;
 
         let store = Arc::new(InMemoryCoreStore::new());
+        // The master API key the resolver knows is the one the server keeps.
+        store.insert_global_config(GlobalConfigState {
+            master_api_key_hash: Some(master_api_key_hash(
+                MASTER_API_KEY,
+                &config.encryption_secret,
+            )),
+            is_master_api_key_enabled: true,
+            ..GlobalConfigState::default()
+        });
         store.insert_project(ProjectRecord::new(PROJECT, "Acme Prod"));
         store.insert_project(ProjectRecord::new(OTHER_PROJECT, "Other Co"));
         store.insert_team(TeamRecord {
@@ -182,7 +197,7 @@ impl Fixture {
             Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
             Arc::clone(&store) as Arc<dyn CoreStore>,
         );
-        state.clock = Arc::clone(&clock) as Arc<dyn ou_security::Clock>;
+        state.set_clock(Arc::clone(&clock) as Arc<dyn ou_security::Clock>);
         customize(&mut state);
         let state = Arc::new(state);
         let app = build_router(Arc::clone(&state));
@@ -224,6 +239,25 @@ impl Fixture {
     /// Moves the clock on by `ms`.
     pub fn advance_ms(&self, ms: u64) {
         self.clock.advance_ms(ms);
+    }
+
+    /// The master administrator, given `MASTER_PASSWORD`, confirms it's them
+    /// in their session, as a master admin's changes to somebody's sign-in
+    /// ask first.
+    pub async fn confirm_master(&self) -> TestResult {
+        let mut master = self.store.get_user(MASTER).await?.ok_or("no master")?;
+        let salt = generate_password_salt();
+        let secret = &self.state.config.encryption_secret;
+        master.password_hash = Some(hash_password(MASTER_PASSWORD, &salt, secret)?);
+        master.password_salt = Some(salt);
+        self.store.upsert_user(master).await?;
+        self.post("/api/user/reauthentication")
+            .by_master()
+            .json(json!({ "password": MASTER_PASSWORD }))
+            .send()
+            .await?
+            .assert_ok();
+        Ok(())
     }
 }
 
@@ -309,6 +343,7 @@ pub struct Call<'a> {
     uri: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    peer: Option<SocketAddr>,
 }
 
 impl<'a> Call<'a> {
@@ -319,7 +354,14 @@ impl<'a> Call<'a> {
             uri: uri.to_string(),
             headers: Vec::new(),
             body: Vec::new(),
+            peer: None,
         }
+    }
+
+    /// From the transport peer `peer`, as a server with connect info sees it.
+    pub fn via_peer(mut self, peer: SocketAddr) -> Self {
+        self.peer = Some(peer);
+        self
     }
 
     pub fn header(mut self, name: &str, value: &str) -> Self {
@@ -396,7 +438,10 @@ impl<'a> Call<'a> {
         for (name, value) in &self.headers {
             builder = builder.header(name.as_str(), value.as_str());
         }
-        let request = builder.body(Body::from(self.body))?;
+        let mut request = builder.body(Body::from(self.body))?;
+        if let Some(peer) = self.peer {
+            request.extensions_mut().insert(ConnectInfo(peer));
+        }
         let response = self.fx.app.clone().oneshot(request).await?;
         let status = response.status();
         let headers = response.headers().clone();

@@ -7,6 +7,7 @@
 pub mod crypto_tokens;
 pub mod oidc;
 pub mod passkeys;
+pub mod reauthentication;
 pub mod router;
 pub mod saml;
 pub mod store;

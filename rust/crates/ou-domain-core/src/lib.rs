@@ -6,8 +6,13 @@ pub mod files_settings;
 pub mod monitors_probes;
 pub mod network_inventory;
 pub mod projects;
+pub mod reauthentication;
 pub mod state;
 pub mod users;
+
+pub use reauthentication::{
+    InMemoryReauthenticationStore, ReauthenticationPurpose, ReauthenticationStore,
+};
 
 pub use state::{
     AcmeChallengeRecord, AiQueryConverter, ApiKeyRecord, AuditLogEntry, CloudConnectionClient,
@@ -25,20 +30,24 @@ pub use state::{
     ProbeNotifier, ProbeRecord, ProjectInvoice, ProjectNumbering, ProjectRecord,
     ProjectRetentionConfig, ProjectTelemetryLimits, PushDeviceRecord, ResourceAiAgentRecord,
     ServerAlertDestination, SslOrderer, StoredFileRecord, TeamMemberRecord, TeamRecord,
-    TelegramChannelRecord, TestableChannelRecord, UserRecord, UserWebAuthnCredential,
-    VerificationChannelKind,
+    TelegramChannelRecord, TestableChannelRecord, UserRecord, UserTotpAuthenticator,
+    UserWebAuthnCredential, VerificationChannelKind,
 };
 
 use axum::body::Bytes;
+use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use ou_base_api::{authenticate_request, AuthRequestInput, MASTER_API_KEY_AUDIT_NAME};
-use ou_crypto::derive_purpose_key;
+use ou_crypto::{derive_purpose_key, legacy_hash_bare, timing_safe_equal};
 use ou_db_pg::{DbError, InteractionProps, UserType};
-use ou_wire::{build_error_response, ErrorField, ExceptionCode};
+use ou_wire::{build_error_response, ErrorField, ExceptionCode, HEADER_API_KEY};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
+use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use thiserror::Error;
 use uuid::Uuid;
@@ -243,7 +252,42 @@ pub(crate) async fn authenticate(
         headers: headers.clone(),
         body,
     };
-    Ok(authenticate_request(state.auth.as_ref(), &input).await?)
+    let props = authenticate_request(state.auth.as_ref(), &input).await?;
+    if is_master_api_key(&props) {
+        assert_master_api_key_is_current(state, headers).await?;
+    }
+    Ok(props)
+}
+
+/// What a request with a key that is no key is told (Node's
+/// `ProjectMiddleware`).
+pub const INVALID_API_KEY_MESSAGE: &str = "Invalid API Key";
+
+/// The master API key a request came with is the server's only while it is
+/// the key the server keeps now, and on (Node's
+/// `ProjectMiddleware.isMasterApiKey`, which reads the stored hash): a key
+/// made over or turned off lets nobody in, whatever read it before.
+async fn assert_master_api_key_is_current(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+) -> Result<(), DomainError> {
+    let presented = headers.get(HEADER_API_KEY).and_then(|v| v.to_str().ok());
+    let hash = master_api_key_hash(
+        presented.unwrap_or_default(),
+        &state.config.encryption_secret,
+    );
+    let config = state.store.get_global_config().await?;
+    let stored = config.master_api_key_hash.unwrap_or_default();
+    if config.is_master_api_key_enabled && timing_safe_equal(&hash, &stored) {
+        return Ok(());
+    }
+    Err(DomainError::BadData(INVALID_API_KEY_MESSAGE.to_string()))
+}
+
+/// How the server keeps a master API key (Node's `HashedApiKey.hash`): the
+/// SHA-256 of the encryption secret and the key, written in lower case.
+pub fn master_api_key_hash(key: &str, encryption_secret: &str) -> String {
+    legacy_hash_bare(&key.trim().to_ascii_lowercase(), encryption_secret)
 }
 
 /// What an anonymous caller is told (Node's
@@ -311,21 +355,31 @@ pub(crate) fn assert_authenticated_user(props: &InteractionProps) -> Result<Stri
         .ok_or_else(|| DomainError::NotAuthorized(USER_SESSION_REQUIRED_MESSAGE.to_string()))
 }
 
-/// Requires a signed-in human member of `project_id` (master admins/root allowed).
+/// Requires a signed-in human member of `project_id` (Node's
+/// `CommonAPI.assertAuthenticatedProjectMember`): someone, and a member of
+/// the project. Being a master admin makes nobody a member - neither a
+/// signed-in master admin of a project they are not in, nor the master API
+/// key, which holds no project's permissions.
 pub(crate) fn assert_authenticated_project_member(
     props: &InteractionProps,
     project_id: &str,
 ) -> Result<String, DomainError> {
     let uid = assert_authenticated_user(props)?;
-    if props.is_root || props.is_master_admin {
-        return Ok(uid);
-    }
     if props.tenant_access(project_id).is_none() {
         return Err(DomainError::NotAuthorized(
             NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
         ));
     }
     Ok(uid)
+}
+
+/// Whether the caller is a member of `project_id` (Node's
+/// `CallerPermission.isProjectMember`): it holds the project's permissions,
+/// and is not still to sign in with the project's SSO.
+pub(crate) fn is_project_member(props: &InteractionProps, project_id: &str) -> bool {
+    props
+        .tenant_access(project_id)
+        .is_some_and(|access| !access.is_sso_sign_in_awaited)
 }
 
 /// Requires an authenticated project principal (human member OR project API key scoped to `project_id`).
@@ -345,9 +399,10 @@ pub(crate) fn assert_authenticated_project_principal(
     Ok(())
 }
 
-/// Whether the request came with the instance's master API key.
+/// Whether the request came with the instance's master API key: a master
+/// admin's props under the key's audit name, which no project key's are.
 pub(crate) fn is_master_api_key(props: &InteractionProps) -> bool {
-    props.api_key_name.as_deref() == Some(MASTER_API_KEY_AUDIT_NAME)
+    props.is_master_admin && props.api_key_name.as_deref() == Some(MASTER_API_KEY_AUDIT_NAME)
 }
 
 /// Requires a master admin's own session (or internal root), as Node's
@@ -404,35 +459,39 @@ pub(crate) fn assert_credential_can_write(props: &InteractionProps) -> Result<()
 }
 
 /// Checks whether the caller holds any of `allowed_permissions` in `project_id`,
-/// strictly honoring team `BLOCK` rows (`is_block_permission = true`).
+/// strictly honoring team `BLOCK` rows (`is_block_permission = true`); a
+/// master admin holds them all (Node's `assertPermittedInProject`).
 pub(crate) fn holds_any_project_permission(
     props: &InteractionProps,
     project_id: &str,
     allowed_permissions: &[&str],
 ) -> bool {
-    if props.is_root || props.is_master_admin {
-        return true;
-    }
+    props.is_root || props.is_master_admin || holds_any_of(props, project_id, allowed_permissions)
+}
+
+/// Whether the caller themself holds any of `allowed_permissions` in
+/// `project_id` (Node's `CallerPermission.holdsAnyOf`, "the rule"): an allow
+/// row for one of them, and no block row without labels on any of them - a
+/// block on one refuses the question, whatever else is allowed. What the
+/// project gave them is all that counts, a master admin's included.
+pub(crate) fn holds_any_of(
+    props: &InteractionProps,
+    project_id: &str,
+    allowed_permissions: &[&str],
+) -> bool {
     let Some(access) = props.tenant_access(project_id) else {
         return false;
     };
-    for wanted in allowed_permissions {
-        let is_blocked_wide = access
-            .permissions
-            .iter()
-            .any(|p| p.is_block_row() && !p.has_labels() && p.permission == *wanted);
-        if is_blocked_wide {
-            continue;
-        }
-        let is_allowed = access
-            .permissions
-            .iter()
-            .any(|p| p.is_allow_row() && p.permission == *wanted);
-        if is_allowed {
-            return true;
-        }
-    }
-    false
+    let is_blocked = access.permissions.iter().any(|row| {
+        row.is_block_row()
+            && !row.has_labels()
+            && allowed_permissions.contains(&row.permission.as_str())
+    });
+    let is_allowed = access
+        .permissions
+        .iter()
+        .any(|row| row.is_allow_row() && allowed_permissions.contains(&row.permission.as_str()));
+    !is_blocked && is_allowed
 }
 
 /// Enforces `holds_any_project_permission`, returning `422 NotAuthorized` with `message` on refusal.
@@ -454,6 +513,33 @@ pub(crate) fn parse_uuid(raw: &str, err_msg: &str) -> Result<String, DomainError
     Uuid::parse_str(raw.trim())
         .map(|u| u.to_string())
         .map_err(|_| DomainError::BadData(err_msg.to_string()))
+}
+
+/// The transport peer's address, when the server is served with connect
+/// info: the client a request's address falls back to when
+/// `X-Forwarded-For` holds fewer entries than the trusted proxies write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClientPeer(pub(crate) Option<IpAddr>);
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientPeer {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Infallible> {
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+        Ok(Self(peer.map(|ConnectInfo(address)| address.ip())))
+    }
+}
+
+/// The client a request came from, as the rate limits count it (Node's
+/// `IdentityRateLimit.resolveClientIp`): "unknown" when it cannot be told.
+pub(crate) fn client_ip(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+) -> String {
+    ou_security::ClientIp(state.client_ip.resolve(headers, peer))
+        .as_rate_limit_key()
+        .to_string()
 }
 
 /// Parses an optional JSON object body (`{}` if body is empty).

@@ -336,7 +336,25 @@ async fn a_signed_in_member_route_refuses_keys_nameless_admins_and_non_members()
             "You are not authorized to access this project's data.",
         );
 
-    // A master administrator is let through without being a member.
+    // Being a master admin makes nobody a member (Node's
+    // `assertAuthenticatedProjectMember` asks for the project's permissions):
+    // neither a signed-in master admin outside the project, nor the master
+    // API key, which holds none.
+    fx.resolver
+        .set_master_api_key(Uuid::parse_str(MASTER_API_KEY)?, Some(MASTER.to_string()));
+    for call in [
+        fx.post("/api/project-products/pins").by_master(),
+        fx.post("/api/project-products/pins")
+            .with_master_api_key()
+            .project(PROJECT),
+    ] {
+        call.json(pins()).send().await?.assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "You are not authorized to access this project's data.",
+        );
+    }
+    // A master admin who is a member pins as a member does.
+    grant(&fx.resolver, MASTER, PROJECT, &["ProjectMember"]);
     fx.post("/api/project-products/pins")
         .by_master()
         .json(pins())
@@ -415,7 +433,9 @@ async fn a_read_only_credential_cannot_write() -> TestResult {
 
 /// A permission is held when an allow row grants it and no table-wide block
 /// row takes it away; a block row narrowed to labels takes nothing away from
-/// a project-wide question.
+/// a project-wide question. A table-wide block on any one of the
+/// permissions a question accepts refuses it, whatever else is allowed
+/// (Node's `HeldPermissionsUtil.holdsAnyOf`).
 #[tokio::test]
 async fn a_table_wide_block_row_takes_a_permission_away_and_a_labelled_one_does_not() -> TestResult
 {
@@ -441,6 +461,21 @@ async fn a_table_wide_block_row_takes_a_permission_away_and_a_labelled_one_does_
         (
             vec![
                 UserPermission::block("ProjectOwner"),
+                UserPermission::allow("ProjectAdmin"),
+            ],
+            false,
+        ),
+        (
+            vec![
+                UserPermission::block("ProjectOwner")
+                    .with_labels(["0c000000-0000-4000-8000-000000000001"]),
+                UserPermission::allow("ProjectAdmin"),
+            ],
+            true,
+        ),
+        (
+            vec![
+                UserPermission::block("ProjectMember"),
                 UserPermission::allow("ProjectAdmin"),
             ],
             true,

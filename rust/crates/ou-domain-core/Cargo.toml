@@ -34,5 +34,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+aws-lc-rs.workspace = true
 http-body-util.workspace = true
 tower.workspace = true

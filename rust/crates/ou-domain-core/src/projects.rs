@@ -526,8 +526,7 @@ fn clear_saved_sign_in(mut user: UserRecord) -> UserRecord {
     user.password_salt = None;
     user.has_local_sign_in = false;
     user.enable_two_factor_auth = false;
-    user.totp_secret = None;
-    user.totp_verified = false;
+    user.totp_authenticators.clear();
     user.backup_code_hashes.clear();
     user.webauthn_credentials.clear();
     user
@@ -1167,8 +1166,11 @@ async fn invitation_link(
             "This invitation has already been accepted.".to_string(),
         ));
     }
+    // On this server's own address: its configured protocol and host.
     let link = format!(
-        "https://oneuptime.local/accounts/register?invitationToken={}",
+        "{}{}/accounts/register?invitationToken={}",
+        state.config.http_protocol.as_prefix(),
+        state.config.host,
         member.invitation_token
     );
     Ok(no_store_json(

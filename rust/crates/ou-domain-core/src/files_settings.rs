@@ -2,16 +2,19 @@
 //! `CustomFieldDefinitionAPI`, `NotificationAPI`, `CustomDomainRoutes` (`StatusPageDomain`,
 //! `DashboardDomain`, `FormDomain`), `DomainAPI`, `AcmeChallengeAPI`, and `GitHubAPI`.
 
+use crate::reauthentication;
 use crate::state::{
-    CoreDomainState, CustomDomainKind, CustomDomainRecord, ServerAlertDestination, StoredFileRecord,
+    CoreDomainState, CustomDomainKind, CustomDomainRecord, ServerAlertDestination,
+    StoredFileRecord, UserRecord,
 };
+use crate::users::iso_millis;
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
     assert_master_admin, assert_master_admin_or_master_api_key, assert_permitted_in_project,
-    assert_tenant_scoped, authenticate, generate_random_secret_uuid, holds_any_project_permission,
-    keyed_secret_hash, no_cache_json, no_store_json, parse_json_object, parse_uuid, secret_hint,
-    DomainError,
+    assert_tenant_scoped, authenticate, generate_random_secret_uuid, holds_any_of,
+    holds_any_project_permission, is_project_member, master_api_key_hash, no_cache_json,
+    no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -19,8 +22,10 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ou_db_pg::InteractionProps;
+use ou_base_api::HEADER_PROJECT_ID;
+use ou_db_pg::{InteractionProps, PlanType};
 use ou_http_kit::verify_sha256_signature;
+use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -516,31 +521,70 @@ async fn get_image_by_token(
         return Ok(build_file_response(&file, false, true));
     }
 
-    // A private image: for its uploader, a master admin, or a member of its
-    // project who may read a record showing it - each by their own session.
-    let Ok(props) = authenticate(&state, &headers, HashMap::new(), qp, None).await else {
-        return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
-    };
-    let Some(viewer) = session_viewer(&props) else {
-        return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
-    };
-    let is_uploader = file
-        .uploader_user_id
-        .as_deref()
-        .is_some_and(|uploader| uploader.eq_ignore_ascii_case(viewer));
-    let is_project_reader = props.is_master_admin
-        || file.readable_record_project_ids.iter().any(|pid| {
-            file.project_id
-                .as_deref()
-                .is_some_and(|fp| fp.eq_ignore_ascii_case(pid))
-                && props.tenant_access(pid).is_some()
-        });
-
-    if is_uploader || is_project_reader {
+    if may_view_private_image(&state, &file, &headers, qp).await {
         Ok(build_file_response(&file, false, false))
     } else {
         Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()))
     }
+}
+
+/// Whether the person signed in may see a private image (Node's
+/// `FileViewerAccess.keepReadableFile`): a master admin; for a file of no
+/// project, its uploader; for a project's file, a member of that project as
+/// they are now - its uploader, or a reader of a record showing it. Having
+/// uploaded it opens nothing to somebody who has left the project. Who is
+/// asking is read from their own session, whatever project the request
+/// names, and what they hold from the file's own project.
+async fn may_view_private_image(
+    state: &CoreDomainState,
+    file: &StoredFileRecord,
+    headers: &HeaderMap,
+    qp: HashMap<String, String>,
+) -> bool {
+    let Some(viewer) = session_in(state, headers, qp.clone(), None).await else {
+        return false;
+    };
+    let Some(user_id) = session_viewer(&viewer) else {
+        return false;
+    };
+    if viewer.is_master_admin {
+        return true;
+    }
+    let is_uploader = file
+        .uploader_user_id
+        .as_deref()
+        .is_some_and(|uploader| uploader.eq_ignore_ascii_case(user_id));
+    let Some(project_id) = file.project_id.as_deref() else {
+        return is_uploader;
+    };
+    let Some(in_project) = session_in(state, headers, qp, Some(project_id)).await else {
+        return false;
+    };
+    let is_shown = file
+        .readable_record_project_ids
+        .iter()
+        .any(|pid| pid.eq_ignore_ascii_case(project_id));
+    in_project.tenant_access(project_id).is_some() && (is_uploader || is_shown)
+}
+
+/// The request's own session, read in `project` or in none - never in the
+/// project the request names (Node's `FileViewerAccess.getViewer` and
+/// `getProjectPermission`). `None` when it cannot be read there: no
+/// session, the project gone or blocked, or its SSO still to sign in with.
+async fn session_in(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    mut qp: HashMap<String, String>,
+    project: Option<&str>,
+) -> Option<InteractionProps> {
+    let mut headers = headers.clone();
+    headers.remove(HEADER_TENANT_ID);
+    headers.remove(HEADER_PROJECT_ID);
+    qp.remove("tenantid");
+    let params = project
+        .map(|project_id| HashMap::from([("projectId".to_string(), project_id.to_string())]))
+        .unwrap_or_default();
+    authenticate(state, &headers, params, qp, None).await.ok()
 }
 
 async fn get_public_image_by_id(
@@ -796,7 +840,7 @@ async fn global_config_clear_saved_sign_in_settings(
             u.password_hash = None;
             u.password_salt = None;
             u.enable_two_factor_auth = false;
-            u.totp_secret = None;
+            u.totp_authenticators.clear();
             u.backup_code_hashes.clear();
             u.webauthn_credentials.clear();
             state.store.upsert_user(u).await?;
@@ -1186,6 +1230,8 @@ async fn global_config_set_server_products(
     Ok(Json(json!({ "products": cfg.server_products })))
 }
 
+/// The server's master API key as a master admin reads it (Node's
+/// `GET /global-config/master-api-key`): never the key itself.
 async fn global_config_get_master_api_key(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1193,13 +1239,13 @@ async fn global_config_get_master_api_key(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
-    let cfg = state.store.get_global_config().await?;
-    Ok(Json(json!({
-        "configured": cfg.master_api_key_hash.is_some(),
-        "apiKeyHint": cfg.master_api_key_hint,
-    })))
+    Ok(Json(master_api_key_state(&state).await?))
 }
 
+/// A master admin makes a new master API key (Node's
+/// `POST /global-config/master-api-key`), once their session confirmed it's
+/// theirs: the key before it stops working at once. It is shown this once,
+/// and kept as Node keeps it, hashed.
 async fn global_config_rotate_master_api_key(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1207,24 +1253,49 @@ async fn global_config_rotate_master_api_key(
 ) -> Result<Response, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
-    let plaintext = generate_random_secret_uuid();
-    let hash = keyed_secret_hash(
-        &state.config.encryption_secret,
-        "master-api-key",
-        &plaintext,
-    );
-    let hint = secret_hint(&plaintext);
+    reauthentication::assert_session_confirmed(&state, &props).await?;
+    let key = generate_random_secret_uuid();
     let mut cfg = state.store.get_global_config().await?;
-    cfg.master_api_key_hash = Some(hash);
-    cfg.master_api_key_hint = Some(hint.clone());
+    cfg.master_api_key_hash = Some(master_api_key_hash(&key, &state.config.encryption_secret));
+    cfg.master_api_key_hint = Some(secret_hint(&key));
+    cfg.is_master_api_key_enabled = true;
+    cfg.master_api_key_created_at_ms = Some(state.now_ms());
+    cfg.master_api_key_created_by_user_id = props.user_id.clone();
     state.store.set_global_config(cfg).await?;
-    Ok(no_store_json(
-        StatusCode::OK,
-        json!({
-            "apiKey": plaintext,
-            "apiKeyHint": hint,
-        }),
-    ))
+    let mut answer = master_api_key_state(&state).await?;
+    answer["masterApiKey"] = Value::from(key);
+    Ok(no_store_json(StatusCode::OK, answer))
+}
+
+/// Node's `toMasterApiKeyStateJSON(getMasterApiKeyState())`: whether a key
+/// is set and on, when it was made and by whom, and its last characters.
+async fn master_api_key_state(state: &CoreDomainState) -> Result<Value, DomainError> {
+    let cfg = state.store.get_global_config().await?;
+    let is_set = cfg.master_api_key_hash.is_some_and(|hash| !hash.is_empty());
+    let maker = cfg.master_api_key_created_by_user_id.filter(|_| is_set);
+    let created_by_name = match maker {
+        Some(user_id) => state
+            .store
+            .get_user(&user_id)
+            .await?
+            .and_then(|user| maker_name(&user)),
+        None => None,
+    };
+    Ok(json!({
+        "isSet": is_set,
+        "isEnabled": cfg.is_master_api_key_enabled,
+        "createdAt": cfg.master_api_key_created_at_ms.filter(|_| is_set).and_then(iso_millis),
+        "createdByName": created_by_name,
+        "hint": cfg.master_api_key_hint.filter(|hint| is_set && !hint.is_empty()),
+    }))
+}
+
+/// What a master API key's maker is called: their name, else their email.
+fn maker_name(user: &UserRecord) -> Option<String> {
+    [user.name.trim(), user.email.trim()]
+        .into_iter()
+        .find(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 // ============================================================================
@@ -1274,6 +1345,12 @@ async fn handle_option_usage(
 // NotificationAPI (Recharge bounds 20..=1000 & Auto-Recharge State)
 // ============================================================================
 
+/// A project's owner, or whoever manages its billing, recharges its SMS
+/// and call balance (Node's `POST /notification/recharge`), checked as Node
+/// checks it. Node then charges the project's card - or the cloud
+/// marketplace that bills it - and only once paid adds the amount
+/// (`NotificationService.chargeAndCredit`). This server cannot take that
+/// payment yet, so it adds nothing: a balance is never given away.
 async fn notification_recharge(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1282,17 +1359,14 @@ async fn notification_recharge(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    assert_authenticated_user(&props)?;
+    assert_credentials_present(&props)?;
     assert_credential_can_write(&props)?;
 
-    let amount = match payload.get("amount") {
-        Some(Value::Number(n)) => n.as_f64(),
-        Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
-        _ => None,
-    }
-    .filter(|a| a.is_finite() && *a > 0.0)
-    .ok_or_else(|| DomainError::BadData("Invalid amount".to_string()))?;
-
+    let amount = payload
+        .get("amount")
+        .and_then(recharge_amount)
+        .filter(|amount| *amount != 0.0 && !amount.is_nan())
+        .ok_or_else(|| DomainError::BadData("Invalid amount".to_string()))?;
     if amount > 1000.0 {
         return Err(DomainError::BadData(
             "Amount cannot be greater than 1000".to_string(),
@@ -1304,14 +1378,17 @@ async fn notification_recharge(
         ));
     }
 
-    let project_id_raw = payload
+    let project_id = payload
         .get("projectId")
-        .and_then(Value::as_str)
-        .or(props.tenant_id.as_deref())
+        .and_then(wire_text)
+        .filter(|id| !id.is_empty())
         .ok_or_else(|| DomainError::BadData("Invalid projectId".to_string()))?;
-    let project_id = parse_uuid(project_id_raw, "Invalid projectId")?;
-
-    if !holds_any_project_permission(
+    if props.tenant_access(&project_id).is_none() {
+        return Err(DomainError::BadData(
+            "Permission for this user not found".to_string(),
+        ));
+    }
+    if !holds_any_of(
         &props,
         &project_id,
         &["ProjectOwner", "ManageProjectBilling"],
@@ -1321,35 +1398,91 @@ async fn notification_recharge(
                 .to_string(),
         ));
     }
-
-    let mut project = state
-        .store
-        .get_project(&project_id)
-        .await?
-        .ok_or_else(|| DomainError::NotFound("Project not found.".to_string()))?;
-    let cents = (amount * 100.0).round() as i64;
-    project.sms_or_call_balance_cents = project.sms_or_call_balance_cents.saturating_add(cents);
-    state.store.upsert_project(project.clone()).await?;
-    Ok(Json(json!({
-        "recharged": true,
-        "amount": amount,
-        "balanceInCents": project.sms_or_call_balance_cents,
-    })))
+    if !state.config.billing_enabled {
+        return Err(DomainError::BadData("Billing is not enabled".to_string()));
+    }
+    Err(DomainError::BadData(
+        RECHARGE_CANNOT_BE_PAID_MESSAGE.to_string(),
+    ))
 }
 
+/// What a recharge answers while this server cannot take its payment.
+pub const RECHARGE_CANNOT_BE_PAID_MESSAGE: &str = "This server cannot take the payment for a recharge yet, so no balance was added and nothing was charged.";
+
+/// The amount a recharge asks for, read as Node reads `amount`
+/// (`JSONFunctions.deserializeValue`): a number, a `PositiveNumber`, or text
+/// read as JavaScript's `parseInt` reads it; anything else is no amount.
+fn recharge_amount(value: &Value) -> Option<f64> {
+    match deserialize_value(value, false).ok()? {
+        WireValue::Number(number) => number.as_f64(),
+        WireValue::TaggedNumber {
+            object_type: ObjectType::PositiveNumber,
+            value,
+        } => Some(value as f64),
+        WireValue::String(text) => Some(parse_int(&text)),
+        _ => None,
+    }
+}
+
+/// JavaScript's `parseInt(text)`: the integer `text` begins with, after
+/// white space and a sign, in hexadecimal after `0x`; NaN when there is none.
+fn parse_int(text: &str) -> f64 {
+    let text = text.trim_start();
+    let (sign, text) = match text.strip_prefix('-') {
+        Some(rest) => (-1.0, rest),
+        None => (1.0, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (radix, digits) = match text.get(..2) {
+        Some("0x" | "0X") => (16, &text[2..]),
+        _ => (10, text),
+    };
+    let leading: Vec<u32> = digits.chars().map_while(|c| c.to_digit(radix)).collect();
+    if leading.is_empty() {
+        return f64::NAN;
+    }
+    sign * leading.into_iter().fold(0.0, |total, digit| {
+        total * f64::from(radix) + f64::from(digit)
+    })
+}
+
+/// A JSON value's text as Node's `toString()` of what
+/// `JSONFunctions.deserializeValue` makes of it: a string, a tagged value's
+/// own text (an `ObjectID`'s, say), or a number's digits.
+fn wire_text(value: &Value) -> Option<String> {
+    match deserialize_value(value, false).ok()? {
+        WireValue::String(text) | WireValue::TaggedString { value: text, .. } => Some(text),
+        WireValue::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// What Auto Recharge of the project's SMS and call balance would do now
+/// (Node's `AutoRechargeStateRequest.getState`): for the project's members,
+/// whatever credential they came with, and for master admins.
 async fn notification_auto_recharge_state(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_member(&props, &project_id)?;
+    assert_credentials_present(&props)?;
+    let project_id = props
+        .tenant_id
+        .clone()
+        .ok_or_else(|| DomainError::BadData("Project ID is required".to_string()))?;
+    if !is_project_member(&props, &project_id) && !props.is_master_admin {
+        return Err(DomainError::BadData(
+            "You do not have access to this project".to_string(),
+        ));
+    }
+    if !state.config.billing_enabled {
+        return Ok(Json(json!({ "state": "Off" })));
+    }
     let project = state
         .store
         .get_project(&project_id)
         .await?
-        .ok_or_else(|| DomainError::NotFound("Project not found.".to_string()))?;
+        .ok_or_else(|| DomainError::BadData("Project not found".to_string()))?;
     let normalized = match project.auto_recharge_state.as_str() {
         "Off" | "Ready" | "Failed" => project.auto_recharge_state,
         _ => "Off".to_string(),
@@ -1639,8 +1772,7 @@ async fn github_install_url(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_member(&props, &project_id)?;
+    let project_id = assert_may_start_github_connect(&state, &props)?;
     let url = state
         .github_client
         .build_install_url(&project_id, false)
@@ -1654,13 +1786,96 @@ async fn github_connect_existing_url(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_member(&props, &project_id)?;
+    let project_id = assert_may_start_github_connect(&state, &props)?;
     let url = state
         .github_client
         .build_install_url(&project_id, true)
         .await?;
     Ok(Json(json!({ "url": url })))
+}
+
+/// What refuses a GitHub connection the caller may not start (Node's
+/// `GITHUB_CONNECT_PERMISSION_MESSAGE`): one answer, whichever check failed.
+pub const GITHUB_CONNECT_PERMISSION_MESSAGE: &str =
+    "You do not have permission to add code repositories to this project.";
+
+/// Who may add a code repository (CodeRepository's `@TableAccessControl`).
+const CODE_REPOSITORY_CREATE_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "SettingsAdmin",
+    "SettingsMember",
+    "CreateCodeRepository",
+];
+
+/// What a project's plan answers when it cannot be read (Node's
+/// `CallerPlan.PLAN_UNKNOWN_MESSAGE`).
+pub const PLAN_UNKNOWN_MESSAGE: &str = "OneUptime could not confirm which plan this project is on, so nothing was changed. Please try again in a moment.";
+
+/// What a project whose subscription is unpaid is told (Node's
+/// `BillingPermissions`).
+pub const SUBSCRIPTION_UNPAID_MESSAGE: &str = "Your current subscription is in an unpaid state. Looks like your payment method failed. Please add a new payment method in Project Settings > Billing and Invoices > Invoices to pay unpaid invoices.";
+
+/// Whoever starts connecting GitHub to a project must be a member who may
+/// add code repositories to it, with a credential that may write, on a plan
+/// that has them (Node's `GitHubConnectAccess.assertMayStart`). Each
+/// refusal of who they are says the one thing; the plan says its own.
+fn assert_may_start_github_connect(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+) -> Result<String, DomainError> {
+    assert_credentials_present(props)?;
+    let project_id = props
+        .tenant_id
+        .clone()
+        .ok_or_else(|| DomainError::BadData("Project ID is required".to_string()))?;
+    assert_authenticated_project_member(props, &project_id).map_err(github_connect_refused)?;
+    assert_credential_can_write(props).map_err(github_connect_refused)?;
+    assert_on_plan(state, props, PlanType::Growth)?;
+    if !holds_any_project_permission(props, &project_id, CODE_REPOSITORY_CREATE_PERMISSIONS) {
+        return Err(github_connect_refusal());
+    }
+    Ok(project_id)
+}
+
+/// The one refusal of who is connecting GitHub, as Node says it.
+fn github_connect_refusal() -> DomainError {
+    DomainError::NotAuthorized(GITHUB_CONNECT_PERMISSION_MESSAGE.to_string())
+}
+
+/// Any refusal of who is connecting GitHub, said as the one refusal.
+fn github_connect_refused(_refusal: DomainError) -> DomainError {
+    github_connect_refusal()
+}
+
+/// A feature that needs `required` is refused a project on a lower plan
+/// (Node's `BillingPermissions.checkFeatureIsOnPlan`): while billing is on,
+/// for anybody held to a plan - a master admin is held to none - a plan that
+/// cannot be read, an unpaid subscription and a lower plan each refuse.
+fn assert_on_plan(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    required: PlanType,
+) -> Result<(), DomainError> {
+    if !state.config.billing_enabled || props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    let Some(plan) = props.current_plan else {
+        return Err(DomainError::NotAuthorized(PLAN_UNKNOWN_MESSAGE.to_string()));
+    };
+    if props.is_subscription_unpaid {
+        return Err(DomainError::PaymentRequired(
+            SUBSCRIPTION_UNPAID_MESSAGE.to_string(),
+        ));
+    }
+    if plan.satisfies(required) {
+        return Ok(());
+    }
+    Err(DomainError::PaymentRequired(format!(
+        "This feature needs the {} plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.",
+        required.as_str()
+    )))
 }
 
 async fn github_installation_choices(
