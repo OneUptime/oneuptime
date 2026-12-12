@@ -2061,7 +2061,10 @@ impl SamlSingleLogout {
         )
     }
 
-    /// Signs a SAML HTTP-Redirect message using RSA-SHA256 per SAML 2.0 Bindings §3.4.4.1.
+    /// Signs a SAML HTTP-Redirect message using RSA-SHA256 per SAML 2.0
+    /// Bindings §3.4.4.1, with `relay_state` when it is not empty, as Node's
+    /// `SamlSingleLogout.buildRedirectUrl` sends it: which RelayState to echo
+    /// is `relay_state_to_echo`'s to say.
     pub fn build_signed_redirect_url(
         endpoint: &str,
         param_name: &str,
@@ -2081,9 +2084,7 @@ impl SamlSingleLogout {
         let encoded = STANDARD.encode(deflate_raw(xml.as_bytes())?);
 
         let mut signed_query = format!("{param_name}={}", encode_uri_component(&encoded));
-        if let Some(rs) =
-            relay_state.filter(|s| !s.is_empty() && s.len() <= MAX_SAML_RELAY_STATE_LEN)
-        {
+        if let Some(rs) = relay_state.filter(|s| !s.is_empty()) {
             signed_query.push_str(&format!("&RelayState={}", encode_uri_component(rs)));
         }
         signed_query.push_str(&format!("&SigAlg={}", encode_uri_component(SIG_RSA_SHA256)));

@@ -382,6 +382,9 @@ async fn a_request_not_taken_is_answered_requester() -> TestResult {
         ),
         ("r".repeat(1024), Some("r".repeat(1024))),
         ("r".repeat(1025), None),
+        // Counted in UTF-16 code units, as JavaScript counts a string.
+        ("é".repeat(1024), Some("é".repeat(1024))),
+        ("é".repeat(1025), None),
         (String::new(), None),
     ] {
         let answer = post_form(
