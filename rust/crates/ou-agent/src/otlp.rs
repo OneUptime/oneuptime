@@ -176,12 +176,9 @@ pub fn compute_retry_delay(
             Duration::from_secs(MIN_RETRY_AFTER_SECS),
             Duration::from_secs(MAX_RETRY_AFTER_SECS),
         );
+        // `clamped >= 1s`, so the cap is at least 250 ms.
         let jitter_cap_ms = (clamped.as_millis() / 4).min(10_000) as u64;
-        let jitter_ms = if jitter_cap_ms > 0 {
-            rng.gen_range(0..=jitter_cap_ms)
-        } else {
-            0
-        };
+        let jitter_ms = rng.gen_range(0..=jitter_cap_ms);
         return (clamped + Duration::from_millis(jitter_ms))
             .min(Duration::from_secs(MAX_RETRY_AFTER_SECS));
     }
@@ -246,15 +243,16 @@ impl OtlpExporter {
         let raw_json = serde_json::to_vec(payload)?;
         let estimated = raw_json.len();
         let mut guard = self.state.lock();
-        while !guard.queue.is_empty()
-            && (guard.queue.len() >= self.config.max_queued_batches
-                || guard.queued_bytes.saturating_add(estimated) > self.config.max_queued_bytes)
+        while guard.queue.len() >= self.config.max_queued_batches
+            || guard.queued_bytes.saturating_add(estimated) > self.config.max_queued_bytes
         {
-            if let Some(oldest) = guard.queue.pop_front() {
-                guard.queued_bytes = guard.queued_bytes.saturating_sub(oldest.raw_json.len());
-                guard.dropped_batches += 1;
-                guard.dropped_records += oldest.record_count;
-            }
+            // A batch larger than the byte budget is still queued once nothing older is left.
+            let Some(oldest) = guard.queue.pop_front() else {
+                break;
+            };
+            guard.queued_bytes = guard.queued_bytes.saturating_sub(oldest.raw_json.len());
+            guard.dropped_batches += 1;
+            guard.dropped_records += oldest.record_count;
         }
         guard.queued_bytes = guard.queued_bytes.saturating_add(estimated);
         guard.queue.push_back(QueuedBatch {
@@ -393,6 +391,25 @@ impl OtlpExporter {
         }
     }
 
+    /// Records a successful export and logs its batch statistics.
+    fn note_export_ok(
+        &self,
+        signal: OtlpSignal,
+        records: u64,
+        raw_bytes: usize,
+        gzip_bytes: usize,
+        attempt: u32,
+    ) {
+        let mut guard = self.state.lock();
+        guard.last_export_ok = Some(Utc::now());
+        guard.last_export_err = None;
+        // Shorthand fields keep the event on one line: llvm-cov maps the `name = value`
+        // fields and message of a multi-line tracing macro to tracing's `log` fallback
+        // branch, so those lines would read as never executed.
+        let (message, signal) = ("exported OTLP batch", signal.path());
+        debug!(message, signal, records, raw_bytes, gzip_bytes, attempt);
+    }
+
     async fn send_raw_no_wal(
         &self,
         signal: OtlpSignal,
@@ -401,7 +418,9 @@ impl OtlpExporter {
     ) -> AgentResult<()> {
         let compressed = gzip_bytes(raw_json)?;
         let url = format!("{}{}", self.config.base_url, signal.path());
-        for attempt in 0..=self.config.max_retries {
+        // Both failure arms return once `attempt` reaches `max_retries`.
+        let mut attempt = 0u32;
+        loop {
             let mut req = self
                 .client
                 .post(&url)
@@ -416,16 +435,12 @@ impl OtlpExporter {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() {
-                        let mut guard = self.state.lock();
-                        guard.last_export_ok = Some(Utc::now());
-                        guard.last_export_err = None;
-                        debug!(
-                            signal = signal.path(),
-                            records = record_count,
-                            raw_bytes = raw_json.len(),
-                            gzip_bytes = compressed.len(),
+                        self.note_export_ok(
+                            signal,
+                            record_count,
+                            raw_json.len(),
+                            compressed.len(),
                             attempt,
-                            "exported OTLP batch"
                         );
                         return Ok(());
                     }
@@ -438,16 +453,10 @@ impl OtlpExporter {
                     let snippet: String = body.chars().take(200).collect();
 
                     if is_permanent_client_error(status) {
-                        let msg = format!(
-                            "OTLP export rejected with permanent HTTP {}: {}",
-                            status.as_u16(),
-                            snippet
-                        );
-                        error!(
-                            signal = signal.path(),
-                            status = status.as_u16(),
-                            "dropping batch on permanent 4xx"
-                        );
+                        let (signal, status) = (signal.path(), status.as_u16());
+                        let msg =
+                            format!("OTLP export rejected with permanent HTTP {status}: {snippet}");
+                        error!(signal, status, "dropping batch on permanent 4xx");
                         self.state.lock().last_export_err = Some(msg);
                         return Ok(());
                     }
@@ -490,20 +499,22 @@ impl OtlpExporter {
                     tokio::time::sleep(delay).await;
                 }
             }
+            attempt += 1;
         }
-        Err(AgentError::Http("OTLP retries exhausted".to_string()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::LogCapture;
     use axum::body::Bytes;
     use axum::http::HeaderMap;
     use axum::routing::post;
     use axum::Router;
     use flate2::read::GzDecoder;
     use serde_json::json;
+    use std::future::IntoFuture;
     use std::io::Read;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::tempdir;
@@ -575,9 +586,7 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        tokio::spawn(axum::serve(listener, app).into_future());
         Ok((format!("http://{addr}"), received))
     }
 
@@ -693,35 +702,199 @@ mod tests {
         assert!(wal_exp.wal_buffered_bytes() > 0);
 
         // Verify service_token header is sent on success
-        let seen_svc = Arc::new(Mutex::new(false));
+        let seen_svc: Arc<Mutex<Option<String>>> = Arc::default();
         let svc_c = Arc::clone(&seen_svc);
         let app = Router::new().route(
             "/otlp/v1/logs",
             post(move |headers: HeaderMap| {
                 let s = Arc::clone(&svc_c);
                 async move {
-                    if headers
+                    *s.lock() = headers
                         .get("x-oneuptime-service-token")
                         .and_then(|v| v.to_str().ok())
-                        == Some("svc-tok")
-                    {
-                        *s.lock() = true;
-                    }
+                        .map(str::to_string);
                     StatusCode::OK
                 }
             }),
         );
         let l = TcpListener::bind("127.0.0.1:0").await?;
         let addr = l.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(l, app).await;
-        });
+        tokio::spawn(axum::serve(l, app).into_future());
         let mut ok_cfg = OtlpExporterConfig::new(format!("http://{addr}"), "tok");
         ok_cfg.service_token = Some("svc-tok".to_string());
         let ok_exp = OtlpExporter::new(ok_cfg)?;
         ok_exp.export_logs(&json!({"resourceLogs": []}), 1).await?;
-        assert!(*seen_svc.lock());
+        assert_eq!(seen_svc.lock().as_deref(), Some("svc-tok"));
         assert!(ok_exp.healthy());
+        Ok(())
+    }
+
+    #[test]
+    fn wal_keys_round_trip_for_every_signal() {
+        for signal in [OtlpSignal::Logs, OtlpSignal::Metrics] {
+            assert_eq!(OtlpSignal::from_wal_key(signal.wal_key()), Some(signal));
+        }
+        assert_eq!(OtlpSignal::Logs.wal_key(), "otlp_logs");
+    }
+
+    #[test]
+    fn retry_after_delay_is_clamped_and_jittered_by_at_most_a_quarter() {
+        for _ in 0..50 {
+            let short = compute_retry_delay(
+                0,
+                Some(Duration::from_millis(10)),
+                Duration::from_millis(500),
+                Duration::from_secs(30),
+            );
+            assert!(short >= Duration::from_secs(1), "{short:?}");
+            assert!(short <= Duration::from_millis(1_250), "{short:?}");
+        }
+        let long = compute_retry_delay(
+            0,
+            Some(Duration::from_secs(3_600)),
+            Duration::from_millis(500),
+            Duration::from_secs(30),
+        );
+        assert_eq!(long, Duration::from_secs(MAX_RETRY_AFTER_SECS));
+    }
+
+    #[test]
+    fn enqueue_keeps_an_oversized_batch_once_older_batches_are_gone(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut cfg = OtlpExporterConfig::new("http://127.0.0.1:1", "tok");
+        cfg.max_queued_bytes = 8;
+        let exporter = OtlpExporter::new(cfg)?;
+
+        exporter.enqueue(OtlpSignal::Logs, &json!({"big": "payload"}), 2)?;
+        assert_eq!(exporter.queue_depth(), 1);
+        assert_eq!(exporter.dropped_counts(), DroppedCounts::default());
+
+        exporter.enqueue(OtlpSignal::Metrics, &json!({"bigger": "payload"}), 3)?;
+        assert_eq!(exporter.queue_depth(), 1);
+        assert_eq!(
+            exporter.dropped_counts(),
+            DroppedCounts {
+                batches: 1,
+                records: 2
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn new_fails_when_the_wal_dir_cannot_be_created() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let blocker = dir.path().join("file");
+        std::fs::write(&blocker, b"")?;
+        let mut cfg = OtlpExporterConfig::new("http://127.0.0.1:1", "tok");
+        cfg.wal_dir = Some(blocker.join("wal"));
+        let err = OtlpExporter::new(cfg)
+            .err()
+            .ok_or("a WAL below a regular file cannot open")?;
+        assert!(
+            err.to_string().contains("failed to open OTLP retry WAL"),
+            "{err}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn drain_wal_reports_an_unreadable_wal_dir() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let wal_dir = dir.path().join("wal");
+        let mut cfg = OtlpExporterConfig::new("http://127.0.0.1:1", "tok");
+        cfg.wal_dir = Some(wal_dir.clone());
+        let exporter = OtlpExporter::new(cfg)?;
+        std::fs::remove_dir_all(&wal_dir)?;
+        let err = exporter
+            .drain_wal()
+            .await
+            .err()
+            .ok_or("a missing WAL dir cannot be read")?;
+        assert!(err.to_string().contains("failed to read OTLP WAL"), "{err}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn drain_wal_discards_records_of_unknown_signals(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        LocalDiskWal::open(WalConfig::new(dir.path()))?.append_sync(&WalRecord {
+            table: "otlp_traces".to_string(),
+            payload: b"{}".to_vec(),
+        })?;
+        // Nothing listens on port 1: a record that was sent would fail and stay in the WAL.
+        let mut cfg = OtlpExporterConfig::new("http://127.0.0.1:1", "tok");
+        cfg.wal_dir = Some(dir.path().to_path_buf());
+        cfg.max_retries = 0;
+        let exporter = OtlpExporter::new(cfg)?;
+        assert!(exporter.wal_buffered_bytes() > 0);
+
+        exporter.drain_wal().await?;
+        assert_eq!(exporter.wal_buffered_bytes(), 0);
+        assert_eq!(exporter.last_error(), None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_batch_that_does_not_fit_the_wal_is_dropped_with_a_warning(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let logs = LogCapture::start()?;
+        let dir = tempdir()?;
+        let mut cfg = OtlpExporterConfig::new("http://127.0.0.1:1", "tok");
+        cfg.wal_dir = Some(dir.path().to_path_buf());
+        cfg.wal_max_bytes = 1;
+        cfg.max_retries = 0;
+        let exporter = OtlpExporter::new(cfg)?;
+
+        let err = exporter
+            .export_logs(&json!({"resourceLogs": []}), 1)
+            .await
+            .err()
+            .ok_or("nothing listens on port 1")?;
+        assert!(err.to_string().contains("OTLP transport error"), "{err}");
+        assert_eq!(exporter.wal_buffered_bytes(), 0);
+        let text = logs.text()?;
+        assert!(
+            text.contains("OTLP retry WAL full or unwritable; dropping batch"),
+            "{text}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn successful_export_logs_batch_statistics() -> Result<(), Box<dyn std::error::Error>> {
+        let logs = LogCapture::start()?;
+        let (base_url, received) = spawn_mock_otlp(Arc::new(AtomicUsize::new(10))).await?;
+        let exporter = OtlpExporter::new(OtlpExporterConfig::new(&base_url, "tok"))?;
+        exporter
+            .export_metrics(&json!({"resourceMetrics": []}), 3)
+            .await?;
+        assert_eq!(received.lock().len(), 1);
+        let text = logs.text()?;
+        assert!(text.contains("exported OTLP batch"), "{text}");
+        assert!(text.contains("records=3"), "{text}");
+        assert!(text.contains("attempt=0"), "{text}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn permanent_client_error_logs_an_error_and_drops_the_batch(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let logs = LogCapture::start()?;
+        let (base_url, received) = spawn_mock_otlp(Arc::new(AtomicUsize::new(100))).await?;
+        let exporter = OtlpExporter::new(OtlpExporterConfig::new(&base_url, "tok"))?;
+        exporter
+            .export_logs(&json!({"resourceLogs": []}), 1)
+            .await?;
+        assert!(received.lock().is_empty());
+        assert_eq!(
+            exporter.last_error().as_deref(),
+            Some("OTLP export rejected with permanent HTTP 400: bad schema")
+        );
+        let text = logs.text()?;
+        assert!(text.contains("dropping batch on permanent 4xx"), "{text}");
+        assert!(text.contains("status=400"), "{text}");
         Ok(())
     }
 }

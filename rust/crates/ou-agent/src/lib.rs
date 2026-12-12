@@ -60,6 +60,41 @@ pub fn build_default_registry() -> CollectorRegistry {
     registry
 }
 
+/// Helpers shared by the collector test suites.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::io;
+    use tempfile::NamedTempFile;
+    use tracing::subscriber::DefaultGuard;
+
+    /// Captures this thread's `tracing` output (DEBUG and above) until dropped, so
+    /// tests can assert on what a code path logged.
+    pub(crate) struct LogCapture {
+        _guard: DefaultGuard,
+        file: NamedTempFile,
+    }
+
+    impl LogCapture {
+        pub(crate) fn start() -> io::Result<Self> {
+            let file = NamedTempFile::new()?;
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_ansi(false)
+                .with_writer(file.reopen()?)
+                .finish();
+            Ok(Self {
+                _guard: tracing::subscriber::set_default(subscriber),
+                file,
+            })
+        }
+
+        /// Everything logged since `start`.
+        pub(crate) fn text(&self) -> io::Result<String> {
+            std::fs::read_to_string(self.file.path())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
