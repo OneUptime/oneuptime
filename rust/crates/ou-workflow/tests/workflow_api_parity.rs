@@ -235,3 +235,87 @@ async fn webhook_runs_get_the_headers_node_reads() -> TestResult {
     );
     Ok(())
 }
+
+// "request-params" is Express 4's req.query, which qs parses: a repeated name is a
+// list of its values (an object of them past qs's arrayLimit of 20), a name with no
+// value is "", '+' is a space, and a value that is no percent-encoded UTF-8 is kept
+// as it came. (qs 6.17, the one App installs; checked with qs.parse itself.)
+//
+// Microsoft Graph's validation is recognized as Node's WebhookVerification
+// recognizeMicrosoftGraph does: a body the parsers leave empty - `{}` too - and one
+// validationToken; a repeated one is a list, and no token.
+#[tokio::test]
+async fn webhook_reads_its_query_as_express_does() -> TestResult {
+    let f = fixture();
+    f.store.upsert_workflow(make_wf("wh", "webhook"));
+
+    let mut query = "a=1&a=2&b&%61x=1&c=%ZZ&d=x+y&e=caf%C3%A9&f=%E4&=z&g=1]=2".to_string();
+    for i in 0..21 {
+        query.push_str(&format!("&h={i}"));
+    }
+    let answer = send(
+        &f.app,
+        post(&format!("/workflow/trigger/sec-wh?{query}")).body(Body::from(r#"{"x":1}"#))?,
+    )
+    .await?;
+    assert_eq!(answer.status, StatusCode::OK);
+    let job = f.queue.pop_front().ok_or("no run was queued")?;
+    let mut h = Map::new();
+    for i in 0..21 {
+        h.insert(i.to_string(), Value::from(i.to_string()));
+    }
+    assert_eq!(
+        job.request.data["request-params"],
+        serde_json::json!({
+            "a": ["1", "2"], "b": "", "ax": "1", "c": "%ZZ", "d": "x y",
+            "e": "caf\u{e9}", "f": "%E4", "g=1]": "2", "h": h
+        })
+    );
+
+    // `{}` is a body the parsers leave empty: this is Graph's validation.
+    let graph = send(
+        &f.app,
+        post("/workflow/trigger/sec-wh?validationToken=Validation%3A%20OK")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))?,
+    )
+    .await?;
+    assert_eq!(graph.status, StatusCode::OK);
+    assert_eq!(
+        graph.header("content-type"),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(graph.body, Bytes::from("Validation: OK"));
+    assert!(f.queue.queued_jobs().is_empty());
+
+    // Two tokens are a list, no token: the request starts the workflow.
+    let twice = send(
+        &f.app,
+        post("/workflow/trigger/sec-wh?validationToken=a&validationToken=b").body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(twice.json()?, serde_json::json!({ "status": "Scheduled" }));
+    let job = f.queue.pop_front().ok_or("no run was queued")?;
+    assert_eq!(
+        job.request.data["request-params"]["validationToken"],
+        serde_json::json!(["a", "b"])
+    );
+    assert_eq!(job.request.data["request-body"], serde_json::json!({}));
+
+    // WebhookVerification.send answers JSON with its charset.
+    let slack = send(
+        &f.app,
+        post("/workflow/trigger/sec-wh")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"type":"url_verification","challenge":"c1"}"#,
+            ))?,
+    )
+    .await?;
+    assert_eq!(
+        slack.header("content-type"),
+        Some("application/json; charset=utf-8")
+    );
+    assert_eq!(slack.json()?, serde_json::json!({ "challenge": "c1" }));
+    Ok(())
+}

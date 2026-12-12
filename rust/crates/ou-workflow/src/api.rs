@@ -16,7 +16,7 @@ use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
 use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition};
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, RawQuery, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -843,13 +843,14 @@ pub enum WebhookHandshakeAnswer {
 }
 
 /// Recognizes all 5 webhook verification handshakes (Azure Event Grid, Slack,
-/// Microsoft Graph, Okta, and CloudEvents `OPTIONS`) with strict token/hostname validation.
+/// Microsoft Graph, Okta, and CloudEvents `OPTIONS`) with strict token/hostname validation,
+/// as Node's `WebhookVerification.recognize` does: `query` is the request's query as
+/// [`express_query`] reads it, and `body` its body as the parsers left it.
 pub fn recognize_webhook_handshake(
     method: &Method,
     headers: &HeaderMap,
-    query: &HashMap<String, String>,
+    query: &Map<String, Value>,
     body: &Value,
-    raw_body_empty: bool,
 ) -> Option<WebhookHandshakeAnswer> {
     match *method {
         Method::POST => {
@@ -892,11 +893,12 @@ pub fn recognize_webhook_handshake(
                 }
             }
 
-            // 3. Microsoft Graph ?validationToken=... with empty body
-            if raw_body_empty {
-                if let Some(token) = query.get("validationToken") {
+            // 3. Microsoft Graph ?validationToken=... with a body the parsers left empty.
+            // One value: a repeated parameter is read as a list, and is no token.
+            if is_empty_parsed_body(body) {
+                if let Some(token) = query.get("validationToken").and_then(Value::as_str) {
                     if is_text_verification_token(token) {
-                        return Some(WebhookHandshakeAnswer::Text(token.clone()));
+                        return Some(WebhookHandshakeAnswer::Text(token.to_string()));
                     }
                 }
             }
@@ -991,12 +993,98 @@ fn is_valid_hostname(s: &str) -> bool {
     })
 }
 
+/// Whether a parsed body has nothing in it, as Node's `WebhookVerification.isEmpty` asks:
+/// none, empty text, or an object without a field.
+fn is_empty_parsed_body(body: &Value) -> bool {
+    match body {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        _ => false,
+    }
+}
+
+/// qs's `arrayLimit`: a name repeated more often is an object of its values by index.
+const QS_ARRAY_LIMIT: usize = 20;
+
+/// qs's `parameterLimit`: the parameters past it are not read.
+const QS_PARAMETER_LIMIT: usize = 1000;
+
+/// A request's query as Express 4's `req.query` holds it, which qs parses (qs 6.17,
+/// `allowPrototypes: true`): a repeated name is the list of its values, or past
+/// [`QS_ARRAY_LIMIT`] an object of them by index; a name with no `=` is `""`; `+` is a
+/// space; and a part that is no percent-encoded UTF-8 is kept as it came.
+///
+/// Not ported: qs's bracket syntax (`a[b]=c`, `a[]=1`), which nests values in objects
+/// and lists. Such a name is kept as it is written.
+fn express_query(raw: Option<&str>) -> Map<String, Value> {
+    let mut query = Map::new();
+    for part in raw.unwrap_or_default().split('&').take(QS_PARAMETER_LIMIT) {
+        // qs splits at the first "]=" when there is one, else at the first "=".
+        let split_at = part.find("]=").map(|at| at + 1).or_else(|| part.find('='));
+        let (name, value) = match split_at {
+            Some(at) => (qs_decode(&part[..at]), qs_decode(&part[at + 1..])),
+            None => (qs_decode(part), String::new()),
+        };
+        if name.is_empty() || name == "__proto__" {
+            continue;
+        }
+        let combined = match query.remove(&name) {
+            None => Value::String(value),
+            Some(Value::Object(mut by_index)) => {
+                by_index.insert(by_index.len().to_string(), Value::String(value));
+                Value::Object(by_index)
+            }
+            Some(Value::Array(mut values)) => {
+                values.push(Value::String(value));
+                if values.len() > QS_ARRAY_LIMIT {
+                    let by_index = values
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, value)| (index.to_string(), value));
+                    Value::Object(by_index.collect())
+                } else {
+                    Value::Array(values)
+                }
+            }
+            Some(first) => Value::Array(vec![first, Value::String(value)]),
+        };
+        query.insert(name, combined);
+    }
+    query
+}
+
+/// qs's decoder: `+` as a space, then `decodeURIComponent`, or the text as it was when
+/// that throws (a `%` not followed by two hex digits, or bytes that are no UTF-8).
+fn qs_decode(text: &str) -> String {
+    let spaced = text.replace('+', " ");
+    let raw = spaced.as_bytes();
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut at = 0;
+    while at < raw.len() {
+        if raw[at] != b'%' {
+            bytes.push(raw[at]);
+            at += 1;
+            continue;
+        }
+        let hex = raw
+            .get(at + 1..at + 3)
+            .and_then(|pair| std::str::from_utf8(pair).ok());
+        match hex.and_then(|pair| u8::from_str_radix(pair, 16).ok()) {
+            Some(byte) => bytes.push(byte),
+            None => return spaced,
+        }
+        at += 3;
+    }
+    String::from_utf8(bytes).unwrap_or(spaced)
+}
+
 async fn handle_public_webhook_trigger(
     State(state): State<Arc<WorkflowState>>,
     Path(secretkey): Path<String>,
     method: Method,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RawQuery(raw_query): RawQuery,
     raw_body: Bytes,
 ) -> Response {
     // The route never matches an empty key, and a key of spaces is looked up as
@@ -1030,9 +1118,8 @@ async fn handle_public_webhook_trigger(
         Value::String(String::from_utf8_lossy(&raw_body).into_owned())
     };
 
-    if let Some(handshake) =
-        recognize_webhook_handshake(&method, &headers, &query, &parsed_body, raw_body_empty)
-    {
+    let query = express_query(raw_query.as_deref());
+    if let Some(handshake) = recognize_webhook_handshake(&method, &headers, &query, &parsed_body) {
         if wf.is_archived {
             return json_err(
                 StatusCode::BAD_REQUEST,
@@ -1098,7 +1185,12 @@ async fn handle_public_webhook_trigger(
 
 fn build_handshake_response(answer: WebhookHandshakeAnswer) -> Response {
     let mut resp = match answer {
-        WebhookHandshakeAnswer::Json(v) => (StatusCode::OK, Json(v)).into_response(),
+        WebhookHandshakeAnswer::Json(v) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            v.to_string(),
+        )
+            .into_response(),
         WebhookHandshakeAnswer::Text(t) => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
