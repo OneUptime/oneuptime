@@ -230,42 +230,37 @@ fn replace_line_breaks(value: &str, replacement: &str) -> String {
 pub fn escape_markdown_inline(value: &str) -> String {
     let single_line = replace_line_breaks(value, " ");
     let neutralized = neutralize_chat_control_sequences(&single_line);
-    let bytes = neutralized.as_bytes();
-    let mut out = String::new();
-    let mut pending = 0;
+    backslash_escape(&neutralized, |ch| {
+        matches!(
+            ch,
+            '\\' | '`'
+                | '*'
+                | '_'
+                | '['
+                | ']'
+                | '('
+                | ')'
+                | '#'
+                | '+'
+                | '-'
+                | '!'
+                | '|'
+                | '<'
+                | '>'
+        )
+    })
+}
 
-    for (i, &b) in bytes.iter().enumerate() {
-        if matches!(
-            b,
-            b'\\'
-                | b'`'
-                | b'*'
-                | b'_'
-                | b'['
-                | b']'
-                | b'('
-                | b')'
-                | b'#'
-                | b'+'
-                | b'-'
-                | b'!'
-                | b'|'
-                | b'<'
-                | b'>'
-        ) {
-            if out.is_empty() {
-                out.reserve(neutralized.len() + 16);
-            }
-            out.push_str(&neutralized[pending..i]);
+/// `text` with a backslash before every character `is_special` picks, as
+/// `text.replace(/[...]/g, (c) => "\\" + c)` writes it in Node.
+fn backslash_escape(text: &str, is_special: fn(char) -> bool) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    for ch in text.chars() {
+        if is_special(ch) {
             out.push('\\');
-            pending = i;
         }
+        out.push(ch);
     }
-
-    if pending == 0 {
-        return neutralized;
-    }
-    out.push_str(&neutralized[pending..]);
     out
 }
 
@@ -274,27 +269,7 @@ pub fn escape_markdown_inline(value: &str) -> String {
 /// line breaks (keeping `\n` when `keep_line_breaks` is true, else `' '`).
 pub fn escape_markdown_value(value: &str, keep_line_breaks: bool) -> String {
     let neutralized = neutralize_chat_control_sequences(value);
-    let bytes = neutralized.as_bytes();
-    let mut out = String::new();
-    let mut pending = 0;
-
-    for (i, &b) in bytes.iter().enumerate() {
-        if matches!(b, b'\\' | b'[' | b']' | b'<') {
-            if out.is_empty() {
-                out.reserve(neutralized.len() + 16);
-            }
-            out.push_str(&neutralized[pending..i]);
-            out.push('\\');
-            pending = i;
-        }
-    }
-
-    let escaped = if pending == 0 {
-        neutralized
-    } else {
-        out.push_str(&neutralized[pending..]);
-        out
-    };
+    let escaped = backslash_escape(&neutralized, |ch| matches!(ch, '\\' | '[' | ']' | '<'));
 
     if keep_line_breaks {
         replace_line_breaks(&escaped, "\n")
