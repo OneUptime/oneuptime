@@ -80,9 +80,11 @@ export interface ComponentProps<T extends GenericObject> {
   itemNotSelectableReason?: ((item: T) => string) | undefined;
 
   /*
-   * The rows scroll sideways: the Actions cell, stuck at the right edge, is
-   * ruled off from the cells passing under it (TableLayout).
+   * Cells pass under the Actions cell stuck at the right edge: it is ruled
+   * off from them (TableLayout).
    */
+  isStickyEndStuck?: boolean | undefined;
+  // The rows scroll sideways: the edge is drawn, transparent at their end.
   isOverflowing?: boolean | undefined;
   // A cell after the columns in each row, as the header draws one.
   hasEndFiller?: boolean | undefined;
@@ -334,6 +336,7 @@ const TableBody: TableBodyFunction = <T extends GenericObject>(
             return (
               <TableRow
                 isLastRow={i === props.data.length - 1}
+                isStickyEndStuck={props.isStickyEndStuck}
                 isOverflowing={props.isOverflowing}
                 hasEndFiller={props.hasEndFiller}
                 isBulkActionsEnabled={props.isBulkActionsEnabled}

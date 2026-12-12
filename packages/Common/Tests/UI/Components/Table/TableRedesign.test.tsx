@@ -31,7 +31,9 @@ import {
   TABLE_STICKY_END_HEADER_CELL_CLASS_NAME,
   TABLE_STICKY_HEADER_CELL_CLASS_NAME,
   TABLE_STUCK_END_CELL_CLASS_NAME,
+  TABLE_UNSTUCK_END_CELL_CLASS_NAME,
 } from "../../../../UI/Components/Table/TableLayout";
+import { TABLE_STICKY_END_ATTRIBUTE } from "../../../../UI/Components/Table/TableStickyEndFocus";
 import TableEmptyValue, {
   TABLE_EMPTY_VALUE_TEST_ID,
 } from "../../../../UI/Components/Table/TableEmptyValue";
@@ -371,6 +373,8 @@ describe("a table wider than its card", () => {
     const stuck: Array<string> = TABLE_STUCK_END_CELL_CLASS_NAME.split(" ");
 
     expect(headerCell("Actions")).toHaveClass(...stuck);
+    // The header's own opaque band; every body cell its row's opaque colour.
+    expect(headerCell("Actions")).toHaveClass("bg-gray-50");
 
     for (const row of bodyRows()) {
       const actionsCell: HTMLElement = row.lastElementChild as HTMLElement;
@@ -383,6 +387,82 @@ describe("a table wider than its card", () => {
         within(actionsCell).getByRole("button", { name: "View" }),
       ).toBeInTheDocument();
     }
+  });
+
+  test("drops the visible rule and shadow once no cell passes under its Actions column", () => {
+    let isScrolledToEnd: boolean = false;
+    const original: () => DOMRect = HTMLElement.prototype.getBoundingClientRect;
+    const rect: (left: number, right: number) => DOMRect = (
+      left: number,
+      right: number,
+    ): DOMRect => {
+      return {
+        left,
+        right,
+        width: right - left,
+        height: 40,
+        top: 0,
+        bottom: 40,
+        x: left,
+        y: 0,
+        toJSON: (): unknown => {
+          return {};
+        },
+      } as DOMRect;
+    };
+
+    jest
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement): DOMRect {
+        if (this.tagName === "TABLE") {
+          return { width: 1986 } as DOMRect;
+        }
+
+        if (this.getAttribute("data-testid") === "table-scroll") {
+          return { width: 1214 } as DOMRect;
+        }
+
+        if (
+          this.tagName === "TH" &&
+          this.hasAttribute(TABLE_STICKY_END_ATTRIBUTE)
+        ) {
+          return rect(1000, 1100);
+        }
+
+        if (
+          this.tagName === "TH" &&
+          this.nextElementSibling?.hasAttribute(TABLE_STICKY_END_ATTRIBUTE)
+        ) {
+          // Passing under the stuck column first; only touching it at the end.
+          return isScrolledToEnd ? rect(900, 1000) : rect(950, 1050);
+        }
+
+        return original.call(this);
+      });
+
+    renderTable();
+
+    const actions: HTMLElement = headerCell("Actions");
+    const box: HTMLElement = screen.getByTestId("table-scroll");
+
+    expect(actions).toHaveClass("border-l");
+
+    isScrolledToEnd = true;
+    fireEvent.scroll(box);
+
+    // Transparent, not absent: the rule's pixel stays, so the scroll end does not move.
+    expect(actions).toHaveClass(
+      ...TABLE_UNSTUCK_END_CELL_CLASS_NAME.split(" "),
+    );
+    for (const token of TABLE_STUCK_END_CELL_CLASS_NAME.split(" ")) {
+      if (token.includes("shadow-[")) {
+        expect(actions).not.toHaveClass(token);
+      }
+    }
+
+    expect(bodyRows()[0]!.lastElementChild).toHaveClass(
+      ...TABLE_UNSTUCK_END_CELL_CLASS_NAME.split(" "),
+    );
   });
 
   test("while its first page loads, the Actions placeholder sticks at the card's edge too, under the header's stuck cell", () => {
@@ -477,15 +557,30 @@ describe("the rows", () => {
     expect(cells[cells.length - 1]).toHaveClass("pr-6");
   });
 
-  test("a ticked row keeps its light wash", () => {
+  test("a ticked row keeps its light wash, which its stuck Actions cell inherits", () => {
     renderTable({ withBulkActions: true, selected: [ROWS[1]!] });
 
     const rows: Array<HTMLElement> = bodyRows();
 
     expect(rows[1]!.className).toBe(TABLE_SELECTED_ROW_CLASS_NAME);
     expect(rows[1]).toHaveAttribute("data-selected", "true");
+    expect(rows[1]!.lastElementChild).toHaveClass("bg-inherit");
     expect(rows[0]!.className).toBe(TABLE_ROW_CLASS_NAME);
     expect(rows[0]).not.toHaveAttribute("data-selected");
+    expect(rows[0]!.lastElementChild).toHaveClass("bg-inherit");
+  });
+
+  test("a row's own background - a stripe a page gives it - is the one its stuck Actions cell inherits", () => {
+    renderTable({
+      getRowProps: (row: Row): React.HTMLAttributes<HTMLElement> => {
+        return { className: row._id === "1" ? "bg-gray-50" : "" };
+      },
+    });
+
+    const row: HTMLElement = bodyRows()[0]!;
+
+    expect(row).toHaveClass("bg-gray-50");
+    expect(row.lastElementChild).toHaveClass("bg-inherit");
   });
 
   test("a row that opens its record takes the pointer's hand; its page's own classes stay", () => {

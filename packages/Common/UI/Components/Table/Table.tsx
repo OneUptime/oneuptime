@@ -62,7 +62,10 @@ import useTableScrollState, {
   TableScrollStateHold,
   isTableOverflowing,
 } from "./useTableScrollState";
-import { revealFromStickyEnd } from "./TableStickyEndFocus";
+import {
+  isStickyEndOverContent,
+  revealFromStickyEnd,
+} from "./TableStickyEndFocus";
 import { DrawnTableColumns, getDrawnTableColumns } from "./FoldedColumns";
 import {
   TABLE_NARROW_BELOW_WIDTH_IN_PX,
@@ -936,6 +939,85 @@ const Table: TableFunction = <T extends GenericObject>(
     onCannotFit: onCannotFit,
   });
 
+  /*
+   * Whether another column is under the stuck Actions column right now.
+   * At the sideways scroll's end the column is only where its own cell is:
+   * nothing passes under it, so it draws no edge rule or shadow. Read off
+   * the header cells, whose widths every row shares (TableStickyEndFocus).
+   */
+  const [hasStickyEndOverlap, setHasStickyEndOverlap] =
+    useState<boolean>(false);
+
+  useLayoutEffect(() => {
+    const box: HTMLDivElement | null = scrollBoxRef.current;
+    const table: HTMLTableElement | null = tableElementRef.current;
+
+    if (!box || !table || !scrollState.isOverflowing) {
+      setHasStickyEndOverlap(false);
+      return undefined;
+    }
+
+    const measureOverlap: () => void = (): void => {
+      setHasStickyEndOverlap(isStickyEndOverContent(table));
+    };
+
+    measureOverlap();
+    box.addEventListener("scroll", measureOverlap, { passive: true });
+
+    /*
+     * A column resized or folded can put content back under the column with
+     * no scroll of its own. Measured on the next frame, as the table's own
+     * widths are (useTableScrollState).
+     */
+    let frame: number | null = null;
+    const measureOverlapNextFrame: () => void = (): void => {
+      if (frame !== null) {
+        window.cancelAnimationFrame(frame);
+      }
+
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        measureOverlap();
+      });
+    };
+
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measureOverlapNextFrame);
+
+      return () => {
+        box.removeEventListener("scroll", measureOverlap);
+        window.removeEventListener("resize", measureOverlapNextFrame);
+
+        if (frame !== null) {
+          window.cancelAnimationFrame(frame);
+        }
+      };
+    }
+
+    const observer: ResizeObserver = new ResizeObserver(
+      measureOverlapNextFrame,
+    );
+    observer.observe(box);
+    observer.observe(table);
+
+    return () => {
+      box.removeEventListener("scroll", measureOverlap);
+      observer.disconnect();
+
+      if (frame !== null) {
+        window.cancelAnimationFrame(frame);
+      }
+    };
+  }, [
+    scrollState.isOverflowing,
+    isDrawnAsCards,
+    props.data,
+    drawnColumns.length,
+  ]);
+
+  const isStickyEndStuck: boolean =
+    scrollState.isOverflowing && hasStickyEndOverlap;
+
   const onColumnResizeStart: (
     columnId: string,
     headerCell: HTMLTableCellElement,
@@ -1447,6 +1529,7 @@ const Table: TableFunction = <T extends GenericObject>(
           itemsOnPage={props.itemsOnPage}
           isMobile={isDrawnAsCards}
           isPhone={isPhone}
+          isStickyEndStuck={isStickyEndStuck}
           isOverflowing={scrollState.isOverflowing}
           hasEndFiller={hasEndFiller}
         />
@@ -1488,6 +1571,7 @@ const Table: TableFunction = <T extends GenericObject>(
         dragDisabledReason={props.dragDisabledReason}
         dragColumnWidths={dragColumnWidths}
         isBulkActionsEnabled={isBulkActionsEnabled}
+        isStickyEndStuck={isStickyEndStuck}
         isOverflowing={scrollState.isOverflowing}
         hasEndFiller={hasEndFiller}
         onItemSelected={(
@@ -2039,6 +2123,7 @@ const Table: TableFunction = <T extends GenericObject>(
                   sortOrder={props.sortOrder}
                   isBulkActionsEnabled={isBulkActionsEnabled}
                   isSticky={scrollState.canStickHeader}
+                  isStickyEndStuck={isStickyEndStuck}
                   isOverflowing={scrollState.isOverflowing}
                   columnResize={
                     isColumnResizeOn
