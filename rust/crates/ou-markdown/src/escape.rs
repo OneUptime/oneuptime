@@ -2032,53 +2032,47 @@ fn find_diagram_info_strings(source: &str, lines: &[(usize, usize)]) -> Vec<Diag
     infos
 }
 
+/// How much of `line` Node's `REFERENCE_DEFINITION_PREFIX_PATTERN`
+/// (`/^(?:[ \t>*+\-.)0-9\uFEFF]|\[[^\]\n]\][ \t]*|\[\^[^\]\n]*\]:)*/`,
+/// `UntrustedMarkdown.ts`) takes: what may come before a link reference
+/// definition's `[` on its line.
 fn reference_definition_prefix_len(line: &str) -> usize {
     let mut rest = line;
-    let mut consumed = 0usize;
-    while !rest.is_empty() {
-        if let Some(after_bom) = rest.strip_prefix('\u{FEFF}') {
-            consumed += '\u{FEFF}'.len_utf8();
-            rest = after_bom;
-            continue;
-        }
-        let b = rest.as_bytes()[0];
-        if matches!(
-            b,
-            b' ' | b'\t' | b'>' | b'*' | b'+' | b'-' | b'.' | b')' | b'0'..=b'9'
-        ) {
-            consumed += 1;
-            rest = &rest[1..];
-            continue;
-        }
-        if b == b'[' {
-            // Task list box: `[x] ` or `[ ]`
-            let mut chs = rest[1..].chars();
-            if let (Some(inner), Some(']')) = (chs.next(), chs.next()) {
-                if inner != ']' && inner != '\n' {
-                    let mut step = 1 + inner.len_utf8() + 1;
-                    while matches!(rest.as_bytes().get(step), Some(b' ' | b'\t')) {
-                        step += 1;
-                    }
-                    consumed += step;
-                    rest = &rest[step..];
-                    continue;
-                }
-            }
-            // Footnote label: `[^...]:`
-            if rest.starts_with("[^") {
-                if let Some(close) = rest[2..].find("]:") {
-                    if !rest[2..2 + close].contains([']', '\n']) {
-                        let step = 2 + close + 2;
-                        consumed += step;
-                        rest = &rest[step..];
-                        continue;
-                    }
-                }
-            }
-        }
-        break;
+    while let Some(step) = reference_definition_prefix_step(rest) {
+        rest = &rest[step..];
     }
-    consumed
+    line.len() - rest.len()
+}
+
+/// The length of one repetition of `REFERENCE_DEFINITION_PREFIX_PATTERN`'s
+/// group at the start of `rest`, its alternatives tried in order.
+fn reference_definition_prefix_step(rest: &str) -> Option<usize> {
+    let mut chars = rest.chars();
+    match chars.next()? {
+        ch @ (' ' | '\t' | '>' | '*' | '+' | '-' | '.' | ')' | '0'..='9' | '\u{FEFF}') => {
+            Some(ch.len_utf8())
+        }
+        '[' => {
+            // A task list item's box. JavaScript reads [^\]\n] as one UTF-16
+            // code unit, so a box never holds a character beyond the Basic
+            // Multilingual Plane.
+            if let (Some(inner), Some(']')) = (chars.next(), chars.next()) {
+                if inner != ']' && inner.len_utf16() == 1 {
+                    let boxed = 1 + inner.len_utf8() + 1;
+                    let spaces = rest[boxed..]
+                        .bytes()
+                        .take_while(|&b| b == b' ' || b == b'\t')
+                        .count();
+                    return Some(boxed + spaces);
+                }
+            }
+            // A footnote definition's label: no "]" before its "]:".
+            let label = rest.strip_prefix("[^")?;
+            let close = label.find(']')?;
+            label[close..].starts_with("]:").then_some(2 + close + 2)
+        }
+        _ => None,
+    }
 }
 
 fn has_possible_reference_definition(

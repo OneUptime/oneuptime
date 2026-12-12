@@ -286,3 +286,12 @@ fn a_character_across_the_address_scan_limit_is_read_whole() {
     let address = format!("{}😀)", "a".repeat(2047));
     assert_eq!(neutralized(&format!("![]({address}")), image("", &address));
 }
+
+#[test]
+fn a_task_box_holds_one_utf16_code_unit() {
+    // REFERENCE_DEFINITION_PREFIX_PATTERN's [^\]\n] is one code unit to
+    // JavaScript: after "[😀] " a "[a]:" defines nothing, so "![a]" with no
+    // "](" or "][" after it completes no image.
+    assert_eq!(neutralized("[😀] [a]: x\n\n![a]"), "[😀] [a]: x\n\n![a]");
+    assert_eq!(neutralized("[é] [a]: x\n\n![a]"), "[é] [a]: x\n\n\\![a]");
+}
