@@ -2,7 +2,7 @@
 //! models (out of 707 Postgres tables in `ou-schema-ir::pg_tables()`).
 
 use crate::auth::{authenticate_request, extract_request_id, AuthRequestInput, AuthResolver};
-use crate::js::{js_parse_int, js_string};
+use crate::js::{is_safe_integer, js_number, js_parse_int, js_string};
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -478,30 +478,33 @@ fn parse_bool_param(qp: &HashMap<String, String>, body: &Map<String, Value>, key
     }
 }
 
+/// What `BaseAPI.getCountUpTo` refuses a `countUpTo` that is not a whole number of at least 1 with.
+const COUNT_UP_TO_MESSAGE: &str = "The list's countUpTo must be a whole number of at least 1. Send one, such as 10000, or leave it out to count every record.";
+
+/// `BaseAPI.getCountUpTo`: the query string's `countUpTo` when it is there, else the body's;
+/// none when it is `null` or empty; else `Number(...)` of it, which must be a safe integer of
+/// at least 1 (`"1e3"`, `"0x10"` and `12.0` are; `"   "` is `0`, and is not).
 fn parse_count_up_to(
     qp: &HashMap<String, String>,
     body: &Map<String, Value>,
 ) -> Result<Option<u64>, DbError> {
-    let raw: Option<Value> = qp
-        .get("countUpTo")
-        .map(|s| Value::String(s.clone()))
-        .or_else(|| body.get("countUpTo").cloned());
-    let Some(val) = raw else {
-        return Ok(None);
+    let value = match qp.get("countUpTo") {
+        Some(query) => Value::String(query.clone()),
+        None => match body.get("countUpTo") {
+            Some(value) => value.clone(),
+            None => return Ok(None),
+        },
     };
-    if val.is_null() || val.as_str().is_some_and(|s| s.trim().is_empty()) {
-        return Ok(None);
-    }
-    let parsed = match &val {
-        Value::Number(n) => n.as_i64(),
-        Value::String(s) => s.trim().parse::<i64>().ok(),
-        _ => None,
+    let number = match &value {
+        Value::Null => return Ok(None),
+        Value::String(text) if text.is_empty() => return Ok(None),
+        Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+        other => js_number(&js_string(other)),
     };
-    match parsed {
-        Some(n) if n >= 1 => Ok(Some(n as u64)),
-        _ => Err(DbError::BadData(
-            "The list's countUpTo must be a whole number of at least 1.".to_string(),
-        )),
+    if is_safe_integer(number) && number >= 1.0 {
+        Ok(Some(number as u64))
+    } else {
+        Err(DbError::BadData(COUNT_UP_TO_MESSAGE.to_string()))
     }
 }
 
@@ -2127,6 +2130,119 @@ mod tests {
             let (status, answer) = post_json(app, uri, &headers, body.clone()).await?;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {body}");
             assert_eq!(answer["message"], json!(message), "{uri} {body}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_list_reads_count_up_to_as_base_api_does() -> Result<(), Box<dyn std::error::Error>> {
+        let (test_app, headers) = app_with_incidents(&["one", "two", "three", "four"]).await?;
+        let app = &test_app.app;
+
+        // `Number(...)` of the value: a whole number of at least 1 caps the count (never below
+        // skip + limit), and says so.
+        for (uri, body, count, capped) in [
+            (
+                "/api/incident/get-list?countUpTo=2&limit=1",
+                json!({}),
+                2,
+                true,
+            ),
+            (
+                "/api/incident/get-list?countUpTo=%202%20&limit=1",
+                json!({}),
+                2,
+                true,
+            ),
+            (
+                "/api/incident/get-list?countUpTo=2e0&limit=1",
+                json!({}),
+                2,
+                true,
+            ),
+            (
+                "/api/incident/get-list?countUpTo=0x2&limit=1",
+                json!({}),
+                2,
+                true,
+            ),
+            (
+                "/api/incident/get-list?limit=1",
+                json!({"countUpTo": 2.0}),
+                2,
+                true,
+            ),
+            (
+                "/api/incident/get-list?limit=1",
+                json!({"countUpTo": "2"}),
+                2,
+                true,
+            ),
+            (
+                "/api/incident/get-list?limit=1",
+                json!({"countUpTo": [2]}),
+                2,
+                true,
+            ),
+            (
+                "/api/incident/get-list?countUpTo=2&limit=3",
+                json!({}),
+                3,
+                true,
+            ),
+            ("/api/incident/get-list?countUpTo=10", json!({}), 4, false),
+            // None at all: null, empty, or not sent.
+            (
+                "/api/incident/get-list?countUpTo=",
+                json!({"countUpTo": 2}),
+                4,
+                false,
+            ),
+            (
+                "/api/incident/get-list?limit=1",
+                json!({"countUpTo": null}),
+                4,
+                false,
+            ),
+            (
+                "/api/incident/get-list?limit=1",
+                json!({"countUpTo": ""}),
+                4,
+                false,
+            ),
+            ("/api/incident/get-list?limit=1", json!({}), 4, false),
+        ] {
+            let (status, answer) = post_json(app, uri, &headers, body.clone()).await?;
+            assert_eq!(status, StatusCode::OK, "{uri} {body}");
+            assert_eq!(answer["count"], json!(count), "{uri} {body}");
+            assert_eq!(
+                answer.get("isCountCapped").is_some(),
+                capped,
+                "{uri} {body}"
+            );
+        }
+
+        for (uri, body) in [
+            ("/api/incident/get-list?countUpTo=0", json!({})),
+            ("/api/incident/get-list?countUpTo=%20%20", json!({})),
+            ("/api/incident/get-list?countUpTo=1.5", json!({})),
+            ("/api/incident/get-list?countUpTo=abc", json!({})),
+            ("/api/incident/get-list?countUpTo=Infinity", json!({})),
+            ("/api/incident/get-list", json!({"countUpTo": true})),
+            (
+                "/api/incident/get-list",
+                json!({"countUpTo": 9_007_199_254_740_992_u64}),
+            ),
+            ("/api/incident/get-list", json!({"countUpTo": {"value": 2}})),
+        ] {
+            let (status, answer) = post_json(app, uri, &headers, body.clone()).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {body}");
+            assert_eq!(
+                answer["message"],
+                json!(COUNT_UP_TO_MESSAGE),
+                "{uri} {body}"
+            );
+            assert!(COUNT_UP_TO_MESSAGE.ends_with("or leave it out to count every record."));
         }
         Ok(())
     }
