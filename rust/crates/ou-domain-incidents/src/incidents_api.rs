@@ -459,10 +459,15 @@ async fn generate_incident_note_from_ai(
         ));
     }
 
-    let note_type = body_map
-        .get("noteType")
-        .and_then(Value::as_str)
-        .unwrap_or("internal");
+    // `(noteType as string) || "internal"`: every value JavaScript counts as false means
+    // no type was sent, and any other value that is not text is no valid type.
+    let note_type = match body_map.get("noteType") {
+        None | Some(Value::Null | Value::Bool(false)) => "internal",
+        Some(Value::Number(n)) if n.as_f64() == Some(0.0) => "internal",
+        Some(Value::String(s)) if s.is_empty() => "internal",
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => "",
+    };
     if note_type != "public" && note_type != "internal" {
         return Err(DomainError::BadData(
             "Note type must be 'public' or 'internal'".to_string(),

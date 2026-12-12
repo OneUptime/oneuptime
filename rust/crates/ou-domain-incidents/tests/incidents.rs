@@ -10,8 +10,8 @@ use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::state::{
-    AlertRecord, EpisodeKind, EpisodeRecord, IncidentRecord, IncidentsDomainState,
-    IncidentsStore, InMemoryIncidentsStore, PrivacyScope, ProjectRecord,
+    AlertRecord, EpisodeKind, EpisodeRecord, InMemoryIncidentsStore, IncidentRecord,
+    IncidentsDomainState, IncidentsStore, PrivacyScope, ProjectRecord,
 };
 use serde_json::{json, Value};
 use std::error::Error;
@@ -140,7 +140,6 @@ impl Caller {
         self.without(HEADER_PROJECT_ID)
             .with(HEADER_PROJECT_ID, project_id)
     }
-
 }
 
 #[derive(Debug)]
@@ -167,7 +166,9 @@ impl World {
         let (state, store, _oncall, _dispatcher, _transcripts, clock) =
             IncidentsDomainState::in_memory(auth.clone(), "test-encryption-secret");
         clock.set(t0());
-        store.upsert_project(ProjectRecord::new(PROJ, "Acme")).await?;
+        store
+            .upsert_project(ProjectRecord::new(PROJ, "Acme"))
+            .await?;
         store
             .upsert_project(ProjectRecord::new(OTHER_PROJ, "Other"))
             .await?;
@@ -224,8 +225,6 @@ impl World {
         self.sign_in(OWNER, OWNER_PERMS)
     }
 
-
-
     /// Sends a request; answers its status, headers and body bytes.
     async fn send(
         &self,
@@ -276,17 +275,23 @@ impl World {
     ) -> Result<(StatusCode, Value), Box<dyn Error>> {
         self.call(Method::POST, uri, who, Some(body)).await
     }
-
 }
 
 fn allow(permissions: &[&str]) -> Vec<UserPermission> {
-    permissions.iter().map(|p| UserPermission::allow(*p)).collect()
+    permissions
+        .iter()
+        .map(|p| UserPermission::allow(*p))
+        .collect()
 }
 
 /// Asserts a refusal: its status and the message Node sends with it.
 fn assert_refused(answer: &(StatusCode, Value), status: StatusCode, message: &str) {
     assert_eq!(answer.0, status, "unexpected answer {}", answer.1);
-    assert_eq!(answer.1["message"], message, "unexpected answer {}", answer.1);
+    assert_eq!(
+        answer.1["message"], message,
+        "unexpected answer {}",
+        answer.1
+    );
 }
 
 // ============================================================================
@@ -330,5 +335,59 @@ async fn ai_drafts_refuse_a_project_without_ai_with_bad_data() -> TestResult {
         )
         .await?;
     assert_refused(&answer, StatusCode::BAD_REQUEST, "Project not found.");
+    Ok(())
+}
+
+/// `IncidentAPI.generateNoteFromAI` reads `noteType` as `(value as string) || "internal"`:
+/// every value JavaScript counts as false asks for an internal note, and any other value
+/// that is not "public" or "internal" (`true`, a number, an object) is refused.
+#[tokio::test]
+async fn generated_incident_notes_read_the_note_type_as_javascript_does() -> TestResult {
+    let w = World::new().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    let owner = w.owner()?;
+    let uri = format!("/incident/generate-note-from-ai/{INC_1}");
+
+    for missing in [
+        json!({}),
+        json!({ "noteType": null }),
+        json!({ "noteType": false }),
+        json!({ "noteType": 0 }),
+        json!({ "noteType": "" }),
+    ] {
+        let (status, body) = w.post(&uri, &owner, missing).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["note"],
+            "AI internal note (Default) for Checkout is down."
+        );
+    }
+
+    let (status, body) = w
+        .post(
+            &uri,
+            &owner,
+            json!({ "noteType": "public", "template": "Customer update" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["note"],
+        "AI public note (Customer update) for Checkout is down."
+    );
+
+    for invalid in [
+        json!({ "noteType": true }),
+        json!({ "noteType": 1 }),
+        json!({ "noteType": { "type": "public" } }),
+        json!({ "noteType": "Public" }),
+    ] {
+        let answer = w.post(&uri, &owner, invalid).await?;
+        assert_refused(
+            &answer,
+            StatusCode::BAD_REQUEST,
+            "Note type must be 'public' or 'internal'",
+        );
+    }
     Ok(())
 }
