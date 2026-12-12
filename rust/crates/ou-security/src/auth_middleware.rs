@@ -56,6 +56,62 @@ const MAX_WEBHOOK_VERIFY_BODY_BYTES: usize = 50 * 1024 * 1024;
 const MULTI_TENANT_QUERY_HEADER: &str = "is-multi-tenant-query";
 const API_KEY_HEADER: &str = "apikey";
 
+/// Whether one `name=value` pair of a query string names the cluster key, as
+/// `namesClusterKey` (`ClusterKeyAuthorization.ts`) judges the top-level name `qs`
+/// gives it: lower-cased, without `-`, `_` and JavaScript's `\s` characters.
+fn query_name_names_cluster_key(pair: &str) -> bool {
+    let pair = pair
+        .replace("%5B", "[")
+        .replace("%5b", "[")
+        .replace("%5D", "]")
+        .replace("%5d", "]");
+    let raw_name = match pair.find("]=") {
+        Some(at) => &pair[..=at],
+        None => pair.split('=').next().unwrap_or_default(),
+    };
+    let decoded = percent_decode_str(&raw_name.replace('+', " "))
+        .decode_utf8_lossy()
+        .into_owned();
+    let normalized: String = top_level_query_name(&decoded)
+        .to_lowercase()
+        .chars()
+        .filter(|&c| !matches!(c, '-' | '_') && !is_javascript_space(c))
+        .collect();
+    normalized == CLUSTER_KEY_HEADER || normalized == format!("x{CLUSTER_KEY_HEADER}")
+}
+
+/// The top-level key `qs` makes of a decoded name: what comes before its first
+/// `[`, or, for a name that opens with a bracket group, what that group holds.
+fn top_level_query_name(name: &str) -> &str {
+    match name.find('[') {
+        Some(0) => first_bracket_group(name).unwrap_or(name),
+        Some(at) => &name[..at],
+        None => name,
+    }
+}
+
+/// What the balanced bracket group `name` opens with holds, or `None` when it is
+/// never closed.
+fn first_bracket_group(name: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    for (at, c) in name.char_indices() {
+        depth = match c {
+            '[' => depth + 1,
+            ']' => depth - 1,
+            _ => depth,
+        };
+        if depth == 0 {
+            return Some(&name[1..at]);
+        }
+    }
+    None
+}
+
+/// JavaScript's `\s`: Unicode's spaces and line breaks and the byte-order mark.
+fn is_javascript_space(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
+}
+
 /// Infallible RFC 2104 HMAC-SHA256 helper (accepts keys of any length).
 fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut block = [0u8; 64];
@@ -178,24 +234,16 @@ impl ClusterKeyAuthorization {
 
     /// Returns `true` if the URI query string carries a parameter naming the cluster key
     /// (any case, ignoring `-`, `_`, and whitespace separators).
+    ///
+    /// A name is read as Express's query parser (`qs`) reads it, so that every name
+    /// `carriesClusterKeyInUrl` refuses is refused here too: `+` is a space, `%5B`
+    /// and `%5D` are brackets, and `clusterkey[x]` or `[clusterkey]` name
+    /// `clusterkey`. Unlike `qs`, every parameter is read, not only the first 1000.
+    /// Node also refuses a route's path parameter named for the key; no Rust route
+    /// has one.
     pub fn carries_cluster_key_in_url(uri: &Uri) -> bool {
-        let Some(query) = uri.query() else {
-            return false;
-        };
-        let prefixed = format!("x{CLUSTER_KEY_HEADER}");
-        for pair in query.split('&') {
-            let raw_name = pair.split('=').next().unwrap_or("");
-            let decoded = percent_decode_str(raw_name).decode_utf8_lossy();
-            let normalized: String = decoded
-                .chars()
-                .filter(|c| !matches!(c, '-' | '_') && !c.is_whitespace())
-                .map(|c| c.to_ascii_lowercase())
-                .collect();
-            if normalized == CLUSTER_KEY_HEADER || normalized == prefixed {
-                return true;
-            }
-        }
-        false
+        uri.query()
+            .is_some_and(|query| query.split('&').any(query_name_names_cluster_key))
     }
 
     /// Reads the cluster key from request headers only (`CLUSTER_KEY_HEADER` or

@@ -181,3 +181,47 @@ async fn an_empty_cluster_key_header_is_no_key_and_the_prefixed_one_is_read() ->
     );
     Ok(())
 }
+
+/// `carriesClusterKeyInUrl` reads the names Express's query parser (`qs`, which
+/// Express 4 uses by default) gives a query string, and normalizes them with
+/// `toLowerCase` and `/[-_\s]/g`. Each case below was read with qs 6.17.
+#[test]
+fn a_cluster_key_in_the_url_is_found_under_every_name_express_reads() -> TestResult {
+    let carries = |query: &str| -> Result<bool, Box<dyn std::error::Error>> {
+        let uri: axum::http::Uri = format!("/internal?{query}").parse()?;
+        Ok(ClusterKeyAuthorization::carries_cluster_key_in_url(&uri))
+    };
+    for named in [
+        "clusterkey=1",
+        "X-Cluster-Key=1",
+        "cluster+key=1",
+        "cluster%20key=1",
+        "clusterkey[x]=1",
+        "clusterkey[a=b]=1",
+        "clusterkey[=1",
+        "clusterkey%5Bx%5D=1",
+        "clusterkey%5bx%5d=1",
+        "[clusterkey]=1",
+        "%5Bclusterkey%5D=1",
+        "[cluster-key][x]=1",
+        "x%2Dcluster%5Fkey=1",
+        "CLUSTER%E2%84%AAEY=1",
+        "cluster%EF%BB%BFkey=1",
+        "a=1&clusterkey",
+    ] {
+        assert!(carries(named)?, "{named}");
+    }
+    for unnamed in [
+        "a=1&b=2",
+        "a[clusterkey]=1",
+        "[[clusterkey]]=1",
+        "clusterkey]=1",
+        "[clusterkey=1",
+        "clusterkey.x=1",
+        "cluster%C2%85key=1",
+        "keycluster=1",
+    ] {
+        assert!(!carries(unnamed)?, "{unnamed}");
+    }
+    Ok(())
+}
