@@ -452,11 +452,7 @@ async fn handle_channel_verify(
         .upsert_notification_channel(channel.clone())
         .await?;
 
-    Ok(Json(json!({
-        "verified": true,
-        "itemId": channel.id,
-        "projectId": channel.project_id,
-    })))
+    Ok(Json(json!({})))
 }
 
 /// The submitted code as Node reads it (`req.body.code.toString()` after a
@@ -511,12 +507,9 @@ async fn handle_channel_resend(
     let channel = load_owned_member_channel(&state, kind, &item_id, &caller_id).await?;
     let (updated, _code) = issue_channel_verification_code(&state, channel).await?;
 
-    Ok(Json(json!({
-        "sent": true,
-        "itemId": updated.id,
-        "expiresAtMs": updated.verification_code_expires_at_ms,
-        "resendCooldownSeconds": state.config.verification_resend_cooldown_seconds,
-    })))
+    // Where the new code stands, so the dialog shows its times and the next
+    // cooldown without asking again (Node's ChannelVerificationResendRoute).
+    Ok(Json(verification_status_json(&state, &updated)))
 }
 
 async fn handle_channel_status(
@@ -539,33 +532,58 @@ async fn handle_channel_status(
     let item_id = parse_uuid(item_id_raw, CHANNEL_NOT_FOUND_MESSAGE)?;
     let channel = load_owned_member_channel(&state, kind, &item_id, &caller_id).await?;
 
-    let now_ms = state.now_ms();
-    let state_label = if channel.is_verified {
-        "Verified"
-    } else if channel.last_send_error.is_some() {
-        "SendFailed"
-    } else if channel.verification_code_digest.is_none()
-        || channel.verification_failed_attempts >= state.config.verification_max_attempts
-    {
-        "NotSent"
-    } else if channel
-        .verification_code_expires_at_ms
-        .is_none_or(|exp| now_ms >= exp)
-    {
-        "Expired"
-    } else {
-        "Sent"
-    };
+    Ok(Json(verification_status_json(&state, &channel)))
+}
 
-    Ok(Json(json!({
-        "itemId": channel.id,
-        "state": state_label,
-        "isVerified": channel.is_verified,
-        "failedAttempts": channel.verification_failed_attempts,
-        "maxAttempts": state.config.verification_max_attempts,
-        "sentAtMs": channel.verification_code_sent_at_ms,
-        "expiresAtMs": channel.verification_code_expires_at_ms,
-    })))
+/// Where a row's code stands, in the shape the dashboard's verify dialog
+/// reads (Node's `ChannelVerification.getStatus` written out by
+/// `VerificationCodeStatusJSON.toJSON`): whether a code is waiting and until
+/// when, and how long before another may be sent. A code whose attempts are
+/// spent is no code at all. `cannotSendReason` is always null: the project
+/// send settings it reads are not ported.
+fn verification_status_json(state: &CoreDomainState, channel: &NotificationChannelRecord) -> Value {
+    if channel.is_verified {
+        return json!({
+            "isVerified": true,
+            "codeState": "none",
+            "codeSentAt": null,
+            "codeExpiresAt": null,
+            "resendAvailableInSeconds": 0,
+            "cannotSendReason": null,
+        });
+    }
+    let now_ms = state.now_ms();
+    let code_state = match channel.verification_code_expires_at_ms {
+        Some(expires_at)
+            if channel.verification_failed_attempts < state.config.verification_max_attempts =>
+        {
+            if now_ms >= expires_at {
+                "expired"
+            } else {
+                "active"
+            }
+        }
+        _ => "none",
+    };
+    let has_code = code_state != "none";
+    json!({
+        "isVerified": false,
+        "codeState": code_state,
+        "codeSentAt": channel.verification_code_sent_at_ms.filter(|_| has_code).and_then(iso_millis),
+        "codeExpiresAt": channel.verification_code_expires_at_ms.filter(|_| has_code).and_then(iso_millis),
+        "resendAvailableInSeconds": resend_retry_after_seconds(
+            channel.verification_code_sent_at_ms,
+            now_ms,
+            state.config.verification_resend_cooldown_seconds,
+        ),
+        "cannotSendReason": null,
+    })
+}
+
+/// A millisecond timestamp as JavaScript's `Date.toISOString()` writes it.
+fn iso_millis(ms: i64) -> Option<String> {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
 // ============================================================================

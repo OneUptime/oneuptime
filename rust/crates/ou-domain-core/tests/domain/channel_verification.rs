@@ -622,3 +622,162 @@ async fn a_resend_for_a_verified_row_says_so_in_the_channels_words() -> TestResu
     }
     Ok(())
 }
+
+async fn status(fx: &Fixture, kind: VerificationChannelKind, id: &str) -> Res<Reply> {
+    fx.post(&format!("{}/verification-status", api(kind)))
+        .as_owner()
+        .json(json!({ "itemId": id }))
+        .send()
+        .await
+}
+
+/// The verify dialog reads Node's VerificationCodeStatus: whether a code is
+/// waiting (`active`), ran out (`expired`) or there is none, its times as
+/// ISO 8601 strings, and when another may be sent.
+#[tokio::test]
+async fn the_status_says_where_the_code_stands_in_the_shape_the_dialog_reads() -> TestResult {
+    for kind in KINDS {
+        let fx = Fixture::new()?;
+        fx.store
+            .insert_notification_channel(channel(kind, ROW, OWNER));
+        fx.store
+            .insert_notification_channel(live_row(&fx, kind, OTHER_ROW, OWNER, CODE));
+
+        let reply = status(&fx, kind, ROW).await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({
+                "isVerified": false,
+                "codeState": "none",
+                "codeSentAt": null,
+                "codeExpiresAt": null,
+                "resendAvailableInSeconds": 0,
+                "cannotSendReason": null,
+            }),
+            "{kind:?}"
+        );
+
+        fx.advance_ms(20_000);
+        assert_eq!(
+            status(&fx, kind, OTHER_ROW).await?.json,
+            json!({
+                "isVerified": false,
+                "codeState": "active",
+                "codeSentAt": "2026-01-01T00:00:00.000Z",
+                "codeExpiresAt": "2026-01-01T00:15:00.000Z",
+                "resendAvailableInSeconds": 40,
+                "cannotSendReason": null,
+            })
+        );
+
+        fx.advance_ms(15 * 60_000 - 20_000);
+        assert_eq!(
+            status(&fx, kind, OTHER_ROW).await?.json,
+            json!({
+                "isVerified": false,
+                "codeState": "expired",
+                "codeSentAt": "2026-01-01T00:00:00.000Z",
+                "codeExpiresAt": "2026-01-01T00:15:00.000Z",
+                "resendAvailableInSeconds": 0,
+                "cannotSendReason": null,
+            })
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_verified_row_or_a_spent_code_has_no_code_waiting() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Sms;
+    let mut verified = live_row(&fx, kind, ROW, OWNER, CODE);
+    verified.is_verified = true;
+    fx.store.insert_notification_channel(verified);
+    let mut spent = live_row(&fx, kind, OTHER_ROW, OWNER, CODE);
+    spent.verification_failed_attempts = 5;
+    fx.store.insert_notification_channel(spent);
+    fx.advance_ms(1_000);
+
+    assert_eq!(
+        status(&fx, kind, ROW).await?.json,
+        json!({
+            "isVerified": true,
+            "codeState": "none",
+            "codeSentAt": null,
+            "codeExpiresAt": null,
+            "resendAvailableInSeconds": 0,
+            "cannotSendReason": null,
+        })
+    );
+    assert_eq!(
+        status(&fx, kind, OTHER_ROW).await?.json,
+        json!({
+            "isVerified": false,
+            "codeState": "none",
+            "codeSentAt": null,
+            "codeExpiresAt": null,
+            "resendAvailableInSeconds": 59,
+            "cannotSendReason": null,
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_status_is_only_for_the_rows_owner_while_they_are_a_member() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Email;
+    fx.store
+        .insert_notification_channel(live_row(&fx, kind, ROW, MEMBER, CODE));
+    let uri = format!("{}/verification-status", api(kind));
+
+    for id in [ROW, OTHER_ROW, "not-a-row"] {
+        status(&fx, kind, id)
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
+    }
+    fx.post(&uri)
+        .as_owner()
+        .json(json!({}))
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NO_ITEM_MESSAGE);
+    fx.post(&uri)
+        .json(json!({ "itemId": ROW }))
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+    Ok(())
+}
+
+/// Verify answers an empty object (Node's sendEmptySuccessResponse); a
+/// resend answers where the new code stands, as the status route would.
+#[tokio::test]
+async fn verify_answers_nothing_and_a_resend_answers_the_new_codes_status() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Call;
+    fx.store
+        .insert_notification_channel(channel(kind, ROW, OWNER));
+    fx.store
+        .insert_notification_channel(live_row(&fx, kind, OTHER_ROW, OWNER, CODE));
+
+    let verified = verify(&fx, kind, OTHER_ROW, CODE).await?;
+    verified.assert_ok();
+    assert_eq!(verified.json, json!({}));
+
+    let resent = resend(&fx, kind, ROW).await?;
+    resent.assert_ok();
+    assert_eq!(
+        resent.json,
+        json!({
+            "isVerified": false,
+            "codeState": "active",
+            "codeSentAt": "2026-01-01T00:00:00.000Z",
+            "codeExpiresAt": "2026-01-01T00:15:00.000Z",
+            "resendAvailableInSeconds": 60,
+            "cannotSendReason": null,
+        })
+    );
+    Ok(())
+}
