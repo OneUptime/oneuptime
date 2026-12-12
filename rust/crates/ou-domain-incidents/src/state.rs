@@ -398,8 +398,13 @@ pub(crate) fn holds_any_of(
         })
 }
 
-/// Returns every project ID the caller may open (holds `ProjectUser` permission),
-/// matching `OnCallDutyPolicyAPI.getProjectsTheCallerMayOpen`.
+/// Every project a request across projects answers for, each once
+/// (`OnCallDutyPolicyAPI.getProjectsTheCallerMayOpen`): each project of the caller's
+/// in which it holds `ProjectUser`, which every member who may open the project
+/// holds, checked as Node checks it, with no root or master-admin bypass.
+///
+/// Sorted by id: Node keeps the order the token lists the projects in, which the
+/// map these permissions are read into does not keep.
 pub fn get_openable_project_ids(props: &InteractionProps) -> Vec<String> {
     let mut ids = Vec::new();
     let mut seen = HashSet::new();
@@ -408,11 +413,7 @@ pub fn get_openable_project_ids(props: &InteractionProps) -> Vec<String> {
         if validate_uuid(&lower).is_err() || !seen.insert(lower.clone()) {
             continue;
         }
-        if holds_any_permission(
-            props,
-            &lower,
-            &["ProjectUser", "ProjectOwner", "ProjectAdmin"],
-        ) {
+        if holds_any_of(props, &lower, &["ProjectUser"], false) {
             ids.push(lower);
         }
     }

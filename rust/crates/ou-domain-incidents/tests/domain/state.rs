@@ -444,6 +444,32 @@ fn the_projects_a_caller_may_open_are_each_named_once_in_order() {
 }
 
 #[test]
+fn a_project_is_opened_by_project_user_alone() {
+    // OnCallDutyPolicyAPI.getProjectsTheCallerMayOpen asks for ProjectUser
+    // only: a project the caller holds Project Owner and Project Admin in,
+    // but not Project User, is left out.
+    let mut caller = user_in(USER_A, PROJ, &["ProjectOwner", "ProjectAdmin"]);
+    caller.user_tenant_access_permission.insert(
+        OTHER_PROJ.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectUser")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    assert_eq!(
+        get_openable_project_ids(&caller),
+        vec![OTHER_PROJ.to_string()]
+    );
+    // Root and master admins open the projects they hold Project User in, like anyone.
+    let mut admin = InteractionProps::master_admin(Some(USER_A));
+    admin.user_tenant_access_permission = caller.user_tenant_access_permission.clone();
+    assert_eq!(
+        get_openable_project_ids(&admin),
+        vec![OTHER_PROJ.to_string()]
+    );
+}
+
+#[test]
 fn a_project_listed_twice_in_two_cases_is_opened_once() {
     let mut caller = user_in(USER_A, PROJ, &["ProjectUser"]);
     caller.user_tenant_access_permission.insert(
