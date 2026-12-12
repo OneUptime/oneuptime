@@ -270,26 +270,79 @@ pub fn is_json_body_content_type(content_type: Option<&str>) -> bool {
         || (media_type.starts_with("application/") && media_type.ends_with("+json"))
 }
 
-/// Errors produced while inflating a `Content-Encoding: gzip` request body.
+/// Errors produced while inflating a `Content-Encoding: gzip` request body, each
+/// said in the words `RequestBodyRefusal.ts` gives it.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum GzipBodyError {
     /// Compressed or decompressed payload exceeded `RequestBodyLimit.bytes` (`413`).
-    #[error("Request body exceeds the maximum allowed size of {limit} bytes.")]
+    #[error("{}", too_large_message(*limit))]
     TooLarge {
         /// Configured byte cap.
         limit: usize,
     },
-    /// Decompressed JSON body exceeded `RequestBodyLimit` value cap (`413`).
-    #[error(
-        "The request holds more than {limit} JSON values (objects, arrays, strings and numbers)."
-    )]
+    /// Decompressed JSON body exceeded a `RequestBodyLimit` value cap (`413`).
+    #[error("{}", too_many_json_values_message(*passed, *limit))]
     TooManyJsonValues {
-        /// Configured JSON value cap.
+        /// Which of the two ceilings it passed.
+        passed: JsonElementLimit,
+        /// That ceiling.
         limit: usize,
     },
     /// Invalid or truncated gzip stream (`400`).
-    #[error("The gzip request body could not be decompressed.")]
+    #[error(
+        "The request body is not the gzip or deflate data its Content-Encoding header says it is, so this did not finish. Compress the body as the header says, or send it uncompressed without the header."
+    )]
     CorruptGzip,
+}
+
+/// Node's `NO_BREAK_SPACE`, between a number and its unit.
+const NO_BREAK_SPACE: char = '\u{a0}';
+
+/// What a body over `limit` bytes is told: `tooLargeForOneUptime` at the App's own
+/// 50 MiB, and `getTooLargeForRouteMessage` below it.
+fn too_large_message(limit: usize) -> String {
+    if limit == LARGE_REQUEST_BODY_BYTES {
+        return "What was sent is larger than the 50 MB OneUptime takes in one request, so this did not finish. Try again with less at once, such as a smaller file.".to_string();
+    }
+    format!(
+        "What was sent is larger than the {} OneUptime takes in one request to this address, so this did not finish. Try again with less at once.",
+        describe_body_limit(limit)
+    )
+}
+
+/// `describeBodyLimit`: mebibytes to one decimal place without a trailing `.0`,
+/// or else whole kibibytes, at least one.
+fn describe_body_limit(bytes: usize) -> String {
+    const MIB: usize = 1024 * 1024;
+    if bytes >= MIB {
+        // `Number((bytes / MIB).toFixed(1))`: tenths, a half rounded up. Ten times a
+        // byte count over a power of two is exact, so this rounds as `toFixed` does.
+        let tenths = (bytes as f64 * 10.0 / MIB as f64).round();
+        return format!("{}{NO_BREAK_SPACE}MB", tenths / 10.0);
+    }
+    format!(
+        "{}{NO_BREAK_SPACE}KB",
+        (bytes.saturating_add(512) / 1024).max(1)
+    )
+}
+
+/// `getTooManyJsonValuesMessage`, with `describeCount`'s `en-US` digit grouping.
+fn too_many_json_values_message(passed: JsonElementLimit, limit: usize) -> String {
+    let what = match passed {
+        JsonElementLimit::ObjectsArraysAndStrings => "JSON objects, arrays and strings",
+        JsonElementLimit::Values => "JSON values (objects, arrays, strings and numbers)",
+    };
+    let digits = limit.to_string();
+    let mut grouped = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    format!(
+        "The request body holds more than {grouped} {what}, the most OneUptime reads in one request to this address, so this did not finish. Send less in each request."
+    )
 }
 
 impl IntoResponse for GzipBodyError {
@@ -343,13 +396,14 @@ impl io::Write for LimitedDecompressWriter {
         }
         if let Some(ref mut tally) = self.tally {
             if !tally.add(data) {
-                let limit = match tally.count().passed {
-                    Some(JsonElementLimit::ObjectsArraysAndStrings) => {
-                        tally.max_objects_arrays_and_strings
-                    }
-                    _ => tally.max_values,
+                let (passed, limit) = match tally.count().passed {
+                    Some(JsonElementLimit::ObjectsArraysAndStrings) => (
+                        JsonElementLimit::ObjectsArraysAndStrings,
+                        tally.max_objects_arrays_and_strings,
+                    ),
+                    _ => (JsonElementLimit::Values, tally.max_values),
                 };
-                self.exceeded = Some(GzipBodyError::TooManyJsonValues { limit });
+                self.exceeded = Some(GzipBodyError::TooManyJsonValues { passed, limit });
                 return Err(io::Error::other("json value limit exceeded"));
             }
         }

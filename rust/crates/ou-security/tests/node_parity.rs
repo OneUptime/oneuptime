@@ -697,3 +697,54 @@ fn a_reauthentication_refusal_says_what_node_says() {
         )
     );
 }
+
+/// A gzip body's refusals say what `RequestBodyRefusal.ts` says: the limit as
+/// `describeBodyLimit` writes it (or `tooLargeForOneUptime` at the App's own
+/// 50 MiB), the ceiling a JSON body passed with `en-US` digit grouping, and
+/// `notInflated`. Each expected text is what Node's functions return.
+#[test]
+fn gzip_refusals_are_worded_as_node_words_them() {
+    let too_large = |limit: usize| GzipBodyError::TooLarge { limit }.to_string();
+    let route = |size: &str| {
+        format!(
+            "What was sent is larger than the {size} OneUptime takes in one request to this address, so this did not finish. Try again with less at once."
+        )
+    };
+    for (limit, size) in [
+        (1_048_576, "1\u{a0}MB"),
+        (1_100_000, "1\u{a0}MB"),
+        (1_101_005, "1.1\u{a0}MB"),
+        (1_572_864, "1.5\u{a0}MB"),
+        (52_428_799, "50\u{a0}MB"),
+        (65_536, "64\u{a0}KB"),
+        (1_536, "2\u{a0}KB"),
+        (1_535, "1\u{a0}KB"),
+        (512, "1\u{a0}KB"),
+        (100, "1\u{a0}KB"),
+    ] {
+        assert_eq!(too_large(limit), route(size), "{limit}");
+    }
+    assert_eq!(
+        too_large(LARGE_REQUEST_BODY_BYTES),
+        "What was sent is larger than the 50 MB OneUptime takes in one request, so this did not finish. Try again with less at once, such as a smaller file."
+    );
+    let too_many = |passed: JsonElementLimit, limit: usize| {
+        GzipBodyError::TooManyJsonValues { passed, limit }.to_string()
+    };
+    assert_eq!(
+        too_many(JsonElementLimit::Values, 100_000),
+        "The request body holds more than 100,000 JSON values (objects, arrays, strings and numbers), the most OneUptime reads in one request to this address, so this did not finish. Send less in each request."
+    );
+    assert_eq!(
+        too_many(JsonElementLimit::ObjectsArraysAndStrings, 1_000_000),
+        "The request body holds more than 1,000,000 JSON objects, arrays and strings, the most OneUptime reads in one request to this address, so this did not finish. Send less in each request."
+    );
+    assert_eq!(
+        too_many(JsonElementLimit::Values, 4),
+        "The request body holds more than 4 JSON values (objects, arrays, strings and numbers), the most OneUptime reads in one request to this address, so this did not finish. Send less in each request."
+    );
+    assert_eq!(
+        GzipBodyError::CorruptGzip.to_string(),
+        "The request body is not the gzip or deflate data its Content-Encoding header says it is, so this did not finish. Compress the body as the header says, or send it uncompressed without the header."
+    );
+}

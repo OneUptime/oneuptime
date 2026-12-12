@@ -1768,7 +1768,10 @@ async fn gzip_request_body_and_json_element_tally() -> Result<(), Box<dyn std::e
     let json_bomb_gz = gzip_compress(format!("[{}]", vec!["[]"; 30].join(",")).as_bytes())?;
     assert_eq!(
         tight.inflate_bytes(&json_bomb_gz, true),
-        Err(GzipBodyError::TooManyJsonValues { limit: 10 })
+        Err(GzipBodyError::TooManyJsonValues {
+            passed: JsonElementLimit::Values,
+            limit: 10
+        })
     );
 
     // Axum middleware end-to-end
@@ -2491,7 +2494,10 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
     let num_bomb_gz = gzip_compress(b"[1,2,3,4,5,6]")?;
     assert_eq!(
         tight.inflate_bytes(&num_bomb_gz, true),
-        Err(GzipBodyError::TooManyJsonValues { limit: 4 })
+        Err(GzipBodyError::TooManyJsonValues {
+            passed: JsonElementLimit::Values,
+            limit: 4
+        })
     );
     let truncated_gz = &gzip_compress(b"hello world")?[..8];
     assert_eq!(
@@ -2645,7 +2651,10 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
         tiny_gz
             .inflate_body(Body::from(obj_bomb_gz.clone()), None, true)
             .await,
-        Err(GzipBodyError::TooManyJsonValues { limit: 1 })
+        Err(GzipBodyError::TooManyJsonValues {
+            passed: JsonElementLimit::ObjectsArraysAndStrings,
+            limit: 1
+        })
     );
     // Multi-chunk gzip (>16 KiB compressed) hitting decompressed cap during write_all loop
     let medium_gz = GzipRequestBody::new(RequestBodyLimit {
