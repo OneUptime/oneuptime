@@ -1,20 +1,41 @@
 # Standalone Lean 3-Container Rust Stack (Phase 0.6, #13713)
 # Default single-node footprint: `oneuptime` + `postgres` + `clickhouse` (zero Valkey/Nginx required).
+# `migrate` runs `oneuptime migrate` once before `oneuptime` starts: it applies the
+# Node release's database baseline to a new install and creates the ClickHouse
+# tables on the cluster, as the Node release's migrate step does.
 # Optional profiles:
 #   docker compose -f docker-compose.rust.yml --profile ha up        # adds Valkey HA cache/pubsub
 #   docker compose -f docker-compose.rust.yml --profile home up      # adds standalone oneuptime-home
 #   docker compose -f docker-compose.rust.yml --profile browser up   # adds isolated browser sidecar
+#
+# The datastores are the Node release's: PostgreSQL 15 (POSTGRES_VERSION) and
+# ClickHouse 26.7.38.18 with its one-node "oneuptime" cluster. Earlier previews
+# of this file ran PostgreSQL 16 on the volume rust_postgres_data, which
+# PostgreSQL 15 cannot open; that volume is left alone, and this one starts on
+# rust_postgres_15_data.
+
+x-datastore-settings: &datastore-settings
+  DATABASE_HOST: postgres
+  DATABASE_PORT: "5432"
+  DATABASE_USERNAME: ${DATABASE_USERNAME:-postgres}
+  DATABASE_PASSWORD: ${DATABASE_PASSWORD:-password}
+  DATABASE_NAME: ${DATABASE_NAME:-oneuptimedb}
+  CLICKHOUSE_HOST: clickhouse
+  CLICKHOUSE_PORT: "8123"
+  CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+  CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-password}
+  CLICKHOUSE_DATABASE: ${CLICKHOUSE_DATABASE:-oneuptime}
 
 services:
   postgres:
-    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:16-alpine
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:${POSTGRES_VERSION:-15}
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${DATABASE_USERNAME:-postgres}
       POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-password}
-      POSTGRES_DB: ${DATABASE_NAME:-oneuptime}
+      POSTGRES_DB: ${DATABASE_NAME:-oneuptimedb}
     volumes:
-      - rust_postgres_data:/var/lib/postgresql/data
+      - rust_postgres_15_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DATABASE_USERNAME:-postgres}"]
       interval: 10s
@@ -22,19 +43,42 @@ services:
       retries: 10
 
   clickhouse:
-    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clickhouse/clickhouse-server:26.7
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clickhouse/clickhouse-server:26.7.38.18
     restart: unless-stopped
     environment:
       CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE:-oneuptime}
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-password}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
     volumes:
       - rust_clickhouse_data:/var/lib/clickhouse
+      # The embedded Keeper and one-node "oneuptime" cluster the tables are
+      # created ON CLUSTER in (ReplicatedMergeTree + Distributed), as in
+      # docker-compose.base.yml.
+      - ./Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml
+      - ./Clickhouse/users.d/distributed-insert-tuning.xml:/etc/clickhouse-server/users.d/distributed-insert-tuning.xml
+    # The server's /ping and the embedded Keeper's /ready: migrate does not
+    # start ON CLUSTER DDL before Keeper has elected its leader.
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping || exit 1"]
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8123/ping", "http://127.0.0.1:9182/ready"]
       interval: 10s
       timeout: 5s
       retries: 10
+      start_period: 15s
+
+  migrate:
+    build:
+      context: .
+      dockerfile: rust/Dockerfile.oneuptime
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    environment:
+      <<: *datastore-settings
 
   oneuptime:
     build:
@@ -42,22 +86,16 @@ services:
       dockerfile: rust/Dockerfile.oneuptime
     restart: unless-stopped
     depends_on:
-      postgres:
-        condition: service_healthy
-      clickhouse:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "${PORT:-3002}:3002"
     environment:
+      <<: *datastore-settings
       APP_ROLE: ${APP_ROLE:-all}
       PORT: "3002"
       HOST: ${HOST:-localhost}
       HTTP_PROTOCOL: ${HTTP_PROTOCOL:-http}
-      DATABASE_HOST: postgres
-      DATABASE_PORT: "5432"
-      DATABASE_NAME: ${DATABASE_NAME:-oneuptime}
-      CLICKHOUSE_HOST: clickhouse
-      CLICKHOUSE_PORT: "8123"
       BLOB_STORE_BACKEND: ${BLOB_STORE_BACKEND:-local}
       BLOB_STORE_LOCAL_DIR: /var/lib/oneuptime/blobs
     volumes:
@@ -94,6 +132,6 @@ services:
       ONEUPTIME_URL: http://oneuptime:3002
 
 volumes:
-  rust_postgres_data:
+  rust_postgres_15_data:
   rust_clickhouse_data:
   rust_oneuptime_data:
