@@ -12,7 +12,6 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use hmac::{Hmac, Mac};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -565,23 +564,58 @@ impl ScimConnectionConfig {
     }
 }
 
+/// The key SCIM access tokens are signed and checked with: HMAC-SHA256, which
+/// takes a key of any length.
+fn access_token_key(signing_key: &[u8]) -> aws_lc_rs::hmac::Key {
+    aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, signing_key)
+}
+
 /// Issues a 1-hour HMAC-SHA256 signed OAuth access token bound to `scim_id` and live secret `fingerprint`.
 pub fn issue_scim_oauth_access_token(
     signing_key: &[u8],
     scim_id: Uuid,
     fingerprint: &str,
     now_unix: i64,
-) -> Option<String> {
+) -> String {
     let payload = serde_json::json!({
         "sub": scim_id.to_string(),
         "fp": fingerprint,
         "exp": now_unix + SCIM_OAUTH_TOKEN_TTL_SECS
     });
-    let payload_b64 = BASE64_URL.encode(serde_json::to_vec(&payload).ok()?);
-    let mut mac = Hmac::<Sha256>::new_from_slice(signing_key).ok()?;
-    mac.update(payload_b64.as_bytes());
-    let sig_b64 = BASE64_URL.encode(mac.finalize().into_bytes());
-    Some(format!("ou_scim.{payload_b64}.{sig_b64}"))
+    let payload_b64 = BASE64_URL.encode(payload.to_string());
+    let signature = aws_lc_rs::hmac::sign(&access_token_key(signing_key), payload_b64.as_bytes());
+    format!(
+        "ou_scim.{payload_b64}.{}",
+        BASE64_URL.encode(signature.as_ref())
+    )
+}
+
+/// The secret fingerprint of an access token `signing_key` signed for
+/// connection `scim_id` that has not expired, or `None` when `token` is no such
+/// token (Node's `readScimAccessToken`).
+fn read_scim_access_token(
+    signing_key: &[u8],
+    token: &str,
+    scim_id: Uuid,
+    now_unix: i64,
+) -> Option<String> {
+    let (payload_b64, sig_b64) = token.strip_prefix("ou_scim.")?.split_once('.')?;
+    let signature = BASE64_URL.decode(sig_b64).ok()?;
+    // Compares the signatures in constant time.
+    aws_lc_rs::hmac::verify(
+        &access_token_key(signing_key),
+        payload_b64.as_bytes(),
+        &signature,
+    )
+    .ok()?;
+    let claims: serde_json::Value =
+        serde_json::from_slice(&BASE64_URL.decode(payload_b64).ok()?).ok()?;
+    let for_connection = claims["sub"].as_str() == Some(scim_id.to_string().as_str());
+    let unexpired = claims["exp"].as_i64().is_some_and(|exp| now_unix < exp);
+    let fingerprint = claims["fp"]
+        .as_str()
+        .filter(|_| for_connection && unexpired)?;
+    Some(fingerprint.to_string())
 }
 
 /// Verifies a signed SCIM OAuth access token against `signing_key`, `conn` live secret hashes, and expiry.
@@ -591,35 +625,8 @@ pub fn verify_scim_oauth_access_token(
     conn: &ScimConnectionConfig,
     now_unix: i64,
 ) -> bool {
-    let Some(rest) = token.strip_prefix("ou_scim.") else {
-        return false;
-    };
-    let Some((payload_b64, sig_b64)) = rest.split_once('.') else {
-        return false;
-    };
-    let Ok(sig_bytes) = BASE64_URL.decode(sig_b64.as_bytes()) else {
-        return false;
-    };
-    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(signing_key) else {
-        return false;
-    };
-    mac.update(payload_b64.as_bytes());
-    let expected = mac.finalize().into_bytes();
-    if sig_bytes.len() != expected.len() || !bool::from(sig_bytes.ct_eq(expected.as_slice())) {
-        return false;
-    }
-    let Ok(payload_bytes) = BASE64_URL.decode(payload_b64.as_bytes()) else {
-        return false;
-    };
-    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&payload_bytes) else {
-        return false;
-    };
-    let sub_ok = val["sub"].as_str() == Some(conn.id.to_string().as_str());
-    let exp_ok = val["exp"].as_i64().is_some_and(|e| now_unix < e);
-    let fp_ok = val["fp"]
-        .as_str()
-        .is_some_and(|fp| conn.is_fingerprint_live(fp));
-    sub_ok && exp_ok && fp_ok
+    read_scim_access_token(signing_key, token, conn.id, now_unix)
+        .is_some_and(|fingerprint| conn.is_fingerprint_live(&fingerprint))
 }
 
 // ============================================================================
@@ -937,14 +944,12 @@ async fn scim_oauth_token_handler(
         )
             .into_response();
     };
-    let Some(token) = issue_scim_oauth_access_token(
+    let token = issue_scim_oauth_access_token(
         &state.oauth_signing_key,
         scim_id,
         &fp,
         Utc::now().timestamp(),
-    ) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
+    );
     (
         StatusCode::OK,
         resp_headers,

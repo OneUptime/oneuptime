@@ -12,7 +12,8 @@ use ou_ee::license::{
     InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, TrustedLicenseKeyRing,
 };
 use ou_ee::scim::{
-    build_scim_api_router, build_scim_identity_router, ScimApiState, ScimConnectionConfig,
+    build_scim_api_router, build_scim_identity_router, issue_scim_oauth_access_token,
+    verify_scim_oauth_access_token, ScimApiState, ScimConnectionConfig,
 };
 use parking_lot::RwLock;
 use serde_json::{json, Value};
@@ -731,5 +732,66 @@ async fn group_member_removals_take_the_member_out() -> TestResult {
         expected.retain(|m| !removed.contains(m));
         assert_eq!(member_ids(&group), expected, "{operations}");
     }
+    Ok(())
+}
+
+/// `ou_scim.<payload>.<signature>`: the payload's base64url JSON, signed with
+/// HMAC-SHA256 under the state's key, names the connection, the secret it was
+/// issued with and when it expires; only such a token, unexpired, for this
+/// connection and a secret it still has, is one.
+#[test]
+fn access_tokens_are_signed_bound_and_expire() -> TestResult {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
+    use hmac::{Hmac, Mac};
+
+    let mut conn = connection("project-a", "bearer-a", "client-a", "secret-a");
+    let fingerprint = conn.verify_oauth_client_secret("secret-a").ok_or("secret")?;
+    let now = Utc::now().timestamp();
+    let token = issue_scim_oauth_access_token(SIGNING_KEY, conn.id, &fingerprint, now);
+    let (payload, signature) = token
+        .strip_prefix("ou_scim.")
+        .and_then(|rest| rest.split_once('.'))
+        .ok_or("token shape")?;
+    let claims: Value = serde_json::from_slice(&BASE64_URL.decode(payload)?)?;
+    assert_eq!(claims, json!({ "sub": conn.id.to_string(), "fp": fingerprint, "exp": now + 3600 }));
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(SIGNING_KEY)?;
+    mac.update(payload.as_bytes());
+    assert_eq!(BASE64_URL.decode(signature)?, mac.finalize().into_bytes().to_vec());
+    assert!(verify_scim_oauth_access_token(SIGNING_KEY, &token, &conn, now));
+
+    let sign = |claims: &Value| -> Result<String, Box<dyn std::error::Error>> {
+        let payload = BASE64_URL.encode(claims.to_string());
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(SIGNING_KEY)?;
+        mac.update(payload.as_bytes());
+        Ok(format!("ou_scim.{payload}.{}", BASE64_URL.encode(mac.finalize().into_bytes())))
+    };
+    let signed_garbage = |payload: &str| -> Result<String, Box<dyn std::error::Error>> {
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(SIGNING_KEY)?;
+        mac.update(payload.as_bytes());
+        Ok(format!("ou_scim.{payload}.{}", BASE64_URL.encode(mac.finalize().into_bytes())))
+    };
+    for refused in [
+        token.replacen("ou_scim.", "ou_scam.", 1),
+        "ou_scim.no-signature".to_string(),
+        format!("{token}*"),
+        format!("{}A", token.trim_end_matches(|c: char| c != '.')),
+        issue_scim_oauth_access_token(b"another key", conn.id, &fingerprint, now),
+        issue_scim_oauth_access_token(SIGNING_KEY, Uuid::new_v4(), &fingerprint, now),
+        issue_scim_oauth_access_token(SIGNING_KEY, conn.id, &fingerprint, now - 3600),
+        issue_scim_oauth_access_token(SIGNING_KEY, conn.id, "0123456789abcdef", now),
+        signed_garbage("*not base64*")?,
+        signed_garbage(&BASE64_URL.encode("not json"))?,
+        sign(&json!({ "sub": conn.id.to_string(), "exp": now + 60 }))?,
+        sign(&json!({ "sub": conn.id.to_string(), "fp": fingerprint, "exp": "later" }))?,
+    ] {
+        assert!(!verify_scim_oauth_access_token(SIGNING_KEY, &refused, &conn, now), "{refused}");
+    }
+
+    // A rotation keeps the secret the token was issued with as the previous
+    // one; deleting that ends the token.
+    conn.rotate_oauth_secret("secret-b");
+    assert!(verify_scim_oauth_access_token(SIGNING_KEY, &token, &conn, now));
+    conn.clear_previous_oauth_secret();
+    assert!(!verify_scim_oauth_access_token(SIGNING_KEY, &token, &conn, now));
     Ok(())
 }
