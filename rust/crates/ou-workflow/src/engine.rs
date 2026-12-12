@@ -939,12 +939,12 @@ impl WorkflowEngine {
                                 .components
                                 .insert(node_id.clone(), outcome.return_values.clone());
                             if req.run_only_component_id.is_none() {
-                                for target in workflow
-                                    .graph
-                                    .outgoing_targets(&node_id, &outcome.execute_port)
-                                {
-                                    pending_stack.push_back(target);
-                                }
+                                queue_steps(
+                                    &mut pending_stack,
+                                    workflow
+                                        .graph
+                                        .outgoing_targets(&node_id, &outcome.execute_port),
+                                );
                             }
                         }
 
@@ -1080,9 +1080,7 @@ impl WorkflowEngine {
                                 .to_string(),
                         });
                     } else {
-                        for target in targets {
-                            pending_stack.push_back(target);
-                        }
+                        queue_steps(&mut pending_stack, targets);
                     }
                 }
                 Err(err) => {
@@ -1188,6 +1186,16 @@ impl WorkflowEngine {
                 .await?;
         }
         Ok(rec)
+    }
+}
+
+/// Queues the steps a port leads to, each once: a step already waiting in
+/// the queue is not added again, as Node's run does.
+fn queue_steps(pending: &mut VecDeque<String>, targets: Vec<String>) {
+    for target in targets {
+        if !pending.contains(&target) {
+            pending.push_back(target);
+        }
     }
 }
 

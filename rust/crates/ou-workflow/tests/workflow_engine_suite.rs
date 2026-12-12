@@ -487,3 +487,59 @@ async fn archived_and_turned_off_workflows_are_stopped_in_their_logs() -> TestRe
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_step_two_branches_lead_to_runs_once() -> TestResult {
+    // Node queues a step only if it is not waiting in the queue already, so
+    // when both branches lead to "c", it runs once.
+    let log_step = |id: &str| node(id, "log", json!({ "text": id }));
+    let (engine, _) = engine_with(vec![
+        workflow(
+            "diamond",
+            vec![
+                node("t", "manual", json!({})),
+                log_step("a"),
+                log_step("b"),
+                log_step("c"),
+            ],
+            vec![
+                edge("t", "out", "a"),
+                edge("t", "out", "b"),
+                edge("a", "out", "c"),
+                edge("b", "out", "c"),
+            ],
+        ),
+        workflow(
+            "diamond-with-sleep",
+            vec![
+                node("t", "manual", json!({})),
+                log_step("a"),
+                node("s", "sleep", json!({ "seconds": 1 })),
+                log_step("c"),
+            ],
+            vec![
+                edge("t", "out", "a"),
+                edge("t", "out", "s"),
+                edge("a", "out", "c"),
+                edge("s", "out", "c"),
+            ],
+        ),
+    ]);
+    let log = engine.execute(request("diamond")).await?;
+    assert_eq!(
+        (log.workflow_status, steps(&log)),
+        (WorkflowStatus::Success, vec!["t", "a", "b", "c"])
+    );
+
+    // The same when the second branch sleeps first.
+    let waiting = engine.execute(request("diamond-with-sleep")).await?;
+    assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
+    let mut resume = request("diamond-with-sleep");
+    resume.workflow_log_id = Some(waiting.id.clone());
+    let log = engine.execute(resume).await?;
+    assert_eq!(
+        (log.workflow_status, steps(&log)),
+        (WorkflowStatus::Success, vec!["t", "a", "s", "c"])
+    );
+    Ok(())
+}
