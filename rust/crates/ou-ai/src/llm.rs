@@ -1000,10 +1000,7 @@ impl LLMStreamedAnswer {
                         };
                         let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
                         if ty == "thinking" || ty == "reasoning" {
-                            let text = read_part_text(obj);
-                            if !text.is_empty() {
-                                msg.reasoning.push(text);
-                            }
+                            msg.reasoning.push(read_part_text(obj));
                         } else if let Some(text) = obj.get("text").and_then(Value::as_str) {
                             msg.has_content = true;
                             msg.content.push(text.to_string());

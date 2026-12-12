@@ -111,3 +111,26 @@ fn a_tool_call_piece_index_is_any_number_at_or_above_zero_rounded_down() -> Test
     );
     Ok(())
 }
+
+#[test]
+fn a_thinking_part_is_kept_even_when_it_has_no_text() -> TestResult {
+    // Node pushes readPartText(part) for every thinking/reasoning part, so the
+    // answer carries reasoning_content (here empty) once one was streamed.
+    let stream = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":[",
+        "{\"type\":\"thinking\"},",
+        "{\"type\":\"reasoning\",\"reasoning\":7},",
+        "{\"type\":\"text\",\"text\":\"a\"}",
+        "]}}]}\n\n",
+    );
+    let message = message_of(stream)?;
+    assert_eq!(
+        message,
+        serde_json::json!({
+            "role": "assistant",
+            "content": "a",
+            "reasoning_content": ""
+        })
+    );
+    Ok(())
+}
