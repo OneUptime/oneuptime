@@ -89,9 +89,11 @@ impl EpisodeGroupingKey {
         grouping_key.replace(&plain, &hashed)
     }
 
-    /// Collapses keys longer than `500` chars (`ColumnLength.LongText`) to `"sha256:<hex>"`.
+    /// Collapses keys longer than `500` characters (`ColumnLength.LongText`) to `"sha256:<hex>"`,
+    /// measured as JavaScript measures a string (`groupingKey.length`): in UTF-16 code units,
+    /// so a character outside the Basic Multilingual Plane, an emoji, counts twice.
     pub fn fit_to_column(grouping_key: &str) -> String {
-        if grouping_key.chars().count() <= MAX_GROUPING_KEY_LENGTH {
+        if grouping_key.encode_utf16().count() <= MAX_GROUPING_KEY_LENGTH {
             return grouping_key.to_string();
         }
         let digest = Sha256::digest(grouping_key.as_bytes());
