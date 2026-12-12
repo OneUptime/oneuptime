@@ -1886,10 +1886,14 @@ async fn handle_register_kubernetes_agent(
     else {
         return json_error(StatusCode::BAD_REQUEST, "clusterName is required.");
     };
-    let prev_key = body.get("previousRunnerKey").and_then(Value::as_str);
+    let prev_key = body
+        .get("previousRunnerKey")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty());
     let version = body
         .get("agentVersion")
         .and_then(Value::as_str)
+        .filter(|version| !version.is_empty())
         .map(ToOwned::to_owned);
 
     // Check if superseded by a live Kubernetes AI Agent for the same cluster.
@@ -1939,21 +1943,17 @@ async fn handle_register_kubernetes_agent(
         let new_key = generate_webhook_secret_key();
         if let Some(slot) = state.runners.write().get_mut(&ex.id) {
             slot.key = new_key.clone();
-            slot.version = version;
+            if version.is_some() {
+                slot.version = version;
+            }
             slot.connection_status = RunnerConnectionStatus::Connected;
             slot.last_alive = Some(now);
         }
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "agentId": ex.id,
-                "agentKey": new_key,
-                "clusterIdentifier": cluster_name,
-            })),
-        )
-            .into_response();
+        return kubernetes_agent_runner_identity(ex.id, &new_key, cluster_name, "already_bound");
     }
 
+    // It gives OneUptime AI kubectl access to its cluster, and never runs
+    // runbooks or code fixes (Node's KubernetesClusterAiAccessService).
     let runner_id = Uuid::new_v4();
     let runner_key = generate_webhook_secret_key();
     state.upsert_runner(RegisteredRunner {
@@ -1964,7 +1964,7 @@ async fn handle_register_kubernetes_agent(
         is_kubernetes_agent: true,
         cluster_identifier: Some(cluster_name.to_string()),
         capabilities: RunnerCapabilitySet {
-            can_run_runbooks: true,
+            can_run_runbooks: false,
             can_run_code_fix_tasks: false,
             can_run_ai_commands: true,
         },
@@ -1978,13 +1978,33 @@ async fn handle_register_kubernetes_agent(
     state
         .engine
         .record_runner_heartbeat(runner_id, now, RunnerConnectionStatus::Connected);
+    kubernetes_agent_runner_identity(runner_id, &runner_key, cluster_name, "first_bind")
+}
 
+/// What Node's `registerKubernetesAgentRunner` answers: the Runner's
+/// identity, its cluster's binding, and the capabilities it is told. The
+/// port keeps no cluster rows, so the cluster is known by its name and the
+/// in-cluster Runner is bound to it by that name: on its first registration
+/// (`first_bind`) and on every re-key after (`already_bound`).
+fn kubernetes_agent_runner_identity(
+    runner_id: Uuid,
+    runner_key: &str,
+    cluster_name: &str,
+    binding_state: &str,
+) -> Response {
     (
         StatusCode::OK,
         Json(json!({
-            "agentId": runner_id,
-            "agentKey": runner_key,
-            "clusterIdentifier": cluster_name,
+            "runnerId": runner_id,
+            "runnerKey": runner_key,
+            "clusterId": cluster_name,
+            "isBoundToCluster": true,
+            "bindingState": binding_state,
+            "capabilities": {
+                "canRunRunbooks": false,
+                "canRunCodeFixTasks": false,
+                "canRunAiCommands": true,
+            },
         })),
     )
         .into_response()

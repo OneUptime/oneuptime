@@ -959,8 +959,12 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     )
     .await?;
     assert_eq!(st_reg1, StatusCode::OK);
-    let k8s_runner_id = Uuid::parse_str(reg1["agentId"].as_str().ok_or("id")?)?;
-    let k8s_runner_key = reg1["agentKey"].as_str().ok_or("key")?.to_string();
+    let k8s_runner_id = Uuid::parse_str(reg1["runnerId"].as_str().ok_or("id")?)?;
+    let k8s_runner_key = reg1["runnerKey"].as_str().ok_or("key")?.to_string();
+    // Registered to run AI commands only; an operator lets it run runbooks.
+    let mut k8s_runner = state.get_runner(k8s_runner_id).ok_or("k8s runner")?;
+    k8s_runner.capabilities.can_run_runbooks = true;
+    state.upsert_runner(k8s_runner);
 
     let (st_reg_dup, hdrs_dup, dup_body) = send_req(
         &app,
@@ -2087,7 +2091,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         serde_json::to_vec(&json!({ "clusterName": "c-rot" }))?,
     )
     .await?;
-    let first_key = reg_a["agentKey"].as_str().ok_or("key")?.to_string();
+    let first_key = reg_a["runnerKey"].as_str().ok_or("key")?.to_string();
     let (st_rot, _, reg_b) = send_req(
         &app,
         Method::POST,
@@ -2103,7 +2107,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
     )
     .await?;
     assert_eq!(st_rot, StatusCode::OK);
-    assert_ne!(reg_b["agentKey"].as_str(), Some(first_key.as_str()));
+    assert_ne!(reg_b["runnerKey"].as_str(), Some(first_key.as_str()));
 
     // Kubernetes AI agent & Resource AI agent error branches (duplicate live 403, missing fields 400, getters)
     let (_, _, kai_a) = send_req(

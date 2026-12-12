@@ -10,7 +10,10 @@ use axum::{
     Router,
 };
 use http_body_util::BodyExt as _;
-use ou_runbook::{build_router, RunbookExecutionEngine, RunbookServerState};
+use ou_runbook::{
+    build_router, RunbookExecutionEngine, RunbookServerState, RunnerCapabilitySet,
+    RunnerConnectionStatus,
+};
 use serde_json::{json, Value};
 use std::error::Error;
 use std::sync::Arc;
@@ -25,6 +28,7 @@ const KEY: &str = "ingest-key-1";
 
 struct Registrar {
     app: Router,
+    state: Arc<RunbookServerState>,
 }
 
 impl Registrar {
@@ -34,7 +38,8 @@ impl Registrar {
         let project_id = Uuid::new_v4();
         state.add_telemetry_ingest_key(KEY, project_id);
         Self {
-            app: build_router(state),
+            app: build_router(state.clone()),
+            state,
         }
     }
 
@@ -155,5 +160,75 @@ async fn a_registration_presents_the_ingestion_key_in_nodes_headers() -> TestRes
             assert_eq!(status, StatusCode::OK, "{uri} {headers:?}");
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_in_cluster_runner_is_answered_its_identity_in_nodes_fields() -> TestResult {
+    let registrar = Registrar::new();
+    let key = [("x-oneuptime-ingestion-key", KEY)];
+    let uri = "/runner-ingest/register-kubernetes-agent";
+    let ai_commands_only = json!({
+        "canRunRunbooks": false,
+        "canRunCodeFixTasks": false,
+        "canRunAiCommands": true,
+    });
+
+    let (status, _, first) = registrar
+        .post(
+            uri,
+            &key,
+            json!({ "clusterName": " eks-prod ", "agentVersion": "18.8.0" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let runner_id = Uuid::parse_str(first["runnerId"].as_str().ok_or("no runnerId")?)?;
+    let runner_key = first["runnerKey"]
+        .as_str()
+        .ok_or("no runnerKey")?
+        .to_string();
+    // The port keeps no cluster rows: the cluster is known by its name.
+    assert_eq!(first["clusterId"], "eks-prod");
+    assert_eq!(first["isBoundToCluster"], true);
+    assert_eq!(first["bindingState"], "first_bind");
+    assert_eq!(first["capabilities"], ai_commands_only);
+    assert!(first.get("agentId").is_none() && first.get("agentKey").is_none());
+
+    // It gives OneUptime AI kubectl access to its cluster, and never runs
+    // runbooks or code fixes.
+    let runner = registrar.state.get_runner(runner_id).ok_or("not stored")?;
+    assert_eq!(
+        runner.capabilities,
+        RunnerCapabilitySet {
+            can_run_runbooks: false,
+            can_run_code_fix_tasks: false,
+            can_run_ai_commands: true,
+        }
+    );
+    assert!(runner.is_kubernetes_agent);
+    assert_eq!(runner.cluster_identifier.as_deref(), Some("eks-prod"));
+    assert_eq!(runner.key, runner_key);
+    assert_eq!(runner.version.as_deref(), Some("18.8.0"));
+
+    // Re-keyed in place by a registration that presents its key.
+    let (status, _, again) = registrar
+        .post(
+            uri,
+            &key,
+            json!({ "clusterName": "eks-prod", "previousRunnerKey": runner_key }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again["runnerId"], json!(runner_id));
+    assert_ne!(again["runnerKey"], json!(runner_key));
+    assert_eq!(again["clusterId"], "eks-prod");
+    assert_eq!(again["isBoundToCluster"], true);
+    assert_eq!(again["bindingState"], "already_bound");
+    assert_eq!(again["capabilities"], ai_commands_only);
+    let runner = registrar.state.get_runner(runner_id).ok_or("not stored")?;
+    assert_eq!(runner.key, again["runnerKey"].as_str().ok_or("no key")?);
+    // A registration that names no release keeps the one known.
+    assert_eq!(runner.version.as_deref(), Some("18.8.0"));
+    assert_eq!(runner.connection_status, RunnerConnectionStatus::Connected);
     Ok(())
 }
