@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
@@ -53,6 +54,8 @@ pub const EMAIL_TRUNCATED_TEXT_NOTE_HTML: &str = r#"<p style="color:#64748b;font
 const TOO_LARGE_REASON: &str = "too large to include in this email";
 const NOT_TAKEN_REASON: &str = "could not be included in this email";
 
+/// What a token starts with: a Private Use Area mark, then "HELD".
+const HELD_OPEN_MARK: char = '\u{E010}';
 const HELD_OPEN: &str = "\u{E010}HELD";
 const HELD_CLOSE: &str = "\u{E011}";
 
@@ -63,10 +66,104 @@ static EMBEDDED_LOGO_DATA_URL: OnceLock<String> = OnceLock::new();
 // 1. Linear `pulldown-cmark` Email Markdown Renderer
 // ============================================================================
 
+/// One text held back from the Markdown parser.
 #[derive(Debug, Clone)]
 struct HeldEntry {
     text: String,
+    /// Whole lines, written back a line on each line.
     as_lines: bool,
+}
+
+/// What [`render_email_markdown`] holds back from `pulldown-cmark` - base64 data, over-long
+/// text, slow Markdown - each held text leaving a token in the Markdown, and put back into
+/// the HTML where the token comes out.
+#[derive(Debug)]
+struct HeldBack {
+    /// A random number every token holds, new for each rendering. The Markdown cannot write
+    /// a token itself - a U+E010 of its own, or one a character reference decodes to - so a
+    /// token is put back only where the renderer left one, never where the Markdown asks.
+    nonce: String,
+    entries: Vec<HeldEntry>,
+}
+
+impl HeldBack {
+    fn new() -> Self {
+        Self {
+            nonce: format!("{:016x}", Uuid::new_v4().as_u64_pair().0),
+            entries: Vec::new(),
+        }
+    }
+
+    /// Holds `text` back, and the token that stands for it.
+    fn hold(&mut self, text: &str, as_lines: bool) -> String {
+        let index = self.entries.len();
+        self.entries.push(HeldEntry {
+            text: text.to_owned(),
+            as_lines,
+        });
+        format!("{HELD_OPEN}{}:{index}{HELD_CLOSE}", self.nonce)
+    }
+
+    /// The held text a token's inside (what is between its open and close) stands for.
+    fn entry(&self, inside: &str) -> Option<&HeldEntry> {
+        let index = inside
+            .strip_prefix(self.nonce.as_str())?
+            .strip_prefix(':')?;
+        self.entries.get(index.parse::<usize>().ok()?)
+    }
+
+    /// `value` with every token in it put back: as it was written, or - `escape` - as HTML
+    /// text, a held line on each line. A held text holds the tokens of what was held back
+    /// before it, which are put back as written.
+    fn put_back(&self, value: &str, escape: bool) -> String {
+        if self.entries.is_empty() {
+            return value.to_owned();
+        }
+        let mut out = String::with_capacity(value.len());
+        let mut copied = 0;
+        let mut search = 0;
+        while let Some(found) = value[search..].find(HELD_OPEN) {
+            let open = search + found;
+            let inside = open + HELD_OPEN.len();
+            let Some(close) = value[inside..].find(HELD_CLOSE).map(|at| inside + at) else {
+                break;
+            };
+            let Some(entry) = self.entry(&value[inside..close]) else {
+                // Not a token: the Markdown's own text.
+                search = inside;
+                continue;
+            };
+            out.push_str(&value[copied..open]);
+            let text = self.put_back(&entry.text, false);
+            match (escape, entry.as_lines) {
+                (false, _) => out.push_str(&text),
+                (true, false) => out.push_str(&safe_html_escape(&text)),
+                (true, true) => out.push_str(&safe_html_escape(&text).replace('\n', "<br />")),
+            }
+            copied = close + HELD_CLOSE.len();
+            search = copied;
+        }
+        out.push_str(&value[copied..]);
+        out
+    }
+}
+
+/// The most bytes a token takes: its open, nonce, ":", index and close.
+const MAX_HELD_TOKEN_LENGTH: usize = HELD_OPEN.len() + 16 + 1 + 20 + HELD_CLOSE.len();
+
+/// `markdown` cut to at most `max_length` bytes on a character boundary, and never through a
+/// token: part of one would come out as its marker, "HELD" and digits.
+fn cut_markdown(markdown: &str, max_length: usize) -> &str {
+    if markdown.len() <= max_length {
+        return markdown;
+    }
+    let kept = &markdown[..floor_char_boundary(markdown, max_length)];
+    let tail = floor_char_boundary(kept, kept.len().saturating_sub(MAX_HELD_TOKEN_LENGTH));
+    kept[tail..]
+        .rfind(HELD_OPEN_MARK)
+        .map(|at| tail + at)
+        .filter(|&open| !kept[open..].contains(HELD_CLOSE))
+        .map_or(kept, |open| &kept[..open])
 }
 
 fn is_allowed_link_url(raw: &str) -> bool {
@@ -84,71 +181,45 @@ fn is_allowed_image_http_url(raw: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
-fn restore_held_raw(input: &str, held: &[HeldEntry]) -> String {
-    if held.is_empty() || !input.contains(HELD_OPEN) {
-        return input.to_owned();
-    }
-    let mut out = String::with_capacity(input.len());
-    let mut cursor = 0usize;
-    while let Some(rel) = input[cursor..].find(HELD_OPEN) {
-        let open = cursor + rel;
-        let idx_start = open + HELD_OPEN.len();
-        let Some(close_rel) = input[idx_start..].find(HELD_CLOSE) else {
-            break;
-        };
-        let idx_end = idx_start + close_rel;
-        if let Ok(entry_idx) = input[idx_start..idx_end].parse::<usize>() {
-            if let Some(entry) = held.get(entry_idx) {
-                out.push_str(&input[cursor..open]);
-                // Recursively restore nested held tokens (at most 2 levels: base64 -> overlong -> slow).
-                let resolved = restore_held_raw(&entry.text, held);
-                out.push_str(&resolved);
-                cursor = idx_end + HELD_CLOSE.len();
-                continue;
-            }
-        }
-        out.push_str(&input[cursor..idx_start]);
-        cursor = idx_start;
-    }
-    out.push_str(&input[cursor..]);
-    out
+/// An image being read: where it is from, and its alt text as it comes.
+#[derive(Debug)]
+struct ActiveImage {
+    src: String,
+    title: String,
+    width: Option<u32>,
+    is_video: bool,
+    alt: String,
 }
 
-fn restore_held_html(html: &str, held: &[HeldEntry]) -> String {
-    if held.is_empty() || !html.contains(HELD_OPEN) {
-        return html.to_owned();
-    }
-    let mut out = String::with_capacity(html.len());
-    let mut cursor = 0usize;
-    while let Some(rel) = html[cursor..].find(HELD_OPEN) {
-        let open = cursor + rel;
-        let idx_start = open + HELD_OPEN.len();
-        let Some(close_rel) = html[idx_start..].find(HELD_CLOSE) else {
-            break;
-        };
-        let idx_end = idx_start + close_rel;
-        if let Ok(entry_idx) = html[idx_start..idx_end].parse::<usize>() {
-            if let Some(entry) = held.get(entry_idx) {
-                out.push_str(&html[cursor..open]);
-                let resolved = restore_held_raw(&entry.text, held);
-                let escaped = safe_html_escape(&resolved);
-                if entry.as_lines {
-                    out.push_str(&escaped.replace('\n', "<br />"));
-                } else {
-                    out.push_str(&escaped);
-                }
-                cursor = idx_end + HELD_CLOSE.len();
-                continue;
-            }
+/// An image, once its alt text is read: a link for a video, an `<img>` for an inline raster
+/// image or one from the web, and its alt text for one from anywhere else.
+fn write_image(out: &mut String, image: &ActiveImage, held: &HeldBack) {
+    let src = held.put_back(&image.src, false);
+    let alt = held.put_back(&image.alt, false);
+    let title = held.put_back(&image.title, false);
+    if image.is_video {
+        if is_allowed_image_http_url(&src) {
+            let label = Some(alt.trim())
+                .filter(|label| !label.is_empty())
+                .unwrap_or("Watch video");
+            out.push_str(&format!(
+                r#"<a href="{}" rel="noopener noreferrer">{}</a>"#,
+                safe_html_escape(&src),
+                safe_html_escape(label),
+            ));
+        } else {
+            out.push_str(&safe_html_escape(&alt));
         }
-        out.push_str(&html[cursor..idx_start]);
-        cursor = idx_start;
+    } else if let Some(inline_img) = parse_inline_image_data_uri(&src) {
+        write_img_tag(out, &inline_img.data_uri, &alt, &title, image.width);
+    } else if is_allowed_image_http_url(&src) {
+        write_img_tag(out, &src, &alt, &title, image.width);
+    } else {
+        out.push_str(&safe_html_escape(&alt));
     }
-    out.push_str(&html[cursor..]);
-    out
 }
 
-fn render_pulldown_email_html(markdown: &str, held: &[HeldEntry]) -> String {
+fn render_pulldown_email_html(markdown: &str, held: &HeldBack) -> String {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
@@ -159,70 +230,21 @@ fn render_pulldown_email_html(markdown: &str, held: &[HeldEntry]) -> String {
 
     // Track whether the current open `<a>` had an allowed href (if false, drop tag and keep text).
     let mut link_stack: Vec<bool> = Vec::new();
-    // Track open `<img>` tag collection: `(src, title, width, is_video, alt_buffer)`.
-    struct ActiveImage {
-        src: String,
-        title: String,
-        width: Option<u32>,
-        is_video: bool,
-        alt: String,
-    }
     let mut active_image: Option<ActiveImage> = None;
     let mut in_table_head = false;
     let mut table_alignments: Vec<Alignment> = Vec::new();
     let mut cell_index = 0usize;
 
     for event in parser {
-        if let Some(img) = active_image.as_mut() {
+        if let Some(image) = active_image.as_mut() {
             match event {
-                Event::Text(t) | Event::Code(t) => {
-                    img.alt.push_str(&t);
-                }
-                Event::SoftBreak | Event::HardBreak => {
-                    img.alt.push(' ');
-                }
+                Event::Text(t) | Event::Code(t) => image.alt.push_str(&t),
+                Event::SoftBreak | Event::HardBreak => image.alt.push(' '),
                 Event::End(TagEnd::Image) => {
-                    if let Some(done) = active_image.take() {
-                        let restored_src = restore_held_raw(&done.src, held);
-                        let restored_alt = restore_held_raw(&done.alt, held);
-                        let restored_title = restore_held_raw(&done.title, held);
-                        if done.is_video {
-                            if is_allowed_image_http_url(&restored_src) {
-                                let label = if restored_alt.trim().is_empty() {
-                                    "Watch video"
-                                } else {
-                                    restored_alt.trim()
-                                };
-                                out.push_str(&format!(
-                                    r#"<a href="{}" rel="noopener noreferrer">{}</a>"#,
-                                    safe_html_escape(&restored_src),
-                                    safe_html_escape(label),
-                                ));
-                            } else {
-                                out.push_str(&safe_html_escape(&restored_alt));
-                            }
-                        } else if let Some(inline_img) = parse_inline_image_data_uri(&restored_src)
-                        {
-                            write_img_tag(
-                                &mut out,
-                                &inline_img.data_uri,
-                                &restored_alt,
-                                &restored_title,
-                                done.width,
-                            );
-                        } else if is_allowed_image_http_url(&restored_src) {
-                            write_img_tag(
-                                &mut out,
-                                &restored_src,
-                                &restored_alt,
-                                &restored_title,
-                                done.width,
-                            );
-                        } else if !restored_alt.is_empty() {
-                            out.push_str(&safe_html_escape(&restored_alt));
-                        }
-                    }
+                    write_image(&mut out, image, held);
+                    active_image = None;
                 }
+                // Emphasis, links and the like in alt text: their words alone.
                 _ => {}
             }
             continue;
@@ -256,11 +278,11 @@ fn render_pulldown_email_html(markdown: &str, held: &[HeldEntry]) -> String {
                 Tag::Link {
                     dest_url, title, ..
                 } => {
-                    let restored_url = restore_held_raw(&dest_url, held);
+                    let restored_url = held.put_back(&dest_url, false);
                     if is_allowed_link_url(&restored_url) {
                         out.push_str(&format!(r#"<a href="{}""#, safe_html_escape(&restored_url)));
                         if !title.is_empty() {
-                            let restored_title = restore_held_raw(&title, held);
+                            let restored_title = held.put_back(&title, false);
                             out.push_str(&format!(
                                 r#" title="{}""#,
                                 safe_html_escape(&restored_title)
@@ -341,7 +363,12 @@ fn render_pulldown_email_html(markdown: &str, held: &[HeldEntry]) -> String {
                 }
                 _ => {}
             },
-            Event::Text(text) => out.push_str(&safe_html_escape(&text)),
+            // Footnotes and math are not read (their options are off, as marked has neither):
+            // were they, their text would be text.
+            Event::Text(text)
+            | Event::FootnoteReference(text)
+            | Event::InlineMath(text)
+            | Event::DisplayMath(text) => out.push_str(&safe_html_escape(&text)),
             Event::Code(code) => {
                 out.push_str("<code>");
                 out.push_str(&safe_html_escape(&code));
@@ -357,11 +384,10 @@ fn render_pulldown_email_html(markdown: &str, held: &[HeldEntry]) -> String {
             Event::TaskListMarker(checked) => {
                 out.push_str(if checked { "[x] " } else { "[ ] " });
             }
-            Event::FootnoteReference(_) | Event::InlineMath(_) | Event::DisplayMath(_) => {}
         }
     }
 
-    restore_held_html(&out, held)
+    held.put_back(&out, true)
 }
 
 const fn heading_num(level: HeadingLevel) -> u8 {
@@ -408,41 +434,22 @@ pub fn render_email_markdown(markdown: &str) -> String {
         return String::new();
     }
 
-    let held: std::cell::RefCell<Vec<HeldEntry>> = std::cell::RefCell::new(Vec::new());
-    let make_token = |slice: &str, as_lines: bool| -> String {
-        let mut h = held.borrow_mut();
-        let id = h.len();
-        h.push(HeldEntry {
-            text: slice.to_owned(),
-            as_lines,
-        });
-        format!("{HELD_OPEN}{id}{HELD_CLOSE}")
-    };
+    let held = RefCell::new(HeldBack::new());
+    let hold_text = |text: &str| held.borrow_mut().hold(text, false);
+    let hold_lines = |text: &str| held.borrow_mut().hold(text, true);
 
     // Guard 1: hold back huge base64 runs so OverLongText & SlowMarkdown stay tiny.
-    let step1 = hold_back_base64_data(markdown, |s| make_token(s, false));
+    let step1 = hold_back_base64_data(markdown, hold_text);
     // Guard 2: hold back over-long lines & runs.
-    let step2 = hold_back_over_long_text(&step1, |s| make_token(s, false));
-    // Guard 3: hold back slow Markdown shapes & deep nesting.
-    let step3 = hold_back_slow_markdown(
-        &step2,
-        EMAIL_SLOW_MARKDOWN_LIMITS,
-        |s| make_token(s, true),
-        |s| make_token(s, false),
-    );
-
+    let step2 = hold_back_over_long_text(&step1, hold_text);
+    // Guard 3: hold back slow Markdown shapes & deep nesting, written back a line on each line.
+    // (EMAIL_SLOW_MARKDOWN_LIMITS hold back no code block's content on its own.)
+    let step3 = hold_back_slow_markdown(&step2, EMAIL_SLOW_MARKDOWN_LIMITS, hold_lines, hold_text);
     let held = held.into_inner();
 
-    let was_capped = step3.len() > MAX_MARKED_EMAIL_MARKDOWN_LENGTH;
-    let bounded = if was_capped {
-        let cut = floor_char_boundary(&step3, MAX_MARKED_EMAIL_MARKDOWN_LENGTH);
-        &step3[..cut]
-    } else {
-        &step3
-    };
-
+    let bounded = cut_markdown(&step3, MAX_MARKED_EMAIL_MARKDOWN_LENGTH);
     let mut html = render_pulldown_email_html(bounded, &held);
-    if was_capped && !html.contains(EMAIL_TRUNCATED_TEXT_NOTE_HTML) {
+    if bounded.len() < step3.len() {
         html.push_str(EMAIL_TRUNCATED_TEXT_NOTE_HTML);
     }
 
