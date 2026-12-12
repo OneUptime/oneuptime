@@ -7,7 +7,7 @@ use crate::auth::{JobEnqueuer, MemoryJobEnqueuer};
 use crate::secondary::{parse_syslog_message, syslog_to_log_row, LARGE_BODY_LIMIT};
 use crate::wire::{
     ct_eq_bytes, decode_http_body, header_str, json_error, json_error_with_retry_after,
-    parse_multipart_form, sha256_hex, write_ch_rows, WireCodecError,
+    parse_multipart_form, sha256_hex, write_ch_rows, wrong_key_client, WireCodecError,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -19,6 +19,7 @@ use chrono::{DateTime, Utc};
 use ou_db_ch::IngestBuffer;
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::EnqueueJob;
+use ou_security::ClientIpResolver;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -392,6 +393,8 @@ pub struct ProbeIngestState {
     pub scheduling_limiter: Arc<ProbeSchedulingLimiter>,
     /// Wrong-key brute-force limiter.
     pub wrong_key_limiter: Arc<WrongKeyLimiter>,
+    /// Who a wrong key is counted for (`TRUSTED_PROXY_HOPS`).
+    pub client_ip: ClientIpResolver,
     /// Last-alive throttle tracker (`probe_id -> Instant` of last stamp).
     last_alive_stamps: Arc<Mutex<HashMap<String, Instant>>>,
     /// Count of actual `lastAlive` updates performed (useful for throttle tests).
@@ -419,6 +422,7 @@ impl ProbeIngestState {
             ingest_buffer,
             scheduling_limiter: Arc::new(ProbeSchedulingLimiter::default()),
             wrong_key_limiter: Arc::new(WrongKeyLimiter::new(5, Duration::from_secs(60))),
+            client_ip: ClientIpResolver::default(),
             last_alive_stamps: Arc::new(Mutex::new(HashMap::new())),
             last_alive_write_count: Arc::new(Mutex::new(HashMap::new())),
             inbound_email: Arc::new(RwLock::new(InboundEmailConfig::default())),
@@ -503,14 +507,13 @@ impl ProbeIngestState {
         }
 
         let probe_id_norm = id_raw.to_ascii_lowercase();
-        let client_ip = header_str(headers, "x-forwarded-for")
-            .and_then(|s| s.split(',').next())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("local");
-        let bucket = format!("probe:{client_ip}:{probe_id_norm}");
+        let bucket = wrong_key_client(headers, &self.client_ip)
+            .map(|client| format!("probe:{client}:{probe_id_norm}"));
 
-        if let Some(retry_after) = self.wrong_key_limiter.check_blocked(&bucket) {
+        if let Some(retry_after) = bucket
+            .as_deref()
+            .and_then(|bucket| self.wrong_key_limiter.check_blocked(bucket))
+        {
             return Err(json_error_with_retry_after(
                 StatusCode::TOO_MANY_REQUESTS,
                 "Too many invalid probe key attempts. Try again later.",
@@ -530,7 +533,10 @@ impl ProbeIngestState {
         };
 
         let Some(probe) = found else {
-            if let Some(retry_after) = self.wrong_key_limiter.record_wrong_key(&bucket, key_raw) {
+            if let Some(retry_after) = bucket
+                .as_deref()
+                .and_then(|bucket| self.wrong_key_limiter.record_wrong_key(bucket, key_raw))
+            {
                 return Err(json_error_with_retry_after(
                     StatusCode::TOO_MANY_REQUESTS,
                     "Too many invalid probe key attempts. Try again later.",
@@ -857,9 +863,12 @@ async fn probe_register(
         );
     }
 
-    let client_ip = header_str(&headers, "x-forwarded-for").unwrap_or("local");
-    let reg_bucket = format!("probe-reg:{client_ip}");
-    if let Some(retry) = state.wrong_key_limiter.check_blocked(&reg_bucket) {
+    let reg_bucket =
+        wrong_key_client(&headers, &state.client_ip).map(|client| format!("probe-reg:{client}"));
+    if let Some(retry) = reg_bucket
+        .as_deref()
+        .and_then(|bucket| state.wrong_key_limiter.check_blocked(bucket))
+    {
         return json_error_with_retry_after(
             StatusCode::TOO_MANY_REQUESTS,
             "Too many wrong registration keys.",
@@ -868,10 +877,11 @@ async fn probe_register(
     }
 
     if !ct_eq_bytes(presented_reg.as_bytes(), expected_reg_key.as_bytes()) {
-        if let Some(retry) = state
-            .wrong_key_limiter
-            .record_wrong_key(&reg_bucket, presented_reg)
-        {
+        if let Some(retry) = reg_bucket.as_deref().and_then(|bucket| {
+            state
+                .wrong_key_limiter
+                .record_wrong_key(bucket, presented_reg)
+        }) {
             return json_error_with_retry_after(
                 StatusCode::TOO_MANY_REQUESTS,
                 "Too many wrong registration keys.",

@@ -14,6 +14,7 @@ use base64::Engine as _;
 use flate2::read::{GzDecoder, ZlibDecoder};
 use hmac::{Hmac, Mac};
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
+use ou_security::{is_private_network_address, ClientIpResolver};
 use serde_json::{json, Value};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
@@ -757,6 +758,19 @@ fn parse_content_disposition(headers: &str) -> Result<(String, Option<String>), 
         WireCodecError::InvalidMultipart("part missing Content-Disposition name".to_string())
     })?;
     Ok((field_name, filename))
+}
+
+/// The client a wrong key is counted for (`WrongKeyLimit.getClientIp`): the
+/// address `resolver` attributes the request to, through the proxies
+/// `TRUSTED_PROXY_HOPS` counts (never an entry the client wrote ahead of
+/// theirs), or "unknown", which every caller that cannot be placed shares.
+/// `None` for a private network address, whose keys Node never counts: the
+/// bundled probes and an installation's own senders share those.
+pub fn wrong_key_client(headers: &HeaderMap, resolver: &ClientIpResolver) -> Option<String> {
+    let client = resolver
+        .resolve(headers, None)
+        .unwrap_or_else(|| "unknown".to_string());
+    (!is_private_network_address(&client)).then_some(client)
 }
 
 // ============================================================================

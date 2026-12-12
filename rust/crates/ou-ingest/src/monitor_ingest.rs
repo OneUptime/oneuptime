@@ -7,7 +7,7 @@ use crate::probe_ingest::WrongKeyLimiter;
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
     ct_eq_bytes, decode_http_body, header_str, json_error, json_error_with_retry_after, sha256_hex,
-    WireCodecError,
+    wrong_key_client, WireCodecError,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -20,6 +20,7 @@ use ou_http_kit::{
     verify_sha256_signature, verify_slack_signature, verify_timestamped_v1, CLUSTER_KEY_HEADER,
 };
 use ou_jobs::EnqueueJob;
+use ou_security::ClientIpResolver;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -104,6 +105,8 @@ pub struct MonitorIngestState {
     pub job_enqueuer: Arc<dyn JobEnqueuer>,
     /// Brute-force wrong-secret limiter for incoming request edge gate.
     pub wrong_secret_limiter: Arc<WrongKeyLimiter>,
+    /// Who a wrong secret is counted for (`TRUSTED_PROXY_HOPS`).
+    pub client_ip: ClientIpResolver,
 }
 
 impl MonitorIngestState {
@@ -114,6 +117,7 @@ impl MonitorIngestState {
             incoming_monitors: Arc::new(RwLock::new(Vec::new())),
             job_enqueuer,
             wrong_secret_limiter: Arc::new(WrongKeyLimiter::new(5, Duration::from_secs(60))),
+            client_ip: ClientIpResolver::default(),
         }
     }
 
@@ -670,14 +674,13 @@ async fn handle_incoming_request(
 
     if let Some(ref policy) = monitor_policy {
         if policy.require_secret {
-            let client_ip = header_str(&headers, "x-forwarded-for")
-                .and_then(|s| s.split(',').next())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("local");
-            let bucket = format!("incoming-secret:{client_ip}:{trimmed_key}");
+            let bucket = wrong_key_client(&headers, &state.client_ip)
+                .map(|client| format!("incoming-secret:{client}:{trimmed_key}"));
 
-            if let Some(retry_after) = state.wrong_secret_limiter.check_blocked(&bucket) {
+            if let Some(retry_after) = bucket
+                .as_deref()
+                .and_then(|bucket| state.wrong_secret_limiter.check_blocked(bucket))
+            {
                 return json_error_with_retry_after(
                     StatusCode::TOO_MANY_REQUESTS,
                     "Too many invalid incoming request secrets. Try again later.",
@@ -704,10 +707,12 @@ async fn handle_incoming_request(
 
             if !header_matched && signed_secret_hash.is_none() {
                 // Track wrong secret attempts for brute-force 429 protection
-                if let Some(first_wrong) = sanitized.presented_secret_hashes.first() {
+                if let (Some(first_wrong), Some(bucket)) =
+                    (sanitized.presented_secret_hashes.first(), bucket.as_deref())
+                {
                     if let Some(retry_after) = state
                         .wrong_secret_limiter
-                        .record_wrong_key(&bucket, first_wrong)
+                        .record_wrong_key(bucket, first_wrong)
                     {
                         return json_error_with_retry_after(
                             StatusCode::TOO_MANY_REQUESTS,

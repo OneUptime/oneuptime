@@ -2463,6 +2463,7 @@ dependencies = [
  "ou-db-ch",
  "ou-http-kit",
  "ou-jobs",
+ "ou-security",
  "parking_lot",
  "percent-encoding",
  "serde",
