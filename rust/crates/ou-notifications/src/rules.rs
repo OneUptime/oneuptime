@@ -920,7 +920,7 @@ impl UserNotificationRuleEngine {
             if explicitly_opted_out {
                 return Vec::new();
             }
-            return Self::plan_zero_rule_fallback(input, claim_store, &executed_keys)
+            return Self::plan_zero_rule_fallback(input, claim_store)
                 .into_iter()
                 .collect();
         }
@@ -993,15 +993,12 @@ impl UserNotificationRuleEngine {
         planned
     }
 
+    /// The fallback for a person with no rule for the page: once per log, under the
+    /// reserved claim key. The atomic claim alone decides whether it was sent already.
     fn plan_zero_rule_fallback(
         input: &UserNotificationTickInput<'_>,
         claim_store: &OnCallRuleClaimStore,
-        executed_keys: &HashSet<String>,
     ) -> Option<PlannedUserDelivery> {
-        if executed_keys.contains(FALLBACK_CLAIM_KEY) {
-            return None;
-        }
-
         const PRIORITY: &[NotificationChannel] = &[
             NotificationChannel::Email,
             NotificationChannel::Sms,
@@ -1015,26 +1012,24 @@ impl UserNotificationRuleEngine {
             NotificationChannel::Webhook,
         ];
 
-        let mut chosen: Option<UserNotificationMethod> = None;
-        for channel in PRIORITY {
-            if let Some(method) = input.methods.iter().find(|m| {
-                m.project_id == input.project_id
-                    && m.user_id == input.user_id
-                    && m.channel == *channel
-                    && is_method_eligible_for_delivery(m, input.policy)
-            }) {
-                chosen = Some(method.clone());
-                break;
-            }
-        }
-
-        if chosen.is_none() {
-            if let Some(email) = input
-                .fallback_account_email
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                chosen = Some(UserNotificationMethod {
+        // Their first eligible method by channel priority, else their account's email.
+        let method = PRIORITY
+            .iter()
+            .find_map(|channel| {
+                input.methods.iter().find(|m| {
+                    m.project_id == input.project_id
+                        && m.user_id == input.user_id
+                        && m.channel == *channel
+                        && is_method_eligible_for_delivery(m, input.policy)
+                })
+            })
+            .cloned()
+            .or_else(|| {
+                let email = input
+                    .fallback_account_email
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                Some(UserNotificationMethod {
                     id: format!("account-email:{}", input.user_id),
                     project_id: input.project_id.to_owned(),
                     user_id: input.user_id.to_owned(),
@@ -1043,11 +1038,8 @@ impl UserNotificationRuleEngine {
                     is_verified: true,
                     added_by_admin: false,
                     is_critical_alert_enabled: false,
-                });
-            }
-        }
-
-        let method = chosen?;
+                })
+            })?;
         if !claim_store.try_claim(input.log_id, FALLBACK_CLAIM_KEY, input.now) {
             return None;
         }
