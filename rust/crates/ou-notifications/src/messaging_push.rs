@@ -627,31 +627,65 @@ pub struct ExpoPushReceipt {
     pub error_code: Option<String>,
 }
 
-/// Scrubs all `ExponentPushToken[...]` and `ExpoPushToken[...]` strings in `O(n)`.
-pub fn scrub_expo_push_tokens(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut cursor = 0usize;
-    let prefixes = ["ExponentPushToken[", "ExpoPushToken["];
+/// What a push token is replaced with where people read about a send (Node
+/// `PushNotificationService.withoutPushToken`).
+const PUSH_TOKEN_MARKER: &str = "[push token]";
 
-    while cursor < text.len() {
-        let next_match = prefixes
-            .iter()
-            .filter_map(|&p| text[cursor..].find(p).map(|rel| (cursor + rel, p.len())))
-            .min_by_key(|&(pos, _)| pos);
-        let Some((start, plen)) = next_match else {
-            out.push_str(&text[cursor..]);
-            break;
-        };
-        out.push_str(&text[cursor..start]);
-        let after_open = start + plen;
-        if let Some(rel_close) = text[after_open..].find(']') {
-            out.push_str("[REDACTED_EXPO_TOKEN]");
-            cursor = after_open + rel_close + 1;
+/// Where the `ExponentPushToken[...]` or `ExpoPushToken[...]` (any case) starting at
+/// `start` ends, if one does. What is inside the brackets stops at an opening bracket as
+/// well as at the closing one: a token never holds one.
+fn bracketed_push_token_end(text: &[u8], start: usize) -> Option<usize> {
+    let rest = &text[start..];
+    let open = ["ExponentPushToken[", "ExpoPushToken["]
+        .iter()
+        .find(|prefix| {
+            rest.get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+        })?
+        .len();
+    let close = rest[open..].iter().position(|b| matches!(b, b'[' | b']'))?;
+    (rest[open + close] == b']').then_some(start + open + close + 1)
+}
+
+/// Where the bare UUID form of a push token (`8-4-4-4-12` letters and digits, standing
+/// as a word of its own) starting at `start` ends, if one does.
+fn uuid_push_token_end(text: &[u8], start: usize) -> Option<usize> {
+    let is_word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    if start > 0 && is_word(&text[start - 1]) {
+        return None;
+    }
+    let end = start + 36;
+    let shaped = text.get(start..end)?.iter().enumerate().all(|(at, b)| {
+        if matches!(at, 8 | 13 | 18 | 23) {
+            *b == b'-'
         } else {
-            out.push_str(&text[start..after_open]);
-            cursor = after_open;
+            b.is_ascii_alphanumeric()
+        }
+    });
+    (shaped && !text.get(end).is_some_and(is_word)).then_some(end)
+}
+
+/// Every Expo push token in `text` — either bracketed form, any case, and the bare UUID
+/// form Expo also takes — replaced with `[push token]`, as Node's
+/// `PushNotificationService.withoutAnyPushToken` replaces them, in time in line with
+/// the text (#7291): a bracket left unclosed is no token, and stays as it is.
+pub fn scrub_expo_push_tokens(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bracketed_push_token_end(bytes, index).or_else(|| uuid_push_token_end(bytes, index)) {
+            Some(end) => {
+                out.push_str(&text[copied..index]);
+                out.push_str(PUSH_TOKEN_MARKER);
+                copied = end;
+                index = end;
+            }
+            None => index += 1,
         }
     }
+    out.push_str(&text[copied..]);
     out
 }
 
@@ -841,12 +875,12 @@ impl ExpoPushClient {
             }
             let resp = req.send().await.map_err(expo_transport_error)?;
             let status = resp.status();
-            let text = scrub_expo_push_tokens(&resp.text().await.unwrap_or_default());
+            let text = resp.text().await.unwrap_or_default();
             if !status.is_success() {
                 return Err(MessagingError::Provider {
                     provider: "ExpoReceipts".to_owned(),
                     status_code: status.as_u16(),
-                    message: text,
+                    message: scrub_expo_push_tokens(&text),
                 });
             }
             let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
