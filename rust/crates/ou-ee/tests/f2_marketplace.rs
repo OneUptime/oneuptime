@@ -973,3 +973,104 @@ async fn a_buyer_arrives_holding_a_claim_cookie_for_the_purchase() -> TestResult
     }
     Ok(())
 }
+
+fn form_post(
+    uri: &str,
+    body: &str,
+    content_type: &str,
+) -> Result<Request<Body>, axum::http::Error> {
+    Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from(body.to_string()))
+}
+
+#[tokio::test]
+async fn aws_and_google_buyers_land_with_the_form_their_browser_posts() -> TestResult {
+    // AWS and Google Cloud Marketplace send the buyer's browser to the
+    // landing URL with an HTML form post (application/x-www-form-urlencoded);
+    // Node reads req.body["x-amzn-marketplace-token"] / ["x-gcp-marketplace-token"]
+    // from it, or from a JSON body.
+    let state = marketplace_state(true, false);
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    for (uri, body, content_type, external_id) in [
+        (
+            "/marketplace/aws/register",
+            "x-amzn-marketplace-token=tok%2Bv1%2F%3D&utm=1",
+            "application/x-www-form-urlencoded",
+            "tok+v1/=",
+        ),
+        (
+            "/marketplace/google-cloud/signup",
+            "x-gcp-marketplace-token=eyJhbGciOiJSUzI1NiJ9.e30.sig",
+            "application/x-www-form-urlencoded; charset=UTF-8",
+            "eyJhbGciOiJSUzI1NiJ9.e30.sig",
+        ),
+        (
+            "/marketplace/aws/register",
+            r#"{"x-amzn-marketplace-token":"tok-json"}"#,
+            "application/json",
+            "tok-json",
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(form_post(uri, body, content_type)?)
+            .await?;
+        let claim_id = claim_redirect(&resp, "/accounts/marketplace")?;
+        let claims = state.claims.read();
+        assert_eq!(
+            claims.get(&claim_id).ok_or("claim")?.external_id,
+            external_id,
+            "{uri}"
+        );
+    }
+    // Without the token there is nothing to claim: 400, whatever was sent.
+    for (uri, body, content_type) in [
+        (
+            "/marketplace/aws/register",
+            "",
+            "application/x-www-form-urlencoded",
+        ),
+        (
+            "/marketplace/aws/register",
+            "x-amzn-marketplace-token=",
+            "application/x-www-form-urlencoded",
+        ),
+        (
+            "/marketplace/aws/register",
+            "x-amzn-marketplace-token=%20%20",
+            "application/x-www-form-urlencoded",
+        ),
+        (
+            "/marketplace/aws/register",
+            r#"{"token":"wrong-field"}"#,
+            "application/json",
+        ),
+        (
+            "/marketplace/aws/register",
+            r#"{"x-amzn-marketplace-token":7}"#,
+            "application/json",
+        ),
+        ("/marketplace/aws/register", "not json", "application/json"),
+        (
+            "/marketplace/aws/register",
+            "x-amzn-marketplace-token=tok",
+            "text/plain",
+        ),
+        (
+            "/marketplace/google-cloud/signup",
+            "",
+            "application/x-www-form-urlencoded",
+        ),
+    ] {
+        let (status, _) = send(&app, form_post(uri, body, content_type)?).await?;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{uri} {body:?} {content_type}"
+        );
+    }
+    Ok(())
+}

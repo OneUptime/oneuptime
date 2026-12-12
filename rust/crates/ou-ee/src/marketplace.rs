@@ -958,28 +958,52 @@ async fn aws_register_get_instructions(
         .into_response()
 }
 
-#[derive(Debug, Deserialize)]
-struct AwsRegisterBody {
-    #[serde(rename = "x-amzn-marketplace-token")]
-    token: String,
+/// The marketplace's token from what the buyer's browser posted: the HTML form AWS and
+/// Google send it with (urlencoded), or a JSON body, as Node's body parsers read either.
+/// `None` when the field is missing, blank, or the body is neither.
+fn posted_token(headers: &HeaderMap, body: &[u8], field: &str) -> Option<String> {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let token = match media_type.as_str() {
+        "application/x-www-form-urlencoded" => url::form_urlencoded::parse(body)
+            .find(|(key, _)| key == field)?
+            .1
+            .into_owned(),
+        "application/json" => serde_json::from_slice::<serde_json::Value>(body)
+            .ok()?
+            .get(field)?
+            .as_str()?
+            .to_string(),
+        _ => return None,
+    };
+    (!token.trim().is_empty()).then_some(token)
 }
 
 async fn aws_register_post(
     State(state): State<Arc<CloudMarketplaceState>>,
-    Json(body): Json<AwsRegisterBody>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if body.token.trim().is_empty() {
+    let Some(token) = posted_token(&headers, &body, "x-amzn-marketplace-token") else {
         return StatusCode::BAD_REQUEST.into_response();
-    }
+    };
     let claim_id = format!("aws-claim-{}", uuid::Uuid::new_v4());
     state.claims.write().insert(
         claim_id.clone(),
         PendingMarketplaceClaim {
             marketplace: CloudMarketplaceKind::Aws,
-            external_id: body.token,
+            external_id: token,
             completed: false,
         },
     );
@@ -1083,28 +1107,23 @@ async fn gcp_signup_get_instructions(State(state): State<Arc<CloudMarketplaceSta
         .into_response()
 }
 
-#[derive(Debug, Deserialize)]
-struct GcpSignupBody {
-    #[serde(rename = "x-gcp-marketplace-token")]
-    token: String,
-}
-
 async fn gcp_signup_post(
     State(state): State<Arc<CloudMarketplaceState>>,
-    Json(body): Json<GcpSignupBody>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if body.token.trim().is_empty() {
+    let Some(token) = posted_token(&headers, &body, "x-gcp-marketplace-token") else {
         return StatusCode::BAD_REQUEST.into_response();
-    }
+    };
     let claim_id = format!("gcp-claim-{}", uuid::Uuid::new_v4());
     state.claims.write().insert(
         claim_id.clone(),
         PendingMarketplaceClaim {
             marketplace: CloudMarketplaceKind::GoogleCloud,
-            external_id: body.token,
+            external_id: token,
             completed: false,
         },
     );
