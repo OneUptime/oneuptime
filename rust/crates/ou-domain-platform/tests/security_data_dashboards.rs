@@ -14,8 +14,8 @@ use chrono::{DateTime, Duration, Utc};
 use common::{api_key_headers, send, send_json, user_headers, TestResult};
 use ou_domain_platform::build_router;
 use ou_domain_platform::security_data::{
-    hash_blocklist_secret, md5_hex, BLOCKLIST_FEED_NOT_FOUND_MESSAGE, DATA_SOURCE_MAX_QUERY_LENGTH,
-    SELF_APPROVAL_REFUSED_MESSAGE,
+    hash_blocklist_secret, md5_hex, BLOCKLIST_FEED_CHALLENGE, BLOCKLIST_FEED_NOT_FOUND_MESSAGE,
+    BLOCKLIST_FEED_REALM, DATA_SOURCE_MAX_QUERY_LENGTH, SELF_APPROVAL_REFUSED_MESSAGE,
 };
 use ou_domain_platform::state::{
     BlocklistFeedEntry, CalendarFeedKind, CalendarFeedRecord, CalendarShiftEvent, DashboardRecord,
@@ -2872,5 +2872,128 @@ async fn evidence_that_is_not_there_is_not_found_in_nodes_words() -> TestResult 
     )
     .await?;
     assert_eq!(found.status, StatusCode::OK);
+    Ok(())
+}
+
+/// A feed asked for with an empty basic password is asked for its secret
+/// with the realm's Basic challenge; with comments on, an entry that has no
+/// comment is its address alone; and every answer carries the list's ETag.
+#[tokio::test]
+async fn a_blocklist_feed_without_its_secret_and_with_an_uncommented_entry() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let feed_id = Uuid::new_v4().to_string();
+    let secret = "uncommented-feed-secret-token-value";
+    state
+        .store
+        .upsert_blocklist_feed(SecurityBlocklistFeedRecord {
+            id: feed_id.clone(),
+            project_id: project_id.clone(),
+            name: "Edge".to_string(),
+            secret_hash: Some(hash_blocklist_secret(secret)),
+            previous_secret_hash: None,
+            previous_secret_expires_at: None,
+            source_ip_allowlist: vec![],
+            entries: vec![
+                BlocklistFeedEntry {
+                    address: "203.0.113.7".to_string(),
+                    is_ipv6: false,
+                    comment: None,
+                    active: true,
+                },
+                BlocklistFeedEntry {
+                    address: "203.0.113.8".to_string(),
+                    is_ipv6: false,
+                    comment: Some("Brute force".to_string()),
+                    active: true,
+                },
+            ],
+            protected_addresses: HashSet::new(),
+            protection_check_unavailable: false,
+            fetch_count: 0,
+            last_fetched_at: None,
+        })
+        .await;
+    let router = build_router(state);
+    let uri = format!("/api/blocklist-feed/{feed_id}/blocklist.txt?comments=1");
+
+    assert_eq!(
+        BLOCKLIST_FEED_CHALLENGE,
+        format!("Basic realm=\"{BLOCKLIST_FEED_REALM}\", charset=\"UTF-8\"")
+    );
+    let empty_password = format!("Basic {}", STANDARD.encode("fw:"));
+    let refused = send(
+        &router,
+        Method::GET,
+        &uri,
+        &[("authorization", &empty_password)],
+        None,
+    )
+    .await?;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        refused.header("www-authenticate"),
+        Some(BLOCKLIST_FEED_CHALLENGE)
+    );
+
+    let bearer = format!("Bearer {secret}");
+    let list = send(
+        &router,
+        Method::GET,
+        &uri,
+        &[("authorization", &bearer)],
+        None,
+    )
+    .await?;
+    assert_eq!(list.status, StatusCode::OK);
+    let etag = list.header("etag").ok_or("etag missing")?.to_string();
+    let body = list.text()?;
+    assert_eq!(body, "203.0.113.7\n# Brute force\n203.0.113.8\n");
+    assert_eq!(etag, format!("\"{}\"", md5_hex(&body)));
+
+    let head = send(
+        &router,
+        Method::HEAD,
+        &uri,
+        &[("authorization", &bearer)],
+        None,
+    )
+    .await?;
+    assert_eq!(head.status, StatusCode::OK);
+    assert_eq!(head.header("etag"), Some(etag.as_str()));
+    let unchanged = send(
+        &router,
+        Method::GET,
+        &uri,
+        &[("authorization", &bearer), ("if-none-match", &etag)],
+        None,
+    )
+    .await?;
+    assert_eq!(unchanged.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(unchanged.header("etag"), Some(etag.as_str()));
+    Ok(())
+}
+
+/// Detection-rule actions, a case's side routes and the generic security
+/// routes are stubs that echo the JSON they were sent (follow-ups:
+/// DetectionRuleAPI, SecurityCaseAPI, SecurityAutomaticResponsePolicyAPI).
+#[tokio::test]
+async fn the_security_stubs_echo_their_request() -> TestResult {
+    let router = build_router(Arc::new(PlatformDomainState::in_memory()));
+    let project_id = Uuid::new_v4().to_string();
+    let headers = api_key_headers(&project_id);
+    let sent = json!({ "query": "failed logins" });
+    for (uri, key) in [
+        ("/api/detection-rule/draft-with-ai", "input"),
+        ("/api/security-case/entity-activity", "payload"),
+        (
+            "/api/security-automatic-response-policy/overview",
+            "payload",
+        ),
+    ] {
+        let echoed = send_json(&router, Method::POST, uri, &headers, &sent).await?;
+        assert_eq!(echoed.status, StatusCode::OK, "{uri}");
+        assert_eq!(echoed.json()?[key], sent, "{uri}");
+    }
     Ok(())
 }

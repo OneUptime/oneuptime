@@ -50,6 +50,11 @@ pub const BLOCKLIST_FEED_ALLOWED_METHODS: &str = "GET, HEAD, OPTIONS";
 pub const BLOCKLIST_FEED_NOT_FOUND_MESSAGE: &str = "Not found.";
 /// HTTP Basic auth realm for blocklist feeds.
 pub const BLOCKLIST_FEED_REALM: &str = "OneUptime blocklist feed";
+/// The Basic challenge a feed asked for without its secret answers with:
+/// `Basic realm="<BLOCKLIST_FEED_REALM>", charset="UTF-8"`, as
+/// SecurityBlocklistFeedAPI sends it.
+pub const BLOCKLIST_FEED_CHALLENGE: &str =
+    "Basic realm=\"OneUptime blocklist feed\", charset=\"UTF-8\"";
 /// Retry-After seconds when protected-address lookup is unavailable.
 pub const BLOCKLIST_FEED_RETRY_AFTER_SECS: u64 = 60;
 /// Rotation grace period for the replaced blocklist feed secret (24 hours).
@@ -210,11 +215,11 @@ fn extract_blocklist_auth_secret(headers: &HeaderMap) -> Option<String> {
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .map(str::trim)?;
+    // `raw` is trimmed, so what follows its first space ends in something
+    // that is not a space: the value is never empty, as Node's `if (!value)`
+    // never finds it either.
     let (scheme, value) = raw.split_once(' ')?;
     let val = value.trim();
-    if val.is_empty() {
-        return None;
-    }
     if scheme.eq_ignore_ascii_case("bearer") {
         return Some(val.to_string());
     }
@@ -1661,9 +1666,6 @@ async fn handle_blocklist_feed_fetch(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
-    if let Ok(etag_val) = HeaderValue::from_str(&etag) {
-        resp_headers.insert(header::ETAG, etag_val);
-    }
     resp_headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-cache"),
@@ -1682,15 +1684,17 @@ async fn handle_blocklist_feed_fetch(
         state.store.record_blocklist_feed_fetch(&feed.id, now).await;
     }
 
+    // A quoted MD5: always a header value.
+    let etag_header = [(header::ETAG, etag.clone())];
     if if_none_match_matches(headers, &etag) {
-        return (StatusCode::NOT_MODIFIED, resp_headers).into_response();
+        return (StatusCode::NOT_MODIFIED, resp_headers, etag_header, ()).into_response();
     }
 
     if is_head {
-        return (StatusCode::OK, resp_headers).into_response();
+        return (StatusCode::OK, resp_headers, etag_header, ()).into_response();
     }
 
-    (StatusCode::OK, resp_headers, body).into_response()
+    (StatusCode::OK, resp_headers, etag_header, body).into_response()
 }
 
 fn blocklist_401_response() -> Response {
@@ -1698,11 +1702,10 @@ fn blocklist_401_response() -> Response {
         "This feed needs its secret: send it as the password of basic auth, as a bearer token, or in the feed's URL.".to_string(),
     )
     .into_response();
-    if let Ok(val) = HeaderValue::from_str(&format!(
-        "Basic realm=\"{BLOCKLIST_FEED_REALM}\", charset=\"UTF-8\""
-    )) {
-        resp.headers_mut().insert(header::WWW_AUTHENTICATE, val);
-    }
+    resp.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        HeaderValue::from_static(BLOCKLIST_FEED_CHALLENGE),
+    );
     resp
 }
 
