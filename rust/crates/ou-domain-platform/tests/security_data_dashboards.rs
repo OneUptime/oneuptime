@@ -2439,14 +2439,6 @@ impl PlatformStore for ScriptedRunReads {
         self.inner.get_follow_up(record_type, record_id).await
     }
 
-    async fn list_follow_ups_for_email(
-        &self,
-        form_id: &str,
-        email: &str,
-    ) -> Vec<FormFollowUpRecord> {
-        self.inner.list_follow_ups_for_email(form_id, email).await
-    }
-
     async fn upsert_follow_up(&self, record: FormFollowUpRecord) {
         self.inner.upsert_follow_up(record).await
     }

@@ -1305,12 +1305,6 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     /// Looks up a follow-up record by `(record_type, record_id)`.
     async fn get_follow_up(&self, record_type: &str, record_id: &str)
         -> Option<FormFollowUpRecord>;
-    /// Lists follow-up records for a form and email.
-    async fn list_follow_ups_for_email(
-        &self,
-        form_id: &str,
-        email: &str,
-    ) -> Vec<FormFollowUpRecord>;
     /// Upserts a follow-up record.
     async fn upsert_follow_up(&self, record: FormFollowUpRecord);
 
@@ -1714,26 +1708,6 @@ impl PlatformStore for InMemoryPlatformStore {
             .read()
             .get(&(record_type.to_string(), record_id.to_string()))
             .cloned()
-    }
-
-    async fn list_follow_ups_for_email(
-        &self,
-        form_id: &str,
-        email: &str,
-    ) -> Vec<FormFollowUpRecord> {
-        let email_lc = email.trim().to_ascii_lowercase();
-        self.follow_ups
-            .read()
-            .values()
-            .filter(|r| {
-                r.form_id == form_id
-                    && (r.submitter_email.eq_ignore_ascii_case(&email_lc)
-                        || r.followers
-                            .values()
-                            .any(|e| e.eq_ignore_ascii_case(&email_lc)))
-            })
-            .cloned()
-            .collect()
     }
 
     async fn upsert_follow_up(&self, record: FormFollowUpRecord) {

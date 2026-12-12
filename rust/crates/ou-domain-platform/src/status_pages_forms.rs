@@ -16,7 +16,7 @@ use crate::{
 /// A project attachment that is not there, or not the reader's (Node's words).
 const ATTACHMENT_NOT_FOUND: &str = "Attachment not found";
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -26,7 +26,7 @@ use ou_crypto::{sign_hs256_jwt, timing_safe_equal, verify_hs256_jwt};
 use ou_security::{FormRateLimit, FormRateLimitBucket, RateLimitDecision, SameOriginRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -1601,8 +1601,8 @@ async fn status_page_form_follow_up(
     Path((status_page_id, form_id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let form = resolve_embedded_form(&state, &status_page_id, &form_id).await?;
-    follow_up_get_core(&state, &form, &body).await
+    resolve_embedded_form(&state, &status_page_id, &form_id).await?;
+    Err(follow_up_not_available(&body))
 }
 
 async fn status_page_form_follow_up_reply(
@@ -1610,8 +1610,8 @@ async fn status_page_form_follow_up_reply(
     Path((status_page_id, form_id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let form = resolve_embedded_form(&state, &status_page_id, &form_id).await?;
-    follow_up_reply_core(&state, &form, &body).await
+    resolve_embedded_form(&state, &status_page_id, &form_id).await?;
+    Err(follow_up_not_available(&body))
 }
 
 async fn status_page_form_follow_up_people(
@@ -1619,8 +1619,8 @@ async fn status_page_form_follow_up_people(
     Path((status_page_id, form_id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let form = resolve_embedded_form(&state, &status_page_id, &form_id).await?;
-    follow_up_people_core(&state, &form, &body).await
+    resolve_embedded_form(&state, &status_page_id, &form_id).await?;
+    Err(follow_up_not_available(&body))
 }
 
 async fn status_page_form_follow_up_stop(
@@ -1628,8 +1628,8 @@ async fn status_page_form_follow_up_stop(
     Path((status_page_id, form_id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let form = resolve_embedded_form(&state, &status_page_id, &form_id).await?;
-    follow_up_stop_core(&state, &form, &body).await
+    resolve_embedded_form(&state, &status_page_id, &form_id).await?;
+    Err(follow_up_not_available(&body))
 }
 
 // ============================================================================
@@ -2054,10 +2054,10 @@ async fn form_public_follow_up(
 ) -> Result<Json<Value>, PlatformError> {
     guard_form_same_origin(&state, &headers, None)?;
     require_json_content_type(&headers)?;
-    let form = resolve_public_form(&state, &share_key, &headers).await?;
+    resolve_public_form(&state, &share_key, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    follow_up_get_core(&state, &form, &payload).await
+    Err(follow_up_not_available(&payload))
 }
 
 async fn form_public_follow_up_reply(
@@ -2068,10 +2068,10 @@ async fn form_public_follow_up_reply(
 ) -> Result<Json<Value>, PlatformError> {
     guard_form_same_origin(&state, &headers, None)?;
     require_json_content_type(&headers)?;
-    let form = resolve_public_form(&state, &share_key, &headers).await?;
+    resolve_public_form(&state, &share_key, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    follow_up_reply_core(&state, &form, &payload).await
+    Err(follow_up_not_available(&payload))
 }
 
 async fn form_public_follow_up_people(
@@ -2082,10 +2082,10 @@ async fn form_public_follow_up_people(
 ) -> Result<Json<Value>, PlatformError> {
     guard_form_same_origin(&state, &headers, None)?;
     require_json_content_type(&headers)?;
-    let form = resolve_public_form(&state, &share_key, &headers).await?;
+    resolve_public_form(&state, &share_key, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    follow_up_people_core(&state, &form, &payload).await
+    Err(follow_up_not_available(&payload))
 }
 
 async fn form_public_follow_up_stop(
@@ -2096,31 +2096,20 @@ async fn form_public_follow_up_stop(
 ) -> Result<Json<Value>, PlatformError> {
     guard_form_same_origin(&state, &headers, None)?;
     require_json_content_type(&headers)?;
-    let form = resolve_public_form(&state, &share_key, &headers).await?;
+    resolve_public_form(&state, &share_key, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    follow_up_stop_core(&state, &form, &payload).await
+    Err(follow_up_not_available(&payload))
 }
 
 async fn form_public_follow_up_mine(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(share_key): Path<String>,
-    Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, PlatformError> {
     guard_form_same_origin(&state, &headers, None)?;
     let form = resolve_public_form(&state, &share_key, &headers).await?;
-    let email = headers
-        .get("x-form-visitor-email")
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| query.get("email").map(String::as_str))
-        .ok_or_else(|| {
-            PlatformError::NotAuthenticated(
-                "Sign in is required to view your requests.".to_string(),
-            )
-        })?;
-    let items = state.store.list_follow_ups_for_email(&form.id, email).await;
-    Ok(Json(json!({ "requests": items })))
+    Err(my_requests_not_available(&form))
 }
 
 async fn form_custom_domain_sign_in_state(
@@ -2181,10 +2170,10 @@ async fn form_custom_domain_follow_up(
     let host = extract_host_without_port(&headers);
     guard_form_same_origin(&state, &headers, Some(&host))?;
     require_json_content_type(&headers)?;
-    let form = resolve_custom_domain_form(&state, &headers).await?;
+    resolve_custom_domain_form(&state, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    follow_up_get_core(&state, &form, &payload).await
+    Err(follow_up_not_available(&payload))
 }
 
 async fn form_custom_domain_follow_up_reply(
@@ -2195,10 +2184,10 @@ async fn form_custom_domain_follow_up_reply(
     let host = extract_host_without_port(&headers);
     guard_form_same_origin(&state, &headers, Some(&host))?;
     require_json_content_type(&headers)?;
-    let form = resolve_custom_domain_form(&state, &headers).await?;
+    resolve_custom_domain_form(&state, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    follow_up_reply_core(&state, &form, &payload).await
+    Err(follow_up_not_available(&payload))
 }
 
 async fn form_custom_domain_follow_up_people(
@@ -2209,10 +2198,10 @@ async fn form_custom_domain_follow_up_people(
     let host = extract_host_without_port(&headers);
     guard_form_same_origin(&state, &headers, Some(&host))?;
     require_json_content_type(&headers)?;
-    let form = resolve_custom_domain_form(&state, &headers).await?;
+    resolve_custom_domain_form(&state, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    follow_up_people_core(&state, &form, &payload).await
+    Err(follow_up_not_available(&payload))
 }
 
 async fn form_custom_domain_follow_up_stop(
@@ -2223,31 +2212,20 @@ async fn form_custom_domain_follow_up_stop(
     let host = extract_host_without_port(&headers);
     guard_form_same_origin(&state, &headers, Some(&host))?;
     require_json_content_type(&headers)?;
-    let form = resolve_custom_domain_form(&state, &headers).await?;
+    resolve_custom_domain_form(&state, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    follow_up_stop_core(&state, &form, &payload).await
+    Err(follow_up_not_available(&payload))
 }
 
 async fn form_custom_domain_follow_up_mine(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
-    Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, PlatformError> {
     let host = extract_host_without_port(&headers);
     guard_form_same_origin(&state, &headers, Some(&host))?;
     let form = resolve_custom_domain_form(&state, &headers).await?;
-    let email = headers
-        .get("x-form-visitor-email")
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| query.get("email").map(String::as_str))
-        .ok_or_else(|| {
-            PlatformError::NotAuthenticated(
-                "Sign in is required to view your requests.".to_string(),
-            )
-        })?;
-    let items = state.store.list_follow_ups_for_email(&form.id, email).await;
-    Ok(Json(json!({ "requests": items })))
+    Err(my_requests_not_available(&form))
 }
 
 async fn form_custom_domain_cname_verification(
@@ -2299,129 +2277,36 @@ async fn submit_form_core(
     })))
 }
 
-async fn follow_up_get_core(
-    state: &PlatformDomainState,
-    form: &FormRecord,
-    payload: &Value,
-) -> Result<Json<Value>, PlatformError> {
-    let record_type = payload
-        .get("recordType")
-        .and_then(Value::as_str)
-        .unwrap_or("incident");
-    let record_id = payload
-        .get("recordId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| PlatformError::BadData("recordId is required.".to_string()))?;
-    let rec = state
-        .store
-        .get_follow_up(record_type, record_id)
-        .await
-        .filter(|r| r.form_id == form.id)
-        .ok_or_else(|| PlatformError::NotFound("Follow-up request not found.".to_string()))?;
-    Ok(Json(json!({ "request": rec })))
+/// Node's one answer for a follow-up request a visitor may not open
+/// (`FORM_FOLLOW_UP_NOT_AVAILABLE_MESSAGE`): it does not tell which requests
+/// exist.
+const FORM_FOLLOW_UP_NOT_AVAILABLE: &str = "This request is not available. The link may be out of date, or you may no longer be following it.";
+
+/// What a public follow-up route answers. Node's `FormFollowUp` opens a
+/// request only for the person the credential its submission gave them, or
+/// a signed-in form session, proves (`FormAPI.readFollowUpAccess`). Neither is
+/// kept here, so nobody can be proven and every request is answered as Node
+/// answers one it may not open; a body that names no access is refused as
+/// Node refuses it (`FORM_FOLLOW_UP_BODY_MESSAGE`).
+fn follow_up_not_available(payload: &Value) -> PlatformError {
+    if payload.get("access").is_some_and(Value::is_object) {
+        PlatformError::NotFound(FORM_FOLLOW_UP_NOT_AVAILABLE.to_string())
+    } else {
+        PlatformError::BadData(
+            "The request must be a JSON object that says which request it is about.".to_string(),
+        )
+    }
 }
 
-async fn follow_up_reply_core(
-    state: &PlatformDomainState,
-    form: &FormRecord,
-    payload: &Value,
-) -> Result<Json<Value>, PlatformError> {
-    let record_type = payload
-        .get("recordType")
-        .and_then(Value::as_str)
-        .unwrap_or("incident");
-    let record_id = payload
-        .get("recordId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| PlatformError::BadData("recordId is required.".to_string()))?;
-    let message = payload
-        .get("message")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("message is required.".to_string()))?;
-
-    let mut rec = state
-        .store
-        .get_follow_up(record_type, record_id)
-        .await
-        .filter(|r| r.form_id == form.id)
-        .ok_or_else(|| PlatformError::NotFound("Follow-up request not found.".to_string()))?;
-    rec.replies.push(json!({
-        "id": Uuid::new_v4().to_string(),
-        "from": payload.get("email").and_then(Value::as_str).unwrap_or(&rec.submitter_email),
-        "message": message,
-        "createdAt": state.config.now().to_rfc3339(),
-    }));
-    state.store.upsert_follow_up(rec.clone()).await;
-    Ok(Json(
-        json!({ "replied": true, "replyCount": rec.replies.len() }),
-    ))
-}
-
-async fn follow_up_people_core(
-    state: &PlatformDomainState,
-    form: &FormRecord,
-    payload: &Value,
-) -> Result<Json<Value>, PlatformError> {
-    let record_type = payload
-        .get("recordType")
-        .and_then(Value::as_str)
-        .unwrap_or("incident");
-    let record_id = payload
-        .get("recordId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| PlatformError::BadData("recordId is required.".to_string()))?;
-    let email = payload
-        .get("email")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| s.contains('@'))
-        .ok_or_else(|| PlatformError::BadData("Valid email is required.".to_string()))?;
-
-    let mut rec = state
-        .store
-        .get_follow_up(record_type, record_id)
-        .await
-        .filter(|r| r.form_id == form.id)
-        .ok_or_else(|| PlatformError::NotFound("Follow-up request not found.".to_string()))?;
-    let follower_id = Uuid::new_v4().to_string();
-    rec.followers.insert(follower_id.clone(), email.to_string());
-    state.store.upsert_follow_up(rec).await;
-    Ok(Json(
-        json!({ "added": true, "followerId": follower_id, "email": email }),
-    ))
-}
-
-async fn follow_up_stop_core(
-    state: &PlatformDomainState,
-    form: &FormRecord,
-    payload: &Value,
-) -> Result<Json<Value>, PlatformError> {
-    let record_type = payload
-        .get("recordType")
-        .and_then(Value::as_str)
-        .unwrap_or("incident");
-    let record_id = payload
-        .get("recordId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| PlatformError::BadData("recordId is required.".to_string()))?;
-    let email = payload
-        .get("email")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("email is required.".to_string()))?;
-
-    let mut rec = state
-        .store
-        .get_follow_up(record_type, record_id)
-        .await
-        .filter(|r| r.form_id == form.id)
-        .ok_or_else(|| PlatformError::NotFound("Follow-up request not found.".to_string()))?;
-    rec.stopped_emails.insert(email.to_ascii_lowercase());
-    state.store.upsert_follow_up(rec).await;
-    Ok(Json(json!({ "stopped": true, "email": email })))
+/// What "my requests" answers (`FormFollowUp.getMyRequests`): Node lists them
+/// only for a visitor a form session proves, which a form asking nobody to
+/// sign in has none of. No session is kept here.
+fn my_requests_not_available(form: &FormRecord) -> PlatformError {
+    if form.require_sign_in {
+        PlatformError::NotAuthenticated("Sign in to open this form.".to_string())
+    } else {
+        PlatformError::NotFound(FORM_FOLLOW_UP_NOT_AVAILABLE.to_string())
+    }
 }
 
 async fn staff_follow_up_get(

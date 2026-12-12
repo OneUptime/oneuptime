@@ -6,6 +6,7 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
+use axum::Router;
 use chrono::{Duration, Utc};
 use common::{send, send_json, user_headers, TestResult};
 use ou_domain_platform::state::{
@@ -23,6 +24,48 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// Node's one answer for a follow-up request a visitor may not open
+/// (`FORM_FOLLOW_UP_NOT_AVAILABLE_MESSAGE`).
+const FOLLOW_UP_NOT_AVAILABLE: &str = "This request is not available. The link may be out of date, or you may no longer be following it.";
+
+/// Node opens a follow-up request only for the person the credential its
+/// submission gave them, or a signed-in form session, proves. Neither is kept
+/// here, so each public follow-up route under `prefix` answers as Node answers
+/// a request it may not open, guessed access and all, and refuses a body that
+/// names no access as Node does (`FORM_FOLLOW_UP_BODY_MESSAGE`).
+async fn assert_follow_ups_not_available(
+    router: &Router,
+    prefix: &str,
+    headers: &[(&str, &str)],
+    record_id: &str,
+) -> TestResult {
+    for route in ["", "/reply", "/people", "/stop"] {
+        let path = format!("{prefix}/follow-up{route}");
+        let named = json!({ "recordId": record_id, "message": "Hi", "email": "x@acme.test" });
+        let unnamed = send_json(router, Method::POST, &path, headers, &named).await?;
+        assert_eq!(unnamed.status, StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(
+            unnamed.json()?["message"],
+            "The request must be a JSON object that says which request it is about.",
+            "{path}"
+        );
+        let guessed = json!({
+            "recordId": record_id,
+            "message": "Hi",
+            "email": "x@acme.test",
+            "access": { "submissionId": record_id, "credential": "guessed" },
+        });
+        let refused = send_json(router, Method::POST, &path, headers, &guessed).await?;
+        assert_eq!(refused.status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            refused.json()?["message"],
+            FOLLOW_UP_NOT_AVAILABLE,
+            "{path}"
+        );
+    }
+    Ok(())
+}
 
 #[tokio::test]
 async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt() -> TestResult {
@@ -529,54 +572,13 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         .as_str()
         .ok_or("recordId missing")?
         .to_string();
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/status-page/forms/{page_id}/{form_id}/follow-up"),
-            &[],
-            &json!({ "recordId": rec_id })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/status-page/forms/{page_id}/{form_id}/follow-up/reply"),
-            &[],
-            &json!({ "recordId": rec_id, "message": "Still down" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/status-page/forms/{page_id}/{form_id}/follow-up/people"),
-            &[],
-            &json!({ "recordId": rec_id, "email": "cc@acme.test" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/status-page/forms/{page_id}/{form_id}/follow-up/stop"),
-            &[],
-            &json!({ "recordId": rec_id, "email": "cc@acme.test" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
+    assert_follow_ups_not_available(
+        &router,
+        &format!("/api/status-page/forms/{page_id}/{form_id}"),
+        &[],
+        &rec_id,
+    )
+    .await?;
 
     // RSS & /llms.txt (public 200 vs private 404 + noindex)
     let rss_id = send(
@@ -1063,54 +1065,15 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
         .status,
         StatusCode::OK
     );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/form/public/{share_key}/follow-up"),
-            &same_origin_hdrs,
-            &json!({ "recordId": record_id })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/form/public/{share_key}/follow-up/reply"),
-            &same_origin_hdrs,
-            &json!({ "recordId": record_id, "message": "More info" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/form/public/{share_key}/follow-up/people"),
-            &same_origin_hdrs,
-            &json!({ "recordId": record_id, "email": "bob@acme.test" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/form/public/{share_key}/follow-up/stop"),
-            &same_origin_hdrs,
-            &json!({ "recordId": record_id, "email": "bob@acme.test" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
+    assert_follow_ups_not_available(
+        &router,
+        &format!("/api/form/public/{share_key}"),
+        &same_origin_hdrs,
+        &record_id,
+    )
+    .await?;
+    // A form asking nobody to sign in lists nobody's requests, whatever email
+    // is named.
     let mine = send(
         &router,
         Method::GET,
@@ -1119,8 +1082,8 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
         None,
     )
     .await?;
-    assert_eq!(mine.status, StatusCode::OK);
-    assert_eq!(mine.json()?["requests"].as_array().map(Vec::len), Some(1));
+    assert_eq!(mine.status, StatusCode::NOT_FOUND);
+    assert_eq!(mine.json()?["message"], FOLLOW_UP_NOT_AVAILABLE);
 
     // Custom domain routes (valid host + foreign origin check + CNAME)
     let cd_hdrs = [
@@ -1166,66 +1129,18 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
         .as_str()
         .ok_or("missing cd recordId")?
         .to_string();
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/form/custom-domain/follow-up",
-            &cd_hdrs,
-            &json!({ "recordId": cd_rec_id })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/form/custom-domain/follow-up/reply",
-            &cd_hdrs,
-            &json!({ "recordId": cd_rec_id, "message": "Hi" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/form/custom-domain/follow-up/people",
-            &cd_hdrs,
-            &json!({ "recordId": cd_rec_id, "email": "x@acme.test" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/form/custom-domain/follow-up/stop",
-            &cd_hdrs,
-            &json!({ "recordId": cd_rec_id, "email": "x@acme.test" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            "/api/form/custom-domain/follow-up/mine?email=cd@acme.test",
-            &cd_hdrs,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
+    assert_follow_ups_not_available(&router, "/api/form/custom-domain", &cd_hdrs, &cd_rec_id)
+        .await?;
+    let mine = send(
+        &router,
+        Method::GET,
+        "/api/form/custom-domain/follow-up/mine?email=cd@acme.test",
+        &cd_hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(mine.status, StatusCode::NOT_FOUND);
+    assert_eq!(mine.json()?["message"], FOLLOW_UP_NOT_AVAILABLE);
     assert_eq!(
         send(
             &router,
@@ -1659,66 +1574,13 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         .status,
         StatusCode::BAD_REQUEST
     );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/status-page/forms/{noindex_id}/{form_id}/follow-up"),
-            &[],
-            &json!({})
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/status-page/forms/{noindex_id}/{form_id}/follow-up"),
-            &[],
-            &json!({ "recordId": "missing" })
-        )
-        .await?
-        .status,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/status-page/forms/{noindex_id}/{form_id}/follow-up/reply"),
-            &[],
-            &json!({ "recordId": "x", "message": "" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/status-page/forms/{noindex_id}/{form_id}/follow-up/people"),
-            &[],
-            &json!({ "recordId": "x", "email": "bad" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            &format!("/api/status-page/forms/{noindex_id}/{form_id}/follow-up/stop"),
-            &[],
-            &json!({ "recordId": "x", "email": "" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
+    assert_follow_ups_not_available(
+        &router,
+        &format!("/api/status-page/forms/{noindex_id}/{form_id}"),
+        &[],
+        "missing",
+    )
+    .await?;
 
     // Maintenance custom stages (preOngoingCustom, postOngoingCustom), unknown stage, missing maint, attachments
     assert_eq!(
