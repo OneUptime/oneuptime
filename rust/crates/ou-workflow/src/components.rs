@@ -6,7 +6,7 @@ use crate::types::WorkflowError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_http_kit::SsrfPolicy;
-use ou_sandbox::{DnsLookup, HttpBridge, SandboxOptions, SandboxRunner, TokioDnsLookup};
+use ou_sandbox::{DnsLookup, HttpBridge, SandboxRunner, TokioDnsLookup};
 use ou_schema_ir::pg_tables;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -607,8 +607,8 @@ impl ComponentRegistry {
             }
 
             // --- 2 JavaScript Components ---
-            "javascript" => execute_javascript(args, ctx).await,
-            "javascript-check" => execute_javascript_check(args, ctx).await,
+            "javascript" => crate::javascript::run_javascript(args, ctx).await,
+            "javascript-check" => crate::javascript::run_javascript_check(args, ctx).await,
 
             // --- 4 Pure JSON & Data Transformation Components ---
             "json-to-text" => crate::json_steps::run_json_to_text(args),
@@ -1167,88 +1167,6 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             &[],
         ),
     ]
-}
-
-// ============================================================================
-// JavaScript & JavaScriptCheck wired to `ou-sandbox`
-// ============================================================================
-
-async fn run_js_in_sandbox(
-    args: &Map<String, Value>,
-    ctx: &mut ComponentRunContext<'_>,
-) -> Result<ou_sandbox::SandboxResult, WorkflowError> {
-    if ctx.remaining_workflow_ms == 0 {
-        return Err(WorkflowError::Timeout(
-            "Not enough workflow execution time remains to run the JavaScript step.".to_string(),
-        ));
-    }
-    let script_args = match args.get("arguments") {
-        None | Some(Value::Null) => json!({}),
-        Some(Value::String(s)) => serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({})),
-        Some(other) => other.clone(),
-    };
-    let code = args.get("code").and_then(Value::as_str).unwrap_or("");
-    let opts = SandboxOptions {
-        args: script_args,
-        script_timeout_ms: ctx.script_timeout_ms,
-        remaining_workflow_ms: Some(ctx.remaining_workflow_ms),
-        http_policy: ctx.ssrf_policy.clone(),
-        http_bridge: ctx.sandbox_http_bridge.clone(),
-        ..SandboxOptions::default()
-    };
-    let res = ctx.sandbox_runner.run_code(code, opts).await;
-    for line in &res.log_messages {
-        ctx.logs.push(line.clone());
-    }
-    Ok(res)
-}
-
-async fn execute_javascript(
-    args: &Map<String, Value>,
-    ctx: &mut ComponentRunContext<'_>,
-) -> Result<ComponentRunOutcome, WorkflowError> {
-    let res = run_js_in_sandbox(args, ctx).await?;
-    if let Some(err) = res.script_error {
-        ctx.logs.push(format!("Error running script: {err}"));
-        return Ok(ComponentRunOutcome::ok("error", json!({ "error": err })));
-    }
-    Ok(ComponentRunOutcome::ok(
-        "success",
-        json!({ "returnValue": res.return_value }),
-    ))
-}
-
-async fn execute_javascript_check(
-    args: &Map<String, Value>,
-    ctx: &mut ComponentRunContext<'_>,
-) -> Result<ComponentRunOutcome, WorkflowError> {
-    let res = run_js_in_sandbox(args, ctx).await?;
-    if let Some(err) = res.script_error {
-        ctx.logs.push(format!("Error running script: {err}"));
-        return Ok(ComponentRunOutcome::ok("error", json!({ "error": err })));
-    }
-    let is_yes = match &res.return_value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|v| v != 0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    };
-    let reason = if is_yes {
-        "JavaScript check returned a truthy value."
-    } else {
-        "JavaScript check returned a falsy value."
-    };
-    Ok(ComponentRunOutcome {
-        return_values: json!({
-            "returnValue": res.return_value,
-            "reason": reason
-        }),
-        execute_port: if is_yes { "yes" } else { "no" }.to_string(),
-        execute_port_reason: Some(reason.to_string()),
-        suspend_for_ms: None,
-        reenter_current_component_on_resume: false,
-    })
 }
 
 // ============================================================================
