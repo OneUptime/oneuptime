@@ -694,15 +694,50 @@ impl JsValue {
         }
     }
 
-    /// Returns `true` if the value or any nested field contains a JS function callback.
-    pub fn contains_function(&self) -> bool {
+    /// Where the first function this value holds sits, named as VMRunner's
+    /// `assertNoFunctions` names it from `path`: `path.key` in an object,
+    /// `path[i]` in an array. The value itself is not looked at.
+    pub fn function_path(&self, path: &str) -> Option<String> {
+        let at = |place: String, item: &JsValue| {
+            if item.is_function() {
+                Some(place)
+            } else {
+                item.function_path(&place)
+            }
+        };
         match self {
-            Self::Function(_)
-            | Self::Native(NativeHandle::BuiltinFn(_) | NativeHandle::NativeMethod { .. }) => true,
-            Self::Array(items) => items.iter().any(Self::contains_function),
-            Self::Object(map) => map.values().any(Self::contains_function),
-            _ => false,
+            Self::Array(items) => items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.may_hold_a_function())
+                .find_map(|(index, item)| at(format!("{path}[{index}]"), item)),
+            Self::Object(map) => map
+                .iter()
+                .filter(|(_, item)| item.may_hold_a_function())
+                .find_map(|(key, item)| {
+                    let place = if path.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{path}.{key}")
+                    };
+                    at(place, item)
+                }),
+            _ => None,
         }
+    }
+
+    /// Whether `typeof` this value is `"function"`.
+    fn is_function(&self) -> bool {
+        matches!(
+            self,
+            Self::Function(_)
+                | Self::Native(NativeHandle::BuiltinFn(_) | NativeHandle::NativeMethod { .. })
+        )
+    }
+
+    /// Whether this value is a function or holds values that may be.
+    fn may_hold_a_function(&self) -> bool {
+        self.is_function() || matches!(self, Self::Array(_) | Self::Object(_))
     }
 
     /// Converts a `serde_json::Value` into a `JsValue`.

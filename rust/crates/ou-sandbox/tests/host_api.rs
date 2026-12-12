@@ -101,7 +101,8 @@ async fn a_hash_holds_only_what_it_was_last_given() {
 
 #[test]
 fn the_timer_manager_counts_its_active_timers() -> Result<(), SandboxError> {
-    let timers = TimerManager::new(2);
+    // VMRunner's own deadline is one of its 3: a run holds 2.
+    let timers = TimerManager::new(3);
     let first = timers.register(Duration::from_millis(5))?;
     timers.register(Duration::from_millis(5))?;
     assert_eq!(timers.active_count(), 2);

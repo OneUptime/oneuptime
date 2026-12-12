@@ -785,7 +785,7 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
     assert!(cb_res
         .script_error
         .as_deref()
-        .is_some_and(|e| e.contains("callbacks")));
+        .is_some_and(|e| e.contains("Found a function at \"config.validateStatus\"")));
 
     let redir_cfg = runner
         .run_code(
@@ -895,7 +895,7 @@ async fn sandbox_timers_cap_100_clear_timeout_deadline_cancel_and_custom_driver(
     assert_eq!(timer_res.return_value["fired"], json!(["t1"]));
     assert_eq!(timer_res.return_value["id1Ok"], json!(true));
 
-    // Exceeding 100 concurrent timers fails cleanly
+    // Timers past VMRunner's cap are dropped without a word.
     let too_many_timers = runner
         .run_code(
             &format!(
@@ -910,10 +910,8 @@ async fn sandbox_timers_cap_100_clear_timeout_deadline_cancel_and_custom_driver(
             SandboxOptions::default(),
         )
         .await;
-    assert!(too_many_timers
-        .script_error
-        .as_deref()
-        .is_some_and(|e| e.contains("Too many concurrent timers")));
+    assert_eq!(too_many_timers.script_error, None);
+    assert_eq!(too_many_timers.return_value, json!("ok"));
 
     // A setTimeout still pending when the script returns never fires, and
     // the result does not wait for it (as in VMRunner).

@@ -313,6 +313,14 @@ impl Evaluator {
         Ok(())
     }
 
+    /// How long a timer asked to wait `ms` waits in VMRunner: a finite
+    /// number of milliseconds, at least none and at most the run's timeout.
+    fn timer_delay(&self, ms: Option<&JsValue>) -> Duration {
+        let ms = ms.map_or(0.0, JsValue::to_number);
+        let ms = if ms.is_finite() { ms.max(0.0) } else { 0.0 };
+        Duration::from_millis((ms as u64).min(self.host.timeout_ms))
+    }
+
     async fn fire_due_timers(&self, depth: usize) -> Result<(), SandboxError> {
         loop {
             let due = {
@@ -1427,16 +1435,13 @@ impl Evaluator {
                         "TypeError: setTimeout callback must be a function".to_string(),
                     ));
                 };
-                let delay = args.next();
+                let delay = self.timer_delay(args.next().as_ref());
                 let args: Vec<JsValue> = args.collect();
-                let delay_ms = delay
-                    .as_ref()
-                    .map(JsValue::to_number)
-                    .filter(|n| n.is_finite() && *n > 0.0)
-                    .map(|n| n as u64)
-                    .unwrap_or(0);
-                let delay = Duration::from_millis(delay_ms);
-                let id = self.host.timers.register(delay)?;
+                // Past the cap VMRunner's timer is dropped: its callback never
+                // runs, and nothing is thrown.
+                let Ok(id) = self.host.timers.register(delay) else {
+                    return Ok(JsValue::Number(0.0));
+                };
                 self.pending_timers.lock().push(ScheduledTimer {
                     id,
                     fire_at: Instant::now() + delay,
@@ -1457,13 +1462,7 @@ impl Evaluator {
                 Ok(JsValue::Undefined)
             }
             Builtin::Sleep => {
-                let delay_ms = args
-                    .first()
-                    .map(JsValue::to_number)
-                    .filter(|n| n.is_finite() && *n > 0.0)
-                    .map(|n| n as u64)
-                    .unwrap_or(0);
-                let delay = Duration::from_millis(delay_ms);
+                let delay = self.timer_delay(args.first());
                 let id = self.host.timers.register(delay)?;
                 let remaining = self.host.remaining_duration();
                 if delay > remaining {
@@ -1472,7 +1471,7 @@ impl Evaluator {
                         timeout_ms: self.host.timeout_ms,
                     });
                 }
-                if delay_ms > 0 {
+                if !delay.is_zero() {
                     tokio::time::sleep(delay).await;
                 }
                 self.host.timers.finish(id);
@@ -1953,13 +1952,15 @@ impl Evaluator {
             (args.first().map(JsValue::to_js_string), None, args.get(1))
         };
 
-        // Reject function callbacks in body or config before serializing!
-        if raw_body_val.is_some_and(JsValue::contains_function)
-            || raw_config_val.is_some_and(JsValue::contains_function)
-        {
-            return Err(SandboxError::HttpError(
-                "Function callbacks are not permitted in sandbox HTTP requests.".to_string(),
-            ));
+        // VMRunner's shim refuses a function anywhere in the body, then in
+        // the config, naming where it found it.
+        let function_at = raw_body_val
+            .and_then(|body| body.function_path("data"))
+            .or_else(|| raw_config_val.and_then(|config| config.function_path("config")));
+        if let Some(path) = function_at {
+            return Err(SandboxError::HttpError(format!(
+                "Functions are not supported in axios config because of security. Found a function at \"{path}\". Please remove it or replace it with a plain value."
+            )));
         }
 
         let config_json = raw_config_val.and_then(JsValue::to_json);
@@ -2053,9 +2054,14 @@ impl Evaluator {
                 timeout_ms: self.host.timeout_ms,
             });
         }
-        let req_timeout_ms = sanitized
-            .timeout_ms
-            .map_or(remaining_ms, |t| t.min(remaining_ms));
+        // The script's own timeout is axios's, worded as axios words it; the
+        // bridge is held to what is left of the run.
+        let request_timeout = sanitized.timeout_ms.filter(|t| *t < remaining_ms);
+        let timeout_message = config_map
+            .and_then(|m| m.get("timeoutErrorMessage"))
+            .and_then(Value::as_str)
+            .filter(|message| !message.is_empty())
+            .map(str::to_string);
 
         let remaining_resp = self.host.http_budget.remaining_response_bytes();
         let req = HttpBridgeRequest {
@@ -2063,7 +2069,7 @@ impl Evaluator {
             url: final_url,
             headers,
             body: body_bytes,
-            timeout_ms: req_timeout_ms.max(1),
+            timeout_ms: remaining_ms.max(1),
             max_response_bytes: remaining_resp.min(sanitized.max_content_length),
             reject_unauthorized: sanitized.reject_unauthorized,
         };
@@ -2073,7 +2079,19 @@ impl Evaluator {
             status_text,
             headers,
             body,
-        } = self.host.http_bridge.execute(req).await?;
+        } = match request_timeout {
+            Some(ms) => tokio::time::timeout(
+                Duration::from_millis(ms),
+                self.host.http_bridge.execute(req),
+            )
+            .await
+            .map_err(|_| {
+                SandboxError::HttpError(
+                    timeout_message.unwrap_or_else(|| format!("timeout of {ms}ms exceeded")),
+                )
+            })??,
+            None => self.host.http_bridge.execute(req).await?,
+        };
         self.host.http_budget.charge_response_bytes(body.len())?;
         self.host.memory.ensure_room(body.len())?;
 
