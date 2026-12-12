@@ -182,21 +182,21 @@ fn parse_rfc3164(
     if rest.len() < 16 {
         return None;
     }
-    let month = parse_bsd_month(&rest[0..3])?;
-    if !rest[3..4].eq(" ") {
+    // `get` (not indexing): a non-ASCII line must fall through to the plain-text
+    // fallback instead of panicking on a byte offset inside a multi-byte character.
+    let month = parse_bsd_month(rest.get(0..3)?)?;
+    if rest.get(3..4)? != " " {
         return None;
     }
-    let day_str = rest[4..6].trim();
-    let day: u32 = day_str.parse().ok()?;
-    if !rest[6..7].eq(" ") {
+    let day: u32 = rest.get(4..6)?.trim().parse().ok()?;
+    if rest.get(6..7)? != " " {
         return None;
     }
-    let time_str = &rest[7..15];
-    let time = NaiveTime::parse_from_str(time_str, "%H:%M:%S").ok()?;
+    let time = NaiveTime::parse_from_str(rest.get(7..15)?, "%H:%M:%S").ok()?;
     let date = NaiveDate::from_ymd_opt(received_at.year(), month, day)?;
     let timestamp = DateTime::<Utc>::from_naive_utc_and_offset(NaiveDateTime::new(date, time), Utc);
 
-    let after_ts = rest[15..].trim_start();
+    let after_ts = rest.get(15..)?.trim_start();
     let (hostname, after_host) = match after_ts.split_once(' ') {
         Some((h, r)) => (Some(h.to_string()), r.trim_start()),
         None => (None, after_ts),
@@ -297,13 +297,12 @@ impl SyslogStreamFramer {
             }
             // Non-transparent newline framing
             if let Some(nl_pos) = self.buf.iter().position(|&b| b == b'\n') {
+                // Never empty: leading CR/LF bytes were trimmed above.
                 let frame = String::from_utf8_lossy(&self.buf[..nl_pos])
                     .trim_end_matches('\r')
                     .to_string();
                 self.buf.drain(..=nl_pos);
-                if !frame.is_empty() {
-                    frames.push(frame);
-                }
+                frames.push(frame);
                 continue;
             }
             // Protect against unbounded TCP frame without newline
@@ -324,6 +323,26 @@ impl SyslogStreamFramer {
 struct SyslogBuffer {
     messages: VecDeque<SyslogMessage>,
     buffered_chars: usize,
+}
+
+impl SyslogBuffer {
+    /// Whether adding `char_cost` more characters would exceed a buffer cap.
+    fn is_full_for(&self, char_cost: usize) -> bool {
+        self.messages.len() >= MAX_BUFFERED_SYSLOG_MESSAGES
+            || self.buffered_chars.saturating_add(char_cost) > MAX_BUFFERED_SYSLOG_CHARS
+    }
+
+    /// Drops the oldest buffered message, if any.
+    fn evict_oldest(&mut self) -> Option<SyslogMessage> {
+        let evicted = self.messages.pop_front()?;
+        self.buffered_chars = self.buffered_chars.saturating_sub(char_cost(&evicted));
+        Some(evicted)
+    }
+}
+
+/// Characters a buffered message counts against `MAX_BUFFERED_SYSLOG_CHARS`.
+fn char_cost(msg: &SyslogMessage) -> usize {
+    msg.raw.as_deref().map_or(msg.message.len(), str::len)
 }
 
 /// Stateful UDP + TCP Syslog receiver with rate limiting and batched forwarder.
@@ -368,22 +387,10 @@ impl SyslogReceiver {
         let Some(msg) = parse_syslog_line(line, &src, Utc::now()) else {
             return false;
         };
-        let char_cost = msg.raw.as_deref().map_or(msg.message.len(), str::len);
+        let cost = char_cost(&msg);
         let mut guard = self.buffer.lock();
-        while guard.messages.len() >= MAX_BUFFERED_SYSLOG_MESSAGES
-            || guard.buffered_chars.saturating_add(char_cost) > MAX_BUFFERED_SYSLOG_CHARS
-        {
-            if let Some(evicted) = guard.messages.pop_front() {
-                let c = evicted
-                    .raw
-                    .as_deref()
-                    .map_or(evicted.message.len(), str::len);
-                guard.buffered_chars = guard.buffered_chars.saturating_sub(c);
-            } else {
-                break;
-            }
-        }
-        guard.buffered_chars = guard.buffered_chars.saturating_add(char_cost);
+        while guard.is_full_for(cost) && guard.evict_oldest().is_some() {}
+        guard.buffered_chars = guard.buffered_chars.saturating_add(cost);
         guard.messages.push_back(msg);
         true
     }
@@ -396,10 +403,8 @@ impl SyslogReceiver {
                 let mut guard = self.buffer.lock();
                 let take = guard.messages.len().min(SYSLOG_FLUSH_BATCH_SIZE);
                 let items: Vec<SyslogMessage> = guard.messages.drain(..take).collect();
-                for m in &items {
-                    let c = m.raw.as_deref().map_or(m.message.len(), str::len);
-                    guard.buffered_chars = guard.buffered_chars.saturating_sub(c);
-                }
+                let drained: usize = items.iter().map(char_cost).sum();
+                guard.buffered_chars = guard.buffered_chars.saturating_sub(drained);
                 items
             };
             if batch.is_empty() {
@@ -438,24 +443,29 @@ impl SyslogReceiver {
                         let _ = self.flush().await;
                     }
                 }
-                res = udp.recv_from(&mut udp_buf) => {
-                    if let Ok((len, peer)) = res {
-                        let line = String::from_utf8_lossy(&udp_buf[..len]);
-                        self.ingest_line(&line, peer);
-                        if self.buffered_count() >= SYSLOG_FLUSH_BATCH_SIZE {
-                            let _ = self.flush().await;
-                        }
-                    }
-                }
-                res = tcp.accept() => {
-                    if let Ok((stream, peer)) = res {
-                        let this = self.clone();
-                        tokio::spawn(async move {
-                            handle_tcp_syslog_connection(this, stream, peer).await;
-                        });
-                    }
-                }
+                res = udp.recv_from(&mut udp_buf) => self.on_udp_recv(res, &udp_buf).await,
+                res = tcp.accept() => self.on_tcp_accept(res),
             }
+        }
+    }
+
+    /// Handles one UDP `recv_from` result, flushing early once a full batch is
+    /// buffered. A failed receive is skipped.
+    async fn on_udp_recv(&self, res: std::io::Result<(usize, SocketAddr)>, buf: &[u8]) {
+        if let Ok((len, peer)) = res {
+            let line = String::from_utf8_lossy(&buf[..len]);
+            self.ingest_line(&line, peer);
+            if self.buffered_count() >= SYSLOG_FLUSH_BATCH_SIZE {
+                let _ = self.flush().await;
+            }
+        }
+    }
+
+    /// Serves an accepted TCP syslog connection on its own task. A failed accept
+    /// is skipped.
+    fn on_tcp_accept(&self, res: std::io::Result<(TcpStream, SocketAddr)>) {
+        if let Ok((stream, peer)) = res {
+            tokio::spawn(handle_tcp_syslog_connection(self.clone(), stream, peer));
         }
     }
 }
@@ -483,11 +493,13 @@ async fn handle_tcp_syslog_connection(
 mod tests {
     use super::*;
     use crate::config::ProbeConfig;
-    use axum::{extract::State, routing::post, Json, Router};
+    use crate::test_support::{probe_client, spawn_ingest_collector};
+    use axum::http::StatusCode;
     use ou_config::EnvSource;
     use ou_runtime::ShutdownController;
-    use serde_json::{json, Value};
     use tokio::io::AsyncWriteExt;
+
+    const SYSLOG_ROUTE: &str = "/probe-ingest/probe/syslog";
 
     #[test]
     fn parses_rfc5424_rfc3164_priless_and_rfc6587_framing() -> Result<(), Box<dyn std::error::Error>>
@@ -542,35 +554,9 @@ mod tests {
     #[tokio::test]
     async fn syslog_udp_and_tcp_receivers_batch_forward() -> Result<(), Box<dyn std::error::Error>>
     {
-        let received = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let app = Router::new()
-            .route(
-                "/probe-ingest/probe/syslog",
-                post(
-                    |State(st): State<Arc<Mutex<Vec<Value>>>>, Json(body): Json<Value>| async move {
-                        if let Some(arr) = body.get("syslogMessages").and_then(Value::as_array) {
-                            st.lock().extend(arr.iter().cloned());
-                        }
-                        Json(json!({ "ok": true }))
-                    },
-                ),
-            )
-            .with_state(Arc::clone(&received));
-
-        let http_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let base_url = format!("http://{}", http_listener.local_addr()?);
-        tokio::spawn(async move {
-            let _ = axum::serve(http_listener, app).await;
-        });
-
-        let env = EnvSource::from_pairs([
-            ("ONEUPTIME_URL", base_url.as_str()),
-            ("PROBE_ID", "probe-sys-1"),
-            ("PROBE_KEY", "a-strong-random-key-for-syslog"),
-        ]);
-        let cfg = ProbeConfig::from_env(&env, None)?;
-        let client = ProbeApiClient::new(&cfg)?;
-        let receiver = SyslogReceiver::new(client, 100);
+        let (base_url, received) =
+            spawn_ingest_collector(SYSLOG_ROUTE, "syslogMessages", StatusCode::OK).await?;
+        let receiver = SyslogReceiver::new(probe_client(&base_url)?, 100);
 
         let udp = UdpSocket::bind("127.0.0.1:0").await?;
         let udp_addr = udp.local_addr()?;
@@ -672,6 +658,131 @@ mod tests {
         assert!(!recv.ingest_line("<14>rate limited", peer));
         assert!(!recv.ingest_line("\r\n", "127.0.0.2:5000".parse()?));
         assert!(format!("{recv:?}").contains("SyslogBuffer"));
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_pri_prefixes_are_kept_as_part_of_the_message() {
+        let now = Utc::now();
+        // Not a number, empty, longer than three digits, and never closed.
+        for line in ["<ab>hello", "<>hello", "<1234>hello", "<13 hello"] {
+            let msg = parse_syslog_line(line, "10.0.0.1", now);
+            let msg = msg.as_ref();
+            assert_eq!(
+                msg.map(|m| m.facility),
+                Some(DEFAULT_SYSLOG_FACILITY),
+                "{line}"
+            );
+            assert_eq!(
+                msg.map(|m| m.severity),
+                Some(DEFAULT_SYSLOG_SEVERITY),
+                "{line}"
+            );
+            assert_eq!(msg.map(|m| m.message.as_str()), Some(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn rfc5424_without_a_well_formed_structured_data_block_keeps_the_whole_tail(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        let unterminated =
+            parse_syslog_line(r#"<14>1 - host app - - [sd k="v" body"#, "10.0.0.1", now)
+                .ok_or("unterminated SD")?;
+        assert_eq!(unterminated.message, r#"[sd k="v" body"#);
+        let missing = parse_syslog_line("<14>1 - host app - - plain body", "10.0.0.1", now)
+            .ok_or("missing SD")?;
+        assert_eq!(missing.message, "plain body");
+        assert_eq!(missing.app_name.as_deref(), Some("app"));
+        Ok(())
+    }
+
+    #[test]
+    fn rfc3164_lines_with_misplaced_separators_fall_back_to_plain_text(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        for line in ["Octo 11 10:20:30 host1 m", "Oct 11_10:20:30 host1 m"] {
+            let msg = parse_syslog_line(line, "10.0.0.1", now).ok_or("fallback")?;
+            assert!(msg.hostname.is_none(), "{line}");
+            assert_eq!(msg.message, line);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn non_ascii_lines_do_not_panic_the_rfc3164_parser() -> Result<(), Box<dyn std::error::Error>> {
+        // Regression: byte-offset slicing panicked inside the two-byte `é`.
+        let line = "<14>éééééééééééééééé";
+        let msg = parse_syslog_line(line, "10.0.0.1", Utc::now()).ok_or("fallback")?;
+        assert_eq!(msg.message, "éééééééééééééééé");
+        assert_eq!(msg.severity, 6);
+        Ok(())
+    }
+
+    #[test]
+    fn framer_falls_back_to_newlines_when_the_octet_count_is_unusable() {
+        let mut framer = SyslogStreamFramer::new();
+        // Digits that overflow `usize`, then a prefix that is not UTF-8.
+        let frames = framer.push(b"99999999999999999999999 big\n1\xff x\n");
+        assert_eq!(frames, vec!["99999999999999999999999 big", "1\u{fffd} x"]);
+    }
+
+    #[test]
+    fn the_oldest_message_is_evicted_once_the_buffer_is_full(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let receiver = SyslogReceiver::new(probe_client("http://127.0.0.1:9")?, u32::MAX);
+        let peer: SocketAddr = "10.0.0.1:514".parse()?;
+        for i in 0..=MAX_BUFFERED_SYSLOG_MESSAGES {
+            assert!(receiver.ingest_line(&format!("<14>message {i}"), peer));
+        }
+        let guard = receiver.buffer.lock();
+        assert_eq!(guard.messages.len(), MAX_BUFFERED_SYSLOG_MESSAGES);
+        assert_eq!(
+            guard.messages.front().map(|m| m.message.as_str()),
+            Some("message 1")
+        );
+        let expected_chars: usize = guard.messages.iter().map(char_cost).sum();
+        assert_eq!(guard.buffered_chars, expected_chars);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn flush_reports_a_rejected_upload() -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, _) = spawn_ingest_collector(
+            SYSLOG_ROUTE,
+            "syslogMessages",
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+        .await?;
+        let receiver = SyslogReceiver::new(probe_client(&base_url)?, 100);
+        assert!(receiver.ingest_line("<14>hello", "10.0.0.1:514".parse()?));
+        let err = receiver.flush().await.err().ok_or("flush should fail")?;
+        assert!(err.contains("500"), "{err}");
+        assert_eq!(receiver.buffer.lock().buffered_chars, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_full_udp_batch_is_flushed_immediately_and_failed_io_is_skipped(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, received) =
+            spawn_ingest_collector(SYSLOG_ROUTE, "syslogMessages", StatusCode::OK).await?;
+        let receiver = SyslogReceiver::new(probe_client(&base_url)?, u32::MAX);
+        let peer: SocketAddr = "10.0.0.1:514".parse()?;
+        for i in 1..SYSLOG_FLUSH_BATCH_SIZE {
+            assert!(receiver.ingest_line(&format!("<14>message {i}"), peer));
+        }
+        receiver
+            .on_udp_recv(Err(std::io::Error::other("recv failed")), &[])
+            .await;
+        receiver.on_tcp_accept(Err(std::io::Error::other("accept failed")));
+        assert_eq!(receiver.buffered_count(), SYSLOG_FLUSH_BATCH_SIZE - 1);
+        assert!(received.lock().is_empty());
+
+        let last = b"<14>the batch-completing message";
+        receiver.on_udp_recv(Ok((last.len(), peer)), last).await;
+        assert_eq!(receiver.buffered_count(), 0);
+        assert_eq!(received.lock().len(), SYSLOG_FLUSH_BATCH_SIZE);
         Ok(())
     }
 }
