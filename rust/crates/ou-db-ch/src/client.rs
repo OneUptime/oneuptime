@@ -161,6 +161,40 @@ fn protocol_err<E: std::fmt::Display>(err: E) -> ClickHouseError {
     ClickHouseError::Protocol(err.to_string())
 }
 
+/// The type each `{name:Type}` placeholder in `sql` declares.
+fn placeholder_types(sql: &str) -> BTreeMap<&str, &str> {
+    sql.split('{')
+        .skip(1)
+        .filter_map(|piece| piece.split_once('}'))
+        .filter_map(|(inside, _)| inside.split_once(':'))
+        .collect()
+}
+
+/// The text a parameter of type `ch_type` is sent as. ClickHouse reads a
+/// scalar parameter (`String`, `JSON`, a number or a date) as escaped text,
+/// so a backslash, tab, line feed, carriage return or quote in it is escaped
+/// as `@clickhouse/client`'s `formatQueryParams` escapes a string in Node;
+/// unescaped, `C:\temp` would read as `C:<tab>emp` and a line feed would be
+/// refused. An array is a literal whose strings are already quoted
+/// (`to_array_text`), and an identifier is read as it is.
+fn wire_param_value(value: &str, ch_type: Option<&str>) -> String {
+    if ch_type.is_some_and(|ty| ty == "Identifier" || ty.starts_with("Array(")) {
+        return value.to_string();
+    }
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\'' => out.push_str("\\'"),
+            '\\' => out.push_str("\\\\"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// Detects whether a ClickHouse HTTP status or body indicates a query timeout.
 pub fn is_clickhouse_timeout_response(status_code: u16, body: &str) -> bool {
     if status_code == 504 || status_code == 408 {
@@ -386,8 +420,10 @@ impl ClickHouseClient {
         for &(k, v) in extra_http_params {
             query_pairs.push((k.to_string(), v.to_string()));
         }
+        let types = placeholder_types(&sql);
         for (k, v) in &statement.params {
-            query_pairs.push((format!("param_{k}"), v.clone()));
+            let wire = wire_param_value(v, types.get(k.as_str()).copied());
+            query_pairs.push((format!("param_{k}"), wire));
         }
 
         let resp = self

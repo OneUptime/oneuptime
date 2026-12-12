@@ -4,7 +4,8 @@
 //! the ways a query fails or runs out of time.
 
 use ou_db_ch::{
-    ChParamType, ClickHouseClient, ClickHouseConfig, ClickHouseError, QuerySettings, Statement,
+    ChParamType, ClickHouseClient, ClickHouseConfig, ClickHouseError, ParamOptions, QuerySettings,
+    Statement,
 };
 use ou_testkit::ClickHouseServer;
 use serde_json::json;
@@ -144,5 +145,32 @@ async fn a_request_that_outlives_the_client_timeout_is_a_timeout() -> TestResult
         }
         other => return Err(format!("expected a timeout, got {other:?}").into()),
     }
+    Ok(())
+}
+
+/// A text parameter reaches ClickHouse as written, whatever it holds: as
+/// `@clickhouse/client` sends one for Node, its backslashes, tabs, line
+/// breaks and quotes are escaped for ClickHouse to read back.
+#[tokio::test]
+async fn text_parameters_reach_clickhouse_as_written() -> TestResult {
+    let client = ou_testkit::or_skip!(server_client(Duration::from_secs(30))?);
+    let text = "C:\\temp\\new\tcolumn\nline\r'quoted' \\";
+    let json_text = r#"{"path":"C:\\temp"}"#;
+    let mut statement = Statement::from_sql("SELECT ");
+    statement.push_param(ChParamType::String, text);
+    statement.push_sql(" AS s, toString(");
+    statement.push_param(ChParamType::Json, json_text);
+    statement.push_sql(") AS j, ");
+    statement.push_text_array_param(&[text.to_string()], ParamOptions::plain());
+    statement.push_sql(" AS a, ");
+    statement.push_identifier("s");
+    statement.push_sql(" AS i");
+    let rows = client
+        .query_statement_json_values(&statement, &QuerySettings::default())
+        .await?;
+    assert_eq!(
+        rows,
+        vec![json!({"s": text, "j": json_text, "a": [text], "i": text})]
+    );
     Ok(())
 }
