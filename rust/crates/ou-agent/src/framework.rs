@@ -353,6 +353,10 @@ impl CollectorRegistry {
 
 /// Records `"error"` for a collector whose task unwinds: a panic skips the normal
 /// status update, which would leave `/status` reporting a dead collector as running.
+///
+/// Only builds whose panics unwind (debug and test builds) ever run this: the workspace
+/// `[profile.release]` sets `panic = "abort"`, so in a shipped agent a panicking collector
+/// ends the whole process instead, and the supervisor's restart is what recovers it.
 struct PanicStatusGuard {
     health: Arc<HealthState>,
     name: &'static str,
