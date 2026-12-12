@@ -1673,9 +1673,8 @@ mod tests {
     /// `credential` with the value at `pointer` replaced by `value`.
     fn with(credential: &Value, pointer: &str, value: Value) -> Value {
         let mut changed = credential.clone();
-        if let Some(slot) = changed.pointer_mut(pointer) {
-            *slot = value;
-        }
+        let mut nowhere = Value::Null;
+        *changed.pointer_mut(pointer).unwrap_or(&mut nowhere) = value;
         changed
     }
 
@@ -2834,6 +2833,7 @@ mod tests {
         assert!(!decodes(&[0x62, b'o'])); // truncated text
         assert!(!decodes(&[0x98, 65])); // a list of more than 64
         assert!(!decodes(&[0x82, 0x01])); // a list missing an item
+        assert!(!decodes(&[0xf5])); // a simple value, no WebAuthn item's
 
         // Nesting: eight lists deep is read, nine is refused.
         assert!(decodes(&[vec![0x81; 8], vec![0x01]].concat()));
