@@ -294,14 +294,13 @@ impl SourceMapIndex {
             };
 
             for seg_str in line_str.split(',') {
-                if seg_str.is_empty() {
-                    continue;
-                }
+                // An empty segment decodes to no fields and is skipped; any
+                // other decodes to at least one.
                 let fields = decode_vlq_segment(seg_str)?;
-                if fields.is_empty() {
+                let Some(&generated_delta) = fields.first() else {
                     continue;
-                }
-                prev_gen_col = prev_gen_col.saturating_add(fields[0]);
+                };
+                prev_gen_col = prev_gen_col.saturating_add(generated_delta);
                 let generated_col = u32::try_from(prev_gen_col).unwrap_or(0);
 
                 if fields.len() >= 4 {
