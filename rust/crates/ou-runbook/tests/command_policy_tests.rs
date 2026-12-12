@@ -160,3 +160,132 @@ fn the_denylist_reads_no_command_longer_than_node_allows() -> TestResult {
     );
     Ok(())
 }
+
+fn evaluate(command: &str, allowlist: &[&str]) -> (CommandPolicyVerdict, String) {
+    let patterns: Vec<String> = allowlist.iter().map(|p| (*p).to_string()).collect();
+    let result = CommandPolicy::evaluate(command, &patterns);
+    (result.verdict, result.reason)
+}
+
+#[test]
+fn only_a_simple_command_may_run_unattended() -> TestResult {
+    let allow = ["systemctl restart *", "ls *"];
+    for (command, reason) in [
+        (
+            "systemctl restart a\nb",
+            "multi-line commands cannot auto-execute",
+        ),
+        (
+            "systemctl restart a; ls",
+            "command chaining with \";\" cannot auto-execute",
+        ),
+        (
+            "systemctl restart a &",
+            "command chaining or backgrounding with \"&\" cannot auto-execute",
+        ),
+        ("systemctl restart a | ls", "pipes cannot auto-execute"),
+        (
+            "systemctl restart `id`",
+            "command substitution cannot auto-execute",
+        ),
+        (
+            "systemctl restart $SERVICE",
+            "shell variable expansion cannot auto-execute",
+        ),
+        (
+            "systemctl restart {nginx,sshd}",
+            "subshells and brace expansion cannot auto-execute",
+        ),
+        (
+            "systemctl restart ngin\\x",
+            "shell escape backslashes cannot auto-execute",
+        ),
+        ("ls > /tmp/out", "redirection cannot auto-execute"),
+    ] {
+        assert_eq!(
+            evaluate(command, &allow),
+            (
+                CommandPolicyVerdict::RequiresApproval,
+                format!("Requires human approval: {reason}.")
+            ),
+            "{command}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_allowlist_matches_as_node_matches_it() -> TestResult {
+    let approved = (
+        CommandPolicyVerdict::AutoApproved,
+        "Matched the rule's command allowlist.".to_string(),
+    );
+    let not_listed = (
+        CommandPolicyVerdict::RequiresApproval,
+        "Requires human approval: the command does not match the rule's command allowlist."
+            .to_string(),
+    );
+    assert_eq!(
+        evaluate("systemctl restart nginx", &["systemctl restart *"]),
+        approved
+    );
+    // `?` is a literal character, not a wildcard.
+    assert_eq!(
+        evaluate("systemctl restart nginx", &["systemctl restart ngin?"]),
+        not_listed
+    );
+    // Whitespace runs read as one space on both sides.
+    assert_eq!(
+        evaluate("systemctl  restart \t nginx ", &[" systemctl restart   *"]),
+        approved
+    );
+    // A `*` in the pattern is a wildcard even where the command has a `*`.
+    assert_eq!(evaluate("ls /var/*x/log", &["ls /var/*/log"]), approved);
+    // Matching is case-sensitive and whole-string.
+    assert_eq!(
+        evaluate("Systemctl restart nginx", &["systemctl restart *"]),
+        not_listed
+    );
+    assert_eq!(
+        evaluate("systemctl restart nginx now", &["systemctl restart nginx"]),
+        not_listed
+    );
+    // Blank patterns are ignored; only the first 100 count; a pattern over
+    // 500 characters is skipped.
+    let mut many: Vec<String> = vec!["   ".to_string()];
+    many.extend((0..100).map(|i| format!("echo {i}")));
+    many.push("systemctl restart *".to_string());
+    assert_eq!(
+        CommandPolicy::evaluate("systemctl restart nginx", &many).verdict,
+        CommandPolicyVerdict::RequiresApproval
+    );
+    let long = format!("systemctl restart *{}", "*".repeat(490));
+    assert_eq!(
+        evaluate("systemctl restart nginx", &[long.as_str()]),
+        not_listed
+    );
+    Ok(())
+}
+
+#[test]
+fn evaluate_says_why_in_nodes_words() -> TestResult {
+    assert_eq!(
+        evaluate("rm -rf /var/lib/app", &["*"]),
+        (
+            CommandPolicyVerdict::Denied,
+            "Denied by the remediation command policy: recursive or forced file deletion. This command cannot run even with human approval.".to_string()
+        )
+    );
+    assert_eq!(
+        evaluate(&"a".repeat(2_001), &["*"]),
+        (
+            CommandPolicyVerdict::Denied,
+            "Command exceeds the 2000-character limit.".to_string()
+        )
+    );
+    assert_eq!(
+        evaluate(" \u{feff} ", &["*"]),
+        (CommandPolicyVerdict::Denied, "Empty command.".to_string())
+    );
+    Ok(())
+}

@@ -513,70 +513,58 @@ impl CommandPolicy {
             .map(|(_, reason)| (*reason).to_string())
     }
 
-    /// Structural guard disqualifying compound/shell-metacharacter commands from auto-execution.
+    /// Why a command may not run unattended, or `None` when it is a single
+    /// simple command: Node's `AUTO_EXECUTION_STRUCTURAL_RULES`, checked in
+    /// its order on the raw command, so quoting hides none of them.
     pub fn auto_execution_disqualifier(command: &str) -> Option<&'static str> {
-        if command.contains('\n') || command.contains('\r') {
-            return Some("multi-line commands cannot auto-execute");
-        }
-        if command.contains(';') || command.contains("&&") || command.contains("||") {
-            return Some("chained commands cannot auto-execute");
-        }
-        if command.contains('|') {
-            return Some("piped commands cannot auto-execute");
-        }
-        if command.contains("$(") || command.contains('`') {
-            return Some("command substitution cannot auto-execute");
-        }
-        if command.contains('>') || command.contains('<') {
-            return Some("redirection cannot auto-execute");
-        }
-        if command.contains('&') {
-            return Some("background execution cannot auto-execute");
-        }
-        None
+        AUTO_EXECUTION_STRUCTURAL_RULES
+            .iter()
+            .find(|(found, _)| found.iter().any(|text| command.contains(text)))
+            .map(|(_, reason)| *reason)
     }
 
-    /// Evaluates a command against the hard denylist, structural guard, and optional glob allowlist.
+    /// Node's `evaluateCommand`: the hard denylist, then the structural
+    /// guard, then the operator allowlist; anything else waits for a human.
     pub fn evaluate(command: &str, allowlist: &[String]) -> CommandPolicyResult {
-        if collapse_js_whitespace(command).is_empty() {
-            return CommandPolicyResult {
-                verdict: CommandPolicyVerdict::Denied,
-                reason: "Empty command.".to_string(),
-            };
-        }
-        if let Some(reason) = Self::get_deny_reason(command) {
-            return CommandPolicyResult {
-                verdict: CommandPolicyVerdict::Denied,
-                reason,
-            };
-        }
-
-        if let Some(disqualifier) = Self::auto_execution_disqualifier(command) {
-            return CommandPolicyResult {
-                verdict: CommandPolicyVerdict::RequiresApproval,
-                reason: disqualifier.to_string(),
-            };
-        }
-
-        let trimmed = command.trim();
-        for pattern in allowlist {
-            let pat = pattern.trim();
-            if !pat.is_empty() && glob_match(pat, trimmed) {
-                return CommandPolicyResult {
-                    verdict: CommandPolicyVerdict::AutoApproved,
-                    reason: format!("matched operator allowlist pattern `{pat}`"),
-                };
-            }
-        }
-
-        CommandPolicyResult {
-            verdict: CommandPolicyVerdict::RequiresApproval,
-            reason: "command requires explicit operator approval".to_string(),
-        }
+        let (verdict, reason) = if collapse_js_whitespace(command).is_empty() {
+            (CommandPolicyVerdict::Denied, "Empty command.".to_string())
+        } else if command.encode_utf16().count() > MAX_COMMAND_LENGTH_CHARS {
+            (
+                CommandPolicyVerdict::Denied,
+                format!("Command exceeds the {MAX_COMMAND_LENGTH_CHARS}-character limit."),
+            )
+        } else if let Some(deny) = Self::get_deny_reason(command) {
+            (
+                CommandPolicyVerdict::Denied,
+                format!("Denied by the remediation command policy: {deny}. This command cannot run even with human approval."),
+            )
+        } else if let Some(structural) = Self::auto_execution_disqualifier(command) {
+            (
+                CommandPolicyVerdict::RequiresApproval,
+                format!("Requires human approval: {structural}."),
+            )
+        } else if matches_allowlist(command, allowlist) {
+            (
+                CommandPolicyVerdict::AutoApproved,
+                "Matched the rule's command allowlist.".to_string(),
+            )
+        } else {
+            (
+                CommandPolicyVerdict::RequiresApproval,
+                "Requires human approval: the command does not match the rule's command allowlist."
+                    .to_string(),
+            )
+        };
+        CommandPolicyResult { verdict, reason }
     }
 
     /// Enforces AI SSH command rules: raw multi-line scripts are ALWAYS refused on AI SSH,
     /// in addition to the standard `CommandPolicy` hard denylist.
+    ///
+    /// Node's Runner applies only the denylist to an AI SSH command
+    /// (RunbookExecutor.ts). Refusing a multi-line one too is deliberate:
+    /// OneUptime AI composes one command, and several lines are a script,
+    /// which Node refuses on AI SSH jobs in their `script` field already.
     pub fn validate_ai_ssh_command(
         command: &str,
         allowlist: &[String],
@@ -592,6 +580,72 @@ impl CommandPolicy {
         }
         Ok(result)
     }
+}
+
+/// Node's `AUTO_EXECUTION_STRUCTURAL_RULES`: any of these in a command keeps
+/// it from running unattended.
+const AUTO_EXECUTION_STRUCTURAL_RULES: &[(&[&str], &str)] = &[
+    (&["\n", "\r"], "multi-line commands cannot auto-execute"),
+    (&[";"], "command chaining with \";\" cannot auto-execute"),
+    (
+        &["&"],
+        "command chaining or backgrounding with \"&\" cannot auto-execute",
+    ),
+    (&["|"], "pipes cannot auto-execute"),
+    (&["`", "$("], "command substitution cannot auto-execute"),
+    (&["$"], "shell variable expansion cannot auto-execute"),
+    (
+        &["(", ")", "{", "}"],
+        "subshells and brace expansion cannot auto-execute",
+    ),
+    (&["\\"], "shell escape backslashes cannot auto-execute"),
+    (&[">", "<"], "redirection cannot auto-execute"),
+];
+
+/// Node's `MAX_ALLOWLIST_PATTERNS`: patterns past these are not read.
+const MAX_ALLOWLIST_PATTERNS: usize = 100;
+/// Node's `MAX_ALLOWLIST_PATTERN_LENGTH` (UTF-16 units): a longer pattern is skipped.
+const MAX_ALLOWLIST_PATTERN_LENGTH: usize = 500;
+
+/// Node's `matchesAllowlist`: the first `MAX_ALLOWLIST_PATTERNS` patterns that
+/// are not blank, whitespace runs read as one space on both sides,
+/// whole-string and case-sensitive.
+fn matches_allowlist(command: &str, allowlist: &[String]) -> bool {
+    let command = collapse_js_whitespace(command);
+    allowlist
+        .iter()
+        .filter(|pattern| !collapse_js_whitespace(pattern).is_empty())
+        .take(MAX_ALLOWLIST_PATTERNS)
+        .filter(|pattern| pattern.encode_utf16().count() <= MAX_ALLOWLIST_PATTERN_LENGTH)
+        .any(|pattern| allowlist_glob_matches(&collapse_js_whitespace(pattern), &command))
+}
+
+/// Node's `globMatches`: `*` matches any run of characters and is a
+/// wildcard even where the text holds a `*`; every other character,
+/// `?` included, matches only itself. Backtracks to the last `*` only.
+fn allowlist_glob_matches(pattern: &str, text: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    let (mut p, mut t) = (0usize, 0usize);
+    let mut last_wildcard: Option<usize> = None;
+    let mut match_after_wildcard = 0usize;
+    while t < text.len() {
+        if pattern.get(p) == Some(&'*') {
+            last_wildcard = Some(p);
+            match_after_wildcard = t;
+            p += 1;
+        } else if pattern.get(p) == Some(&text[t]) {
+            p += 1;
+            t += 1;
+        } else if let Some(wildcard) = last_wildcard {
+            p = wildcard + 1;
+            match_after_wildcard += 1;
+            t = match_after_wildcard;
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|c| *c == '*')
 }
 
 /// JavaScript's `\s`: what Node's `collapseWhitespace` collapses and trims.
