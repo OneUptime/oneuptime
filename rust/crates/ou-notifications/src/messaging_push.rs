@@ -37,9 +37,14 @@ use url::{Host, Url};
 
 /// Meta WhatsApp Cloud API version.
 pub const WHATSAPP_GRAPH_API_VERSION: &str = "v23.0";
-/// Grace window (`5m = 300s`) where unknown WhatsApp status message IDs answer `503`.
+/// How long a WhatsApp send counts as on its way once its log is written (Node
+/// `App/FeatureSet/Notification/API/WhatsApp.ts` `SEND_ON_ITS_WAY_FOR_MS`, `5m`): the log
+/// is written just before the message goes to Meta, and gets the message's id with Meta's
+/// answer, a moment later.
 pub const WHATSAPP_UNKNOWN_ID_SOFT_WINDOW_SECS: i64 = 5 * 60;
-/// Hard ceiling (`10m = 600s`) after which unknown WhatsApp message IDs answer `200`.
+/// How recent a status of a message no log has the id of yet must be — by the time Meta
+/// says it happened — for Meta to be asked to send it again (Node `API/WhatsApp.ts`
+/// `STATUS_SENT_AGAIN_WITHIN_MS`, `10m`).
 pub const WHATSAPP_UNKNOWN_ID_HARD_WINDOW_SECS: i64 = 10 * 60;
 /// Expo push messages chunk size (`100`).
 pub const EXPO_PUSH_CHUNK_SIZE: usize = 100;
@@ -326,18 +331,18 @@ pub const fn can_transition_whatsapp_status(
     )
 }
 
-/// Returns HTTP `503` when an unknown WhatsApp message ID arrives within the
-/// 5m/10m race window (so Meta retries once the DB insert commits), else `200`.
+/// The answer to a status of a message no log has the id of yet, as Node's
+/// `API/WhatsApp.ts` gives it: `503`, which has Meta send the status again, when the
+/// status happened at most 10 minutes ago (`isRecentStatus`; a time ahead of the clock,
+/// a negative age, is recent) and a send may still be on its way, its message's id not
+/// yet written (`isSendOnItsWay`: [`WHATSAPP_UNKNOWN_ID_SOFT_WINDOW_SECS`]) — unless
+/// `nothing_being_sent`; else `200`, and a status of a message no log will ever have is
+/// not asked for again.
 pub const fn whatsapp_unknown_id_http_status(
     event_age_secs: i64,
-    extended_grace: bool,
+    nothing_being_sent: bool,
 ) -> StatusCode {
-    let limit = if extended_grace {
-        WHATSAPP_UNKNOWN_ID_HARD_WINDOW_SECS
-    } else {
-        WHATSAPP_UNKNOWN_ID_SOFT_WINDOW_SECS
-    };
-    if event_age_secs <= limit {
+    if !nothing_being_sent && event_age_secs <= WHATSAPP_UNKNOWN_ID_HARD_WINDOW_SECS {
         StatusCode::SERVICE_UNAVAILABLE
     } else {
         StatusCode::OK
