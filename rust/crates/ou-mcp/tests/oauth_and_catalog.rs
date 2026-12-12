@@ -476,7 +476,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
         .await
         .err()
         .ok_or("expected fail-closed 503")?;
-    assert_eq!(dcr_err.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(dcr_err, ou_mcp::RateLimitRefusal::Unavailable);
     // Fail-open buckets continue working when cache is offline
     assert!(failing_rl
         .check(McpRateLimitBucket::McpRequestIp, "1.2.3.4", t0)

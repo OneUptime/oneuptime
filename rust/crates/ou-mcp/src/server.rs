@@ -7,15 +7,16 @@ use crate::catalog::{
     McpToolDescriptor, ToolExecutionContext, WritePolicy,
 };
 use crate::oauth::{
-    ip_rate_limit_key, AuthenticatedOAuthPrincipal, AuthorizeParams, BearerChallenge, CimdResolver,
-    ClientMetadata, InMemoryLiveAccessChecker, LiveAccessChecker, McpOAuthConfig, McpOAuthScope,
-    McpOAuthSecret, McpOAuthServer, McpRateLimitBucket, McpRateLimiter, OAuthError,
-    RevocationParams, TokenEndpointParams, AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX,
-    OAUTH_MAX_BODY_BYTES, PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX,
+    ip_rate_limit_key, strip_auth_scheme, AuthenticatedOAuthPrincipal, AuthorizeParams,
+    BearerChallenge, CimdResolver, ClientMetadata, InMemoryLiveAccessChecker, LiveAccessChecker,
+    McpOAuthConfig, McpOAuthScope, McpOAuthSecret, McpOAuthServer, McpRateLimitBucket,
+    McpRateLimiter, OAuthError, RateLimitRefusal, RevocationParams, TokenEndpointParams,
+    AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, OAUTH_MAX_BODY_BYTES,
+    PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX, TOO_MANY_REQUESTS_DESCRIPTION,
 };
 use async_trait::async_trait;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::extract::{ConnectInfo, Path, Query, RawQuery, State};
 use axum::http::{header, Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -301,15 +302,6 @@ impl McpCredential {
             Self::None => false,
             Self::ApiKey { identity, .. } => identity.as_ref().is_some_and(|i| i.can_write),
             Self::OAuth(p) => p.can_write,
-        }
-    }
-
-    /// SHA-256 fingerprint of credential for per-credential rate limiting.
-    pub fn rate_limit_hash(&self) -> Option<String> {
-        match self {
-            Self::None => None,
-            Self::ApiKey { raw_key, .. } => Some(McpOAuthSecret::hash(raw_key)),
-            Self::OAuth(p) => Some(McpOAuthSecret::hash(&p.grant_id)),
         }
     }
 
@@ -905,6 +897,117 @@ fn client_rate_limit_key(state: &McpState, headers: &HeaderMap, extensions: &Ext
     }
 }
 
+/// Counts a request against its address in `bucket` (Node's `McpOAuthRateLimit` middleware).
+async fn rate_limit(
+    state: &McpState,
+    bucket: McpRateLimitBucket,
+    headers: &HeaderMap,
+    extensions: &Extensions,
+) -> Result<(), RateLimitRefusal> {
+    let ip_key = client_rate_limit_key(state, headers, extensions);
+    state
+        .oauth
+        .rate_limiter
+        .check(bucket, &ip_key, Utc::now())
+        .await
+}
+
+/// Counts a `POST /mcp` request against its address (3000 per window) and, when it carries a
+/// credential, against that credential (1500 per window), as Node's `McpRequest` bucket does.
+async fn check_mcp_request_rate_limits(
+    state: &McpState,
+    headers: &HeaderMap,
+    extensions: &Extensions,
+) -> Result<(), RateLimitRefusal> {
+    rate_limit(state, McpRateLimitBucket::McpRequestIp, headers, extensions).await?;
+    match credential_rate_limit_key(headers) {
+        Some(key) => {
+            let limiter = &state.oauth.rate_limiter;
+            limiter
+                .check(McpRateLimitBucket::McpRequestCredential, &key, Utc::now())
+                .await
+        }
+        None => Ok(()),
+    }
+}
+
+/// The presented credential as a counter key (`McpOAuthRateLimit.resolveCredentialKey`).
+///
+/// Read from the raw headers before anything is verified - `x-api-key`, then `apikey`, then
+/// the `Authorization` header's Bearer value (or the whole header when it is not Bearer) - and
+/// hashed, so no secret is written into a cache key. A request whose credential would be
+/// refused is counted all the same: refusing it is work too.
+fn credential_rate_limit_key(headers: &HeaderMap) -> Option<String> {
+    let header_value = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    };
+    let credential = header_value(HEADER_X_API_KEY)
+        .or_else(|| header_value("apikey"))
+        .or_else(|| header_value(header::AUTHORIZATION.as_str()).map(bearer_value))?;
+    let mut key = McpOAuthSecret::hash(credential);
+    key.truncate(32);
+    Some(key)
+}
+
+/// The token of an `Authorization: Bearer <token>` header, the scheme matched in any letter
+/// case (`/^Bearer\s+(.+)$/i`); a header in any other form is taken whole.
+fn bearer_value(authorization: &str) -> &str {
+    strip_auth_scheme(authorization, "Bearer")
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .unwrap_or(authorization)
+}
+
+/// A rate-limited JSON-RPC request: Node's `mcpRateLimitMiddleware` refusal.
+fn mcp_rate_limit_refusal(refusal: RateLimitRefusal) -> Response {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "error": { "code": -32000, "message": "Too many MCP requests. Please try again later." },
+        "id": null,
+    });
+    with_retry_after((refusal.status(), Json(body)).into_response(), refusal)
+}
+
+/// A rate-limited back-channel (or consent) request, as an OAuth error (`rejectAsOAuthError`).
+///
+/// The consent endpoints use it too: Node answers them in the API's `{ message }` envelope, but
+/// the Rust consent endpoints answer every error in the OAuth format until Node's consent API
+/// (`ConsentEndpoint.ts`) is ported, and one refusal in another format would help no caller.
+fn oauth_rate_limit_refusal(refusal: RateLimitRefusal) -> Response {
+    with_retry_after(oauth_err_to_response(refusal.to_oauth_error()), refusal)
+}
+
+/// A rate-limited authorization request (`rejectAuthorization`): a browser navigation, so a short
+/// plain-text page rather than a redirect that would bounce the flood back through consent.
+fn authorize_rate_limit_refusal(refusal: RateLimitRefusal) -> Response {
+    let mut resp = (
+        refusal.status(),
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        TOO_MANY_REQUESTS_DESCRIPTION,
+    )
+        .into_response();
+    set_no_store(resp.headers_mut());
+    with_retry_after(resp, refusal)
+}
+
+fn with_retry_after(mut resp: Response, refusal: RateLimitRefusal) -> Response {
+    if let Some(secs) = refusal.retry_after_secs() {
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(secs));
+    }
+    resp
+}
+
+/// Nothing an OAuth endpoint says may be stored (`OAuthHttp.setNoStore`, RFC 6749 section 5.1).
+fn set_no_store(headers: &mut HeaderMap) {
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+}
+
 // ============================================================================
 // 5. MCP Streamable HTTP Endpoints (`/mcp`, `/mcp/tools`, `/mcp/health`)
 // ============================================================================
@@ -921,6 +1024,11 @@ async fn mcp_post_handler(
     extensions: Extensions,
     raw_body: Bytes,
 ) -> Response {
+    // 0. Rate limits, before anything else is read (Node's mcpRateLimitMiddleware)
+    if let Err(refusal) = check_mcp_request_rate_limits(&state, &headers, &extensions).await {
+        return mcp_rate_limit_refusal(refusal);
+    }
+
     // 1. Accept header negotiation
     let format =
         negotiate_response_format(headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()));
@@ -956,18 +1064,6 @@ async fn mcp_post_handler(
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
         }
     };
-
-    // 4. Rate limit by IP (3000/15m)
-    let ip_key = client_rate_limit_key(&state, &headers, &extensions);
-    let now = Utc::now();
-    if let Err(err) = state
-        .oauth
-        .rate_limiter
-        .check(McpRateLimitBucket::McpRequestIp, &ip_key, now)
-        .await
-    {
-        return oauth_err_to_response(err);
-    }
 
     // 5. Bounded body + anti-zip-bomb gzip decompression
     let decoded = match decode_bounded_body(&headers, &raw_body, MAX_MCP_BODY_BYTES) {
@@ -1019,21 +1115,11 @@ async fn mcp_post_handler(
         }
     };
 
-    // 7. Resolve credential + rate limit by SHA-256(credential) (1500/15m)
+    // 7. Resolve the credential
     let cred = match resolve_request_credential(&state, &headers).await {
         Ok(c) => c,
         Err(ch) => return challenge_to_response(ch),
     };
-    if let Some(cred_hash) = cred.rate_limit_hash() {
-        if let Err(err) = state
-            .oauth
-            .rate_limiter
-            .check(McpRateLimitBucket::McpRequestCredential, &cred_hash, now)
-            .await
-        {
-            return oauth_err_to_response(err);
-        }
-    }
 
     // 8. Lazy RequestGate BEFORE JSON-RPC dispatch
     if let Err(ch) = check_lazy_request_gate(&state, &parsed, &cred) {
@@ -1669,14 +1755,10 @@ async fn oauth_register_post(
             "Request body exceeds 64 KiB limit",
         ));
     }
-    let ip_key = client_rate_limit_key(&state, &headers, &extensions);
-    if let Err(err) = state
-        .oauth
-        .rate_limiter
-        .check(McpRateLimitBucket::Register, &ip_key, Utc::now())
-        .await
+    if let Err(refusal) =
+        rate_limit(&state, McpRateLimitBucket::Register, &headers, &extensions).await
     {
-        return oauth_err_to_response(err);
+        return oauth_rate_limit_refusal(refusal);
     }
     let body: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
     let registered = ClientMetadata::parse_registration_request(&body)
@@ -1696,11 +1778,18 @@ async fn oauth_authorize_get(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
     extensions: Extensions,
-    Query(params): Query<AuthorizeParams>,
+    RawQuery(query): RawQuery,
 ) -> Response {
-    oauth_authorize_common(state, headers, extensions, params).await
+    if let Err(refusal) =
+        rate_limit(&state, McpRateLimitBucket::Authorize, &headers, &extensions).await
+    {
+        return authorize_rate_limit_refusal(refusal);
+    }
+    let params = parse_form(query.unwrap_or_default().as_bytes());
+    start_authorization(&state, params).await
 }
 
+/// RFC 6749 section 3.1 lets a client POST the authorization parameters as a form.
 async fn oauth_authorize_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
@@ -1714,30 +1803,26 @@ async fn oauth_authorize_post(
             "Request body exceeds 64 KiB limit",
         ));
     }
-    let params: AuthorizeParams = match parse_json_or_form(&headers, &raw) {
-        Ok(p) => p,
-        Err(err) => return oauth_err_to_response(err),
-    };
-    oauth_authorize_common(state, headers, extensions, params).await
+    if let Err(refusal) =
+        rate_limit(&state, McpRateLimitBucket::Authorize, &headers, &extensions).await
+    {
+        return authorize_rate_limit_refusal(refusal);
+    }
+    let params = parse_json_or_form(&headers, &raw);
+    start_authorization(&state, params).await
 }
 
-async fn oauth_authorize_common(
-    state: Arc<McpState>,
-    headers: HeaderMap,
-    extensions: Extensions,
-    params: AuthorizeParams,
+/// Answers an authorization request whose parameters were read after it was counted, as Node
+/// counts it before its handler reads anything (`OAuthRoutes`).
+async fn start_authorization(
+    state: &McpState,
+    params: Result<AuthorizeParams, OAuthError>,
 ) -> Response {
-    let ip_key = client_rate_limit_key(&state, &headers, &extensions);
-    let now = Utc::now();
-    if let Err(err) = state
-        .oauth
-        .rate_limiter
-        .check(McpRateLimitBucket::Authorize, &ip_key, now)
-        .await
-    {
-        return oauth_err_to_response(err);
-    }
-    match state.oauth.start_authorization(params, now).await {
+    let started = match params {
+        Ok(params) => state.oauth.start_authorization(params, Utc::now()).await,
+        Err(err) => Err(err),
+    };
+    match started {
         Ok(pending) => {
             let mut resp = (
                 StatusCode::OK,
@@ -1764,15 +1849,11 @@ async fn oauth_consent_details_post(
     extensions: Extensions,
     Json(body): Json<ConsentDetailsBody>,
 ) -> Response {
-    let ip_key = client_rate_limit_key(&state, &headers, &extensions);
     let now = Utc::now();
-    if let Err(err) = state
-        .oauth
-        .rate_limiter
-        .check(McpRateLimitBucket::Consent, &ip_key, now)
-        .await
+    if let Err(refusal) =
+        rate_limit(&state, McpRateLimitBucket::Consent, &headers, &extensions).await
     {
-        return oauth_err_to_response(err);
+        return oauth_rate_limit_refusal(refusal);
     }
     if let Err(refusal) = signed_in_member(&state, &headers).await {
         return refusal;
@@ -1803,15 +1884,11 @@ async fn oauth_consent_approve_post(
     extensions: Extensions,
     Json(body): Json<ConsentApproveBody>,
 ) -> Response {
-    let ip_key = client_rate_limit_key(&state, &headers, &extensions);
     let now = Utc::now();
-    if let Err(err) = state
-        .oauth
-        .rate_limiter
-        .check(McpRateLimitBucket::Consent, &ip_key, now)
-        .await
+    if let Err(refusal) =
+        rate_limit(&state, McpRateLimitBucket::Consent, &headers, &extensions).await
     {
-        return oauth_err_to_response(err);
+        return oauth_rate_limit_refusal(refusal);
     }
     let user_id = match signed_in_member(&state, &headers).await {
         Ok(user_id) => user_id,
@@ -1845,15 +1922,11 @@ async fn oauth_consent_deny_post(
     extensions: Extensions,
     Json(body): Json<ConsentDetailsBody>,
 ) -> Response {
-    let ip_key = client_rate_limit_key(&state, &headers, &extensions);
     let now = Utc::now();
-    if let Err(err) = state
-        .oauth
-        .rate_limiter
-        .check(McpRateLimitBucket::Consent, &ip_key, now)
-        .await
+    if let Err(refusal) =
+        rate_limit(&state, McpRateLimitBucket::Consent, &headers, &extensions).await
     {
-        return oauth_err_to_response(err);
+        return oauth_rate_limit_refusal(refusal);
     }
     if let Err(refusal) = signed_in_member(&state, &headers).await {
         return refusal;
@@ -1882,15 +1955,10 @@ async fn oauth_token_post(
             "Request body exceeds 64 KiB limit",
         ));
     }
-    let ip_key = client_rate_limit_key(&state, &headers, &extensions);
     let now = Utc::now();
-    if let Err(err) = state
-        .oauth
-        .rate_limiter
-        .check(McpRateLimitBucket::Token, &ip_key, now)
-        .await
+    if let Err(refusal) = rate_limit(&state, McpRateLimitBucket::Token, &headers, &extensions).await
     {
-        return oauth_err_to_response(err);
+        return oauth_rate_limit_refusal(refusal);
     }
     let params: TokenEndpointParams = match parse_json_or_form(&headers, &raw) {
         Ok(p) => p,
@@ -1925,14 +1993,10 @@ async fn oauth_revoke_post(
             "Request body exceeds 64 KiB limit",
         ));
     }
-    let ip_key = client_rate_limit_key(&state, &headers, &extensions);
-    if let Err(err) = state
-        .oauth
-        .rate_limiter
-        .check(McpRateLimitBucket::Revoke, &ip_key, Utc::now())
-        .await
+    if let Err(refusal) =
+        rate_limit(&state, McpRateLimitBucket::Revoke, &headers, &extensions).await
     {
-        return oauth_err_to_response(err);
+        return oauth_rate_limit_refusal(refusal);
     }
     let params: RevocationParams = match parse_json_or_form(&headers, &raw) {
         Ok(p) => p,
@@ -1964,23 +2028,27 @@ fn parse_json_or_form<T: for<'de> Deserialize<'de>>(
         .unwrap_or("")
         .to_ascii_lowercase();
     if ct.contains("application/x-www-form-urlencoded") {
-        let mut map = Map::new();
-        for (k, v) in url::form_urlencoded::parse(raw) {
-            map.insert(k.into_owned(), Value::String(v.into_owned()));
-        }
-        return serde_json::from_value(Value::Object(map)).map_err(|e| {
-            OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                format!("Invalid form body: {e}"),
-            )
-        });
+        return parse_form(raw);
     }
     serde_json::from_slice(raw).map_err(|e| {
         OAuthError::new(
             StatusCode::BAD_REQUEST,
             "invalid_request",
             format!("Invalid JSON body: {e}"),
+        )
+    })
+}
+
+/// Reads `application/x-www-form-urlencoded` parameters: a form body, or a query string.
+fn parse_form<T: for<'de> Deserialize<'de>>(raw: &[u8]) -> Result<T, OAuthError> {
+    let map: Map<String, Value> = url::form_urlencoded::parse(raw)
+        .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
+        .collect();
+    serde_json::from_value(Value::Object(map)).map_err(|e| {
+        OAuthError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            format!("Invalid parameters: {e}"),
         )
     })
 }

@@ -2124,3 +2124,292 @@ async fn a_loopback_redirect_uri_matches_on_any_port_and_nothing_else_is_relaxed
     }
     Ok(())
 }
+
+/// A counter store that reads but cannot write, or cannot be reached at all.
+struct BrokenCache {
+    reads: bool,
+}
+
+#[async_trait::async_trait]
+impl CacheBackend for BrokenCache {
+    async fn get(&self, _key: &str) -> Result<Option<String>, ou_cache::CacheError> {
+        if self.reads {
+            Ok(None)
+        } else {
+            Err(ou_cache::CacheError::Backend("offline".to_string()))
+        }
+    }
+    async fn set(
+        &self,
+        _key: &str,
+        _value: String,
+        _ttl: std::time::Duration,
+    ) -> Result<(), ou_cache::CacheError> {
+        Err(ou_cache::CacheError::Backend("offline".to_string()))
+    }
+    async fn delete(&self, _key: &str) -> Result<(), ou_cache::CacheError> {
+        Err(ou_cache::CacheError::Backend("offline".to_string()))
+    }
+}
+
+fn retry_after(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .parse()
+        .ok()
+}
+
+#[tokio::test]
+async fn a_rate_limited_request_is_refused_in_its_endpoints_own_words() -> TestResult {
+    let h = harness();
+    let limiter = &h.state.oauth.rate_limiter;
+    for bucket in [
+        McpRateLimitBucket::Register,
+        McpRateLimitBucket::Token,
+        McpRateLimitBucket::Revoke,
+        McpRateLimitBucket::Authorize,
+        McpRateLimitBucket::Consent,
+        McpRateLimitBucket::McpRequestIp,
+    ] {
+        limiter.set_limit_override(bucket, 0);
+    }
+    let too_many = json!({
+        "error": "too_many_requests",
+        "error_description": "Too many requests. Please try again later."
+    });
+
+    // The back channel answers an OAuth error (rejectAsOAuthError), never to be stored, with
+    // the seconds left in the window.
+    for (uri, content_type, body) in [
+        ("/mcp/oauth/register", "application/json", ""),
+        ("/mcp/oauth/token", "application/x-www-form-urlencoded", ""),
+        ("/mcp/oauth/revoke", "application/x-www-form-urlencoded", ""),
+        // The consent endpoints answer the OAuth format too, until Node's consent API is ported.
+        (
+            "/mcp/oauth/consent/details",
+            "application/json",
+            r#"{"requestId":"r"}"#,
+        ),
+    ] {
+        let (status, headers, body) = send(
+            &h.app,
+            Method::POST,
+            uri,
+            &[("content-type", content_type.to_string())],
+            Some(body.to_string()),
+        )
+        .await?;
+        assert_eq!(
+            (status, &body),
+            (StatusCode::TOO_MANY_REQUESTS, &too_many),
+            "{uri}"
+        );
+        assert!(
+            retry_after(&headers).is_some_and(|s| (1..=900).contains(&s)),
+            "{uri}"
+        );
+        assert_eq!(headers.get(header::CACHE_CONTROL).ok_or(uri)?, "no-store");
+    }
+
+    // An authorization request is a browser navigation: a short plain-text page.
+    let (status, headers, body) = send(
+        &h.app,
+        Method::GET,
+        "/mcp/oauth/authorize?response_type=code",
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(body, json!("Too many requests. Please try again later."));
+    assert!(headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/plain")));
+    assert_eq!(headers.get(header::CACHE_CONTROL).ok_or("cc")?, "no-store");
+    assert!(retry_after(&headers).is_some());
+
+    // A JSON-RPC request gets a JSON-RPC error, counted before anything about it is read.
+    let (status, headers, body) = send(
+        &h.app,
+        Method::POST,
+        "/mcp",
+        &[("accept", "text/html".to_string())],
+        Some("not json".to_string()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        body,
+        json!({
+            "jsonrpc": "2.0",
+            "error": { "code": -32000, "message": "Too many MCP requests. Please try again later." },
+            "id": null
+        })
+    );
+    assert!(retry_after(&headers).is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_credential_is_counted_wherever_it_comes_from() -> TestResult {
+    let h = harness();
+    h.state
+        .oauth
+        .rate_limiter
+        .set_limit_override(McpRateLimitBucket::McpRequestCredential, 1);
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
+    let mut statuses = Vec::new();
+    // The same key, from three addresses and in three spellings (resolveCredentialKey).
+    for (address, name, value) in [
+        ("198.51.100.1", "x-api-key", "key-1"),
+        ("198.51.100.2", "authorization", "BEARER  key-1"),
+        ("198.51.100.3", "apikey", "key-1"),
+    ] {
+        let (status, _, _) = send(
+            &h.app,
+            Method::POST,
+            "/mcp",
+            &[
+                ("content-type", "application/json".to_string()),
+                ("accept", "application/json, text/event-stream".to_string()),
+                ("x-forwarded-for", address.to_string()),
+                (name, value.to_string()),
+            ],
+            Some(ping.clone()),
+        )
+        .await?;
+        statuses.push(status);
+    }
+    assert_eq!(
+        statuses,
+        [
+            StatusCode::OK,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::TOO_MANY_REQUESTS
+        ]
+    );
+
+    // A different credential, or none, has its own allowance; a header that is not Bearer
+    // counts as itself.
+    for (name, value) in [("x-api-key", "key-2"), ("authorization", "Token key-1")] {
+        let (status, _, body) = send(
+            &h.app,
+            Method::POST,
+            "/mcp",
+            &[
+                ("content-type", "application/json".to_string()),
+                ("accept", "application/json, text/event-stream".to_string()),
+                (name, value.to_string()),
+            ],
+            Some(ping.clone()),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{value}: {body}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn registration_is_refused_when_nothing_can_count_it() -> TestResult {
+    // "Temporarily unavailable", which is the truth, with no Retry-After (McpOAuthRateLimit:
+    // registration is the one anonymous write, so it fails closed).
+    let config = McpOAuthConfig::new("https", "mcp.oneuptime.test", "secret");
+    let oauth = Arc::new(McpOAuthServer::new(
+        config,
+        Arc::new(CimdResolver::new()),
+        Arc::new(InMemoryLiveAccessChecker::new()),
+        Arc::new(McpRateLimiter::new(Arc::new(BrokenCache { reads: false }))),
+    ));
+    let state = Arc::new(McpState::with_components(
+        Arc::new(McpCatalog::build_from_schema_ir()),
+        oauth,
+        WritePolicy::default(),
+        Arc::new(InMemoryMcpBackend::new()),
+        Arc::new(InMemoryApiKeyVerifier::new()),
+    ));
+    let app = build_router(state);
+    let (status, headers, body) = send(
+        &app,
+        Method::POST,
+        "/mcp/oauth/register",
+        &json_headers(),
+        register_body(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        body,
+        json!({
+            "error": "temporarily_unavailable",
+            "error_description":
+                "The authorization server is temporarily unavailable. Please try again later."
+        })
+    );
+    assert!(headers.get(header::RETRY_AFTER).is_none());
+
+    // Everything else is let through: a cache blip must not sign connected clients out.
+    let (status, _, body) = send(
+        &app,
+        Method::POST,
+        "/mcp/oauth/token",
+        &form_headers(&[]),
+        form(&[("grant_type", "client_credentials")]),
+    )
+    .await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (StatusCode::BAD_REQUEST, json!("unsupported_grant_type"))
+    );
+    Ok(())
+}
+
+// Tests below use the limiter's own API, which the checks above do not need.
+
+#[tokio::test]
+async fn only_registration_fails_closed() -> TestResult {
+    for reads in [false, true] {
+        let limiter = McpRateLimiter::new(Arc::new(BrokenCache { reads }));
+        let now = Utc::now();
+        assert_eq!(
+            limiter
+                .check(McpRateLimitBucket::Register, "198.51.100.1", now)
+                .await,
+            Err(RateLimitRefusal::Unavailable)
+        );
+        for open in [
+            McpRateLimitBucket::Authorize,
+            McpRateLimitBucket::Token,
+            McpRateLimitBucket::Revoke,
+            McpRateLimitBucket::Consent,
+            McpRateLimitBucket::McpRequestIp,
+            McpRateLimitBucket::McpRequestCredential,
+        ] {
+            assert_eq!(limiter.check(open, "198.51.100.1", now).await, Ok(()));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn retry_after_is_the_rest_of_the_window_rounded_up() -> TestResult {
+    let limiter = McpRateLimiter::new(Arc::new(LocalCacheBackend::new(100)));
+    limiter.set_limit_override(McpRateLimitBucket::Token, 0);
+    // 1_700_000_100_000 ms is the start of a 15-minute window.
+    for (offset_ms, expected) in [(0, 900), (100_500, 800), (899_999, 1)] {
+        let at = chrono::DateTime::from_timestamp_millis(1_700_000_100_000 + offset_ms)
+            .ok_or("timestamp")?;
+        assert_eq!(
+            limiter
+                .check(McpRateLimitBucket::Token, "198.51.100.1", at)
+                .await,
+            Err(RateLimitRefusal::TooManyRequests {
+                retry_after_secs: expected
+            }),
+            "{offset_ms}"
+        );
+    }
+    Ok(())
+}

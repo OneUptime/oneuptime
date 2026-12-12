@@ -36,10 +36,10 @@ pub use oauth::{
     CimdDnsLookup, CimdResolver, ClientAuthMethod, ClientMetadata, InMemoryLiveAccessChecker,
     LiveAccessChecker, LiveUserAccess, McpDelegationTokenPayload, McpOAuthConfig, McpOAuthScope,
     McpOAuthSecret, McpOAuthServer, McpOAuthTokenType, McpRateLimitBucket, McpRateLimiter,
-    OAuthError, PendingAuthRequest, Pkce, RegisterClientResponse, RegisteredOAuthClient,
-    RevocationParams, SystemCimdDnsLookup, TokenEndpointParams, TokenEndpointResponse,
-    ACCESS_TOKEN_TTL_SECS, AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, AUTH_CODE_TTL_SECS,
-    AUTH_REQUEST_TTL_SECS, BASIC_CLIENT_CHALLENGE, CIMD_DEFAULT_CACHE_TTL_SECS,
+    OAuthError, PendingAuthRequest, Pkce, RateLimitRefusal, RegisterClientResponse,
+    RegisteredOAuthClient, RevocationParams, SystemCimdDnsLookup, TokenEndpointParams,
+    TokenEndpointResponse, ACCESS_TOKEN_TTL_SECS, AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX,
+    AUTH_CODE_TTL_SECS, AUTH_REQUEST_TTL_SECS, BASIC_CLIENT_CHALLENGE, CIMD_DEFAULT_CACHE_TTL_SECS,
     CIMD_FAILURE_CACHE_TTL_SECS, CIMD_FETCH_TIMEOUT_SECS, CIMD_MAX_CACHE_ENTRIES,
     CIMD_MAX_CACHE_TTL_SECS, CIMD_MAX_DOCUMENT_BYTES, CIMD_MIN_CACHE_TTL_SECS, DEFAULT_CLIENT_NAME,
     DELEGATION_TOKEN_TTL_SECS, EXPIRED_TOKEN_RETENTION_SECS, INVALID_CODE_DESCRIPTION,
@@ -47,7 +47,7 @@ pub use oauth::{
     MAX_CLIENT_URI_LENGTH, MAX_REDIRECT_URIS, MAX_REDIRECT_URI_LENGTH, MCP_ACCESS_TOKEN_PREFIX,
     MCP_AUTH_CODE_PREFIX, MCP_CLIENT_SECRET_PREFIX, MCP_REFRESH_TOKEN_PREFIX, MCP_SECRET_NAMESPACE,
     OAUTH_MAX_BODY_BYTES, PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX, REFRESH_REUSE_GRACE_SECS,
-    REFRESH_TOKEN_TTL_SECS,
+    REFRESH_TOKEN_TTL_SECS, TOO_MANY_REQUESTS_DESCRIPTION,
 };
 pub use server::{
     build_mcp_router, decode_bounded_body, is_acceptable_mcp_content_type,

@@ -1355,65 +1355,114 @@ impl McpRateLimiter {
         self.overrides.write().insert(bucket, limit);
     }
 
-    /// Consumes 1 unit from `(bucket, subject)`. Returns `429` on limit exceeded, or `503` if
-    /// `bucket.is_fail_closed()` and the cache backend errors.
+    /// Consumes 1 unit from `(bucket, subject)` (`McpOAuthRateLimit.consume`).
+    ///
+    /// Refuses once the window's budget is spent, saying how long until the next window. When
+    /// the counter store cannot be reached, a fail-closed bucket (registration) refuses and every
+    /// other bucket lets the request through: a cache blip must not sign connected clients out.
     pub async fn check(
         &self,
         bucket: McpRateLimitBucket,
         subject: &str,
         now: DateTime<Utc>,
-    ) -> Result<(), OAuthError> {
+    ) -> Result<(), RateLimitRefusal> {
         let limit = self
             .overrides
             .read()
             .get(&bucket)
             .copied()
             .unwrap_or_else(|| bucket.max_requests());
-        let win_id = u64::try_from(now.timestamp().max(0)).unwrap_or(0) / self.window_secs;
+        let now_ms = u64::try_from(now.timestamp_millis()).unwrap_or(0);
+        let window_ms = self.window_secs.saturating_mul(1000);
+        let win_id = now_ms / window_ms;
         let cache_key = format!("{}:{win_id}:{subject}", bucket.key_prefix());
+        let unavailable = || {
+            if bucket.is_fail_closed() {
+                Err(RateLimitRefusal::Unavailable)
+            } else {
+                Ok(())
+            }
+        };
 
         let current = match self.cache.get(&cache_key).await {
             Ok(Some(raw)) => raw.parse::<u64>().unwrap_or(0),
             Ok(None) => 0,
-            Err(_) if bucket.is_fail_closed() => {
-                return Err(OAuthError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "temporarily_unavailable",
-                    "Rate limit store unavailable; registration temporarily disabled.",
-                ));
-            }
-            Err(_) => return Ok(()),
+            Err(_) => return unavailable(),
         };
 
         if current >= limit {
-            return Err(OAuthError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate_limit_exceeded",
-                "Too many requests. Try again later.",
-            ));
+            let remaining_ms = window_ms - now_ms % window_ms;
+            return Err(RateLimitRefusal::TooManyRequests {
+                retry_after_secs: remaining_ms.div_ceil(1000).max(1),
+            });
         }
 
         let next = current.saturating_add(1);
-        if self
+        let stored = self
             .cache
             .set(
                 &cache_key,
                 next.to_string(),
                 Duration::from_secs(self.window_secs),
             )
-            .await
-            .is_err()
-            && bucket.is_fail_closed()
-        {
-            return Err(OAuthError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "temporarily_unavailable",
-                "Rate limit store unavailable; registration temporarily disabled.",
-            ));
+            .await;
+        match stored {
+            Ok(()) => Ok(()),
+            Err(_) => unavailable(),
         }
-        Ok(())
     }
 }
+
+/// Why the rate limiter turned a request away (`McpOAuthRateLimitOutcome`).
+///
+/// Each endpoint words the refusal in its own format, as Node's `onRejected` handlers do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateLimitRefusal {
+    /// The window's budget is spent; the next window opens in `retry_after_secs` (at least 1).
+    TooManyRequests {
+        /// Seconds until the window ends, sent as `Retry-After`.
+        retry_after_secs: u64,
+    },
+    /// The counter store is unreachable and the bucket fails closed (registration only).
+    Unavailable,
+}
+
+impl RateLimitRefusal {
+    /// The status the refusal is answered with: `429`, or `503` when no counter was available.
+    pub fn status(self) -> StatusCode {
+        match self {
+            Self::TooManyRequests { .. } => StatusCode::TOO_MANY_REQUESTS,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+
+    /// The refusal as an OAuth error document, as the authorization server's back channel answers.
+    pub fn to_oauth_error(self) -> OAuthError {
+        match self {
+            Self::TooManyRequests { .. } => OAuthError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_requests",
+                TOO_MANY_REQUESTS_DESCRIPTION,
+            ),
+            Self::Unavailable => OAuthError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                "The authorization server is temporarily unavailable. Please try again later.",
+            ),
+        }
+    }
+
+    /// The `Retry-After` value, for a refusal that has one.
+    pub fn retry_after_secs(self) -> Option<u64> {
+        match self {
+            Self::TooManyRequests { retry_after_secs } => Some(retry_after_secs),
+            Self::Unavailable => None,
+        }
+    }
+}
+
+/// What a rate-limited authorization-server request is told (`TOO_MANY_REQUESTS_DESCRIPTION`).
+pub const TOO_MANY_REQUESTS_DESCRIPTION: &str = "Too many requests. Please try again later.";
 
 // ============================================================================
 // 7. Live Uncached Access Verification & 60s Signed McpDelegationToken
