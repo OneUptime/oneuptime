@@ -16,7 +16,15 @@ import {
   HostConnectionTestReport,
 } from "Common/Types/HostCollection/HostProbeCollection";
 import { JSONObject } from "Common/Types/JSON";
-import { afterEach, describe, expect, test } from "@jest/globals";
+import { approveLoopbackHostTargets } from "./Helpers/LoopbackHostTargets";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+} from "@jest/globals";
 import https from "https";
 import { IncomingMessage, ServerResponse } from "http";
 import { AddressInfo } from "net";
@@ -116,6 +124,20 @@ const DELL_IDRAC_ROUTES: Record<string, Record<string, unknown>> = {
 
 describe("RedfishHostCollector", () => {
   const activeServers: Array<https.Server> = [];
+
+  /*
+   * The fake servers listen on 127.0.0.1, a target production refuses
+   * (Helpers/LoopbackHostTargets.ts).
+   */
+  let loopbackTargets: ReturnType<typeof approveLoopbackHostTargets>;
+
+  beforeAll(() => {
+    loopbackTargets = approveLoopbackHostTargets();
+  });
+
+  afterAll(() => {
+    loopbackTargets.mockRestore();
+  });
 
   afterEach(async () => {
     for (const srv of activeServers.splice(0, activeServers.length)) {
