@@ -79,6 +79,24 @@ const OVERRIDE_WRITE_PERMS: &[&str] = &[
     "EditOnCallDutyPolicyUserOverride",
 ];
 
+/// Who may read a test page's result besides who sent it and who it paged: who may read the
+/// project's on-call execution logs (`OnCallTestPageService.ts`,
+/// `ON_CALL_TEST_PAGE_RESULT_READ_PERMISSIONS`).
+const TEST_PAGE_RESULT_READ_PERMS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "OnCallAdmin",
+    "OnCallMember",
+    "OnCallViewer",
+    "ReadProjectOnCallDutyPolicyExecutionLog",
+];
+
+/// The refusal of a caller who may not do something in the project, in the words every
+/// route's is (`CommonAPI.assertResourceBelongsToProject`), so it tells nothing apart.
+const NOT_AUTHORIZED: &str = "You are not authorized to access this project's data.";
+
 const HOLIDAY_READ_COOLDOWN_SECS: i64 = 30;
 const SETUP_REMINDER_COOLDOWN_SECS: i64 = 3600;
 
@@ -1071,6 +1089,7 @@ async fn test_page_person(
         created_at: now,
         passed_on_user_ids: Vec::new(),
         is_test_page: true,
+        started_by_user_id: Some(caller_id.clone()),
     };
     state.oncall_store.upsert_execution_log(exec_log).await?;
 
@@ -1121,13 +1140,30 @@ async fn test_page_person(
     })))
 }
 
+/// Records who started a test run by hand, for who may read its result.
+async fn record_sender(
+    state: &IncidentsDomainState,
+    execution_log_id: &str,
+    user_id: &str,
+) -> Result<(), DomainError> {
+    if let Some(mut run) = state
+        .oncall_store
+        .get_execution_log(execution_log_id)
+        .await?
+    {
+        run.started_by_user_id = Some(user_id.to_string());
+        state.oncall_store.upsert_execution_log(run).await?;
+    }
+    Ok(())
+}
+
 async fn test_page_policy(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
     Json(body): Json<PagePolicyRequest>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let (project_id, _caller_id) = assert_authenticated_project_member(&props)?;
+    let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     if !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS) {
         return Err(DomainError::NotAuthorized(
             "You do not have permission to test page an on-call policy.".to_string(),
@@ -1147,6 +1183,7 @@ async fn test_page_policy(
             is_test_page: true,
         })
         .await?;
+    record_sender(&state, &log.id, &caller_id).await?;
 
     Ok(json_no_cache(&json!({
         "executionLogId": log.id,
@@ -1234,6 +1271,7 @@ async fn fire_drill_start(
                 is_test_page: true,
             })
             .await?;
+        record_sender(&state, &log.id, &caller_id).await?;
         exec_ids.push(log.id);
     }
 
@@ -1360,20 +1398,38 @@ async fn test_page_acknowledge_post(
     Ok(json_no_cache(&json!({ "answer": "Acknowledged" })))
 }
 
+/// `GET /on-call-test-page/result/:executionLogId`: what became of a test page, for a
+/// signed-in member (`OnCallTestPageAPI.ts`). A run that is not a test page of the caller's
+/// project is no test page at all (`OnCallTestPageService.getResult`); it is read by who sent
+/// it, who it paged, and who may read the project's execution logs
+/// (`OnCallTestPageService.assertMayReadResult`).
 async fn test_page_result(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(execution_log_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
-    let eid = parse_uuid(&execution_log_id, "Invalid execution log ID.")?;
+    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    let eid = parse_uuid(&execution_log_id, "executionLogId is required.")?;
     let log = state
         .oncall_store
         .get_execution_log(&eid)
         .await?
-        .filter(|e| e.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Execution log not found.".to_string()))?;
+        .filter(|e| e.project_id.eq_ignore_ascii_case(&project_id) && e.is_test_page)
+        .ok_or_else(|| DomainError::BadData("Test page not found.".to_string()))?;
+    let sent_it = log.started_by_user_id.as_deref() == Some(user_id.as_str());
+    let was_paged = state
+        .oncall_store
+        .list_user_on_call_logs(&project_id)
+        .await?
+        .iter()
+        .any(|page| page.execution_log_id == log.id && page.user_id == user_id);
+    if !sent_it
+        && !was_paged
+        && !holds_any_permission(&props, &project_id, TEST_PAGE_RESULT_READ_PERMS)
+    {
+        return Err(DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()));
+    }
     let timelines = state
         .oncall_store
         .list_execution_log_timelines(&log.id)

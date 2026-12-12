@@ -39,6 +39,10 @@ const THIRD: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const VIEWER: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 /// A member of another project only.
 const OUTSIDER: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+/// A member who reads incidents and nothing of on-call.
+const RESPONDER: &str = "f1f1f1f1-f1f1-4f1f-8f1f-f1f1f1f1f1f1";
+/// A member who may edit on-call policies, and read nothing of on-call.
+const EDITOR: &str = "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2";
 const API_KEY: &str = "fefefefe-fefe-4fef-8fef-fefefefefe01";
 const READ_ONLY_API_KEY: &str = "fefefefe-fefe-4fef-8fef-fefefefefe02";
 const READ_ONLY_MCP: &str = "read-only-mcp-delegation";
@@ -62,6 +66,8 @@ enum Who {
     Third,
     Viewer,
     Outsider,
+    Responder,
+    Editor,
     Key,
     ReadOnlyKey,
     /// ADMIN, through an MCP delegation that may not write.
@@ -104,12 +110,14 @@ async fn world() -> Result<World, Box<dyn std::error::Error>> {
             requires_sso: false,
         });
     }
-    let roles: [(Who, &str, &str, &[&str]); 5] = [
+    let roles: [(Who, &str, &str, &[&str]); 7] = [
         (Who::Admin, ADMIN, PROJ, &["ProjectOwner", "ProjectAdmin"]),
         (Who::Member, MEMBER, PROJ, &["ProjectMember"]),
         (Who::Third, THIRD, PROJ, &["ProjectMember"]),
         (Who::Viewer, VIEWER, PROJ, &["Viewer"]),
         (Who::Outsider, OUTSIDER, OTHER_PROJ, &["ProjectOwner"]),
+        (Who::Responder, RESPONDER, PROJ, &["ReadProjectIncident"]),
+        (Who::Editor, EDITOR, PROJ, &["EditProjectOnCallDutyPolicy"]),
     ];
     let mut sessions = HashMap::new();
     for (who, user, project, permissions) in roles {
@@ -392,5 +400,79 @@ async fn a_test_page_is_acknowledged_only_by_its_own_person_signed_in() -> TestR
     let (status, body) = w.get(&uri, Who::Member).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({ "isAcknowledged": true }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_test_page_result_is_read_only_of_a_test_page_by_who_may_read_it() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+
+    // A real page is no test page, whoever asks.
+    let real = w.start(INCIDENT).await?;
+    let (status, body) = w
+        .get(
+            &format!("/on-call-test-page/result/{}", real.id),
+            Who::Admin,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "Test page not found.");
+    let (status, body) = w
+        .get(
+            &format!("/on-call-test-page/result/{}", Uuid::new_v4()),
+            Who::Admin,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "Test page not found.");
+    let (status, body) = w
+        .get("/on-call-test-page/result/not-an-id", Who::Admin)
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "executionLogId is required.");
+
+    // A test page to the responder: read by them (it paged them), by who may read the
+    // project's execution logs, and by nobody else.
+    let (run, _) = w.test_page_to(RESPONDER).await?;
+    let uri = format!("/on-call-test-page/result/{run}");
+    for who in [Who::Responder, Who::Admin, Who::Viewer, Who::Member] {
+        let (status, body) = w.get(&uri, who).await?;
+        assert_eq!(status, StatusCode::OK, "{who:?}: {body}");
+        assert_eq!(body["executionLog"]["id"], run.as_str());
+        assert_eq!(body["executionLog"]["startedByUserId"], ADMIN);
+    }
+    let (status, body) = w.get(&uri, Who::Editor).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), NOT_AUTHORIZED);
+    // A project API key sends no test page, and reads none: the route is a person's.
+    let (status, body) = w.get(&uri, Who::Key).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), API_KEY_REFUSED);
+    let (status, _) = w.get(&uri, Who::Outsider).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Who sent a test of a policy reads its result, though it paged somebody else.
+    let (status, sent) = w
+        .post(
+            "/on-call-test-page/page-policy",
+            Who::Admin,
+            json!({ "onCallDutyPolicyId": POLICY }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let policy_test = sent["executionLogId"].as_str().ok_or("no run")?.to_string();
+    assert_eq!(
+        w.run(&policy_test).await?.started_by_user_id.as_deref(),
+        Some(ADMIN)
+    );
+    let (status, body) = w
+        .get(
+            &format!("/on-call-test-page/result/{policy_test}"),
+            Who::Admin,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
     Ok(())
 }

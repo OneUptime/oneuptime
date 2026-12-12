@@ -171,6 +171,11 @@ pub struct ExecutionLogRecord {
     /// Whether this execution is a test page / fire drill.
     #[serde(default)]
     pub is_test_page: bool,
+    /// Who started the run by hand - who sent a test page, or started a fire drill
+    /// (`createdByUserId`, which `OnCallTestPageService.assertMayReadResult` reads). None for a
+    /// run a record started.
+    #[serde(default)]
+    pub started_by_user_id: Option<String>,
 }
 
 /// One `OnCallDutyPolicyExecutionLogTimeline` row.
@@ -515,6 +520,7 @@ impl EscalationEngine {
                     created_at: now,
                     passed_on_user_ids: Vec::new(),
                     is_test_page: req.is_test_page,
+                    started_by_user_id: None,
                 };
                 self.oncall_store.upsert_execution_log(log.clone()).await?;
                 let outcome = AdvanceOutcome {
@@ -552,6 +558,7 @@ impl EscalationEngine {
             created_at: now,
             passed_on_user_ids: Vec::new(),
             is_test_page: req.is_test_page,
+            started_by_user_id: None,
         };
         self.oncall_store.upsert_execution_log(log.clone()).await?;
 
