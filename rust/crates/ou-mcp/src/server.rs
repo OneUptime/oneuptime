@@ -32,7 +32,7 @@ use ou_http_kit::{sign_oneuptime_webhook, SsrfPolicy};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::convert::Infallible;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -512,8 +512,6 @@ pub struct McpState {
     pub backend: Arc<dyn McpToolBackend>,
     /// Pluggable legacy API key verifier.
     pub api_keys: Arc<dyn ApiKeyVerifier>,
-    /// Optional active session IDs tracked for `Mcp-Session-Id` lifecycle compatibility.
-    sessions: RwLock<HashSet<String>>,
     /// Emitted audit log entries.
     audit_log: RwLock<Vec<McpAuditEntry>>,
     /// Bounded closed-loop event ring buffer for `GET /mcp/events` + `Last-Event-ID` resume.
@@ -573,7 +571,6 @@ impl McpState {
             write_policy,
             backend,
             api_keys,
-            sessions: RwLock::new(HashSet::new()),
             audit_log: RwLock::new(Vec::new()),
             events: RwLock::new((0, VecDeque::new())),
             webhooks: RwLock::new(HashMap::new()),
@@ -631,11 +628,6 @@ impl McpState {
     /// Computes a signed webhook payload header using `ou-http-kit::sign_oneuptime_webhook`.
     pub fn sign_webhook_payload(secret: &str, body: &[u8]) -> String {
         sign_oneuptime_webhook(secret, body)
-    }
-
-    /// Checks whether a tracked session ID is currently open.
-    pub fn is_session_active(&self, session_id: &str) -> bool {
-        self.sessions.read().contains(session_id)
     }
 }
 
@@ -1269,14 +1261,10 @@ async fn mcp_post_handler(
     let proto_hdr = headers
         .get(HEADER_MCP_PROTOCOL_VERSION)
         .and_then(|v| v.to_str().ok());
-    let negotiated_version = match negotiate_protocol_version(proto_hdr) {
-        ProtocolNegotiationOutcome::NotRequested => LATEST_PROTOCOL_VERSION.to_string(),
-        ProtocolNegotiationOutcome::Supported(v) => v,
-        ProtocolNegotiationOutcome::DowngradedToSupported { negotiated, .. } => negotiated,
-        ProtocolNegotiationOutcome::Unsupported(_) if is_initialize_body(&parsed) => {
-            LATEST_PROTOCOL_VERSION.to_string()
-        }
-        ProtocolNegotiationOutcome::Unsupported(requested) => {
+    // A newer dated version is taken as the newest spoken; nothing is said of it in the answer,
+    // as the SDK says nothing of the version a request was answered on.
+    match negotiate_protocol_version(proto_hdr) {
+        ProtocolNegotiationOutcome::Unsupported(requested) if !is_initialize_body(&parsed) => {
             let supported = SUPPORTED_PROTOCOL_VERSIONS.join(", ");
             let message = format!("Bad Request: Unsupported MCP protocol version: {requested}. This server supports {supported}. Send an MCP-Protocol-Version header with one of those versions, or omit the header to use the version agreed during initialize.");
             let data = json!({
@@ -1285,7 +1273,8 @@ async fn mcp_post_handler(
             });
             return transport_refusal_with(StatusCode::BAD_REQUEST, -32000, &message, data);
         }
-    };
+        _ => {}
+    }
 
     // 6. Accept header negotiation (Node reads repeated headers as one, joined with ", ")
     let accept = joined_header(&headers, header::ACCEPT);
@@ -1307,9 +1296,9 @@ async fn mcp_post_handler(
     }
 
     // 8. The messages, read and refused as the MCP SDK's transport reads and refuses them
-    let (is_batch, items) = match parsed {
-        Value::Array(items) => (true, items),
-        single => (false, vec![single]),
+    let items = match parsed {
+        Value::Array(items) => items,
+        single => vec![single],
     };
     if items.len() > MAX_JSONRPC_BATCH_SIZE {
         let message =
@@ -1330,63 +1319,41 @@ async fn mcp_post_handler(
     }
 
     // 9. Each request answered in turn; notifications and responses are answered with nothing
-    let mut created_session_id: Option<String> = None;
     let mut responses = Vec::new();
     for message in &messages {
         if let JsonRpcMessage::Request(request) = message {
             let explicit = explicit_toolsets.as_deref();
-            let cred = &cred;
-            let answer =
-                dispatch_jsonrpc_request(&state, request, explicit, cred, &mut created_session_id);
-            responses.push(answer.await);
+            responses.push(dispatch_jsonrpc_request(&state, request, explicit, &cred).await);
         }
     }
-    let payload = match (responses.len(), is_batch) {
-        (0, _) => None,
-        (_, true) => Some(Value::Array(responses)),
-        (_, false) => responses.pop(),
-    };
 
-    let Some(response_value) = payload else {
-        let mut resp = StatusCode::ACCEPTED.into_response();
-        attach_mcp_headers(
-            &mut resp,
-            &negotiated_version,
-            created_session_id.as_deref(),
-        );
-        return resp;
-    };
-
-    let mut resp = match format {
+    // 10. Answered as the SDK's stateless transport answers - with no session, and nothing said
+    //     of the version: nothing to answer is a 202; otherwise a lone answer as itself and
+    //     several as an array, or each as an event of its own on an event stream.
+    if responses.is_empty() {
+        return StatusCode::ACCEPTED.into_response();
+    }
+    match format {
         ResponseFormat::ServerSentEvents => {
-            let data = response_value.to_string();
-            let sse_body = format!("event: message\ndata: {data}\n\n");
-            (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, "text/event-stream")],
-                sse_body,
-            )
-                .into_response()
+            let events: String = responses
+                .iter()
+                .map(|response| format!("event: message\ndata: {response}\n\n"))
+                .collect();
+            let headers = [
+                (header::CONTENT_TYPE, "text/event-stream"),
+                (header::CACHE_CONTROL, "no-cache, no-transform"),
+                (HeaderName::from_static("x-accel-buffering"), "no"),
+            ];
+            (StatusCode::OK, headers, events).into_response()
         }
         ResponseFormat::Json | ResponseFormat::Unacceptable => {
-            (StatusCode::OK, Json(response_value)).into_response()
+            let body = match <[Value; 1]>::try_from(responses) {
+                Ok([one]) => one,
+                Err(several) => Value::Array(several),
+            };
+            (StatusCode::OK, Json(body)).into_response()
         }
-    };
-    attach_mcp_headers(
-        &mut resp,
-        &negotiated_version,
-        created_session_id.as_deref(),
-    );
-    resp
-}
-
-fn attach_mcp_headers(resp: &mut Response, protocol_version: &str, session_id: Option<&str>) {
-    // Both are always valid header values (a dated version this server speaks, a UUID).
-    let version = HeaderValue::from_str(protocol_version).ok();
-    let session = session_id.and_then(|sid| HeaderValue::from_str(sid).ok());
-    let headers = resp.headers_mut();
-    headers.extend(version.map(|v| (HeaderName::from_static(HEADER_MCP_PROTOCOL_VERSION), v)));
-    headers.extend(session.map(|v| (HeaderName::from_static(HEADER_MCP_SESSION_ID), v)));
+    }
 }
 
 /// A JSON-RPC request: a message that expects an answer.
@@ -1534,21 +1501,17 @@ async fn dispatch_jsonrpc_request(
     request: &JsonRpcRequest<'_>,
     explicit_toolsets: Option<&[&str]>,
     cred: &McpCredential,
-    created_session_id: &mut Option<String>,
 ) -> Value {
     let params = request.params.cloned().unwrap_or_default();
     let (id, method) = (request.id.clone(), request.method);
     match method {
         "initialize" => {
-            let client_ver = params.get("protocolVersion").and_then(Value::as_str);
-            let agreed = match negotiate_protocol_version(client_ver) {
-                ProtocolNegotiationOutcome::Supported(v) => v,
-                ProtocolNegotiationOutcome::DowngradedToSupported { negotiated, .. } => negotiated,
-                _ => LATEST_PROTOCOL_VERSION.to_string(),
-            };
-            let sid = Uuid::new_v4().to_string();
-            state.sessions.write().insert(sid.clone());
-            *created_session_id = Some(sid);
+            // The version asked for when it is spoken, else the newest (the SDK's
+            // `_oninitialize`); no session is opened, as none is in stateless mode.
+            let requested = params.get("protocolVersion").and_then(Value::as_str);
+            let agreed = requested
+                .filter(|v| SUPPORTED_PROTOCOL_VERSIONS.contains(v))
+                .unwrap_or(LATEST_PROTOCOL_VERSION);
             jsonrpc_ok(
                 id,
                 json!({
@@ -1757,14 +1720,8 @@ async fn mcp_get_handler(State(state): State<Arc<McpState>>, headers: HeaderMap)
 }
 
 /// `DELETE /mcp`: there is no server-side session to end in Node's stateless mode, so it answers
-/// `200` with nothing. A session id this port issued is forgotten.
-async fn mcp_delete_handler(State(state): State<Arc<McpState>>, headers: HeaderMap) -> StatusCode {
-    if let Some(sid) = headers
-        .get(HEADER_MCP_SESSION_ID)
-        .and_then(|v| v.to_str().ok())
-    {
-        state.sessions.write().remove(sid.trim());
-    }
+/// `200` with nothing.
+async fn mcp_delete_handler() -> StatusCode {
     StatusCode::OK
 }
 

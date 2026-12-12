@@ -117,16 +117,21 @@ async fn every_protocol_version_the_sdk_speaks_is_spoken() -> TestResult {
         )
         .await?;
         assert_eq!(reply.status, StatusCode::OK, "{version}: {}", reply.text);
-        assert_eq!(reply.header("mcp-protocol-version"), Some(version));
         assert_eq!(reply.json()["result"], json!({}));
         assert!(reply.headers.get(header::CONTENT_TYPE).is_some());
+        // ...and agreed on when a client asks for it.
+        let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": version, "capabilities": {}, "clientInfo": {"name": "c", "version": "1"}
+        }});
+        let reply = post_rpc(&app, initialize.to_string()).await?;
+        assert_eq!(reply.json()["result"]["protocolVersion"], json!(version));
     }
     Ok(())
 }
 
 #[tokio::test]
 async fn get_and_delete_answer_as_nodes_stateless_handler_does() -> TestResult {
-    let (state, app) = app();
+    let (_, app) = app();
     // A browser or probe: the discovery payload (createMCPHandler).
     for accept in [
         None,
@@ -181,28 +186,11 @@ async fn get_and_delete_answer_as_nodes_stateless_handler_does() -> TestResult {
     let reply = call(&off, Method::GET, "/mcp", &[], Body::empty()).await?;
     assert!(reply.json().get("oauth").is_none());
 
-    // DELETE: 200 and nothing else; a session this port issued is forgotten.
-    let reply = call(
-        &app,
-        Method::POST,
-        "/mcp",
-        &[
-            ("content-type", "application/json"),
-            ("accept", "application/json"),
-        ],
-        rpc("initialize", json!({"protocolVersion": "2025-06-18"})),
-    )
-    .await?;
-    let session = reply
-        .header("mcp-session-id")
-        .ok_or("session id")?
-        .to_string();
-    assert!(state.is_session_active(&session));
-    for headers in [vec![], vec![("mcp-session-id", session.as_str())]] {
+    // DELETE: 200 and nothing else, whatever session it names - there are none.
+    for headers in [vec![], vec![(HEADER_MCP_SESSION_ID, "a-session")]] {
         let reply = call(&app, Method::DELETE, "/mcp", &headers, Body::empty()).await?;
         assert_eq!((reply.status, reply.text.as_str()), (StatusCode::OK, ""));
     }
-    assert!(!state.is_session_active(&session));
     Ok(())
 }
 
@@ -333,72 +321,103 @@ async fn a_request_body_is_refused_as_nodes_body_parser_refuses_it() -> TestResu
 }
 
 #[tokio::test]
-async fn the_protocol_version_header_is_negotiated_and_initialize_ignores_a_bad_one() -> TestResult
-{
+async fn answers_go_out_as_the_stateless_sdk_transport_sends_them() -> TestResult {
     let (_, app) = app();
     let with_version = |version: &'static str| {
         let mut headers = JSON.to_vec();
         headers.push(("mcp-protocol-version", version));
         headers
     };
-    // A version that is no date, or older than every one spoken, is refused outside initialize.
-    for bad in ["latest", "2020-01-01"] {
+    let ping = |id: u32| json!({"jsonrpc": "2.0", "id": id, "method": "ping"});
+    let pong = |id: u32| json!({"jsonrpc": "2.0", "id": id, "result": {}});
+
+    // A dated version newer than any spoken - or between two - is taken; nothing is said of
+    // the version, nor of a session, in the answer.
+    for version in ["2099-01-01", "2025-04-01"] {
         let reply = call(
             &app,
             Method::POST,
             "/mcp",
-            &with_version(bad),
-            rpc("ping", json!({})),
+            &with_version(version),
+            ping(1).to_string(),
         )
         .await?;
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(reply.json(), pong(1), "{version}");
+        assert_eq!(
+            (
+                reply.header(HEADER_MCP_PROTOCOL_VERSION),
+                reply.header(HEADER_MCP_SESSION_ID)
+            ),
+            (None, None)
+        );
     }
-    // A newer dated version is answered with the newest spoken.
+
+    // initialize agrees on the version asked for when it is spoken, else on the newest (the
+    // SDK's _oninitialize), and opens no session; an unusable header is no reason to refuse it.
+    for (asked, agreed) in [
+        ("2025-03-26", "2025-03-26"),
+        ("2025-04-01", LATEST_PROTOCOL_VERSION),
+        ("1999-01-01", LATEST_PROTOCOL_VERSION),
+        ("2099-01-01", LATEST_PROTOCOL_VERSION),
+    ] {
+        let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": asked, "capabilities": {}, "clientInfo": {"name": "c", "version": "1"}
+        }});
+        let reply = call(
+            &app,
+            Method::POST,
+            "/mcp",
+            &with_version("latest"),
+            initialize.to_string(),
+        )
+        .await?;
+        assert_eq!(
+            reply.json()["result"]["protocolVersion"],
+            json!(agreed),
+            "{asked}"
+        );
+        assert_eq!(reply.header(HEADER_MCP_SESSION_ID), None);
+    }
+
+    // A lone answer is itself, even from a batch; several are an array.
+    let notification = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    let reply = post_rpc(&app, json!([notification, ping(1)]).to_string()).await?;
+    assert_eq!(reply.json(), pong(1));
+    let reply = post_rpc(&app, json!([ping(1), notification, ping(2)]).to_string()).await?;
+    assert_eq!(reply.json(), json!([pong(1), pong(2)]));
+
+    // On an event stream, each answer is an event of its own.
+    let sse = [
+        ("content-type", "application/json"),
+        ("accept", "text/event-stream"),
+    ];
     let reply = call(
         &app,
         Method::POST,
         "/mcp",
-        &with_version("2099-01-01"),
-        rpc("ping", json!({})),
+        &sse,
+        json!([ping(1), ping(2)]).to_string(),
     )
     .await?;
     assert_eq!(
-        reply.header("mcp-protocol-version"),
-        Some(LATEST_PROTOCOL_VERSION)
+        reply.text,
+        format!(
+            "event: message\ndata: {}\n\nevent: message\ndata: {}\n\n",
+            pong(1),
+            pong(2)
+        )
     );
-    // initialize, alone or in a batch, is how a client learns the version: a bad header is no
-    // reason to refuse it, and it agrees on the version the client asks for when spoken.
-    let batch = json!([
-        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
-        {"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"protocolVersion": "1999-01-01"}},
-        {"jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {"protocolVersion": "2099-01-01"}}
-    ]);
-    let reply = call(
-        &app,
-        Method::POST,
-        "/mcp",
-        &with_version("latest"),
-        batch.to_string(),
-    )
-    .await?;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
-    let agreed: Vec<Value> = reply
-        .json()
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .map(|r| r["result"]["protocolVersion"].clone())
-                .collect()
-        })
-        .unwrap_or_default();
     assert_eq!(
-        agreed,
-        [
-            json!("2025-03-26"),
-            json!(LATEST_PROTOCOL_VERSION),
-            json!(LATEST_PROTOCOL_VERSION)
-        ]
+        (
+            reply.header("content-type"),
+            reply.header("cache-control"),
+            reply.header("x-accel-buffering")
+        ),
+        (
+            Some("text/event-stream"),
+            Some("no-cache, no-transform"),
+            Some("no")
+        )
     );
     Ok(())
 }
@@ -479,7 +498,7 @@ async fn json_rpc_messages_are_read_and_refused_as_the_sdk_transport_reads_them(
     let reply = post_rpc(&app, mixed.to_string()).await?;
     assert_eq!(
         reply.json(),
-        json!([{"jsonrpc": "2.0", "id": 1, "result": {}}])
+        json!({"jsonrpc": "2.0", "id": 1, "result": {}})
     );
 
     // At most 100 messages a batch, counted before they are read.

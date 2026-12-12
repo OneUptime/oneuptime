@@ -207,13 +207,11 @@ async fn mcp_transport_negotiation_gzip_zip_bomb_and_stateless_http(
         )
         .await?;
     assert_eq!(text_plain.status(), StatusCode::OK);
-    assert_eq!(
-        text_plain
-            .headers()
-            .get(HEADER_MCP_PROTOCOL_VERSION)
-            .and_then(|v| v.to_str().ok()),
-        Some(LATEST_PROTOCOL_VERSION)
-    );
+    // Taken on the newest version spoken; as Node's SDK, the answer does not name it.
+    assert!(text_plain
+        .headers()
+        .get(HEADER_MCP_PROTOCOL_VERSION)
+        .is_none());
 
     // Unsupported older protocol version -> 400 on ping, but DROPPED on initialize!
     let old_ping = app
@@ -249,13 +247,8 @@ async fn mcp_transport_negotiation_gzip_zip_bomb_and_stateless_http(
             .and_then(|v| v.to_str().ok()),
         Some("text/event-stream")
     );
-    let sid = init_resp
-        .headers()
-        .get(HEADER_MCP_SESSION_ID)
-        .and_then(|v| v.to_str().ok())
-        .ok_or("missing session id")?
-        .to_string();
-    assert!(state.is_session_active(&sid));
+    // Stateless, as Node's transport is: no session is opened.
+    assert!(init_resp.headers().get(HEADER_MCP_SESSION_ID).is_none());
     let init_sse = String::from_utf8(init_resp.into_body().collect().await?.to_bytes().to_vec())?;
     assert!(init_sse.starts_with("event: message\ndata: "));
     assert!(init_sse.contains(LATEST_PROTOCOL_VERSION));
@@ -274,19 +267,18 @@ async fn mcp_transport_negotiation_gzip_zip_bomb_and_stateless_http(
         .await?;
     assert_eq!(notif.status(), StatusCode::ACCEPTED);
 
-    // DELETE /mcp closes tracked session
+    // DELETE /mcp has no session to close, and says so with a bare 200
     let del = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::DELETE)
                 .uri("/mcp")
-                .header(HEADER_MCP_SESSION_ID, &sid)
+                .header(HEADER_MCP_SESSION_ID, "some-session")
                 .body(Body::empty())?,
         )
         .await?;
     assert_eq!(del.status(), StatusCode::OK);
-    assert!(!state.is_session_active(&sid));
 
     // Gzip decompression works for normal payload and blocks zip-bomb > 1 MiB with 413!
     let mut enc = GzEncoder::new(Vec::new(), Compression::default());
