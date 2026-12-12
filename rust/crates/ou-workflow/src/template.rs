@@ -13,7 +13,6 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::time::Duration;
@@ -88,209 +87,6 @@ impl EmptyValueOptions {
             recorded_empty_paths: Vec::new(),
         }
     }
-}
-
-/// Context-aware JSON placeholder slots (`JSONValueSlots` in `VMAPI.ts`).
-///
-/// Tracks whether each slot falls inside a JSON string literal (`"title": "{{x}}"`)
-/// vs a bare JSON value slot (`"data": {{x}}`), using a NUL-delimited random nonce
-/// that cannot collide with valid JSON or user-supplied text.
-#[derive(Debug)]
-struct JsonValueSlots {
-    values: Vec<Value>,
-    slot_start: String,
-    empty_as_blank: bool,
-}
-
-impl JsonValueSlots {
-    fn new(empty_as_blank: bool) -> Self {
-        let nonce = Uuid::new_v4().simple().to_string();
-        Self {
-            values: Vec::new(),
-            slot_start: format!("\0{nonce}:"),
-            empty_as_blank,
-        }
-    }
-
-    fn add(&mut self, value: Value) -> String {
-        let idx = self.values.len();
-        self.values.push(value);
-        format!("{}{idx}\0", self.slot_start)
-    }
-
-    fn fill(&self, text: &str) -> String {
-        if self.values.is_empty() {
-            return text.to_string();
-        }
-        let mut output = String::with_capacity(text.len());
-        let mut pos = 0usize;
-        let mut inside_string = false;
-        let mut escaped = false;
-
-        while let Some(rel) = text[pos..].find(&self.slot_start) {
-            let match_start = pos + rel;
-            let num_start = match_start + self.slot_start.len();
-            let Some(end_rel) = text[num_start..].find('\0') else {
-                break;
-            };
-            let idx_str = &text[num_start..num_start + end_rel];
-            let Ok(slot_idx) = idx_str.parse::<usize>() else {
-                pos = num_start;
-                continue;
-            };
-            let Some(val) = self.values.get(slot_idx) else {
-                pos = num_start + end_rel + 1;
-                continue;
-            };
-
-            let before = &text[pos..match_start];
-            for ch in before.chars() {
-                if !inside_string {
-                    if ch == '"' {
-                        inside_string = true;
-                    }
-                } else if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '"' {
-                    inside_string = false;
-                }
-            }
-            output.push_str(before);
-            if inside_string {
-                let text_val = write_value_as_text(val, self.empty_as_blank);
-                output.push_str(&serialize_value_for_json_string(&text_val));
-            } else {
-                output.push_str(&write_value_as_bare_json(val));
-            }
-            escaped = false;
-            pos = num_start + end_rel + 1;
-        }
-        output.push_str(&text[pos..]);
-        output
-    }
-}
-
-/// Escapes characters for insertion inside a JSON string literal (`serializeValueForJSON`).
-pub fn serialize_value_for_json_string(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\x08' => out.push_str("\\b"),
-            '\x0c' => out.push_str("\\f"),
-            '"' => out.push_str("\\\""),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-/// `writeValueAsText`, and `writeValueAsTextOrNothing` with
-/// `empty_as_blank`: a value as plain text, as JavaScript writes it into a
-/// template (`${value}`), an object or a list as indented JSON, and null as
-/// nothing with `empty_as_blank`.
-fn write_value_as_text(value: &Value, empty_as_blank: bool) -> String {
-    match value {
-        Value::Null if empty_as_blank => String::new(),
-        Value::Array(_) | Value::Object(_) => json_stringify_pretty(value),
-        other => js::value_to_string(other),
-    }
-}
-
-/// `writeValueAsJSON`: a value where JSON expects a value. Text that is
-/// JSON in itself goes in as that JSON (`"5"` as 5); other text as a string.
-///
-/// `JSON.parse` also reads text `serde_json` does not: a number past the
-/// range of a double (Infinity), a lone surrogate escape, nesting deeper
-/// than 128. Such text goes in as a string here.
-fn write_value_as_bare_json(value: &Value) -> String {
-    match value {
-        Value::String(text) if serde_json::from_str::<Value>(text).is_ok() => text.clone(),
-        Value::Array(_) | Value::Object(_) => json_stringify_pretty(value),
-        other => js::json_stringify(other),
-    }
-}
-
-/// `JSON.stringify(value, null, 2)`, numbers as JavaScript writes them.
-fn json_stringify_pretty(value: &Value) -> String {
-    let mut out = String::new();
-    write_pretty_json(value, 0, &mut out);
-    out
-}
-
-fn write_pretty_json(value: &Value, depth: usize, out: &mut String) {
-    let (open, close, entries): (char, char, Vec<(Option<&String>, &Value)>) = match value {
-        Value::Array(items) => ('[', ']', items.iter().map(|item| (None, item)).collect()),
-        Value::Object(map) => ('{', '}', map.iter().map(|(k, v)| (Some(k), v)).collect()),
-        other => return out.push_str(&js::json_stringify(other)),
-    };
-    out.push(open);
-    if !entries.is_empty() {
-        let indent = "  ".repeat(depth + 1);
-        for (index, (key, item)) in entries.into_iter().enumerate() {
-            out.push_str(if index == 0 { "\n" } else { ",\n" });
-            out.push_str(&indent);
-            if let Some(key) = key {
-                out.push_str(&js::json_stringify(&Value::String(key.clone())));
-                out.push_str(": ");
-            }
-            write_pretty_json(item, depth + 1, out);
-        }
-        out.push('\n');
-        out.push_str(&"  ".repeat(depth));
-    }
-    out.push(close);
-}
-
-/// Whether the text holds both `{{` and `}}`, without which
-/// `replaceValueInPlace` leaves it as it is.
-fn has_placeholder_braces(text: &str) -> bool {
-    text.contains("{{") && text.contains("}}")
-}
-
-/// The template rendered in one walk (`replaceValueInPlace` past its
-/// single-placeholder case): its `{{#each}}` blocks expanded and its other
-/// placeholders filled from `storage`, values written for where they stand
-/// in it when it is a JSON document.
-fn render_template(
-    storage: &Map<String, Value>,
-    template: &str,
-    is_json_document: bool,
-    mut empty_values: Option<&mut EmptyValueOptions>,
-) -> String {
-    let empty_as_blank = empty_values.is_some();
-    let mut slots = is_json_document.then(|| JsonValueSlots::new(empty_as_blank));
-    let scope = EachLoopScope {
-        lookup_chain: vec![storage.clone()],
-        each_path_scope: storage.clone(),
-        this_element: None,
-    };
-    let mut budget = MAX_EACH_BLOCKS_PER_EXPANSION;
-    let rendered = render_each_loops(
-        template,
-        &scope,
-        &mut slots,
-        empty_as_blank,
-        &mut empty_values,
-        &mut budget,
-        true,
-    );
-    match slots {
-        Some(slots) => slots.fill(&rendered),
-        None => rendered,
-    }
-}
-
-#[derive(Debug, Clone)]
-struct EachLoopScope {
-    lookup_chain: Vec<Map<String, Value>>,
-    each_path_scope: Map<String, Value>,
-    this_element: Option<Value>,
 }
 
 /// Single-pass non-recursive template interpolation engine.
@@ -391,16 +187,16 @@ impl TemplateEngine {
             .filter(|first| first.text == js::js_trim(template))
             .and_then(|first| {
                 find_value(
-                    std::slice::from_ref(storage),
+                    &[Record::Map(storage)],
                     js::js_trim(first.inner),
                     empty_values.as_deref_mut(),
                 )
             });
         match whole {
-            Some(found @ (Value::Array(_) | Value::Object(_))) => {
-                Value::String(json_stringify_pretty(&found))
+            Some(found) if found.value().is_array() || found.value().is_object() => {
+                Value::String(json_stringify_pretty(found.value()))
             }
-            Some(found) => found,
+            Some(found) => found.into_owned(),
             None => Value::String(render_template(storage, template, is_json, empty_values)),
         }
     }
@@ -412,195 +208,448 @@ impl TemplateEngine {
     /// characters and `length` are read too, and an item that is empty,
     /// zero or false is not found, as in Node.
     pub fn deep_find(obj: &Map<String, Value>, path: &str) -> Option<Value> {
-        deep_find_in(&Value::Object(obj.clone()), path).map(Cow::into_owned)
+        deep_find_in(Record::Map(obj), path).map(Found::into_owned)
     }
 
     /// Returns `true` when `path` ran into a `null` value or an out-of-bounds array index
     /// along its traversal (`VMUtil.runsIntoNothing`).
     pub fn runs_into_nothing(obj: &Map<String, Value>, path: &str) -> bool {
-        runs_into_nothing_in(&Value::Object(obj.clone()), path)
+        runs_into_nothing_in(Record::Map(obj), path)
     }
 }
 
-/// `parseInt(text)`: leading whitespace, a sign, `0x` for hexadecimal, then
-/// as many digits as there are; `None` where JavaScript gives `NaN`.
-fn parse_int(text: &str) -> Option<f64> {
-    let text = text.trim_start_matches(js::is_js_whitespace);
-    let (sign, unsigned) = match text.as_bytes().first() {
-        Some(b'-') => (-1.0, &text[1..]),
-        Some(b'+') => (1.0, &text[1..]),
-        _ => (1.0, text),
+// ============================================================================
+// Rendering
+// ============================================================================
+
+/// Whether the text holds both `{{` and `}}`, without which
+/// `replaceValueInPlace` leaves it as it is.
+fn has_placeholder_braces(text: &str) -> bool {
+    text.contains("{{") && text.contains("}}")
+}
+
+/// The template rendered in one walk (`replaceValueInPlace` past its
+/// single-placeholder case): its `{{#each}}` blocks expanded and its other
+/// placeholders filled from `storage`, values written for where they stand
+/// in it when it is a JSON document.
+fn render_template(
+    storage: &Map<String, Value>,
+    template: &str,
+    is_json_document: bool,
+    empty_values: Option<&mut EmptyValueOptions>,
+) -> String {
+    let empty_as_blank = empty_values.is_some();
+    let mut render = Render {
+        slots: is_json_document.then(|| JsonValueSlots::new(empty_as_blank)),
+        empty_as_blank,
+        empty_values,
     };
-    let (radix, digits) = match unsigned.get(..2) {
-        Some("0x" | "0X") => (16, &unsigned[2..]),
-        _ => (10, unsigned),
+    let scope = EachLoopScope {
+        lookup_chain: vec![Record::Map(storage)],
+        each_path_scope: vec![Layer::Object(storage)],
+        this_element: None,
     };
-    let values: Vec<u32> = digits.chars().map_while(|c| c.to_digit(radix)).collect();
-    if values.is_empty() {
+    let mut budget = MAX_EACH_BLOCKS_PER_EXPANSION;
+    let rendered = render.render_each_loops(template, &scope, &mut budget, true);
+    match render.slots {
+        Some(slots) => slots.fill(&rendered),
+        None => rendered,
+    }
+}
+
+/// What the names in a loop's body are read in (`EachLoopScope`).
+#[derive(Debug, Clone)]
+struct EachLoopScope<'a> {
+    /// Where a name is looked for, in turn: the element, the elements of
+    /// the loops around it, then the storage map.
+    lookup_chain: Vec<Record<'a, 'a>>,
+    /// What a nested `{{#each path}}` is read in:
+    /// `{...scope, ...element}` for each element that is an object or a
+    /// list, newest first, over the storage map.
+    each_path_scope: Vec<Layer<'a>>,
+    /// The plain value `{{this}}` stands for, from the outermost loop over
+    /// plain values.
+    this_element: Option<&'a Value>,
+}
+
+/// One rendering: how values are written, and the empty-value options.
+struct Render<'r, 'a> {
+    /// Slots of a JSON document, or none to write values as text.
+    slots: Option<JsonValueSlots<'a>>,
+    /// Null written as nothing (`writeValueAsTextOrNothing`).
+    empty_as_blank: bool,
+    empty_values: Option<&'r mut EmptyValueOptions>,
+}
+
+impl<'a> Render<'_, 'a> {
+    /// `getValueWriter`: into a JSON document a value goes as a slot, into
+    /// anything else as text.
+    fn write(&mut self, value: Found<'a>) -> String {
+        match &mut self.slots {
+            Some(slots) => slots.add(value),
+            None => write_value_as_text(value.value(), self.empty_as_blank),
+        }
+    }
+
+    /// `renderEachLoops`: the template walked once, front to back. Each
+    /// block found in its own text is expanded for every item of the list
+    /// its path names, and the text around the blocks is filled in; nothing
+    /// written is read again. At most `budget` blocks are expanded; a loop
+    /// over objects or lists gives each element a budget of its own, one
+    /// over plain values shares this one.
+    fn render_each_loops(
+        &mut self,
+        template: &str,
+        scope: &EachLoopScope<'a>,
+        budget: &mut usize,
+        is_root: bool,
+    ) -> String {
+        let mut output = String::new();
+        let mut pending_text = String::new();
+        let mut position = 0;
+
+        while *budget > 0 {
+            let Some(open) = find_each_opening(template, position) else {
+                break;
+            };
+            *budget -= 1;
+            pending_text.push_str(&template[position..open.start]);
+
+            let Some((body_end, block_end)) = find_each_closing(template, open.end) else {
+                // Unmatched: the tag is dropped, and the walk goes on after it.
+                position = open.end;
+                continue;
+            };
+            position = block_end;
+
+            let array_path = js::js_trim(open.inner);
+            let Some(Found::Data(Value::Array(items))) =
+                deep_find_in(Record::Spread(&scope.each_path_scope), array_path)
+            else {
+                // Not a list: the block renders as nothing.
+                continue;
+            };
+
+            let body = &template[open.end..body_end];
+            let mut expanded = String::new();
+            for (index, element) in items.iter().enumerate() {
+                // This loop's index, nested blocks included; only digits go in.
+                let body = body.replace("{{@index}}", &index.to_string());
+                let layer = match element {
+                    Value::Object(map) => Some(Layer::Object(map)),
+                    Value::Array(items) => Some(Layer::List(items)),
+                    _ => None,
+                };
+                let rendered = match layer {
+                    // An object (a list is one too) is looked in first, and
+                    // the scopes around it after.
+                    Some(layer) => {
+                        let element_scope = EachLoopScope {
+                            lookup_chain: std::iter::once(Record::Data(element))
+                                .chain(scope.lookup_chain.iter().copied())
+                                .collect(),
+                            each_path_scope: std::iter::once(layer)
+                                .chain(scope.each_path_scope.iter().copied())
+                                .collect(),
+                            this_element: scope.this_element,
+                        };
+                        let mut element_budget = MAX_EACH_BLOCKS_PER_EXPANSION;
+                        self.render_each_loops(&body, &element_scope, &mut element_budget, false)
+                    }
+                    // A plain value is what `{{this}}` stands for, unless a
+                    // loop over plain values around this one set it already.
+                    None => {
+                        let plain_scope = EachLoopScope {
+                            this_element: scope.this_element.or(Some(element)),
+                            ..scope.clone()
+                        };
+                        self.render_each_loops(&body, &plain_scope, budget, false)
+                    }
+                };
+                expanded.push_str(&rendered);
+            }
+
+            // Text either side of a block that rendered nothing is one run.
+            if !expanded.is_empty() {
+                output.push_str(&self.render_text(&pending_text, scope, is_root));
+                pending_text.clear();
+                output.push_str(&expanded);
+            }
+        }
+
+        pending_text.push_str(&template[position..]);
+        output.push_str(&self.render_text(&pending_text, scope, is_root));
+        output
+    }
+
+    /// A run of the template's own text with its placeholders filled in:
+    /// at the top level every placeholder (`replaceTemplatePlaceholders`),
+    /// in a loop's body every one that is not a loop's own tag, `{{this}}`
+    /// taken out first (`replaceLoopVariables`).
+    fn render_text(&mut self, text: &str, scope: &EachLoopScope<'a>, is_root: bool) -> String {
+        let Some(this_element) = scope.this_element else {
+            return self.replace_names(text, &scope.lookup_chain, !is_root);
+        };
+        let pieces: Vec<String> = text
+            .split("{{this}}")
+            .map(|piece| self.replace_names(piece, &scope.lookup_chain, true))
+            .collect();
+        let this_text = self.write(Found::Data(this_element));
+        pieces.join(&this_text)
+    }
+
+    fn replace_names(
+        &mut self,
+        text: &str,
+        lookup_chain: &[Record<'a, 'a>],
+        skip_loop_tags: bool,
+    ) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut position = 0;
+        while let Some(placeholder) = find_next_placeholder(text, position, skip_loop_tags) {
+            out.push_str(&text[position..placeholder.start]);
+            let path = js::js_trim(placeholder.inner);
+            match find_value(lookup_chain, path, self.empty_values.as_deref_mut()) {
+                Some(found) => out.push_str(&self.write(found)),
+                // Not found: left as written.
+                None => out.push_str(placeholder.text),
+            }
+            position = placeholder.end;
+        }
+        out.push_str(&text[position..]);
+        out
+    }
+}
+
+/// `findValue`: what `path` names, looked for in each candidate in turn.
+/// A value found is never changed by the empty-value options. With them, a
+/// path that found nothing but ran into nothing in a candidate, or that
+/// they name as empty, is null; every null is recorded.
+fn find_value<'a>(
+    candidates: &[Record<'_, 'a>],
+    path: &str,
+    empty_values: Option<&mut EmptyValueOptions>,
+) -> Option<Found<'a>> {
+    for candidate in candidates {
+        if let Some(found) = deep_find_in(*candidate, path) {
+            if found.value().is_null() {
+                if let Some(options) = empty_values {
+                    options.recorded_empty_paths.push(path.to_string());
+                }
+            }
+            return Some(found);
+        }
+    }
+    let options = empty_values?;
+    let is_empty = candidates
+        .iter()
+        .any(|candidate| runs_into_nothing_in(*candidate, path))
+        || options.empty_paths.contains(path);
+    if !is_empty {
         return None;
     }
-    let magnitude = values.into_iter().fold(0.0, |total, digit| {
-        total * f64::from(radix) + f64::from(digit)
-    });
-    Some(sign * magnitude)
+    options.recorded_empty_paths.push(path.to_string());
+    Some(Found::Made(Value::Null))
 }
 
-/// The list item `list[index]` reads for a number from `parseInt`: `-0`
-/// reads the first one, anything else not a whole index of the list none.
-fn list_index(index: f64, len: usize) -> Option<usize> {
-    (index >= 0.0 && index < len as f64).then_some(index as usize)
+/// The `{{/each}}` closing the block whose body starts at `body_start`, as
+/// `renderEachLoops` pairs them: counting the `{{#each ` (one space) met
+/// before it as nested openings. Where the body ends and the block ends.
+fn find_each_closing(template: &str, body_start: usize) -> Option<(usize, usize)> {
+    const NESTED_OPENING: &str = "{{#each ";
+    const CLOSING: &str = "{{/each}}";
+    let mut depth = 1;
+    let mut search = body_start;
+    while search < template.len() {
+        let close = search + template[search..].find(CLOSING)?;
+        match template[search..].find(NESTED_OPENING) {
+            Some(open) if search + open < close => {
+                depth += 1;
+                search += open + NESTED_OPENING.len();
+            }
+            _ => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((close, close + CLOSING.len()));
+                }
+                search = close + CLOSING.len();
+            }
+        }
+    }
+    None
 }
 
-/// A key that names an item of a list or a character of a text: `0`, or
-/// digits that do not start with `0`.
-fn canonical_index(key: &str) -> Option<usize> {
-    let digits = !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit());
-    if digits && (key == "0" || !key.starts_with('0')) {
-        key.parse().ok()
-    } else {
-        None
+// ============================================================================
+// JSON documents
+// ============================================================================
+
+/// Context-aware JSON placeholder slots (`JSONValueSlots` in `VMAPI.ts`).
+///
+/// Every value of a JSON document is first written as a slot: a
+/// NUL-delimited marker with a random part, which no JSON text and no
+/// template can spell by accident. Once the document is whole, `fill`
+/// writes each value for where its slot stands: inside a string literal
+/// (`"title": "{{x}}"`) as escaped text, anywhere else (`"data": {{x}}`) as
+/// JSON.
+#[derive(Debug)]
+struct JsonValueSlots<'a> {
+    values: Vec<Found<'a>>,
+    slot_start: String,
+    empty_as_blank: bool,
+}
+
+impl<'a> JsonValueSlots<'a> {
+    fn new(empty_as_blank: bool) -> Self {
+        let nonce = Uuid::new_v4().simple().to_string();
+        Self {
+            values: Vec::new(),
+            slot_start: format!("\0{nonce}:"),
+            empty_as_blank,
+        }
+    }
+
+    fn add(&mut self, value: Found<'a>) -> String {
+        self.values.push(value);
+        format!("{}{}\0", self.slot_start, self.values.len() - 1)
+    }
+
+    fn fill(&self, text: &str) -> String {
+        if self.values.is_empty() {
+            return text.to_string();
+        }
+        let mut pieces = text.split(self.slot_start.as_str());
+        let mut output = pieces.next().unwrap_or_default().to_string();
+        let mut string_state = JsonStringState::default();
+        string_state.read(&output);
+        // Every later piece is a slot's index, the NUL ending the slot, and
+        // the text up to the next slot: `add` wrote them all.
+        for piece in pieces {
+            let (index, text_after) = piece.split_once('\0').unwrap_or_default();
+            let value = index
+                .parse()
+                .ok()
+                .and_then(|index: usize| self.values.get(index));
+            if let Some(value) = value {
+                output.push_str(&if string_state.is_inside {
+                    serialize_value_for_json_string(&write_value_as_text(
+                        value.value(),
+                        self.empty_as_blank,
+                    ))
+                } else {
+                    write_value_as_bare_json(value.value())
+                });
+            }
+            // What was written is whole: it neither ends a string nor
+            // escapes on.
+            string_state.is_escaped = false;
+            string_state.read(text_after);
+            output.push_str(text_after);
+        }
+        output
     }
 }
 
-/// `readOwnValue(record, key)` on a JSON value: an object's own keys, a
-/// list's items and `length`, a text's characters and `length` (counted in
-/// UTF-16 units). Nothing is read from null, a number, true or false, or
-/// empty text. Half of an emoji, which JavaScript reads as a lone surrogate,
-/// reads as U+FFFD: Rust text cannot hold half a character.
-fn read_own_value<'a>(record: &Cow<'a, Value>, key: &str) -> Option<Cow<'a, Value>> {
-    match record {
-        Cow::Borrowed(value) => read_own(value, key),
-        Cow::Owned(value) => read_own(value, key).map(|found| Cow::Owned(found.into_owned())),
+/// Whether the JSON text read so far left a string literal open.
+#[derive(Debug, Default)]
+struct JsonStringState {
+    is_inside: bool,
+    is_escaped: bool,
+}
+
+impl JsonStringState {
+    fn read(&mut self, text: &str) {
+        for character in text.chars() {
+            if !self.is_inside {
+                self.is_inside = character == '"';
+            } else if self.is_escaped {
+                self.is_escaped = false;
+            } else if character == '\\' {
+                self.is_escaped = true;
+            } else if character == '"' {
+                self.is_inside = false;
+            }
+        }
     }
 }
 
-fn read_own<'a>(record: &'a Value, key: &str) -> Option<Cow<'a, Value>> {
-    match record {
-        Value::Object(map) => map.get(key).map(Cow::Borrowed),
-        Value::Array(items) if key == "length" => Some(Cow::Owned(Value::from(items.len()))),
-        Value::Array(items) => items.get(canonical_index(key)?).map(Cow::Borrowed),
-        Value::String(text) if text.is_empty() => None,
-        Value::String(text) if key == "length" => {
-            Some(Cow::Owned(Value::from(js::utf16_len(text))))
+/// Escapes characters for insertion inside a JSON string literal (`serializeValueForJSON`).
+pub fn serialize_value_for_json_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '"' => out.push_str("\\\""),
+            other => out.push(other),
         }
-        Value::String(text) => {
-            let unit = text.encode_utf16().nth(canonical_index(key)?)?;
-            let character = char::decode_utf16([unit])
-                .next()
-                .and_then(Result::ok)
-                .unwrap_or(char::REPLACEMENT_CHARACTER);
-            Some(Cow::Owned(Value::String(character.to_string())))
-        }
-        _ => None,
+    }
+    out
+}
+
+/// `writeValueAsText`, and `writeValueAsTextOrNothing` with
+/// `empty_as_blank`: a value as plain text, as JavaScript writes it into a
+/// template (`${value}`), an object or a list as indented JSON, and null as
+/// nothing with `empty_as_blank`.
+fn write_value_as_text(value: &Value, empty_as_blank: bool) -> String {
+    match value {
+        Value::Null if empty_as_blank => String::new(),
+        Value::Array(_) | Value::Object(_) => json_stringify_pretty(value),
+        other => js::value_to_string(other),
     }
 }
 
-/// `deepFind` on any JSON value.
-fn deep_find_in<'a>(root: &'a Value, path: &str) -> Option<Cow<'a, Value>> {
-    let paths: Vec<&str> = path.split('.').collect();
-    let mut current = Cow::Borrowed(root);
-    let mut i = 0;
-    while i < paths.len() {
-        let key = paths[i];
-        if key.is_empty() {
-            return None;
-        }
-        if let (Some(open), Some(close)) = (key.find('['), key.find(']')) {
-            let list = read_own_value(&current, &key[..open])?;
-            let Value::Array(items) = list.as_ref() else {
-                return None;
-            };
-            let index_text = key.get(open + 1..close).unwrap_or_default();
-            let index = if index_text == "last" {
-                items.len().checked_sub(1)
-            } else {
-                parse_int(index_text).and_then(|index| list_index(index, items.len()))
-            }?;
-            // `list[index]` must be truthy: an item that is 0, "", false or
-            // null is not found.
-            let item = items.get(index).filter(|item| js::is_truthy(item))?;
-            current = Cow::Owned(item.clone());
-            i += 1;
-        } else if let Some(found) = read_own_value(&current, key) {
-            current = found;
-            i += 1;
-        } else {
-            let (found, last_index) = find_dotted_key(&current, &paths, i)?;
-            current = found;
-            i = last_index + 1;
-        }
+/// `writeValueAsJSON`: a value where JSON expects a value. Text that is
+/// JSON in itself goes in as that JSON (`"5"` as 5); other text as a string.
+///
+/// `JSON.parse` also reads text `serde_json` does not: a number past the
+/// range of a double (Infinity), a lone surrogate escape, nesting deeper
+/// than 128. Such text goes in as a string here.
+fn write_value_as_bare_json(value: &Value) -> String {
+    match value {
+        Value::String(text) if serde_json::from_str::<Value>(text).is_ok() => text.clone(),
+        Value::Array(_) | Value::Object(_) => json_stringify_pretty(value),
+        other => js::json_stringify(other),
     }
-    Some(current)
 }
 
-/// `findDottedKey`: a key of the object at hand with dots of its own that
-/// the path's segments from `start` spell out; the key taking the fewest
-/// segments wins.
-fn find_dotted_key<'a>(
-    current: &Cow<'a, Value>,
-    segments: &[&str],
-    start: usize,
-) -> Option<(Cow<'a, Value>, usize)> {
-    let map = current.as_object()?;
-    let mut best: Option<(&str, usize)> = None;
-    for key in map.keys() {
-        let key_parts: Vec<&str> = key.split('.').collect();
-        let last_idx = start + key_parts.len() - 1;
-        if key_parts.len() > 1
-            && last_idx < segments.len()
-            && best.is_none_or(|(_, b)| last_idx < b)
-            && key_parts
-                .iter()
-                .enumerate()
-                .all(|(off, seg)| segments[start + off] == *seg)
-        {
-            best = Some((key, last_idx));
-        }
-    }
-    let (key, last_idx) = best?;
-    Some((read_own_value(current, key)?, last_idx))
+/// `JSON.stringify(value, null, 2)`, numbers as JavaScript writes them.
+fn json_stringify_pretty(value: &Value) -> String {
+    let mut out = String::new();
+    write_pretty_json(value, 0, &mut out);
+    out
 }
 
-/// `runsIntoNothing` on any JSON value: whether the path reached a null, or
-/// asked a list for an item it is too short to hold, before it found nothing.
-fn runs_into_nothing_in(root: &Value, path: &str) -> bool {
-    let mut current = Some(Cow::Borrowed(root));
-    for key in path.split('.') {
-        if key.is_empty() {
-            return false;
+fn write_pretty_json(value: &Value, depth: usize, out: &mut String) {
+    let (open, close, entries): (char, char, Vec<(Option<&String>, &Value)>) = match value {
+        Value::Array(items) => ('[', ']', items.iter().map(|item| (None, item)).collect()),
+        Value::Object(map) => ('{', '}', map.iter().map(|(k, v)| (Some(k), v)).collect()),
+        other => return out.push_str(&js::json_stringify(other)),
+    };
+    out.push(open);
+    if !entries.is_empty() {
+        let indent = "  ".repeat(depth + 1);
+        for (index, (key, item)) in entries.into_iter().enumerate() {
+            out.push_str(if index == 0 { "\n" } else { ",\n" });
+            out.push_str(&indent);
+            if let Some(key) = key {
+                out.push_str(&js::json_stringify(&Value::String(key.clone())));
+                out.push_str(": ");
+            }
+            write_pretty_json(item, depth + 1, out);
         }
-        let record = match current {
-            Some(record) if record.is_null() => return true,
-            Some(record) if record.is_object() || record.is_array() => record,
-            // Nothing, text, a number, true or false: not a value with keys.
-            _ => return false,
-        };
-        let (Some(open), Some(close)) = (key.find('['), key.find(']')) else {
-            current = read_own_value(&record, key);
-            continue;
-        };
-        let list = read_own_value(&record, &key[..open]);
-        let items = match list.as_deref() {
-            Some(Value::Null) => return true,
-            Some(Value::Array(items)) => items,
-            _ => return false,
-        };
-        let index_text = key.get(open + 1..close).unwrap_or_default();
-        let index = if index_text == "last" {
-            Some(items.len() as f64 - 1.0)
-        } else {
-            parse_int(index_text).filter(|index| *index >= 0.0)
-        };
-        let Some(index) = index else {
-            return false;
-        };
-        let Some(position) = list_index(index, items.len()) else {
-            return true;
-        };
-        current = Some(Cow::Owned(items[position].clone()));
+        out.push('\n');
+        out.push_str(&"  ".repeat(depth));
     }
-    current.is_some_and(|value| value.is_null())
+    out.push(close);
 }
+
+// ============================================================================
+// Placeholders
+// ============================================================================
 
 /// One `{{...}}` of a template (`TemplatePlaceholder`).
 #[derive(Debug, Clone)]
@@ -726,238 +775,300 @@ fn skip_rest_of_each_line(text: &str, from: usize) -> usize {
     at
 }
 
-fn find_value(
-    candidates: &[Map<String, Value>],
-    path: &str,
-    empty_values: Option<&mut EmptyValueOptions>,
-) -> Option<Value> {
-    for candidate in candidates {
-        if let Some(val) = TemplateEngine::deep_find(candidate, path) {
-            if val.is_null() {
-                if let Some(opts) = empty_values {
-                    opts.recorded_empty_paths.push(path.to_string());
-                }
-            }
-            return Some(val);
+// ============================================================================
+// Paths
+// ============================================================================
+
+/// Where a path is read (`deepFind`'s `obj`).
+#[derive(Debug, Clone, Copy)]
+enum Record<'s, 'a> {
+    /// The storage map.
+    Map(&'a Map<String, Value>),
+    /// A value of the data.
+    Data(&'a Value),
+    /// A value JavaScript makes up on reading: a length, or one character.
+    Made(&'s Value),
+    /// The scope a loop's `{{#each path}}` is read in.
+    Spread(&'s [Layer<'a>]),
+}
+
+impl<'s, 'a> Record<'s, 'a> {
+    fn of(found: &'s Found<'a>) -> Self {
+        match found {
+            Found::Data(value) => Record::Data(value),
+            Found::Made(value) => Record::Made(value),
+        }
+    }
+}
+
+/// One of the objects `{...scope, ...element}` lays over each other.
+#[derive(Debug, Clone, Copy)]
+enum Layer<'a> {
+    /// The storage map, or an element that is an object: its own keys.
+    Object(&'a Map<String, Value>),
+    /// An element that is a list: its items, by index. Spread, a list
+    /// gives no `length`.
+    List(&'a [Value]),
+}
+
+impl<'a> Layer<'a> {
+    fn own(self, key: &str) -> Option<&'a Value> {
+        match self {
+            Layer::Object(map) => map.get(key),
+            Layer::List(items) => items.get(canonical_index(key)?),
+        }
+    }
+}
+
+/// A value a path reached: one of the data's own, or one JavaScript makes
+/// up on reading it (a length, or one character of a text), which is a
+/// number or text and never null, a list or an object.
+#[derive(Debug, Clone)]
+enum Found<'a> {
+    Data(&'a Value),
+    Made(Value),
+}
+
+impl Found<'_> {
+    fn value(&self) -> &Value {
+        match self {
+            Found::Data(value) => value,
+            Found::Made(value) => value,
         }
     }
 
-    let opts = empty_values?;
-    let ran_into_nothing = candidates
-        .iter()
-        .any(|c| TemplateEngine::runs_into_nothing(c, path))
-        || opts.empty_paths.contains(path);
-    if ran_into_nothing {
-        opts.recorded_empty_paths.push(path.to_string());
-        Some(Value::Null)
+    fn into_owned(self) -> Value {
+        match self {
+            Found::Data(value) => value.clone(),
+            Found::Made(value) => value,
+        }
+    }
+}
+
+/// `deepFind`: what `path` reads in `root`, each segment read as the own
+/// key of the value at hand (`readOwnValue`).
+fn deep_find_in<'a>(root: Record<'_, 'a>, path: &str) -> Option<Found<'a>> {
+    let segments: Vec<&str> = path.split('.').collect();
+    let (mut current, mut next) = deep_find_step(root, &segments, 0)?;
+    while next < segments.len() {
+        (current, next) = deep_find_step(Record::of(&current), &segments, next)?;
+    }
+    Some(current)
+}
+
+/// The segment at `index` read in `record`: `key[index]`, the key itself,
+/// or a key with dots of its own that the segments from here spell out.
+/// What it reaches, and where the next segment starts.
+fn deep_find_step<'a>(
+    record: Record<'_, 'a>,
+    segments: &[&str],
+    index: usize,
+) -> Option<(Found<'a>, usize)> {
+    let key = segments[index];
+    if key.is_empty() {
+        return None;
+    }
+    if let (Some(open), Some(close)) = (key.find('['), key.find(']')) {
+        let Some(Found::Data(Value::Array(items))) = read_own(record, &key[..open]) else {
+            return None;
+        };
+        let index_text = key.get(open + 1..close).unwrap_or_default();
+        let position = if index_text == "last" {
+            items.len().checked_sub(1)
+        } else {
+            parse_int(index_text).and_then(|index| list_index(index, items.len()))
+        }?;
+        // `list[index]` must be truthy: an item that is 0, "", false or
+        // null is not found.
+        let item = items.get(position).filter(|item| js::is_truthy(item))?;
+        return Some((Found::Data(item), index + 1));
+    }
+    match read_own(record, key) {
+        Some(found) => Some((found, index + 1)),
+        None => find_dotted_key(record, segments, index),
+    }
+}
+
+/// `findDottedKey`: a key of the object at hand with dots of its own that
+/// the segments from `start` spell out; the key taking the fewest segments
+/// wins.
+fn find_dotted_key<'a>(
+    record: Record<'_, 'a>,
+    segments: &[&str],
+    start: usize,
+) -> Option<(Found<'a>, usize)> {
+    let mut best: Option<(&str, usize)> = None;
+    for key in object_keys(record) {
+        let parts: Vec<&str> = key.split('.').collect();
+        let end = start + parts.len();
+        if parts.len() > 1
+            && end <= segments.len()
+            && best.is_none_or(|(_, best_end)| end < best_end)
+            && parts
+                .iter()
+                .zip(&segments[start..])
+                .all(|(part, segment)| part == segment)
+        {
+            best = Some((key, end));
+        }
+    }
+    let (key, end) = best?;
+    Some((read_own(record, key)?, end))
+}
+
+/// `Object.keys` of an object; none for anything else. A list spread into
+/// the scope of an `{{#each}}` path adds only indexes, never a key with a dot.
+fn object_keys<'a>(record: Record<'_, 'a>) -> Vec<&'a str> {
+    let maps: Vec<&'a Map<String, Value>> = match record {
+        Record::Map(map) | Record::Data(Value::Object(map)) => vec![map],
+        Record::Spread(layers) => layers
+            .iter()
+            .filter_map(|layer| match layer {
+                Layer::Object(map) => Some(*map),
+                Layer::List(_) => None,
+            })
+            .collect(),
+        Record::Data(_) | Record::Made(_) => Vec::new(),
+    };
+    maps.into_iter()
+        .flat_map(|map| map.keys().map(String::as_str))
+        .collect()
+}
+
+/// `readOwnValue(record, key)`.
+fn read_own<'a>(record: Record<'_, 'a>, key: &str) -> Option<Found<'a>> {
+    match record {
+        Record::Map(map) => map.get(key).map(Found::Data),
+        Record::Data(value) => read_own_value(value, key),
+        Record::Made(value) => {
+            read_own_value(value, key).map(|found| Found::Made(found.into_owned()))
+        }
+        // The top layer holding the key wins, as in a spread.
+        Record::Spread(layers) => layers
+            .iter()
+            .find_map(|layer| layer.own(key))
+            .map(Found::Data),
+    }
+}
+
+/// `readOwnValue` on a JSON value: an object's own keys, a list's items and
+/// `length`, a text's characters and `length` (counted in UTF-16 units).
+/// Nothing is read from null, a number, true or false, or empty text. Half
+/// of an emoji, which JavaScript reads as a lone surrogate, reads as
+/// U+FFFD: Rust text cannot hold half a character.
+fn read_own_value<'a>(value: &'a Value, key: &str) -> Option<Found<'a>> {
+    match value {
+        Value::Object(map) => map.get(key).map(Found::Data),
+        Value::Array(items) if key == "length" => Some(Found::Made(Value::from(items.len()))),
+        Value::Array(items) => items.get(canonical_index(key)?).map(Found::Data),
+        Value::String(text) if text.is_empty() => None,
+        Value::String(text) if key == "length" => {
+            Some(Found::Made(Value::from(js::utf16_len(text))))
+        }
+        Value::String(text) => {
+            let unit = text.encode_utf16().nth(canonical_index(key)?)?;
+            let character = char::decode_utf16([unit])
+                .next()
+                .and_then(Result::ok)
+                .unwrap_or(char::REPLACEMENT_CHARACTER);
+            Some(Found::Made(Value::String(character.to_string())))
+        }
+        _ => None,
+    }
+}
+
+/// `runsIntoNothing`: whether a path that finds nothing reached a null, or
+/// asked a list for an item it is too short to hold, on its way. A key
+/// that is simply not there says no such thing.
+fn runs_into_nothing_in(root: Record<'_, '_>, path: &str) -> bool {
+    let mut segments = path.split('.');
+    let first = segments.next().unwrap_or_default();
+    let mut current = match toward_nothing(root, first) {
+        Ok(found) => found,
+        Err(answer) => return answer,
+    };
+    for key in segments {
+        let record = match &current {
+            Some(Found::Data(Value::Null)) => return true,
+            Some(Found::Data(value @ (Value::Object(_) | Value::Array(_)))) => Record::Data(value),
+            // Nothing, text, a number, true or false: not a value with keys.
+            _ => return false,
+        };
+        current = match toward_nothing(record, key) {
+            Ok(found) => found,
+            Err(answer) => return answer,
+        };
+    }
+    matches!(current, Some(Found::Data(Value::Null)))
+}
+
+/// One segment of `runsIntoNothing` read in `record`, an object or a list:
+/// what it reaches (`None` for nothing), or the answer once it is known.
+fn toward_nothing<'a>(record: Record<'_, 'a>, key: &str) -> Result<Option<Found<'a>>, bool> {
+    if key.is_empty() {
+        return Err(false);
+    }
+    let (Some(open), Some(close)) = (key.find('['), key.find(']')) else {
+        return Ok(read_own(record, key));
+    };
+    let items = match read_own(record, &key[..open]) {
+        Some(Found::Data(Value::Null)) => return Err(true),
+        Some(Found::Data(Value::Array(items))) => items,
+        _ => return Err(false),
+    };
+    let index_text = key.get(open + 1..close).unwrap_or_default();
+    let index = if index_text == "last" {
+        Some(items.len() as f64 - 1.0)
+    } else {
+        parse_int(index_text).filter(|index| *index >= 0.0)
+    };
+    let Some(index) = index else {
+        return Err(false);
+    };
+    match list_index(index, items.len()) {
+        Some(position) => Ok(Some(Found::Data(&items[position]))),
+        None => Err(true),
+    }
+}
+
+/// `parseInt(text)`: leading whitespace, a sign, `0x` for hexadecimal, then
+/// as many digits as there are; `None` where JavaScript gives `NaN`.
+fn parse_int(text: &str) -> Option<f64> {
+    let text = text.trim_start_matches(js::is_js_whitespace);
+    let (sign, unsigned) = match text.as_bytes().first() {
+        Some(b'-') => (-1.0, &text[1..]),
+        Some(b'+') => (1.0, &text[1..]),
+        _ => (1.0, text),
+    };
+    let (radix, digits) = match unsigned.get(..2) {
+        Some("0x" | "0X") => (16, &unsigned[2..]),
+        _ => (10, unsigned),
+    };
+    let values: Vec<u32> = digits.chars().map_while(|c| c.to_digit(radix)).collect();
+    if values.is_empty() {
+        return None;
+    }
+    let magnitude = values.into_iter().fold(0.0, |total, digit| {
+        total * f64::from(radix) + f64::from(digit)
+    });
+    Some(sign * magnitude)
+}
+
+/// The list item `list[index]` reads for a number from `parseInt`: `-0`
+/// reads the first one, anything else not a whole index of the list none.
+fn list_index(index: f64, len: usize) -> Option<usize> {
+    (index >= 0.0 && index < len as f64).then_some(index as usize)
+}
+
+/// A key that names an item of a list or a character of a text: `0`, or
+/// digits that do not start with `0`.
+fn canonical_index(key: &str) -> Option<usize> {
+    let digits = !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit());
+    if digits && (key == "0" || !key.starts_with('0')) {
+        key.parse().ok()
     } else {
         None
     }
-}
-
-fn write_slot_or_text(
-    val: Value,
-    slots: &mut Option<JsonValueSlots>,
-    empty_as_blank: bool,
-) -> String {
-    match slots {
-        Some(s) => s.add(val),
-        None => write_value_as_text(&val, empty_as_blank),
-    }
-}
-
-fn replace_placeholders_single_pass(
-    text: &str,
-    scope: &EachLoopScope,
-    slots: &mut Option<JsonValueSlots>,
-    empty_as_blank: bool,
-    empty_values: &mut Option<&mut EmptyValueOptions>,
-    is_root: bool,
-) -> String {
-    if !is_root {
-        if let Some(ref this_val) = scope.this_element {
-            // `{{this}}` takes precedence without re-scanning its substituted content.
-            let mut out = String::with_capacity(text.len());
-            for (idx, piece) in text.split("{{this}}").enumerate() {
-                if idx > 0 {
-                    out.push_str(&write_slot_or_text(this_val.clone(), slots, empty_as_blank));
-                }
-                out.push_str(&replace_named_placeholders(
-                    piece,
-                    &scope.lookup_chain,
-                    slots,
-                    empty_as_blank,
-                    empty_values,
-                    true,
-                ));
-            }
-            return out;
-        }
-    }
-    replace_named_placeholders(
-        text,
-        &scope.lookup_chain,
-        slots,
-        empty_as_blank,
-        empty_values,
-        !is_root,
-    )
-}
-
-fn replace_named_placeholders(
-    text: &str,
-    lookup_chain: &[Map<String, Value>],
-    slots: &mut Option<JsonValueSlots>,
-    empty_as_blank: bool,
-    empty_values: &mut Option<&mut EmptyValueOptions>,
-    skip_loop_tags: bool,
-) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut pos = 0usize;
-    while let Some(span) = find_next_placeholder(text, pos, skip_loop_tags) {
-        out.push_str(&text[pos..span.start]);
-        let trimmed = js::js_trim(span.inner);
-        if let Some(found) = find_value(lookup_chain, trimmed, empty_values.as_deref_mut()) {
-            out.push_str(&write_slot_or_text(found, slots, empty_as_blank));
-        } else {
-            out.push_str(span.text);
-        }
-        pos = span.end;
-    }
-    out.push_str(&text[pos..]);
-    out
-}
-
-fn render_each_loops(
-    template: &str,
-    scope: &EachLoopScope,
-    slots: &mut Option<JsonValueSlots>,
-    empty_as_blank: bool,
-    empty_values: &mut Option<&mut EmptyValueOptions>,
-    budget: &mut usize,
-    is_root: bool,
-) -> String {
-    let mut output = String::new();
-    let mut pending_text = String::new();
-    let mut position = 0usize;
-
-    while *budget > 0 {
-        let Some(open) = find_each_opening(template, position) else {
-            break;
-        };
-        *budget -= 1;
-
-        let array_path = js::js_trim(open.inner);
-        let body_start = open.end;
-        pending_text.push_str(&template[position..open.start]);
-
-        // Match nested `{{#each ...}}` / `{{/each}}` pairs.
-        let mut depth = 1usize;
-        let mut search_pos = body_start;
-        let mut body_end = None;
-        let mut match_end = None;
-
-        while depth > 0 && search_pos < template.len() {
-            let next_open = template[search_pos..]
-                .find("{{#each ")
-                .map(|r| search_pos + r);
-            let next_close = template[search_pos..]
-                .find("{{/each}}")
-                .map(|r| search_pos + r);
-
-            let Some(close_pos) = next_close else {
-                break;
-            };
-            if let Some(open_pos) = next_open {
-                if open_pos < close_pos {
-                    depth += 1;
-                    search_pos = open_pos + "{{#each ".len();
-                    continue;
-                }
-            }
-            depth -= 1;
-            if depth == 0 {
-                body_end = Some(close_pos);
-                match_end = Some(close_pos + "{{/each}}".len());
-            }
-            search_pos = close_pos + "{{/each}}".len();
-        }
-
-        let (Some(b_end), Some(m_end)) = (body_end, match_end) else {
-            position = body_start;
-            continue;
-        };
-        position = m_end;
-
-        let Some(Value::Array(items)) =
-            TemplateEngine::deep_find(&scope.each_path_scope, array_path)
-        else {
-            continue;
-        };
-
-        let loop_body = &template[body_start..b_end];
-        let mut expanded = String::new();
-
-        for (idx, element) in items.iter().enumerate() {
-            let iter_body = loop_body.replace("{{@index}}", &idx.to_string());
-            let iter_scope = match element {
-                Value::Object(obj_map) => {
-                    let mut chain = Vec::with_capacity(scope.lookup_chain.len() + 1);
-                    chain.push(obj_map.clone());
-                    chain.extend(scope.lookup_chain.iter().cloned());
-                    let mut path_scope = scope.each_path_scope.clone();
-                    for (k, v) in obj_map {
-                        path_scope.insert(k.clone(), v.clone());
-                    }
-                    EachLoopScope {
-                        lookup_chain: chain,
-                        each_path_scope: path_scope,
-                        this_element: scope.this_element.clone(),
-                    }
-                }
-                other => EachLoopScope {
-                    lookup_chain: scope.lookup_chain.clone(),
-                    each_path_scope: scope.each_path_scope.clone(),
-                    this_element: scope.this_element.clone().or_else(|| Some(other.clone())),
-                },
-            };
-
-            let piece = render_each_loops(
-                &iter_body,
-                &iter_scope,
-                slots,
-                empty_as_blank,
-                empty_values,
-                budget,
-                false,
-            );
-            expanded.push_str(&piece);
-        }
-
-        if !expanded.is_empty() {
-            output.push_str(&replace_placeholders_single_pass(
-                &pending_text,
-                scope,
-                slots,
-                empty_as_blank,
-                empty_values,
-                is_root,
-            ));
-            pending_text.clear();
-            output.push_str(&expanded);
-        }
-    }
-
-    pending_text.push_str(&template[position..]);
-    output.push_str(&replace_placeholders_single_pass(
-        &pending_text,
-        scope,
-        slots,
-        empty_as_blank,
-        empty_values,
-        is_root,
-    ));
-    output
 }
 
 // ============================================================================
@@ -1332,6 +1443,44 @@ mod tests {
         assert_eq!(
             TemplateEngine::render_string(&data, "{{a.s}}", true, None),
             "hé😀x"
+        );
+    }
+
+    #[test]
+    fn each_loops_read_lists_as_objects_and_give_objects_a_budget_each() {
+        let data = json!({
+            "arr": [[1, 2], [3]],
+            "matrix": [[[1, 2]], [[3]]],
+            "list": [{ "tags": ["a"] }, { "tags": ["b"] }, { "tags": ["c"] }],
+            "prims": [1, 2, 3, 4],
+        });
+        let data = data.as_object().cloned().unwrap_or_default();
+        let render = |template: &str| TemplateEngine::render_string(&data, template, false, None);
+        // A list element is an object to JavaScript: its indexes and length
+        // are names in its body, and `{{this}}` stands for no plain value.
+        assert_eq!(
+            render("{{#each arr}}<{{this}}|{{0}}|{{1}}|{{length}}>{{/each}}"),
+            "<{{this}}|1|2|2><{{this}}|3|{{1}}|1>"
+        );
+        // Its items are keys a nested loop's path reads.
+        assert_eq!(
+            render("{{#each matrix}}{{#each 0}}{{this}}{{/each}}|{{/each}}"),
+            "12|3|"
+        );
+        // Each object element expands up to 100 blocks of its own.
+        let tags = "{{#each tags}}{{this}}{{/each}}".repeat(40);
+        assert_eq!(
+            render(&format!("{{{{#each list}}}}{tags};{{{{/each}}}}")),
+            format!("{};{};{};", "a".repeat(40), "b".repeat(40), "c".repeat(40))
+        );
+        // Plain values share the budget around them: 99 blocks once the
+        // outer one is counted, and the 21 past it are left as written.
+        let block = "{{#each list}}x{{/each}}";
+        let blocks = block.repeat(30);
+        let x90 = "x".repeat(90);
+        assert_eq!(
+            render(&format!("{{{{#each prims}}}}{blocks};{{{{/each}}}}")),
+            format!("{x90};{x90};{x90};{}{};", "x".repeat(27), block.repeat(21))
         );
     }
 
