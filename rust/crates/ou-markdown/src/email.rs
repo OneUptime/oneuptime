@@ -594,10 +594,7 @@ fn attribute_value(tag: &str, name_end: usize) -> Option<(TagAttrSpan, usize)> {
 
 /// Iterates over every `<img ...>` tag in `html` (linear, no nested `<` inside tag)
 /// and replaces each tag with `replace_tag(tag)`.
-fn rewrite_img_tags<F>(html: &str, mut replace_tag: F) -> String
-where
-    F: FnMut(&str) -> Option<String>,
-{
+fn rewrite_img_tags(html: &str, replace_tag: &mut dyn FnMut(&str) -> Option<String>) -> String {
     let bytes = html.as_bytes();
     let mut out = String::new();
     let mut pending = 0usize;
@@ -683,7 +680,7 @@ impl EmailInlineImages {
         let mut content_ids_by_b64: HashMap<String, String> = HashMap::new();
         let mut total_bytes = 0usize;
 
-        let attached_html = rewrite_img_tags(html, |tag| {
+        let attached_html = rewrite_img_tags(html, &mut |tag| {
             let src = find_img_attribute(tag, "src")?;
             let src_val = &tag[src.value_start..src.value_end];
             if src_val.len() < 5 || !src_val.as_bytes()[..5].eq_ignore_ascii_case(b"data:") {
@@ -736,7 +733,7 @@ impl EmailInlineImages {
         if html.is_empty() || !html.contains('<') {
             return html.to_owned();
         }
-        rewrite_img_tags(html, |tag| {
+        rewrite_img_tags(html, &mut |tag| {
             let src = find_img_attribute(tag, "src")?;
             let src_val = &tag[src.value_start..src.value_end];
             if src_val.len() < 5 || !src_val.as_bytes()[..5].eq_ignore_ascii_case(b"data:") {
@@ -754,10 +751,15 @@ impl EmailInlineImages {
     where
         F: FnMut(&str) -> Option<String>,
     {
+        Self::replace_sources(html, &mut replace)
+    }
+
+    /// [`Self::replace_image_sources`], compiled once for every `replace`.
+    fn replace_sources(html: &str, replace: &mut dyn FnMut(&str) -> Option<String>) -> String {
         if html.is_empty() || !html.contains('<') {
             return html.to_owned();
         }
-        rewrite_img_tags(html, |tag| {
+        rewrite_img_tags(html, &mut |tag| {
             let src = find_img_attribute(tag, "src")?;
             let src_val = &tag[src.value_start..src.value_end];
             let next = replace(src_val)?;
@@ -785,7 +787,7 @@ impl EmailInlineImages {
         }
         let content_id = format!("{}@oneuptime", Uuid::new_v4());
         let mut pointed = 0usize;
-        let attached_html = rewrite_img_tags(html, |tag| {
+        let attached_html = rewrite_img_tags(html, &mut |tag| {
             let src = find_img_attribute(tag, "src")?;
             if tag[src.value_start..src.value_end] != own_image.data_uri {
                 return None;
@@ -940,9 +942,17 @@ impl EmailCarriedLogos {
     where
         F: FnMut(&str) -> Option<CarriedLogo>,
     {
+        Self::carry_with(html, &mut read)
+    }
+
+    /// [`Self::carry`], compiled once for every `read`.
+    fn carry_with(
+        html: &str,
+        read: &mut dyn FnMut(&str) -> Option<CarriedLogo>,
+    ) -> EmailWithCarriedLogos {
         // The web addresses its images show, in order, each once.
         let mut addresses: Vec<String> = Vec::new();
-        EmailInlineImages::replace_image_sources(html, |source| {
+        EmailInlineImages::replace_sources(html, &mut |source| {
             if addresses.len() < MAX_ADDRESSES_READ_PER_EMAIL {
                 if let Some(address) =
                     to_web_logo_address(source).filter(|address| !addresses.contains(address))
@@ -971,7 +981,7 @@ impl EmailCarriedLogos {
             };
         }
 
-        let carried_html = EmailInlineImages::replace_image_sources(html, |source| {
+        let carried_html = EmailInlineImages::replace_sources(html, &mut |source| {
             let address = to_web_logo_address(source)?;
             carried
                 .iter()
