@@ -27,6 +27,7 @@ members = [
     "crates/ou-telemetry",
     "crates/ou-ingest",
     "crates/ou-workers",
+    "crates/ou-domain-platform",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
@@ -58,6 +59,7 @@ base64 = "0.22"
 bytes = "1"
 cbc = { version = "0.1", features = ["alloc"] }
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 crc32fast = "1"
 data-encoding = "2"
@@ -119,6 +121,7 @@ ou-jobs = { version = "18.7.0", path = "crates/ou-jobs" }
 ou-probe = { version = "18.7.0", path = "crates/ou-probe" }
 ou-runtime = { version = "18.7.0", path = "crates/ou-runtime" }
 ou-schema-ir = { version = "18.7.0", path = "crates/ou-schema-ir" }
+ou-security = { version = "18.7.0", path = "crates/ou-security" }
 ou-wire = { version = "18.7.0", path = "crates/ou-wire" }
 
 [profile.release]
