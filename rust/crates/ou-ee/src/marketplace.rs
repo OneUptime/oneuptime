@@ -340,6 +340,17 @@ impl SelfHostedMarketplaceConfig {
                         "AWS product code '{product_code}' is not in compiled-in allowlist"
                     )));
                 }
+                // AWS takes usage from EKS only when it is signed with IAM roles for
+                // service accounts: the role ARN and the web-identity token file
+                // together (`MarketplaceAwsCredentials`), not Pod Identity or keys.
+                let (Some(_), Some(web_identity_token_file)) = (
+                    env.get_non_empty("AWS_ROLE_ARN"),
+                    env.get_non_empty("AWS_WEB_IDENTITY_TOKEN_FILE"),
+                ) else {
+                    return Err(MarketplaceError::Configuration(
+                        "OneUptime's Kubernetes service account has no IAM role (IAM roles for service accounts). AWS Marketplace takes usage only from a pod with one: create the role with the AWSMarketplaceMeteringFullAccess policy and annotate the service account with eks.amazonaws.com/role-arn.".to_string(),
+                    ));
+                };
                 let region = env
                     .get("ENTERPRISE_MARKETPLACE_AWS_REGION")
                     .or_else(|| env.get("AWS_REGION"))
@@ -349,16 +360,6 @@ impl SelfHostedMarketplaceConfig {
                         MarketplaceError::Configuration(
                             "ENTERPRISE_MARKETPLACE_AWS_REGION or AWS_REGION is required"
                                 .to_string(),
-                        )
-                    })?
-                    .to_string();
-                let web_identity_token_file = env
-                    .get("AWS_WEB_IDENTITY_TOKEN_FILE")
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        MarketplaceError::Configuration(
-                            "AWS self-hosted marketplace requires IRSA web-identity credentials (AWS_WEB_IDENTITY_TOKEN_FILE)".to_string(),
                         )
                     })?
                     .to_string();

@@ -207,6 +207,7 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
             AWS_SELF_HOSTED_PRODUCT_CODES[0],
         ),
         ("AWS_REGION", "us-east-1"),
+        ("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/metering"),
         ("AWS_WEB_IDENTITY_TOKEN_FILE", "/var/run/token"),
     ]))?
     .ok_or("aws cfg")?;

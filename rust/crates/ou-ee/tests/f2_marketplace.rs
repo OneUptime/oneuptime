@@ -8,7 +8,7 @@ use http_body_util::BodyExt;
 use ou_config::EnvSource;
 use ou_ee::marketplace::{
     build_cloud_marketplace_api_router, constant_time_secret_eq, sign_vercel_webhook_payload,
-    verify_vercel_webhook_signature, CloudMarketplaceKind, CloudMarketplaceState,
+    verify_vercel_webhook_signature, CloudMarketplaceKind, CloudMarketplaceState, MarketplaceError,
     PendingMarketplaceClaim, SelfHostedMarketplaceConfig, MARKETPLACE_CLAIM_COOKIE,
 };
 use parking_lot::RwLock;
@@ -416,5 +416,71 @@ fn the_self_hosted_config_never_prints_the_google_reporting_key() -> TestResult 
         "Azure { resource_id: \"/subscriptions/s1/resourceGroups/rg/providers/x/app\", \
          plan_id: \"enterprise\", client_id: \"cid\" }"
     );
+    Ok(())
+}
+
+const IRSA_TOKEN_FILE: &str = "/var/run/secrets/eks.amazonaws.com/serviceaccount/token";
+
+/// The environment EKS gives a pod whose service account has an IAM role,
+/// with `overrides` set over it (an empty value removes the variable).
+fn aws_env(overrides: &[(&str, &str)]) -> EnvSource {
+    env_with(
+        &[
+            ("ENTERPRISE_MARKETPLACE", "aws"),
+            ("AWS_REGION", "us-east-1"),
+            ("AWS_DEFAULT_REGION", "us-east-1"),
+            (
+                "AWS_ROLE_ARN",
+                "arn:aws:iam::123456789012:role/oneuptime-metering",
+            ),
+            ("AWS_WEB_IDENTITY_TOKEN_FILE", IRSA_TOKEN_FILE),
+        ],
+        overrides,
+    )
+}
+
+fn configuration_error(
+    result: Result<Option<SelfHostedMarketplaceConfig>, MarketplaceError>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    match result {
+        Err(MarketplaceError::Configuration(message)) => Ok(message),
+        other => Err(format!("expected a configuration error, got {other:?}").into()),
+    }
+}
+
+#[test]
+fn aws_billing_needs_the_service_accounts_iam_role() -> TestResult {
+    assert_eq!(
+        SelfHostedMarketplaceConfig::from_env(&aws_env(&[]))?,
+        Some(SelfHostedMarketplaceConfig::Aws {
+            product_code: "c8qvytt92i74r7bhzi6nxunsi".to_string(),
+            region: "us-east-1".to_string(),
+            web_identity_token_file: IRSA_TOKEN_FILE.to_string(),
+        })
+    );
+    // IAM roles for service accounts is the role ARN and the token file
+    // together; EKS Pod Identity or keys in the environment are not it.
+    for without in [
+        &[("AWS_ROLE_ARN", "")][..],
+        &[("AWS_WEB_IDENTITY_TOKEN_FILE", "")],
+        &[("AWS_ROLE_ARN", "   ")],
+        &[
+            ("AWS_ROLE_ARN", ""),
+            ("AWS_WEB_IDENTITY_TOKEN_FILE", ""),
+            (
+                "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+                "http://169.254.170.23/v1/credentials",
+            ),
+            ("AWS_ACCESS_KEY_ID", "AKIAEXAMPLE"),
+            ("AWS_SECRET_ACCESS_KEY", "secret"),
+        ],
+    ] {
+        let message =
+            configuration_error(SelfHostedMarketplaceConfig::from_env(&aws_env(without)))?;
+        assert!(
+            message.contains("has no IAM role"),
+            "{without:?}: {message}"
+        );
+    }
     Ok(())
 }
