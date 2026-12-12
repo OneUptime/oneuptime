@@ -1581,6 +1581,10 @@ struct JobLease {
     confirmed_until: Instant,
     /// The server said the job is no longer this Runner's.
     is_lost: bool,
+    /// The job's result is delivered: later answers no longer matter.
+    is_finished: bool,
+    /// The server said to stop (the first reason it gave).
+    stop_reason: Option<String>,
 }
 
 impl JobLease {
@@ -1588,12 +1592,28 @@ impl JobLease {
         Self {
             confirmed_until: Instant::now() + Duration::from_millis(JOB_LEASE_MS),
             is_lost: false,
+            is_finished: false,
+            stop_reason: None,
         }
     }
 
-    /// A heartbeat sent at `sent_at` was answered: the job is the Runner's
-    /// for another `JOB_LEASE_MS` from then.
-    fn renew(&mut self, sent_at: Instant) {
+    /// Records the answer to a job heartbeat sent at `sent_at`, as Node's
+    /// `noteStop`, `renewLease` and `markLeaseLost`: an answered heartbeat
+    /// keeps the job the Runner's for another `JOB_LEASE_MS` from then.
+    fn note(&mut self, outcome: JobHeartbeatOutcome, sent_at: Instant) {
+        if self.is_finished {
+            return;
+        }
+        match outcome {
+            JobHeartbeatOutcome::LeaseLost => {
+                self.is_lost = true;
+                return;
+            }
+            JobHeartbeatOutcome::Stop(reason) => {
+                self.stop_reason.get_or_insert(reason);
+            }
+            JobHeartbeatOutcome::Renewed => {}
+        }
         self.confirmed_until = self
             .confirmed_until
             .max(sent_at + Duration::from_millis(JOB_LEASE_MS));
@@ -1609,9 +1629,9 @@ impl JobLease {
 }
 
 /// Tells the server a step is starting (Node's `markStepStarting`, 5s
-/// timeout); returns why the step must not run, if the answer says so. A
-/// heartbeat that goes unanswered does not keep the step from running: the
-/// server may only be slow.
+/// timeout); returns why the step must not run, if the server's answers say
+/// so. A heartbeat that goes unanswered does not keep the step from running:
+/// the server may only be slow.
 async fn mark_step_starting(
     client: &RunnerIngestClient,
     job_id: Uuid,
@@ -1625,95 +1645,100 @@ async fn mark_step_starting(
         )
         .await
     {
-        Ok(JobHeartbeatOutcome::Renewed) => {
-            lease.lock().renew(sent_at);
-            None
-        }
-        Ok(JobHeartbeatOutcome::Stop(reason)) => {
-            lease.lock().renew(sent_at);
-            Some(format!("{NOT_RUN_STOPPED_MESSAGE}: {reason}"))
-        }
         Ok(JobHeartbeatOutcome::LeaseLost) => {
             lease.lock().is_lost = true;
-            Some(NOT_RUN_LEASE_LOST_MESSAGE.to_string())
+            return Some(NOT_RUN_LEASE_LOST_MESSAGE.to_string());
         }
-        Err(_) => None,
+        Ok(outcome) => lease.lock().note(outcome, sent_at),
+        Err(_) => {}
+    }
+    lease
+        .lock()
+        .stop_reason
+        .as_ref()
+        .map(|reason| format!("{NOT_RUN_STOPPED_MESSAGE}: {reason}"))
+}
+
+/// Renews the lease every `every` while the step runs and its result is
+/// delivered, as Node's `renewLeaseInBackground` interval: each heartbeat is
+/// sent on its own, so a slow answer never holds up the next or the step,
+/// and none is sent once the job is lost. A stop the server asks for once
+/// the step has started is noted, never acted on: the step is left to
+/// finish and its result is reported.
+async fn renew_lease_in_background(
+    client: RunnerIngestClient,
+    job_id: Uuid,
+    every: Duration,
+    lease: Arc<Mutex<JobLease>>,
+) {
+    let mut ticker = tokio::time::interval(every.max(Duration::from_millis(1)));
+    ticker.tick().await;
+    loop {
+        ticker.tick().await;
+        if lease.lock().is_lost {
+            return;
+        }
+        let client = client.clone();
+        let lease = lease.clone();
+        tokio::spawn(async move {
+            let sent_at = Instant::now();
+            if let Ok(outcome) = client.heartbeat_job(job_id, Duration::from_secs(30)).await {
+                lease.lock().note(outcome, sent_at);
+            }
+        });
     }
 }
 
-/// Executes a claimed job with:
-/// 1. Pre-spawn heartbeat (`5s` timeout); aborts without spawning if `Stop` or `LeaseLost`.
-/// 2. Concurrent lease renewal every `job_heartbeat_interval` (default `10s`), immediately
-///    aborting step execution if the server replies `stop: true` or refuses the heartbeat.
-/// 3. Double-redacted result delivery, sent again while the lease holds (`deliver_job_result`).
+/// Runs a claimed job's step unless it is refused or not the Runner's to
+/// run (Node's `runStep`).
+async fn run_step(
+    client: &RunnerIngestClient,
+    executor: &RunnerStepExecutor,
+    job: &ClaimedRunnerJob,
+    lease: &Mutex<JobLease>,
+) -> RunnerJobResult {
+    // A step this Runner refuses is reported without asking the server,
+    // as Node's `prepareStep` refuses before `markStepStarting`.
+    let not_run = match executor.refusal(job) {
+        Some(refusal) => Some(refusal),
+        None => mark_step_starting(client, job.job_id, lease).await,
+    };
+    match not_run {
+        Some(message) => RunnerJobResult {
+            success: false,
+            output: String::new(),
+            exit_code: None,
+            error_message: Some(message),
+        },
+        None => executor.execute(job).await,
+    }
+}
+
+/// Runs a claimed job as Node's `Executor.executeAndReport` does: refuses
+/// it or tells the server it is starting (`run_step`), runs it to the end
+/// while the lease is renewed beside it (`renew_lease_in_background`), and
+/// delivers its double-redacted result while the lease holds
+/// (`deliver_job_result`). `Ok(false)`: the server did not take the result.
 pub async fn run_claimed_job_lifecycle(
     client: &RunnerIngestClient,
     executor: &RunnerStepExecutor,
     job: ClaimedRunnerJob,
     job_heartbeat_interval: Duration,
 ) -> Result<bool, RunnerRuntimeError> {
-    let lease = Mutex::new(JobLease::starting_now());
-
-    // 1. A step this Runner refuses is reported without asking the server,
-    //    as Node's `prepareStep` refuses before `markStepStarting`; any
-    //    other is announced, and may turn out not to be the Runner's to run.
-    let not_run = match executor.refusal(&job) {
-        Some(refusal) => Some(refusal),
-        None => mark_step_starting(client, job.job_id, &lease).await,
-    };
-    if let Some(message) = not_run {
-        let result = RunnerJobResult {
-            success: false,
-            output: String::new(),
-            exit_code: None,
-            error_message: Some(message),
-        };
-        return client
-            .deliver_job_result(job.job_id, &result, |delay| lease.lock().holds_after(delay))
-            .await;
-    }
-
-    // 2. Race execution against periodic lease renewal.
-    let exec_fut = executor.execute(&job);
-    tokio::pin!(exec_fut);
-
-    let mut ticker = tokio::time::interval(job_heartbeat_interval);
-    ticker.tick().await; // consume immediate first tick
-
-    let final_result = loop {
-        tokio::select! {
-            res = &mut exec_fut => {
-                break res;
-            }
-            _ = ticker.tick() => {
-                let sent_at = Instant::now();
-                match client.heartbeat_job(job.job_id, Duration::from_millis(PRE_SPAWN_HEARTBEAT_TIMEOUT_MS)).await {
-                    Ok(JobHeartbeatOutcome::Renewed) => lease.lock().renew(sent_at),
-                    Ok(JobHeartbeatOutcome::LeaseLost) => {
-                        return Ok(false);
-                    }
-                    Ok(JobHeartbeatOutcome::Stop(reason)) => {
-                        break RunnerJobResult {
-                            success: false,
-                            output: String::new(),
-                            exit_code: None,
-                            error_message: Some(reason),
-                        };
-                    }
-                    Err(_) => {
-                        // Transient network blip during lease renewal: keep running until lease lost or next tick.
-                    }
-                }
-            }
-        }
-    };
-
-    // 3. Deliver the result while the lease holds.
-    client
-        .deliver_job_result(job.job_id, &final_result, |delay| {
-            lease.lock().holds_after(delay)
-        })
-        .await
+    let lease = Arc::new(Mutex::new(JobLease::starting_now()));
+    let renewals = tokio::spawn(renew_lease_in_background(
+        client.clone(),
+        job.job_id,
+        job_heartbeat_interval,
+        lease.clone(),
+    ));
+    let result = run_step(client, executor, &job, &lease).await;
+    let delivered = client
+        .deliver_job_result(job.job_id, &result, |delay| lease.lock().holds_after(delay))
+        .await;
+    lease.lock().is_finished = true;
+    renewals.abort();
+    delivered
 }
 
 // ============================================================================

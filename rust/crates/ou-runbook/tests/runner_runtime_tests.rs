@@ -997,7 +997,7 @@ async fn runner_runtime_edge_paths_mid_run_stop_system_ssh_http_mcp_and_metrics_
             .await?
     );
 
-    // 4. Active mid-run lease-renewal Stop aborts a slow `sleep` job immediately!
+    // 4. A mid-run lease-renewal Stop lets the step finish and reports it, as in Node.
     let hb_calls = Arc::new(AtomicUsize::new(0));
     let hb_calls_c = hb_calls.clone();
     let mid_stop_app = Router::new()
@@ -1029,7 +1029,7 @@ async fn runner_runtime_edge_paths_mid_run_stop_system_ssh_http_mcp_and_metrics_
     let mid_client =
         RunnerIngestClient::new(&format!("http://{mid_addr}"), Uuid::new_v4(), "rk-mid")?;
     let slow_job = ClaimedRunnerJob {
-        script: "sleep 10".to_string(),
+        script: "sleep 0.3".to_string(),
         timeout_in_ms: 15_000,
         ..base_job.clone()
     };

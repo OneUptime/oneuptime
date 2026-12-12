@@ -408,3 +408,72 @@ async fn a_step_the_runner_refuses_is_refused_in_nodes_words_before_the_server_i
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_step_the_server_stops_mid_run_finishes_and_reports_its_result() -> TestResult {
+    let (base, calls) = serve(Arc::new(|path: &str, seen: usize| {
+        if path.ends_with("/heartbeat") && seen > 0 {
+            ok(json!({"status": "ok", "stop": true, "reason": "cancelled mid-run"}))
+        } else {
+            ok(json!({"status": "ok", "accepted": true}))
+        }
+    }))
+    .await?;
+    let client = RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?;
+    let accepted = run_claimed_job_lifecycle(
+        &client,
+        &executor()?,
+        bash_job("sleep 0.5; echo finished"),
+        Duration::from_millis(50),
+    )
+    .await?;
+    assert!(accepted);
+    assert!(calls.to("/heartbeat").len() > 2);
+    let results = calls.to("/result");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].body["success"], json!(true));
+    assert!(results[0].body["output"]
+        .as_str()
+        .is_some_and(|output| output.contains("finished")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_whose_job_is_lost_mid_run_finishes_and_is_reported_once() -> TestResult {
+    let (base, calls) = serve(Arc::new(|path: &str, seen: usize| {
+        if path.ends_with("/heartbeat") {
+            if seen == 0 {
+                ok(json!({"status": "ok"}))
+            } else {
+                (
+                    StatusCode::NOT_FOUND,
+                    Vec::new(),
+                    json!({"message": "gone"}),
+                )
+            }
+        } else {
+            unavailable()
+        }
+    }))
+    .await?;
+    let client =
+        RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?.with_result_backoff_ms(5, 20);
+    let started = Instant::now();
+    let outcome = run_claimed_job_lifecycle(
+        &client,
+        &executor()?,
+        bash_job("sleep 0.5; echo finished"),
+        Duration::from_millis(50),
+    )
+    .await;
+    assert!(outcome.is_err());
+    assert!(started.elapsed() >= Duration::from_millis(500));
+    // Once the job is lost, no more heartbeats are sent for it.
+    assert_eq!(calls.to("/heartbeat").len(), 2);
+    let results = calls.to("/result");
+    assert_eq!(results.len(), 1);
+    assert!(results[0].body["output"]
+        .as_str()
+        .is_some_and(|output| output.contains("finished")));
+    Ok(())
+}
