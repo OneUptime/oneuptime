@@ -1249,7 +1249,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         Method::POST,
         "/on-call-test-page/fire-drill/preview",
         admin,
-        Some(json!({ "monitorId": MON_1, "onCallDutyPolicyIds": [POL_ID] })),
+        Some(json!({ "monitorId": MON_1, "eventKey": "c:Incident:t:0", "onCallDutyPolicyIds": [POL_ID] })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
@@ -1258,7 +1258,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         Method::POST,
         "/on-call-test-page/fire-drill/start",
         admin,
-        Some(json!({ "monitorId": MON_1, "onCallDutyPolicyIds": [POL_ID] })),
+        Some(json!({ "monitorId": MON_1, "eventKey": "c:Incident:t:0", "onCallDutyPolicyIds": [POL_ID] })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);

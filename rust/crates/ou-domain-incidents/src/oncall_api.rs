@@ -37,6 +37,10 @@ use crate::escalation::{
     StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
     UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
+use crate::fire_drill::{
+    read_fire_drill_event_key, read_object_id, ON_CALL_FIRE_DRILL_EVENT_KEY_MISSING_MESSAGE,
+    ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
+};
 use crate::incidents_api::{is_uuid_text, TableAccess, MONITOR_READ};
 use crate::page_links::{is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
 use crate::schedule_layers_save::{
@@ -124,9 +128,6 @@ const HOLIDAY_CALENDAR_UPDATE_PERMS: &[&str] = &[
 /// `OnCallTestPageAPI.ts`, `ON_CALL_TEST_POLICY_NOT_ALLOWED_MESSAGE`.
 const TEST_POLICY_NOT_ALLOWED: &str =
     "You can test an on-call policy you can edit. Ask a Project Admin, or an owner of the policy.";
-
-/// `OnCallFireDrill.ts`, `ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE`.
-const FIRE_DRILL_NOT_ALLOWED: &str = "A fire drill tests every on-call policy this failure pages, so it needs you to be able to test each of them: that is, to edit them. Ask a Project Admin, or the policies' owners.";
 
 /// `PagingLadderService.ts`, `PAGING_LADDER_NOT_ALLOWED_MESSAGE`.
 const PAGING_LADDER_NOT_ALLOWED: &str = "You can change your own ladder. To change a member's, ask a Project Admin, or someone who may edit members' notification rules.";
@@ -1864,24 +1865,50 @@ async fn fire_drill_preview(
     })))
 }
 
+/// `POST /on-call-test-page/fire-drill/start`: refused while On-Call is off, for a member who
+/// may make changes, with the monitor and the failure to drill (`eventKey`) read as Node reads
+/// them.
+///
+/// Node pages the policies the failure pages, read afresh from "When this goes down"
+/// (`OnCallFireDrillService.start`, `fire_drill`); that is not ported, so the policies are
+/// still the ones the request names (`onCallDutyPolicyIds`), each one the caller may test,
+/// and each policy's test pages its first level (`walksEscalation` is not read).
 async fn fire_drill_start(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
-    Json(body): Json<FireDrillRequest>,
+    body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
+    assert_credentials_present(&props)?;
+    state.assert_product_enabled(None, "OnCall").await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
+    let body = body.map_or(Value::Null, |Json(body)| body);
+    let mid = read_object_id(body.get("monitorId"), "monitorId")?;
+    let event_key = read_fire_drill_event_key(body.get("eventKey")).ok_or_else(|| {
+        DomainError::BadData(ON_CALL_FIRE_DRILL_EVENT_KEY_MISSING_MESSAGE.to_string())
+    })?;
     MONITOR_READ.assert_held(&props, &project_id, "read")?;
-    let mid = parse_uuid(&body.monitor_id, "Invalid monitor ID.")?;
-    let event_key = body.event_key.unwrap_or_else(|| "monitor-down".to_string());
     // Every policy may be tested before any is: a drill never pages some of its policies and
     // is refused the rest.
     let mut policies = Vec::new();
-    for raw_pid in &body.on_call_duty_policy_ids {
-        let pid = parse_uuid(raw_pid, "Invalid policy ID.")?;
-        policies
-            .push(policy_to_test(&state, &props, &project_id, &pid, FIRE_DRILL_NOT_ALLOWED).await?);
+    for raw_pid in body
+        .get("onCallDutyPolicyIds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let pid = parse_uuid(raw_pid.as_str().unwrap_or(""), "Invalid policy ID.")?;
+        policies.push(
+            policy_to_test(
+                &state,
+                &props,
+                &project_id,
+                &pid,
+                ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
+            )
+            .await?,
+        );
     }
     let mut exec_ids = Vec::new();
     for pol in policies {

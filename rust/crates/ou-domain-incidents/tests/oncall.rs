@@ -79,6 +79,8 @@ const LAYER: &str = "44444444-4444-4444-8444-444444444441";
 const CALENDAR: &str = "77777777-7777-4777-8777-777777777771";
 const FOREIGN_POLICY: &str = "22222222-2222-4222-8222-222222222299";
 const MONITOR: &str = "88888888-8888-4888-8888-888888888881";
+/// A failure of `MONITOR` a drill is asked for (`getOnCallFireDrillEventKey`).
+const DRILL_KEY: &str = "c1c1c1c1-0000-4000-8000-000000000001:Incident::0";
 
 /// The auth token of the project's Twilio config.
 const TWILIO_TOKEN: &str = "twilio-auth-token-of-the-project";
@@ -1004,7 +1006,8 @@ async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> Test
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(message_of(&body), TEST_POLICY_NOT_ALLOWED);
-    let drill = json!({ "monitorId": MONITOR, "onCallDutyPolicyIds": [POLICY] });
+    let drill =
+        json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY, "onCallDutyPolicyIds": [POLICY] });
     let (status, body) = w
         .post(
             "/on-call-test-page/fire-drill/start",
@@ -1035,7 +1038,7 @@ async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> Test
         .post(
             "/on-call-test-page/fire-drill/start",
             Who::Admin,
-            json!({ "monitorId": MONITOR, "onCallDutyPolicyIds": [POLICY, FOREIGN_POLICY] }),
+            json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY, "onCallDutyPolicyIds": [POLICY, FOREIGN_POLICY] }),
         )
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -2220,7 +2223,7 @@ async fn a_page_merges_only_into_another_run_s_open_page_and_never_a_test_s() ->
         .post(
             "/on-call-test-page/fire-drill/start",
             Who::Admin,
-            json!({ "monitorId": MONITOR, "onCallDutyPolicyIds": [POLICY, FOREIGN_POLICY] }),
+            json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY, "onCallDutyPolicyIds": [POLICY, FOREIGN_POLICY] }),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -4667,7 +4670,8 @@ async fn a_fire_drill_takes_the_permission_to_read_its_monitor() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
     w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
-    let drill = json!({ "monitorId": MONITOR, "onCallDutyPolicyIds": [POLICY] });
+    let drill =
+        json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY, "onCallDutyPolicyIds": [POLICY] });
     for uri in [
         "/on-call-test-page/fire-drill/preview",
         "/on-call-test-page/fire-drill/start",
@@ -4680,5 +4684,72 @@ async fn a_fire_drill_takes_the_permission_to_read_its_monitor() -> TestResult {
         );
     }
     assert!(w.store.list_execution_logs(PROJ).await?.is_empty());
+    Ok(())
+}
+
+/// A drill starts only for a monitor and a failure named as Node reads them
+/// (`readObjectId`, `readFireDrillEventKey`), and not while On-Call is switched off.
+#[tokio::test]
+async fn a_fire_drill_starts_for_a_failure_named_as_node_reads_it() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let start = "/on-call-test-page/fire-drill/start";
+    let drill = |monitor: Value, key: Value| json!({ "monitorId": monitor, "eventKey": key, "onCallDutyPolicyIds": [POLICY] });
+    for monitor in [json!(null), json!(""), json!("not-an-id"), json!(7)] {
+        let (status, body) = w
+            .post(start, Who::Admin, drill(monitor, json!(DRILL_KEY)))
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(message_of(&body), "monitorId is required.");
+    }
+    let too_long = "k".repeat(201);
+    for key in [json!(null), json!("  "), json!(too_long), json!(["k"])] {
+        let (status, body) = w
+            .post(start, Who::Admin, drill(json!(MONITOR), key))
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(message_of(&body), "Say which failure to drill: eventKey.");
+    }
+    let (status, body) = w.send(Method::POST, start, Who::Admin, None).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(message_of(&body), "monitorId is required.");
+    // A policy named by something other than its id is none.
+    let (status, body) = w
+        .post(
+            start,
+            Who::Admin,
+            json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY, "onCallDutyPolicyIds": [7] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(message_of(&body), "Invalid policy ID.");
+    assert!(w.store.list_execution_logs(PROJ).await?.is_empty());
+
+    // The key and the monitor's id trimmed.
+    let monitor = format!(" {} ", MONITOR.to_uppercase());
+    let (status, body) = w
+        .post(
+            start,
+            Who::Admin,
+            drill(json!(monitor), json!(format!(" {DRILL_KEY} "))),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["monitorId"], MONITOR);
+    assert_eq!(body["eventKey"], DRILL_KEY);
+
+    w.state
+        .server_disabled_products
+        .write()
+        .insert("OnCall".to_string());
+    let (status, body) = w
+        .post(start, Who::Admin, drill(json!(MONITOR), json!(DRILL_KEY)))
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        message_of(&body),
+        "On-Call is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+    );
     Ok(())
 }

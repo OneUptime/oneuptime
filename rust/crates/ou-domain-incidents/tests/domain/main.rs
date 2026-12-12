@@ -3,6 +3,7 @@
 
 mod call_keypad;
 mod common;
+mod fire_drill;
 mod grouping;
 mod postmortem;
 mod record_locks;
