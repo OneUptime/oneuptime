@@ -121,6 +121,43 @@ fn an_untrusted_line_is_cut_as_prompt_text_cuts_it() {
         "see… [32 more characters omitted]"
     );
     assert_eq!(quoted_untrusted_line("short\n line", 40), "\"short line\"");
+    // Counted in UTF-16 code units, as JavaScript counts a string, and never through a pair.
+    let emoji = "\u{1f600}";
+    assert_eq!(
+        untrusted_line(&emoji.repeat(10), 5),
+        format!("{}… [16 more characters omitted]", emoji.repeat(2))
+    );
+    assert_eq!(
+        untrusted_line(&format!("ab {} cd", emoji.repeat(3)), 6),
+        "ab… [10 more characters omitted]"
+    );
+    assert_eq!(
+        untrusted_line(&format!("{emoji} [image omitted: PNG] {emoji}{emoji}"), 12),
+        format!("{emoji}… [26 more characters omitted]")
+    );
+    assert_eq!(untrusted_line(&emoji.repeat(3), 6), emoji.repeat(3));
+}
+
+#[test]
+fn a_long_output_is_counted_and_paged_in_utf16_units() -> TestResult {
+    // `ToolOutputPager` counts and slices `text.length`: an emoji is two.
+    let pager = ToolOutputPager::with_bounds(4, 100_000);
+    let emoji = "\u{1f600}";
+    let paged = pager.paginate("cat", &emoji.repeat(3), None);
+    assert_eq!(paged.first_page, emoji.repeat(2));
+    assert_eq!(paged.total_chars, 6);
+    let id = paged.output_id.ok_or("not paged")?;
+    let page = pager.read(&id, Some(4), None)?;
+    assert_eq!(
+        (page.text.as_str(), page.end, page.has_more),
+        (emoji, 6, false)
+    );
+    // Half a pair is U+FFFD by the time it is sent.
+    let halves = pager.read(&id, Some(1), Some(2))?;
+    assert_eq!(halves.text, "\u{fffd}\u{fffd}");
+    let unpaged = pager.paginate("cat", &emoji.repeat(2), None);
+    assert_eq!((unpaged.is_paged, unpaged.total_chars), (false, 4));
+    Ok(())
 }
 
 fn log(project_id: &str, feature: &str, tokens: u64, at: DateTime<Utc>) -> LlmLogEntry {

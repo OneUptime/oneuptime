@@ -1106,10 +1106,11 @@ pub struct ToolOutputPage {
     pub label: String,
 }
 
+/// A stored output, as the UTF-16 code units JavaScript counts and slices a string in.
 #[derive(Debug, Clone)]
 struct StoredOutput {
     label: String,
-    chars: Vec<char>,
+    units: Vec<u16>,
 }
 
 /// In-memory run-scoped pager for oversized tool outputs (`40,000` chars per page).
@@ -1203,8 +1204,10 @@ impl ToolOutputPager {
         text: &str,
         continuation_hint: Option<&str>,
     ) -> PagedToolOutput {
-        let chars: Vec<char> = text.chars().collect();
-        let total_chars = chars.len();
+        // Counted and cut as `ToolOutputPager` counts and slices: in UTF-16 code units. A cut
+        // through a pair leaves half a character, which is U+FFFD by the time it is sent.
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let total_chars = units.len();
         if total_chars <= self.page_chars {
             return PagedToolOutput {
                 text: text.to_string(),
@@ -1216,8 +1219,8 @@ impl ToolOutputPager {
             };
         }
 
-        let first_page: String = chars[..self.page_chars].iter().collect();
-        let output_id = self.store(label.into(), chars);
+        let first_page = String::from_utf16_lossy(&units[..self.page_chars]);
+        let output_id = self.store(label.into(), units);
         let hint_suffix = continuation_hint
             .filter(|h| !h.is_empty())
             .map(|h| format!(" {h}"))
@@ -1252,7 +1255,7 @@ impl ToolOutputPager {
                 "No stored output is called \"{output_id}\" in this run (it may have been released to save memory). Re-run the command, narrowing it if you only need part of its output."
             ));
         };
-        let total = stored.chars.len();
+        let total = stored.units.len();
         let req_offset = offset.unwrap_or(0);
         let resolved_offset = if req_offset < 0 {
             let back = usize::try_from(req_offset.unsigned_abs()).unwrap_or(total);
@@ -1264,7 +1267,7 @@ impl ToolOutputPager {
             .unwrap_or(self.page_chars)
             .clamp(1, MAX_TOOL_OUTPUT_READ_CHARS);
         let end = resolved_offset.saturating_add(resolved_len).min(total);
-        let slice: String = stored.chars[resolved_offset..end].iter().collect();
+        let slice = String::from_utf16_lossy(&stored.units[resolved_offset..end]);
 
         Ok(ToolOutputPage {
             text: slice,
@@ -1313,15 +1316,15 @@ impl ToolOutputPager {
         ))
     }
 
-    fn store(&self, label: String, chars: Vec<char>) -> String {
+    fn store(&self, label: String, units: Vec<u16>) -> String {
         let mut guard = self.inner.lock();
         let id = format!("out-{}", guard.next_id);
         guard.next_id = guard.next_id.saturating_add(1);
-        let len = chars.len();
+        let len = units.len();
         guard.stored_chars = guard.stored_chars.saturating_add(len);
         guard
             .outputs
-            .insert(id.clone(), StoredOutput { label, chars });
+            .insert(id.clone(), StoredOutput { label, units });
         guard.order.push_back(id.clone());
 
         // Every id in the order has its output, so each pass releases one.
@@ -1330,7 +1333,7 @@ impl ToolOutputPager {
                 .order
                 .pop_front()
                 .and_then(|oldest_id| guard.outputs.remove(&oldest_id))
-                .map_or(0, |removed| removed.chars.len());
+                .map_or(0, |removed| removed.units.len());
             guard.stored_chars = guard.stored_chars.saturating_sub(released);
         }
         id
@@ -2026,20 +2029,29 @@ fn fit_to_length(text: &str, max_length: usize) -> String {
     const NOTE_STARTS: [&str; 3] = ["[image omitted", "[file omitted", "[encoded data omitted"];
     const MAX_NOTE_LENGTH: usize = 64 + 48;
     const WORD_END_SEARCH_LENGTH: usize = 64;
-    let is_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= max_length {
+    // Counted as JavaScript counts a string: in UTF-16 code units.
+    let is_space = |unit: u16| matches!(unit, 0x20 | 0x09 | 0x0a | 0x0d);
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() <= max_length {
         return text.to_string();
     }
     let mut cut = max_length;
-    if let Some(note_start) = chars[..cut].iter().rposition(|&c| c == '[') {
-        let rest: String = chars[note_start..].iter().collect();
+    // A pair of UTF-16 code units is one character: never keep half of it.
+    if cut > 0 && (0xd800..0xdc00).contains(&units[cut - 1]) {
+        cut -= 1;
+    }
+    if let Some(note_start) = units[..cut].iter().rposition(|&unit| unit == 0x5b) {
+        let rest = &units[note_start..];
         let closes_after_cut = rest
-            .find(']')
-            .is_some_and(|close| note_start + rest[..close].chars().count() >= cut);
+            .iter()
+            .position(|&unit| unit == 0x5d)
+            .is_some_and(|close| note_start + close >= cut);
         if cut - note_start < MAX_NOTE_LENGTH
             && closes_after_cut
-            && NOTE_STARTS.iter().any(|start| rest.starts_with(start))
+            && NOTE_STARTS.iter().any(|start| {
+                let start: Vec<u16> = start.encode_utf16().collect();
+                rest.starts_with(&start)
+            })
         {
             cut = note_start;
         }
@@ -2047,16 +2059,16 @@ fn fit_to_length(text: &str, max_length: usize) -> String {
     if let Some(word_end) = (1..=cut)
         .rev()
         .take(WORD_END_SEARCH_LENGTH)
-        .find(|&index| is_space(chars[index]))
+        .find(|&index| is_space(units[index]))
     {
         cut = word_end;
     }
-    let kept = chars[..cut]
+    let kept = units[..cut]
         .iter()
-        .rposition(|&c| !is_space(c))
+        .rposition(|&unit| !is_space(unit))
         .map_or(0, |last| last + 1);
-    let omitted = chars.len() - kept;
-    let kept_text: String = chars[..kept].iter().collect();
+    let omitted = units.len() - kept;
+    let kept_text = String::from_utf16_lossy(&units[..kept]);
     format!(
         "{kept_text}… [{} more characters omitted]",
         en_us_count(omitted)

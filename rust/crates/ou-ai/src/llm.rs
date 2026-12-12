@@ -2953,7 +2953,7 @@ fn parse_openai_response(
                     // The provider's words (scrubbed) only where its errors
                     // may be shown.
                     let words: String = if include_provider_error_details {
-                        scrub_internal_addresses(&err).chars().take(500).collect()
+                        js_substring(&scrub_internal_addresses(&err), 500)
                     } else {
                         String::new()
                     };
@@ -3353,4 +3353,11 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
         .nth(max_chars)
         .map_or(s.len(), |(idx, _)| idx);
     format!("{}...", &s[..end])
+}
+
+/// `text.substring(0, length)`: the first `length` UTF-16 code units, half a pair at the cut
+/// being U+FFFD, as it is once sent.
+fn js_substring(text: &str, length: usize) -> String {
+    let units: Vec<u16> = text.encode_utf16().take(length).collect();
+    String::from_utf16_lossy(&units)
 }
