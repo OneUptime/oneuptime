@@ -5018,19 +5018,28 @@ describe("Your Account", () => {
       "await this.assertAccountDeleteIsConfirmed(deleteBy, users);",
     );
 
-    // Passkeys, security keys and authenticator apps, added or removed.
-    for (const [file, calls] of [
-      ["Server/Services/UserWebAuthnService.ts", 2],
-      ["Server/Services/UserTotpAuthService.ts", 2],
-      ["Server/API/UserTotpAuthAPI.ts", 1],
-    ] as Array<[string, number]>) {
+    /*
+     * Passkeys, security keys and authenticator apps, added or removed; and
+     * a master admin's change to one (#13821), for which they confirm it's
+     * them as for any change to how someone else signs in (the master
+     * admin's sentence, below).
+     */
+    for (const [file, calls, adminChanges] of [
+      ["Server/Services/UserWebAuthnService.ts", 3, 1],
+      ["Server/Services/UserTotpAuthService.ts", 3, 1],
+      ["Server/API/UserTotpAuthAPI.ts", 1, 0],
+    ] as Array<[string, number, number]>) {
+      const source: string = readSource(COMMON_DIR, file);
+
       expect({
         file: file,
         calls:
-          readSource(COMMON_DIR, file).split(
-            "await Reauthentication.assertConfirmed(",
+          source.split("await Reauthentication.assertConfirmed(").length - 1,
+        adminChanges:
+          source.split(
+            "if (updateBy.props.isMasterAdmin) {\n        await Reauthentication.assertConfirmed(\n          updateBy.props,\n          ReauthenticationPurpose.AdminChange,\n        );",
           ).length - 1,
-      }).toEqual({ file: file, calls: calls });
+      }).toEqual({ file: file, calls: calls, adminChanges: adminChanges });
     }
 
     // New backup codes only in place of unused ones.
