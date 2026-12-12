@@ -15,12 +15,13 @@
 //!
 //! Porting Node's engine is follow-up work.
 
+use crate::caller::RequestCaller;
 use crate::scope::TelemetryServiceFilter;
 use crate::telemetry_api::authorize_guarded_read;
 use crate::AnalyticsApiState;
 use axum::body::Bytes;
 use axum::extract::{Path, Query as AxumQuery, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -1538,7 +1539,7 @@ const NO_PROJECT: &str = "This request names no project. Use a project API key, 
 /// refuse it, in OneUptime's error envelope (`{"message": ...}`), not the
 /// API's: Node passes those refusals on to its error handler.
 fn authorize_compatible_read(
-    headers: &HeaderMap,
+    headers: &RequestCaller,
     table: &str,
 ) -> Result<(String, TelemetryServiceFilter), Response> {
     let (project_id, scope) =
@@ -1547,7 +1548,7 @@ fn authorize_compatible_read(
 }
 
 fn authorize_prom_caller(
-    headers: &HeaderMap,
+    headers: &RequestCaller,
 ) -> Result<(String, TelemetryServiceFilter), Response> {
     authorize_compatible_read(headers, "MetricItemV3")
 }
@@ -1643,7 +1644,7 @@ fn read_body_params(body: &Bytes) -> BTreeMap<String, String> {
 
 async fn prom_query(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     AxumQuery(query_params): AxumQuery<BTreeMap<String, String>>,
     body: Bytes,
 ) -> Response {
@@ -1704,7 +1705,7 @@ async fn prom_query(
 
 async fn prom_query_range(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     AxumQuery(query_params): AxumQuery<BTreeMap<String, String>>,
     body: Bytes,
 ) -> Response {
@@ -1796,7 +1797,7 @@ async fn prom_query_range(
 
 async fn prom_series(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     AxumQuery(query_params): AxumQuery<BTreeMap<String, String>>,
     body: Bytes,
 ) -> Response {
@@ -1846,7 +1847,10 @@ async fn prom_series(
     }
 }
 
-async fn prom_labels(State(state): State<Arc<AnalyticsApiState>>, headers: HeaderMap) -> Response {
+async fn prom_labels(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: RequestCaller,
+) -> Response {
     let (project_id, filter) = match authorize_prom_caller(&headers) {
         Ok(v) => v,
         Err(resp) => return resp,
@@ -1884,7 +1888,7 @@ async fn prom_labels(State(state): State<Arc<AnalyticsApiState>>, headers: Heade
 
 async fn prom_label_values(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     Path(label_name): Path<String>,
 ) -> Response {
     let (project_id, filter) = match authorize_prom_caller(&headers) {
@@ -1935,7 +1939,7 @@ async fn prom_label_values(
     }
 }
 
-async fn prom_query_exemplars(headers: HeaderMap) -> Response {
+async fn prom_query_exemplars(headers: RequestCaller) -> Response {
     if let Err(resp) = authorize_prom_caller(&headers) {
         return resp;
     }
@@ -1953,7 +1957,7 @@ async fn prom_query_exemplars(headers: HeaderMap) -> Response {
 /// is follow-up work.
 async fn prom_metadata(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     AxumQuery(params): AxumQuery<BTreeMap<String, String>>,
 ) -> Response {
     let (project_id, filter) = match authorize_prom_caller(&headers) {
@@ -2007,7 +2011,7 @@ async fn prom_metadata(
     }
 }
 
-async fn prom_buildinfo(headers: HeaderMap) -> Response {
+async fn prom_buildinfo(headers: RequestCaller) -> Response {
     if let Err(resp) = authorize_prom_caller(&headers) {
         return resp;
     }
@@ -2021,14 +2025,14 @@ async fn prom_buildinfo(headers: HeaderMap) -> Response {
     }))
 }
 
-async fn prom_rules(headers: HeaderMap) -> Response {
+async fn prom_rules(headers: RequestCaller) -> Response {
     if let Err(resp) = authorize_prom_caller(&headers) {
         return resp;
     }
     prom_success(json!({ "groups": [] }))
 }
 
-async fn prom_alerts(headers: HeaderMap) -> Response {
+async fn prom_alerts(headers: RequestCaller) -> Response {
     if let Err(resp) = authorize_prom_caller(&headers) {
         return resp;
     }
@@ -2327,7 +2331,7 @@ fn loki_text_error(status: StatusCode, msg: &str) -> Response {
 }
 
 fn authorize_loki_caller(
-    headers: &HeaderMap,
+    headers: &RequestCaller,
 ) -> Result<(String, TelemetryServiceFilter), Response> {
     authorize_compatible_read(headers, "LogItemV3")
 }
@@ -2363,7 +2367,7 @@ fn ns_to_utc(ns: i128) -> DateTime<Utc> {
 
 async fn loki_query(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     AxumQuery(query_params): AxumQuery<BTreeMap<String, String>>,
     body: Bytes,
 ) -> Response {
@@ -2421,7 +2425,7 @@ async fn loki_query(
 
 async fn loki_query_range(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     AxumQuery(query_params): AxumQuery<BTreeMap<String, String>>,
     body: Bytes,
 ) -> Response {
@@ -2673,7 +2677,10 @@ async fn run_loki_metric_query(
     }
 }
 
-async fn loki_labels(State(state): State<Arc<AnalyticsApiState>>, headers: HeaderMap) -> Response {
+async fn loki_labels(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: RequestCaller,
+) -> Response {
     let (project_id, filter) = match authorize_loki_caller(&headers) {
         Ok(v) => v,
         Err(resp) => return resp,
@@ -2711,7 +2718,7 @@ async fn loki_labels(State(state): State<Arc<AnalyticsApiState>>, headers: Heade
 
 async fn loki_label_values(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     Path(label_name): Path<String>,
 ) -> Response {
     let (project_id, filter) = match authorize_loki_caller(&headers) {
@@ -2760,7 +2767,7 @@ async fn loki_label_values(
 
 async fn loki_series(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     AxumQuery(query_params): AxumQuery<BTreeMap<String, String>>,
     body: Bytes,
 ) -> Response {
@@ -2829,7 +2836,7 @@ async fn loki_series(
     }
 }
 
-async fn loki_buildinfo(headers: HeaderMap) -> Response {
+async fn loki_buildinfo(headers: RequestCaller) -> Response {
     if let Err(resp) = authorize_loki_caller(&headers) {
         return resp;
     }

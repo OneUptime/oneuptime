@@ -1935,14 +1935,17 @@ dependencies = [
 name = "ou-analytics-api"
 version = "18.7.0"
 dependencies = [
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "chrono",
  "hex",
  "http",
  "http-body-util",
+ "ou-base-api",
  "ou-cache",
  "ou-db-ch",
+ "ou-db-pg",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",

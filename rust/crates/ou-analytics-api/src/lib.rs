@@ -1,4 +1,6 @@
 //! ClickHouse Analytics HTTP API crate (`ou-analytics-api`):
+//! - `caller`: Who is calling, resolved from the request's credentials
+//!   (`UserMiddleware.getUserMiddleware`), never from headers a client writes.
 //! - `scope`: Tenant scoping, RBAC, `@OwnedThrough` scope registry (all 17 models),
 //!   `LlmConversationPrivacy` enforcement, and `SnappedWindowCache` backed by `ou-cache`.
 //! - `base_api`: Generic `BaseAnalyticsAPI` Axum router factory for all 15 CRUD
@@ -9,6 +11,7 @@
 //!   (`/loki/loki/api/v1/*`) query engines and Axum routers.
 
 pub mod base_api;
+pub mod caller;
 pub mod promql_loki;
 pub mod scope;
 pub mod telemetry_api;
@@ -16,6 +19,7 @@ pub mod telemetry_api;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use caller::CallerResolver;
 use ou_db_ch::{ClickHouseClient, ClickHouseError};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use scope::{ScopeError, SnappedWindowCache};
@@ -23,7 +27,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 /// Shared state passed to all `ou-analytics-api` Axum routers.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AnalyticsApiState {
     /// ClickHouse HTTP client.
     pub client: ClickHouseClient,
@@ -31,15 +35,30 @@ pub struct AnalyticsApiState {
     pub cache: SnappedWindowCache,
     /// Default retention window (days) stamped on created rows with a `retentionDate` column.
     pub default_retention_days: i64,
+    /// Who is calling each route.
+    callers: Arc<dyn CallerResolver>,
+}
+
+/// The caller resolver holds the secrets sessions are signed with: it is not printed.
+impl std::fmt::Debug for AnalyticsApiState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnalyticsApiState")
+            .field("client", &self.client)
+            .field("cache", &self.cache)
+            .field("default_retention_days", &self.default_retention_days)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AnalyticsApiState {
-    /// Creates an `AnalyticsApiState` with an in-process `moka` cache and 15-day default retention.
-    pub fn new(client: ClickHouseClient) -> Self {
+    /// Creates an `AnalyticsApiState` with an in-process `moka` cache and 15-day default
+    /// retention, telling callers apart with `callers` (see [`caller::AuthenticatedCallers`]).
+    pub fn new(client: ClickHouseClient, callers: Arc<dyn CallerResolver>) -> Self {
         Self {
             client,
             cache: SnappedWindowCache::default(),
             default_retention_days: 15,
+            callers,
         }
     }
 
@@ -51,8 +70,12 @@ impl AnalyticsApiState {
 }
 
 /// Wire-compliant HTTP error type for `ou-analytics-api` endpoints.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum AnalyticsApiError {
+    /// A refusal met while telling who is calling, with its own code
+    /// (`UserMiddleware`'s 401, 402, 403, 405, 406, ...).
+    #[error("{1}")]
+    Refused(ExceptionCode, String),
     /// HTTP 400 Bad Data.
     #[error("{0}")]
     BadData(String),
@@ -77,6 +100,7 @@ impl AnalyticsApiError {
     /// Matching OneUptime `ExceptionCode`.
     pub const fn exception_code(&self) -> ExceptionCode {
         match self {
+            Self::Refused(code, _) => *code,
             Self::BadData(_) => ExceptionCode::BadDataException,
             Self::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
             Self::NotFound(_) => ExceptionCode::NotFoundException,

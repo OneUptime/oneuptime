@@ -8,7 +8,7 @@ use http::HeaderMap;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_ch::{parse_datetime_value, ParamOptions, Statement};
 use ou_schema_ir::ChTableDescriptor;
-use ou_wire::{ExceptionCode, HEADER_API_KEY, HEADER_MULTI_TENANT, HEADER_TENANT_ID};
+use ou_wire::{ExceptionCode, HEADER_API_KEY};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -312,6 +312,11 @@ pub struct CallerContext {
     pub blocked_resource_ids: Vec<String>,
     /// Company AI tool services restricted to owners/admins (`LlmConversationPrivacy`).
     pub llm_restricted_service_ids: Vec<String>,
+    /// Whether `llm_restricted_service_ids` could not be looked up. Node's lookup
+    /// fails closed (`LlmConversationPrivacy.getRestrictedServiceIds` throws), so
+    /// a caller who may not read restricted conversations then reads no span.
+    #[serde(default)]
+    pub llm_restricted_services_unknown: bool,
     /// Columns explicitly denied to this caller on read or write.
     pub denied_columns: BTreeSet<String>,
 }
@@ -439,109 +444,6 @@ fn decode_base64_as_node(text: &str) -> Vec<u8> {
     // Every symbol is in the alphabet and no group is short of a byte, so this
     // decodes; an empty result stands for nothing decoded either way.
     LENIENT.decode(&symbols).unwrap_or_default()
-}
-
-/// Parses caller headers (`tenantid`, `apikey`, `is-multi-tenant-query`, optional
-/// `x-ou-permissions`, `x-ou-user-id`, `x-ou-readable-ids`, `x-ou-writable-ids`,
-/// `x-ou-blocked-ids`, `x-ou-llm-restricted-ids`, `x-ou-is-root`, `x-ou-is-master-admin`,
-/// `x-ou-read-only`, `x-ou-projects`, `x-ou-denied-columns`) and enforces header invariants.
-pub fn parse_caller_headers(headers: &HeaderMap) -> Result<CallerContext, ScopeError> {
-    let tenant_id = headers
-        .get(HEADER_TENANT_ID)
-        .or_else(|| headers.get("projectid"))
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-
-    let multi_raw = headers
-        .get(HEADER_MULTI_TENANT)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .unwrap_or("");
-    let is_multi_tenant_query = multi_raw.eq_ignore_ascii_case("true") || multi_raw == "1";
-
-    if tenant_id.is_some() && is_multi_tenant_query {
-        return Err(ScopeError::BadData(
-            "Cannot send both 'tenantid' and 'is-multi-tenant-query' headers in the same request."
-                .to_string(),
-        ));
-    }
-
-    let api_key = extract_api_key_from_headers(headers);
-    let user_id = header_str(headers, "x-ou-user-id").map(ToString::to_string);
-    let is_root = header_bool(headers, "x-ou-is-root");
-    let is_master_admin = header_bool(headers, "x-ou-is-master-admin");
-    let read_only = header_bool(headers, "x-ou-read-only");
-
-    let permissions: BTreeSet<String> = parse_csv_header(headers, "x-ou-permissions")
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
-    let blocked_permissions: BTreeSet<String> =
-        parse_csv_header(headers, "x-ou-blocked-permissions")
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-    let allowed_project_ids = parse_csv_header(headers, "x-ou-projects").unwrap_or_default();
-    let readable_resource_ids = if headers.contains_key("x-ou-readable-ids") {
-        Some(parse_csv_header(headers, "x-ou-readable-ids").unwrap_or_default())
-    } else {
-        None
-    };
-    let writable_resource_ids = if headers.contains_key("x-ou-writable-ids") {
-        Some(parse_csv_header(headers, "x-ou-writable-ids").unwrap_or_default())
-    } else {
-        None
-    };
-    let blocked_resource_ids = parse_csv_header(headers, "x-ou-blocked-ids").unwrap_or_default();
-    let llm_restricted_service_ids =
-        parse_csv_header(headers, "x-ou-llm-restricted-ids").unwrap_or_default();
-    let denied_columns: BTreeSet<String> = parse_csv_header(headers, "x-ou-denied-columns")
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
-
-    Ok(CallerContext {
-        tenant_id,
-        api_key,
-        is_multi_tenant_query,
-        user_id,
-        is_root,
-        is_master_admin,
-        can_write: !read_only,
-        permissions,
-        blocked_permissions,
-        allowed_project_ids,
-        readable_resource_ids,
-        writable_resource_ids,
-        blocked_resource_ids,
-        llm_restricted_service_ids,
-        denied_columns,
-    })
-}
-
-fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-fn header_bool(headers: &HeaderMap, name: &str) -> bool {
-    header_str(headers, name).is_some_and(|s| s.eq_ignore_ascii_case("true") || s == "1")
-}
-
-fn parse_csv_header(headers: &HeaderMap, name: &str) -> Option<Vec<String>> {
-    let raw = headers.get(name)?.to_str().ok()?;
-    let items: Vec<String> = raw
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .collect();
-    Some(items)
 }
 
 // ============================================================================
@@ -1033,7 +935,14 @@ pub fn authorize_and_scope_query(
 
     if let Some(owned) = owned_through_for_table(table.table_name) {
         if owned.llm_privacy && !caller.may_read_llm_restricted() {
-            read_scope = read_scope.with_blocked_services(&caller.llm_restricted_service_ids);
+            read_scope = if caller.llm_restricted_services_unknown {
+                TelemetryReadScope {
+                    readable_ids: Some(Vec::new()),
+                    blocked_ids: read_scope.blocked_ids,
+                }
+            } else {
+                read_scope.with_blocked_services(&caller.llm_restricted_service_ids)
+            };
         }
 
         let effective_scope = if op.is_write() {

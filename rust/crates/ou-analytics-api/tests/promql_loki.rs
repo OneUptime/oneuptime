@@ -1149,7 +1149,10 @@ async fn compatible_reads_run_on_clickhouse_within_the_callers_services(
             .await?;
     }
     let router = ou_analytics_api::analytics_router(std::sync::Arc::new(
-        ou_analytics_api::AnalyticsApiState::new(client),
+        ou_analytics_api::AnalyticsApiState::new(
+            client,
+            std::sync::Arc::new(common::HeaderCallers),
+        ),
     ));
     let caller = [
         ("tenantid", TEST_TENANT_ID),

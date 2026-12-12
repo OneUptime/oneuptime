@@ -20,13 +20,14 @@
 //! `identifiedUserKey`). Porting each handler is follow-up work.
 
 use crate::base_api::{rows_to_csv, schema_table};
+use crate::caller::RequestCaller;
 use crate::scope::{
-    authorize_and_scope_query, parse_caller_headers, CallerContext, OperationKind, ScopeError,
-    TelemetryReadScope, TelemetryServiceFilter,
+    authorize_and_scope_query, CallerContext, OperationKind, ScopeError, TelemetryReadScope,
+    TelemetryServiceFilter,
 };
 use crate::{AnalyticsApiError, AnalyticsApiState};
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -414,7 +415,7 @@ struct ScopedSignalRequest {
 }
 
 fn prepare_signal_request(
-    headers: &HeaderMap,
+    headers: &RequestCaller,
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<ScopedSignalRequest, AnalyticsApiError> {
@@ -463,11 +464,11 @@ fn prepare_signal_request(
 /// signal. The handler then refuses a master admin whose request names no
 /// project with `no_project` (400).
 pub(crate) fn authorize_guarded_read(
-    headers: &HeaderMap,
+    headers: &RequestCaller,
     table: &str,
     no_project: &str,
 ) -> Result<(String, TelemetryReadScope), AnalyticsApiError> {
-    let caller = parse_caller_headers(headers)?;
+    let caller = headers.caller()?;
     let table = schema_table(table)?;
     if caller.tenant_id.is_none()
         && !(caller.is_root || caller.is_master_admin || caller.is_anonymous())
@@ -573,7 +574,7 @@ fn compute_bucket_secs(start: DateTime<Utc>, end: DateTime<Utc>, requested: Opti
 
 async fn run_signal_attributes(
     state: Arc<AnalyticsApiState>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<Response, AnalyticsApiError> {
@@ -603,7 +604,7 @@ async fn run_signal_attributes(
 
 async fn run_signal_attribute_values(
     state: Arc<AnalyticsApiState>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<Response, AnalyticsApiError> {
@@ -645,7 +646,7 @@ async fn run_signal_attribute_values(
 
 async fn run_hashed_address_search(
     state: Arc<AnalyticsApiState>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<Response, AnalyticsApiError> {
@@ -684,7 +685,7 @@ async fn run_hashed_address_search(
 
 async fn run_signal_histogram(
     state: Arc<AnalyticsApiState>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     raw_body: Value,
     sig: SignalSpec,
     group_col: Option<&str>,
@@ -732,7 +733,7 @@ async fn run_signal_histogram(
 
 async fn run_signal_facets(
     state: Arc<AnalyticsApiState>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     raw_body: Value,
     sig: SignalSpec,
     default_facet_keys: &[&str],
@@ -795,7 +796,7 @@ async fn run_signal_facets(
 
 async fn run_signal_analytics(
     state: Arc<AnalyticsApiState>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     raw_body: Value,
     sig: SignalSpec,
     default_metric_col: &str,
@@ -863,7 +864,7 @@ async fn run_signal_analytics(
 
 async fn run_monitor_preview(
     state: Arc<AnalyticsApiState>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<Response, AnalyticsApiError> {
@@ -888,7 +889,7 @@ async fn run_monitor_preview(
 
 async fn run_session_count(
     state: Arc<AnalyticsApiState>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<Response, AnalyticsApiError> {
@@ -920,98 +921,98 @@ async fn run_session_count(
 
 async fn logs_get_attributes(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_attributes(st, h, b, SIG_LOG).await
 }
 async fn logs_get_attribute_values(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_attribute_values(st, h, b, SIG_LOG).await
 }
 async fn logs_hashed_address_search(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_hashed_address_search(st, h, b, SIG_LOG).await
 }
 async fn metrics_get_attributes(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_attributes(st, h, b, SIG_METRIC).await
 }
 async fn metrics_get_attribute_values(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_attribute_values(st, h, b, SIG_METRIC).await
 }
 async fn traces_get_attributes(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_attributes(st, h, b, SIG_TRACE).await
 }
 async fn traces_get_attribute_values(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_attribute_values(st, h, b, SIG_TRACE).await
 }
 async fn traces_hashed_address_search(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_hashed_address_search(st, h, b, SIG_TRACE).await
 }
 async fn exceptions_get_attributes(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_attributes(st, h, b, SIG_EXCEPTION).await
 }
 async fn exceptions_get_attribute_values(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_attribute_values(st, h, b, SIG_EXCEPTION).await
 }
 async fn exceptions_hashed_address_search(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_hashed_address_search(st, h, b, SIG_EXCEPTION).await
 }
 async fn security_events_get_attributes(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_attributes(st, h, b, SIG_SECURITY).await
 }
 async fn security_events_get_attribute_values(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_attribute_values(st, h, b, SIG_SECURITY).await
 }
 async fn profiles_get_attributes(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_attributes(st, h, b, SIG_PROFILE).await
@@ -1023,7 +1024,7 @@ async fn profiles_get_attributes(
 
 async fn logs_histogram(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_histogram(st, h, b, SIG_LOG, Some("severityText")).await
@@ -1031,7 +1032,7 @@ async fn logs_histogram(
 
 async fn logs_facets(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_facets(st, h, b, SIG_LOG, &["severityText", "primaryEntityId"]).await
@@ -1039,7 +1040,7 @@ async fn logs_facets(
 
 async fn logs_analytics(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_analytics(st, h, b, SIG_LOG, "severityNumber").await
@@ -1047,7 +1048,7 @@ async fn logs_analytics(
 
 async fn logs_error_patterns(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_LOG)?;
@@ -1067,7 +1068,7 @@ async fn logs_error_patterns(
 
 async fn logs_error_pattern_correlation(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_LOG)?;
@@ -1098,7 +1099,7 @@ async fn logs_error_pattern_correlation(
 
 async fn logs_export(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_LOG)?;
@@ -1150,7 +1151,7 @@ async fn logs_export(
 
 async fn logs_context(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_LOG)?;
@@ -1207,7 +1208,7 @@ async fn logs_context(
 
 async fn logs_drop_filter_estimate(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_LOG)?;
@@ -1230,7 +1231,7 @@ async fn logs_drop_filter_estimate(
 
 async fn logs_monitor_preview(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_monitor_preview(st, h, b, SIG_LOG).await
@@ -1242,7 +1243,7 @@ async fn logs_monitor_preview(
 
 async fn traces_histogram(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_histogram(st, h, b, SIG_TRACE, Some("statusCode")).await
@@ -1250,7 +1251,7 @@ async fn traces_histogram(
 
 async fn traces_health(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_TRACE)?;
@@ -1275,7 +1276,7 @@ async fn traces_health(
 
 async fn traces_facets(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_facets(
@@ -1290,7 +1291,7 @@ async fn traces_facets(
 
 async fn traces_analytics(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_analytics(st, h, b, SIG_TRACE, "durationUnixNano").await
@@ -1298,7 +1299,7 @@ async fn traces_analytics(
 
 async fn traces_session_count(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_session_count(st, h, b, SIG_TRACE).await
@@ -1306,7 +1307,7 @@ async fn traces_session_count(
 
 async fn traces_monitor_preview(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_monitor_preview(st, h, b, SIG_TRACE).await
@@ -1318,7 +1319,7 @@ async fn traces_monitor_preview(
 
 async fn llm_conversations(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_TRACE)?;
@@ -1350,7 +1351,7 @@ async fn llm_conversations(
 
 async fn llm_conversation(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_TRACE)?;
@@ -1388,7 +1389,7 @@ async fn llm_conversation(
 
 async fn llm_answer_stats(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_TRACE)?;
@@ -1412,7 +1413,7 @@ async fn llm_answer_stats(
 
 async fn llm_metric_usage(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_METRIC)?;
@@ -1432,7 +1433,7 @@ async fn llm_metric_usage(
 
 async fn llm_usage(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_TRACE)?;
@@ -1454,7 +1455,7 @@ async fn llm_usage(
 
 async fn llm_setup_check(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_TRACE)?;
@@ -1481,7 +1482,7 @@ async fn llm_setup_check(
 
 async fn metrics_facets(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_facets(
@@ -1496,7 +1497,7 @@ async fn metrics_facets(
 
 async fn metrics_has_exemplars(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_METRIC)?;
@@ -1518,7 +1519,7 @@ async fn metrics_has_exemplars(
 
 async fn metrics_for_trace(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_METRIC)?;
@@ -1549,7 +1550,7 @@ async fn metrics_for_trace(
 
 async fn exceptions_histogram(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_histogram(st, h, b, SIG_EXCEPTION, Some("exceptionType")).await
@@ -1557,7 +1558,7 @@ async fn exceptions_histogram(
 
 async fn exceptions_facets(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_facets(
@@ -1572,7 +1573,7 @@ async fn exceptions_facets(
 
 async fn exceptions_session_count(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_session_count(st, h, b, SIG_EXCEPTION).await
@@ -1580,7 +1581,7 @@ async fn exceptions_session_count(
 
 async fn exceptions_resolve_stack_trace(
     State(_st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_EXCEPTION)?;
@@ -1604,7 +1605,7 @@ async fn exceptions_resolve_stack_trace(
 
 async fn exceptions_monitor_preview(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_monitor_preview(st, h, b, SIG_EXCEPTION).await
@@ -1612,7 +1613,7 @@ async fn exceptions_monitor_preview(
 
 async fn exceptions_monitor_preview_list(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_EXCEPTION)?;
@@ -1636,7 +1637,7 @@ async fn exceptions_monitor_preview_list(
 
 async fn profiles_flamegraph(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE)?;
@@ -1656,7 +1657,7 @@ async fn profiles_flamegraph(
 
 async fn profiles_function_list(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE)?;
@@ -1676,7 +1677,7 @@ async fn profiles_function_list(
 
 async fn profiles_service_hot_spots(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE)?;
@@ -1695,7 +1696,7 @@ async fn profiles_service_hot_spots(
 
 async fn profiles_service_activity(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_histogram(st, h, b, SIG_PROFILE, Some("profileType")).await
@@ -1703,7 +1704,7 @@ async fn profiles_service_activity(
 
 async fn profiles_get_pprof(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Path(profile_id): Path<String>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, json!({}), SIG_PROFILE)?;
@@ -1734,7 +1735,7 @@ async fn profiles_get_pprof(
 
 async fn profiles_diff_flamegraph(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE)?;
@@ -1752,7 +1753,7 @@ async fn profiles_diff_flamegraph(
 
 async fn profiles_function_focus(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE)?;
@@ -1774,7 +1775,7 @@ async fn profiles_function_focus(
 
 async fn profiles_breakdown(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE)?;
@@ -1794,7 +1795,7 @@ async fn profiles_breakdown(
 
 async fn profiles_function_comparison(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE)?;
@@ -1812,7 +1813,7 @@ async fn profiles_function_comparison(
 
 async fn profiles_profile_types(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_PROFILE)?;
@@ -1838,7 +1839,7 @@ async fn profiles_profile_types(
 
 async fn profiles_monitor_preview(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_monitor_preview(st, h, b, SIG_PROFILE).await
@@ -1846,7 +1847,7 @@ async fn profiles_monitor_preview(
 
 async fn profiles_trace_presence(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_PROFILE_SAMPLE)?;
@@ -1884,7 +1885,7 @@ async fn profiles_trace_presence(
 
 async fn rum_replay_list(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
@@ -1917,7 +1918,7 @@ async fn rum_replay_list(
 
 async fn rum_replay_summaries(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
@@ -1946,7 +1947,7 @@ async fn rum_replay_summaries(
 
 async fn rum_replay_resolve(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
@@ -1978,7 +1979,7 @@ async fn rum_replay_resolve(
 
 async fn rum_replay_users(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
@@ -2000,7 +2001,7 @@ async fn rum_replay_users(
 
 async fn rum_replay_user_flow(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
@@ -2018,7 +2019,7 @@ async fn rum_replay_user_flow(
 
 async fn rum_replay_manifest(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
@@ -2053,7 +2054,7 @@ async fn rum_replay_manifest(
 
 async fn rum_replay_chunks(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
@@ -2087,7 +2088,7 @@ async fn rum_replay_chunks(
 
 async fn rum_replay_heartbeat(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
@@ -2121,7 +2122,7 @@ async fn rum_replay_heartbeat(
 
 async fn rum_replay_views(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
@@ -2147,7 +2148,7 @@ async fn rum_replay_views(
 
 async fn rum_replay_for_exception(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
@@ -2176,7 +2177,7 @@ async fn rum_replay_for_exception(
 
 async fn rum_replay_ingest_status(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
@@ -2199,7 +2200,7 @@ async fn rum_replay_ingest_status(
 
 async fn rum_replay_target(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_SESSION)?;
@@ -2232,7 +2233,7 @@ async fn rum_replay_target(
 
 async fn rum_pa_summary(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT)?;
@@ -2255,7 +2256,7 @@ async fn rum_pa_summary(
 
 async fn rum_pa_trend(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_histogram(st, h, b, SIG_RUM_PA_EVENT, None).await
@@ -2263,7 +2264,7 @@ async fn rum_pa_trend(
 
 async fn rum_pa_breakdown(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT)?;
@@ -2292,7 +2293,7 @@ async fn rum_pa_breakdown(
 
 async fn rum_pa_people(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT)?;
@@ -2312,7 +2313,7 @@ async fn rum_pa_people(
 
 async fn rum_pa_person(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT)?;
@@ -2343,7 +2344,7 @@ async fn rum_pa_person(
 
 async fn rum_pa_event_names(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT)?;
@@ -2361,7 +2362,7 @@ async fn rum_pa_event_names(
 
 async fn rum_pa_event_trend(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     run_signal_histogram(st, h, b, SIG_RUM_PA_EVENT, Some("name")).await
@@ -2369,7 +2370,7 @@ async fn rum_pa_event_trend(
 
 async fn rum_pa_event_breakdown(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     rum_pa_breakdown(State(st), h, Json(b)).await
@@ -2377,7 +2378,7 @@ async fn rum_pa_event_breakdown(
 
 async fn rum_pa_event_properties(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT)?;
@@ -2404,7 +2405,7 @@ async fn rum_pa_event_properties(
 
 async fn rum_pa_funnel(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT)?;
@@ -2434,7 +2435,7 @@ async fn rum_pa_funnel(
 
 async fn rum_pa_retention(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_RUM_PA_EVENT)?;
@@ -2458,7 +2459,7 @@ async fn rum_pa_retention(
 
 async fn service_dependency_timeseries(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_TRACE)?;
@@ -2525,7 +2526,7 @@ async fn service_dependency_timeseries(
 
 async fn service_operational_status(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_TRACE)?;
@@ -2555,7 +2556,7 @@ async fn service_operational_status(
 
 async fn receiving_gaps(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_METRIC)?;
@@ -2588,7 +2589,7 @@ async fn receiving_gaps(
 
 async fn network_traffic_summary(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_NETFLOW)?;
@@ -2608,7 +2609,7 @@ async fn network_traffic_summary(
 
 async fn network_traffic_find_address(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_NETFLOW)?;
@@ -2641,7 +2642,7 @@ async fn network_traffic_find_address(
 
 async fn network_traffic_usage_summary(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_NET_USAGE)?;
@@ -2661,7 +2662,7 @@ async fn network_traffic_usage_summary(
 
 async fn network_traffic_usage_list(
     State(st): State<Arc<AnalyticsApiState>>,
-    h: HeaderMap,
+    h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&h, b, SIG_NET_USAGE)?;
