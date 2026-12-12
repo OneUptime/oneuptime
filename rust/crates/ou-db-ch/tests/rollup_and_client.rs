@@ -1608,3 +1608,289 @@ fn rollup_deep_routing_and_edge_cases() -> Result<(), Box<dyn std::error::Error>
 
     Ok(())
 }
+
+/// An aggregate of `column` over `query`, from 10:00 to 12:00 on 1 May 2026,
+/// in `interval` buckets (`None`: the window's own), grouped by `group_by`.
+fn aggregate(
+    query: Value,
+    aggregation_type: AggregationType,
+    column: &str,
+    interval: Option<ou_db_ch::AggregationInterval>,
+    group_by: &[&str],
+) -> Result<AggregateRequest, Box<dyn std::error::Error>> {
+    let start = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 0, 0)
+        .single()
+        .ok_or("start")?;
+    Ok(AggregateRequest {
+        query: as_map(query)?,
+        start_timestamp: start,
+        end_timestamp: start + Duration::hours(2),
+        aggregation_type,
+        aggregate_column_name: column.to_string(),
+        aggregation_timestamp_column_name: if column == "durationUnixNano" {
+            "startTime".to_string()
+        } else {
+            "time".to_string()
+        },
+        aggregation_interval: interval,
+        timezone: None,
+        group_by: group_by.iter().map(ToString::to_string).collect(),
+        group_by_attribute_keys: vec![],
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![],
+        limit: 100,
+        skip: 0,
+    })
+}
+
+/// A range on `column` from `from` to `to` (`HH:MM:SS` on 1 May 2026).
+fn between(from: &str, to: &str) -> Value {
+    json!({
+        "_type": "InBetween",
+        "startValue": format!("2026-05-01 {from}"),
+        "endValue": format!("2026-05-01 {to}"),
+        "includesEnd": true,
+    })
+}
+
+#[test]
+fn every_route_of_the_rollup_routers_is_taken() -> Result<(), Box<dyn std::error::Error>> {
+    use ou_db_ch::AggregationInterval::{Hour, Total};
+    let metrics = MetricRollupRouter::new("db");
+    let plain = MetricRoutingHints::default();
+    let raw = MetricRouteTarget::Raw {
+        entity_key_pruned: false,
+        weighted_quantile: false,
+    };
+    let two_hours = between("10:00:00", "12:00:00");
+    let route = |query: Value, group_by: &[&str], interval, hints: &MetricRoutingHints| {
+        aggregate(query, AggregationType::Avg, "value", interval, group_by)
+            .and_then(|req| metrics.route_aggregate(&req, hints).map_err(Into::into))
+    };
+
+    // A window no rollup serves (under 30 minutes, off the minute), and one a
+    // rollup serves but neither view can read (a filter on a column of
+    // neither): both read the raw rows.
+    let short = json!({
+        "_type": "InBetween",
+        "startValue": "2026-05-01 10:00:15",
+        "endValue": "2026-05-01 10:20:35",
+        "includesEnd": false,
+    });
+    // A window a rollup serves whole has no split; one that ends on a whole
+    // minute has a raw edge at its start only.
+    let at = |second: u32| {
+        Utc.with_ymd_and_hms(2026, 5, 1, 10, 0, second)
+            .single()
+            .ok_or("at")
+    };
+    assert_eq!(
+        MinuteRollupRange::split(at(15)?, at(15)? + Duration::hours(1), true),
+        None
+    );
+    let split =
+        MinuteRollupRange::split(at(15)?, at(0)? + Duration::hours(1), false).ok_or("no split")?;
+    assert_eq!(split.edges().len(), 1);
+    let plan = route(
+        json!({"projectId": "p1", "name": "cpu", "time": short}),
+        &[],
+        None,
+        &plain,
+    )?;
+    assert_eq!(plan.target, raw);
+    let plan = route(
+        json!({"projectId": "p1", "name": "cpu", "primaryEntityType": "Host", "time": two_hours}),
+        &[],
+        None,
+        &plain,
+    )?;
+    assert_eq!(plan.target, raw);
+    // A group the entity views have not, but the global view has.
+    let plan = route(
+        json!({"projectId": "p1", "name": "cpu", "time": two_hours}),
+        &["primaryEntityId"],
+        None,
+        &plain,
+    )?;
+    assert_eq!(
+        plan.target,
+        MetricRouteTarget::GlobalMv { split_union: false }
+    );
+    // No project: no view, as neither knows whose rows to read.
+    let plan = route(json!({"name": "cpu", "time": two_hours}), &[], None, &plain)?;
+    assert_eq!(plan.target, raw);
+    // A host with no metric name, and every metric of a project, in one
+    // bucket: the views read with no name filter, and keep the groups that
+    // have rows.
+    let plan = route(
+        json!({"projectId": "p1", "attributes": {"resource.host.name": "web-01"}, "time": two_hours}),
+        &[],
+        None,
+        &plain,
+    )?;
+    assert!(matches!(plan.target, MetricRouteTarget::EntityMv { .. }));
+    let plan = route(
+        json!({"projectId": "p1", "time": two_hours}),
+        &[],
+        Some(Total),
+        &plain,
+    )?;
+    assert_eq!(
+        plan.target,
+        MetricRouteTarget::GlobalMv { split_union: false }
+    );
+    assert!(plan.compiled.statement.sql.contains("HAVING count() > 0"));
+    // A group neither view has.
+    let plan = route(
+        json!({"projectId": "p1", "name": "cpu", "time": two_hours}),
+        &["name", "primaryEntityType"],
+        None,
+        &plain,
+    )?;
+    assert_eq!(plan.target, raw);
+    // A host the caller already keyed is not keyed again.
+    let (pruned, was_pruned) = MetricRollupRouter::with_raw_entity_key_prune(&as_map(json!({
+        "projectId": "p1",
+        "hostEntityKey": "k",
+        "attributes": {"resource.host.name": "web-01"},
+    }))?);
+    assert!(!was_pruned);
+    assert_eq!(pruned["hostEntityKey"], "k");
+
+    // A percentile of another column is the generator's quantile.
+    let req = aggregate(
+        json!({"projectId": "p1", "name": "cpu"}),
+        AggregationType::P50,
+        "sum",
+        None,
+        &[],
+    )?;
+    let plan = metrics.route_aggregate(&req, &plain)?;
+    assert_eq!(plan.target, raw);
+    assert!(plan.compiled.statement.sql.contains("quantile(0.5)(sum)"));
+
+    // A metric that changes in place, by bucket and name, and in one bucket.
+    let mutable = MetricRoutingHints {
+        is_mutable_metric: true,
+        ..MetricRoutingHints::default()
+    };
+    let plan = route(json!({"projectId": "p1"}), &["name"], Some(Hour), &mutable)?;
+    assert!(plan.compiled.statement.sql.contains(" GROUP BY time, "));
+    let plan = route(json!({"projectId": "p1"}), &[], Some(Total), &mutable)?;
+    assert!(plan.compiled.statement.sql.contains("HAVING count() > 0"));
+
+    // Distributions, by bucket and name and in one bucket, and their
+    // percentiles, grouped by their own time too.
+    let histogram = MetricRoutingHints {
+        point_type: Some("Histogram".to_string()),
+        ..MetricRoutingHints::default()
+    };
+    for (aggregation_type, interval, group_by) in [
+        (AggregationType::Avg, Some(Hour), &["name"][..]),
+        (AggregationType::Avg, Some(Total), &[][..]),
+        (AggregationType::P99, Some(Hour), &["name"][..]),
+        (AggregationType::P99, Some(Total), &[][..]),
+        (AggregationType::P99, None, &["time"][..]),
+    ] {
+        let req = aggregate(
+            json!({"projectId": "p1", "name": "latency"}),
+            aggregation_type,
+            "value",
+            interval,
+            group_by,
+        )?;
+        let plan = metrics.route_aggregate(&req, &histogram)?;
+        let sql = &plan.compiled.statement.sql;
+        assert_eq!(
+            sql.contains("HAVING count() > 0"),
+            group_by.is_empty(),
+            "{sql}"
+        );
+    }
+
+    // Spans: a count filtered on a column no projection holds, and duration
+    // aggregates the projections cannot answer.
+    let spans = SpanProjectionRouter::new("db");
+    let plan = spans.route_count(&CountRequest {
+        query: as_map(json!({"projectId": "p1", "name": "GET /"}))?,
+        group_by: vec![],
+        exact: false,
+    })?;
+    assert_eq!(plan.target, SpanProjectionTarget::Raw);
+    let window = json!({"projectId": "p1", "startTime": two_hours});
+    let req = aggregate(
+        window,
+        AggregationType::Avg,
+        "durationUnixNano",
+        Some(Hour),
+        &[],
+    )?;
+    assert_eq!(
+        spans.route_aggregate(&req)?.target,
+        SpanProjectionTarget::Raw
+    );
+    let req = aggregate(
+        json!({"projectId": "p1", "statusCode": 2, "startTime": two_hours}),
+        AggregationType::Avg,
+        "durationUnixNano",
+        None,
+        &[],
+    )?;
+    assert_eq!(
+        spans.route_aggregate(&req)?.target,
+        SpanProjectionTarget::Raw
+    );
+
+    // Logs: a count filtered on a column the projection has not, one with no
+    // window, and severities counted in one bucket.
+    let logs = LogProjectionRouter::new("db");
+    for query in [
+        json!({"projectId": "p1", "body": "x"}),
+        json!({"projectId": "p1"}),
+    ] {
+        let plan = logs.route_count(&CountRequest {
+            query: as_map(query)?,
+            group_by: vec![],
+            exact: false,
+        })?;
+        assert_eq!(plan.target, LogProjectionTarget::Raw);
+    }
+    let req = aggregate(
+        json!({"projectId": "p1", "time": two_hours}),
+        AggregationType::Count,
+        "severityText",
+        Some(Total),
+        &["severityText"],
+    )?;
+    let plan = logs.route_aggregate(&req)?;
+    assert!(matches!(
+        plan.target,
+        LogProjectionTarget::ProjSeverityHistogramV2 { .. }
+    ));
+    assert!(!plan.compiled.statement.sql.contains("HAVING"));
+    Ok(())
+}
+
+#[test]
+fn a_metric_read_with_no_range_on_its_time_reads_the_raw_rows(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let request = aggregate(
+        json!({"projectId": "p1", "name": "cpu"}),
+        AggregationType::Avg,
+        "value",
+        None,
+        &[],
+    )?;
+    let plan =
+        MetricRollupRouter::new("db").route_aggregate(&request, &MetricRoutingHints::default())?;
+    assert_eq!(
+        plan.target,
+        MetricRouteTarget::Raw {
+            entity_key_pruned: false,
+            weighted_quantile: false,
+        }
+    );
+    Ok(())
+}

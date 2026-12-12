@@ -1937,6 +1937,7 @@ fn append_id_filter(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_table_missing_from_the_schema_is_named() -> Result<(), ClickHouseError> {
@@ -1946,5 +1947,214 @@ mod tests {
         ));
         assert_eq!(schema_table("LogItemV3")?.table_name, "LogItemV3");
         Ok(())
+    }
+
+    fn map(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn equality_values_are_read_as_the_router_reads_them() {
+        let read = extract_string_values_from_eq_or_includes;
+        let texts =
+            |values: &[&str]| Some(values.iter().map(ToString::to_string).collect::<Vec<_>>());
+        assert_eq!(read(&json!("a")), texts(&["a"]));
+        assert_eq!(read(&json!("")), None);
+        assert_eq!(
+            read(&json!({"_type": "EqualTo", "value": "a"})),
+            texts(&["a"])
+        );
+        assert_eq!(read(&json!({"_type": "EqualTo", "value": ""})), None);
+        assert_eq!(
+            read(&json!({"_type": "Includes", "value": ["a", "a", "b"]})),
+            texts(&["a", "b"])
+        );
+        assert_eq!(
+            read(&json!({"_type": "Includes", "value": ["a", ""]})),
+            None
+        );
+        assert_eq!(read(&json!({"_type": "Includes", "value": []})), None);
+        assert_eq!(read(&json!({"_type": "NotEqual", "value": "a"})), None);
+        // Two spellings of one host are one entity key.
+        assert_eq!(
+            extract_entity_keys_from_attr(
+                "p1",
+                &json!({"_type": "Includes", "value": ["Host-A", "host-a"]}),
+                key_for_host
+            ),
+            Some(vec![key_for_host("p1", "host-a")])
+        );
+        // A range is a window, which takes in its end unless told not to.
+        let range = extract_in_between_range(
+            &map(json!({"time": {
+                "_type": "InBetween",
+                "startValue": "2026-05-01 00:00:00",
+                "endValue": "2026-05-01 01:00:00",
+            }})),
+            "time",
+        );
+        assert_eq!(
+            range.map(|(start, end, includes_end)| ((end - start).num_minutes(), includes_end)),
+            Some((60, true))
+        );
+        // Only a range is a window.
+        assert_eq!(
+            extract_in_between_range(
+                &map(json!({"time": {"_type": "GreaterThan", "value": "2026-05-01 00:00:00"}})),
+                "time"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn an_entity_view_is_chosen_only_for_one_entity() {
+        let service_keys = vec!["svc-key".to_string()];
+        let resolve = |query: Value| {
+            resolve_entity_mv_spec(&map(query), "p1", &service_keys)
+                .map(|(spec, keys)| (spec.table_name, keys))
+        };
+        let host = "MetricItemAggMV1mByHostV2";
+        let host_a = key_for_host("p1", "a");
+        let scope_a = json!({"attributeKey": "resource.host.name", "attributeValue": "a"});
+        // Two attributes, or one no view is keyed by.
+        assert_eq!(
+            resolve(json!({"attributes": {"resource.host.name": "a", "x": "y"}})),
+            None
+        );
+        assert_eq!(resolve(json!({"attributes": {"x": "y"}})), None);
+        // Any host, alone or within a scope.
+        let any = json!({"_type": "NotEqual", "value": ""});
+        assert_eq!(
+            resolve(json!({"attributes": {"resource.host.name": any}})),
+            Some((host, None))
+        );
+        assert_eq!(
+            resolve(json!({"attributes": {"resource.host.name": any}, "entityScope": scope_a})),
+            None
+        );
+        // A service is keyed by the registry's keys, and never within a scope.
+        assert_eq!(
+            resolve(json!({"attributes": {"resource.service.name": "api"}})),
+            Some(("MetricItemAggMV1mByService", Some(service_keys.clone())))
+        );
+        assert_eq!(
+            resolve(
+                json!({"attributes": {"resource.service.name": "api"}, "entityScope": scope_a})
+            ),
+            None
+        );
+        // A host within a scope: only the scope's own host.
+        assert_eq!(
+            resolve(json!({"attributes": {"resource.host.name": "a"}, "entityScope": scope_a})),
+            Some((host, Some(vec![host_a.clone()])))
+        );
+        assert_eq!(
+            resolve(json!({
+                "attributes": {"resource.host.name": {"_type": "Includes", "value": ["a", "b"]}},
+                "entityScope": scope_a
+            })),
+            None
+        );
+        // A host on its own, and a host within the scope of another.
+        assert_eq!(
+            resolve(json!({"attributes": {"resource.host.name": "a"}})),
+            Some((host, Some(vec![host_a.clone()])))
+        );
+        assert_eq!(
+            resolve(json!({
+                "attributes": {"resource.host.name": "a"},
+                "entityScope": {"attributeKey": "resource.host.name", "attributeValue": "b"}
+            })),
+            None
+        );
+        // A service the registry has no keys for reads no view.
+        assert!(resolve_entity_mv_spec(
+            &map(json!({"attributes": {"resource.service.name": "api"}})),
+            "p1",
+            &[]
+        )
+        .is_none());
+        // A scope with no attributes at all.
+        assert_eq!(
+            resolve(json!({"entityScope": {
+                "attributeKey": "resource.host.name",
+                "attributeValue": "a",
+                "entityKeys": [host_a]
+            }})),
+            Some((host, Some(vec![host_a.clone()])))
+        );
+        // The scope alone, with no attributes to read.
+        let scoped = |scope: Value| resolve(json!({"attributes": {}, "entityScope": scope}));
+        assert_eq!(
+            scoped(
+                json!({"attributeKey": "resource.host.name", "attributeValue": "a", "entityKeys": [host_a]})
+            ),
+            Some((host, Some(vec![host_a.clone()])))
+        );
+        assert_eq!(
+            scoped(
+                json!({"attributeKey": "resource.host.name", "attributeValue": "", "entityKeys": [host_a]})
+            ),
+            None
+        );
+        assert_eq!(
+            scoped(json!({"attributeKey": "x", "attributeValue": "a", "entityKeys": [host_a]})),
+            None
+        );
+        assert_eq!(
+            scoped(
+                json!({"attributeKey": "resource.host.name", "attributeValue": "a", "entityKeys": ["other"]})
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn name_and_id_filters_read_every_shape() {
+        let name = |value: Value| {
+            let mut filter = Statement::new();
+            append_name_filter(&mut filter, &value).map(|()| filter.sql)
+        };
+        let id = |value: Value| {
+            let mut filter = Statement::new();
+            append_id_filter(&mut filter, "primaryEntityId", &value).map(|()| filter.sql)
+        };
+        assert_eq!(
+            name(json!({"_type": "Includes", "value": []})).ok(),
+            Some(String::new())
+        );
+        assert!(name(json!({"_type": "Includes", "value": "cpu"})).is_err());
+        assert!(name(json!({"_type": "EqualTo"})).is_err());
+        assert_eq!(
+            name(json!({"_type": "ObjectID", "value": "cpu"})).ok(),
+            Some(" AND name = {p0:String}".to_string())
+        );
+        assert_eq!(
+            id(json!({"_type": "Includes", "value": []})).ok(),
+            Some(String::new())
+        );
+        assert_eq!(
+            name(json!({"_type": "Includes", "value": ["cpu", "mem"]})).ok(),
+            Some(" AND name IN {p0:Array(String)}".to_string())
+        );
+        assert_eq!(
+            name(json!({"_type": "EqualTo", "value": "cpu"})).ok(),
+            Some(" AND name = {p0:String}".to_string())
+        );
+        assert_eq!(
+            name(json!("cpu")).ok(),
+            Some(" AND name = {p0:String}".to_string())
+        );
+        assert_eq!(
+            id(json!({"_type": "Includes", "value": ["svc", "api"]})).ok(),
+            Some(" AND primaryEntityId IN {p0:Array(String)}".to_string())
+        );
+        assert!(id(json!({"_type": "Includes", "value": "svc"})).is_err());
+        assert!(id(json!({"_type": "NotEqual", "value": "svc"})).is_err());
+        assert_eq!(
+            id(json!("svc")).ok(),
+            Some(" AND primaryEntityId = {p0:String}".to_string())
+        );
     }
 }
