@@ -13,7 +13,6 @@ use aws_lc_rs::signature::{
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use hmac::{Hmac, Mac};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use minijinja::{Environment, Value as JinjaValue};
 use ou_cache::CacheBackend;
@@ -1449,19 +1448,22 @@ impl MailTransport for SmtpTransport {
 // 5. AWS SigV4 + Remaining 6 HTTP Email Transports
 // ============================================================================
 
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut mac = match Hmac::<Sha256>::new_from_slice(key) {
-        Ok(m) => m,
-        Err(_) => {
-            // HMAC accepts keys of any length; unreachable with Sha256.
-            return [0u8; 32];
-        }
-    };
-    mac.update(data);
-    let res = mac.finalize().into_bytes();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&res);
-    out
+/// What SigV4 percent-encodes in a canonical query: everything but the unreserved
+/// characters `A-Z a-z 0-9 - _ . ~` (AWS's `UriEncode`), so `2010-03-31` stays as it is.
+const AWS_URI_ENCODE_SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> lc_hmac::Tag {
+    lc_hmac::sign(&lc_hmac::Key::new(lc_hmac::HMAC_SHA256, key), data)
+}
+
+/// A request header's value, or a validation error naming why it cannot be one
+/// (a line break or another control character in a credential).
+fn header_value(raw: &str) -> Result<HeaderValue, EmailError> {
+    HeaderValue::from_str(raw).map_err(|e| EmailError::Validation(e.to_string()))
 }
 
 /// Computes AWS Signature Version 4 headers (`Authorization`, `x-amz-date`,
@@ -1497,8 +1499,8 @@ pub fn sign_aws_sigv4(
         .map(|(k, v)| {
             format!(
                 "{}={}",
-                percent_encoding::utf8_percent_encode(k, percent_encoding::NON_ALPHANUMERIC),
-                percent_encoding::utf8_percent_encode(v, percent_encoding::NON_ALPHANUMERIC),
+                percent_encoding::utf8_percent_encode(k, AWS_URI_ENCODE_SET),
+                percent_encoding::utf8_percent_encode(v, AWS_URI_ENCODE_SET),
             )
         })
         .collect::<Vec<_>>()
@@ -1540,10 +1542,10 @@ pub fn sign_aws_sigv4(
         format!("AWS4{secret_access_key}").as_bytes(),
         date_stamp.as_bytes(),
     );
-    let k_region = hmac_sha256(&k_date, region.as_bytes());
-    let k_service = hmac_sha256(&k_region, service.as_bytes());
-    let k_signing = hmac_sha256(&k_service, b"aws4_request");
-    let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes()));
+    let k_region = hmac_sha256(k_date.as_ref(), region.as_bytes());
+    let k_service = hmac_sha256(k_region.as_ref(), service.as_bytes());
+    let k_signing = hmac_sha256(k_service.as_ref(), b"aws4_request");
+    let signature = hex::encode(hmac_sha256(k_signing.as_ref(), string_to_sign.as_bytes()));
 
     let auth_value = format!(
         "AWS4-HMAC-SHA256 Credential={access_key_id}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}"
@@ -1552,23 +1554,56 @@ pub fn sign_aws_sigv4(
     let mut headers = HeaderMap::new();
     headers.insert(
         HeaderName::from_static("x-amz-date"),
-        HeaderValue::from_str(&amz_date).map_err(|e| EmailError::Validation(e.to_string()))?,
+        header_value(&amz_date)?,
     );
     headers.insert(
         HeaderName::from_static("x-amz-content-sha256"),
-        HeaderValue::from_str(&payload_hash).map_err(|e| EmailError::Validation(e.to_string()))?,
+        header_value(&payload_hash)?,
     );
-    headers.insert(
-        http::header::AUTHORIZATION,
-        HeaderValue::from_str(&auth_value).map_err(|e| EmailError::Validation(e.to_string()))?,
-    );
+    headers.insert(http::header::AUTHORIZATION, header_value(&auth_value)?);
     if let Some(tok) = session_token {
         headers.insert(
             HeaderName::from_static("x-amz-security-token"),
-            HeaderValue::from_str(tok).map_err(|e| EmailError::Validation(e.to_string()))?,
+            header_value(tok)?,
         );
     }
     Ok(headers)
+}
+
+/// Whether `value` is an AWS Region code: two or three letter groups and a number of
+/// at most two digits, such as `us-east-1` or `us-gov-west-1` (Node's `isAwsRegion`,
+/// `Common/Types/Cloud/AwsRegionCode.ts`).
+fn is_aws_region(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    let parts: Vec<&str> = lower.split('-').collect();
+    if !(3..=4).contains(&parts.len()) || value.len() > 25 {
+        return false;
+    }
+    let (number, words) = (parts[parts.len() - 1], &parts[..parts.len() - 1]);
+    (1..=2).contains(&number.len())
+        && number.bytes().all(|b| b.is_ascii_digit())
+        && words
+            .iter()
+            .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
+/// The SES v2 API origin of `region` (already trimmed and lowercased):
+/// `https://email.{region}.amazonaws.com`, or `.amazonaws.com.cn` in the China
+/// partition. The Region is checked first: it becomes part of a host name a tenant
+/// wrote (Node's `AmazonSesMailProvider.getHost`).
+fn amazon_ses_origin(region: &str) -> Result<String, EmailError> {
+    if !is_aws_region(region) {
+        let shown: String = region.chars().take(40).collect();
+        return Err(EmailError::Validation(format!(
+            "\"{shown}\" is not an AWS Region. Set the Amazon SES Region to a code such as us-east-1."
+        )));
+    }
+    let domain = if region.starts_with("cn-") {
+        "amazonaws.com.cn"
+    } else {
+        "amazonaws.com"
+    };
+    Ok(format!("https://email.{region}.{domain}"))
 }
 
 /// Amazon SES v2 outbound email transport (AWS SigV4 over `email.{region}.amazonaws.com`).
@@ -1595,10 +1630,9 @@ impl MailTransport for AmazonSesTransport {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        let base = self
-            .base_url
-            .clone()
-            .unwrap_or_else(|| format!("https://email.{}.amazonaws.com", self.region));
+        let region = self.region.trim().to_ascii_lowercase();
+        let origin = amazon_ses_origin(&region)?;
+        let base = self.base_url.as_deref().unwrap_or(&origin);
         let url = format!("{}/v2/email/outbound-emails", base.trim_end_matches('/'));
         let mime = build_mime_message(message);
         let payload = json!({
@@ -1612,7 +1646,7 @@ impl MailTransport for AmazonSesTransport {
         let mut headers = sign_aws_sigv4(
             "POST",
             &url,
-            &self.region,
+            &region,
             "ses",
             &self.access_key_id,
             &self.secret_access_key,
@@ -1741,8 +1775,7 @@ impl MailTransport for MicrosoftGraphTransport {
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {}", self.access_token))
-                .map_err(|e| EmailError::Validation(e.to_string()))?,
+            header_value(&format!("Bearer {}", self.access_token))?,
         );
         headers.insert(
             http::header::CONTENT_TYPE,
@@ -1832,13 +1865,11 @@ impl MailTransport for MailgunTransport {
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Basic {basic}"))
-                .map_err(|e| EmailError::Validation(e.to_string()))?,
+            header_value(&format!("Basic {basic}"))?,
         );
         headers.insert(
             http::header::CONTENT_TYPE,
-            HeaderValue::from_str(&format!("multipart/form-data; boundary={boundary}"))
-                .map_err(|e| EmailError::Validation(e.to_string()))?,
+            header_value(&format!("multipart/form-data; boundary={boundary}"))?,
         );
 
         let slot = HttpMailApi::slot_key("Mailgun", Some(&self.domain), &self.api_key);
@@ -1934,8 +1965,7 @@ impl MailTransport for PostmarkTransport {
         let mut headers = HeaderMap::new();
         headers.insert(
             HeaderName::from_static("x-postmark-server-token"),
-            HeaderValue::from_str(&self.server_token)
-                .map_err(|e| EmailError::Validation(e.to_string()))?,
+            header_value(&self.server_token)?,
         );
         headers.insert(
             http::header::CONTENT_TYPE,
@@ -2041,8 +2071,7 @@ impl MailTransport for ResendTransport {
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {}", self.api_key))
-                .map_err(|e| EmailError::Validation(e.to_string()))?,
+            header_value(&format!("Bearer {}", self.api_key))?,
         );
         headers.insert(
             http::header::CONTENT_TYPE,
@@ -2051,7 +2080,7 @@ impl MailTransport for ResendTransport {
         if let Some(key) = &message.idempotency_key {
             headers.insert(
                 HeaderName::from_static("idempotency-key"),
-                HeaderValue::from_str(key).map_err(|e| EmailError::Validation(e.to_string()))?,
+                header_value(key)?,
             );
         }
 
@@ -2168,8 +2197,7 @@ impl MailTransport for SendGridTransport {
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {}", self.api_key))
-                .map_err(|e| EmailError::Validation(e.to_string()))?,
+            header_value(&format!("Bearer {}", self.api_key))?,
         );
         headers.insert(
             http::header::CONTENT_TYPE,
@@ -2435,7 +2463,7 @@ pub fn verify_mailgun_event(signing_key: &str, body: &Value) -> EmailEventVerifi
         signing_key.trim().as_bytes(),
         format!("{ts}{tok}").as_bytes(),
     );
-    if bool::from(presented.as_slice().ct_eq(&expected)) {
+    if bool::from(presented.as_slice().ct_eq(expected.as_ref())) {
         EmailEventVerification::ok()
     } else {
         EmailEventVerification::refused("Mailgun signature mismatch.")
