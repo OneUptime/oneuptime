@@ -832,6 +832,24 @@ pub async fn complete_oidc_code_exchange(
         },
     )?;
 
+    // As openid-client checks an ID token (OIDC.ts signs in through it): it
+    // names its subject, and an authorized party, whenever there is one, is
+    // this client (OIDC Core §3.1.3.7 step 5) - a token issued to another
+    // party is not this client's sign-in.
+    if !claims.contains_key("sub") {
+        return Err(AuthError::BadData(
+            "ID token missing sub claim.".to_string(),
+        ));
+    }
+    if claims
+        .get("azp")
+        .is_some_and(|azp| azp.as_str() != Some(client_id))
+    {
+        return Err(AuthError::BadData(
+            "ID token authorized party (azp) is not this client.".to_string(),
+        ));
+    }
+
     // 4. Extract email (falling back to userinfo if absent in ID token)
     let mut email_source_claims = claims.clone();
     let email_in_id_token = claims

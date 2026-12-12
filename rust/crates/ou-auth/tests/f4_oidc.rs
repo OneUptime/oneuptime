@@ -5,7 +5,11 @@ use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNIN
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, TimeZone, Utc};
-use ou_auth::oidc::{verify_asymmetric_id_token, IdTokenValidation, Jwk, JwkSet};
+use ou_auth::oidc::{
+    complete_oidc_code_exchange, verify_asymmetric_id_token, IdTokenValidation, Jwk, JwkSet,
+    OidcCallbackOutcome, OidcHttpFetcher, OidcHttpResponse,
+};
+use ou_auth::AuthError;
 use serde_json::{json, Map, Value};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -145,6 +149,127 @@ fn id_token_times_are_json_numbers() -> TestResult {
         json!({"nbf": ts as f64 + 59.5}),
     ] {
         assert!(s.verify(&changes)?.is_ok(), "{changes} is taken");
+    }
+    Ok(())
+}
+
+/// Serves fixed responses by URL, as an identity provider would.
+#[derive(Debug, Default)]
+struct Provider {
+    routes: parking_lot::RwLock<std::collections::HashMap<String, OidcHttpResponse>>,
+}
+
+impl Provider {
+    fn set(&self, url: &str, body: &Value) -> Result<(), Box<dyn std::error::Error>> {
+        self.routes.write().insert(
+            url.to_string(),
+            OidcHttpResponse {
+                status: 200,
+                body: serde_json::to_vec(body)?,
+            },
+        );
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl OidcHttpFetcher for Provider {
+    async fn fetch(
+        &self,
+        _method: http::Method,
+        url: &str,
+        _headers: http::HeaderMap,
+        _body: Option<bytes::Bytes>,
+    ) -> Result<OidcHttpResponse, AuthError> {
+        self.routes
+            .read()
+            .get(url)
+            .cloned()
+            .ok_or_else(|| AuthError::NotFound(url.to_string()))
+    }
+}
+
+const DISCOVERY: &str = "https://idp.example.com/.well-known/openid-configuration";
+const USERINFO: &str = "https://idp.example.com/userinfo";
+
+impl Signer {
+    /// A provider whose token endpoint answers with an ID token of these claims.
+    fn provider(
+        &self,
+        claims: &Value,
+        userinfo: Option<&Value>,
+    ) -> Result<Provider, Box<dyn std::error::Error>> {
+        let provider = Provider::default();
+        provider.set(
+            DISCOVERY,
+            &json!({
+                "issuer": ISSUER,
+                "authorization_endpoint": "https://idp.example.com/authorize",
+                "token_endpoint": "https://idp.example.com/token",
+                "jwks_uri": "https://idp.example.com/jwks",
+                "userinfo_endpoint": USERINFO,
+                "id_token_signing_alg_values_supported": ["ES256"],
+            }),
+        )?;
+        provider.set(
+            "https://idp.example.com/token",
+            &json!({"id_token": self.token(claims)?, "access_token": "at-1"}),
+        )?;
+        provider.set(
+            "https://idp.example.com/jwks",
+            &serde_json::to_value(&self.jwks)?,
+        )?;
+        if let Some(userinfo) = userinfo {
+            provider.set(USERINFO, userinfo)?;
+        }
+        Ok(provider)
+    }
+
+    async fn sign_in(&self, provider: &Provider) -> Result<OidcCallbackOutcome, AuthError> {
+        complete_oidc_code_exchange(
+            provider,
+            DISCOVERY,
+            CLIENT_ID,
+            "secret",
+            "https://oneuptime.example.com/identity/oidc-callback",
+            "code-1",
+            "verifier-1",
+            NONCE,
+            "email",
+            Some(self.now),
+        )
+        .await
+    }
+}
+
+/// openid-client validateJWT: an ID token names its subject, and an azp,
+/// whenever there is one, names this client (OpenID Connect Core 3.1.3.7,
+/// step 5), whatever the audience - a token issued to another party is not
+/// this client's sign-in.
+#[tokio::test]
+async fn an_id_token_names_its_subject_and_this_client_as_its_party() -> TestResult {
+    let s = signer()?;
+    for changes in [
+        json!({"sub": null}),
+        json!({"azp": "client-2"}),
+        json!({"aud": [CLIENT_ID], "azp": "client-2"}),
+        json!({"aud": [CLIENT_ID, "client-2"], "azp": "client-2"}),
+        json!({"aud": [CLIENT_ID, "client-2"]}),
+        json!({"azp": 7}),
+    ] {
+        let provider = s.provider(&s.claims(&changes), None)?;
+        assert!(s.sign_in(&provider).await.is_err(), "{changes} is refused");
+    }
+    for changes in [
+        json!({}),
+        json!({"sub": 7}),
+        json!({"azp": CLIENT_ID}),
+        json!({"aud": [CLIENT_ID], "azp": CLIENT_ID}),
+        json!({"aud": ["client-2", CLIENT_ID], "azp": CLIENT_ID}),
+    ] {
+        let provider = s.provider(&s.claims(&changes), None)?;
+        let outcome = s.sign_in(&provider).await?;
+        assert_eq!(outcome.email, "ada@example.com", "{changes} is taken");
     }
     Ok(())
 }
