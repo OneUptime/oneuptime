@@ -183,21 +183,28 @@ pub fn stagger_cron_schedule(job_name: &str, schedule: &str) -> String {
         return format!("{second_offset} * * * * *");
     }
 
-    // Every N minutes where N divides 60 (e.g. */2, */5, */10, */15, */30)
-    if let Some(step_str) = minute.strip_prefix("*/") {
-        if hour == "*" && day_of_month == "*" && month == "*" && day_of_week == "*" {
-            if let Ok(step) = step_str.parse::<u32>() {
-                if (2..=30).contains(&step) && 60 % step == 0 {
-                    let minute_offset = (hash >> 8) % step;
-                    let mut minutes = Vec::new();
-                    let mut m = minute_offset;
-                    while m < 60 {
-                        minutes.push(m.to_string());
-                        m += step;
-                    }
-                    return format!("{second_offset} {} * * * *", minutes.join(","));
-                }
+    // Every N minutes where N divides 60 (e.g. */2, */5, */10, */15, */30).
+    // Node's `/^\*\/(\d+)$/`: only digits after the slash, so "*/+5" stays.
+    let step = minute
+        .strip_prefix("*/")
+        .filter(|digits| is_whole_number(digits))
+        .and_then(|digits| digits.parse::<u32>().ok());
+    if let Some(step) = step {
+        if hour == "*"
+            && day_of_month == "*"
+            && month == "*"
+            && day_of_week == "*"
+            && (2..=30).contains(&step)
+            && 60 % step == 0
+        {
+            let minute_offset = (hash >> 8) % step;
+            let mut minutes = Vec::new();
+            let mut m = minute_offset;
+            while m < 60 {
+                minutes.push(m.to_string());
+                m += step;
             }
+            return format!("{second_offset} {} * * * *", minutes.join(","));
         }
     }
 
@@ -208,7 +215,7 @@ pub fn stagger_cron_schedule(job_name: &str, schedule: &str) -> String {
     }
 
     // Daily/weekly at minute 0 with a numeric hour: "0 8 * * *", "0 0 * * 0", "0 8 * * 1"
-    if minute == "0" && !hour.is_empty() && hour.bytes().all(|b| b.is_ascii_digit()) {
+    if minute == "0" && is_whole_number(hour) {
         let minute_offset = (hash >> 8) % 60;
         return format!(
             "{second_offset} {minute_offset} {hour} {day_of_month} {month} {day_of_week}"
@@ -216,6 +223,11 @@ pub fn stagger_cron_schedule(job_name: &str, schedule: &str) -> String {
     }
 
     trimmed.to_string()
+}
+
+/// Node's `/^\d+$/`: one or more ASCII digits and nothing else.
+fn is_whole_number(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Computes the effective schedule for a cron job, skipping staggering for

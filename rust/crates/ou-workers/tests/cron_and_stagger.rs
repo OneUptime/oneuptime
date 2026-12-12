@@ -554,3 +554,32 @@ fn hash_of_a_name_outside_ascii_is_nodes() {
         "50 30 * * * *"
     );
 }
+
+/// Node staggers a step only when `/^\*\/(\d+)$/` matches the minute and the
+/// step divides the hour; anything else keeps the schedule as written.
+#[test]
+fn a_minute_step_staggers_only_when_node_would() {
+    let h = hash_cron_job_name("Job:Alpha");
+    let sec = 1 + (h % 59);
+    let phase = (h >> 8) % 5;
+    let minutes: Vec<String> = (0..12).map(|i| (phase + 5 * i).to_string()).collect();
+    assert_eq!(
+        stagger_cron_schedule("Job:Alpha", "*/5 * * * *"),
+        format!("{sec} {} * * * *", minutes.join(","))
+    );
+    for kept in [
+        // A sign is not a digit to Node's \d.
+        "*/+5 * * * *",
+        // Not a number at all.
+        "*/x * * * *",
+        // Seven does not divide sixty.
+        "*/7 * * * *",
+        // Past what a step can be, and past u32.
+        "*/45 * * * *",
+        "*/99999999999 * * * *",
+        // A step on a schedule that names an hour.
+        "*/5 3 * * *",
+    ] {
+        assert_eq!(stagger_cron_schedule("Job:Alpha", kept), kept);
+    }
+}
