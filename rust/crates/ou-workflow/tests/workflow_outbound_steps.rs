@@ -316,5 +316,44 @@ async fn outbound_steps_go_on_from_nodes_ports_and_keep_its_secrets_out_of_the_t
         .collect();
     assert_eq!(seen, expected);
 
+    // JSON arguments reach the backend read as JSON, as Node's steps get them.
+    let given: BTreeMap<String, Value> = backend
+        .recorded_calls()
+        .into_iter()
+        .map(|(component_id, _, args)| (component_id, args))
+        .collect();
+    let read = [
+        ("runbook-run", "inputs", json!({ "a": 1 })),
+        (
+            "ai-generate-text",
+            "context",
+            json!({ "incident": "inc-1" }),
+        ),
+        (
+            "ai-generate-text",
+            "output-schema",
+            json!({ "type": "object" }),
+        ),
+        (
+            "incident-from-another-tool",
+            "custom-fields",
+            json!({ "team": "core" }),
+        ),
+    ];
+    let seen: Vec<_> = read
+        .iter()
+        .map(|(component_id, key, _)| {
+            (
+                *component_id,
+                *key,
+                given.get(*component_id).map(|args| args[key].clone()),
+            )
+        })
+        .collect();
+    let expected: Vec<_> = read
+        .iter()
+        .map(|(component_id, key, value)| (*component_id, *key, Some(value.clone())))
+        .collect();
+    assert_eq!(seen, expected);
     Ok(())
 }
