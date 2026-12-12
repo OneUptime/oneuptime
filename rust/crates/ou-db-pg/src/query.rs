@@ -353,10 +353,9 @@ pub fn sanitize_select(
     let mut m2o_relations = Vec::new();
     let mut m2m_relations = Vec::new();
 
-    if find_column(table, "_id").is_some() {
-        scalar_set.insert("_id".to_string());
-        select_map.insert("_id".to_string(), Value::Bool(true));
-    }
+    // Every table holds `_id` (BaseModel), and a read always returns it.
+    scalar_set.insert("_id".to_string());
+    select_map.insert("_id".to_string(), Value::Bool(true));
 
     if without_retired.is_empty() {
         // Default projection selects all non-relation scalar columns except secret/hashed when empty.
@@ -370,12 +369,7 @@ pub fn sanitize_select(
                 continue;
             }
             if let Some(rel) = find_relation(table, key) {
-                let target = target_table_of(rel).ok_or_else(|| {
-                    DbError::BadData(format!(
-                        "Unknown target table '{}' for relation '{key}'.",
-                        rel.target_table
-                    ))
-                })?;
+                let target = relation_target(rel)?;
                 let (nested_map, target_cols) = sanitize_nested_select(target, val, 1)?;
                 select_map.insert(key.clone(), Value::Object(nested_map));
                 let entry = SelectedRelation {
@@ -389,9 +383,8 @@ pub fn sanitize_select(
                 if rel.relation_type == "many-to-many" {
                     m2m_relations.push(entry);
                 } else {
-                    if let Some(fk) = rel.join_column {
-                        scalar_set.insert(fk.to_string());
-                    }
+                    // The column holding the related row's id (every many-to-one has one).
+                    scalar_set.extend(rel.join_column.map(str::to_string));
                     m2o_relations.push(entry);
                 }
             } else if find_column(table, key).is_some() {
@@ -463,12 +456,7 @@ fn sanitize_nested_select(
             )));
         }
         if let Some(sub_rel) = find_relation(target, k) {
-            let sub_target = target_table_of(sub_rel).ok_or_else(|| {
-                DbError::BadData(format!(
-                    "Unknown relation target '{}'.",
-                    sub_rel.target_table
-                ))
-            })?;
+            let sub_target = relation_target(sub_rel)?;
             let (sub_map, _) = sanitize_nested_select(sub_target, v, depth + 1)?;
             out_map.insert(k.clone(), Value::Object(sub_map));
             if let Some(fk) = sub_rel.join_column {
@@ -548,17 +536,17 @@ pub fn compile_sort(
     let mut items = Vec::new();
     if cleaned.is_empty() {
         if let Some(spec) = list_order_spec(table.table_name) {
-            if find_column(table, spec.column).is_some() {
-                items.push(SortItem {
-                    column: spec.column.to_string(),
-                    direction: if spec.descending {
-                        SortDirection::Desc
-                    } else {
-                        SortDirection::Asc
-                    },
-                });
-            }
-        } else if find_column(table, "createdAt").is_some() {
+            // A movable list in its order: every one holds its order column.
+            items.extend(find_column(table, spec.column).map(|_| SortItem {
+                column: spec.column.to_string(),
+                direction: if spec.descending {
+                    SortDirection::Desc
+                } else {
+                    SortDirection::Asc
+                },
+            }));
+        } else {
+            // The newest first: every table holds `createdAt` (BaseModel).
             items.push(SortItem {
                 column: "createdAt".to_string(),
                 direction: SortDirection::Desc,
@@ -580,7 +568,8 @@ pub fn compile_sort(
         }
     }
 
-    if find_column(table, "_id").is_some() && !items.iter().any(|i| i.column == "_id") {
+    // `_id` last, so that rows the sort ties keep one order (every table holds `_id`).
+    if !items.iter().any(|i| i.column == "_id") {
         items.push(SortItem {
             column: "_id".to_string(),
             direction: SortDirection::Asc,
@@ -858,10 +847,9 @@ fn compile_field_predicate(
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
     // 1. Composite top-level filters: owners (OwnedBy), linkedTo (LinkedTo), filterGroups (FilterGroups)
-    if let Some(tag) = val
+    if let Some((map, tag)) = val
         .as_object()
-        .and_then(|m| m.get("_type"))
-        .and_then(Value::as_str)
+        .and_then(|m| Some((m, m.get("_type")?.as_str()?)))
     {
         match ObjectType::parse(tag) {
             Some(ObjectType::OwnedBy) => {
@@ -896,7 +884,7 @@ fn compile_field_predicate(
                         "MultiSearch is not allowed inside nested relation filters.".to_string(),
                     ));
                 }
-                return compile_multi_search(table, alias, val, binder);
+                return compile_multi_search(table, alias, map, binder);
             }
             _ => {}
         }
@@ -960,12 +948,9 @@ fn compile_field_predicate(
 fn compile_multi_search(
     table: &PgTableDescriptor,
     alias: &str,
-    val: &Value,
+    map: &Map<String, Value>,
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
-    let map = val
-        .as_object()
-        .ok_or_else(|| DbError::BadData("MultiSearch must be an object.".to_string()))?;
     let term = map.get("value").and_then(Value::as_str).unwrap_or("");
     let fields = map
         .get("fields")
@@ -997,6 +982,38 @@ fn compile_multi_search(
     Ok(format!("({})", parts.join(" OR ")))
 }
 
+/// The table a relation points at. The schema gives every relation's target a table; a
+/// relation whose target is not one is refused rather than followed.
+fn relation_target(rel: &PgRelationDescriptor) -> Result<&'static PgTableDescriptor, DbError> {
+    target_table_of(rel).ok_or_else(|| {
+        DbError::BadData(format!(
+            "Unknown target table '{}' for relation '{}'.",
+            rel.target_table, rel.property_name
+        ))
+    })
+}
+
+/// The column of a many-to-one relation holding the related row's id (the schema gives every
+/// one a join column).
+fn m2o_join_column(rel: &PgRelationDescriptor) -> Result<&'static str, DbError> {
+    rel.join_column.ok_or_else(|| {
+        DbError::BadData(format!(
+            "Many-to-One relation '{}' has no join column.",
+            rel.property_name
+        ))
+    })
+}
+
+/// The join table of a many-to-many relation (the schema gives every one a join table).
+fn m2m_join_table(rel: &PgRelationDescriptor) -> Result<&'static str, DbError> {
+    rel.join_table.ok_or_else(|| {
+        DbError::BadData(format!(
+            "Many-to-Many relation '{}' has no join table.",
+            rel.property_name
+        ))
+    })
+}
+
 fn compile_relation_filter(
     table: &PgTableDescriptor,
     alias: &str,
@@ -1006,12 +1023,7 @@ fn compile_relation_filter(
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
     if rel.relation_type == "many-to-one" {
-        let fk = rel.join_column.ok_or_else(|| {
-            DbError::BadData(format!(
-                "Many-to-One relation '{}' has no join column.",
-                rel.property_name
-            ))
-        })?;
+        let fk = m2o_join_column(rel)?;
         let fk_col = find_column(table, fk).ok_or_else(|| {
             DbError::BadData(format!(
                 "Missing FK column '{fk}' on '{}'.",
@@ -1034,12 +1046,7 @@ fn compile_relation_filter(
                 rel.property_name
             ))
         })?;
-        let target = target_table_of(rel).ok_or_else(|| {
-            DbError::BadData(format!(
-                "Unknown target table '{}' for relation '{}'.",
-                rel.target_table, rel.property_name
-            ))
-        })?;
+        let target = relation_target(rel)?;
         let sub_alias = binder.next_alias("m2o");
         let target_ident = quote_ident(target.table_name)?;
         let qfk = quote_ident(fk)?;
@@ -1065,12 +1072,7 @@ fn compile_relation_filter(
     }
 
     // Many-to-Many (EntityArray) subquery avoiding row-multiplying JOINs!
-    let join_table = rel.join_table.ok_or_else(|| {
-        DbError::BadData(format!(
-            "Many-to-Many relation '{}' has no join table.",
-            rel.property_name
-        ))
-    })?;
+    let join_table = m2m_join_table(rel)?;
     let (src_fk, dst_fk) = join_table_columns(table, rel);
     let q_jt = quote_ident(join_table)?;
     let q_src = quote_ident(&src_fk)?;
@@ -1217,12 +1219,7 @@ fn compile_relation_filter(
             }
 
             // Nested target table predicate via EXISTS (JOIN target)
-            let target = target_table_of(rel).ok_or_else(|| {
-                DbError::BadData(format!(
-                    "Unknown target table '{}' for relation '{}'.",
-                    rel.target_table, rel.property_name
-                ))
-            })?;
+            let target = relation_target(rel)?;
             let sub_jt = binder.next_alias("m2m");
             let sub_t = binder.next_alias("tgt");
             let q_target = quote_ident(target.table_name)?;
@@ -1406,9 +1403,7 @@ fn compile_linked_to(
             ));
         } else if let Some(rel) = find_relation(table, rel_name) {
             if rel.relation_type == "many-to-many" {
-                let jt = rel.join_table.ok_or_else(|| {
-                    DbError::BadData(format!("Relation '{rel_name}' has no join table."))
-                })?;
+                let jt = m2m_join_table(rel)?;
                 let (src_fk, dst_fk) = join_table_columns(table, rel);
                 let q_jt = quote_ident(jt)?;
                 let q_src = quote_ident(&src_fk)?;
@@ -1418,8 +1413,8 @@ fn compile_linked_to(
                 branches.push(format!(
                     "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = ANY({p}::uuid[]))"
                 ));
-            } else if let Some(fk) = rel.join_column {
-                let q_fk = quote_ident(fk)?;
+            } else {
+                let q_fk = quote_ident(m2o_join_column(rel)?)?;
                 let p = binder.push(SqlParam::UuidArray(ids));
                 branches.push(format!("{alias}.{q_fk} = ANY({p}::uuid[])"));
             }
@@ -2300,11 +2295,8 @@ pub fn compile_paged_find(
     let p_limit = binder.push(SqlParam::I64(i64::from(limit)));
     let p_offset = binder.push(SqlParam::I64(i64::try_from(skip).unwrap_or(i64::MAX)));
 
-    let order_clause = if order_by_sql.is_empty() {
-        String::new()
-    } else {
-        format!(" ORDER BY {order_by_sql}")
-    };
+    // Never empty: the sort always ends on `_id`.
+    let order_clause = format!(" ORDER BY {order_by_sql}");
 
     let sql = if strategy == FindStrategy::SinglePrimaryKeyLookup {
         format!(
@@ -2481,16 +2473,10 @@ pub fn compile_update(
         sets.push(format!("{qcol} = {p}"));
     }
 
-    if find_column(table, "updatedAt").is_some() {
-        sets.push(format!("\"updatedAt\" = {MONOTONIC_UPDATED_AT_SQL}"));
-    }
-    if find_column(table, "version").is_some() {
-        sets.push("\"version\" = COALESCE(\"version\", 1) + 1".to_string());
-    }
-
-    if sets.is_empty() {
-        return Err(DbError::BadData("No columns to update.".to_string()));
-    }
+    // Every table holds `updatedAt` and `version` (BaseModel): an update moves both on, as
+    // TypeORM's @UpdateDateColumn and @VersionColumn do, so it always sets something.
+    sets.push(format!("\"updatedAt\" = {MONOTONIC_UPDATED_AT_SQL}"));
+    sets.push("\"version\" = COALESCE(\"version\", 1) + 1".to_string());
 
     let where_sql = compile_branches_where(table, "t0", branches, props, false, &mut binder)?;
     let sql = format!(
@@ -3034,30 +3020,19 @@ mod tests {
         assert!(r_none.matches_nothing);
 
         // Insert / Update / Delete / M2M batch read
-        let ins = compile_insert(
-            incident,
-            json!({"_id": U1, "projectId": U2, "title": "Outage"})
-                .as_object()
-                .ok_or("obj")?,
-        )?;
+        let row = json!({"_id": U1, "projectId": U2, "title": "Outage"});
+        let ins = compile_insert(incident, row.as_object().ok_or("obj")?)?;
         assert!(ins.sql.starts_with("INSERT INTO \"Incident\""));
-        let upd = compile_update(
-            incident,
-            &[branch(json!({"_id": U1}))],
-            json!({"title": "Resolved"}).as_object().ok_or("obj")?,
-            &props,
-        )?;
+        let patch = json!({"title": "Resolved"});
+        let by_id = [branch(json!({"_id": U1}))];
+        let upd = compile_update(incident, &by_id, patch.as_object().ok_or("obj")?, &props)?;
         assert!(upd.sql.contains("clock_timestamp()"));
         let del_soft = compile_delete(incident, &[branch(json!({"_id": U1}))], false, &props)?;
         assert!(del_soft.sql.contains("SET \"deletedAt\" = NOW()"));
         let del_hard = compile_delete(incident, &[branch(json!({"_id": U1}))], true, &props)?;
         assert!(del_hard.sql.starts_with("DELETE FROM \"Incident\""));
-        let m2m_read = compile_m2m_batch_read(
-            "IncidentLabel",
-            "incidentId",
-            "labelId",
-            &[validate_uuid(U1)?],
-        )?;
+        let ids = [validate_uuid(U1)?];
+        let m2m_read = compile_m2m_batch_read("IncidentLabel", "incidentId", "labelId", &ids)?;
         assert!(m2m_read.sql.contains("IncidentLabel"));
 
         Ok(())
@@ -3540,6 +3515,404 @@ mod tests {
         assert_eq!(value_to_plain_string(&json!(42))?, "42");
         assert!(value_to_plain_string(&json!([1])).is_err());
 
+        Ok(())
+    }
+
+    fn where_sql(
+        table: &PgTableDescriptor,
+        query: Value,
+        props: &InteractionProps,
+    ) -> Result<String, DbError> {
+        let mut b = ParamBinder::new();
+        compile_branches_where(table, "t0", &[branch(query)], props, false, &mut b)
+    }
+
+    fn bad<T>(message: &str) -> Result<T, DbError> {
+        Err(DbError::BadData(message.to_string()))
+    }
+
+    /// What the compiler counts on the schema for, and so does not check again: every table
+    /// holds BaseModel's columns, every relation points at a table, and every relation is a
+    /// many-to-many with a join table or a many-to-one with its join column.
+    #[test]
+    fn every_table_holds_what_the_compiler_counts_on() -> Result<(), Box<dyn std::error::Error>> {
+        for table in ou_schema_ir::pg_tables() {
+            for column in ["_id", "createdAt", "updatedAt", "deletedAt", "version"] {
+                assert!(find_column(table, column).is_some(), "{}", table.table_name);
+            }
+            for rel in table.relations() {
+                relation_target(rel)?;
+                if rel.relation_type == "many-to-many" {
+                    m2m_join_table(rel)?;
+                } else {
+                    assert_eq!(rel.relation_type, "many-to-one");
+                    assert!(find_column(table, m2o_join_column(rel)?).is_some());
+                }
+            }
+        }
+        // Every movable list holds the column it is ordered by.
+        for spec in crate::metadata::LIST_ORDER_SPECS {
+            let table = find_pg_table(spec.table_name).ok_or(spec.table_name)?;
+            assert!(
+                find_column(table, spec.column).is_some(),
+                "{}",
+                spec.table_name
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_relation_the_schema_cannot_hold_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let props = InteractionProps::root();
+        let ghost = |relation_type, target_table, join_column, join_table| PgRelationDescriptor {
+            property_name: "ghost",
+            relation_type,
+            target_table,
+            join_column,
+            join_table,
+            nullable: true,
+            on_delete: None,
+        };
+        let filter = |rel: &PgRelationDescriptor, val: Value| {
+            compile_relation_filter(incident, "t0", rel, &val, &props, &mut ParamBinder::new())
+        };
+        let (m2o, m2m) = ("many-to-one", "many-to-many");
+        assert_eq!(
+            filter(&ghost(m2o, "Project", None, None), json!(U1)),
+            bad("Many-to-One relation 'ghost' has no join column.")
+        );
+        assert_eq!(
+            filter(&ghost(m2o, "Project", Some("ghostId"), None), json!(U1)),
+            bad("Missing FK column 'ghostId' on 'Incident'.")
+        );
+        let nowhere = "Unknown target table 'Nowhere' for relation 'ghost'.";
+        let nested = json!({"name": "x"});
+        assert_eq!(
+            filter(
+                &ghost(m2o, "Nowhere", Some("projectId"), None),
+                nested.clone()
+            ),
+            bad(nowhere)
+        );
+        assert_eq!(
+            filter(&ghost(m2m, "Label", None, None), json!(null)),
+            bad("Many-to-Many relation 'ghost' has no join table.")
+        );
+        assert_eq!(
+            filter(&ghost(m2m, "Nowhere", None, Some("IncidentLabel")), nested),
+            bad(nowhere)
+        );
+        // A real relation given neither an id nor a filter of its own.
+        assert_eq!(
+            where_sql(incident, json!({"project": 5}), &props),
+            bad("Invalid filter on relation 'project'.")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn retired_relation_sorts_and_nested_selects() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        // A relation sort whose every key is retired sorts by nothing of it.
+        let retired = json!({"project": {"deletedByUserId": 1}});
+        let sort = sanitize_retired_sort(incident, retired.as_object().ok_or("sort")?);
+        assert!(sort.is_empty());
+        // A relation sorted by a direction, not by its columns, is kept, and refused later.
+        let flat = json!({"project": 1});
+        let sort = sanitize_retired_sort(incident, flat.as_object().ok_or("sort")?);
+        assert_eq!(Value::Object(sort.clone()), flat);
+        assert_eq!(
+            compile_sort(incident, "t0", Some(&sort)),
+            bad("Unknown sort column 'project' on 'Incident'.")
+        );
+        // Sorted by `_id` already: no second `_id` after it.
+        let by_id = json!({"_id": -1});
+        let (items, sql) = compile_sort(incident, "t0", by_id.as_object())?;
+        assert_eq!(items.len(), 1);
+        assert_eq!(sql, "t0.\"_id\" DESC");
+
+        // A many-to-many relation selected through a many-to-one: no join column to read.
+        let timeline = find_pg_table("IncidentStateTimeline").ok_or("timeline")?;
+        let select = json!({"incident": {"title": true, "monitors": true}});
+        let plan = sanitize_select(timeline, select.as_object())?;
+        let incident_rel = plan.m2o_relations.first().ok_or("incident")?;
+        assert_eq!(incident_rel.target_columns, ["_id", "title"]);
+        assert_eq!(
+            plan.select_map.get("incident"),
+            Some(&json!({"_id": true, "title": true, "monitors": {"_id": true}}))
+        );
+        assert!(plan.scalar_columns.contains(&"incidentId".to_string()));
+        Ok(())
+    }
+
+    #[test]
+    fn composite_filters_named_by_their_keys() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let mut props = InteractionProps::for_user(U1, Some(U2));
+        props.user_team_ids = vec![U3.to_string()];
+
+        // At the top of a query, each key is its filter.
+        let owned = where_sql(incident, json!({"owners": {"me": true}}), &props)?;
+        assert!(owned.contains("FROM \"IncidentOwnerUser\""));
+        let linked = json!({"linkedTo": {"relations": {"monitors": [U1]}}});
+        assert!(where_sql(incident, linked, &props)?.contains("FROM \"IncidentMonitor\""));
+        let groups = json!({"filterGroups": {"groups": [{"title": "x"}]}});
+        assert!(where_sql(incident, groups, &props)?.contains("t0.\"title\" = $"));
+
+        // Inside a group, none of them.
+        let nested = |inner: Value| json!({"g": {"_type": "FilterGroups", "groups": [inner]}});
+        assert_eq!(
+            where_sql(incident, nested(json!({"owners": {"me": true}})), &props),
+            bad("owners filter is only permitted at the top level.")
+        );
+        assert_eq!(
+            where_sql(
+                incident,
+                nested(json!({"linkedTo": {"relations": {}}})),
+                &props
+            ),
+            bad("linkedTo filter is only permitted at the top level.")
+        );
+        assert_eq!(
+            where_sql(
+                incident,
+                nested(json!({"filterGroups": {"groups": []}})),
+                &props
+            ),
+            bad("filterGroups cannot be nested.")
+        );
+
+        // Each refuses what is not its shape.
+        assert_eq!(
+            where_sql(incident, json!({"owners": "me"}), &props),
+            bad("OwnedBy filter must be an object.")
+        );
+        assert_eq!(
+            where_sql(incident, json!({"linkedTo": 5}), &props),
+            bad("LinkedTo filter must be an object.")
+        );
+        assert_eq!(
+            where_sql(incident, json!({"linkedTo": {"match": "AnyOf"}}), &props),
+            bad("LinkedTo requires a 'relations' object.")
+        );
+        assert_eq!(
+            where_sql(
+                incident,
+                json!({"linkedTo": {"relations": {"monitors": U1}}}),
+                &props
+            ),
+            bad("LinkedTo.relations.monitors must be an array of UUIDs.")
+        );
+        assert_eq!(
+            where_sql(incident, json!({"filterGroups": 5}), &props),
+            bad("FilterGroups must be an object.")
+        );
+        assert_eq!(
+            where_sql(
+                incident,
+                json!({"filterGroups": {"match": "AnyOf"}}),
+                &props
+            ),
+            bad("FilterGroups requires a 'groups' array.")
+        );
+        assert_eq!(
+            where_sql(incident, json!({"filterGroups": {"groups": [5]}}), &props),
+            bad("Each group in FilterGroups must be an object.")
+        );
+        let search = json!({"s": {"_type": "MultiSearch", "value": "x"}});
+        assert_eq!(
+            where_sql(incident, search, &props),
+            bad("MultiSearch requires a 'fields' array.")
+        );
+
+        // No groups: none of nothing holds for every row.
+        let none_of = json!({"filterGroups": {"match": "NoneOf", "groups": []}});
+        assert_eq!(
+            where_sql(incident, none_of, &props)?,
+            "t0.\"deletedAt\" IS NULL AND TRUE"
+        );
+        // Linked to no ids: any of nothing holds for no row.
+        let no_ids = json!({"linkedTo": {"relations": {"monitors": []}}});
+        assert_eq!(
+            where_sql(incident, no_ids, &props)?,
+            "t0.\"deletedAt\" IS NULL AND FALSE"
+        );
+        // A many-to-one relation is linked through its column.
+        let project = json!({"linkedTo": {"relations": {"project": [U2]}}});
+        assert!(where_sql(incident, project, &props)?.contains("t0.\"projectId\" = ANY($"));
+
+        // Me and my teams, named twice or without a user, are each asked for once.
+        let mut b = ParamBinder::new();
+        let twice = json!({"me": true, "userIds": [U1], "myTeams": true, "teamIds": [U3]});
+        compile_owned_by(incident, "t0", &twice, &props, &mut b)?;
+        let params = b.into_params();
+        assert_eq!(params[0], SqlParam::UuidArray(vec![validate_uuid(U1)?]));
+        assert_eq!(params[1], SqlParam::UuidArray(vec![validate_uuid(U3)?]));
+        let me = json!({"owners": {"me": true}});
+        let anonymous = InteractionProps::root();
+        assert_eq!(
+            where_sql(incident, me, &anonymous)?,
+            "t0.\"deletedAt\" IS NULL AND FALSE"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn jsonb_and_scalar_operators_refuse_what_is_not_their_shape(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let props = InteractionProps::root();
+        let json_key = |op: Value| json!({"customFields": {"tier": op}});
+
+        // A json column: an operator on the whole column, and a value that is not an object.
+        let is_null = json!({"customFields": {"_type": "IsNull"}});
+        assert_eq!(
+            where_sql(incident, is_null, &props)?,
+            "t0.\"deletedAt\" IS NULL AND t0.\"customFields\" IS NULL"
+        );
+        let mut b = ParamBinder::new();
+        let whole = json!({"customFields": "gold"});
+        let sql = compile_branches_where(incident, "t0", &[branch(whole)], &props, false, &mut b)?;
+        assert_eq!(sql, "t0.\"deletedAt\" IS NULL AND t0.\"customFields\" = $1");
+        assert_eq!(b.into_params(), vec![SqlParam::Json(json!("gold"))]);
+
+        // A json key.
+        let start_only = json!({"_type": "InBetween", "startValue": 1});
+        assert_eq!(
+            where_sql(incident, json_key(start_only), &props),
+            bad("InBetween requires endValue.")
+        );
+        let end_only = json!({"_type": "InBetween", "endValue": 1});
+        assert_eq!(
+            where_sql(incident, json_key(end_only), &props),
+            bad("InBetween requires startValue.")
+        );
+        let odd_end = json!({"_type": "InBetween", "startValue": 1, "endValue": [2]});
+        let scalar_only = "Expected a scalar text, number, or boolean value.";
+        assert_eq!(
+            where_sql(incident, json_key(odd_end), &props),
+            bad(scalar_only)
+        );
+        let includes = json!({"_type": "Includes", "value": "gold"});
+        assert_eq!(
+            where_sql(incident, json_key(includes), &props),
+            bad("Includes operator requires an array.")
+        );
+        // An operator a json key has no meaning for, an unknown one, and an object.
+        for op in [
+            json!({"_type": "OnWatchlist", "value": U1}),
+            json!({"_type": "NoSuchOperator"}),
+            json!({"plain": "object"}),
+        ] {
+            assert_eq!(where_sql(incident, json_key(op), &props), bad(scalar_only));
+        }
+
+        // A scalar column.
+        let column = |op: Value| json!({"title": op});
+        for (op, message) in [
+            ("Includes", "Includes requires an array value."),
+            ("IncludesAll", "IncludesAll requires an array value."),
+            (
+                "IncludesAnyOfGroups",
+                "IncludesAnyOfGroups requires an array of arrays.",
+            ),
+            (
+                "OnWatchlist",
+                "OnWatchlist requires a watchlist UUID string.",
+            ),
+        ] {
+            let filter = column(json!({"_type": op, "value": 5}));
+            assert_eq!(where_sql(incident, filter, &props), bad(message));
+        }
+        let not_a_group = column(json!({"_type": "IncludesAnyOfGroups", "value": [5]}));
+        assert_eq!(
+            where_sql(incident, not_a_group, &props),
+            bad("Each group in IncludesAnyOfGroups must be an array.")
+        );
+        for op in [
+            json!({"_type": "NoSuchOperator"}),
+            json!({"plain": "object"}),
+        ] {
+            assert_eq!(where_sql(incident, column(op), &props), bad(scalar_only));
+        }
+        // A many-to-one relation that is null is its column that is null.
+        assert_eq!(
+            where_sql(incident, json!({"project": null}), &props)?,
+            "t0.\"deletedAt\" IS NULL AND t0.\"projectId\" IS NULL"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn values_are_bound_as_their_column_reads_them() -> Result<(), Box<dyn std::error::Error>> {
+        let column_of = |sql_type: &str| {
+            ou_schema_ir::pg_tables()
+                .iter()
+                .flat_map(|t| t.columns())
+                .find(|c| c.sql_type == sql_type)
+        };
+        let decimal = column_of("decimal").ok_or("decimal")?;
+        let integer = column_of("integer").ok_or("integer")?;
+        let jsonb = column_of("jsonb").ok_or("jsonb")?;
+        let mut b = ParamBinder::new();
+        assert_eq!(bind_column_value(decimal, &json!(2.5), &mut b)?, "$1");
+        assert_eq!(bind_column_value(jsonb, &json!({"a": [1]}), &mut b)?, "$2");
+        assert_eq!(bind_column_value(integer, &json!(null), &mut b)?, "$3");
+        let wrapped_null = json!({"_type": "PositiveNumber", "value": null});
+        assert_eq!(bind_column_value(decimal, &wrapped_null, &mut b)?, "$4");
+        assert_eq!(
+            b.into_params(),
+            vec![
+                SqlParam::F64(2.5),
+                SqlParam::Json(json!({"a": [1]})),
+                SqlParam::Null,
+                SqlParam::Null
+            ]
+        );
+        let mut b = ParamBinder::new();
+        let refused = |name: &str, kind: &str| {
+            bad::<String>(&format!("Invalid {kind} value for column '{name}'."))
+        };
+        assert_eq!(
+            bind_column_value(integer, &json!(true), &mut b),
+            refused(integer.name, "integer")
+        );
+        assert_eq!(
+            bind_column_value(decimal, &json!(true), &mut b),
+            refused(decimal.name, "numeric")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn plans_for_lookups_counts_and_updates() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let props = InteractionProps::root();
+        // An `_id` that is neither an id nor an EqualTo of one pins no row.
+        assert_eq!(single_pk_lookup_id(&[branch(json!({"_id": 5}))]), None);
+        let is_null = json!({"_id": {"_type": "IsNull"}});
+        assert_eq!(single_pk_lookup_id(&[branch(is_null)]), None);
+        // A count grouped by a column the table does not hold.
+        assert_eq!(
+            compile_count_by_group(
+                incident,
+                &[branch(json!({}))],
+                &["nope".to_string()],
+                &props,
+                false
+            ),
+            bad("Unknown groupBy column 'nope' on 'Incident'.")
+        );
+        // An update of nothing still moves `updatedAt` and `version` on.
+        let update = compile_update(incident, &[branch(json!({"_id": U1}))], &Map::new(), &props)?;
+        assert!(update
+            .sql
+            .starts_with("UPDATE \"Incident\" t0 SET \"updatedAt\" = "));
+        assert!(update
+            .sql
+            .contains("\"version\" = COALESCE(\"version\", 1) + 1 WHERE"));
         Ok(())
     }
 }
