@@ -35,6 +35,7 @@ use crate::escalation::{
     StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
     UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
+use crate::incidents_api::TableAccess;
 use crate::page_links::{decode_signed_claims, is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
 use crate::schedule_math::{
     ScheduleLayersSaveUtil, ScheduleResolution, SimulationCaps, UserOverrideRecord,
@@ -422,6 +423,43 @@ struct SaveLayersRequest {
     layers: Vec<StoredScheduleLayer>,
 }
 
+/// `OnCallDutyPolicySchedule` read permissions.
+const ONCALL_SCHEDULE_READ: TableAccess = TableAccess {
+    records: "on-call schedules",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("Viewer", "Viewer"),
+        ("OnCallAdmin", "On-Call Admin"),
+        ("OnCallMember", "On-Call Member"),
+        ("OnCallViewer", "On-Call Viewer"),
+        (
+            "ReadProjectOnCallDutyPolicySchedule",
+            "Read On-Call Schedule",
+        ),
+    ],
+};
+
+/// `OnCallDutyPolicyScheduleLayer` read permissions, which its people
+/// (`OnCallDutyPolicyScheduleLayerUser`) share.
+const ONCALL_SCHEDULE_LAYER_READ: TableAccess = TableAccess {
+    records: "on-call schedule layers",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("Viewer", "Viewer"),
+        ("OnCallAdmin", "On-Call Admin"),
+        ("OnCallMember", "On-Call Member"),
+        ("OnCallViewer", "On-Call Viewer"),
+        (
+            "ReadOnCallDutyPolicyScheduleLayer",
+            "Read On-Call Schedule Layer",
+        ),
+    ],
+};
+
 /// `ScheduleLayersSave.CONFLICT_MESSAGE`: the layers changed after the caller read them.
 const LAYERS_CONFLICT: &str = "Someone else changed the layers of this schedule after you opened it, so your changes were not saved. Reload to see their changes, then make yours again.";
 
@@ -433,6 +471,10 @@ async fn get_schedule_layers(
     let props = resolve_auth(&state, &headers).await?;
     let project_id = assert_authenticated_project_principal(&props)?;
     let sched_id = parse_uuid(&id, "Invalid schedule ID.")?;
+    // `ScheduleLayersSave.read`: the schedule, its layers and their people are read with the
+    // caller's props.
+    ONCALL_SCHEDULE_READ.assert_held(&props, &project_id, "read")?;
+    ONCALL_SCHEDULE_LAYER_READ.assert_held(&props, &project_id, "read")?;
     let sched = state
         .oncall_store
         .get_schedule(&sched_id)
@@ -489,9 +531,31 @@ async fn save_schedule_layers(
         ));
     }
 
+    // `ScheduleLayersSaveUtil.plan`: a save names layers the schedule has, and changes their
+    // order and who takes turns in them - never what a layer is (its name, rotation, hours
+    // or holiday calendar), which only the layer's own edit changes.
+    let mut layers = Vec::with_capacity(body.layers.len());
+    for mut layer in body.layers {
+        let layer_id = layer.id.trim().to_lowercase();
+        let stored = existing
+            .layers
+            .iter()
+            .find(|stored| stored.id.eq_ignore_ascii_case(&layer_id))
+            .ok_or_else(|| {
+                DomainError::BadData(format!(
+                    "{layer_id} is not a layer of this schedule. Read its layers again and save your changes to them."
+                ))
+            })?;
+        layer.id = stored.id.clone();
+        layer.name = stored.name.clone();
+        layer.config = stored.config.clone();
+        layer.holiday_calendar_id = stored.holiday_calendar_id.clone();
+        layers.push(layer);
+    }
+
     let updated_state = state
         .oncall_store
-        .compare_and_save_schedule_layers(&existing.id, &based_on_version, body.layers)
+        .compare_and_save_schedule_layers(&existing.id, &based_on_version, layers)
         .await?;
     let new_version = ScheduleLayersSaveUtil::get_version(&updated_state);
 
@@ -1154,6 +1218,38 @@ struct ScheduleTimelineQuery {
     policy_id: Option<String>,
 }
 
+/// How far back the timeline reads (`TIMELINE_MAX_PAST_DAYS`).
+const TIMELINE_MAX_PAST_DAYS: i64 = 180;
+/// How far ahead the timeline reads (`TIMELINE_MAX_FUTURE_DAYS`).
+const TIMELINE_MAX_FUTURE_DAYS: i64 = 365;
+/// The widest window the timeline serves (`TIMELINE_MAX_SPAN_DAYS`).
+const TIMELINE_MAX_SPAN_DAYS: i64 = 45;
+
+/// The window the timeline serves for the one asked (`ScheduleTimelineUtil.clampWindow`): one
+/// too wide or too far away is pulled back in rather than refused - at most 45 days, from 180
+/// days back to 365 ahead - and one wholly outside that range is the one day at its edge.
+fn clamp_timeline_window(
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> (DateTime<Utc>, DateTime<Utc>) {
+    let span_cap = from
+        .checked_add_signed(Duration::days(TIMELINE_MAX_SPAN_DAYS))
+        .unwrap_or(DateTime::<Utc>::MAX_UTC);
+    let to = to.min(span_cap);
+    let addressable_from = now - Duration::days(TIMELINE_MAX_PAST_DAYS);
+    let addressable_to = now + Duration::days(TIMELINE_MAX_FUTURE_DAYS);
+    let clamped_from = from.max(addressable_from);
+    let clamped_to = to.min(addressable_to);
+    if clamped_to > clamped_from {
+        (clamped_from, clamped_to)
+    } else if to <= addressable_from {
+        (addressable_from, addressable_from + Duration::days(1))
+    } else {
+        (addressable_to - Duration::days(1), addressable_to)
+    }
+}
+
 async fn get_schedule_timeline(
     State(state): State<Arc<IncidentsDomainState>>,
     Query(q): Query<ScheduleTimelineQuery>,
@@ -1161,12 +1257,20 @@ async fn get_schedule_timeline(
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
+    // The rosters are layer-user data: reading them takes what reading those takes.
+    if !ONCALL_SCHEDULE_LAYER_READ.is_held(&props, &project_id) {
+        return Err(DomainError::NotAuthorized(
+            "You do not have permission to read this project's on-call schedule layers."
+                .to_string(),
+        ));
+    }
     let sched_id = parse_uuid(&q.schedule_id, "Invalid schedule ID.")?;
     if q.ends_at <= q.starts_at {
         return Err(DomainError::BadData(
             "endsAt must be after startsAt.".to_string(),
         ));
     }
+    let (from, to) = clamp_timeline_window(q.starts_at, q.ends_at, state.clock.now());
 
     let sched = state
         .oncall_store
@@ -1188,13 +1292,15 @@ async fn get_schedule_timeline(
         &layers,
         &overrides,
         q.policy_id.as_deref(),
-        q.starts_at,
-        q.ends_at,
+        from,
+        to,
         SimulationCaps::default(),
     );
 
     Ok(json_no_cache(&json!({
         "scheduleId": sched.id,
+        "from": from,
+        "to": to,
         "events": resolved.events,
         "truncated": resolved.truncated,
     })))

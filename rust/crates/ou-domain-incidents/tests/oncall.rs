@@ -3886,3 +3886,186 @@ async fn a_server_on_a_shipped_secret_takes_no_page_token() -> TestResult {
     ));
     Ok(())
 }
+
+/// The schedule reads take what reading a schedule's layers and their people takes: a member
+/// who may read incidents but nothing on-call reads neither the layers nor the timeline
+/// (`ScheduleLayersSave.read` with the caller's props, `assertCanReadTable`).
+#[tokio::test]
+async fn reading_a_schedule_s_layers_takes_the_permission_to_read_them() -> TestResult {
+    let w = world().await?;
+    w.schedule(&[MEMBER]).await?;
+    let (status, body) = w
+        .get(
+            &format!("/on-call-duty-policy-schedule/{SCHEDULE}/layers"),
+            Who::Responder,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        message_of(&body),
+        "You do not have permission to read on-call schedules. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, On-Call Admin, On-Call Member, On-Call Viewer, Read On-Call Schedule."
+    );
+    let timeline = format!(
+        "/on-call-schedule-timeline?scheduleId={SCHEDULE}&startsAt=2026-06-01T00:00:00Z&endsAt=2026-06-02T00:00:00Z"
+    );
+    let (status, body) = w.get(&timeline, Who::Responder).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        message_of(&body),
+        "You do not have permission to read this project's on-call schedule layers."
+    );
+    for who in [Who::Viewer, Who::OnCallAdmin] {
+        assert_eq!(
+            w.get(
+                &format!("/on-call-duty-policy-schedule/{SCHEDULE}/layers"),
+                who
+            )
+            .await?
+            .0,
+            StatusCode::OK
+        );
+        assert_eq!(w.get(&timeline, who).await?.0, StatusCode::OK);
+    }
+    Ok(())
+}
+
+/// The timeline serves the window `ScheduleTimelineUtil.clampWindow` serves: at most 45 days,
+/// from 180 days back to 365 ahead, and the one day at the edge for a window wholly outside;
+/// a window at the end of time is read, not walked to its end.
+#[tokio::test]
+async fn the_timeline_serves_a_window_it_can_read() -> TestResult {
+    let w = world().await?;
+    w.schedule(&[MEMBER]).await?;
+    let at = |time: DateTime<Utc>| time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let served = |from: &str, to: &str| {
+        let w = &w;
+        let uri =
+            format!("/on-call-schedule-timeline?scheduleId={SCHEDULE}&startsAt={from}&endsAt={to}");
+        async move {
+            let (status, body) = w.get(&uri, Who::Member).await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            Ok::<_, Box<dyn std::error::Error>>((body["from"].clone(), body["to"].clone()))
+        }
+    };
+    let day = |days: i64| t0() + Duration::days(days);
+
+    assert_eq!(
+        served(&at(day(0)), &at(day(60))).await?,
+        (json!(day(0)), json!(day(45)))
+    );
+    assert_eq!(
+        served(&at(day(-400)), &at(day(-300))).await?,
+        (json!(day(-180)), json!(day(-179)))
+    );
+    assert_eq!(
+        served(&at(day(1000)), &at(day(1001))).await?,
+        (json!(day(364)), json!(day(365)))
+    );
+    assert_eq!(
+        served(&at(day(-200)), &at(day(-170))).await?,
+        (json!(day(-180)), json!(day(-170)))
+    );
+    // The last days chrono holds: served as the far edge, and nothing panics.
+    assert_eq!(
+        served("%2B262142-12-30T00:00:00Z", "%2B262142-12-31T00:00:00Z").await?,
+        (json!(day(364)), json!(day(365)))
+    );
+    Ok(())
+}
+
+/// A save of a schedule's layers changes their order and who takes turns in them, as Node's
+/// does - never what a layer is: a layer the schedule does not have is refused, and the
+/// rotation, hours and holiday calendar sent with one are not what is kept.
+#[tokio::test]
+async fn saving_layers_keeps_what_each_layer_is() -> TestResult {
+    let w = world().await?;
+    let schedule = w.schedule(&[ADMIN, MEMBER]).await?;
+    let version = ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&schedule));
+    let uri = format!("/on-call-duty-policy-schedule/{SCHEDULE}/save-layers");
+
+    let mut unknown = schedule.layers.clone();
+    unknown[0].id = MISSING.to_uppercase();
+    let (status, body) = w
+        .post(
+            &uri,
+            Who::Member,
+            json!({ "basedOnVersion": version, "layers": unknown }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        format!("{MISSING} is not a layer of this schedule. Read its layers again and save your changes to them.")
+    );
+
+    let mut changed = schedule.layers.clone();
+    changed[0].id = LAYER.to_uppercase();
+    changed[0].name = "Renamed".to_string();
+    changed[0].config.rotation = RotationInterval::new(RotationUnit::Year, 300_000);
+    changed[0].holiday_calendar_id = Some(CALENDAR.to_string());
+    changed[0].layer_users.reverse();
+    let (status, body) = w
+        .post(
+            &uri,
+            Who::Member,
+            json!({ "basedOnVersion": version, "layers": changed }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = w.store.get_schedule(SCHEDULE).await?.ok_or("no schedule")?;
+    let layer = saved.layers.first().ok_or("no layer")?;
+    assert_eq!(
+        (
+            layer.id.as_str(),
+            layer.name.as_str(),
+            &layer.config,
+            &layer.holiday_calendar_id
+        ),
+        (LAYER, "Layer", &schedule.layers[0].config, &None)
+    );
+    assert_eq!(layer.layer_users, changed[0].layer_users);
+    Ok(())
+}
+
+/// A layer reads only a holiday calendar of its schedule's own project: another project's
+/// holidays are not its to keep, nor to show.
+#[tokio::test]
+async fn a_layer_keeps_no_holidays_of_another_project() -> TestResult {
+    let w = world().await?;
+    w.calendar(None).await?;
+    let mut calendar = w
+        .store
+        .get_holiday_calendar(CALENDAR)
+        .await?
+        .ok_or("no calendar")?;
+    calendar.project_id = OTHER_PROJ.to_string();
+    calendar.holidays = vec![HolidayDates {
+        name: Some("Their day off".to_string()),
+        starts_at: t0() + Duration::hours(5),
+        ends_at: t0() + Duration::hours(7),
+    }];
+    w.store.upsert_holiday_calendar(calendar).await?;
+    let mut schedule = w.schedule(&[MEMBER]).await?;
+    schedule.layers[0].holiday_calendar_id = Some(CALENDAR.to_string());
+    w.store.upsert_schedule(schedule).await?;
+
+    let (status, body) = w
+        .get(
+            &format!(
+                "/on-call-schedule-timeline?scheduleId={SCHEDULE}&startsAt={}&endsAt={}",
+                t0().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                (t0() + Duration::hours(12)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            ),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let shifts: Vec<(Value, Value)> = body["events"]
+        .as_array()
+        .ok_or("no events")?
+        .iter()
+        .map(|e| (e["startsAt"].clone(), e["endsAt"].clone()))
+        .collect();
+    assert_eq!(shifts, [(json!(t0()), json!(t0() + Duration::hours(12)))]);
+    Ok(())
+}
