@@ -514,59 +514,53 @@ pub fn settled_request_step_end(now: DateTime<Utc>) -> DateTime<Utc> {
     floor_to_request_step(now - Duration::minutes(SLO_REQUEST_SETTLE_MINUTES))
 }
 
-/// Plans 5-minute `SloHistory` forward + restatement + 6-hour backfill counting windows.
+/// Plans 5-minute `SloHistory` forward + restatement + 6-hour backfill
+/// counting windows, as `planRequestCounting` does: counting starts over
+/// when it is not the same counting as before (`is_same_counting` false),
+/// when nothing was counted, when the saved range is inverted, when its end
+/// is ahead of the newest settled step (a clock that went back) or more
+/// than a chunk behind it. A restart counts the last chunk, never starting
+/// past the settled end; otherwise the steps that settled since are counted,
+/// with the last few restated, never before the first counted step.
 pub fn plan_request_counting(
     now: DateTime<Utc>,
     window_start: DateTime<Utc>,
     first_accumulated_start: Option<DateTime<Utc>>,
     last_accumulated_end: Option<DateTime<Utc>>,
+    is_same_counting: bool,
 ) -> RequestCountingPlan {
     let settled_end = settled_request_step_end(now);
     let chunk = Duration::minutes(SLO_REQUEST_COUNT_CHUNK_MINUTES);
-    let step = Duration::minutes(SLO_REQUEST_STEP_MINUTES);
     let restate = Duration::minutes(SLO_REQUEST_RESTATE_STEPS * SLO_REQUEST_STEP_MINUTES);
-    let target_start = floor_to_request_step(window_start);
+    let needed_from = floor_to_request_step(window_start);
 
-    let needs_restart = match (first_accumulated_start, last_accumulated_end) {
-        (Some(_), Some(last_end)) => (settled_end - last_end) > chunk,
-        _ => true,
+    let saved = first_accumulated_start
+        .zip(last_accumulated_end)
+        .filter(|(first, last)| {
+            is_same_counting
+                && first <= last
+                && *last <= settled_end
+                && settled_end - *last <= chunk
+        });
+
+    let (forward, first, last, is_restart) = match saved {
+        None => {
+            let first = needed_from.max(settled_end - chunk).min(settled_end);
+            let forward = (first < settled_end).then_some((first, settled_end));
+            (forward, first, settled_end, true)
+        }
+        Some((first, last)) => {
+            let forward = (last < settled_end).then(|| (first.max(last - restate), settled_end));
+            (forward, first, last.max(settled_end), false)
+        }
     };
-
-    if needs_restart {
-        let forward_start = (settled_end - chunk).max(target_start);
-        let forward = if settled_end > forward_start {
-            Some((forward_start, settled_end))
-        } else {
-            None
-        };
-        let backfill = build_backfill_chunks(forward_start, target_start, chunk);
-        return RequestCountingPlan {
-            forward,
-            backfill,
-            first_accumulated_bucket_start_at: forward_start,
-            last_accumulated_bucket_end_at: settled_end,
-            is_restart: true,
-        };
-    }
-
-    let first_start = first_accumulated_start.unwrap_or(settled_end);
-    let last_end = last_accumulated_end.unwrap_or(settled_end);
-
-    let forward = if settled_end >= last_end + step {
-        let from = (last_end - restate).max(target_start);
-        Some((from, settled_end))
-    } else {
-        None
-    };
-
-    let backfill = build_backfill_chunks(first_start, target_start, chunk);
 
     RequestCountingPlan {
         forward,
-        backfill,
-        first_accumulated_bucket_start_at: first_start,
-        last_accumulated_bucket_end_at: settled_end.max(last_end),
-        is_restart: false,
+        backfill: build_backfill_chunks(first, needed_from, chunk),
+        first_accumulated_bucket_start_at: first,
+        last_accumulated_bucket_end_at: last,
+        is_restart,
     }
 }
 

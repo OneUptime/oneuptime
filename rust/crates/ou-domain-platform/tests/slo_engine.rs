@@ -241,7 +241,7 @@ fn slo_request_sli_counting_plan_and_metric_sli_counter_histogram() -> TestResul
     assert_eq!(settled_request_step_end(now), dt(2026, 3, 2, 12, 0, 0)?);
 
     let win_start = now - Duration::days(2);
-    let initial = plan_request_counting(now, win_start, None, None);
+    let initial = plan_request_counting(now, win_start, None, None, true);
     assert!(initial.is_restart);
     assert_eq!(
         initial.forward,
@@ -256,6 +256,7 @@ fn slo_request_sli_counting_plan_and_metric_sli_counter_histogram() -> TestResul
         win_start,
         Some(initial.first_accumulated_bucket_start_at),
         Some(initial.last_accumulated_bucket_end_at),
+        true,
     );
     assert!(!incremental.is_restart);
     assert_eq!(
@@ -265,10 +266,11 @@ fn slo_request_sli_counting_plan_and_metric_sli_counter_histogram() -> TestResul
 
     // No new step settled yet -> forward is None
     let no_new = plan_request_counting(
-        dt(2026, 3, 2, 12, 11, 0)?,
+        dt(2026, 3, 2, 12, 13, 0)?,
         win_start,
         Some(initial.first_accumulated_bucket_start_at),
         Some(dt(2026, 3, 2, 12, 10, 0)?),
+        true,
     );
     assert!(no_new.forward.is_none());
 
@@ -1327,5 +1329,68 @@ async fn slo_edge_cases_metric_filters_release_options_and_error_paths() -> Test
         StatusCode::UNPROCESSABLE_ENTITY
     );
 
+    Ok(())
+}
+
+/// planRequestCounting starts over when the counting changed, when its
+/// saved range is inverted, or when its cursor is ahead of the settled end
+/// (a clock that went back); a restart never starts past the settled end;
+/// and a tick restates no earlier than the first counted step.
+#[test]
+fn request_counting_is_planned_as_plan_request_counting_does() -> TestResult {
+    let now = dt(2026, 3, 2, 12, 6, 30)?; // settled end 12:00
+    let settled = dt(2026, 3, 2, 12, 0, 0)?;
+    let win_start = now - Duration::days(2);
+
+    let changed = plan_request_counting(
+        now,
+        win_start,
+        Some(dt(2026, 3, 2, 6, 0, 0)?),
+        Some(dt(2026, 3, 2, 11, 55, 0)?),
+        false,
+    );
+    assert!(changed.is_restart);
+    assert_eq!(changed.forward, Some((dt(2026, 3, 2, 6, 0, 0)?, settled)));
+
+    let ahead = plan_request_counting(
+        now,
+        win_start,
+        Some(dt(2026, 3, 2, 6, 0, 0)?),
+        Some(dt(2026, 3, 2, 12, 30, 0)?),
+        true,
+    );
+    assert!(ahead.is_restart);
+    assert_eq!(ahead.last_accumulated_bucket_end_at, settled);
+
+    let inverted = plan_request_counting(
+        now,
+        win_start,
+        Some(dt(2026, 3, 2, 11, 55, 0)?),
+        Some(dt(2026, 3, 2, 11, 50, 0)?),
+        true,
+    );
+    assert!(inverted.is_restart);
+
+    // A window that starts after the newest settled step: nothing to count yet.
+    let future = plan_request_counting(now, dt(2026, 3, 2, 12, 20, 0)?, None, None, true);
+    assert!(future.is_restart);
+    assert_eq!(future.forward, None);
+    assert_eq!(future.first_accumulated_bucket_start_at, settled);
+    assert_eq!(future.last_accumulated_bucket_end_at, settled);
+    assert!(future.backfill.is_empty());
+
+    // Counted from 11:55 only: the restatement does not reach before it.
+    let young = plan_request_counting(
+        dt(2026, 3, 2, 12, 13, 0)?, // settled end 12:10
+        win_start,
+        Some(dt(2026, 3, 2, 11, 55, 0)?),
+        Some(dt(2026, 3, 2, 12, 0, 0)?),
+        true,
+    );
+    assert!(!young.is_restart);
+    assert_eq!(
+        young.forward,
+        Some((dt(2026, 3, 2, 11, 55, 0)?, dt(2026, 3, 2, 12, 10, 0)?))
+    );
     Ok(())
 }
