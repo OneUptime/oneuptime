@@ -568,3 +568,52 @@ async fn a_heading_s_anchor_is_made_as_markdown_slugify_makes_it() -> TestResult
     assert!(!urls.iter().any(|u| u.ends_with("-1")), "{urls:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn translated_headings_answer_english_anchors_only_for_the_same_shape() -> TestResult {
+    use ou_frontend_host::docs::{
+        add_english_anchor_aliases, get_english_anchor_aliases, read_markdown_headings,
+        DocsAnchorAlias,
+    };
+    // MarkdownHeadings.ts: a page's shape is each heading's level with the
+    // languages of the code samples under it; a stale translation whose samples
+    // differ gets no aliases.
+    let english = "## Install\n\n```bash\nrun\n```\n\n## Verify\n";
+    let stale = "## Installer\n\n```yaml\nrun: x\n```\n\n## Vérifier\n";
+    let same = "## Installer\n\n```Bash title\nrun\n```\n\n## Vérifier\n";
+    assert!(get_english_anchor_aliases(english, stale).is_empty());
+    assert_eq!(get_english_anchor_aliases(english, same).len(), 2);
+    assert_eq!(read_markdown_headings(english)[0].code, ["bash"]);
+
+    // A heading is "#" at the line's start, then a space or a tab; a fence
+    // closes only with its own character, at least as long as it opened.
+    let headings: Vec<String> = read_markdown_headings(
+        "  ## Indented\nرایانه\n#\tTabbed\n````\n```\n## Inside\n~~~\n````\n## After\n```\n## Open\n",
+    )
+    .into_iter()
+    .map(|h| h.anchor)
+    .collect();
+    assert_eq!(headings, ["tabbed", "after"]);
+
+    // AnchorAliases.ts: a heading takes the next alias with its anchor, the one
+    // after it next time, even when that alias has no English anchor.
+    let aliases = [
+        DocsAnchorAlias {
+            anchor: "a".to_string(),
+            english_anchor: String::new(),
+        },
+        DocsAnchorAlias {
+            anchor: "a".to_string(),
+            english_anchor: "x".to_string(),
+        },
+    ];
+    let html = add_english_anchor_aliases(
+        r#"<h2 id="a" class="docs-heading docs-h2">A</h2><h2 id="a" class="docs-heading docs-h2">A</h2>"#,
+        &aliases,
+    );
+    assert_eq!(
+        html,
+        r#"<h2 id="a" class="docs-heading docs-h2">A</h2><h2 id="a" data-english-anchor="x" class="docs-heading docs-h2"><span id="x" class="docs-heading__alias" aria-hidden="true"></span>A</h2>"#
+    );
+    Ok(())
+}

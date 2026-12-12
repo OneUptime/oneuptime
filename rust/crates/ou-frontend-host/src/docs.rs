@@ -521,15 +521,18 @@ pub struct DocsLocaleStrings {
 // Markdown Rendering, Callouts, Anchor Aliases, French NBSP & Link Localization
 // ============================================================================
 
-/// A heading extracted from markdown (`level`, `text`, `anchor`).
+/// A heading extracted from markdown (`level`, `text`, `anchor`), as MarkdownHeadings.ts
+/// reads it, with the languages of the code samples under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedHeading {
     /// Heading depth (`1..=6`).
     pub level: u8,
-    /// Plain heading text.
+    /// The heading as written, trimmed.
     pub text: String,
-    /// Computed slug anchor.
+    /// Its anchor ([`slugify_markdown_heading`]).
     pub anchor: String,
+    /// The languages of the code samples between this heading and the next, lower-cased.
+    pub code: Vec<String>,
 }
 
 /// Unicode's alphabetic symbols that are no letters (General_Category `So`): the circled
@@ -675,28 +678,69 @@ pub fn slugify_markdown_heading(heading: &str) -> String {
     slugify_heading(&kept)
 }
 
-/// Extracts ATX headings (`#`..`######`) outside fenced code blocks, computing unique slugs.
-pub fn read_markdown_headings(markdown: &str) -> Vec<ExtractedHeading> {
-    let mut headings = Vec::new();
-    let mut in_fence = false;
+/// A fence line as MarkdownHeadings.ts's FENCE reads it, `^ {0,3}(`{3,}|~{3,})(.*)$`:
+/// its character, the length of its run and the rest of the line.
+fn fence_of(line: &str) -> Option<(u8, usize, &str)> {
+    let indent = line.bytes().take_while(|&b| b == b' ').count();
+    let rest = &line[indent..];
+    let marker = *rest
+        .as_bytes()
+        .first()
+        .filter(|&&b| b == b'`' || b == b'~')?;
+    let run = rest.bytes().take_while(|&b| b == marker).count();
+    let info = &rest[run..];
+    (indent <= 3 && run >= 3 && !info.contains(['\r', '\u{2028}', '\u{2029}']))
+        .then_some((marker, run, info))
+}
 
-    for line in markdown.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
+/// A heading line as MarkdownHeadings.ts's HEADING reads it, `^(#{1,6})[ \t](.+)$`: its
+/// level and its text.
+fn heading_of(line: &str) -> Option<(usize, &str)> {
+    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+    let text = line[hashes..].strip_prefix([' ', '\t'])?;
+    ((1..=6).contains(&hashes)
+        && !text.is_empty()
+        && !text.contains(['\r', '\u{2028}', '\u{2029}']))
+    .then_some((hashes, text))
+}
+
+/// A page's headings, in order, outside fenced code, as MarkdownHeadings.ts's
+/// readMarkdownHeadings reads them: a heading starts its line; a fence closes only with
+/// its own character, at least as long as it opened; and each fence that opens after a
+/// heading adds its language to that heading's `code`.
+pub fn read_markdown_headings(markdown: &str) -> Vec<ExtractedHeading> {
+    let mut headings: Vec<ExtractedHeading> = Vec::new();
+    let mut fence: Option<(u8, usize)> = None;
+    for line in markdown.split('\n') {
+        if let Some((marker, run, info)) = fence_of(line) {
+            match fence {
+                None => {
+                    fence = Some((marker, run));
+                    let language = info
+                        .trim_matches(is_js_space)
+                        .split(is_js_space)
+                        .next()
+                        .unwrap_or("")
+                        .to_lowercase();
+                    if let Some(last) = headings.last_mut() {
+                        last.code.push(language);
+                    }
+                }
+                Some((open, length)) if open == marker && run >= length => fence = None,
+                Some(_) => {}
+            }
             continue;
         }
-        if in_fence {
+        if fence.is_some() {
             continue;
         }
-        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ') {
-            let text = trimmed[hashes + 1..].trim().trim_end_matches('#').trim();
-            let anchor = slugify_markdown_heading(text);
+        if let Some((level, text)) = heading_of(line) {
+            let text = text.trim_matches(is_js_space);
             headings.push(ExtractedHeading {
-                level: hashes as u8,
+                level: level as u8,
                 text: text.to_string(),
-                anchor,
+                anchor: slugify_markdown_heading(text),
+                code: Vec::new(),
             });
         }
     }
@@ -713,7 +757,8 @@ pub struct DocsAnchorAlias {
 }
 
 /// Computes English anchor aliases when the translated page has the exact same heading shape
-/// (same count and level sequence) as the English page. Returns empty vec on shape mismatch.
+/// as the English page (MarkdownHeadings.ts getMarkdownHeadingShape: each heading's level
+/// with the languages of its code samples). Returns empty vec on shape mismatch.
 pub fn get_english_anchor_aliases(
     english_markdown: &str,
     translated_markdown: &str,
@@ -726,7 +771,7 @@ pub fn get_english_anchor_aliases(
     let same_shape = english
         .iter()
         .zip(translated.iter())
-        .all(|(e, t)| e.level == t.level);
+        .all(|(e, t)| e.level == t.level && e.code == t.code);
     if !same_shape {
         return Vec::new();
     }
@@ -795,12 +840,18 @@ pub fn add_english_anchor_aliases(html: &str, aliases: &[DocsAnchorAlias]) -> St
         while at < aliases.len() && aliases[at].anchor != anchor {
             at += 1;
         }
-        if at >= aliases.len() || aliases[at].english_anchor.is_empty() {
+        if at >= aliases.len() {
             out.push_str(original_tag);
             rest = &rest[pos + full_tag_len..];
             continue;
         }
+        // AnchorAliases.ts: the pair is taken, whether or not it has an English anchor.
         next_alias = at + 1;
+        if aliases[at].english_anchor.is_empty() {
+            out.push_str(original_tag);
+            rest = &rest[pos + full_tag_len..];
+            continue;
+        }
         let english_anchor = &aliases[at].english_anchor;
         out.push_str(&format!(
             "<h{level_ch} id=\"{anchor}\" data-english-anchor=\"{english_anchor}\" class=\"docs-heading docs-h{level_ch}\">"
