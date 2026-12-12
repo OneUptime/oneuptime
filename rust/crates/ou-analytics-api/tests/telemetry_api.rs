@@ -648,3 +648,44 @@ async fn a_telemetry_read_that_names_no_project_is_refused_as_node_refuses_it(
     assert_eq!(mock.request_count(), 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_telemetry_read_without_the_signals_permission_is_refused_in_nodes_words(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let user = ("x-ou-user-id", "u-1");
+    let project = ("tenantid", TEST_TENANT_ID);
+    for (headers, message) in [
+        (
+            vec![project, user],
+            "You do not have permission to access this project.",
+        ),
+        (
+            vec![project, user, ("x-ou-permissions", "ReadIncident")],
+            "You do not have the required permission to perform this action.",
+        ),
+        (
+            vec![
+                project,
+                user,
+                ("x-ou-permissions", "ProjectOwner"),
+                ("x-ou-blocked-permissions", "ProjectOwner"),
+            ],
+            "You do not have the required permission to perform this action.",
+        ),
+    ] {
+        let (status, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/traces/histogram",
+            &headers,
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(serde_json::from_str::<Value>(&body)?["message"], message);
+    }
+    assert_eq!(mock.request_count(), 0);
+    Ok(())
+}

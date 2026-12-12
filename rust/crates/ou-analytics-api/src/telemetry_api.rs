@@ -5,8 +5,8 @@
 
 use crate::base_api::rows_to_csv;
 use crate::scope::{
-    authorize_and_scope_query, parse_caller_headers, OperationKind, TelemetryReadScope,
-    TelemetryServiceFilter,
+    authorize_and_scope_query, parse_caller_headers, CallerContext, OperationKind, ScopeError,
+    TelemetryReadScope, TelemetryServiceFilter,
 };
 use crate::{AnalyticsApiError, AnalyticsApiState};
 use axum::extract::{Path, State};
@@ -419,7 +419,8 @@ fn prepare_signal_request(
     }
     let mut dummy_query = Map::new();
     let scope =
-        authorize_and_scope_query(&caller, table, OperationKind::Read, &mut dummy_query, &[])?;
+        authorize_and_scope_query(&caller, table, OperationKind::Read, &mut dummy_query, &[])
+            .map_err(|error| refused_as_nodes_guard(&caller, error))?;
     let project_id = caller
         .tenant_id
         .ok_or(AnalyticsApiError::BadData("Invalid Project ID".into()))?;
@@ -455,6 +456,24 @@ fn prepare_signal_request(
         start,
         end,
     })
+}
+
+/// A read the caller may not make, refused in the words of Node's telemetry
+/// route guard (`UserMiddleware.requirePermission`): "You do not have
+/// permission to access this project." to a caller holding nothing on it,
+/// and the guard's refusal to one holding none of the signal's permissions.
+fn refused_as_nodes_guard(caller: &CallerContext, error: ScopeError) -> AnalyticsApiError {
+    match error {
+        ScopeError::NotAuthorized(_) if caller.permissions.is_empty() => {
+            AnalyticsApiError::NotAuthorized(
+                "You do not have permission to access this project.".into(),
+            )
+        }
+        ScopeError::NotAuthorized(_) => AnalyticsApiError::NotAuthorized(
+            "You do not have the required permission to perform this action.".into(),
+        ),
+        other => other.into(),
+    }
 }
 
 fn extract_opt_string_vec(body: &Map<String, Value>, key: &str) -> Option<Vec<String>> {
