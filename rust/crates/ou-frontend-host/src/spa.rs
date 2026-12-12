@@ -439,6 +439,38 @@ pub struct PublicDashboardDocumentMeta {
     pub is_private_or_missing: bool,
 }
 
+/// What the admin dashboard's page answers someone signed in who is not a
+/// master admin (Node's `NOT_A_MASTER_ADMIN_MESSAGE`).
+pub const NOT_A_MASTER_ADMIN_MESSAGE: &str =
+    "Unauthorized: Only master admins can access the admin dashboard.";
+
+/// A request's session, read the one way every route reads it (Node's
+/// `readRequestSession`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestSession {
+    /// No access token: no `user-token` cookie, and no bearer token.
+    None,
+    /// A token that does not verify or has expired, or whose session has
+    /// ended.
+    Invalid,
+    /// A live session (a blocked person's too), and whether its person is a
+    /// master admin now - not only when the token was signed.
+    Signed {
+        /// Whether the session's person is a master admin.
+        is_master_admin: bool,
+    },
+}
+
+/// Why a request's session could not be read. The page is refused with it,
+/// never served on the token's word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionReadError {
+    /// The status the refusal carries.
+    pub status: StatusCode,
+    /// The refusal's message.
+    pub message: String,
+}
+
 /// Trait resolving custom domains, status page metadata, public dashboards, and first-account state.
 #[async_trait]
 pub trait FrontendDomainResolver: Send + Sync + fmt::Debug {
@@ -463,10 +495,32 @@ pub trait FrontendDomainResolver: Send + Sync + fmt::Debug {
         false
     }
 
-    /// Returns `true` if caller holds MasterAdmin session access for `/admin`.
-    async fn is_master_admin(&self, _headers: &HeaderMap) -> bool {
-        true
+    /// The session `headers` carry, read as every route reads it. A resolver
+    /// that reads no sessions finds none.
+    async fn read_session(&self, _headers: &HeaderMap) -> Result<RequestSession, SessionReadError> {
+        Ok(RequestSession::None)
     }
+}
+
+/// The access token a request carries, where Node's
+/// `getAccessTokenFromExpressRequest` looks: the `user-token` cookie, then
+/// an `Authorization: Bearer` header.
+fn request_access_token(headers: &HeaderMap) -> Option<&str> {
+    let from_cookie = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|cookies| cookies.split(';'))
+        .filter_map(|cookie| cookie.trim().split_once('='))
+        .find(|(name, value)| *name == "user-token" && !value.is_empty())
+        .map(|(_, value)| value);
+    let from_bearer = || {
+        let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+        value
+            .strip_prefix("Bearer ")
+            .filter(|token| !token.is_empty())
+    };
+    from_cookie.or_else(from_bearer)
 }
 
 /// Default in-memory domain resolver for standalone / test setups.
@@ -480,8 +534,10 @@ pub struct InMemoryFrontendResolver {
     pub public_dashboards: HashMap<String, PublicDashboardDocumentMeta>,
     /// Whether first-account setup redirect is active.
     pub first_account_setup: bool,
-    /// Whether MasterAdmin gate requires `x-master-admin: true` header.
-    pub require_master_admin_header: bool,
+    /// Live sessions by access token; any other token is invalid.
+    pub sessions: HashMap<String, RequestSession>,
+    /// Why sessions cannot be read just now, if they cannot.
+    pub session_read_error: Option<SessionReadError>,
 }
 
 #[async_trait]
@@ -518,14 +574,18 @@ impl FrontendDomainResolver for InMemoryFrontendResolver {
         self.first_account_setup
     }
 
-    async fn is_master_admin(&self, headers: &HeaderMap) -> bool {
-        if !self.require_master_admin_header {
-            return true;
+    async fn read_session(&self, headers: &HeaderMap) -> Result<RequestSession, SessionReadError> {
+        let Some(token) = request_access_token(headers) else {
+            return Ok(RequestSession::None);
+        };
+        if let Some(error) = &self.session_read_error {
+            return Err(error.clone());
         }
-        headers
-            .get("x-master-admin")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v == "true")
+        Ok(self
+            .sessions
+            .get(token)
+            .copied()
+            .unwrap_or(RequestSession::Invalid))
     }
 }
 
@@ -668,6 +728,27 @@ impl SpaHostState {
                 .map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone())))
                 .collect(),
         )
+    }
+
+    /// Node's `ensureMasterAdminPageAccess`: the admin dashboard's page is
+    /// refused to a session read as not a master admin's, and with the
+    /// error when the session cannot be read. With no session, or an
+    /// expired one, the page loads, and the app signs in or renews.
+    async fn admin_page_refusal(&self, headers: &HeaderMap) -> Option<Response> {
+        let (status, message) = match self.resolver.read_session(headers).await {
+            Ok(RequestSession::Signed {
+                is_master_admin: false,
+            }) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                NOT_A_MASTER_ADMIN_MESSAGE.to_string(),
+            ),
+            Ok(_) => return None,
+            Err(error) => (error.status, error.message),
+        };
+        let mut refusal_headers = HeaderMap::new();
+        Self::apply_private_spa_headers(&mut refusal_headers);
+        let body = serde_json::json!({ "message": message });
+        Some((status, refusal_headers, axum::Json(body)).into_response())
     }
 
     fn apply_private_spa_headers(headers: &mut HeaderMap) {
@@ -1143,13 +1224,8 @@ impl SpaHostState {
                 (StatusCode::OK, resp_headers, html).into_response()
             }
             SpaApp::Admin => {
-                if !self.resolver.is_master_admin(headers).await {
-                    return (
-                        StatusCode::FORBIDDEN,
-                        [(header::CACHE_CONTROL, "no-store")],
-                        "MasterAdmin access required",
-                    )
-                        .into_response();
+                if let Some(refusal) = self.admin_page_refusal(headers).await {
+                    return refusal;
                 }
                 let html = self.render_spa_html(
                     &format!("{product_name} Admin"),

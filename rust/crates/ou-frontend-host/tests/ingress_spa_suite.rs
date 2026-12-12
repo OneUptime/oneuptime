@@ -2,6 +2,12 @@
 //! ingress (packages/Nginx/default.conf.template, nginx.conf, packages/Nginx/Tests) and the
 //! App's frontend host (packages/App/FeatureSet/Frontend, packages/App/FeatureSet/Install).
 
+use axum::http::StatusCode;
+use ou_frontend_host::spa::{
+    InMemoryFrontendResolver, RequestSession, SessionReadError, NOT_A_MASTER_ADMIN_MESSAGE,
+};
+use serde_json::{json, Value};
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// nginx.conf's `$oneuptime_logged_referer` map is `~*`: a token parameter is redacted whatever
@@ -1433,6 +1439,82 @@ async fn a_resolver_saying_nothing_of_accounts_or_admins_gates_nothing() -> Test
     let admin = get(&host, "oneuptime.test", "/admin", &[]).await?;
     assert_eq!(admin.status(), StatusCode::OK);
     assert!(body_text(admin).await?.contains(r#"data-app="admin""#));
+    Ok(())
+}
+
+/// Node's `ensureMasterAdminPageAccess`: the admin dashboard's page goes to a master admin, and
+/// to anyone with no session or an expired one (the app then signs them in, or renews); anyone
+/// else signed in is turned away, and so is a session that cannot be read, with why.
+#[tokio::test]
+async fn the_admin_page_is_refused_to_anyone_signed_in_who_is_not_a_master_admin() -> TestResult {
+    let mut resolver = InMemoryFrontendResolver::default();
+    let signed = |is_master_admin| RequestSession::Signed { is_master_admin };
+    resolver
+        .sessions
+        .insert("admin-token".to_string(), signed(true));
+    resolver
+        .sessions
+        .insert("member-token".to_string(), signed(false));
+    let host = spa_host(primary_config(), resolver, None);
+    let served: [&[(&'static str, &'static str)]; 6] = [
+        &[],
+        &[("cookie", "user-token=admin-token")],
+        &[("authorization", "Bearer admin-token")],
+        &[("cookie", "theme=dark; user-token=expired-token")],
+        &[("cookie", "user-token=")],
+        &[("authorization", "Basic member-token")],
+    ];
+    for headers in served {
+        let admin = get(&host, "oneuptime.test", "/admin", headers).await?;
+        assert_eq!(admin.status(), StatusCode::OK, "{headers:?}");
+        assert!(body_text(admin).await?.contains(r#"data-app="admin""#));
+    }
+    let refused: [&[(&'static str, &'static str)]; 3] = [
+        &[("cookie", "theme=dark; user-token=member-token")],
+        &[("authorization", "Bearer member-token")],
+        &[
+            ("cookie", "user-token=member-token"),
+            ("authorization", "Bearer admin-token"),
+        ],
+    ];
+    for headers in refused {
+        let answer = get(&host, "oneuptime.test", "/admin", headers).await?;
+        assert_eq!(
+            answer.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{headers:?}"
+        );
+        assert_eq!(
+            header_of(&answer, "cache-control").as_deref(),
+            Some("no-cache, no-store, must-revalidate")
+        );
+        let body: Value = serde_json::from_str(&body_text(answer).await?)?;
+        assert_eq!(body, json!({ "message": NOT_A_MASTER_ADMIN_MESSAGE }));
+    }
+
+    let unreadable = InMemoryFrontendResolver {
+        session_read_error: Some(SessionReadError {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: "Sessions cannot be read just now.".to_string(),
+        }),
+        ..InMemoryFrontendResolver::default()
+    };
+    let host = spa_host(primary_config(), unreadable, None);
+    let answer = get(
+        &host,
+        "oneuptime.test",
+        "/admin",
+        &[("cookie", "user-token=admin-token")],
+    )
+    .await?;
+    assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body: Value = serde_json::from_str(&body_text(answer).await?)?;
+    assert_eq!(
+        body,
+        json!({ "message": "Sessions cannot be read just now." })
+    );
+    let admin = get(&host, "oneuptime.test", "/admin", &[]).await?;
+    assert_eq!(admin.status(), StatusCode::OK);
     Ok(())
 }
 
