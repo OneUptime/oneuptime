@@ -485,14 +485,41 @@ fn default_job_timeout_ms() -> u64 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunnerHeartbeatReply {
-    /// Server-granted capabilities.
-    pub capabilities: RunnerCapabilitySet,
+    /// Server-granted capabilities; `None` when the answer gives none, and
+    /// the Runner keeps the ones it has.
+    #[serde(default)]
+    pub capabilities: Option<RunnerCapabilitySet>,
     /// Whether server classifies this Runner as a Global Runner.
     #[serde(default)]
     pub is_global_runner: bool,
     /// Optional raised diagnostic log level for Global Runners.
     #[serde(default)]
     pub raised_log_level: Option<String>,
+}
+
+impl RunnerHeartbeatReply {
+    /// Reads a heartbeat answer as Node's `AgentClient.heartbeat`: each
+    /// capability on its own (runbooks unless `false`, the others only if
+    /// `true`), an answer that is not JSON as an empty one.
+    fn from_answer(answer: &Value) -> Self {
+        let capabilities = answer
+            .get("capabilities")
+            .filter(|granted| granted.is_object())
+            .map(|granted| RunnerCapabilitySet {
+                can_run_runbooks: granted.get("canRunRunbooks") != Some(&Value::Bool(false)),
+                can_run_code_fix_tasks: granted.get("canRunCodeFixTasks")
+                    == Some(&Value::Bool(true)),
+                can_run_ai_commands: granted.get("canRunAiCommands") == Some(&Value::Bool(true)),
+            });
+        Self {
+            capabilities,
+            is_global_runner: answer.get("isGlobalRunner") == Some(&Value::Bool(true)),
+            raised_log_level: answer
+                .get("raisedLogLevel")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        }
+    }
 }
 
 /// Outcome of `POST /runner-ingest/job/:jobId/heartbeat`.
@@ -697,9 +724,8 @@ impl RunnerIngestClient {
                 resp.status().as_u16()
             )));
         }
-        resp.json::<RunnerHeartbeatReply>()
-            .await
-            .map_err(ingest_error)
+        let answer: Value = resp.json().await.unwrap_or_default();
+        Ok(RunnerHeartbeatReply::from_answer(&answer))
     }
 
     /// `POST /runner-ingest/claim-next-job`
@@ -732,13 +758,19 @@ impl RunnerIngestClient {
             .await
             .map_err(ingest_error)?;
 
-        if !resp.status().is_success() {
+        // As Node's `claimNextJob`: a status worth retrying says the server
+        // could not answer; any other refusal, or an answer without a job,
+        // means there is none.
+        if is_retryable_ingest_status(resp.status()) {
             return Err(RunnerRuntimeError::Ingest(format!(
                 "claim-next-job returned HTTP {}",
                 resp.status().as_u16()
             )));
         }
-        let body: Value = resp.json().await.map_err(ingest_error)?;
+        if !resp.status().is_success() {
+            return Ok(None);
+        }
+        let body: Value = resp.json().await.unwrap_or_default();
         let Some(job_val) = body.get("job").filter(|v| !v.is_null()) else {
             return Ok(None);
         };
@@ -785,7 +817,8 @@ impl RunnerIngestClient {
         if !resp.status().is_success() {
             return Ok(JobHeartbeatOutcome::LeaseLost);
         }
-        let body: Value = resp.json().await.map_err(ingest_error)?;
+        // As Node's `jobHeartbeat`: an answer that is not JSON renews.
+        let body: Value = resp.json().await.unwrap_or_default();
         if body.get("stop").and_then(Value::as_bool) == Some(true) {
             let reason = body
                 .get("reason")
@@ -2348,7 +2381,14 @@ impl RunnerRuntime {
                     break;
                 }
                 _ = hb_interval.tick() => {
-                    if let Ok(reply) = self.ingest_client.heartbeat(
+                    // Capabilities the server gives replace the ones it gave
+                    // before; an answer without them leaves them (Node's
+                    // Heartbeat job).
+                    if let Ok(RunnerHeartbeatReply {
+                        capabilities: Some(granted),
+                        is_global_runner,
+                        ..
+                    }) = self.ingest_client.heartbeat(
                         &self.config.runner_version,
                         json!({
                             "sandboxMode": self.config.sandbox_mode,
@@ -2357,9 +2397,9 @@ impl RunnerRuntime {
                         self.config.takes_code_fixes(),
                     ).await {
                         let effective = resolve_effective_capabilities(
-                            Some(reply.capabilities),
+                            Some(granted),
                             self.config.local_overrides,
-                            reply.is_global_runner || self.config.is_global_runner,
+                            is_global_runner || self.config.is_global_runner,
                             self.config.is_kubernetes_agent_mode,
                         );
                         *self.metrics.capabilities.write() = effective;
