@@ -961,10 +961,11 @@ impl LLMStreamedAnswer {
             let Some(choice) = raw_choice.as_object() else {
                 continue;
             };
+            // Any number but 0 is another choice's (Node: `typeof index === "number" && index`).
             if choice
                 .get("index")
-                .and_then(Value::as_u64)
-                .is_some_and(|idx| idx != 0)
+                .and_then(Value::as_f64)
+                .is_some_and(|idx| idx != 0.0)
             {
                 continue;
             }

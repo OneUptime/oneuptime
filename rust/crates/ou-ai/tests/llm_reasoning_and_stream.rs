@@ -68,3 +68,24 @@ fn white_space_is_javascripts_white_space() -> TestResult {
     );
     Ok(())
 }
+
+fn message_of(stream: &str) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let reading = LLMStreamedAnswer::read(stream).ok_or("no chunk read")?;
+    Ok(reading.body["choices"][0]["message"].clone())
+}
+
+#[test]
+fn only_the_first_choice_is_read_whatever_number_the_others_carry() -> TestResult {
+    // Node skips a choice whose index is any number but 0.
+    let stream = concat!(
+        "data: {\"choices\":[",
+        "{\"index\":-1,\"delta\":{\"content\":\"x\"}},",
+        "{\"index\":0.5,\"delta\":{\"content\":\"y\"}},",
+        "{\"index\":2,\"delta\":{\"content\":\"w\"}},",
+        "{\"index\":\"1\",\"delta\":{\"content\":\"s\"}},",
+        "{\"index\":0,\"delta\":{\"content\":\"z\"}}",
+        "]}\n\n",
+    );
+    assert_eq!(message_of(stream)?["content"], serde_json::json!("sz"));
+    Ok(())
+}
