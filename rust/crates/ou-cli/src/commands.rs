@@ -500,7 +500,11 @@ pub async fn run_cli(args: &[String], runtime: &CliRuntime) -> CliOutput {
                 };
             }
             let cli_err = CliError::new(e.to_string().trim().to_string());
-            let use_color = runtime.stdout_is_tty && runtime.env.get("NO_COLOR").is_none();
+            // `isColorDisabled`: NO_COLOR, or --no-color anywhere on the command line, which
+            // holds even when the command line itself could not be read.
+            let use_color = runtime.stdout_is_tty
+                && runtime.env.get("NO_COLOR").is_none()
+                && !args.iter().any(|arg| arg == "--no-color");
             return CliOutput {
                 stdout: String::new(),
                 stderr: cli_err.format_stderr(raw_json_err, use_color),
@@ -1889,8 +1893,8 @@ async fn cmd_dynamic_resource(
     };
 
     let rest = &tokens[2..];
-    match subcmd {
-        "fields" => cmd_resource_fields(resource, display),
+    let result = match subcmd {
+        "fields" => return cmd_resource_fields(resource, display),
         "list" => {
             cmd_resource_list(resource, rest, cred_flags, display, runtime, stderr_lines).await
         }
@@ -1910,11 +1914,16 @@ async fn cmd_dynamic_resource(
         "acknowledge" | "resolve" | "start" | "end" | "add-note" => {
             cmd_resource_action(resource, subcmd, rest, cred_flags, display, runtime).await
         }
-        other => Err(CliError::new(format!(
-            "Unknown subcommand \"{other}\" for resource \"{}\".",
-            resource.name
-        ))),
-    }
+        other => {
+            return Err(CliError::new(format!(
+                "Unknown subcommand \"{other}\" for resource \"{}\".",
+                resource.name
+            )))
+        }
+    };
+    // Each operation and action reports its errors as the resource's: `operation` is its
+    // name, as Node's `CliOperation` and `CliAction` name them.
+    result.map_err(|error| error.in_command(&resource.name, subcmd))
 }
 
 fn extract_trailing_global_flags(
@@ -2086,16 +2095,14 @@ async fn cmd_resource_list(
                 let raw = rest
                     .get(i)
                     .ok_or_else(|| CliError::new("Missing value for --query."))?;
-                query = serde_json::from_str(raw)
-                    .map_err(|e| CliError::new(format!("Invalid JSON in --query: {e}")))?;
+                query = serde_json::from_str(raw).map_err(|_| invalid_json_argument(raw))?;
             }
             "--sort" => {
                 i += 1;
                 let raw = rest
                     .get(i)
                     .ok_or_else(|| CliError::new("Missing value for --sort."))?;
-                sort = serde_json::from_str(raw)
-                    .map_err(|e| CliError::new(format!("Invalid JSON in --sort: {e}")))?;
+                sort = serde_json::from_str(raw).map_err(|_| invalid_json_argument(raw))?;
             }
             "--limit" => {
                 i += 1;
@@ -2282,6 +2289,12 @@ async fn cmd_resource_get(
         ));
     }
     Ok((format_value(&val, display), CliExitCode::Success))
+}
+
+/// `parseJsonArg`'s refusal of a `--query`, `--sort` or `--data` value that is not JSON: the
+/// value itself, which the error handler answers with how to quote JSON in a shell.
+fn invalid_json_argument(raw: &str) -> CliError {
+    CliError::new(format!("Invalid JSON: {raw}"))
 }
 
 async fn cmd_resource_create(
@@ -2564,8 +2577,7 @@ async fn cmd_resource_count(
             let raw = rest
                 .get(i)
                 .ok_or_else(|| CliError::new("Missing value for --query."))?;
-            query = serde_json::from_str(raw)
-                .map_err(|e| CliError::new(format!("Invalid JSON in --query: {e}")))?;
+            query = serde_json::from_str(raw).map_err(|_| invalid_json_argument(raw))?;
         } else {
             return Err(CliError::new(format!(
                 "Unknown option \"{}\" for count.",
@@ -2606,8 +2618,7 @@ async fn cmd_resource_count_by_group(
                 let raw = rest
                     .get(i)
                     .ok_or_else(|| CliError::new("Missing value for --query."))?;
-                query = serde_json::from_str(raw)
-                    .map_err(|e| CliError::new(format!("Invalid JSON in --query: {e}")))?;
+                query = serde_json::from_str(raw).map_err(|_| invalid_json_argument(raw))?;
             }
             other => {
                 return Err(CliError::new(format!(
@@ -2987,8 +2998,8 @@ fn parse_write_payload(
     }
 
     if let Some(raw_data) = data_arg {
-        let parsed: Value = serde_json::from_str(&raw_data)
-            .map_err(|e| CliError::new(format!("Invalid JSON in --data: {e}")))?;
+        let parsed: Value =
+            serde_json::from_str(&raw_data).map_err(|_| invalid_json_argument(&raw_data))?;
         let obj = parsed
             .as_object()
             .ok_or_else(|| CliError::new("--data must be a JSON object."))?;
@@ -3000,7 +3011,7 @@ fn parse_write_payload(
         let raw = fs::read_to_string(&path)
             .map_err(|e| CliError::new(format!("Failed reading --file {path}: {e}")))?;
         let parsed: Value = serde_json::from_str(&raw)
-            .map_err(|e| CliError::new(format!("Invalid JSON in {path}: {e}")))?;
+            .map_err(|e| CliError::new(format!("{path} is not valid JSON: {e}")))?;
         let obj = parsed
             .as_object()
             .ok_or_else(|| CliError::new("--file must contain a JSON object."))?;
@@ -4839,51 +4850,74 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
         let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
-        // Relative paths resolve against the package root, where tests run.
+        // `parseJsonArg`: the value itself, then how to quote JSON in a shell.
+        let quoting =
+            "In Bash and zsh, wrap JSON in single quotes. Or put it in a file and use --file.";
         let cases: &[(&[&str], &str)] = &[
+            (&["incident", "list", "--query", "{"], "{"),
+            (&["incident", "list", "--sort", "asc"], "asc"),
+            (&["incident", "count", "--query", "{"], "{"),
+            (&["incident", "count-by-group", "--query", "{"], "{"),
             (
-                &["incident", "list", "--query", "{"],
-                "Invalid JSON in --query: ",
-            ),
-            (
-                &["incident", "list", "--sort", "asc"],
-                "Invalid JSON in --sort: ",
-            ),
-            (
-                &["incident", "count", "--query", "{"],
-                "Invalid JSON in --query: ",
-            ),
-            (
-                &["incident", "count-by-group", "--query", "{"],
-                "Invalid JSON in --query: ",
-            ),
-            (
-                &["incident", "create", "--data", "{"],
-                "Invalid JSON in --data: ",
-            ),
-            (
-                &["incident", "create", "--file", "Cargo.toml"],
-                "Invalid JSON in Cargo.toml: ",
+                &["incident", "create", "--data", "{\"title\":"],
+                "{\"title\":",
             ),
         ];
-        for (tokens, prefix) in cases {
-            let mut argv = vec!["oneuptime"];
-            argv.extend_from_slice(tokens);
-            let out = run_cli(&args(&argv), &rt).await;
-            assert_eq!(out.exit_code, CliExitCode::GeneralError, "{argv:?}");
-            assert!(
-                out.stderr.starts_with(&format!("Error: {prefix}")),
-                "{argv:?}: {}",
-                out.stderr
-            );
-            assert!(
-                out.stderr.ends_with(
-                    "\nHint: Check your JSON quoting and syntax (e.g. '{\"name\":\"API\"}')."
-                ),
-                "{argv:?}: {}",
-                out.stderr
-            );
+        for (tokens, value) in cases {
+            assert_fails(
+                &rt,
+                tokens,
+                CliExitCode::GeneralError,
+                &format!("Error: Invalid JSON: {value}\n{quoting}"),
+            )
+            .await;
         }
+
+        // A --file that is not JSON is the file's fault, not the shell's: no quoting hint, as
+        // Node passes JSON.parse's own words on. Relative paths resolve against the package
+        // root, where tests run.
+        let out = run_cli(
+            &args(&["oneuptime", "incident", "create", "--file", "Cargo.toml"]),
+            &rt,
+        )
+        .await;
+        assert_eq!(out.exit_code, CliExitCode::GeneralError);
+        assert!(
+            out.stderr
+                .starts_with("Error: Cargo.toml is not valid JSON: "),
+            "{}",
+            out.stderr
+        );
+        assert!(!out.stderr.contains('\n'), "{}", out.stderr);
+        Ok(())
+    }
+
+    /// `isColorDisabled` reads --no-color anywhere on the command line, so a command line that
+    /// cannot be read is printed without colour when it asks for none.
+    #[tokio::test]
+    async fn a_command_line_that_cannot_be_read_honours_no_color(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let rt = CliRuntime {
+            stdout_is_tty: true,
+            ..env_runtime(dir.path(), UNREACHABLE_URL)?
+        };
+        let colored = run_cli(&args(&["oneuptime", "--definitely-unknown"]), &rt).await;
+        assert_eq!(colored.exit_code, CliExitCode::GeneralError);
+        assert!(
+            colored.stderr.starts_with("\x1b[31mError: "),
+            "{:?}",
+            colored.stderr
+        );
+
+        let plain = run_cli(
+            &args(&["oneuptime", "--no-color", "--definitely-unknown"]),
+            &rt,
+        )
+        .await;
+        assert_eq!(plain.exit_code, CliExitCode::GeneralError);
+        assert!(plain.stderr.starts_with("Error: "), "{:?}", plain.stderr);
+        assert!(!plain.stderr.contains('\x1b'), "{:?}", plain.stderr);
         Ok(())
     }
 
@@ -5829,7 +5863,7 @@ mod tests {
         assert_eq!(out.exit_code, CliExitCode::GeneralError);
         assert_eq!(
             out.stderr,
-            "API error (503): Too many uploads\nHint: OneUptime refused it 5 times, over 12 seconds. Run the upload again in a few minutes."
+            "API error (503): Too many uploads\nOneUptime refused it 5 times, over 12 seconds. Run the upload again in a few minutes."
         );
         let warnings: Vec<String> = (2..=DSYM_UPLOAD_MAX_ATTEMPTS)
             .map(|attempt| {
@@ -5883,7 +5917,7 @@ mod tests {
         assert_eq!(out.exit_code, CliExitCode::GeneralError);
         assert_eq!(
             out.stderr,
-            format!("API error (429): Too many uploads\nHint: Uploaded 1 dSYM: B000 (arm64, {APP_UUID}). OneUptime refused the rest 5 times, over 8 seconds. Run the upload again in a few minutes.")
+            format!("API error (429): Too many uploads\nUploaded 1 dSYM: B000 (arm64, {APP_UUID}). OneUptime refused the rest 5 times, over 8 seconds. Run the upload again in a few minutes.")
         );
         let sent: Vec<usize> = fake
             .bodies(Method::POST, "/dsyms/v1/upload")
@@ -6252,7 +6286,7 @@ mod tests {
             &rt,
             &["incident", "get", "gone"],
             CliExitCode::NotFound,
-            "Not found: API error (404): Incident does not exist\nHint: Check the ID with `oneuptime incident list` and verify you are using the right context.",
+            "Not found: API error (404): Incident does not exist\n`oneuptime incident list` shows the ones this key may read.",
         )
         .await;
         Ok(())
@@ -6336,7 +6370,7 @@ mod tests {
                 "eve@example.com",
             ],
             CliExitCode::NotFound,
-            "Not found: API error (404): No project team member found with email \"eve@example.com\".\nHint: Verify the resource ID and active context with `oneuptime context current`.",
+            "Not found: API error (404): No project team member found with email \"eve@example.com\".\n`oneuptime on-call-duty-policy-user-override list` shows the ones this key may read.",
         )
         .await;
         assert_eq!(
@@ -6367,7 +6401,7 @@ mod tests {
             &rt,
             &["incident", "create", "--data", "{\"description\":\"Disk at 99%\"}"],
             CliExitCode::GeneralError,
-            "API error (400): title is required\nHint: Run `oneuptime incident fields` to inspect required fields and types.",
+            "API error (400): title is required\n`oneuptime incident fields` lists every field, and the flag that sets it.",
         )
         .await;
         Ok(())
@@ -6474,7 +6508,7 @@ mod tests {
             &rt,
             &["incident", "update", "i1", "--data", "{\"title\":\"\"}"],
             CliExitCode::GeneralError,
-            "API error (400): title cannot be empty\nHint: Run `oneuptime incident fields` to inspect required fields and types.",
+            "API error (400): title cannot be empty\n`oneuptime incident fields` lists every field, and the flag that sets it.",
         )
         .await;
         Ok(())
@@ -6635,7 +6669,7 @@ mod tests {
             &rt,
             &["incident", "delete", "gone", "--force"],
             CliExitCode::NotFound,
-            "Not found: API error (404): Incident does not exist\nHint: Check the ID with `oneuptime incident list` and verify you are using the right context.",
+            "Not found: API error (404): Incident does not exist\n`oneuptime incident list` shows the ones this key may read.",
         )
         .await;
         Ok(())
@@ -6825,7 +6859,7 @@ mod tests {
             &rt,
             &["incident", "acknowledge", "INC-99"],
             CliExitCode::NotFound,
-            "Not found: API error (404): Incident INC-99 not found.\nHint: Verify the resource ID and active context with `oneuptime context current`.",
+            "Not found: API error (404): Incident INC-99 not found.\n`oneuptime incident list` shows the ones this key may read.",
         )
         .await;
         let bodies = fake.bodies(Method::POST, "/api/incident/get-list").await;

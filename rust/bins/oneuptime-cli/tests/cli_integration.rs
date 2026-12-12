@@ -102,7 +102,7 @@ fn login_refuses_stdin_that_is_not_text() -> Result<(), Box<dyn std::error::Erro
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         String::from_utf8(out.stderr)?,
-        "Authentication error: No API key provided on stdin.\nHint: Run `oneuptime login` or verify your API key with `oneuptime whoami --check`.\n"
+        "Authentication error: No API key provided on stdin.\nFind the key in Project Settings → Advanced → API Keys by how it ends, and check its Expires date there. A key is shown only once: if you no longer have it, reset it there. Then run `oneuptime login` again, or set ONEUPTIME_API_KEY.\n"
     );
     assert!(!home.0.join(".oneuptime").join("config.json").exists());
     Ok(())
