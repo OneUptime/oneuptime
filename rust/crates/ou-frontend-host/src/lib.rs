@@ -333,18 +333,14 @@ async fn acme_challenge_handler(
     resp
 }
 
+/// nginx's `allow 127.0.0.1; allow ::1; deny all;` goes by the address the connection came
+/// from, which no header can name. A request with none (one no listener of ours took) is
+/// denied, as an address nginx does not allow is.
 async fn nginx_status_handler(State(ctx): State<Arc<RouterContext>>, req: Request) -> Response {
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|ci| ci.0.ip())
-        .or_else(|| {
-            req.headers()
-                .get("x-peer-ip")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.parse::<IpAddr>().ok())
-        })
-        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |ci| ci.0.ip());
     ctx.state.metrics.nginx_status_response(peer)
 }
 

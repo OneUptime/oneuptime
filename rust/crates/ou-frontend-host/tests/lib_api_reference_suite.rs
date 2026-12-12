@@ -4,6 +4,7 @@
 //! port.
 
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use axum::Router;
@@ -13,6 +14,7 @@ use ou_frontend_host::api_reference::{
     generate_model_code_examples, ApiReferenceEngine, ReferenceCatalog, ReferenceColumnDoc,
     ReferenceResource, REFERENCE_SEARCH_INDEX_CACHE_CONTROL, REFERENCE_STATIC_CACHE_CONTROL,
 };
+use ou_frontend_host::build_ingress_router;
 use ou_frontend_host::ingress::EdgeRateLimiter;
 use ou_frontend_host::{FrontendHostServer, FrontendHostState, IngressConfig};
 use serde_json::json;
@@ -600,5 +602,75 @@ async fn https_requests_carry_their_clients_address() -> TestResult {
 
     let _ = stop.send(());
     assert_eq!(serving.await??.len(), 3);
+    Ok(())
+}
+
+/// The router of a state built from `env`, as the HTTP listener (7849) serves it.
+fn ingress(
+    pairs: &[(&str, &str)],
+) -> Result<(Arc<FrontendHostState>, Router), Box<dyn std::error::Error>> {
+    let config = IngressConfig::from_env(&ou_config::EnvSource::from_pairs(pairs.iter().copied()));
+    let state = Arc::new(FrontendHostState::new(config)?);
+    Ok((Arc::clone(&state), build_ingress_router(state, false)))
+}
+
+/// `get`, as from `peer`.
+fn get_from(
+    peer: SocketAddr,
+    uri: &str,
+    headers: &[(&str, &str)],
+) -> Result<Request<Body>, axum::http::Error> {
+    let mut request = get(uri, headers)?;
+    request.extensions_mut().insert(ConnectInfo(peer));
+    Ok(request)
+}
+
+/// nginx's `/nginx_status` (`allow 127.0.0.1; allow ::1; deny all;`) goes by the address the
+/// connection came from and nothing else: a header that names one is no address, and a request
+/// that came with none is denied.
+#[tokio::test]
+async fn nginx_status_answers_loopback_connections_alone() -> TestResult {
+    let (state, app) = ingress(&[])?;
+    state
+        .metrics
+        .accepts
+        .store(7, std::sync::atomic::Ordering::Relaxed);
+    state
+        .metrics
+        .requests
+        .store(9, std::sync::atomic::Ordering::Relaxed);
+    for peer in ["127.0.0.1:50000", "[::1]:50000"] {
+        let response = answer(
+            &app,
+            get_from(
+                peer.parse()?,
+                "/nginx_status",
+                &[("x-peer-ip", "203.0.113.9")],
+            )?,
+        )
+        .await?;
+        assert_eq!(response.status(), StatusCode::OK, "{peer}");
+        assert_eq!(
+            header_of(&response, "content-type"),
+            Some("text/plain; charset=utf-8")
+        );
+        assert_eq!(
+            text_of(response).await?,
+            "Active connections: 0 \nserver accepts handled requests\n 7 7 9 \nReading: 0 Writing: 0 Waiting: 0 \n"
+        );
+    }
+    for request in [
+        get_from(
+            "192.0.2.7:50000".parse()?,
+            "/nginx_status",
+            &[("x-peer-ip", "127.0.0.1")],
+        )?,
+        get("/nginx_status", &[("x-peer-ip", "127.0.0.1")])?,
+        get("/nginx_status", &[])?,
+    ] {
+        let response = answer(&app, request).await?;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(text_of(response).await?, "Forbidden");
+    }
     Ok(())
 }
