@@ -1933,6 +1933,88 @@ async fn turning_a_groups_monitoring_off_marks_each_monitor_that_was_on() -> Tes
     .await
 }
 
+/// Switching a group's monitoring carries each monitor's latest status on,
+/// as in Node: a monitor offline when its monitoring was turned off is
+/// offline still when it is turned back on. A monitor with no status event
+/// yet, or whose latest event says so already, only has its switch turned.
+#[tokio::test]
+async fn switching_a_groups_monitoring_carries_each_monitors_latest_status_on() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    fx.store.insert_monitor_group(group(
+        GROUP,
+        PROJECT,
+        &[MONITOR, SECOND_MONITOR, SERVER_MONITOR],
+    ));
+    let t0 = fx.now_ms();
+    MonitorStatusTimelineEngine::record_status_change(&fx.state, change(OFFLINE, false, t0))
+        .await?;
+    // Its switch says off; its latest event, that it is on.
+    fx.store
+        .insert_monitor(monitor(SERVER_MONITOR, PROJECT, "Host", "Server"));
+    MonitorStatusTimelineEngine::record_status_change(
+        &fx.state,
+        RecordMonitorStatusInput {
+            monitor_id: SERVER_MONITOR.to_string(),
+            ..change(OPERATIONAL, true, t0)
+        },
+    )
+    .await?;
+    fx.store.insert_monitor(MonitorRecord {
+        is_monitoring_off: true,
+        ..monitor(SERVER_MONITOR, PROJECT, "Host", "Server")
+    });
+
+    let switch = |on_or_off: &str| {
+        fx.post(&format!(
+            "/api/monitor-group/turn-monitoring-{on_or_off}/{GROUP}"
+        ))
+        .as_member()
+        .send()
+    };
+    fx.advance_ms(MINUTE as u64);
+    switch("off").await?.assert_ok();
+    fx.advance_ms(MINUTE as u64);
+    let reply = switch("on").await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "monitorGroupId": GROUP, "isMonitoringOff": false, "switchedMonitors": 3 })
+    );
+    let offline = |is_monitoring_off: bool, starts: i64, ends: Option<i64>| {
+        json!({
+            "projectId": PROJECT, "monitorId": MONITOR, "monitorStatusId": OFFLINE,
+            "isOperational": false, "isMonitoringOff": is_monitoring_off,
+            "startsAtMs": starts, "endsAtMs": ends, "stateChangeLog": null,
+        })
+    };
+    assert_eq!(
+        without_ids(timeline(&fx, MONITOR).await?)?,
+        json!([
+            offline(false, t0, Some(t0 + MINUTE)),
+            offline(true, t0 + MINUTE, Some(t0 + 2 * MINUTE)),
+            offline(false, t0 + 2 * MINUTE, None),
+        ])
+    );
+    let monitor_now = stored_monitor(&fx, MONITOR).await?;
+    assert_eq!(
+        (
+            monitor_now.current_monitor_status_id.as_str(),
+            monitor_now.is_monitoring_off
+        ),
+        (OFFLINE, false)
+    );
+    assert!(timeline(&fx, SECOND_MONITOR).await?.is_empty());
+    assert!(!stored_monitor(&fx, SECOND_MONITOR).await?.is_monitoring_off);
+    assert_eq!(timeline(&fx, SERVER_MONITOR).await?.len(), 1);
+    assert!(!stored_monitor(&fx, SERVER_MONITOR).await?.is_monitoring_off);
+
+    switch("off").await?.assert_ok();
+    assert!(timeline(&fx, SECOND_MONITOR).await?.is_empty());
+    assert!(stored_monitor(&fx, SECOND_MONITOR).await?.is_monitoring_off);
+    Ok(())
+}
+
 // ============================================================================
 // ProbeAPI
 // ============================================================================

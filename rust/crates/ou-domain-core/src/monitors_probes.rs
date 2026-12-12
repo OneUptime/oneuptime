@@ -1204,23 +1204,37 @@ async fn monitor_group_switch_monitoring(
     let monitors = require_monitor_group_monitors(&state, &project_id, &gid).await?;
     let now_ms = state.now_ms();
     let mut switched = 0usize;
-    for m in monitors {
-        if m.is_monitoring_off != turn_off {
-            MonitorStatusTimelineEngine::record_status_change(
-                &state,
-                RecordMonitorStatusInput {
-                    project_id: project_id.clone(),
-                    monitor_id: m.id.clone(),
-                    monitor_status_id: m.current_monitor_status_id.clone(),
-                    is_operational: true,
-                    is_monitoring_off: turn_off,
-                    starts_at_ms: now_ms,
-                    state_change_log: None,
-                },
-            )
-            .await?;
-            switched += 1;
+    for mut m in monitors {
+        if m.is_monitoring_off == turn_off {
+            continue;
         }
+        // The switch is marked on the timeline with the monitor's latest
+        // status carried on, operational or not (Node's
+        // `MonitorStatusTimelineService.recordMonitoringSwitch`). A monitor
+        // with no status event yet, or whose latest event says so already,
+        // only has its switch turned.
+        match state.store.list_monitor_timeline(&m.id).await?.pop() {
+            Some(latest) if latest.is_monitoring_off != turn_off => {
+                MonitorStatusTimelineEngine::record_status_change(
+                    &state,
+                    RecordMonitorStatusInput {
+                        project_id: project_id.clone(),
+                        monitor_id: m.id.clone(),
+                        monitor_status_id: latest.monitor_status_id,
+                        is_operational: latest.is_operational,
+                        is_monitoring_off: turn_off,
+                        starts_at_ms: now_ms,
+                        state_change_log: None,
+                    },
+                )
+                .await?;
+            }
+            _ => {
+                m.is_monitoring_off = turn_off;
+                state.store.upsert_monitor(m).await?;
+            }
+        }
+        switched += 1;
     }
     Ok(Json(json!({
         "monitorGroupId": gid,
