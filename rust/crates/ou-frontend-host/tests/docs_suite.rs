@@ -1524,3 +1524,25 @@ async fn the_docs_files_are_kept_as_docs_static_assets_ts_says() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_markdown_page_that_is_not_there_is_an_empty_html_404() -> TestResult {
+    // Index.ts: res.status(404); res.send("") - Express sends a string as text/html
+    // - with the X-Robots-Tag every /docs/as-markdown answer carries.
+    let app = router(engine_with(nav(), &monitor_pages()));
+    for path in [
+        "/docs/as-markdown/en/monitor/nothing",
+        "/docs/as-markdown/monitor/nothing",
+    ] {
+        let answer = get(&app, path).await?;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            answer.header("content-type"),
+            Some("text/html; charset=utf-8"),
+            "{path}"
+        );
+        assert_eq!(answer.header("x-robots-tag"), Some("noindex"), "{path}");
+        assert_eq!(answer.body, "", "{path}");
+    }
+    Ok(())
+}

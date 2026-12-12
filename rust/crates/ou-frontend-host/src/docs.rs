@@ -3256,9 +3256,13 @@ async fn docs_as_markdown_dispatch(
 
     let page_key = format!("{category}/{page}").to_lowercase();
     let Some((md, content_lang)) = engine.content.read_page(lang, &page_key) else {
+        // Index.ts: res.status(404); res.send(""), which Express sends as HTML.
         return (
             StatusCode::NOT_FOUND,
-            [(HeaderName::from_static("x-robots-tag"), "noindex")],
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (HeaderName::from_static("x-robots-tag"), "noindex"),
+            ],
             "",
         )
             .into_response();
