@@ -577,3 +577,27 @@ fn rate_limit_keys_are_spelled_as_node_spells_them() {
         "invalid"
     );
 }
+
+/// `resolveAccountKey` reads `data?.["email"] ?? body?.["email"]`, and `??` falls
+/// through on null as on a missing field.
+#[test]
+fn a_null_data_email_falls_through_to_the_top_level_one() {
+    let key = |body: serde_json::Value| IdentityRateLimit::resolve_account_key(&body);
+    assert_eq!(
+        key(serde_json::json!({ "data": { "email": null }, "email": "Kate@Example.com" })),
+        "kate@example.com"
+    );
+    assert_eq!(
+        key(serde_json::json!({ "data": { "email": null } })),
+        "none"
+    );
+    // Any other value, even one that is no address, is the one read.
+    assert_eq!(
+        key(serde_json::json!({ "data": { "email": "" }, "email": "kate@example.com" })),
+        "none"
+    );
+    assert_eq!(
+        key(serde_json::json!({ "data": { "email": 7 }, "email": "kate@example.com" })),
+        "none"
+    );
+}

@@ -1245,10 +1245,12 @@ impl IdentityRateLimit {
     /// Extracts and normalizes an account email key from JSON request bodies (supporting
     /// both `data.email` and top-level `email`, as bare strings or `{ _type: "Email", value }`).
     pub fn resolve_account_key(body: &serde_json::Value) -> String {
+        // `data?.["email"] ?? body?.["email"]`: a null address falls through too.
         let field = body
             .get("data")
             .and_then(|d| d.as_object())
             .and_then(|d| d.get("email"))
+            .filter(|email| !email.is_null())
             .or_else(|| body.get("email"));
 
         let raw = match field {
