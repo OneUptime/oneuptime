@@ -2242,6 +2242,25 @@ pub fn encode_profiles_protobuf(req: &OtlpProfilesRequest) -> Vec<u8> {
         w.write_bytes(1, &rw.into_bytes());
     }
     let mut dw = ProtoWriter::new();
+    for map in &req.dictionary.mapping_table {
+        let mut mw = ProtoWriter::new();
+        if map.memory_start != 0 {
+            mw.write_varint(1, map.memory_start);
+        }
+        if map.memory_limit != 0 {
+            mw.write_varint(2, map.memory_limit);
+        }
+        if map.file_offset != 0 {
+            mw.write_varint(3, map.file_offset);
+        }
+        if map.filename_strindex != 0 {
+            mw.write_varint(4, map.filename_strindex as u64);
+        }
+        for &ai in &map.attribute_indices {
+            mw.write_varint(5, ai as u64);
+        }
+        dw.write_bytes(1, &mw.into_bytes());
+    }
     for loc in &req.dictionary.location_table {
         let mut lw = ProtoWriter::new();
         lw.write_varint(1, loc.mapping_index as u64);
@@ -3117,8 +3136,7 @@ pub fn decode_profiles_json(bytes: &[u8]) -> Result<OtlpProfilesRequest, CodecEr
                 .map(|o| ProfileLocation {
                     mapping_index: json_i64(json_get(o, "mappingIndex", "mapping_index")) as i32,
                     address: json_u64(o.get("address")),
-                    lines: o
-                        .get("lines")
+                    lines: json_get(o, "lines", "line")
                         .and_then(JsonValue::as_array)
                         .map(|a| {
                             a.iter()
@@ -3220,8 +3238,7 @@ pub fn decode_profiles_json(bytes: &[u8]) -> Result<OtlpProfilesRequest, CodecEr
                                     )) as i32,
                                 })
                             };
-                            let samples = po
-                                .get("samples")
+                            let samples = json_get(po, "samples", "sample")
                                 .and_then(JsonValue::as_array)
                                 .map(|a| {
                                     a.iter()
@@ -3249,8 +3266,7 @@ pub fn decode_profiles_json(bytes: &[u8]) -> Result<OtlpProfilesRequest, CodecEr
                                                 "link_index",
                                             ))
                                                 as i32,
-                                            values: so
-                                                .get("values")
+                                            values: json_get(so, "values", "value")
                                                 .and_then(JsonValue::as_array)
                                                 .map(|x| {
                                                     x.iter().map(|i| json_i64(Some(i))).collect()
@@ -4521,6 +4537,10 @@ pub fn profile_to_rows(
                     .ok()
                     .and_then(|i| dict.location_table.get(i))
                 {
+                    if loc.lines.is_empty() && loc.address > 0 {
+                        stacktrace.push(format!("0x{:x}", loc.address));
+                        frame_types.push("native".to_string());
+                    }
                     for line in &loc.lines {
                         let func_name = usize::try_from(line.function_index)
                             .ok()

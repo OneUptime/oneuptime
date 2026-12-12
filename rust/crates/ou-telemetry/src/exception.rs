@@ -1087,7 +1087,10 @@ pub fn extract_exceptions_from_span(
             .unwrap_or(span.start_time_unix_nano);
         let escaped = stored_attrs
             .and_then(|a| a.get("exception.escaped"))
-            .and_then(|v| v.as_bool());
+            .and_then(|v| {
+                v.as_bool()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<bool>().ok()))
+            });
 
         out.push(ExceptionItemV3 {
             id: Uuid::now_v7().to_string(),
@@ -1114,11 +1117,17 @@ pub fn extract_exceptions_from_span(
             duplicate_of: String::new(),
             fingerprint: fps.primary_fingerprint,
             span_name: span.name.clone(),
-            release: span.attributes.get("resource.service.version").cloned(),
+            release: span
+                .attributes
+                .get("resource.service.version")
+                .or_else(|| span.attributes.get("service.version"))
+                .cloned(),
             environment: span
                 .attributes
                 .get("resource.deployment.environment.name")
+                .or_else(|| span.attributes.get("deployment.environment.name"))
                 .or_else(|| span.attributes.get("resource.deployment.environment"))
+                .or_else(|| span.attributes.get("deployment.environment"))
                 .cloned(),
             parsed_frames: None,
             attributes: span.attributes.clone(),

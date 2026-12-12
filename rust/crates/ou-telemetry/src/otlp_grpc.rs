@@ -297,7 +297,14 @@ pub async fn handle_grpc_request(
         ) {
             Ok(b) => b,
             Err(err) => {
-                return grpc_error_response(GRPC_STATUS_RESOURCE_EXHAUSTED, &err.to_string(), None);
+                let code = match err {
+                    crate::decompress::DecompressError::WirePayloadTooLarge { .. }
+                    | crate::decompress::DecompressError::DecompressedTooLarge { .. } => {
+                        GRPC_STATUS_RESOURCE_EXHAUSTED
+                    }
+                    _ => GRPC_STATUS_INVALID_ARGUMENT,
+                };
+                return grpc_error_response(code, &err.to_string(), None);
             }
         }
     } else {

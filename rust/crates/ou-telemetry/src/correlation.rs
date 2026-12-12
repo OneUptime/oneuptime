@@ -480,11 +480,22 @@ impl MessagingEntityKeys {
                 }
             })?;
 
+        if non_empty_attr(attrs, "messaging.destination.temporary")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        {
+            return None;
+        }
+
         let destination = non_empty_attr(attrs, "messaging.destination.name")
             .or_else(|| non_empty_attr(attrs, "messaging.destination"))
             .or_else(|| non_empty_attr(attrs, "messaging.kafka.destination.topic"))
             .or_else(|| non_empty_attr(attrs, "topic"))
-            .or_else(|| non_empty_attr(attrs, "queue"))?;
+            .or_else(|| non_empty_attr(attrs, "queue"))
+            .or_else(|| {
+                non_empty_attr(attrs, "url")
+                    .and_then(|u| u.trim_end_matches('/').rsplit('/').next())
+                    .filter(|seg| !seg.is_empty())
+            })?;
 
         if is_scrubbed_or_loopback(destination) || destination.len() > 255 {
             return None;
@@ -494,6 +505,7 @@ impl MessagingEntityKeys {
         let broker_scope = if matches!(system.as_str(), "servicebus" | "eventhubs") {
             non_empty_attr(attrs, "server.address")
                 .or_else(|| non_empty_attr(attrs, "messaging.azure.namespace"))
+                .or_else(|| non_empty_attr(attrs, "azure.servicebus.namespace"))
                 .filter(|s| !is_scrubbed_or_loopback(s))
         } else {
             None

@@ -91,12 +91,22 @@ pub enum FilterOp {
     Eq(String),
     /// Inequality (`!=`).
     Ne(String),
-    /// Case-insensitive substring (`LIKE` without `%` or `_`).
+    /// Numeric greater-than (`>`).
+    Gt(f64),
+    /// Numeric greater-than-or-equal (`>=`).
+    Gte(f64),
+    /// Numeric less-than (`<`).
+    Lt(f64),
+    /// Numeric less-than-or-equal (`<=`).
+    Lte(f64),
+    /// Case-insensitive substring (`LIKE` without `%` or `_`, or `CONTAINS`).
     LikeSubstring(String),
     /// Linear-time `regex-automata` wildcard regex (`LIKE` with `%` / `_`).
     LikeRegex(Regex),
     /// O(1) membership (`IN (...)`).
     In(HashSet<String>),
+    /// O(1) negated membership (`NOT IN (...)`).
+    NotIn(HashSet<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +115,10 @@ enum Tok {
     Str(String),
     Eq,
     Ne,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
     LParen,
     RParen,
     Comma,
@@ -112,6 +126,7 @@ enum Tok {
     Or,
     Not,
     Like,
+    Contains,
     In,
 }
 
@@ -146,6 +161,22 @@ fn tokenize_filter(query: &str) -> Vec<Tok> {
                 toks.push(Tok::Ne);
                 i += 2;
             }
+            b'>' if bytes.get(i + 1) == Some(&b'=') => {
+                toks.push(Tok::Gte);
+                i += 2;
+            }
+            b'>' => {
+                toks.push(Tok::Gt);
+                i += 1;
+            }
+            b'<' if bytes.get(i + 1) == Some(&b'=') => {
+                toks.push(Tok::Lte);
+                i += 2;
+            }
+            b'<' => {
+                toks.push(Tok::Lt);
+                i += 1;
+            }
             b'\'' | b'"' => {
                 let quote = b;
                 i += 1;
@@ -172,7 +203,7 @@ fn tokenize_filter(query: &str) -> Vec<Tok> {
                 let start = i;
                 while i < bytes.len()
                     && !bytes[i].is_ascii_whitespace()
-                    && !matches!(bytes[i], b'(' | b')' | b',' | b'=' | b'!')
+                    && !matches!(bytes[i], b'(' | b')' | b',' | b'=' | b'!' | b'>' | b'<')
                 {
                     i += 1;
                 }
@@ -182,6 +213,7 @@ fn tokenize_filter(query: &str) -> Vec<Tok> {
                     "OR" => toks.push(Tok::Or),
                     "NOT" => toks.push(Tok::Not),
                     "LIKE" => toks.push(Tok::Like),
+                    "CONTAINS" => toks.push(Tok::Contains),
                     "IN" => toks.push(Tok::In),
                     _ => toks.push(Tok::Ident(word.to_string())),
                 }
@@ -256,6 +288,11 @@ impl FilterParser {
         let op = match self.bump()? {
             Tok::Eq => FilterOp::Eq(self.read_value()?),
             Tok::Ne => FilterOp::Ne(self.read_value()?),
+            Tok::Gt => FilterOp::Gt(self.read_value()?.parse::<f64>().ok()?),
+            Tok::Gte => FilterOp::Gte(self.read_value()?.parse::<f64>().ok()?),
+            Tok::Lt => FilterOp::Lt(self.read_value()?.parse::<f64>().ok()?),
+            Tok::Lte => FilterOp::Lte(self.read_value()?.parse::<f64>().ok()?),
+            Tok::Contains => FilterOp::LikeSubstring(self.read_value()?.to_ascii_lowercase()),
             Tok::Like => {
                 let raw = self.read_value()?;
                 if !raw.contains('%') && !raw.contains('_') {
@@ -274,31 +311,37 @@ impl FilterParser {
                     FilterOp::LikeRegex(re)
                 }
             }
-            Tok::In => {
-                if self.peek() == Some(&Tok::LParen) {
-                    self.bump();
-                }
-                let mut set = HashSet::new();
-                while let Some(t) = self.peek() {
-                    if t == &Tok::RParen {
-                        self.bump();
-                        break;
-                    }
-                    if t == &Tok::Comma {
-                        self.bump();
-                        continue;
-                    }
-                    if let Some(v) = self.read_value() {
-                        set.insert(v);
-                    } else {
-                        break;
-                    }
-                }
-                FilterOp::In(set)
+            Tok::Not if self.peek() == Some(&Tok::In) => {
+                self.bump();
+                FilterOp::NotIn(self.read_in_set())
             }
+            Tok::In => FilterOp::In(self.read_in_set()),
             _ => return None,
         };
         Some(CompiledFilter::Comparison(FilterComparison { field, op }))
+    }
+
+    fn read_in_set(&mut self) -> HashSet<String> {
+        if self.peek() == Some(&Tok::LParen) {
+            self.bump();
+        }
+        let mut set = HashSet::new();
+        while let Some(t) = self.peek() {
+            if t == &Tok::RParen {
+                self.bump();
+                break;
+            }
+            if t == &Tok::Comma {
+                self.bump();
+                continue;
+            }
+            if let Some(v) = self.read_value() {
+                set.insert(v);
+            } else {
+                break;
+            }
+        }
+        set
     }
 
     fn read_value(&mut self) -> Option<String> {
@@ -400,9 +443,14 @@ pub fn evaluate_filter<R: RowFieldLookup>(row: &R, filter: &CompiledFilter) -> b
             match &cmp.op {
                 FilterOp::Eq(target) => &val == target,
                 FilterOp::Ne(target) => &val != target,
+                FilterOp::Gt(n) => val.trim().parse::<f64>().is_ok_and(|v| v > *n),
+                FilterOp::Gte(n) => val.trim().parse::<f64>().is_ok_and(|v| v >= *n),
+                FilterOp::Lt(n) => val.trim().parse::<f64>().is_ok_and(|v| v < *n),
+                FilterOp::Lte(n) => val.trim().parse::<f64>().is_ok_and(|v| v <= *n),
                 FilterOp::LikeSubstring(sub) => val.to_ascii_lowercase().contains(sub.as_str()),
                 FilterOp::LikeRegex(re) => re.is_match(&val),
                 FilterOp::In(set) => set.contains(&val),
+                FilterOp::NotIn(set) => !set.contains(&val),
             }
         }
     }
@@ -1635,7 +1683,7 @@ fn grok_macro_pattern(name: &str) -> Option<&'static str> {
         "TIMESTAMP_ISO8601" => {
             Some(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
         }
-        "URIPATHPARAM" => Some(r"/[^\s]*"),
+        "URIPATHPARAM" | "URIPATH" => Some(r"/[^\s]*"),
         "HTTPMETHOD" => Some(r"(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"),
         _ => None,
     }
@@ -2269,7 +2317,12 @@ impl MetricPipelineRuleService {
                 Some(row)
             }
             MetricPipelineRuleType::RemoveAttribute => {
-                if let Some(key) = rule.add_attribute_key.as_deref().filter(|s| !s.is_empty()) {
+                if let Some(key) = rule
+                    .add_attribute_key
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| rule.rename_from_key.as_deref().filter(|s| !s.is_empty()))
+                {
                     if row.attributes.remove(key).is_some() {
                         *dirty_keys = true;
                     }
@@ -2277,7 +2330,12 @@ impl MetricPipelineRuleService {
                 Some(row)
             }
             MetricPipelineRuleType::RedactAttribute => {
-                if let Some(key) = rule.add_attribute_key.as_deref().filter(|s| !s.is_empty()) {
+                if let Some(key) = rule
+                    .add_attribute_key
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| rule.rename_from_key.as_deref().filter(|s| !s.is_empty()))
+                {
                     if let Some(slot) = row.attributes.get_mut(key) {
                         *slot = rule
                             .redact_replacement
@@ -2751,8 +2809,12 @@ impl LlmModelPriceService {
                                 model_prefix: prefix,
                                 input_price_per_million: ov.input_price_per_million,
                                 output_price_per_million: ov.output_price_per_million,
-                                cache_read_price_per_million: None,
-                                cache_write_price_per_million: None,
+                                cache_read_price_per_million: ov
+                                    .cache_read_price_per_million
+                                    .filter(|v| v.is_finite() && *v >= 0.0),
+                                cache_write_price_per_million: ov
+                                    .cache_write_price_per_million
+                                    .filter(|v| v.is_finite() && *v >= 0.0),
                             },
                             true,
                         ));
