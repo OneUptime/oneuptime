@@ -10,11 +10,11 @@ use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::state::{
-    AlertRecord, EpisodeKind, EpisodeRecord, FileRecord, InMemoryIncidentsStore, IncidentRecord,
-    IncidentsDomainState, IncidentsStore, MonitorSummary, NoteKind, NoteRecord, PrivacyScope,
-    ProjectRecord, StatusPageSummary,
+    AlertRecord, EpisodeKind, EpisodeMemberRecord, EpisodeRecord, FileRecord,
+    InMemoryIncidentsStore, IncidentRecord, IncidentsDomainState, IncidentsStore, MonitorSummary,
+    NoteKind, NoteRecord, PrivacyScope, ProjectRecord, StatusPageSummary,
 };
-use ou_wire::HEADER_MULTI_TENANT;
+use ou_wire::{HEADER_API_KEY, HEADER_MULTI_TENANT};
 use serde_json::{json, Value};
 use std::error::Error;
 use std::sync::Arc;
@@ -35,6 +35,8 @@ const INC_1: &str = "d1111111-1111-4111-8111-111111111111";
 const INC_2: &str = "d2222222-2222-4222-8222-222222222222";
 const ALERT_1: &str = "e1111111-1111-4111-8111-111111111111";
 const EP_1: &str = "f1111111-1111-4111-8111-111111111111";
+const EP_2: &str = "f2222222-2222-4222-8222-222222222222";
+const KEY_1: &str = "91111111-aaaa-4aaa-8aaa-111111111111";
 const NOTE_1: &str = "b1111111-1111-4111-8111-111111111111";
 const FILE_1: &str = "a1111111-1111-4111-8111-111111111111";
 const FILE_2: &str = "a2222222-2222-4222-8222-222222222222";
@@ -312,6 +314,27 @@ impl World {
     /// The project's owner: Project Owner and Project Admin.
     fn owner(&self) -> Result<Caller, Box<dyn Error>> {
         self.sign_in(OWNER, OWNER_PERMS)
+    }
+
+    /// One of `PROJ`'s API keys, holding `permissions`.
+    fn api_key(
+        &self,
+        key: &str,
+        permissions: &[&str],
+        is_read_only: bool,
+    ) -> Result<Caller, Box<dyn Error>> {
+        self.auth.add_project_api_key(
+            uuid::Uuid::parse_str(key)?,
+            PROJ,
+            key,
+            "Deploy bot",
+            UserTenantAccessPermission {
+                permissions: allow(permissions),
+                is_sso_sign_in_awaited: false,
+            },
+            is_read_only,
+        );
+        Ok(Caller::anonymous().with(HEADER_API_KEY, key))
     }
 
     /// Sends a request; answers its status, headers and body bytes.
@@ -873,5 +896,231 @@ async fn active_incidents_are_read_with_the_callers_permissions() -> TestResult 
     let (status, body) = w.post("/incident/active/count", &across, json!({})).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["count"], 1);
+    Ok(())
+}
+
+// ============================================================================
+// `POST /incident-episode-member/add-incidents`, `POST /alert-episode-member/add-alerts`
+// ============================================================================
+
+/// `EpisodeMembersAdd.parseEpisodeId` and `parseIds` read the body before the project is
+/// asked for ("A project is required to add incidents to an episode.").
+#[tokio::test]
+async fn episode_member_adds_read_the_body_as_node_does() -> TestResult {
+    let w = World::new().await?;
+    let owner = w.owner()?;
+    for (uri, episode_key, ids_key, singular, plural) in [
+        (
+            "/incident-episode-member/add-incidents",
+            "incidentEpisodeId",
+            "incidentIds",
+            "incident",
+            "incidents",
+        ),
+        (
+            "/alert-episode-member/add-alerts",
+            "alertEpisodeId",
+            "alertIds",
+            "alert",
+            "alerts",
+        ),
+    ] {
+        let not_an_episode = format!("{episode_key} must be the ID of the episode to add to.");
+        for body in [
+            json!({ ids_key: [INC_1] }),
+            json!({ episode_key: "IE-1", ids_key: [INC_1] }),
+        ] {
+            assert_refused(
+                &w.post(uri, &owner, body).await?,
+                StatusCode::BAD_REQUEST,
+                &not_an_episode,
+            );
+        }
+        let not_a_list = format!("{ids_key} must be an array of {singular} IDs.");
+        for body in [
+            json!({ episode_key: EP_1 }),
+            json!({ episode_key: EP_1, ids_key: INC_1 }),
+        ] {
+            assert_refused(
+                &w.post(uri, &owner, body).await?,
+                StatusCode::BAD_REQUEST,
+                &not_a_list,
+            );
+        }
+        let not_ids = format!("{ids_key} must only contain {singular} IDs.");
+        for ids in [
+            json!([{ "value": INC_1 }]),
+            json!([INC_1, ""]),
+            json!(["INC-1"]),
+        ] {
+            let answer = w
+                .post(uri, &owner, json!({ episode_key: EP_1, ids_key: ids }))
+                .await?;
+            assert_refused(&answer, StatusCode::BAD_REQUEST, &not_ids);
+        }
+        let answer = w
+            .post(uri, &owner, json!({ episode_key: EP_1, ids_key: [] }))
+            .await?;
+        assert_refused(
+            &answer,
+            StatusCode::BAD_REQUEST,
+            &format!("Please select at least one {singular} to add to the episode."),
+        );
+        let too_many: Vec<String> = (0..101)
+            .map(|n| format!("00000000-0000-4000-8000-{n:012}"))
+            .collect();
+        let answer = w
+            .post(uri, &owner, json!({ episode_key: EP_1, ids_key: too_many }))
+            .await?;
+        assert_refused(
+            &answer,
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "You can add at most 100 {plural} to an episode at a time. 101 were selected."
+            ),
+        );
+        let answer = w
+            .post(
+                uri,
+                &owner.clone().without(HEADER_PROJECT_ID),
+                json!({ episode_key: EP_1, ids_key: [INC_1, INC_1] }),
+            )
+            .await?;
+        assert_refused(
+            &answer,
+            StatusCode::BAD_REQUEST,
+            &format!("A project is required to add {plural} to an episode."),
+        );
+    }
+    Ok(())
+}
+
+/// Adding members checks the caller may create them (`checkCallerMayAddMembers`, a
+/// read-only credential included), refuses an episode the caller cannot reach, and
+/// answers each record as `added`, `alreadyInEpisode` or `notAdded` with Node's reason.
+#[tokio::test]
+async fn episode_member_adds_need_create_permission_and_say_why_a_record_is_not_added() -> TestResult
+{
+    let w = World::new().await?;
+    let mut project = ProjectRecord::new(PROJ, "Acme");
+    project.limit_incidents_to_one_episode = true;
+    project.limit_alerts_to_one_episode = true;
+    w.store.upsert_project(project).await?;
+    const INC_3: &str = "d3333333-3333-4333-8333-333333333333";
+    const INC_4: &str = "d4444444-4444-4444-8444-444444444444";
+    const ALERT_2: &str = "e2222222-2222-4222-8222-222222222222";
+    w.store.upsert_incident(incident(INC_1)).await?;
+    let mut secret = incident(INC_2);
+    secret.privacy = private_to(&[OWNER], &[]);
+    w.store.upsert_incident(secret).await?;
+    w.store.upsert_incident(incident(INC_3)).await?;
+    w.store.upsert_alert(alert(ALERT_1)).await?;
+    w.store.upsert_alert(alert(ALERT_2)).await?;
+    w.store
+        .upsert_episode(episode(EP_1, EpisodeKind::Incident))
+        .await?;
+    w.store
+        .upsert_episode(episode(EP_2, EpisodeKind::Incident))
+        .await?;
+    w.store
+        .upsert_episode(episode(EP_1, EpisodeKind::Alert))
+        .await?;
+    w.store
+        .upsert_episode(episode(EP_2, EpisodeKind::Alert))
+        .await?;
+    for (kind, record_id) in [
+        (EpisodeKind::Incident, INC_3),
+        (EpisodeKind::Alert, ALERT_2),
+    ] {
+        w.store
+            .add_episode_member(EpisodeMemberRecord {
+                id: uuid::Uuid::new_v4().to_string(),
+                project_id: PROJ.to_string(),
+                kind,
+                episode_id: EP_2.to_string(),
+                record_id: record_id.to_string(),
+                added_at: t0(),
+            })
+            .await?;
+    }
+
+    let uri = "/incident-episode-member/add-incidents";
+    let body = json!({ "incidentEpisodeId": EP_1, "incidentIds": [INC_1, INC_2, INC_3, INC_4] });
+    let viewer = w.sign_in(LIMITED, &["IncidentViewer"])?;
+    assert_refused(&w.post(uri, &viewer, body.clone()).await?, StatusCode::UNPROCESSABLE_ENTITY, &refusal("create", "incident episode members", "Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Create Incident Episode Member"));
+    let read_only = w.api_key(KEY_1, &["ProjectOwner"], true)?;
+    assert_eq!(
+        w.post(uri, &read_only, body.clone()).await?.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let adder = w.sign_in(MEMBER, &["CreateIncidentEpisodeMember"])?;
+    let answer = w
+        .post(
+            uri,
+            &adder,
+            json!({ "incidentEpisodeId": INC_1, "incidentIds": [INC_1] }),
+        )
+        .await?;
+    assert_refused(&answer, StatusCode::BAD_REQUEST, "The episode to add the incidents to does not exist in this project, or you do not have access to it.");
+
+    let (status, result) = w.post(uri, &adder, body.clone()).await?;
+    assert_eq!(status, StatusCode::OK);
+    let not_found =
+        "This incident does not exist in this project, or you do not have access to it.";
+    assert_eq!(
+        result,
+        json!({
+            "added": [INC_1],
+            "alreadyInEpisode": [],
+            "notAdded": [
+                { "id": INC_2, "reason": not_found },
+                { "id": INC_3, "reason": "Already in another episode. An incident can be in only one episode in this project." },
+                { "id": INC_4, "reason": not_found },
+            ],
+        })
+    );
+    let (_, again) = w
+        .post(
+            uri,
+            &adder,
+            json!({ "incidentEpisodeId": EP_1, "incidentIds": [INC_1] }),
+        )
+        .await?;
+    assert_eq!(again["alreadyInEpisode"], json!([INC_1]));
+
+    let uri = "/alert-episode-member/add-alerts";
+    let viewer = w.sign_in(LIMITED, &["AlertViewer"])?;
+    let body = json!({ "alertEpisodeId": EP_1, "alertIds": [ALERT_1, ALERT_2, INC_1] });
+    assert_refused(&w.post(uri, &viewer, body.clone()).await?, StatusCode::UNPROCESSABLE_ENTITY, &refusal("create", "alert episode members", "Project Owner, Project Admin, Project Member, Alert Admin, Alert Member, Create Alert Episode Member"));
+    let answer = w
+        .post(
+            uri,
+            &adder,
+            json!({ "alertEpisodeId": EP_1, "alertIds": [ALERT_1] }),
+        )
+        .await?;
+    assert_eq!(answer.0, StatusCode::UNPROCESSABLE_ENTITY);
+    let adder = w.sign_in(MEMBER, &["CreateAlertEpisodeMember"])?;
+    let answer = w
+        .post(
+            uri,
+            &adder,
+            json!({ "alertEpisodeId": INC_1, "alertIds": [ALERT_1] }),
+        )
+        .await?;
+    assert_refused(&answer, StatusCode::BAD_REQUEST, "The episode to add the alerts to does not exist in this project, or you do not have access to it.");
+    let (status, result) = w.post(uri, &adder, body).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result,
+        json!({
+            "added": [ALERT_1],
+            "alreadyInEpisode": [],
+            "notAdded": [
+                { "id": ALERT_2, "reason": "Already in another episode. An alert can be in only one episode in this project." },
+                { "id": INC_1, "reason": "This alert does not exist in this project, or you do not have access to it." },
+            ],
+        })
+    );
     Ok(())
 }

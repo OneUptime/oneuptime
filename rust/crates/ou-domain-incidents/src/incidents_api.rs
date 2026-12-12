@@ -10,11 +10,11 @@ use crate::postmortem::{
 };
 use crate::state::{
     apply_no_cache_headers, assert_authenticated_project_member,
-    assert_authenticated_project_principal, assert_authenticated_user, assert_credentials_present,
-    assert_tenant_scoped, authenticate_http, get_openable_project_ids, holds_any_permission,
-    json_no_cache, parse_uuid, CallSummaryStatus, DomainError, EpisodeKind, EpisodeMemberRecord,
-    IncidentsDomainState, NoteKind, PostmortemActionItemRecord, ProviderTranscriptResult,
-    RootCauseSuggestionStatus, StateTimelineRecordKind,
+    assert_authenticated_project_principal, assert_authenticated_user, assert_credential_can_write,
+    assert_credentials_present, assert_tenant_scoped, authenticate_http, get_openable_project_ids,
+    holds_any_permission, json_no_cache, parse_uuid, CallSummaryStatus, DomainError, EpisodeKind,
+    EpisodeMemberRecord, IncidentsDomainState, NoteKind, PostmortemActionItemRecord,
+    ProviderTranscriptResult, RootCauseSuggestionStatus, StateTimelineRecordKind,
 };
 use crate::state_timeline::can_access_related_record;
 use axum::extract::{Path, Query, State};
@@ -1124,6 +1124,116 @@ async fn add_alerts_to_episode(
     add_records_to_episode(state, headers, body, EpisodeKind::Alert).await
 }
 
+/// What differs between adding incidents and adding alerts to an episode
+/// (`IncidentEpisodeMemberService.addIncidentsToEpisode`, `AlertEpisodeMemberService`).
+#[derive(Debug)]
+struct EpisodeMembers {
+    product: &'static str,
+    episode_key: &'static str,
+    ids_key: &'static str,
+    singular: &'static str,
+    plural: &'static str,
+    create_access: TableAccess,
+    not_found_reason: &'static str,
+    in_another_episode_reason: &'static str,
+}
+
+const INCIDENT_EPISODE_MEMBERS: EpisodeMembers = EpisodeMembers {
+    product: "Incidents",
+    episode_key: "incidentEpisodeId",
+    ids_key: "incidentIds",
+    singular: "incident",
+    plural: "incidents",
+    create_access: TableAccess {
+        records: "incident episode members",
+        permissions: &[
+            ("ProjectOwner", "Project Owner"),
+            ("ProjectAdmin", "Project Admin"),
+            ("ProjectMember", "Project Member"),
+            ("IncidentAdmin", "Incident Admin"),
+            ("IncidentMember", "Incident Member"),
+            (
+                "CreateIncidentEpisodeMember",
+                "Create Incident Episode Member",
+            ),
+        ],
+    },
+    not_found_reason:
+        "This incident does not exist in this project, or you do not have access to it.",
+    in_another_episode_reason:
+        "Already in another episode. An incident can be in only one episode in this project.",
+};
+
+const ALERT_EPISODE_MEMBERS: EpisodeMembers = EpisodeMembers {
+    product: "Alerts",
+    episode_key: "alertEpisodeId",
+    ids_key: "alertIds",
+    singular: "alert",
+    plural: "alerts",
+    create_access: TableAccess {
+        records: "alert episode members",
+        permissions: &[
+            ("ProjectOwner", "Project Owner"),
+            ("ProjectAdmin", "Project Admin"),
+            ("ProjectMember", "Project Member"),
+            ("AlertAdmin", "Alert Admin"),
+            ("AlertMember", "Alert Member"),
+            ("CreateAlertEpisodeMember", "Create Alert Episode Member"),
+        ],
+    },
+    not_found_reason: "This alert does not exist in this project, or you do not have access to it.",
+    in_another_episode_reason:
+        "Already in another episode. An alert can be in only one episode in this project.",
+};
+
+/// `EpisodeMembersAdd.parseEpisodeId`.
+fn parse_episode_id(value: Option<&Value>, key: &str) -> Result<String, DomainError> {
+    let message = format!("{key} must be the ID of the episode to add to.");
+    let raw = value
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData(message.clone()))?;
+    parse_uuid(raw, &message)
+}
+
+/// `EpisodeMembersAdd.parseIds`: a list of ids, each named once, one to
+/// `MAX_EPISODE_MEMBERS_PER_ADD` of them.
+fn parse_episode_member_ids(
+    value: Option<&Value>,
+    members: &EpisodeMembers,
+) -> Result<Vec<String>, DomainError> {
+    let (key, singular) = (members.ids_key, members.singular);
+    let items = value.and_then(Value::as_array).ok_or_else(|| {
+        DomainError::BadData(format!("{key} must be an array of {singular} IDs."))
+    })?;
+    let invalid = format!("{key} must only contain {singular} IDs.");
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    for item in items {
+        let raw = item
+            .as_str()
+            .ok_or_else(|| DomainError::BadData(invalid.clone()))?;
+        let id = parse_uuid(raw, &invalid)?;
+        if seen.insert(id.clone()) {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return Err(DomainError::BadData(format!(
+            "Please select at least one {singular} to add to the episode."
+        )));
+    }
+    if ids.len() > MAX_EPISODE_MEMBERS_PER_ADD {
+        return Err(DomainError::BadData(format!(
+            "You can add at most {MAX_EPISODE_MEMBERS_PER_ADD} {} to an episode at a time. {} were selected.",
+            members.plural,
+            ids.len()
+        )));
+    }
+    Ok(ids)
+}
+
+/// `addIncidentsToEpisode` / `addAlertsToEpisode`: each record is added, already in the
+/// episode, or not added with the reason Node gives.
 async fn add_records_to_episode(
     state: Arc<IncidentsDomainState>,
     headers: HeaderMap,
@@ -1139,107 +1249,112 @@ async fn add_records_to_episode(
         Some(body_map.clone()),
     )
     .await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    let product = match kind {
-        EpisodeKind::Incident => "Incidents",
-        EpisodeKind::Alert => "Alerts",
+    let members = match kind {
+        EpisodeKind::Incident => &INCIDENT_EPISODE_MEMBERS,
+        EpisodeKind::Alert => &ALERT_EPISODE_MEMBERS,
     };
+    // `requireUserAuthentication` and `refuseWhileOff` come before the body is read.
+    assert_credentials_present(&props)?;
+    let tenant_id = props.tenant_id.as_deref().map(str::to_lowercase);
     state
-        .assert_product_enabled(Some(&project_id), product)
+        .assert_product_enabled(tenant_id.as_deref(), members.product)
         .await?;
 
-    let (ep_key, ids_key) = match kind {
-        EpisodeKind::Incident => ("incidentEpisodeId", "incidentIds"),
-        EpisodeKind::Alert => ("alertEpisodeId", "alertIds"),
-    };
-    let raw_ep = body_map
-        .get(ep_key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData(format!("{ep_key} is required.")))?;
-    let episode_id = parse_uuid(raw_ep, &format!("{ep_key} must be a valid ID."))?;
-    let record_ids = parse_uuid_list(body_map.get(ids_key), ids_key, MAX_EPISODE_MEMBERS_PER_ADD)?;
-    if record_ids.is_empty() {
-        return Err(DomainError::BadData(format!(
-            "{ids_key} must include at least one ID."
-        )));
-    }
+    let episode_id = parse_episode_id(body_map.get(members.episode_key), members.episode_key)?;
+    let record_ids = parse_episode_member_ids(body_map.get(members.ids_key), members)?;
+    let project_id = tenant_id.ok_or_else(|| {
+        DomainError::BadData(format!(
+            "A project is required to add {} to an episode.",
+            members.plural
+        ))
+    })?;
+    // `checkCallerMayAddMembers`: `ModelPermission.checkCreatePermissions` on the member.
+    assert_credential_can_write(&props)?;
+    members
+        .create_access
+        .assert_held(&props, &project_id, "create")?;
 
-    let _episode = state
+    state
         .incidents_store
         .get_episode(kind, &episode_id)
         .await?
         .filter(|e| e.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Episode not found".to_string()))?;
+        .ok_or_else(|| {
+            DomainError::BadData(format!(
+                "The episode to add the {} to does not exist in this project, or you do not have access to it.",
+                members.plural
+            ))
+        })?;
 
-    let existing_members = state
+    let existing_set: HashSet<String> = state
         .incidents_store
         .list_members_of_episode(kind, &episode_id)
-        .await?;
-    let existing_set: HashSet<String> = existing_members
+        .await?
         .into_iter()
         .map(|m| m.record_id.to_lowercase())
         .collect();
+    let teams = caller_teams(&state, &props, &project_id).await;
 
     let mut added = Vec::new();
     let mut already_in_episode = Vec::new();
-    let mut failed = Vec::new();
+    let mut not_added = Vec::new();
     let now = state.clock.now();
 
     for rec_id in record_ids {
-        if existing_set.contains(&rec_id) {
-            already_in_episode.push(rec_id);
-            continue;
-        }
-        // Check record exists in project.
-        let exists = match kind {
+        // Read with the caller's props: a record of another project, or a private one the
+        // caller may not see, does not exist for them.
+        let privacy = match kind {
             EpisodeKind::Incident => state
                 .incidents_store
                 .get_incident(&rec_id)
                 .await?
-                .is_some_and(|i| i.project_id.eq_ignore_ascii_case(&project_id)),
+                .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
+                .map(|i| i.privacy),
             EpisodeKind::Alert => state
                 .incidents_store
                 .get_alert(&rec_id)
                 .await?
-                .is_some_and(|a| a.project_id.eq_ignore_ascii_case(&project_id)),
+                .filter(|a| a.project_id.eq_ignore_ascii_case(&project_id))
+                .map(|a| a.privacy),
         };
-        if !exists {
-            failed.push(json!({ "id": rec_id, "reason": "Record not found in this project." }));
+        let is_visible = privacy.is_some_and(|privacy| {
+            can_access_related_record(&privacy, &project_id, &props, &teams)
+        });
+        if !is_visible {
+            not_added.push(json!({ "id": rec_id, "reason": members.not_found_reason }));
             continue;
         }
-        match state
+        if existing_set.contains(&rec_id) {
+            already_in_episode.push(rec_id);
+            continue;
+        }
+        let membership = state
             .grouping_engine
             .assert_single_membership(&project_id, kind, &rec_id, &episode_id)
-            .await
-        {
-            Ok(()) => {
-                state
-                    .incidents_store
-                    .add_episode_member(EpisodeMemberRecord {
-                        id: Uuid::new_v4().to_string(),
-                        project_id: project_id.clone(),
-                        kind,
-                        episode_id: episode_id.clone(),
-                        record_id: rec_id.clone(),
-                        added_at: now,
-                    })
-                    .await?;
-                added.push(rec_id);
-            }
-            Err(err) => {
-                failed.push(json!({
-                    "id": rec_id,
-                    "reason": err.to_string(),
-                    "inAnotherEpisode": matches!(err, DomainError::RecordInAnotherEpisode(_)),
-                }));
-            }
+            .await;
+        if matches!(membership, Err(DomainError::RecordInAnotherEpisode(_))) {
+            not_added.push(json!({ "id": rec_id, "reason": members.in_another_episode_reason }));
+            continue;
         }
+        membership?;
+        state
+            .incidents_store
+            .add_episode_member(EpisodeMemberRecord {
+                id: Uuid::new_v4().to_string(),
+                project_id: project_id.clone(),
+                kind,
+                episode_id: episode_id.clone(),
+                record_id: rec_id.clone(),
+                added_at: now,
+            })
+            .await?;
+        added.push(rec_id);
     }
 
     Ok(json_no_cache(&json!({
         "added": added,
         "alreadyInEpisode": already_in_episode,
-        "failed": failed,
+        "notAdded": not_added,
     })))
 }
 
