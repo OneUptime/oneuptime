@@ -2669,16 +2669,21 @@ async fn a_level_pages_its_people_its_teams_and_who_is_next_in_rotation() -> Tes
             created_at: t0(),
         })
         .await?;
-    // ADMIN is on call now and MEMBER next.
+    // A schedule with nobody in it has nobody on call, nor next.
+    let nobody = "33333333-3333-4333-8333-333333333305";
+    let mut empty = w.schedule(&[]).await?;
+    empty.id = nobody.to_string();
+    w.store.upsert_schedule(empty).await?;
+    // ADMIN is on call now and MEMBER next; MEMBER, named twice, is paged once.
     w.schedule(&[ADMIN, MEMBER]).await?;
     level_of(
         &w,
         RULE_1,
         1,
-        &[THIRD, EDITOR],
+        &[THIRD, EDITOR, MEMBER],
         &[TEAM, MISSING],
-        &[MISSING],
-        &[SCHEDULE, MISSING],
+        &[MISSING, nobody],
+        &[SCHEDULE, MISSING, nobody],
     )
     .await?;
     let run = w.start(INCIDENT).await?;
