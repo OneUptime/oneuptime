@@ -111,6 +111,8 @@ impl DomainError {
 }
 
 impl IntoResponse for DomainError {
+    /// `{"message": ...}` with the error's status. No error here carries a
+    /// retry delay, so no answer has a `Retry-After` header.
     fn into_response(self) -> Response {
         let wire = build_error_response(
             self.exception_code(),
@@ -121,13 +123,7 @@ impl IntoResponse for DomainError {
             None,
         );
         let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let mut response = (status, Json(Value::Object(wire.body))).into_response();
-        if let Some(retry_after) = wire.retry_after {
-            if let Ok(val) = HeaderValue::from_str(&retry_after) {
-                response.headers_mut().insert(header::RETRY_AFTER, val);
-            }
-        }
-        response
+        (status, Json(Value::Object(wire.body))).into_response()
     }
 }
 
@@ -387,14 +383,11 @@ pub(crate) fn keyed_secret_hash(
     hex::encode(derive_purpose_key(encryption_secret, &label))
 }
 
-/// Extracts the last 4 characters of a generated secret as its non-sensitive display hint.
+/// Extracts the last 4 characters of a generated secret as its non-sensitive display hint
+/// (the whole value when it is 4 characters or fewer).
 pub(crate) fn secret_hint(secret_value: &str) -> String {
     let chars: Vec<char> = secret_value.chars().collect();
-    if chars.len() <= 4 {
-        secret_value.to_string()
-    } else {
-        chars[chars.len() - 4..].iter().collect()
-    }
+    chars[chars.len().saturating_sub(4)..].iter().collect()
 }
 
 /// Generates a fresh random UUID string suitable for API keys or tokens.
