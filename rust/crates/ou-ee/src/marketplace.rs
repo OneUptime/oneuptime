@@ -634,7 +634,7 @@ pub async fn run_self_hosted_usage_job(
 
 /// Classifies a self-hosted Kubernetes marketplace license (`MarketplaceLicense.ts`):
 /// - Immediate `Expired` (`reason = "marketplace-refused"`) when `refused_at >= verified_at` (or refused with no verification).
-/// - `Valid` for `72h` after `verified_at`, then `30d` `Grace`, then `Expired`.
+/// - `Valid` until `72h` after `verified_at` (not at it), then `30d` `Grace`, then `Expired`.
 pub fn classify_marketplace_license(
     state: &SelfHostedUsageState,
     now: DateTime<Utc>,
@@ -678,7 +678,8 @@ pub fn classify_marketplace_license(
 
     let expires_at = verified + ChronoDuration::hours(MARKETPLACE_LICENSE_RENEWAL_HOURS);
     let grace_ends_at = expires_at + ChronoDuration::days(GRACE_PERIOD_DAYS);
-    let status = if now <= expires_at {
+    // Valid before the renewal deadline, not at it; grace through its last instant.
+    let status = if now < expires_at {
         LicenseStatus::Valid
     } else if now <= grace_ends_at {
         LicenseStatus::Grace

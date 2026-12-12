@@ -4,12 +4,15 @@
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use ou_config::EnvSource;
+use ou_ee::license::{LicenseStatus, GRACE_PERIOD_DAYS};
 use ou_ee::marketplace::{
-    build_cloud_marketplace_api_router, constant_time_secret_eq, sign_vercel_webhook_payload,
-    verify_vercel_webhook_signature, CloudMarketplaceKind, CloudMarketplaceState, MarketplaceError,
-    PendingMarketplaceClaim, SelfHostedMarketplaceConfig, MARKETPLACE_CLAIM_COOKIE,
+    build_cloud_marketplace_api_router, classify_marketplace_license, constant_time_secret_eq,
+    sign_vercel_webhook_payload, verify_vercel_webhook_signature, CloudMarketplaceKind,
+    CloudMarketplaceState, MarketplaceError, PendingMarketplaceClaim, SelfHostedMarketplaceConfig,
+    SelfHostedUsageState, MARKETPLACE_CLAIM_COOKIE, MARKETPLACE_LICENSE_RENEWAL_HOURS,
 };
 use parking_lot::RwLock;
 use serde_json::{json, Value};
@@ -692,6 +695,41 @@ fn the_google_reporting_key_must_be_a_service_account_key() -> TestResult {
         assert!(
             message.contains("is not a service account key"),
             "{not_a_key}: {message}"
+        );
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The marketplace license (MarketplaceLicense.classify)
+// ---------------------------------------------------------------------------
+
+fn at(unix_secs: i64) -> Result<DateTime<Utc>, Box<dyn std::error::Error>> {
+    DateTime::from_timestamp(unix_secs, 0).ok_or_else(|| "timestamp".into())
+}
+
+#[test]
+fn a_marketplace_license_is_valid_until_its_renewal_deadline_not_at_it() -> TestResult {
+    let verified = at(1_796_083_200)?;
+    let state = SelfHostedUsageState {
+        verified_at: Some(verified),
+        ..SelfHostedUsageState::default()
+    };
+    let expires = verified + ChronoDuration::hours(MARKETPLACE_LICENSE_RENEWAL_HOURS);
+    let grace_ends = expires + ChronoDuration::days(GRACE_PERIOD_DAYS);
+    let millisecond = ChronoDuration::milliseconds(1);
+    for (now, status) in [
+        (verified, LicenseStatus::Valid),
+        (expires - millisecond, LicenseStatus::Valid),
+        // Node: valid while `now < expiresAt`; grace through `now <= graceEndsAt`.
+        (expires, LicenseStatus::Grace),
+        (grace_ends, LicenseStatus::Grace),
+        (grace_ends + millisecond, LicenseStatus::Expired),
+    ] {
+        assert_eq!(
+            classify_marketplace_license(&state, now).status,
+            status,
+            "{now}"
         );
     }
     Ok(())
