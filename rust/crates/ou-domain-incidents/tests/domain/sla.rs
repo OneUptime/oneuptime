@@ -490,6 +490,69 @@ fn a_missed_resolution_deadline_takes_precedence() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn deadlines_are_kept_or_missed_by_the_second() -> TestResult {
+    // OneUptimeDate.isBefore / isAfter compare whole seconds (moment, "seconds"):
+    // a time within a deadline's second is neither before it nor after it.
+    let t0 = at(2026, 4, 1, 9, 0)?;
+    let deadline = t0 + Duration::minutes(60);
+    let half = Duration::milliseconds(500);
+    // Declared at 09:00:00.700: resolved at 10:00:00.200 is not before 10:00:00.700.
+    let declared = t0 + Duration::milliseconds(700);
+    let within = Sla::compute_start(
+        Some(declared),
+        t0,
+        None,
+        Some(60),
+        None,
+        Some(deadline + Duration::milliseconds(200)),
+        t0,
+    );
+    assert_eq!(within.status, Status::ResolutionBreached);
+    let second_before = Sla::compute_start(
+        Some(declared),
+        t0,
+        None,
+        Some(60),
+        None,
+        Some(deadline - Duration::milliseconds(100)),
+        t0,
+    );
+    assert_eq!(second_before.status, Status::Met);
+    let open = Sla::compute_start(
+        Some(t0),
+        t0,
+        None,
+        Some(60),
+        Some(t0),
+        None,
+        deadline + half,
+    );
+    assert_eq!(open.status, Status::AtRisk);
+
+    let mut record = sla("5a000001-0000-4000-8000-000000000001", t0);
+    record.response_deadline = Some(t0 + Duration::minutes(15));
+    record.resolution_deadline = Some(deadline);
+    record.responded_at = Some(t0 + Duration::minutes(15) + half);
+    assert_eq!(
+        Sla::mark_resolved(&mut record, deadline + half),
+        Status::Met
+    );
+
+    let mut unanswered = sla("5a000002-0000-4000-8000-000000000002", t0);
+    unanswered.response_deadline = Some(t0 + Duration::minutes(15));
+    unanswered.status = Status::AtRisk;
+    assert_eq!(
+        check(&unanswered, None, t0 + Duration::minutes(15) + half),
+        None
+    );
+    let mut answered = sla("5a000003-0000-4000-8000-000000000003", t0);
+    answered.resolution_deadline = Some(deadline);
+    answered.status = Status::AtRisk;
+    assert_eq!(check(&answered, None, deadline + half), None);
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // IncidentSlaDue.getBreachCheckStatement: which SLAs a breach check reads
 // ---------------------------------------------------------------------------

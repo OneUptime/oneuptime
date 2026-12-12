@@ -149,6 +149,17 @@ fn diff_minutes_floored(a: DateTime<Utc>, b: DateTime<Utc>) -> i64 {
     secs / 60
 }
 
+/// `OneUptimeDate.isBefore`: moment's `isBefore(other, "seconds")`, which compares whole
+/// seconds, so half a second past a deadline is still within its second.
+fn is_before(a: DateTime<Utc>, b: DateTime<Utc>) -> bool {
+    a.timestamp() < b.timestamp()
+}
+
+/// `OneUptimeDate.isAfter`: moment's `isAfter(other, "seconds")`, in whole seconds.
+fn is_after(a: DateTime<Utc>, b: DateTime<Utc>) -> bool {
+    a.timestamp() > b.timestamp()
+}
+
 /// A deadline `minutes` after `start`, for a budget Node reads as set: any but none or 0,
 /// a negative one too, which puts the deadline before the start (`minutes ? addRemoveMinutes(...)
 /// : undefined`, IncidentSlaStartUtil.compute and IncidentSlaService.recalculateDeadlines).
@@ -217,11 +228,11 @@ impl IncidentSlaEngine {
         if let Some(resolved) = resolved_at {
             // Never responded to: the response deadline is not held against it.
             let response_met = match (response_deadline, responded_at) {
-                (Some(rd), Some(resp)) => resp < rd,
+                (Some(rd), Some(resp)) => is_before(resp, rd),
                 _ => true,
             };
             let resolution_met = match resolution_deadline {
-                Some(res_d) => resolved < res_d,
+                Some(res_d) => is_before(resolved, res_d),
                 None => true,
             };
             if response_met && resolution_met {
@@ -233,7 +244,7 @@ impl IncidentSlaEngine {
             }
         } else if responded_at.is_some() {
             if let Some(res_d) = resolution_deadline {
-                if now > res_d {
+                if is_after(now, res_d) {
                     status = IncidentSlaStatus::ResolutionBreached;
                 } else {
                     let total = diff_minutes_floored(res_d, sla_started_at);
@@ -321,12 +332,12 @@ impl IncidentSlaEngine {
         if let Some(resp_deadline) = sla.response_deadline {
             match sla.responded_at {
                 None => {
-                    if resolved_at > resp_deadline {
+                    if is_after(resolved_at, resp_deadline) {
                         final_status = IncidentSlaStatus::ResponseBreached;
                     }
                 }
                 Some(resp) => {
-                    if resp > resp_deadline {
+                    if is_after(resp, resp_deadline) {
                         final_status = IncidentSlaStatus::ResponseBreached;
                     }
                 }
@@ -334,7 +345,7 @@ impl IncidentSlaEngine {
         }
 
         if let Some(res_deadline) = sla.resolution_deadline {
-            if resolved_at > res_deadline {
+            if is_after(resolved_at, res_deadline) {
                 final_status = IncidentSlaStatus::ResolutionBreached;
             }
         }
@@ -381,7 +392,7 @@ impl IncidentSlaEngine {
         // 1. Response deadline
         if let Some(resp_deadline) = sla.response_deadline {
             if sla.responded_at.is_none() && sla.status != IncidentSlaStatus::ResponseBreached {
-                if now > resp_deadline {
+                if is_after(now, resp_deadline) {
                     new_status = Some(IncidentSlaStatus::ResponseBreached);
                     breach_type = Some(IncidentSlaBreachType::Response);
                 } else if sla.status == IncidentSlaStatus::OnTrack {
@@ -397,7 +408,7 @@ impl IncidentSlaEngine {
         // 2. Resolution deadline (takes precedence over ResponseBreached)
         if let Some(res_deadline) = sla.resolution_deadline {
             if sla.status != IncidentSlaStatus::ResolutionBreached {
-                if now > res_deadline {
+                if is_after(now, res_deadline) {
                     new_status = Some(IncidentSlaStatus::ResolutionBreached);
                     breach_type = Some(IncidentSlaBreachType::Resolution);
                 } else if matches!(
