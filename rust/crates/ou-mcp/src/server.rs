@@ -2125,9 +2125,12 @@ async fn mcp_health_handler(State(state): State<Arc<McpState>>) -> Json<Value> {
 // 6. Live Closed-Loop SSE Events (`/mcp/events`) & Outbound Webhooks (`/mcp/webhooks`)
 // ============================================================================
 //
-// An in-memory stand-in for Node's `McpEventsRouteHandler`, not a port of it: Node keeps the
-// subscriptions in the database, filters events by type and resource, validates each field of a
-// subscription, and fans events out through its broadcaster, none of which is ported (follow-up).
+// An in-memory stand-in for Node's `McpEventsRouteHandler`, not a port of it: Node keeps a
+// project's subscriptions in Valkey (`GlobalCache`, namespace `mcp-agent-event-webhooks`; in
+// memory only without Valkey), fans events out to every instance over a Valkey channel, filters
+// them by type and resource, and validates each field of a subscription, none of which is ported
+// (follow-up); nor are the code-fix, CI-repair, deploy-regression and insight runners that
+// publish its events.
 // What the two share - who may stream, create, list or delete, and with what credential and
 // scope - follows Node; the request and response shapes are this port's own.
 
