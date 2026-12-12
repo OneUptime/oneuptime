@@ -1934,6 +1934,15 @@ async fn prom_query_exemplars(headers: HeaderMap) -> Response {
     prom_success(json!([]))
 }
 
+/// Each metric's type, from the points ClickHouse holds.
+///
+/// Node answers `/metadata` from its metric catalog in Postgres
+/// (`listPromQLMetricMetadata`): help from each metric type's description,
+/// Prometheus' unit and family name, and "counter" or "unknown" from
+/// whether the metric is monotonic. This crate does not read Postgres, and
+/// the metric table holds no description or unit, so help and unit are
+/// empty here and the names and types are the table's. Porting the catalog
+/// is follow-up work.
 async fn prom_metadata(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: HeaderMap,
@@ -1943,9 +1952,7 @@ async fn prom_metadata(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let mut stmt = Statement::from_sql(
-        "SELECT name, any(metricPointType) AS pointType, any(description) AS help, any(unit) AS unit FROM ",
-    );
+    let mut stmt = Statement::from_sql("SELECT name, any(metricPointType) AS pointType FROM ");
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".MetricItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
@@ -1976,8 +1983,8 @@ async fn prom_metadata(
                         name.to_string(),
                         json!([{
                             "type": mtype,
-                            "help": row.get("help").and_then(Value::as_str).unwrap_or(""),
-                            "unit": row.get("unit").and_then(Value::as_str).unwrap_or(""),
+                            "help": "",
+                            "unit": "",
                         }]),
                     );
                 }

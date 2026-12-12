@@ -1112,3 +1112,146 @@ async fn a_body_parameter_wins_over_the_query_strings_as_in_node(
     );
     Ok(())
 }
+
+/// Rows of a service the caller may read (`svc-a`, job `api`) and of one it
+/// may not (`svc-b`, job `web`), in a database of the test's own.
+const LIVE_ROWS: &str = "
+INSERT INTO {db}.MetricItemV3Local
+    (projectId, primaryEntityId, name, metricPointType, time, timeUnixNano, attributes, value, retentionDate, createdAt)
+VALUES
+    ('{project}', 'svc-a', 'http_requests_total', 'Sum', now64(9) - INTERVAL 2 MINUTE, 0, map('job', 'api'), 1, now() + INTERVAL 1 DAY, now()),
+    ('{project}', 'svc-a', 'http_requests_total', 'Sum', now64(9) - INTERVAL 1 MINUTE, 0, map('job', 'api'), 4, now() + INTERVAL 1 DAY, now()),
+    ('{project}', 'svc-b', 'http_requests_total', 'Sum', now64(9) - INTERVAL 1 MINUTE, 0, map('job', 'web'), 9, now() + INTERVAL 1 DAY, now());
+INSERT INTO {db}.LogItemV3Local
+    (projectId, primaryEntityId, time, timeUnixNano, severityText, severityNumber, attributes, body, retentionDate, createdAt)
+VALUES
+    ('{project}', 'svc-a', now64(9) - INTERVAL 1 MINUTE, toUnixTimestamp64Nano(now64(9) - INTERVAL 1 MINUTE), 'ERROR', 17, map('job', 'api'), 'db timeout', now() + INTERVAL 1 DAY, now()),
+    ('{project}', 'svc-b', now64(9) - INTERVAL 1 MINUTE, toUnixTimestamp64Nano(now64(9) - INTERVAL 1 MINUTE), 'INFO', 9, map('job', 'web'), 'web ok', now() + INTERVAL 1 DAY, now())";
+
+#[tokio::test]
+async fn compatible_reads_run_on_clickhouse_within_the_callers_services(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some((_db, client)) = ou_db_ch::testing::fresh_clickhouse().await? else {
+        return Ok(());
+    };
+    let database = format!("`{}`", client.database());
+    for statement in LIVE_ROWS.split(';') {
+        client
+            .execute(
+                &statement
+                    .replace("{db}", &database)
+                    .replace("{project}", TEST_TENANT_ID),
+            )
+            .await?;
+    }
+    let router = ou_analytics_api::analytics_router(std::sync::Arc::new(
+        ou_analytics_api::AnalyticsApiState::new(client),
+    ));
+    let caller = [
+        ("tenantid", TEST_TENANT_ID),
+        ("x-ou-user-id", "u-1"),
+        ("x-ou-permissions", "ProjectOwner"),
+        ("x-ou-readable-ids", "svc-a"),
+    ];
+    // Each answer holds the readable service's series and none of the other's.
+    for (path, expected) in [
+        (
+            "/prometheus/api/v1/query?query=http_requests_total",
+            json!([{"metric": {"__name__": "http_requests_total", "job": "api"}}]),
+        ),
+        (
+            "/prometheus/api/v1/query?query=sum%20by%20(job)%20(rate(http_requests_total%5B5m%5D))",
+            json!([{"metric": {"job": "api"}}]),
+        ),
+        ("/prometheus/api/v1/labels", json!(["__name__", "job"])),
+        ("/prometheus/api/v1/label/job/values", json!(["api"])),
+        (
+            "/prometheus/api/v1/series?match[]=http_requests_total",
+            json!([{"__name__": "http_requests_total", "job": "api"}]),
+        ),
+        (
+            "/prometheus/api/v1/metadata",
+            json!({"http_requests_total": [{"type": "counter", "help": "", "unit": ""}]}),
+        ),
+        (
+            "/loki/loki/api/v1/query_range?query=%7Bjob%3D~%22.%2B%22%7D",
+            json!([{"stream": {"detected_level": "error", "job": "api"}}]),
+        ),
+        (
+            "/loki/loki/api/v1/query?query=count_over_time(%7Bjob%3D~%22.%2B%22%7D%5B5m%5D)",
+            json!([{"metric": {"detected_level": "error"}}]),
+        ),
+        ("/loki/loki/api/v1/labels", json!(["detected_level", "job"])),
+        ("/loki/loki/api/v1/label/job/values", json!(["api"])),
+        (
+            "/loki/loki/api/v1/series?match[]=%7Bjob%3D~%22.%2B%22%7D",
+            json!([{"detected_level": "error", "job": "api"}]),
+        ),
+    ] {
+        let (status, body) = send_json(&router, Method::GET, path, &caller, None).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        let data = serde_json::from_str::<Value>(&body)?["data"].clone();
+        let found = data.get("result").cloned().unwrap_or(data);
+        let found = match (&found, &expected) {
+            // A series' samples change with the clock: compare its labels.
+            (Value::Array(series), Value::Array(_)) if series.iter().all(Value::is_object) => {
+                json!(series
+                    .iter()
+                    .map(|s| s
+                        .get("metric")
+                        .or_else(|| s.get("stream"))
+                        .map_or_else(|| s.clone(), |labels| {
+                            json!({if s.get("stream").is_some() { "stream" } else { "metric" }: labels})
+                        }))
+                    .collect::<Vec<_>>())
+            }
+            _ => found,
+        };
+        assert_eq!(found, expected, "{path}");
+    }
+
+    // The readable service's latest sample, and its one log line counted from
+    // the quoted 64-bit count ClickHouse sends.
+    let (_, body) = send_json(
+        &router,
+        Method::GET,
+        "/prometheus/api/v1/query?query=http_requests_total",
+        &caller,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body)?["data"]["result"][0]["value"][1],
+        "4"
+    );
+    let (_, body) = send_json(
+        &router,
+        Method::GET,
+        "/loki/loki/api/v1/query?query=count_over_time(%7Bjob%3D~%22.%2B%22%7D%5B5m%5D)",
+        &caller,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body)?["data"]["result"][0]["value"][1],
+        "1"
+    );
+
+    // A telemetry read binds the signal's resource column the same way.
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/histogram",
+        &caller,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let buckets = serde_json::from_str::<Value>(&body)?["buckets"].clone();
+    assert_eq!(
+        (buckets[0]["count"].clone(), buckets[0]["series"].clone()),
+        (json!(1), json!("ERROR")),
+        "{body}"
+    );
+    Ok(())
+}
