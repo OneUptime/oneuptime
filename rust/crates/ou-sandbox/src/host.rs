@@ -90,10 +90,8 @@ impl LogBuffer {
         }
         self.script_messages += 1;
         self.script_characters += characters;
-        // The host's log callback.
-        if self.messages.len() >= self.max_messages {
-            return false;
-        }
+        // The host's log callback. Its count cap equals the script's, which
+        // has already counted this message, so only its byte cap can bite.
         let len = message.len();
         if self.bytes_used.saturating_add(len) > self.max_bytes {
             return false;
@@ -409,6 +407,9 @@ impl HostRuntime {
         value: f64,
         attributes: Option<Map<String, Value>>,
     ) -> bool {
+        // VMRunner's shim only refuses NaN and keeps ±Infinity, but JSON,
+        // which carries metrics on from here, has no infinities: they would
+        // arrive as null. They are dropped here instead.
         if !value.is_finite() {
             return false;
         }

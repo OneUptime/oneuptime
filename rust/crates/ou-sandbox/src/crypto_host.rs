@@ -110,11 +110,16 @@ pub fn compute_hash(algorithm: HashAlgorithm, data: &[u8], encoding: DigestEncod
 
 macro_rules! run_hmac {
     ($alg:ty, $key:expr, $data:expr) => {{
-        let mut mac = Hmac::<$alg>::new_from_slice($key)
-            .map_err(|e| SandboxError::RuntimeError(format!("HMAC initialization failed: {e}")))?;
+        let mut mac = Hmac::<$alg>::new_from_slice($key).map_err(hmac_key_refused)?;
         mac.update($data);
         Ok(mac.finalize().into_bytes().to_vec())
     }};
+}
+
+/// The error for a key HMAC refuses. HMAC takes keys of any length, so the
+/// `hmac` crate never does; its API can, though.
+fn hmac_key_refused(error: hmac::digest::InvalidLength) -> SandboxError {
+    SandboxError::RuntimeError(format!("HMAC initialization failed: {error}"))
 }
 
 /// Computes raw HMAC bytes for `algorithm`, `key`, and `data`.
@@ -173,7 +178,7 @@ pub fn random_int(min: i64, max: i64) -> Result<i64, SandboxError> {
         ));
     }
     let span = max.abs_diff(min);
-    if span == 0 || span > MAX_RANDOM_INT_RANGE {
+    if span > MAX_RANDOM_INT_RANGE {
         return Err(SandboxError::RuntimeError(format!(
             "crypto.randomInt range must be in 1..={MAX_RANDOM_INT_RANGE}"
         )));
@@ -186,11 +191,8 @@ pub fn random_int(min: i64, max: i64) -> Result<i64, SandboxError> {
         rand::rngs::OsRng.fill_bytes(&mut buf);
         let candidate = u64::from_le_bytes(buf);
         if candidate < limit {
-            let offset = candidate % span;
-            let result = (i128::from(min) + i128::from(offset))
-                .try_into()
-                .map_err(|_| SandboxError::RuntimeError("randomInt overflow".to_string()))?;
-            return Ok(result);
+            // `min + offset < max`, so this never wraps.
+            return Ok(min.wrapping_add_unsigned(candidate % span));
         }
     }
 }
@@ -230,15 +232,11 @@ pub fn generate_totp_code(
 
     let counter = unix_secs / period_secs;
     let counter_bytes = counter.to_be_bytes();
+    // An HMAC-SHA1 digest is 20 bytes, and the offset at most 15: the
+    // indexing below stays in range.
     let digest = compute_hmac_bytes(HashAlgorithm::Sha1, &key, &counter_bytes)?;
-    let offset = usize::from(
-        *digest.last().ok_or_else(|| {
-            SandboxError::RuntimeError("TOTP HMAC digest unexpectedly empty".to_string())
-        })? & 0x0f,
-    );
-    let slice = digest.get(offset..offset + 4).ok_or_else(|| {
-        SandboxError::RuntimeError("TOTP HMAC dynamic truncation out of bounds".to_string())
-    })?;
+    let offset = usize::from(digest[19] & 0x0f);
+    let slice = &digest[offset..offset + 4];
     let binary = (u32::from(slice[0] & 0x7f) << 24)
         | (u32::from(slice[1]) << 16)
         | (u32::from(slice[2]) << 8)
@@ -263,5 +261,18 @@ impl TotpProvider for DefaultTotpProvider {
     fn get_code(&self, secret_or_name: &str) -> Result<String, SandboxError> {
         let now_secs = u64::try_from(Utc::now().timestamp().max(0)).unwrap_or(0);
         generate_totp_code(secret_or_name, now_secs, 30, 6)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_hmac_key_is_reported_as_a_runtime_error() {
+        assert_eq!(
+            hmac_key_refused(hmac::digest::InvalidLength),
+            SandboxError::RuntimeError("HMAC initialization failed: Invalid Length".to_string())
+        );
     }
 }

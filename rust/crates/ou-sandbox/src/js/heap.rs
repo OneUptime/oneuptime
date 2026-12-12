@@ -166,14 +166,18 @@ impl<T: Footprint> Deref for Tracked<T> {
     }
 }
 
-impl<T: Footprint> From<T> for Tracked<T> {
-    fn from(value: T) -> Self {
-        Self::new(value)
-    }
-}
-
 impl<T: Footprint + fmt::Debug> fmt::Debug for Tracked<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.value.fmt(f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tracked_payload_prints_as_its_value() {
+        assert_eq!(format!("{:?}", Tracked::new(String::from("x"))), "\"x\"");
     }
 }
