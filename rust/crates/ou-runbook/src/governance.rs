@@ -1,0 +1,1718 @@
+//! RunnerJob governance, AI command ceilings, kill switches, `CommandPolicy`,
+//! `KubectlArgvGuard`, double-redaction secret scrubbing, and runbook input
+//! validation (`ou-runbook::governance`).
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use parking_lot::RwLock;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use thiserror::Error;
+use uuid::Uuid;
+
+// ============================================================================
+// Constants
+// ============================================================================
+
+/// Default runner job lease duration in milliseconds (30 seconds).
+pub const JOB_LEASE_MS: u64 = 30_000;
+
+/// Hourly ceiling per project for AI remediation commands (non-resource).
+pub const MAX_AI_REMEDIATION_PER_HOUR: usize = 30;
+/// Hourly ceiling per project for read-only AI investigation kubectl commands.
+pub const MAX_AI_INVESTIGATION_KUBECTL_PER_HOUR: usize = 240;
+/// Hourly ceiling per project for read-only AI investigation resource commands.
+pub const MAX_AI_INVESTIGATION_RESOURCE_COMMAND_PER_HOUR: usize = 240;
+/// Hourly ceiling per project for AI remediation resource commands.
+pub const MAX_AI_REMEDIATION_RESOURCE_COMMAND_PER_HOUR: usize = 30;
+/// Hourly ceiling per project for dry-run resource commands.
+pub const MAX_AI_DRY_RUN_RESOURCE_COMMAND_PER_HOUR: usize = 60;
+
+/// Maximum command length inspected by `CommandPolicy`.
+pub const MAX_COMMAND_LENGTH_CHARS: usize = 4_096;
+
+/// Maximum runbook inputs JSON body size in bytes (64 KiB).
+pub const RUNBOOK_INPUTS_MAX_BYTES: usize = 64 * 1024;
+/// Maximum JSON nesting depth for runbook inputs.
+pub const RUNBOOK_INPUTS_MAX_DEPTH: usize = 32;
+/// Maximum number of `ONEUPTIME_INPUT_*` variables exported to a Bash step.
+pub const RUNBOOK_INPUT_MAX_VARIABLES: usize = 100;
+/// Maximum top-level key length turned into an environment variable name.
+pub const RUNBOOK_INPUT_MAX_NAME_LENGTH: usize = 100;
+/// Prefix for top-level runbook input environment variables.
+pub const RUNBOOK_INPUT_VARIABLE_PREFIX: &str = "ONEUPTIME_INPUT_";
+/// Environment variable holding the whole inputs JSON object.
+pub const RUNBOOK_INPUTS_VARIABLE: &str = "ONEUPTIME_INPUTS";
+/// Environment variable holding the trigger description.
+pub const RUNBOOK_TRIGGER_VARIABLE: &str = "ONEUPTIME_TRIGGER";
+
+/// Expected byte length of a CSPRNG runbook webhook secret key.
+pub const RUNBOOK_WEBHOOK_SECRET_KEY_BYTES: usize = 32;
+/// Expected base64url character length of a runbook webhook secret key.
+pub const RUNBOOK_WEBHOOK_SECRET_KEY_LENGTH: usize = 43;
+
+/// PostgreSQL atomic `FOR UPDATE SKIP LOCKED` claim query for `RunnerJob`.
+pub const CLAIM_NEXT_RUNNER_JOB_SQL: &str = r#"
+WITH next_job AS (
+    SELECT "_id"
+    FROM "RunnerJob"
+    WHERE "status" = 'Pending'
+      AND "runnerId" = $1
+      AND "origin" = ANY($2)
+      AND "stepType" = ANY($3)
+    ORDER BY "createdAt" ASC
+    FOR UPDATE SKIP LOCKED
+    LIMIT 1
+)
+UPDATE "RunnerJob" j
+SET "status" = 'Claimed',
+    "claimedAt" = NOW(),
+    "leaseExpiresAt" = NOW() + make_interval(secs => $4),
+    "updatedAt" = NOW()
+FROM next_job
+WHERE j."_id" = next_job."_id"
+RETURNING j."_id", j."projectId", j."runbookExecutionId", j."origin", j."stepId",
+          j."stepType", j."script", j."payload", j."timeoutInMs", j."leaseExpiresAt"
+"#;
+
+/// Canonical message when AI commands are disabled via kill switch.
+pub const AI_COMMANDS_DISABLED_MESSAGE: &str =
+    "OneUptime AI commands are disabled for this project or installation, so this command was not run.";
+
+// ============================================================================
+// Core Job & Step Types
+// ============================================================================
+
+/// Lifecycle state of a `RunnerJob`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RunnerJobStatus {
+    /// Queued and eligible to be claimed by a Runner or AI agent.
+    Pending,
+    /// Atomically claimed with an active lease, awaiting execution start.
+    Claimed,
+    /// Actively executing on a Runner or AI agent.
+    Running,
+    /// Finished successfully.
+    Completed,
+    /// Finished with an error or refusal.
+    Failed,
+    /// Cancelled by an operator or kill switch.
+    Cancelled,
+    /// Claim timeout or lease expiry elapsed without completion.
+    TimedOut,
+}
+
+impl RunnerJobStatus {
+    /// Returns `true` if no further state transitions are permitted.
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Cancelled | Self::TimedOut
+        )
+    }
+
+    /// Validates whether transitioning from `self` to `next` is legal.
+    pub fn can_transition_to(self, next: Self) -> bool {
+        matches!(
+            (self, next),
+            (
+                Self::Pending,
+                Self::Claimed | Self::Cancelled | Self::TimedOut | Self::Failed
+            ) | (
+                Self::Claimed,
+                Self::Running | Self::Completed | Self::Failed | Self::Cancelled | Self::TimedOut
+            ) | (
+                Self::Running,
+                Self::Completed | Self::Failed | Self::Cancelled | Self::TimedOut
+            )
+        )
+    }
+}
+
+/// Origin of a `RunnerJob`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RunnerJobOrigin {
+    /// Enqueued by a runbook step.
+    Runbook,
+    /// Enqueued by autonomous or approved AI remediation.
+    AiRemediation,
+    /// Enqueued by read-only AI investigation.
+    AiInvestigation,
+}
+
+impl RunnerJobOrigin {
+    /// Returns `true` for AI-composed command origins.
+    pub fn is_ai_origin(self) -> bool {
+        matches!(self, Self::AiRemediation | Self::AiInvestigation)
+    }
+}
+
+/// Supported Runbook & Runner step types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RunbookStepType {
+    /// Operator manual approval / checklist step (worker-side).
+    Manual,
+    /// Outbound SSRF-guarded HTTP request (worker-side).
+    HttpRequest,
+    /// Agentic AI step (worker-side).
+    #[serde(rename = "AI")]
+    Ai,
+    /// Sandboxed JavaScript step (runner-side, allowed on Global Runners).
+    JavaScript,
+    /// Bash script step (runner-side, Project Runners only).
+    Bash,
+    /// Remote SSH command/script step (runner-side, Project Runners only).
+    #[serde(rename = "SSH")]
+    Ssh,
+    /// Kubernetes manifest/action step (runner-side, Project Runners only).
+    Kubernetes,
+    /// Kubectl argv or script step (runner-side or Kubernetes AI agent).
+    Kubectl,
+    /// Private-VPC External MCP Server proxy call (Project Runners only).
+    McpProxy,
+    /// Infrastructure resource AI command (Resource AI agent only).
+    ResourceCommand,
+}
+
+impl RunbookStepType {
+    /// Returns `true` when executed inside the server-side `ou-runbook` worker.
+    pub fn is_worker_side(self) -> bool {
+        matches!(self, Self::Manual | Self::HttpRequest | Self::Ai)
+    }
+
+    /// Returns `true` when executed by a Runner via `RunnerJob`.
+    pub fn is_runner_side(self) -> bool {
+        matches!(
+            self,
+            Self::JavaScript
+                | Self::Bash
+                | Self::Ssh
+                | Self::Kubernetes
+                | Self::Kubectl
+                | Self::McpProxy
+        )
+    }
+
+    /// Returns `true` when executed by a Resource AI Agent.
+    pub fn is_resource_agent_side(self) -> bool {
+        matches!(self, Self::ResourceCommand)
+    }
+
+    /// Returns `true` when a shared Global Runner is permitted to execute this step type.
+    pub fn is_global_runner_allowed(self) -> bool {
+        matches!(self, Self::JavaScript)
+    }
+}
+
+/// Durable `RunnerJob` record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunnerJob {
+    /// Unique job identifier.
+    pub job_id: Uuid,
+    /// Owning project ID.
+    pub project_id: Uuid,
+    /// Parent runbook execution ID (`None` for standalone AI commands).
+    pub runbook_execution_id: Option<Uuid>,
+    /// Target Runner ID (`None` for global runner lane or dedicated AI agents).
+    pub runner_id: Option<Uuid>,
+    /// Target Kubernetes AI agent ID when dispatched to `/kubernetes-ai-agent-ingest`.
+    pub kubernetes_ai_agent_id: Option<Uuid>,
+    /// Target Resource AI agent ID when dispatched to `/resource-ai-agent-ingest`.
+    pub resource_ai_agent_id: Option<Uuid>,
+    /// Target cluster identifier for in-cluster `Kubectl` jobs.
+    pub cluster_identifier: Option<String>,
+    /// Target resource identifier for `ResourceCommand` jobs.
+    pub resource_identifier: Option<String>,
+    /// Origin of this job.
+    pub origin: RunnerJobOrigin,
+    /// Step identifier within the runbook or AI plan.
+    pub step_id: String,
+    /// Step type.
+    pub step_type: RunbookStepType,
+    /// Lifecycle status.
+    pub status: RunnerJobStatus,
+    /// Script body (for `Bash`, `JavaScript`, or kubectl script steps).
+    pub script: String,
+    /// Structured step payload (argv, SSH command, MCP request, etc.).
+    pub payload: Value,
+    /// Runbook variable references needed only at claim time for `Runbook` origin.
+    pub secret_variable_names: Vec<String>,
+    /// External MCP server ID when `step_type == McpProxy`.
+    pub external_mcp_server_id: Option<Uuid>,
+    /// Runbook inputs handed as data (`ONEUPTIME_INPUT_*` / `args.inputs`).
+    pub inputs: Value,
+    /// Trigger label handed as `ONEUPTIME_TRIGGER` / `args.trigger`.
+    pub trigger: Option<String>,
+    /// Execution timeout in milliseconds.
+    pub timeout_in_ms: u64,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Claim timestamp.
+    pub claimed_at: Option<DateTime<Utc>>,
+    /// Lease expiration timestamp (`claimed_at + JOB_LEASE_MS`, renewed on heartbeat).
+    pub lease_expires_at: Option<DateTime<Utc>>,
+    /// Ephemeral secret values resolved at claim time (never persisted back unredacted;
+    /// kept in memory only so server-side result submission can double-redact).
+    #[serde(skip)]
+    pub resolved_secret_values: Vec<String>,
+    /// Execution result once terminal.
+    pub result: Option<RunnerJobResult>,
+}
+
+/// Terminal outcome submitted by a Runner or AI agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunnerJobResult {
+    /// Whether the step succeeded.
+    pub success: bool,
+    /// Redacted output text.
+    pub output: String,
+    /// Optional process exit code.
+    pub exit_code: Option<i32>,
+    /// Optional redacted error message.
+    pub error_message: Option<String>,
+}
+
+/// Governance errors.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum GovernanceError {
+    /// Illegal `RunnerJob` status transition.
+    #[error("illegal RunnerJob transition from {from:?} to {to:?}")]
+    IllegalTransition {
+        /// Current status.
+        from: RunnerJobStatus,
+        /// Attempted next status.
+        to: RunnerJobStatus,
+    },
+    /// AI command kill switch is active.
+    #[error("{0}")]
+    KillSwitchActive(String),
+    /// Per-project hourly AI quota exceeded.
+    #[error("hourly AI command ceiling reached for {kind:?} ({limit}/hr)")]
+    HourlyQuotaExceeded {
+        /// Quota bucket.
+        kind: AiCommandQuotaKind,
+        /// Limit per hour.
+        limit: usize,
+    },
+    /// Command policy refused the command.
+    #[error("command denied by policy: {0}")]
+    CommandDenied(String),
+    /// Kubectl argv or posture refused the command.
+    #[error("kubectl command refused: {0}")]
+    KubectlRefused(String),
+    /// Input JSON validation failed.
+    #[error("invalid runbook inputs: {0:?}")]
+    InvalidInputs(RunbookInputsRefusal),
+}
+
+// ============================================================================
+// AI Command Kill Switch & Per-Project Hourly Ceilings
+// ============================================================================
+
+/// Controls whether AI-composed commands are permitted globally and per project.
+#[derive(Debug, Default)]
+pub struct AiCommandKillSwitch {
+    global_disabled: RwLock<bool>,
+    project_ai_enabled: RwLock<HashMap<Uuid, bool>>,
+}
+
+impl AiCommandKillSwitch {
+    /// Creates an enabled kill switch (all projects enabled unless explicitly disabled).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the installation-wide emergency kill switch.
+    pub fn set_global_disabled(&self, disabled: bool) {
+        *self.global_disabled.write() = disabled;
+    }
+
+    /// Sets `Project.enableAi` for a specific project.
+    pub fn set_project_ai_enabled(&self, project_id: Uuid, enabled: bool) {
+        self.project_ai_enabled.write().insert(project_id, enabled);
+    }
+
+    /// Checks whether an AI-origin job may enqueue, claim, or continue running.
+    pub fn check_allowed(
+        &self,
+        project_id: Uuid,
+        origin: RunnerJobOrigin,
+    ) -> Result<(), GovernanceError> {
+        if !origin.is_ai_origin() {
+            return Ok(());
+        }
+        if *self.global_disabled.read() {
+            return Err(GovernanceError::KillSwitchActive(
+                AI_COMMANDS_DISABLED_MESSAGE.to_string(),
+            ));
+        }
+        if let Some(enabled) = self.project_ai_enabled.read().get(&project_id).copied() {
+            if !enabled {
+                return Err(GovernanceError::KillSwitchActive(
+                    AI_COMMANDS_DISABLED_MESSAGE.to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Distinct hourly AI command quota buckets matching `RunnerJobService`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiCommandQuotaKind {
+    /// Non-resource AI remediation commands (30/hr).
+    AiRemediation,
+    /// Read-only AI investigation kubectl commands (240/hr).
+    AiInvestigationKubectl,
+    /// Read-only AI investigation resource commands (240/hr).
+    AiInvestigationResourceCommand,
+    /// AI remediation resource commands (30/hr).
+    AiRemediationResourceCommand,
+    /// Dry-run resource commands before operator approval (60/hr).
+    DryRunResourceCommand,
+}
+
+impl AiCommandQuotaKind {
+    /// Maximum allowed jobs per project per rolling hour for this bucket.
+    pub fn hourly_limit(self) -> usize {
+        match self {
+            Self::AiRemediation => MAX_AI_REMEDIATION_PER_HOUR,
+            Self::AiInvestigationKubectl => MAX_AI_INVESTIGATION_KUBECTL_PER_HOUR,
+            Self::AiInvestigationResourceCommand => MAX_AI_INVESTIGATION_RESOURCE_COMMAND_PER_HOUR,
+            Self::AiRemediationResourceCommand => MAX_AI_REMEDIATION_RESOURCE_COMMAND_PER_HOUR,
+            Self::DryRunResourceCommand => MAX_AI_DRY_RUN_RESOURCE_COMMAND_PER_HOUR,
+        }
+    }
+}
+
+type QuotaWindowMap = HashMap<(Uuid, AiCommandQuotaKind), VecDeque<DateTime<Utc>>>;
+
+/// Rolling 1-hour per-project quota tracker for AI-origin commands.
+#[derive(Debug, Default)]
+pub struct HourlyAiQuotaTracker {
+    windows: RwLock<QuotaWindowMap>,
+}
+
+impl HourlyAiQuotaTracker {
+    /// Creates an empty tracker.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Attempts to reserve one slot in the rolling 1-hour window for `(project_id, kind)`.
+    pub fn try_consume(
+        &self,
+        project_id: Uuid,
+        kind: AiCommandQuotaKind,
+        now: DateTime<Utc>,
+    ) -> Result<usize, GovernanceError> {
+        let cutoff = now - ChronoDuration::hours(1);
+        let limit = kind.hourly_limit();
+        let mut guard = self.windows.write();
+        let queue = guard.entry((project_id, kind)).or_default();
+        while let Some(front) = queue.front() {
+            if *front <= cutoff {
+                queue.pop_front();
+            } else {
+                break;
+            }
+        }
+        if queue.len() >= limit {
+            return Err(GovernanceError::HourlyQuotaExceeded { kind, limit });
+        }
+        queue.push_back(now);
+        Ok(limit - queue.len())
+    }
+
+    /// Returns the number of events recorded in the last hour for `(project_id, kind)`.
+    pub fn current_count(
+        &self,
+        project_id: Uuid,
+        kind: AiCommandQuotaKind,
+        now: DateTime<Utc>,
+    ) -> usize {
+        let cutoff = now - ChronoDuration::hours(1);
+        let guard = self.windows.read();
+        guard
+            .get(&(project_id, kind))
+            .map(|q| q.iter().filter(|ts| **ts > cutoff).count())
+            .unwrap_or(0)
+    }
+}
+
+// ============================================================================
+// CommandPolicy & AI SSH Multi-Line Refusal
+// ============================================================================
+
+/// Outcome of `CommandPolicy::evaluate`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CommandPolicyVerdict {
+    /// Hard-denied everywhere, even with human approval.
+    Denied,
+    /// Allowed only after explicit human approval.
+    RequiresApproval,
+    /// Simple command matching an operator glob allowlist.
+    AutoApproved,
+}
+
+/// Detailed verdict from `CommandPolicy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandPolicyResult {
+    /// Decision tier.
+    pub verdict: CommandPolicyVerdict,
+    /// Human-readable reason.
+    pub reason: String,
+}
+
+/// Policy gate for AI-composed commands (shared across Server and Runner).
+#[derive(Debug, Clone, Copy)]
+pub struct CommandPolicy;
+
+impl CommandPolicy {
+    /// Normalizes a command by stripping single/double quotes, collapsing whitespace, and lowercasing.
+    pub fn normalize(command: &str) -> String {
+        let mut out = String::with_capacity(command.len());
+        let mut prev_space = true;
+        for ch in command.chars() {
+            if ch == '\'' || ch == '"' {
+                continue;
+            }
+            if ch.is_whitespace() {
+                if !prev_space {
+                    out.push(' ');
+                    prev_space = true;
+                }
+            } else {
+                for lower in ch.to_lowercase() {
+                    out.push(lower);
+                }
+                prev_space = false;
+            }
+        }
+        if out.ends_with(' ') {
+            out.pop();
+        }
+        out
+    }
+
+    /// Checks whether a command hits the hard denylist (refused everywhere).
+    pub fn get_deny_reason(command: &str) -> Option<String> {
+        if command.trim().is_empty() {
+            return Some("empty command".to_string());
+        }
+        if command.chars().count() > MAX_COMMAND_LENGTH_CHARS {
+            return Some(format!(
+                "command exceeds maximum length of {MAX_COMMAND_LENGTH_CHARS} characters"
+            ));
+        }
+
+        let norm = Self::normalize(command);
+        let tokens: Vec<&str> = norm.split(' ').filter(|t| !t.is_empty()).collect();
+
+        // Fork bomb check
+        let compact: String = norm.chars().filter(|c| !c.is_whitespace()).collect();
+        if compact.contains(":(){") {
+            return Some("fork bomb".to_string());
+        }
+
+        // Redirect onto block device
+        if compact.contains(">/dev/sd")
+            || compact.contains(">/dev/nvme")
+            || compact.contains(">/dev/vd")
+            || compact.contains(">/dev/xvd")
+            || compact.contains(">/dev/hd")
+        {
+            return Some("redirecting output onto a block device".to_string());
+        }
+
+        // Credential files
+        if norm.contains("/etc/shadow") || norm.contains("/etc/sudoers") {
+            return Some("touching the system credential store".to_string());
+        }
+        if norm.contains(".ssh/id_") || norm.contains(".ssh/authorized_keys") {
+            return Some("touching SSH keys".to_string());
+        }
+        if norm.contains(".aws/credentials") || norm.contains(".kube/config") {
+            return Some("touching cloud credential files".to_string());
+        }
+
+        // Network download piped to shell
+        if (contains_word(&norm, "curl") || contains_word(&norm, "wget"))
+            && (norm.contains("| sh")
+                || norm.contains("| bash")
+                || norm.contains("| zsh")
+                || norm.contains("| dash")
+                || norm.contains("| ksh")
+                || norm.contains("|sh")
+                || norm.contains("|bash"))
+        {
+            return Some("piping a network download into a shell".to_string());
+        }
+        if (norm.contains("sh -c") || norm.contains("bash -c"))
+            && (norm.contains("$(curl")
+                || norm.contains("$(wget")
+                || norm.contains("$( curl")
+                || norm.contains("$( wget"))
+        {
+            return Some("executing a network download".to_string());
+        }
+
+        // Destructive SQL
+        if norm.contains("drop database")
+            || norm.contains("drop table")
+            || norm.contains("drop schema")
+            || norm.contains("truncate table")
+        {
+            return Some("destructive database statement".to_string());
+        }
+
+        // History tampering
+        if norm.contains("history -c") || norm.contains("unset histfile") {
+            return Some("shell history tampering".to_string());
+        }
+
+        // Firewall flush/disable
+        if norm.contains("nft flush ruleset") || norm.contains("ufw disable") {
+            return Some("flushing or disabling the firewall".to_string());
+        }
+
+        // Token-by-token command checks
+        for (i, &tok) in tokens.iter().enumerate() {
+            let cmd = tok.rsplit('/').next().unwrap_or(tok);
+            let rest = &tokens[i + 1..];
+
+            match cmd {
+                "rm" => {
+                    for &arg in rest {
+                        if is_command_sep_token(arg) {
+                            break;
+                        }
+                        if arg == "--force"
+                            || arg == "--recursive"
+                            || (arg.starts_with('-')
+                                && !arg.starts_with("--")
+                                && arg[1..].chars().any(|c| c == 'r' || c == 'f'))
+                        {
+                            return Some("recursive or forced file deletion".to_string());
+                        }
+                    }
+                }
+                c if c == "mkfs" || c.starts_with("mkfs.") => {
+                    return Some("filesystem/device destruction".to_string());
+                }
+                "wipefs" | "shred" | "blkdiscard" => {
+                    return Some("filesystem/device destruction".to_string());
+                }
+                "dd" => {
+                    if rest
+                        .iter()
+                        .take_while(|t| !is_command_sep_token(t))
+                        .any(|t| t.starts_with("of=/dev/"))
+                    {
+                        return Some("writing directly to a block device".to_string());
+                    }
+                }
+                "fdisk" | "parted" | "sgdisk" | "cfdisk" => {
+                    return Some("disk partitioning".to_string());
+                }
+                "shutdown" | "reboot" | "halt" | "poweroff" => {
+                    return Some("host shutdown or reboot".to_string());
+                }
+                "init" => {
+                    if matches!(rest.first().copied(), Some("0" | "6")) {
+                        return Some("host shutdown or reboot".to_string());
+                    }
+                }
+                "systemctl" => {
+                    if matches!(
+                        rest.first().copied(),
+                        Some("poweroff" | "reboot" | "halt" | "kexec" | "suspend" | "hibernate")
+                    ) {
+                        return Some("host shutdown or reboot".to_string());
+                    }
+                }
+                "userdel" | "groupdel" | "deluser" => {
+                    return Some("deleting system users".to_string());
+                }
+                "chmod" => {
+                    let sub: Vec<&str> = rest
+                        .iter()
+                        .copied()
+                        .take_while(|t| !is_command_sep_token(t))
+                        .collect();
+                    let touches_root = sub.contains(&"/");
+                    let has_777 = sub.contains(&"777");
+                    let has_recursive = sub.iter().any(|t| {
+                        *t == "-r"
+                            || *t == "--recursive"
+                            || (t.starts_with('-') && !t.starts_with("--") && t[1..].contains('r'))
+                    });
+                    if touches_root && (has_777 || has_recursive) {
+                        return Some(
+                            "recursive or world-writable permission change on /".to_string(),
+                        );
+                    }
+                }
+                "chown" => {
+                    let sub: Vec<&str> = rest
+                        .iter()
+                        .copied()
+                        .take_while(|t| !is_command_sep_token(t))
+                        .collect();
+                    if sub.contains(&"/") && sub.iter().any(|t| *t == "-r" || *t == "--recursive") {
+                        return Some("recursive ownership change on /".to_string());
+                    }
+                }
+                "kill" => {
+                    let sub: Vec<&str> = rest
+                        .iter()
+                        .copied()
+                        .take_while(|t| !is_command_sep_token(t))
+                        .collect();
+                    if sub.last().copied() == Some("1") {
+                        return Some("killing PID 1".to_string());
+                    }
+                }
+                "killall5" => {
+                    return Some("killing PID 1".to_string());
+                }
+                "iptables" => {
+                    if rest
+                        .iter()
+                        .take_while(|t| !is_command_sep_token(t))
+                        .any(|t| *t == "-f" || *t == "--flush")
+                    {
+                        return Some("flushing or disabling the firewall".to_string());
+                    }
+                }
+                "crontab" => {
+                    if rest
+                        .iter()
+                        .take_while(|t| !is_command_sep_token(t))
+                        .any(|t| *t == "-r")
+                    {
+                        return Some("removing all cron jobs".to_string());
+                    }
+                }
+                "kubectl" if rest.first().copied() == Some("delete") => {
+                    if let Some(&res) = rest.get(1) {
+                        let res_kind = res.split('/').next().unwrap_or(res);
+                        if matches!(
+                            res_kind,
+                            "ns" | "namespace"
+                                | "namespaces"
+                                | "pv"
+                                | "persistentvolume"
+                                | "persistentvolumes"
+                                | "pvc"
+                                | "persistentvolumeclaim"
+                                | "persistentvolumeclaims"
+                                | "crd"
+                                | "customresourcedefinition"
+                                | "customresourcedefinitions"
+                        ) {
+                            return Some("deleting cluster-level Kubernetes resources".to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        None
+    }
+
+    /// Structural guard disqualifying compound/shell-metacharacter commands from auto-execution.
+    pub fn auto_execution_disqualifier(command: &str) -> Option<&'static str> {
+        if command.contains('\n') || command.contains('\r') {
+            return Some("multi-line commands cannot auto-execute");
+        }
+        if command.contains(';') || command.contains("&&") || command.contains("||") {
+            return Some("chained commands cannot auto-execute");
+        }
+        if command.contains('|') {
+            return Some("piped commands cannot auto-execute");
+        }
+        if command.contains("$(") || command.contains('`') {
+            return Some("command substitution cannot auto-execute");
+        }
+        if command.contains('>') || command.contains('<') {
+            return Some("redirection cannot auto-execute");
+        }
+        if command.contains('&') {
+            return Some("background execution cannot auto-execute");
+        }
+        None
+    }
+
+    /// Evaluates a command against the hard denylist, structural guard, and optional glob allowlist.
+    pub fn evaluate(command: &str, allowlist: &[String]) -> CommandPolicyResult {
+        if let Some(reason) = Self::get_deny_reason(command) {
+            return CommandPolicyResult {
+                verdict: CommandPolicyVerdict::Denied,
+                reason,
+            };
+        }
+
+        if let Some(disqualifier) = Self::auto_execution_disqualifier(command) {
+            return CommandPolicyResult {
+                verdict: CommandPolicyVerdict::RequiresApproval,
+                reason: disqualifier.to_string(),
+            };
+        }
+
+        let trimmed = command.trim();
+        for pattern in allowlist {
+            let pat = pattern.trim();
+            if !pat.is_empty() && glob_match(pat, trimmed) {
+                return CommandPolicyResult {
+                    verdict: CommandPolicyVerdict::AutoApproved,
+                    reason: format!("matched operator allowlist pattern `{pat}`"),
+                };
+            }
+        }
+
+        CommandPolicyResult {
+            verdict: CommandPolicyVerdict::RequiresApproval,
+            reason: "command requires explicit operator approval".to_string(),
+        }
+    }
+
+    /// Enforces AI SSH command rules: raw multi-line scripts are ALWAYS refused on AI SSH,
+    /// in addition to the standard `CommandPolicy` hard denylist.
+    pub fn validate_ai_ssh_command(
+        command: &str,
+        allowlist: &[String],
+    ) -> Result<CommandPolicyResult, GovernanceError> {
+        if command.contains('\n') || command.contains('\r') {
+            return Err(GovernanceError::CommandDenied(
+                "AI SSH commands refuse raw multi-line scripts".to_string(),
+            ));
+        }
+        let result = Self::evaluate(command, allowlist);
+        if result.verdict == CommandPolicyVerdict::Denied {
+            return Err(GovernanceError::CommandDenied(result.reason));
+        }
+        Ok(result)
+    }
+}
+
+fn is_command_sep_token(tok: &str) -> bool {
+    matches!(tok, ";" | "&&" | "||" | "|")
+}
+
+fn contains_word(haystack: &str, word: &str) -> bool {
+    haystack
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .any(|w| w == word)
+}
+
+/// Simple iterative glob matching (`*` matches 0+ chars, `?` matches 1 char).
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti: usize = 0;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            pi += 1;
+            star_ti = ti;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+// ============================================================================
+// KubectlArgvGuard & KubectlPosture
+// ============================================================================
+
+/// Long flags refused everywhere in kubectl argv.
+pub const KUBECTL_DENIED_LONG_FLAGS: &[&str] = &[
+    "kubeconfig",
+    "kuberc",
+    "token",
+    "server",
+    "as",
+    "context",
+    "cluster",
+    "user",
+    "username",
+    "password",
+    "client-certificate",
+    "client-key",
+    "certificate-authority",
+    "insecure-skip-tls-verify",
+    "tls-server-name",
+    "raw",
+    "filename",
+    "kustomize",
+    "recursive",
+    "template",
+    "patch-file",
+    "from-file",
+    "from-env-file",
+    "cert",
+    "key",
+    "cache-dir",
+    "profile",
+    "profile-output",
+    "log-file",
+    "log-dir",
+    "v",
+    "vmodule",
+    "overrides",
+    "override-type",
+];
+
+const OBJECT_REPLACING_LONG_FLAGS: &[&str] = &["overrides", "override-type"];
+const DENIED_SHORT_FLAGS: &[char] = &['s', 'f', 'k', 'R', 'v'];
+const VALUE_TAKING_SHORT_FLAGS: &[char] = &['n', 'o', 'l', 'c', 'L', 'e', 's', 'f', 'k', 'v'];
+const GLOBAL_VALUE_LONG_FLAGS: &[&str] = &["namespace", "request-timeout"];
+const GLOBAL_BOOLEAN_LONG_FLAGS: &[&str] = &["match-server-version"];
+
+/// Belt-and-braces argv inspector preventing file reads, credential switches,
+/// impersonation, raw API calls, and object-replacing overrides on `kubectl`.
+#[derive(Debug, Clone, Copy)]
+pub struct KubectlArgvGuard;
+
+impl KubectlArgvGuard {
+    /// Returns a refusal reason if `args` contains any forbidden kubectl flag, or `None`.
+    pub fn get_refusal_reason(args: &[String]) -> Option<String> {
+        if args.is_empty() {
+            return Some("kubectl argv must not be empty".to_string());
+        }
+        let verb = Self::get_certain_verb(args);
+
+        for (i, token) in args.iter().enumerate() {
+            let next = args.get(i + 1).map(String::as_str).unwrap_or("");
+            if !token.starts_with('-')
+                || token == "-"
+                || token == "--"
+                || is_negative_number_token(token)
+            {
+                continue;
+            }
+            if token.starts_with("--") {
+                if let Some(reason) = Self::check_long_flag(token, next, verb.as_deref()) {
+                    return Some(reason);
+                }
+            } else if let Some(reason) = Self::check_short_cluster(token, next, verb.as_deref()) {
+                return Some(reason);
+            }
+        }
+        None
+    }
+
+    /// Identifies the kubectl verb when unambiguous (only known global flags precede it).
+    pub fn get_certain_verb(args: &[String]) -> Option<String> {
+        let mut i = 0;
+        while i < args.len() {
+            let token = &args[i];
+            if !token.starts_with('-') || token == "-" {
+                return Some(token.clone());
+            }
+            if token == "--" {
+                return None;
+            }
+            if let Some(stripped) = token.strip_prefix("--") {
+                let eq = stripped.find('=');
+                let raw_name = eq.map_or(stripped, |idx| &stripped[..idx]);
+                let normalized = normalize_kubectl_long_flag(raw_name);
+                if GLOBAL_VALUE_LONG_FLAGS.contains(&normalized.as_str()) {
+                    if eq.is_none() {
+                        i += 1;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if GLOBAL_BOOLEAN_LONG_FLAGS.contains(&normalized.as_str()) {
+                    i += 1;
+                    continue;
+                }
+                return None;
+            }
+            if token.starts_with("-n") {
+                if token == "-n" {
+                    i += 1;
+                }
+                i += 1;
+                continue;
+            }
+            return None;
+        }
+        None
+    }
+
+    fn check_long_flag(token: &str, next: &str, verb: Option<&str>) -> Option<String> {
+        let stripped = token.strip_prefix("--").unwrap_or(token);
+        let eq = stripped.find('=');
+        let name = eq.map_or(stripped, |idx| &stripped[..idx]);
+        let normalized = normalize_kubectl_long_flag(name);
+
+        if normalized == "recursive" && verb == Some("explain") {
+            let val = eq.map_or("", |idx| &stripped[idx + 1..]);
+            if matches!(val, "" | "true" | "false") {
+                return None;
+            }
+        }
+
+        if OBJECT_REPLACING_LONG_FLAGS.contains(&normalized.as_str()) {
+            return Some(format!(
+                "the --{name} flag is not allowed on this Runner (object-replacing override)"
+            ));
+        }
+
+        if KUBECTL_DENIED_LONG_FLAGS.contains(&normalized.as_str()) || normalized.starts_with("as-")
+        {
+            return Some(format!(
+                "the --{name} flag is not allowed on this Runner (host file/credential/identity/raw API protection)"
+            ));
+        }
+
+        if normalized == "output" {
+            let value = eq.map_or(next, |idx| &stripped[idx + 1..]);
+            if is_file_backed_output_format(value) {
+                return Some(format!(
+                    "the output format \"{value}\" reads a template file from the Runner's host; only inline output formats are allowed"
+                ));
+            }
+        }
+
+        None
+    }
+
+    fn check_short_cluster(token: &str, next: &str, verb: Option<&str>) -> Option<String> {
+        let body = token.strip_prefix('-').unwrap_or(token);
+        let chars: Vec<(usize, char)> = body.char_indices().collect();
+
+        for (pos, (byte_idx, ch)) in chars.iter().enumerate() {
+            if *ch == '=' {
+                break;
+            }
+            if DENIED_SHORT_FLAGS.contains(ch) {
+                return Some(format!(
+                    "the -{ch} flag is not allowed on this Runner (host file/credential/verbosity protection)"
+                ));
+            }
+            if *ch == 'p' && verb == Some("patch") {
+                break;
+            }
+            if VALUE_TAKING_SHORT_FLAGS.contains(ch) {
+                let tail_start = byte_idx + ch.len_utf8();
+                let mut value = &body[tail_start..];
+                if let Some(after_eq) = value.strip_prefix('=') {
+                    value = after_eq;
+                }
+                if value.is_empty() && pos == chars.len() - 1 {
+                    value = next;
+                }
+                if *ch == 'o' && is_file_backed_output_format(value) {
+                    return Some(format!(
+                        "the output format \"{value}\" reads a template file from the Runner's host; only inline output formats are allowed"
+                    ));
+                }
+                break;
+            }
+        }
+        None
+    }
+}
+
+fn normalize_kubectl_long_flag(name: &str) -> String {
+    name.to_ascii_lowercase().replace('_', "-")
+}
+
+fn is_negative_number_token(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    bytes.len() >= 2 && bytes[0] == b'-' && bytes[1].is_ascii_digit()
+}
+
+fn is_file_backed_output_format(value: &str) -> bool {
+    let format = value
+        .split('=')
+        .next()
+        .unwrap_or(value)
+        .to_ascii_lowercase();
+    format.contains("file")
+}
+
+/// Runner host posture governing kubectl execution.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KubectlPosture {
+    /// `KUBECTL_ALLOW_WRITES` — allows write verbs (`rollout`, `scale`, `delete`, `patch`, etc.).
+    pub allow_writes: bool,
+    /// `KUBECTL_ALLOW_NODE_OPERATIONS` — allows `cordon`, `uncordon`, `drain`, `taint`, or node writes.
+    pub allow_node_operations: bool,
+    /// `KUBECTL_WRITE_NAMESPACES` — when non-empty, restricts writes strictly to these namespaces.
+    pub write_namespaces: Vec<String>,
+    /// `RUNNER_POD_NAMESPACE` — writes into the Runner's own namespace are ALWAYS forbidden.
+    pub runner_pod_namespace: Option<String>,
+}
+
+/// Classification tier of a kubectl command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KubectlCommandTier {
+    /// Strictly read-only inspection (`get`, `describe`, `logs`, `top`, `events`, `explain`, `version`).
+    Read,
+    /// Cluster write (`rollout`, `scale`, `patch`, `annotate`, `label`, `delete` pod, `set`, `apply`).
+    Write,
+    /// Cluster-scoped node operation (`cordon`, `uncordon`, `drain`, `taint`, or write on `node`/`nodes`).
+    NodeOperation,
+}
+
+/// Evaluates kubectl argv against `KubectlArgvGuard`, origin rules, and `KubectlPosture`.
+pub fn evaluate_kubectl_argv(
+    args: &[String],
+    origin: RunnerJobOrigin,
+    posture: &KubectlPosture,
+) -> Result<KubectlCommandTier, GovernanceError> {
+    if let Some(reason) = KubectlArgvGuard::get_refusal_reason(args) {
+        return Err(GovernanceError::KubectlRefused(reason));
+    }
+
+    let verb = KubectlArgvGuard::get_certain_verb(args).ok_or_else(|| {
+        GovernanceError::KubectlRefused(
+            "unable to determine kubectl verb unambiguously".to_string(),
+        )
+    })?;
+    let verb_lc = verb.to_ascii_lowercase();
+
+    // Refuse dangerous cluster-level deletes via CommandPolicy as well.
+    let joined = format!("kubectl {}", args.join(" "));
+    if let Some(deny) = CommandPolicy::get_deny_reason(&joined) {
+        return Err(GovernanceError::KubectlRefused(deny));
+    }
+
+    let tier = classify_kubectl_tier(&verb_lc, args)?;
+
+    // AI Investigation is strictly read-only.
+    if origin == RunnerJobOrigin::AiInvestigation && tier != KubectlCommandTier::Read {
+        return Err(GovernanceError::KubectlRefused(format!(
+            "AI investigation kubectl commands must be read-only; verb `{verb_lc}` is {tier:?}"
+        )));
+    }
+
+    match tier {
+        KubectlCommandTier::Read => Ok(tier),
+        KubectlCommandTier::NodeOperation => {
+            if !posture.allow_node_operations {
+                return Err(GovernanceError::KubectlRefused(
+                    "node operations are disabled (KUBECTL_ALLOW_NODE_OPERATIONS=false)"
+                        .to_string(),
+                ));
+            }
+            if !posture.allow_writes {
+                return Err(GovernanceError::KubectlRefused(
+                    "kubectl writes are disabled (KUBECTL_ALLOW_WRITES=false)".to_string(),
+                ));
+            }
+            Ok(tier)
+        }
+        KubectlCommandTier::Write => {
+            if !posture.allow_writes {
+                return Err(GovernanceError::KubectlRefused(
+                    "kubectl writes are disabled (KUBECTL_ALLOW_WRITES=false)".to_string(),
+                ));
+            }
+            let target_ns =
+                extract_kubectl_namespace(args).unwrap_or_else(|| "default".to_string());
+            if let Some(own_ns) = posture
+                .runner_pod_namespace
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if target_ns.eq_ignore_ascii_case(own_ns) {
+                    return Err(GovernanceError::KubectlRefused(format!(
+                        "writes to the Runner's own namespace `{own_ns}` (RUNNER_POD_NAMESPACE) are forbidden"
+                    )));
+                }
+            }
+            if !posture.write_namespaces.is_empty()
+                && !posture
+                    .write_namespaces
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(&target_ns))
+            {
+                return Err(GovernanceError::KubectlRefused(format!(
+                    "namespace `{target_ns}` is not in KUBECTL_WRITE_NAMESPACES"
+                )));
+            }
+            Ok(tier)
+        }
+    }
+}
+
+fn classify_kubectl_tier(
+    verb_lc: &str,
+    args: &[String],
+) -> Result<KubectlCommandTier, GovernanceError> {
+    match verb_lc {
+        "get" | "describe" | "logs" | "top" | "events" | "explain" | "version"
+        | "api-resources" | "api-versions" => Ok(KubectlCommandTier::Read),
+        "cordon" | "uncordon" | "drain" | "taint" => Ok(KubectlCommandTier::NodeOperation),
+        "rollout" => {
+            let sub = args
+                .iter()
+                .skip_while(|a| !a.eq_ignore_ascii_case("rollout"))
+                .nth(1)
+                .map(|s| s.to_ascii_lowercase());
+            if matches!(sub.as_deref(), Some("status" | "history")) {
+                Ok(KubectlCommandTier::Read)
+            } else {
+                Ok(KubectlCommandTier::Write)
+            }
+        }
+        "scale" | "patch" | "annotate" | "label" | "delete" | "set" | "apply" | "create"
+        | "replace" | "autoscale" | "expose" => {
+            let targets_node = args.iter().any(|a| {
+                let base = a.split('/').next().unwrap_or(a);
+                base.eq_ignore_ascii_case("node")
+                    || base.eq_ignore_ascii_case("nodes")
+                    || base.eq_ignore_ascii_case("no")
+            });
+            if targets_node {
+                Ok(KubectlCommandTier::NodeOperation)
+            } else {
+                Ok(KubectlCommandTier::Write)
+            }
+        }
+        other => Err(GovernanceError::KubectlRefused(format!(
+            "unsupported or disallowed kubectl verb `{other}`"
+        ))),
+    }
+}
+
+/// Extracts the target namespace from `-n <ns>`, `-n<ns>`, `-n=<ns>`, `--namespace <ns>`, or `--namespace=<ns>`.
+pub fn extract_kubectl_namespace(args: &[String]) -> Option<String> {
+    let mut i = 0;
+    while i < args.len() {
+        let tok = &args[i];
+        if tok == "-n" || tok == "--namespace" {
+            return args.get(i + 1).cloned();
+        }
+        if let Some(rest) = tok.strip_prefix("--namespace=") {
+            return Some(rest.to_string());
+        }
+        if let Some(rest) = tok.strip_prefix("-n=") {
+            return Some(rest.to_string());
+        }
+        if let Some(rest) = tok.strip_prefix("-n") {
+            if !rest.is_empty() {
+                return Some(rest.to_string());
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+// ============================================================================
+// Double-Redaction Secret Scrubber
+// ============================================================================
+
+const MIN_ENV_SECRET_LEN: usize = 8;
+
+const NON_SECRET_ENV_NAMES: &[&str] = &[
+    "PATH", "HOME", "PWD", "OLDPWD", "SHELL", "SHLVL", "TERM", "LANG", "LC_ALL", "HOSTNAME",
+    "USER", "LOGNAME", "TMPDIR", "NODE_ENV", "CI", "_",
+];
+
+fn is_structurally_not_secret(value: &str) -> bool {
+    if value.starts_with('/')
+        || value.starts_with('~')
+        || value.starts_with("./")
+        || value.starts_with("../")
+    {
+        return true;
+    }
+    if let Some(scheme_end) = value.find("://") {
+        let scheme = &value[..scheme_end];
+        if !scheme.is_empty()
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+            && !value.contains('@')
+        {
+            return true;
+        }
+    }
+    value.eq_ignore_ascii_case("true")
+        || value.eq_ignore_ascii_case("false")
+        || (!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Scrubs all explicit `secret_values`, `runner_key`, optional environment secrets,
+/// URL userinfo credentials, and well-known secret token patterns from `text`.
+///
+/// Called on BOTH the Runner side before transmission and the Server side before
+/// persisting `RunnerJob` results (double-redaction invariant).
+pub fn redact_secrets(text: &str, secret_values: &[String], runner_key: Option<&str>) -> String {
+    redact_secrets_with_env(text, secret_values, runner_key, None)
+}
+
+/// Full secret scrubber supporting labeled environment variables as well.
+pub fn redact_secrets_with_env(
+    text: &str,
+    secret_values: &[String],
+    runner_key: Option<&str>,
+    env: Option<&BTreeMap<String, String>>,
+) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+
+    let mut entries: Vec<(String, String)> = Vec::new();
+    if let Some(rk) = runner_key.filter(|k| !k.is_empty()) {
+        entries.push((rk.to_string(), "runner-key".to_string()));
+    }
+    for s in secret_values {
+        if !s.is_empty() {
+            entries.push((s.clone(), "secret".to_string()));
+        }
+    }
+    if let Some(env_map) = env {
+        for (k, v) in env_map {
+            if v.len() >= MIN_ENV_SECRET_LEN
+                && !NON_SECRET_ENV_NAMES.contains(&k.as_str())
+                && !is_structurally_not_secret(v)
+            {
+                entries.push((v.clone(), k.clone()));
+            }
+        }
+    }
+
+    // Longest values first so overlapping secrets never leave fragments behind.
+    entries.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+
+    let mut out = text.to_string();
+    for (val, label) in &entries {
+        if out.contains(val.as_str()) {
+            let replacement = format!("[redacted:{label}]");
+            out = out.replace(val.as_str(), &replacement);
+        }
+    }
+
+    out = redact_url_userinfo_passwords(&out);
+    out = redact_known_token_shapes(&out);
+    out
+}
+
+/// Scrubs `://user:password@host` -> `://user:[redacted]@host`, preserving already-redacted markers.
+fn redact_url_userinfo_passwords(input: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut rest = input;
+
+    while let Some(scheme_pos) = rest.find("://") {
+        let after_scheme = scheme_pos + 3;
+        result.push_str(&rest[..after_scheme]);
+        let tail = &rest[after_scheme..];
+
+        // Find end of authority (whitespace or '/' or end).
+        let auth_end = tail
+            .find(|c: char| c.is_whitespace() || c == '/')
+            .unwrap_or(tail.len());
+        let authority = &tail[..auth_end];
+
+        if let Some(at_pos) = authority.rfind('@') {
+            let userinfo = &authority[..at_pos];
+            if let Some(colon_pos) = userinfo.find(':') {
+                let user = &userinfo[..colon_pos];
+                let pass = &userinfo[colon_pos + 1..];
+                if !user.is_empty() && !pass.is_empty() && !pass.starts_with("[redacted") {
+                    result.push_str(user);
+                    result.push_str(":[redacted]");
+                    result.push_str(&authority[at_pos..]);
+                    rest = &tail[auth_end..];
+                    continue;
+                }
+            }
+        }
+
+        result.push_str(authority);
+        rest = &tail[auth_end..];
+    }
+
+    result.push_str(rest);
+    result
+}
+
+/// Scrubs well-known credential token shapes (GitHub, Slack, AWS, private key headers).
+fn redact_known_token_shapes(input: &str) -> String {
+    let mut out = input.to_string();
+
+    // Private key headers
+    for marker in [
+        "-----BEGIN RSA PRIVATE KEY-----",
+        "-----BEGIN EC PRIVATE KEY-----",
+        "-----BEGIN DSA PRIVATE KEY-----",
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
+        "-----BEGIN PGP PRIVATE KEY-----",
+        "-----BEGIN PRIVATE KEY-----",
+    ] {
+        if out.contains(marker) {
+            out = out.replace(marker, "[redacted]");
+        }
+    }
+
+    // Token prefix scanners
+    out = scrub_prefixed_tokens(&out, &["ghp_", "gho_", "ghu_", "ghs_", "ghr_"], 16, |b| {
+        b.is_ascii_alphanumeric()
+    });
+    out = scrub_prefixed_tokens(&out, &["github_pat_"], 20, |b| {
+        b.is_ascii_alphanumeric() || b == b'_'
+    });
+    out = scrub_prefixed_tokens(
+        &out,
+        &["xoxa-", "xoxb-", "xoxp-", "xoxo-", "xoxs-", "xoxr-"],
+        10,
+        |b| b.is_ascii_alphanumeric() || b == b'-',
+    );
+    out = scrub_exact_len_tokens(&out, &["AKIA", "ASIA"], 16, |b| {
+        b.is_ascii_uppercase() || b.is_ascii_digit()
+    });
+
+    out
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn scrub_prefixed_tokens(
+    input: &str,
+    prefixes: &[&str],
+    min_body_len: usize,
+    valid_body: fn(u8) -> bool,
+) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let mut matched = false;
+        let at_word_start = i == 0 || !is_word_byte(bytes[i - 1]);
+        if at_word_start {
+            for prefix in prefixes {
+                if bytes[i..].starts_with(prefix.as_bytes()) {
+                    let body_start = i + prefix.len();
+                    let mut end = body_start;
+                    while end < bytes.len() && valid_body(bytes[end]) {
+                        end += 1;
+                    }
+                    let at_word_end = end == bytes.len() || !is_word_byte(bytes[end]);
+                    if end - body_start >= min_body_len && at_word_end {
+                        out.push_str("[redacted]");
+                        i = end;
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !matched {
+            if let Some(ch) = input[i..].chars().next() {
+                out.push(ch);
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn scrub_exact_len_tokens(
+    input: &str,
+    prefixes: &[&str],
+    exact_body_len: usize,
+    valid_body: fn(u8) -> bool,
+) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let mut matched = false;
+        let at_word_start = i == 0 || !is_word_byte(bytes[i - 1]);
+        if at_word_start {
+            for prefix in prefixes {
+                let total = prefix.len() + exact_body_len;
+                if bytes[i..].starts_with(prefix.as_bytes())
+                    && i + total <= bytes.len()
+                    && bytes[i + prefix.len()..i + total]
+                        .iter()
+                        .all(|&b| valid_body(b))
+                    && (i + total == bytes.len() || !is_word_byte(bytes[i + total]))
+                {
+                    out.push_str("[redacted]");
+                    i += total;
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if !matched {
+            if let Some(ch) = input[i..].chars().next() {
+                out.push(ch);
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Stateful per-run secret redactor for Runners and `InHouseCodeAgent`.
+#[derive(Debug, Default)]
+pub struct SecretRedactor {
+    registered: RwLock<HashMap<String, String>>,
+    runner_key: RwLock<Option<String>>,
+}
+
+impl SecretRedactor {
+    /// Creates an empty secret redactor.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the Runner's own key so it is always redacted.
+    pub fn set_runner_key(&self, key: Option<String>) {
+        *self.runner_key.write() = key;
+    }
+
+    /// Registers a secret value (e.g., repository access token) under `label`.
+    pub fn register(&self, value: &str, label: &str) {
+        if value.len() >= MIN_ENV_SECRET_LEN {
+            self.registered
+                .write()
+                .insert(value.to_string(), label.to_string());
+        }
+    }
+
+    /// Clears all run-scoped registered secrets.
+    pub fn clear_registered(&self) {
+        self.registered.write().clear();
+    }
+
+    /// Redacts registered secrets, runner key, explicit values, and patterns from `text`.
+    pub fn redact(&self, text: &str, extra_secrets: &[String]) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        let mut entries: Vec<(String, String)> = self
+            .registered
+            .read()
+            .iter()
+            .map(|(v, lbl)| (v.clone(), lbl.clone()))
+            .collect();
+        entries.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+
+        let mut out = text.to_string();
+        for (val, label) in &entries {
+            if out.contains(val.as_str()) {
+                out = out.replace(val.as_str(), &format!("[redacted:{label}]"));
+            }
+        }
+        let rk = self.runner_key.read().clone();
+        redact_secrets(&out, extra_secrets, rk.as_deref())
+    }
+}
+
+// ============================================================================
+// Runbook Input Validator & Webhook Secret Helpers
+// ============================================================================
+
+/// Reason runbook inputs were refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Error)]
+pub enum RunbookInputsRefusal {
+    /// Body was not a JSON object.
+    #[error("inputs body is not a JSON object")]
+    NotAnObject,
+    /// Body exceeded 64 KiB.
+    #[error("inputs body exceeds 64 KiB")]
+    TooLarge,
+    /// Body nesting exceeded 32 levels.
+    #[error("inputs nesting exceeds 32 levels")]
+    TooDeep,
+    /// A key or string value contained a NUL (`\0`) byte.
+    #[error("inputs contain a NUL character")]
+    NulCharacter,
+}
+
+/// Validates runbook input JSON strictly:
+/// - raw body size <= 64 KiB
+/// - must be a JSON object (or `Value::Null` -> empty `{}`)
+/// - nesting depth <= 32 (non-recursive stack walk)
+/// - zero NUL (`\0`) bytes in any key or string value
+/// - serialized UTF-8 byte length <= 64 KiB
+pub fn validate_runbook_inputs(
+    body: Option<&Value>,
+    raw_body_len: Option<usize>,
+) -> Result<Map<String, Value>, RunbookInputsRefusal> {
+    if let Some(len) = raw_body_len {
+        if len > RUNBOOK_INPUTS_MAX_BYTES {
+            return Err(RunbookInputsRefusal::TooLarge);
+        }
+    }
+
+    let Some(val) = body else {
+        return Ok(Map::new());
+    };
+    if val.is_null() {
+        return Ok(Map::new());
+    }
+    let Some(obj) = val.as_object() else {
+        return Err(RunbookInputsRefusal::NotAnObject);
+    };
+
+    // Iterative stack traversal (depth + NUL check)
+    let mut stack: Vec<(&Value, usize)> = vec![(val, 0)];
+    while let Some((cur, depth)) = stack.pop() {
+        match cur {
+            Value::String(s) => {
+                if s.contains('\0') {
+                    return Err(RunbookInputsRefusal::NulCharacter);
+                }
+            }
+            Value::Array(items) => {
+                let next_depth = depth + 1;
+                if next_depth > RUNBOOK_INPUTS_MAX_DEPTH {
+                    return Err(RunbookInputsRefusal::TooDeep);
+                }
+                for item in items {
+                    stack.push((item, next_depth));
+                }
+            }
+            Value::Object(map) => {
+                let next_depth = depth + 1;
+                if next_depth > RUNBOOK_INPUTS_MAX_DEPTH {
+                    return Err(RunbookInputsRefusal::TooDeep);
+                }
+                for (k, v) in map {
+                    if k.contains('\0') {
+                        return Err(RunbookInputsRefusal::NulCharacter);
+                    }
+                    stack.push((v, next_depth));
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+
+    let serialized = serde_json::to_string(obj).map_err(|_| RunbookInputsRefusal::NotAnObject)?;
+    if serialized.len() > RUNBOOK_INPUTS_MAX_BYTES {
+        return Err(RunbookInputsRefusal::TooLarge);
+    }
+
+    Ok(obj.clone())
+}
+
+/// Converts a top-level input key into `ONEUPTIME_INPUT_<UPPER_ALNUM_UNDERSCORE>`.
+pub fn runbook_input_variable_name(name: &str) -> Option<String> {
+    if name.is_empty() || name.len() > RUNBOOK_INPUT_MAX_NAME_LENGTH {
+        return None;
+    }
+    let mut written = String::with_capacity(name.len());
+    let mut has_alnum = false;
+    for ch in name.chars() {
+        let up = ch.to_ascii_uppercase();
+        if up.is_ascii_uppercase() || up.is_ascii_digit() {
+            has_alnum = true;
+            written.push(up);
+        } else {
+            written.push('_');
+        }
+    }
+    if has_alnum {
+        Some(format!("{RUNBOOK_INPUT_VARIABLE_PREFIX}{written}"))
+    } else {
+        None
+    }
+}
+
+/// Builds the safe `ONEUPTIME_INPUT_*`, `ONEUPTIME_INPUTS`, and `ONEUPTIME_TRIGGER`
+/// environment map for a Bash step.
+pub fn build_runbook_input_env(
+    inputs: &Map<String, Value>,
+    trigger: Option<&str>,
+) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    let mut count = 0usize;
+    let mut seen = HashSet::new();
+
+    for (key, val) in inputs {
+        if count >= RUNBOOK_INPUT_MAX_VARIABLES {
+            break;
+        }
+        let Some(var_name) = runbook_input_variable_name(key) else {
+            continue;
+        };
+        if !seen.insert(var_name.clone()) {
+            continue;
+        }
+        let text = match val {
+            Value::Null => String::new(),
+            Value::String(s) => s.clone(),
+            Value::Bool(b) => b.to_string(),
+            Value::Number(n) => n.to_string(),
+            other => serde_json::to_string(other).unwrap_or_default(),
+        };
+        if text.contains('\0') {
+            continue;
+        }
+        env.insert(var_name, text);
+        count += 1;
+    }
+
+    if let Ok(whole) = serde_json::to_string(inputs) {
+        if !whole.contains('\0') {
+            env.insert(RUNBOOK_INPUTS_VARIABLE.to_string(), whole);
+        }
+    }
+
+    if let Some(trig) = trigger {
+        if !trig.contains('\0') {
+            env.insert(RUNBOOK_TRIGGER_VARIABLE.to_string(), trig.to_string());
+        }
+    }
+
+    env
+}
+
+/// Checks whether a string matches the 43-char base64url runbook webhook secret shape.
+pub fn is_webhook_secret_key_shape(value: &str) -> bool {
+    value.len() == RUNBOOK_WEBHOOK_SECRET_KEY_LENGTH
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Generates a new 32-byte CSPRNG base64url webhook secret key (43 chars).
+pub fn generate_webhook_secret_key() -> String {
+    let mut bytes = [0u8; RUNBOOK_WEBHOOK_SECRET_KEY_BYTES];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}

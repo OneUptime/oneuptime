@@ -1757,7 +1757,10 @@ version = "18.7.0"
 dependencies = [
  "clap",
  "ou-config",
+ "ou-runbook",
  "serde_json",
+ "tokio",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2286,6 +2289,34 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-tungstenite",
+ "uuid",
+]
+
+[[package]]
+name = "ou-runbook"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "http",
+ "http-body-util",
+ "ou-config",
+ "ou-crypto",
+ "ou-http-kit",
+ "ou-jobs",
+ "parking_lot",
+ "rand 0.8.8",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tower",
+ "url",
  "uuid",
 ]
 

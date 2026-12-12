@@ -1,0 +1,2172 @@
+//! Axum HTTP server routes and security middleware for Runbooks, Public Webhooks,
+//! Runner Ingress (`/runner-ingest/*` + legacy alias `/runbook-agent-ingest/*`),
+//! Kubernetes AI Agent Ingress (`/kubernetes-ai-agent-ingest/*`), and
+//! Resource AI Agent Ingress (`/resource-ai-agent-ingest/*`).
+
+use crate::engine::{
+    EngineError, ManualStepAction, RunbookExecutionEngine, RunnerConnectionStatus,
+    StartRunbookRequest,
+};
+use crate::governance::{
+    generate_webhook_secret_key, is_webhook_secret_key_shape, validate_runbook_inputs,
+    RunbookInputsRefusal, RunbookStepType, RunnerJobOrigin, RunnerJobResult,
+    RUNBOOK_INPUTS_MAX_BYTES,
+};
+use axum::{
+    body::Bytes,
+    extract::{Path, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    routing::post,
+    Json, Router,
+};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_crypto::timing_safe_equal;
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+use uuid::Uuid;
+
+// ============================================================================
+// Constants & Limits
+// ============================================================================
+
+/// Default per-IP webhook call rate limit per minute.
+pub const RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE: usize = 120;
+/// Default per-runbook webhook start rate limit per minute.
+pub const RUNBOOK_WEBHOOK_RUNS_PER_MINUTE: usize = 30;
+/// Default concurrent active webhook-started executions per runbook.
+pub const RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS: usize = 10;
+/// Default consecutive wrong-key attempts before `WrongComponentKeyLimit` lockout.
+pub const DEFAULT_WRONG_KEY_MAX_ATTEMPTS: usize = 5;
+/// Default `WrongComponentKeyLimit` lockout duration in seconds.
+pub const DEFAULT_WRONG_KEY_LOCKOUT_SECS: i64 = 300;
+/// Maximum bounded diagnostic log lines uploaded by a global Runner heartbeat.
+pub const MAX_GLOBAL_RUNNER_LOG_LINES: usize = 500;
+/// Default `Retry-After` seconds when registration is refused due to live previous instance or AI agent.
+pub const REGISTRATION_REFUSAL_RETRY_AFTER_SECS: u64 = 30;
+
+/// Payload fields forbidden on Resource AI Agent commands (credentials must stay local to agent).
+pub const RESOURCE_AGENT_CREDENTIAL_PAYLOAD_FIELDS: &[&str] = &[
+    "credential",
+    "credentialId",
+    "kubernetesCredential",
+    "kubernetesCredentialId",
+    "kubernetesClusterId",
+    "apiServerUrl",
+    "token",
+    "apiToken",
+    "apiKey",
+    "password",
+    "secret",
+    "privateKey",
+    "caCertificate",
+    "kubeconfig",
+    "keyring",
+    "connectionString",
+];
+
+// ============================================================================
+// Server-Side Registry Models
+// ============================================================================
+
+/// Authoritative server-granted capabilities for a Runner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunnerCapabilitySet {
+    /// Whether this Runner may execute runbook steps.
+    pub can_run_runbooks: bool,
+    /// Whether this Runner may execute AI code-fix tasks.
+    pub can_run_code_fix_tasks: bool,
+    /// Whether this Runner may execute AI-composed remediation/investigation commands.
+    pub can_run_ai_commands: bool,
+}
+
+impl Default for RunnerCapabilitySet {
+    fn default() -> Self {
+        Self {
+            can_run_runbooks: true,
+            can_run_code_fix_tasks: false,
+            can_run_ai_commands: false,
+        }
+    }
+}
+
+/// Registered Runner record on the server.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisteredRunner {
+    /// Runner UUID.
+    pub id: Uuid,
+    /// Owning project ID (`None` for shared Global Runners).
+    pub project_id: Option<Uuid>,
+    /// Secret runner key compared in constant time.
+    pub key: String,
+    /// Whether this Runner is a shared Global Runner.
+    pub is_global_runner: bool,
+    /// Whether this Runner is an in-cluster kubernetes-agent Runner.
+    pub is_kubernetes_agent: bool,
+    /// Cluster identifier bound to an in-cluster kubernetes-agent Runner.
+    pub cluster_identifier: Option<String>,
+    /// Server-granted capabilities (authoritative upper bound).
+    pub capabilities: RunnerCapabilitySet,
+    /// Last reported Runner version.
+    pub version: Option<String>,
+    /// Last reported host metadata.
+    pub host_info: Value,
+    /// Whether the Runner reports accepting code fixes locally.
+    pub takes_code_fixes: bool,
+    /// Current connection status.
+    pub connection_status: RunnerConnectionStatus,
+    /// Last heartbeat timestamp.
+    pub last_alive: Option<DateTime<Utc>>,
+    /// Bounded diagnostic log lines uploaded by Global Runners.
+    pub diagnostic_log_lines: Vec<String>,
+}
+
+/// Registered Kubernetes AI Agent record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisteredKubernetesAiAgent {
+    /// Agent UUID.
+    pub id: Uuid,
+    /// Owning project ID.
+    pub project_id: Uuid,
+    /// Cluster name / identifier.
+    pub cluster_identifier: String,
+    /// Secret agent key.
+    pub key: String,
+    /// Connection status.
+    pub connection_status: RunnerConnectionStatus,
+    /// Last heartbeat timestamp.
+    pub last_alive: Option<DateTime<Utc>>,
+    /// Reported agent version.
+    pub version: Option<String>,
+}
+
+/// Registered Resource AI Agent record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisteredResourceAiAgent {
+    /// Agent UUID.
+    pub id: Uuid,
+    /// Owning project ID.
+    pub project_id: Uuid,
+    /// Resource kind (e.g., `"Docker"`, `"Host"`, `"DatabaseServer"`, `"Proxmox"`).
+    pub resource_type: String,
+    /// Resource identifier bound to this agent.
+    pub resource_identifier: String,
+    /// Human-readable resource name.
+    pub resource_name: String,
+    /// Secret agent key.
+    pub key: String,
+    /// Connection status.
+    pub connection_status: RunnerConnectionStatus,
+    /// Last heartbeat timestamp.
+    pub last_alive: Option<DateTime<Utc>>,
+    /// Reported agent version.
+    pub version: Option<String>,
+}
+
+/// Server-side `ExternalMcpServer` credential record injected for `McpProxy` jobs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalMcpServerConfig {
+    /// Server UUID.
+    pub id: Uuid,
+    /// Owning project ID.
+    pub project_id: Uuid,
+    /// Transport URL (for HTTP/SSE) or command name (for stdio).
+    pub endpoint: String,
+    /// Transport mode (`"http"`, `"sse"`, or `"stdio"`).
+    pub transport: String,
+    /// Secret headers/tokens resolved ephemerally for the Project Runner.
+    pub headers: HashMap<String, String>,
+}
+
+/// Telemetry ingestion key mapping to a project for k8s/resource agent registration.
+#[derive(Debug, Clone)]
+pub struct TelemetryIngestKeyRecord {
+    /// Secret ingestion key.
+    pub key: String,
+    /// Owning project ID.
+    pub project_id: Uuid,
+}
+
+/// Due database collection work item returned by `/resource-ai-agent-ingest/data-observability/work`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseAgentWorkItem {
+    /// Data store ID.
+    pub store_id: Uuid,
+    /// Store display name.
+    pub store_name: String,
+    /// Engine kind (`"postgres"`, `"mysql"`, `"mongodb"`, etc.).
+    pub engine: String,
+}
+
+/// Rate-limit and brute-force settings on `RunbookServerState`.
+#[derive(Debug, Clone)]
+pub struct ServerSecurityConfig {
+    /// Per-IP webhook calls per minute.
+    pub webhook_ip_per_minute: usize,
+    /// Per-runbook webhook runs per minute.
+    pub webhook_runbook_per_minute: usize,
+    /// Max concurrent active webhook-started runs per runbook.
+    pub webhook_max_active_runs: usize,
+    /// Max consecutive wrong component key attempts before lockout.
+    pub wrong_key_max_attempts: usize,
+    /// Lockout duration in seconds.
+    pub wrong_key_lockout_secs: i64,
+}
+
+impl Default for ServerSecurityConfig {
+    fn default() -> Self {
+        Self {
+            webhook_ip_per_minute: RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE,
+            webhook_runbook_per_minute: RUNBOOK_WEBHOOK_RUNS_PER_MINUTE,
+            webhook_max_active_runs: RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS,
+            wrong_key_max_attempts: DEFAULT_WRONG_KEY_MAX_ATTEMPTS,
+            wrong_key_lockout_secs: DEFAULT_WRONG_KEY_LOCKOUT_SECS,
+        }
+    }
+}
+
+type LockoutBucketMap = HashMap<String, (usize, Option<DateTime<Utc>>)>;
+
+/// Brute-force lockout tracker (`WrongComponentKeyLimit`).
+#[derive(Debug, Default)]
+pub struct WrongComponentKeyLimit {
+    failures: RwLock<LockoutBucketMap>,
+}
+
+impl WrongComponentKeyLimit {
+    /// Checks whether `bucket` is currently locked out; returns remaining seconds if locked.
+    pub fn check_locked(&self, bucket: &str, now: DateTime<Utc>) -> Option<u64> {
+        let mut guard = self.failures.write();
+        if let Some((_, Some(until))) = guard.get(bucket).copied() {
+            if now < until {
+                return Some((until - now).num_seconds().max(1) as u64);
+            }
+            guard.remove(bucket);
+        }
+        None
+    }
+
+    /// Records a failed key attempt and locks out once `max_attempts` is reached.
+    pub fn record_failure(
+        &self,
+        bucket: &str,
+        max_attempts: usize,
+        lockout_secs: i64,
+        now: DateTime<Utc>,
+    ) -> Option<u64> {
+        let mut guard = self.failures.write();
+        let entry = guard.entry(bucket.to_string()).or_insert((0, None));
+        entry.0 += 1;
+        if entry.0 >= max_attempts {
+            let until = now + ChronoDuration::seconds(lockout_secs);
+            entry.1 = Some(until);
+            return Some(lockout_secs.max(1) as u64);
+        }
+        None
+    }
+
+    /// Clears failure counter on successful authentication.
+    pub fn record_success(&self, bucket: &str) {
+        self.failures.write().remove(bucket);
+    }
+}
+
+/// Sliding 1-minute rate limiter for webhooks (IP & per-runbook buckets).
+#[derive(Debug, Default)]
+struct SlidingMinuteLimiter {
+    buckets: RwLock<HashMap<String, VecDeque<DateTime<Utc>>>>,
+}
+
+impl SlidingMinuteLimiter {
+    fn try_consume(&self, key: &str, limit: usize, now: DateTime<Utc>) -> Result<(), u64> {
+        let cutoff = now - ChronoDuration::seconds(60);
+        let mut guard = self.buckets.write();
+        let queue = guard.entry(key.to_string()).or_default();
+        while let Some(front) = queue.front() {
+            if *front <= cutoff {
+                queue.pop_front();
+            } else {
+                break;
+            }
+        }
+        if queue.len() >= limit {
+            let retry_after = queue
+                .front()
+                .map(|oldest| {
+                    ((*oldest + ChronoDuration::seconds(60)) - now)
+                        .num_seconds()
+                        .max(1) as u64
+                })
+                .unwrap_or(60);
+            return Err(retry_after);
+        }
+        queue.push_back(now);
+        Ok(())
+    }
+}
+
+/// Shared application state for the Runbook & Runner Axum HTTP server.
+#[derive(Debug)]
+pub struct RunbookServerState {
+    /// Core non-blocking runbook execution engine.
+    pub engine: Arc<RunbookExecutionEngine>,
+    /// Security limits and thresholds.
+    pub security: ServerSecurityConfig,
+    /// Registered Runners.
+    runners: RwLock<HashMap<Uuid, RegisteredRunner>>,
+    /// Registered Kubernetes AI agents.
+    k8s_ai_agents: RwLock<HashMap<Uuid, RegisteredKubernetesAiAgent>>,
+    /// Registered Resource AI agents.
+    resource_ai_agents: RwLock<HashMap<Uuid, RegisteredResourceAiAgent>>,
+    /// External MCP server configs for `McpProxy` credential injection.
+    external_mcp_servers: RwLock<HashMap<Uuid, ExternalMcpServerConfig>>,
+    /// Telemetry ingestion keys for agent registration.
+    telemetry_ingest_keys: RwLock<Vec<TelemetryIngestKeyRecord>>,
+    /// Raised diagnostic log level for Global Runners.
+    raised_log_level: RwLock<Option<String>>,
+    /// Pending DB-agent data-observability work items per agent ID.
+    db_agent_work: RwLock<HashMap<Uuid, Vec<DatabaseAgentWorkItem>>>,
+    /// Collected DB-agent data-observability results.
+    db_agent_results: RwLock<Vec<(Uuid, Value)>>,
+    /// Legacy `/runbook-agent-ingest` agents observed (bounded to 1000).
+    legacy_agents_seen: RwLock<HashSet<String>>,
+    /// Webhook IP & per-runbook rate limiter.
+    webhook_limiter: SlidingMinuteLimiter,
+    /// Brute-force lockout tracker for component keys.
+    pub key_lockout: WrongComponentKeyLimit,
+}
+
+impl RunbookServerState {
+    /// Builds server state with default security thresholds.
+    pub fn new(engine: Arc<RunbookExecutionEngine>) -> Self {
+        Self::with_security(engine, ServerSecurityConfig::default())
+    }
+
+    /// Builds server state with custom security thresholds.
+    pub fn with_security(
+        engine: Arc<RunbookExecutionEngine>,
+        security: ServerSecurityConfig,
+    ) -> Self {
+        Self {
+            engine,
+            security,
+            runners: RwLock::new(HashMap::new()),
+            k8s_ai_agents: RwLock::new(HashMap::new()),
+            resource_ai_agents: RwLock::new(HashMap::new()),
+            external_mcp_servers: RwLock::new(HashMap::new()),
+            telemetry_ingest_keys: RwLock::new(Vec::new()),
+            raised_log_level: RwLock::new(None),
+            db_agent_work: RwLock::new(HashMap::new()),
+            db_agent_results: RwLock::new(Vec::new()),
+            legacy_agents_seen: RwLock::new(HashSet::new()),
+            webhook_limiter: SlidingMinuteLimiter::default(),
+            key_lockout: WrongComponentKeyLimit::default(),
+        }
+    }
+
+    /// Registers or updates a Runner record.
+    pub fn upsert_runner(&self, runner: RegisteredRunner) {
+        self.runners.write().insert(runner.id, runner);
+    }
+
+    /// Reads a Runner record by ID.
+    pub fn get_runner(&self, runner_id: Uuid) -> Option<RegisteredRunner> {
+        self.runners.read().get(&runner_id).cloned()
+    }
+
+    /// Registers or updates a Kubernetes AI agent.
+    pub fn upsert_kubernetes_ai_agent(&self, agent: RegisteredKubernetesAiAgent) {
+        self.k8s_ai_agents.write().insert(agent.id, agent);
+    }
+
+    /// Reads a Kubernetes AI agent by ID.
+    pub fn get_kubernetes_ai_agent(&self, agent_id: Uuid) -> Option<RegisteredKubernetesAiAgent> {
+        self.k8s_ai_agents.read().get(&agent_id).cloned()
+    }
+
+    /// Registers or updates a Resource AI agent.
+    pub fn upsert_resource_ai_agent(&self, agent: RegisteredResourceAiAgent) {
+        self.resource_ai_agents.write().insert(agent.id, agent);
+    }
+
+    /// Reads a Resource AI agent by ID.
+    pub fn get_resource_ai_agent(&self, agent_id: Uuid) -> Option<RegisteredResourceAiAgent> {
+        self.resource_ai_agents.read().get(&agent_id).cloned()
+    }
+
+    /// Registers an `ExternalMcpServer` configuration for `McpProxy` jobs.
+    pub fn upsert_external_mcp_server(&self, cfg: ExternalMcpServerConfig) {
+        self.external_mcp_servers.write().insert(cfg.id, cfg);
+    }
+
+    /// Registers a telemetry ingestion key for agent registration routes.
+    pub fn add_telemetry_ingest_key(&self, key: impl Into<String>, project_id: Uuid) {
+        self.telemetry_ingest_keys
+            .write()
+            .push(TelemetryIngestKeyRecord {
+                key: key.into(),
+                project_id,
+            });
+    }
+
+    /// Sets the raised diagnostic log level returned to Global Runners.
+    pub fn set_raised_log_level(&self, level: Option<String>) {
+        *self.raised_log_level.write() = level;
+    }
+
+    /// Sets pending DB-agent work items for a Resource AI agent.
+    pub fn set_db_agent_work(&self, agent_id: Uuid, items: Vec<DatabaseAgentWorkItem>) {
+        self.db_agent_work.write().insert(agent_id, items);
+    }
+
+    /// Reads collected DB-agent results.
+    pub fn db_agent_results(&self) -> Vec<(Uuid, Value)> {
+        self.db_agent_results.read().clone()
+    }
+
+    /// Returns agents observed calling the legacy `/runbook-agent-ingest` alias.
+    pub fn legacy_agents_seen(&self) -> HashSet<String> {
+        self.legacy_agents_seen.read().clone()
+    }
+
+    fn resolve_telemetry_ingest_project(&self, headers: &HeaderMap, body: &Value) -> Option<Uuid> {
+        let presented = headers
+            .get("x-oneuptime-token")
+            .or_else(|| headers.get("x-telemetry-ingest-key"))
+            .and_then(|v| v.to_str().ok())
+            .or_else(|| body.get("telemetryIngestKey").and_then(Value::as_str))?;
+
+        let keys = self.telemetry_ingest_keys.read();
+        for rec in keys.iter() {
+            if timing_safe_equal(presented, &rec.key) {
+                return Some(rec.project_id);
+            }
+        }
+        None
+    }
+}
+
+// ============================================================================
+// Router Construction
+// ============================================================================
+
+/// Builds the complete Runbook, Webhook, Runner, and AI Agent HTTP `Router`.
+///
+/// Mounts:
+/// - `/runbook/*` (operator start, manual complete/skip, cancel, public webhook, webhook secret)
+/// - `/runner-ingest/*` AND legacy alias `/runbook-agent-ingest/*`
+/// - `/kubernetes-ai-agent-ingest/*`
+/// - `/resource-ai-agent-ingest/*`
+pub fn build_router(state: Arc<RunbookServerState>) -> Router {
+    let runbook_routes = Router::new()
+        .route("/run/{runbookId}", post(handle_operator_run_runbook))
+        .route(
+            "/execution/{executionId}/step/{stepId}/complete",
+            post(handle_complete_manual_step),
+        )
+        .route(
+            "/execution/{executionId}/step/{stepId}/skip",
+            post(handle_skip_manual_step),
+        )
+        .route(
+            "/execution/{executionId}/cancel",
+            post(handle_cancel_execution),
+        )
+        .route(
+            "/webhook/{runbookId}/{secretKey}",
+            post(handle_webhook_post).get(handle_webhook_get_refused),
+        )
+        .route(
+            "/webhook-secret/{runbookId}",
+            post(handle_read_webhook_secret),
+        )
+        .route(
+            "/webhook-secret/{runbookId}/reset",
+            post(handle_reset_webhook_secret),
+        );
+
+    let runner_ingest = build_runner_ingest_router(false);
+    let legacy_runner_ingest = build_runner_ingest_router(true);
+
+    let k8s_ai_ingest = Router::new()
+        .route("/register", post(handle_k8s_ai_register))
+        .route("/heartbeat", post(handle_k8s_ai_heartbeat))
+        .route("/claim-next-job", post(handle_k8s_ai_claim_next_job))
+        .route("/job/{jobId}/heartbeat", post(handle_k8s_ai_job_heartbeat))
+        .route("/job/{jobId}/result", post(handle_k8s_ai_job_result))
+        .route("/disconnect", post(handle_k8s_ai_disconnect));
+
+    let resource_ai_ingest = Router::new()
+        .route("/register", post(handle_resource_ai_register))
+        .route("/heartbeat", post(handle_resource_ai_heartbeat))
+        .route("/claim-next-job", post(handle_resource_ai_claim_next_job))
+        .route(
+            "/job/{jobId}/heartbeat",
+            post(handle_resource_ai_job_heartbeat),
+        )
+        .route("/job/{jobId}/result", post(handle_resource_ai_job_result))
+        .route("/disconnect", post(handle_resource_ai_disconnect))
+        .route("/data-observability/work", post(handle_db_agent_work))
+        .route("/data-observability/result", post(handle_db_agent_result));
+
+    Router::new()
+        .nest("/runbook", runbook_routes)
+        .nest("/runner-ingest", runner_ingest)
+        .nest("/runbook-agent-ingest", legacy_runner_ingest)
+        .nest("/kubernetes-ai-agent-ingest", k8s_ai_ingest)
+        .nest("/resource-ai-agent-ingest", resource_ai_ingest)
+        .with_state(state)
+}
+
+fn build_runner_ingest_router(is_legacy: bool) -> Router<Arc<RunbookServerState>> {
+    Router::new()
+        .route(
+            "/heartbeat",
+            post(move |st, hdrs, body| handle_runner_heartbeat(st, hdrs, body, is_legacy)),
+        )
+        .route(
+            "/claim-next-job",
+            post(move |st, hdrs, body| handle_runner_claim_next_job(st, hdrs, body, is_legacy)),
+        )
+        .route(
+            "/job/{jobId}/heartbeat",
+            post(move |st, path, hdrs, body| {
+                handle_runner_job_heartbeat(st, path, hdrs, body, is_legacy)
+            }),
+        )
+        .route(
+            "/job/{jobId}/result",
+            post(move |st, path, hdrs, body| {
+                handle_runner_job_result(st, path, hdrs, body, is_legacy)
+            }),
+        )
+        .route(
+            "/disconnect",
+            post(move |st, hdrs, body| handle_runner_disconnect(st, hdrs, body, is_legacy)),
+        )
+        .route(
+            "/register-kubernetes-agent",
+            post(handle_register_kubernetes_agent),
+        )
+}
+
+// ============================================================================
+// Helper Extractors & Error Mapping
+// ============================================================================
+
+struct OperatorPrincipal {
+    user_id: Uuid,
+    project_id: Uuid,
+    can_execute: bool,
+    can_manage_webhook: bool,
+}
+
+fn extract_operator_principal(headers: &HeaderMap) -> Result<OperatorPrincipal, Response> {
+    let user_id = headers
+        .get("x-user-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "User authentication required."))?;
+
+    let project_id = headers
+        .get("x-project-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Project context required."))?;
+
+    let perms = headers
+        .get("x-permissions")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("runbook:execute,runbook:manage-webhook");
+
+    let can_execute = perms.split(',').any(|p| p.trim() == "runbook:execute");
+    let can_manage_webhook = perms
+        .split(',')
+        .any(|p| p.trim() == "runbook:manage-webhook");
+
+    Ok(OperatorPrincipal {
+        user_id,
+        project_id,
+        can_execute,
+        can_manage_webhook,
+    })
+}
+
+fn extract_client_ip(headers: &HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("127.0.0.1")
+        .to_string()
+}
+
+fn json_error(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "message": message }))).into_response()
+}
+
+fn json_error_with_retry_after(status: StatusCode, body: Value, retry_after_secs: u64) -> Response {
+    let mut resp = (status, Json(body)).into_response();
+    if let Ok(val) = HeaderValue::from_str(&retry_after_secs.to_string()) {
+        resp.headers_mut().insert(header::RETRY_AFTER, val);
+    }
+    resp
+}
+
+fn map_inputs_refusal(refusal: RunbookInputsRefusal) -> Response {
+    match refusal {
+        RunbookInputsRefusal::TooLarge => json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "The request body is larger than 64 KB, so the runbook was not started.",
+        ),
+        RunbookInputsRefusal::TooDeep => json_error(
+            StatusCode::BAD_REQUEST,
+            "The request body is nested too deeply (max 32 levels).",
+        ),
+        RunbookInputsRefusal::NulCharacter => json_error(
+            StatusCode::BAD_REQUEST,
+            "A value in the request body contains a NUL character.",
+        ),
+        RunbookInputsRefusal::NotAnObject => json_error(
+            StatusCode::BAD_REQUEST,
+            "Send a JSON object as the request body, or no body.",
+        ),
+    }
+}
+
+fn map_engine_error(err: EngineError) -> Response {
+    match err {
+        EngineError::RunbookNotFound
+        | EngineError::ExecutionNotFound
+        | EngineError::StepNotFound => json_error(StatusCode::NOT_FOUND, &err.to_string()),
+        EngineError::ProjectMismatch => json_error(StatusCode::FORBIDDEN, &err.to_string()),
+        EngineError::RunbookDisabled | EngineError::NoSteps => {
+            json_error(StatusCode::BAD_REQUEST, &err.to_string())
+        }
+        EngineError::Conflict(msg) => json_error(StatusCode::CONFLICT, &msg),
+        EngineError::InvalidInputs(r) => map_inputs_refusal(r),
+        EngineError::QueueDispatchFailed(msg) => json_error(StatusCode::SERVICE_UNAVAILABLE, &msg),
+        EngineError::Governance(g) => json_error(StatusCode::BAD_REQUEST, &g.to_string()),
+    }
+}
+
+// ============================================================================
+// Operator & Webhook Handlers (`/runbook/*`)
+// ============================================================================
+
+async fn handle_operator_run_runbook(
+    State(state): State<Arc<RunbookServerState>>,
+    Path(runbook_id_str): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let principal = match extract_operator_principal(&headers) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if !principal.can_execute {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "Caller lacks permission to execute runbooks.",
+        );
+    }
+
+    let Ok(runbook_id) = Uuid::parse_str(&runbook_id_str) else {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid runbookId UUID.");
+    };
+
+    if body.len() > RUNBOOK_INPUTS_MAX_BYTES {
+        return map_inputs_refusal(RunbookInputsRefusal::TooLarge);
+    }
+
+    let parsed_body: Value = if body.is_empty() {
+        Value::Object(Map::new())
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(_) => return map_inputs_refusal(RunbookInputsRefusal::NotAnObject),
+        }
+    };
+
+    let inputs_body = parsed_body.get("inputs").cloned();
+    let incident_id = parsed_body
+        .get("incidentId")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let alert_id = parsed_body
+        .get("alertId")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let scheduled_maintenance_id = parsed_body
+        .get("scheduledMaintenanceId")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok());
+
+    match state
+        .engine
+        .start_execution(
+            StartRunbookRequest {
+                runbook_id,
+                project_id: principal.project_id,
+                trigger_type: crate::engine::RunbookTriggerType::Manual,
+                trigger_details: Some(format!("user:{}", principal.user_id)),
+                inputs_body,
+                raw_body_len: Some(body.len()),
+                incident_id,
+                alert_id,
+                scheduled_maintenance_id,
+                triggered_by_user_id: Some(principal.user_id),
+            },
+            Utc::now(),
+        )
+        .await
+    {
+        Ok(exec) => (
+            StatusCode::OK,
+            Json(json!({
+                "runbookExecutionId": exec.id,
+                "status": exec.status,
+                "version": exec.version,
+            })),
+        )
+            .into_response(),
+        Err(err) => map_engine_error(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManualStepRequest {
+    version: Option<u64>,
+    note: Option<String>,
+}
+
+async fn handle_complete_manual_step(
+    State(state): State<Arc<RunbookServerState>>,
+    Path((execution_id_str, step_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<ManualStepRequest>,
+) -> Response {
+    handle_manual_step_action(
+        state,
+        execution_id_str,
+        step_id,
+        headers,
+        req,
+        ManualStepAction::Complete,
+    )
+    .await
+}
+
+async fn handle_skip_manual_step(
+    State(state): State<Arc<RunbookServerState>>,
+    Path((execution_id_str, step_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<ManualStepRequest>,
+) -> Response {
+    handle_manual_step_action(
+        state,
+        execution_id_str,
+        step_id,
+        headers,
+        req,
+        ManualStepAction::Skip,
+    )
+    .await
+}
+
+async fn handle_manual_step_action(
+    state: Arc<RunbookServerState>,
+    execution_id_str: String,
+    step_id: String,
+    headers: HeaderMap,
+    req: ManualStepRequest,
+    action: ManualStepAction,
+) -> Response {
+    let principal = match extract_operator_principal(&headers) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if !principal.can_execute {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "Caller lacks permission to advance runbook executions.",
+        );
+    }
+    let Ok(execution_id) = Uuid::parse_str(&execution_id_str) else {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid executionId UUID.");
+    };
+
+    match state
+        .engine
+        .complete_or_skip_manual_step(
+            execution_id,
+            principal.project_id,
+            &step_id,
+            action,
+            req.version,
+            Some(principal.user_id),
+            req.note,
+            Utc::now(),
+        )
+        .await
+    {
+        Ok(exec) => (
+            StatusCode::OK,
+            Json(json!({
+                "runbookExecutionId": exec.id,
+                "status": exec.status,
+                "version": exec.version,
+            })),
+        )
+            .into_response(),
+        Err(err) => map_engine_error(err),
+    }
+}
+
+async fn handle_cancel_execution(
+    State(state): State<Arc<RunbookServerState>>,
+    Path(execution_id_str): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let principal = match extract_operator_principal(&headers) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if !principal.can_execute {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "Caller lacks permission to cancel runbook executions.",
+        );
+    }
+    let Ok(execution_id) = Uuid::parse_str(&execution_id_str) else {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid executionId UUID.");
+    };
+
+    match state.engine.cancel_execution(
+        execution_id,
+        principal.project_id,
+        Some(principal.user_id),
+        Utc::now(),
+    ) {
+        Ok(exec) => (
+            StatusCode::OK,
+            Json(json!({
+                "runbookExecutionId": exec.id,
+                "status": exec.status,
+            })),
+        )
+            .into_response(),
+        Err(err) => map_engine_error(err),
+    }
+}
+
+/// `GET /runbook/webhook/{runbookId}/{secretKey}` -> `405 Method Not Allowed` with `Allow: POST`.
+async fn handle_webhook_get_refused() -> Response {
+    let mut resp = json_error(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "Send a POST request to start this runbook. A GET request never starts it.",
+    );
+    resp.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static("POST"));
+    resp
+}
+
+/// `POST /runbook/webhook/{runbookId}/{secretKey}` enforcing the exact 8-step security order:
+/// 1. IP rate-limit
+/// 2. Constant-time SHA-256 secret compare
+/// 3. `404` anti-oracle on missing runbook / bad UUID / missing or mismatched secret
+/// 4. `403` if webhook or runbook disabled
+/// 5. 64 KiB / JSON object / depth-32 / zero-NUL input validation
+/// 6. Per-runbook rate-limit
+/// 7. `RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS` concurrency cap
+/// 8. Start execution via `engine.start_execution`
+async fn handle_webhook_post(
+    State(state): State<Arc<RunbookServerState>>,
+    Path((runbook_id_str, secret_key)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let now = Utc::now();
+    let client_ip = extract_client_ip(&headers);
+
+    // Step 1: IP rate-limit (even for wrong keys / missing runbooks).
+    if let Err(retry_after) = state.webhook_limiter.try_consume(
+        &format!("ip:{client_ip}"),
+        state.security.webhook_ip_per_minute,
+        now,
+    ) {
+        return json_error_with_retry_after(
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({ "message": "Too many calls to runbook webhooks from your network. Try again in a minute." }),
+            retry_after,
+        );
+    }
+
+    // Step 2 & 3: Constant-time SHA-256 secret compare + 404 anti-oracle.
+    let runbook_id = Uuid::parse_str(&runbook_id_str).ok();
+    let runbook = runbook_id.and_then(|id| state.engine.get_runbook(id));
+    let stored_secret = runbook
+        .as_ref()
+        .and_then(|rb| rb.webhook_secret_key.as_deref())
+        .unwrap_or("");
+    let matched =
+        timing_safe_equal(&secret_key, stored_secret) && is_webhook_secret_key_shape(stored_secret);
+
+    let Some(runbook) = runbook.filter(|_| matched) else {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            "No runbook webhook answers at this URL.",
+        );
+    };
+
+    // Step 4: 403 if webhook or runbook is disabled (caller holds valid secret key).
+    if !runbook.is_webhook_enabled {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "This runbook's webhook is turned off, so the runbook was not started.",
+        );
+    }
+    if !runbook.is_enabled {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "This runbook is turned off, so it was not started.",
+        );
+    }
+
+    // Step 5: 64 KiB / JSON object / depth-32 / zero-NUL input validation.
+    if body.len() > RUNBOOK_INPUTS_MAX_BYTES {
+        return map_inputs_refusal(RunbookInputsRefusal::TooLarge);
+    }
+    let parsed_inputs = if body.is_empty() {
+        None
+    } else {
+        match serde_json::from_slice::<Value>(&body) {
+            Ok(v) => Some(v),
+            Err(_) => return map_inputs_refusal(RunbookInputsRefusal::NotAnObject),
+        }
+    };
+    if let Err(refusal) = validate_runbook_inputs(parsed_inputs.as_ref(), Some(body.len())) {
+        return map_inputs_refusal(refusal);
+    }
+
+    // Step 6: Per-runbook rate-limit.
+    if let Err(retry_after) = state.webhook_limiter.try_consume(
+        &format!("rb:{}", runbook.id),
+        state.security.webhook_runbook_per_minute,
+        now,
+    ) {
+        return json_error_with_retry_after(
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({ "message": "This runbook's webhook rate limit was exceeded. Try again in a minute." }),
+            retry_after,
+        );
+    }
+
+    // Step 7: Concurrency cap (`RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS`).
+    let active_runs = state.engine.count_active_webhook_runs(runbook.id);
+    if active_runs >= state.security.webhook_max_active_runs {
+        return json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "This runbook already has too many active runs started by its webhook.",
+        );
+    }
+
+    // Step 8: Start execution through `RunbookExecutionEngine`.
+    match state
+        .engine
+        .start_execution(
+            StartRunbookRequest {
+                runbook_id: runbook.id,
+                project_id: runbook.project_id,
+                trigger_type: crate::engine::RunbookTriggerType::Webhook,
+                trigger_details: Some(format!("webhook:{client_ip}")),
+                inputs_body: parsed_inputs,
+                raw_body_len: Some(body.len()),
+                incident_id: None,
+                alert_id: None,
+                scheduled_maintenance_id: None,
+                triggered_by_user_id: None,
+            },
+            now,
+        )
+        .await
+    {
+        Ok(exec) => (
+            StatusCode::OK,
+            Json(json!({
+                "runbookExecutionId": exec.id,
+                "status": exec.status,
+            })),
+        )
+            .into_response(),
+        Err(err) => map_engine_error(err),
+    }
+}
+
+async fn handle_read_webhook_secret(
+    State(state): State<Arc<RunbookServerState>>,
+    Path(runbook_id_str): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let principal = match extract_operator_principal(&headers) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if !principal.can_manage_webhook {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "Caller lacks permission to manage runbook webhook secrets.",
+        );
+    }
+    let Ok(runbook_id) = Uuid::parse_str(&runbook_id_str) else {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid runbookId UUID.");
+    };
+    let Some(rb) = state.engine.get_runbook(runbook_id) else {
+        return json_error(StatusCode::NOT_FOUND, "Runbook not found.");
+    };
+    if rb.project_id != principal.project_id {
+        return json_error(StatusCode::FORBIDDEN, "Runbook belongs to another project.");
+    }
+
+    let mut resp = (
+        StatusCode::OK,
+        Json(json!({
+            "runbookId": rb.id,
+            "webhookSecretKey": rb.webhook_secret_key,
+            "isWebhookEnabled": rb.is_webhook_enabled,
+        })),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+async fn handle_reset_webhook_secret(
+    State(state): State<Arc<RunbookServerState>>,
+    Path(runbook_id_str): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let principal = match extract_operator_principal(&headers) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if !principal.can_manage_webhook {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "Caller lacks permission to reset runbook webhook secrets.",
+        );
+    }
+    let Ok(runbook_id) = Uuid::parse_str(&runbook_id_str) else {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid runbookId UUID.");
+    };
+
+    let fresh_key = generate_webhook_secret_key();
+    match state.engine.set_webhook_secret(
+        runbook_id,
+        principal.project_id,
+        fresh_key,
+        Some(principal.user_id),
+        Utc::now(),
+    ) {
+        Ok(key) => {
+            let mut resp = (
+                StatusCode::OK,
+                Json(json!({
+                    "runbookId": runbook_id,
+                    "webhookSecretKey": key,
+                })),
+            )
+                .into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => map_engine_error(err),
+    }
+}
+
+// ============================================================================
+// Runner Ingress (`/runner-ingest/*` & legacy `/runbook-agent-ingest/*`)
+// ============================================================================
+
+fn extract_agent_credentials(
+    headers: &HeaderMap,
+    body: &Value,
+) -> (Option<String>, Option<String>) {
+    let id = body
+        .get("agentId")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            headers
+                .get("x-agent-id")
+                .and_then(|v| v.to_str().ok())
+                .map(ToOwned::to_owned)
+        });
+    let key = body
+        .get("agentKey")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            headers
+                .get("x-agent-key")
+                .and_then(|v| v.to_str().ok())
+                .map(ToOwned::to_owned)
+        });
+    (id, key)
+}
+
+fn record_legacy_agent_if_needed(
+    state: &RunbookServerState,
+    is_legacy: bool,
+    raw_agent_id: Option<&str>,
+) {
+    if !is_legacy {
+        return;
+    }
+    let label = raw_agent_id.unwrap_or("unknown").to_string();
+    let mut seen = state.legacy_agents_seen.write();
+    if seen.len() < 1_000 {
+        seen.insert(label);
+    }
+}
+
+/// Shared UUID + constant-time key + `WrongComponentKeyLimit` authentication helper.
+fn verify_component_credentials<T>(
+    state: &RunbookServerState,
+    prefix: &str,
+    headers: &HeaderMap,
+    body: &Value,
+    lookup: impl FnOnce(Uuid) -> Option<(String, T)>,
+) -> Result<T, Response> {
+    let now = Utc::now();
+    let ip = extract_client_ip(headers);
+    let (raw_id, raw_key) = extract_agent_credentials(headers, body);
+    let bucket = format!("{prefix}:{ip}:{}", raw_id.as_deref().unwrap_or("missing"));
+    if let Some(retry_after) = state.key_lockout.check_locked(&bucket, now) {
+        return Err(json_error_with_retry_after(
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({ "message": "Too many invalid credentials. Try again later." }),
+            retry_after,
+        ));
+    }
+
+    let Some(id) = raw_id.and_then(|s| Uuid::parse_str(&s).ok()) else {
+        return Err(json_error(
+            StatusCode::UNAUTHORIZED,
+            "Invalid or missing agentId UUID.",
+        ));
+    };
+    let Some(key) = raw_key.filter(|k| !k.is_empty()) else {
+        return Err(json_error(StatusCode::UNAUTHORIZED, "Missing agentKey."));
+    };
+
+    let found = lookup(id);
+    let expected = found.as_ref().map(|(k, _)| k.as_str()).unwrap_or("");
+    if !timing_safe_equal(&key, expected) || found.is_none() {
+        if let Some(retry_after) = state.key_lockout.record_failure(
+            &bucket,
+            state.security.wrong_key_max_attempts,
+            state.security.wrong_key_lockout_secs,
+            now,
+        ) {
+            return Err(json_error_with_retry_after(
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({ "message": "Too many invalid credentials. Locked out." }),
+                retry_after,
+            ));
+        }
+        return Err(json_error(
+            StatusCode::UNAUTHORIZED,
+            "Invalid agentId or agentKey.",
+        ));
+    }
+
+    state.key_lockout.record_success(&bucket);
+    found
+        .map(|(_, rec)| rec)
+        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Invalid credentials."))
+}
+
+fn authenticate_runner(
+    state: &RunbookServerState,
+    headers: &HeaderMap,
+    body: &Value,
+    is_legacy: bool,
+) -> Result<RegisteredRunner, Response> {
+    let (raw_id, _) = extract_agent_credentials(headers, body);
+    record_legacy_agent_if_needed(state, is_legacy, raw_id.as_deref());
+    verify_component_credentials(state, "runner", headers, body, |id| {
+        state
+            .runners
+            .read()
+            .get(&id)
+            .cloned()
+            .map(|r| (r.key.clone(), r))
+    })
+}
+
+fn job_heartbeat_response(
+    engine: &RunbookExecutionEngine,
+    job_id_str: &str,
+    owner_id: Uuid,
+) -> Response {
+    let Ok(job_id) = Uuid::parse_str(job_id_str) else {
+        return json_error(StatusCode::NOT_FOUND, "Invalid jobId.");
+    };
+    match engine.heartbeat_job(job_id, owner_id, Utc::now()) {
+        Ok(None) => (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response(),
+        Ok(Some(reason)) => (
+            StatusCode::OK,
+            Json(json!({ "status": "ok", "stop": true, "reason": reason })),
+        )
+            .into_response(),
+        Err(_) => json_error(
+            StatusCode::NOT_FOUND,
+            "Job not found or lease was lost/reassigned.",
+        ),
+    }
+}
+
+async fn job_result_response(
+    engine: &RunbookExecutionEngine,
+    job_id_str: &str,
+    owner_id: Uuid,
+    owner_key: &str,
+    body: &Value,
+) -> Response {
+    let Ok(job_id) = Uuid::parse_str(job_id_str) else {
+        return json_error(StatusCode::NOT_FOUND, "Invalid jobId.");
+    };
+    let result = parse_job_result_payload(body);
+    match engine
+        .submit_job_result(job_id, owner_id, Some(owner_key), result, Utc::now())
+        .await
+    {
+        Ok(accepted) => (StatusCode::OK, Json(json!({ "accepted": accepted }))).into_response(),
+        Err(_) => json_error(StatusCode::NOT_FOUND, "Job not found."),
+    }
+}
+
+async fn handle_runner_heartbeat(
+    State(state): State<Arc<RunbookServerState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+    is_legacy: bool,
+) -> Response {
+    let runner = match authenticate_runner(&state, &headers, &body, is_legacy) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let now = Utc::now();
+
+    let version = body
+        .get("version")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let host_info = body.get("hostInfo").cloned();
+    let takes_code_fixes = body
+        .get("takesCodeFixes")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let updated_caps = {
+        let mut guard = state.runners.write();
+        if let Some(rec) = guard.get_mut(&runner.id) {
+            rec.last_alive = Some(now);
+            rec.connection_status = RunnerConnectionStatus::Connected;
+            if let Some(v) = version {
+                rec.version = Some(v);
+            }
+            if let Some(hi) = host_info {
+                rec.host_info = hi;
+            }
+            rec.takes_code_fixes = takes_code_fixes;
+
+            // Global runners may upload bounded diagnostic log lines.
+            if rec.is_global_runner {
+                if let Some(lines) = body.get("logLines").and_then(Value::as_array) {
+                    rec.diagnostic_log_lines = lines
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .take(MAX_GLOBAL_RUNNER_LOG_LINES)
+                        .map(ToOwned::to_owned)
+                        .collect();
+                }
+            }
+            (rec.capabilities, rec.is_global_runner)
+        } else {
+            (runner.capabilities, runner.is_global_runner)
+        }
+    };
+
+    state
+        .engine
+        .record_runner_heartbeat(runner.id, now, RunnerConnectionStatus::Connected);
+
+    let (caps, is_global) = updated_caps;
+    let effective_caps = if is_global {
+        RunnerCapabilitySet {
+            can_run_runbooks: caps.can_run_runbooks,
+            can_run_code_fix_tasks: caps.can_run_code_fix_tasks,
+            // Global runners NEVER run AI commands on customer infrastructure.
+            can_run_ai_commands: false,
+        }
+    } else {
+        caps
+    };
+
+    let raised = if is_global {
+        state.raised_log_level.read().clone()
+    } else {
+        None
+    };
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status": "ok",
+            "capabilities": effective_caps,
+            "isGlobalRunner": is_global,
+            "globalStepTypes": ["JavaScript"],
+            "raisedLogLevel": raised,
+        })),
+    )
+        .into_response()
+}
+
+async fn handle_runner_claim_next_job(
+    State(state): State<Arc<RunbookServerState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+    is_legacy: bool,
+) -> Response {
+    let runner = match authenticate_runner(&state, &headers, &body, is_legacy) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let now = Utc::now();
+
+    // Parse requested origins & stepTypes from runner, then INTERSECT with authoritative server caps!
+    let requested_origins: Vec<RunnerJobOrigin> = body
+        .get("allowedOrigins")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| serde_json::from_value::<RunnerJobOrigin>(v.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_else(|| vec![RunnerJobOrigin::Runbook]);
+
+    let allowed_origins: Vec<RunnerJobOrigin> = requested_origins
+        .into_iter()
+        .filter(|origin| match origin {
+            RunnerJobOrigin::Runbook => runner.capabilities.can_run_runbooks,
+            RunnerJobOrigin::AiRemediation | RunnerJobOrigin::AiInvestigation => {
+                !runner.is_global_runner && runner.capabilities.can_run_ai_commands
+            }
+        })
+        .collect();
+
+    if allowed_origins.is_empty() {
+        return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
+    }
+
+    let requested_step_types: Vec<RunbookStepType> = body
+        .get("stepTypes")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| serde_json::from_value::<RunbookStepType>(v.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            vec![
+                RunbookStepType::JavaScript,
+                RunbookStepType::Bash,
+                RunbookStepType::Ssh,
+                RunbookStepType::Kubernetes,
+                RunbookStepType::Kubectl,
+                RunbookStepType::McpProxy,
+            ]
+        });
+
+    let allowed_step_types: Vec<RunbookStepType> = requested_step_types
+        .into_iter()
+        .filter(|st| {
+            if !st.is_runner_side() {
+                return false;
+            }
+            if runner.is_global_runner {
+                return st.is_global_runner_allowed();
+            }
+            if runner.is_kubernetes_agent && *st == RunbookStepType::McpProxy {
+                return false;
+            }
+            true
+        })
+        .collect();
+
+    let features: HashSet<String> = body
+        .get("features")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let cluster_identifier = body
+        .get("clusterIdentifier")
+        .and_then(Value::as_str)
+        .or(runner.cluster_identifier.as_deref());
+
+    let Some((job, resolved)) = state.engine.claim_next_runner_job(
+        runner.id,
+        runner.is_global_runner,
+        runner.is_kubernetes_agent,
+        &allowed_origins,
+        &allowed_step_types,
+        cluster_identifier,
+        now,
+    ) else {
+        return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
+    };
+
+    // Enforce runner feature gates (`kubectl-script`, `ssh-host-key`, `mcp-proxy`).
+    if job.step_type == RunbookStepType::Kubectl
+        && !job.script.trim().is_empty()
+        && !features.contains("kubectl-script")
+    {
+        let _ = state
+            .engine
+            .submit_job_result(
+                job.job_id,
+                runner.id,
+                Some(&runner.key),
+                RunnerJobResult {
+                    success: false,
+                    output: String::new(),
+                    exit_code: None,
+                    error_message: Some(
+                        "Runner does not declare `kubectl-script` feature; step refused."
+                            .to_string(),
+                    ),
+                },
+                now,
+            )
+            .await;
+        return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
+    }
+
+    if job.step_type == RunbookStepType::Ssh
+        && job
+            .payload
+            .get("hostKeys")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+        && !features.contains("ssh-host-key")
+    {
+        let _ = state
+            .engine
+            .submit_job_result(
+                job.job_id,
+                runner.id,
+                Some(&runner.key),
+                RunnerJobResult {
+                    success: false,
+                    output: String::new(),
+                    exit_code: None,
+                    error_message: Some(
+                        "Runner does not declare `ssh-host-key` feature; step refused.".to_string(),
+                    ),
+                },
+                now,
+            )
+            .await;
+        return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
+    }
+
+    // Inject `ExternalMcpServer` credentials for `McpProxy` (Project Runners only).
+    let mut credential_json: Option<Value> = None;
+    let mut secret_values = resolved.secret_values;
+    if job.step_type == RunbookStepType::McpProxy {
+        if !features.contains("mcp-proxy") || runner.is_global_runner || runner.is_kubernetes_agent
+        {
+            let _ = state
+                .engine
+                .submit_job_result(
+                    job.job_id,
+                    runner.id,
+                    Some(&runner.key),
+                    RunnerJobResult {
+                        success: false,
+                        output: String::new(),
+                        exit_code: None,
+                        error_message: Some(
+                            "Runner cannot proxy ExternalMcpServer calls.".to_string(),
+                        ),
+                    },
+                    now,
+                )
+                .await;
+            return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
+        }
+        if let Some(mcp_id) = job.external_mcp_server_id {
+            if let Some(cfg) = state.external_mcp_servers.read().get(&mcp_id).cloned() {
+                if cfg.project_id == job.project_id {
+                    for val in cfg.headers.values() {
+                        if !val.is_empty() {
+                            secret_values.push(val.clone());
+                        }
+                    }
+                    credential_json = Some(json!({
+                        "type": "ExternalMcpServer",
+                        "endpoint": cfg.endpoint,
+                        "transport": cfg.transport,
+                        "headers": cfg.headers,
+                    }));
+                }
+            }
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "job": {
+                "jobId": job.job_id,
+                "runbookExecutionId": job.runbook_execution_id,
+                "origin": job.origin,
+                "stepId": job.step_id,
+                "stepType": job.step_type,
+                "script": resolved.script,
+                "payload": resolved.payload,
+                "credential": credential_json,
+                "inputs": job.inputs,
+                "trigger": job.trigger,
+                "timeoutInMs": job.timeout_in_ms,
+                "leaseExpiresAt": job.lease_expires_at,
+                "secretValues": secret_values,
+            }
+        })),
+    )
+        .into_response()
+}
+
+async fn handle_runner_job_heartbeat(
+    State(state): State<Arc<RunbookServerState>>,
+    Path(job_id_str): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+    is_legacy: bool,
+) -> Response {
+    let runner = match authenticate_runner(&state, &headers, &body, is_legacy) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    job_heartbeat_response(&state.engine, &job_id_str, runner.id)
+}
+
+async fn handle_runner_job_result(
+    State(state): State<Arc<RunbookServerState>>,
+    Path(job_id_str): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+    is_legacy: bool,
+) -> Response {
+    let runner = match authenticate_runner(&state, &headers, &body, is_legacy) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    job_result_response(&state.engine, &job_id_str, runner.id, &runner.key, &body).await
+}
+
+async fn handle_runner_disconnect(
+    State(state): State<Arc<RunbookServerState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+    is_legacy: bool,
+) -> Response {
+    let runner = match authenticate_runner(&state, &headers, &body, is_legacy) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let now = Utc::now();
+    if let Some(rec) = state.runners.write().get_mut(&runner.id) {
+        rec.connection_status = RunnerConnectionStatus::Disconnected;
+    }
+    state
+        .engine
+        .record_runner_heartbeat(runner.id, now, RunnerConnectionStatus::Disconnected);
+    (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
+}
+
+async fn handle_register_kubernetes_agent(
+    State(state): State<Arc<RunbookServerState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(project_id) = state.resolve_telemetry_ingest_project(&headers, &body) else {
+        return json_error(StatusCode::UNAUTHORIZED, "Invalid telemetry ingestion key.");
+    };
+    let Some(cluster_name) = body
+        .get("clusterName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_error(StatusCode::BAD_REQUEST, "clusterName is required.");
+    };
+    let prev_key = body.get("previousRunnerKey").and_then(Value::as_str);
+    let version = body
+        .get("agentVersion")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+
+    // Check if superseded by a live Kubernetes AI Agent for the same cluster.
+    let superseded = state.k8s_ai_agents.read().values().any(|a| {
+        a.project_id == project_id
+            && a.cluster_identifier == cluster_name
+            && a.connection_status == RunnerConnectionStatus::Connected
+    });
+    if superseded {
+        return json_error_with_retry_after(
+            StatusCode::FORBIDDEN,
+            json!({
+                "message": "This cluster is managed by an online Kubernetes AI agent.",
+                "reason": "superseded_by_ai_agent",
+                "retryAfterSeconds": REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
+            }),
+            REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
+        );
+    }
+
+    // Check for an existing live kubernetes-agent Runner for this cluster.
+    let now = Utc::now();
+    let existing = state
+        .runners
+        .read()
+        .values()
+        .find(|r| {
+            r.project_id == Some(project_id)
+                && r.is_kubernetes_agent
+                && r.cluster_identifier.as_deref() == Some(cluster_name)
+        })
+        .cloned();
+
+    if let Some(ex) = existing {
+        let continuity_ok = prev_key.is_some_and(|pk| timing_safe_equal(pk, &ex.key));
+        if ex.connection_status == RunnerConnectionStatus::Connected && !continuity_ok {
+            return json_error_with_retry_after(
+                StatusCode::FORBIDDEN,
+                json!({
+                    "message": "A previous kubernetes-agent Runner instance for this cluster is still online.",
+                    "reason": "previous_instance_online",
+                    "retryAfterSeconds": REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
+                }),
+                REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
+            );
+        }
+        let new_key = generate_webhook_secret_key();
+        if let Some(slot) = state.runners.write().get_mut(&ex.id) {
+            slot.key = new_key.clone();
+            slot.version = version;
+            slot.connection_status = RunnerConnectionStatus::Connected;
+            slot.last_alive = Some(now);
+        }
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "agentId": ex.id,
+                "agentKey": new_key,
+                "clusterIdentifier": cluster_name,
+            })),
+        )
+            .into_response();
+    }
+
+    let runner_id = Uuid::new_v4();
+    let runner_key = generate_webhook_secret_key();
+    state.upsert_runner(RegisteredRunner {
+        id: runner_id,
+        project_id: Some(project_id),
+        key: runner_key.clone(),
+        is_global_runner: false,
+        is_kubernetes_agent: true,
+        cluster_identifier: Some(cluster_name.to_string()),
+        capabilities: RunnerCapabilitySet {
+            can_run_runbooks: true,
+            can_run_code_fix_tasks: false,
+            can_run_ai_commands: true,
+        },
+        version,
+        host_info: Value::Object(Map::new()),
+        takes_code_fixes: false,
+        connection_status: RunnerConnectionStatus::Connected,
+        last_alive: Some(now),
+        diagnostic_log_lines: Vec::new(),
+    });
+    state
+        .engine
+        .record_runner_heartbeat(runner_id, now, RunnerConnectionStatus::Connected);
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "agentId": runner_id,
+            "agentKey": runner_key,
+            "clusterIdentifier": cluster_name,
+        })),
+    )
+        .into_response()
+}
+
+// ============================================================================
+// Kubernetes AI Agent Ingress (`/kubernetes-ai-agent-ingest/*`)
+// ============================================================================
+
+fn authenticate_k8s_ai_agent(
+    state: &RunbookServerState,
+    headers: &HeaderMap,
+    body: &Value,
+) -> Result<RegisteredKubernetesAiAgent, Response> {
+    verify_component_credentials(state, "k8sai", headers, body, |id| {
+        state
+            .k8s_ai_agents
+            .read()
+            .get(&id)
+            .cloned()
+            .map(|a| (a.key.clone(), a))
+    })
+}
+
+async fn handle_k8s_ai_register(
+    State(state): State<Arc<RunbookServerState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(project_id) = state.resolve_telemetry_ingest_project(&headers, &body) else {
+        return json_error(StatusCode::UNAUTHORIZED, "Invalid telemetry ingestion key.");
+    };
+    let Some(cluster_name) = body
+        .get("clusterName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_error(StatusCode::BAD_REQUEST, "clusterName is required.");
+    };
+    let prev_key = body.get("previousAgentKey").and_then(Value::as_str);
+    let now = Utc::now();
+
+    let existing = state
+        .k8s_ai_agents
+        .read()
+        .values()
+        .find(|a| a.project_id == project_id && a.cluster_identifier == cluster_name)
+        .cloned();
+
+    if let Some(ex) = existing {
+        let continuity = prev_key.is_some_and(|pk| timing_safe_equal(pk, &ex.key));
+        if ex.connection_status == RunnerConnectionStatus::Connected && !continuity {
+            return json_error_with_retry_after(
+                StatusCode::FORBIDDEN,
+                json!({
+                    "message": "Previous Kubernetes AI agent instance is still online.",
+                    "reason": "previous_instance_online",
+                    "retryAfterSeconds": REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
+                }),
+                REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
+            );
+        }
+    }
+
+    let agent_id = Uuid::new_v4();
+    let agent_key = generate_webhook_secret_key();
+    state.upsert_kubernetes_ai_agent(RegisteredKubernetesAiAgent {
+        id: agent_id,
+        project_id,
+        cluster_identifier: cluster_name.to_string(),
+        key: agent_key.clone(),
+        connection_status: RunnerConnectionStatus::Connected,
+        last_alive: Some(now),
+        version: body
+            .get("agentVersion")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+    });
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "agentId": agent_id,
+            "agentKey": agent_key,
+            "clusterId": cluster_name,
+        })),
+    )
+        .into_response()
+}
+
+async fn handle_k8s_ai_heartbeat(
+    State(state): State<Arc<RunbookServerState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let agent = match authenticate_k8s_ai_agent(&state, &headers, &body) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if let Some(slot) = state.k8s_ai_agents.write().get_mut(&agent.id) {
+        slot.last_alive = Some(Utc::now());
+        slot.connection_status = RunnerConnectionStatus::Connected;
+    }
+    (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
+}
+
+async fn handle_k8s_ai_claim_next_job(
+    State(state): State<Arc<RunbookServerState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let agent = match authenticate_k8s_ai_agent(&state, &headers, &body) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let Some(job) = state.engine.claim_next_dedicated_ai_agent_job(
+        agent.id,
+        true,
+        &agent.cluster_identifier,
+        Utc::now(),
+    ) else {
+        return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
+    };
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "job": {
+                "jobId": job.job_id,
+                "origin": job.origin,
+                "stepId": job.step_id,
+                "stepType": job.step_type,
+                "timeoutInMs": job.timeout_in_ms,
+                "leaseExpiresAt": job.lease_expires_at,
+                "payload": job.payload,
+            }
+        })),
+    )
+        .into_response()
+}
+
+async fn handle_k8s_ai_job_heartbeat(
+    State(state): State<Arc<RunbookServerState>>,
+    Path(job_id_str): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let agent = match authenticate_k8s_ai_agent(&state, &headers, &body) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    job_heartbeat_response(&state.engine, &job_id_str, agent.id)
+}
+
+async fn handle_k8s_ai_job_result(
+    State(state): State<Arc<RunbookServerState>>,
+    Path(job_id_str): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let agent = match authenticate_k8s_ai_agent(&state, &headers, &body) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    job_result_response(&state.engine, &job_id_str, agent.id, &agent.key, &body).await
+}
+
+async fn handle_k8s_ai_disconnect(
+    State(state): State<Arc<RunbookServerState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let agent = match authenticate_k8s_ai_agent(&state, &headers, &body) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if let Some(slot) = state.k8s_ai_agents.write().get_mut(&agent.id) {
+        slot.connection_status = RunnerConnectionStatus::Disconnected;
+    }
+    (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
+}
+
+// ============================================================================
+// Resource AI Agent Ingress (`/resource-ai-agent-ingest/*`)
+// ============================================================================
+
+fn authenticate_resource_ai_agent(
+    state: &RunbookServerState,
+    headers: &HeaderMap,
+    body: &Value,
+) -> Result<RegisteredResourceAiAgent, Response> {
+    verify_component_credentials(state, "resai", headers, body, |id| {
+        state
+            .resource_ai_agents
+            .read()
+            .get(&id)
+            .cloned()
+            .map(|a| (a.key.clone(), a))
+    })
+}
+
+async fn handle_resource_ai_register(
+    State(state): State<Arc<RunbookServerState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(project_id) = state.resolve_telemetry_ingest_project(&headers, &body) else {
+        return json_error(StatusCode::UNAUTHORIZED, "Invalid telemetry ingestion key.");
+    };
+    let Some(resource_type) = body
+        .get("resourceType")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_error(StatusCode::BAD_REQUEST, "resourceType is required.");
+    };
+    let Some(resource_identifier) = body
+        .get("resourceIdentifier")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_error(StatusCode::BAD_REQUEST, "resourceIdentifier is required.");
+    };
+    let resource_name = body
+        .get("resourceName")
+        .and_then(Value::as_str)
+        .unwrap_or(resource_identifier)
+        .to_string();
+
+    let agent_id = Uuid::new_v4();
+    let agent_key = generate_webhook_secret_key();
+    state.upsert_resource_ai_agent(RegisteredResourceAiAgent {
+        id: agent_id,
+        project_id,
+        resource_type: resource_type.to_string(),
+        resource_identifier: resource_identifier.to_string(),
+        resource_name: resource_name.clone(),
+        key: agent_key.clone(),
+        connection_status: RunnerConnectionStatus::Connected,
+        last_alive: Some(Utc::now()),
+        version: body
+            .get("agentVersion")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+    });
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "agentId": agent_id,
+            "agentKey": agent_key,
+            "resourceId": resource_identifier,
+            "resourceName": resource_name,
+        })),
+    )
+        .into_response()
+}
+
+async fn handle_resource_ai_heartbeat(
+    State(state): State<Arc<RunbookServerState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let agent = match authenticate_resource_ai_agent(&state, &headers, &body) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if let Some(slot) = state.resource_ai_agents.write().get_mut(&agent.id) {
+        slot.last_alive = Some(Utc::now());
+        slot.connection_status = RunnerConnectionStatus::Connected;
+    }
+    (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
+}
+
+async fn handle_resource_ai_claim_next_job(
+    State(state): State<Arc<RunbookServerState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let agent = match authenticate_resource_ai_agent(&state, &headers, &body) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let now = Utc::now();
+    let Some(job) = state.engine.claim_next_dedicated_ai_agent_job(
+        agent.id,
+        false,
+        &agent.resource_identifier,
+        now,
+    ) else {
+        return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
+    };
+
+    // Refuse any ResourceCommand payload that carries credential fields.
+    if payload_carries_credential_field(&job.payload) {
+        let _ = state
+            .engine
+            .submit_job_result(
+                job.job_id,
+                agent.id,
+                Some(&agent.key),
+                RunnerJobResult {
+                    success: false,
+                    output: String::new(),
+                    exit_code: None,
+                    error_message: Some(
+                        "This command carries a credential, and a resource AI agent runs commands only with its own local credentials."
+                            .to_string(),
+                    ),
+                },
+                now,
+            )
+            .await;
+        return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "job": {
+                "jobId": job.job_id,
+                "origin": job.origin,
+                "stepId": job.step_id,
+                "stepType": job.step_type,
+                "timeoutInMs": job.timeout_in_ms,
+                "leaseExpiresAt": job.lease_expires_at,
+                "payload": job.payload,
+            }
+        })),
+    )
+        .into_response()
+}
+
+async fn handle_resource_ai_job_heartbeat(
+    State(state): State<Arc<RunbookServerState>>,
+    Path(job_id_str): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let agent = match authenticate_resource_ai_agent(&state, &headers, &body) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    job_heartbeat_response(&state.engine, &job_id_str, agent.id)
+}
+
+async fn handle_resource_ai_job_result(
+    State(state): State<Arc<RunbookServerState>>,
+    Path(job_id_str): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let agent = match authenticate_resource_ai_agent(&state, &headers, &body) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    job_result_response(&state.engine, &job_id_str, agent.id, &agent.key, &body).await
+}
+
+async fn handle_resource_ai_disconnect(
+    State(state): State<Arc<RunbookServerState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let agent = match authenticate_resource_ai_agent(&state, &headers, &body) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if let Some(slot) = state.resource_ai_agents.write().get_mut(&agent.id) {
+        slot.connection_status = RunnerConnectionStatus::Disconnected;
+    }
+    (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
+}
+
+async fn handle_db_agent_work(
+    State(state): State<Arc<RunbookServerState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let agent = match authenticate_resource_ai_agent(&state, &headers, &body) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let stores = state
+        .db_agent_work
+        .read()
+        .get(&agent.id)
+        .cloned()
+        .unwrap_or_default();
+    (StatusCode::OK, Json(json!({ "stores": stores }))).into_response()
+}
+
+async fn handle_db_agent_result(
+    State(state): State<Arc<RunbookServerState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let agent = match authenticate_resource_ai_agent(&state, &headers, &body) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    state.db_agent_results.write().push((agent.id, body));
+    (StatusCode::OK, Json(json!({ "accepted": true }))).into_response()
+}
+
+fn parse_job_result_payload(body: &Value) -> RunnerJobResult {
+    RunnerJobResult {
+        success: body
+            .get("success")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        output: body
+            .get("output")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        exit_code: body
+            .get("exitCode")
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok()),
+        error_message: body
+            .get("errorMessage")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+    }
+}
+
+fn payload_carries_credential_field(payload: &Value) -> bool {
+    let Some(obj) = payload.as_object() else {
+        return false;
+    };
+    RESOURCE_AGENT_CREDENTIAL_PAYLOAD_FIELDS
+        .iter()
+        .any(|field| obj.get(*field).is_some_and(|v| !v.is_null()))
+}
