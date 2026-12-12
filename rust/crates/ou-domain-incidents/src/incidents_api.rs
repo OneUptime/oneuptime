@@ -357,6 +357,21 @@ pub(crate) const INCIDENT_READ: TableAccess = TableAccess {
     ],
 };
 
+/// `Alert` read permissions.
+pub(crate) const ALERT_READ: TableAccess = TableAccess {
+    records: "alerts",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("Viewer", "Viewer"),
+        ("AlertAdmin", "Alert Admin"),
+        ("AlertMember", "Alert Member"),
+        ("AlertViewer", "Alert Viewer"),
+        ("ReadAlert", "Read Alert"),
+    ],
+};
+
 /// `IncidentPublicNote` read permissions.
 pub(crate) const INCIDENT_PUBLIC_NOTE_READ: TableAccess = TableAccess {
     records: "incident public notes",
@@ -2480,6 +2495,8 @@ async fn who_was_told_incident(
         &incident_id_raw,
         "Name the incident by its ID, as the incident's page address has it.",
     )?;
+    // `WhoWasToldService` reads the incident with the caller's props.
+    INCIDENT_READ.assert_held(&props, &project_id, "read")?;
 
     let inc = state
         .incidents_store
@@ -2513,6 +2530,8 @@ async fn who_was_told_alert(
         &alert_id_raw,
         "Name the alert by its ID, as the alert's page address has it.",
     )?;
+    // `WhoWasToldService` reads the alert with the caller's props.
+    ALERT_READ.assert_held(&props, &project_id, "read")?;
 
     let alert = state
         .incidents_store

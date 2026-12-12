@@ -1340,3 +1340,31 @@ async fn accepting_a_call_root_cause_takes_the_permission_to_update_incidents() 
     assert_eq!(call.root_cause_suggestion_reviewed_at, Some(t0()));
     Ok(())
 }
+
+// ============================================================================
+// `WhoWasToldAPI`
+// ============================================================================
+
+/// `WhoWasToldService` reads the incident (alert) with the caller's props: a member who may
+/// not read the table is refused as the database layer refuses a read.
+#[tokio::test]
+async fn who_was_told_takes_the_permission_to_read_the_record() -> TestResult {
+    let w = World::new().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    w.store.upsert_alert(alert(ALERT_1)).await?;
+    let alert_viewer = w.sign_in(LIMITED, &["AlertViewer"])?;
+    let incident_viewer = w.sign_in(MEMBER, &["IncidentViewer"])?;
+
+    let uri = format!("/who-was-told/incident/{INC_1}");
+    assert_refused(
+        &w.get(&uri, &alert_viewer).await?,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        READ_INCIDENTS_REFUSAL,
+    );
+    assert_eq!(w.get(&uri, &incident_viewer).await?.0, StatusCode::OK);
+
+    let uri = format!("/who-was-told/alert/{ALERT_1}");
+    assert_refused(&w.get(&uri, &incident_viewer).await?, StatusCode::UNPROCESSABLE_ENTITY, &refusal("read", "alerts", "Project Owner, Project Admin, Project Member, Viewer, Alert Admin, Alert Member, Alert Viewer, Read Alert"));
+    assert_eq!(w.get(&uri, &alert_viewer).await?.0, StatusCode::OK);
+    Ok(())
+}
