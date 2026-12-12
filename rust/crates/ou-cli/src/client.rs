@@ -656,7 +656,7 @@ mod tests {
             err.message
         );
         assert!(
-            err.hint().unwrap_or_default().contains("oneuptime doctor"),
+            err.hint().unwrap_or_default().contains("oneuptime whoami"),
             "{}",
             err.message
         );
