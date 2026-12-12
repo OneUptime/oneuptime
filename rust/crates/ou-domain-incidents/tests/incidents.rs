@@ -11,7 +11,8 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEA
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::state::{
     AlertRecord, EpisodeKind, EpisodeRecord, FileRecord, InMemoryIncidentsStore, IncidentRecord,
-    IncidentsDomainState, IncidentsStore, NoteKind, NoteRecord, PrivacyScope, ProjectRecord,
+    IncidentsDomainState, IncidentsStore, MonitorSummary, NoteKind, NoteRecord, PrivacyScope,
+    ProjectRecord, StatusPageSummary,
 };
 use serde_json::{json, Value};
 use std::error::Error;
@@ -36,6 +37,10 @@ const EP_1: &str = "f1111111-1111-4111-8111-111111111111";
 const NOTE_1: &str = "b1111111-1111-4111-8111-111111111111";
 const FILE_1: &str = "a1111111-1111-4111-8111-111111111111";
 const FILE_2: &str = "a2222222-2222-4222-8222-222222222222";
+const MON_1: &str = "81111111-1111-4111-8111-111111111111";
+const MON_2: &str = "82222222-2222-4222-8222-222222222222";
+const SP_1: &str = "71111111-1111-4111-8111-111111111111";
+const SP_2: &str = "72222222-2222-4222-8222-222222222222";
 
 const OWNER_PERMS: &[&str] = &["ProjectOwner", "ProjectAdmin"];
 
@@ -155,6 +160,36 @@ fn file(id: &str, project_id: &str) -> FileRecord {
         name: "timeline.pdf".to_string(),
         file_type: "application/pdf".to_string(),
         bytes: b"%PDF-1.7 timeline".to_vec(),
+    }
+}
+
+fn monitor(id: &str, project_id: &str, status_page_ids: &[&str]) -> MonitorSummary {
+    MonitorSummary {
+        id: id.to_string(),
+        project_id: project_id.to_string(),
+        name: "Checkout API".to_string(),
+        monitor_type: "API".to_string(),
+        status_page_ids: status_page_ids.iter().map(ToString::to_string).collect(),
+        on_call_policy_ids: Vec::new(),
+        default_severity_id: None,
+        monitor_group_ids: Vec::new(),
+    }
+}
+
+/// A status page with `email`, `sms` and `webhook` subscribers.
+fn status_page(
+    id: &str,
+    project_id: &str,
+    subscribers: (usize, usize, usize),
+) -> StatusPageSummary {
+    StatusPageSummary {
+        id: id.to_string(),
+        project_id: project_id.to_string(),
+        name: "Acme Status".to_string(),
+        email_subscriber_count: subscribers.0,
+        sms_subscriber_count: subscribers.1,
+        webhook_subscriber_count: subscribers.2,
+        enable_notifications: true,
     }
 }
 
@@ -634,5 +669,74 @@ async fn attachments_mask_everything_missing_as_not_found() -> TestResult {
         assert_eq!(status, StatusCode::OK, "{uri}");
         assert_eq!(bytes, b"%PDF-1.7 timeline");
     }
+    Ok(())
+}
+
+// ============================================================================
+// `POST /incident/subscriber-audience`
+// ============================================================================
+
+/// `IncidentAPI.getSubscriberAudience`: only a caller holding one of
+/// `IncidentSubscriberAudienceBuilder.PERMISSIONS` sees the audience; an incident is read
+/// with the caller's props, so a private one they may not see is not found; and a draft's
+/// monitors and status pages all have to be the project's.
+#[tokio::test]
+async fn subscriber_audience_is_for_callers_who_may_post_about_the_incident() -> TestResult {
+    let w = World::new().await?;
+    w.store
+        .upsert_status_page(status_page(SP_1, PROJ, (3, 2, 1)))
+        .await?;
+    w.store
+        .upsert_status_page(status_page(SP_2, OTHER_PROJ, (9, 9, 9)))
+        .await?;
+    w.store
+        .upsert_monitor(monitor(MON_1, PROJ, &[SP_1]))
+        .await?;
+    w.store
+        .upsert_monitor(monitor(MON_2, OTHER_PROJ, &[SP_2]))
+        .await?;
+    let mut secret = incident(INC_1);
+    secret.privacy = private_to(&[OWNER], &[]);
+    secret.monitor_ids = vec![MON_1.to_string()];
+    w.store.upsert_incident(secret).await?;
+    let uri = "/incident/subscriber-audience";
+
+    let viewer = w.sign_in(LIMITED, &["IncidentViewer"])?;
+    let answer = w
+        .post(uri, &viewer, json!({ "monitorIds": [MON_1] }))
+        .await?;
+    assert_refused(&answer, StatusCode::UNPROCESSABLE_ENTITY, "You do not have permission to see who this incident's status page notifications would reach. You need one of these permissions: Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Create Incident, Edit Incident, Create Incident Public Note.");
+
+    let poster = w.sign_in(MEMBER, &["CreateIncidentPublicNote"])?;
+    let answer = w.post(uri, &poster, json!({ "incidentId": INC_1 })).await?;
+    assert_refused(&answer, StatusCode::NOT_FOUND, "Incident not found");
+    let answer = w
+        .post(uri, &poster, json!({ "monitorIds": [MON_1, MON_2] }))
+        .await?;
+    assert_refused(
+        &answer,
+        StatusCode::BAD_REQUEST,
+        "One or more of these monitors were not found in this project.",
+    );
+    let answer = w
+        .post(uri, &poster, json!({ "statusPageIds": [SP_1, SP_2] }))
+        .await?;
+    assert_refused(
+        &answer,
+        StatusCode::BAD_REQUEST,
+        "One or more of these status pages were not found in this project.",
+    );
+
+    let (status, body) = w
+        .post(uri, &poster, json!({ "monitorIds": [MON_1] }))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["totalSubscribers"], 6);
+    assert_eq!(body["statusPages"][0]["statusPageId"], SP_1);
+    let (status, body) = w
+        .post(uri, &w.owner()?, json!({ "incidentId": INC_1 }))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["emailSubscribers"], 3);
     Ok(())
 }

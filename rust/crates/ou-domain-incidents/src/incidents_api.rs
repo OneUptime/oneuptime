@@ -42,6 +42,21 @@ pub const AI_OUTCOMES_PARTS: &[&str] = &["heldPages", "fixes", "pullRequests", "
 /// Maximum `skip` value accepted by `POST /ai-activity/outcomes/records`.
 pub const AI_OUTCOMES_SCAN_LIMIT: u64 = 10_000;
 
+/// Who may see an incident's subscriber audience
+/// (`IncidentSubscriberAudienceBuilder.PERMISSIONS`).
+const SUBSCRIBER_AUDIENCE_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "IncidentAdmin",
+    "IncidentMember",
+    "CreateProjectIncident",
+    "EditProjectIncident",
+    "CreateIncidentPublicNote",
+];
+/// Node's refusal of a caller who holds none of `SUBSCRIBER_AUDIENCE_PERMISSIONS`.
+const SUBSCRIBER_AUDIENCE_REFUSAL: &str = "You do not have permission to see who this incident's status page notifications would reach. You need one of these permissions: Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Create Incident, Edit Incident, Create Incident Public Note.";
+
 /// Mounts all Wave 3 custom HTTP routes (paths relative to `/api`).
 pub fn router(state: Arc<IncidentsDomainState>) -> Router {
     let mut r = Router::new()
@@ -631,6 +646,12 @@ async fn get_subscriber_audience(
     )
     .await?;
     let project_id = assert_tenant_scoped(&props)?;
+    // `IncidentSubscriberAudienceBuilder.assertCallerMaySeeAudience`, before the body is read.
+    if !holds_any_permission(&props, &project_id, SUBSCRIBER_AUDIENCE_PERMISSIONS) {
+        return Err(DomainError::NotAuthorized(
+            SUBSCRIBER_AUDIENCE_REFUSAL.to_string(),
+        ));
+    }
 
     let has_incident_id = body_map.get("incidentId").is_some_and(|v| !v.is_null());
     let has_draft = body_map.get("monitorIds").is_some_and(|v| !v.is_null())
@@ -647,6 +668,7 @@ async fn get_subscriber_audience(
         ));
     }
 
+    let pages = state.incidents_store.list_status_pages(&project_id).await?;
     let mut target_status_page_ids: HashSet<String> = HashSet::new();
     let mut excluded_page_ids: HashSet<String> = HashSet::new();
 
@@ -665,6 +687,11 @@ async fn get_subscriber_audience(
             .await?
             .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
             .ok_or_else(|| DomainError::NotFound("Incident not found".to_string()))?;
+        // Read with the caller's props in Node: a private incident they may not see is not found.
+        let teams = caller_teams(&state, &props, &project_id).await;
+        if !can_access_related_record(&incident.privacy, &project_id, &props, &teams) {
+            return Err(DomainError::NotFound("Incident not found".to_string()));
+        }
         for sp_id in &incident.status_page_ids {
             target_status_page_ids.insert(sp_id.to_lowercase());
         }
@@ -695,21 +722,34 @@ async fn get_subscriber_audience(
             "statusPageIds",
             MAX_SUBSCRIBER_AUDIENCE_IDS,
         )?;
-        for sp_id in status_page_ids {
-            target_status_page_ids.insert(sp_id);
-        }
+        // `IncidentSubscriberAudienceBuilder.assertBelongToProject`: every monitor and every
+        // status page of a draft has to be one of the project's.
         for mon_id in monitor_ids {
-            if let Some(mon) = state.incidents_store.get_monitor(&mon_id).await? {
-                if mon.project_id.eq_ignore_ascii_case(&project_id) {
-                    for sp_id in mon.status_page_ids {
-                        target_status_page_ids.insert(sp_id.to_lowercase());
-                    }
-                }
+            let mon = state
+                .incidents_store
+                .get_monitor(&mon_id)
+                .await?
+                .filter(|m| m.project_id.eq_ignore_ascii_case(&project_id))
+                .ok_or_else(|| {
+                    DomainError::BadData(
+                        "One or more of these monitors were not found in this project.".to_string(),
+                    )
+                })?;
+            for sp_id in mon.status_page_ids {
+                target_status_page_ids.insert(sp_id.to_lowercase());
             }
         }
+        if !status_page_ids
+            .iter()
+            .all(|id| pages.iter().any(|page| page.id.eq_ignore_ascii_case(id)))
+        {
+            return Err(DomainError::BadData(
+                "One or more of these status pages were not found in this project.".to_string(),
+            ));
+        }
+        target_status_page_ids.extend(status_page_ids);
     }
 
-    let pages = state.incidents_store.list_status_pages(&project_id).await?;
     let mut email_count = 0usize;
     let mut sms_count = 0usize;
     let mut webhook_count = 0usize;
