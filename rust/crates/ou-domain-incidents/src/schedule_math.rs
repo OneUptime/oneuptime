@@ -11,7 +11,9 @@
 //! 4. Apply named cover overrides *after* merge, splitting matching `original_user_id`
 //!    segments and attaching override metadata.
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use chrono::{
+    DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, SubsecRound, TimeZone, Utc,
+};
 use chrono_tz::Tz;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1462,6 +1464,11 @@ impl ScheduleResolution {
     }
 
     /// Aggregates total on-call minutes per user across `stints` clipped to `[starts_at, ends_at]`.
+    ///
+    /// Whole minutes as Node's `getMinutesOnCallInRange` (OnCallTimeInRange.ts) counts
+    /// them: a person's stretches merged where they overlap or touch, each rounded down to
+    /// the minute, then added up. Times are read to the millisecond, as the JavaScript dates
+    /// Node reads them into hold them.
     pub fn minutes_by_user(
         stints: &[TimeLogStint],
         starts_at: DateTime<Utc>,
@@ -1475,8 +1482,8 @@ impl ScheduleResolution {
         }
         let mut by_user: HashMap<String, Vec<UtcInterval>> = HashMap::new();
         for (uid, s, e) in stints {
-            let eff_e = e.unwrap_or(now).min(clamp_end);
-            let eff_s = (*s).max(starts_at);
+            let eff_e = e.unwrap_or(now).min(clamp_end).trunc_subsecs(3);
+            let eff_s = (*s).max(starts_at).trunc_subsecs(3);
             if eff_e > eff_s {
                 by_user
                     .entry(uid.to_lowercase())
@@ -1485,9 +1492,11 @@ impl ScheduleResolution {
             }
         }
         for (uid, ivals) in by_user {
-            let merged = merge_intervals(ivals);
-            let secs: i64 = merged.into_iter().map(|(s, e)| (e - s).num_seconds()).sum();
-            totals.insert(uid, secs / 60);
+            let minutes: i64 = merge_intervals(ivals)
+                .into_iter()
+                .map(|(s, e)| (e - s).num_milliseconds() / 60_000)
+                .sum();
+            totals.insert(uid, minutes);
         }
         totals
     }

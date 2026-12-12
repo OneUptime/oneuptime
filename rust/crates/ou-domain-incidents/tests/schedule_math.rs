@@ -3,12 +3,44 @@
 //! on call by person. Where the Rust ports Node (Types/OnCallDutyPolicy), the
 //! expected values are what the Node code gives for the same input.
 
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use ou_domain_incidents::schedule_math::{
     ScheduleLayersSaveUtil, ScheduleLayersState, ScheduleLayersStateLayer,
-    ScheduleLayersStateLayerUser,
+    ScheduleLayersStateLayerUser, ScheduleResolution, TimeLogStint,
 };
+use std::collections::HashMap;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+type AnyError = Box<dyn std::error::Error>;
+
+/// A UTC instant from its fields, or an error when they name none.
+fn utc(y: i32, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> Result<DateTime<Utc>, AnyError> {
+    NaiveDate::from_ymd_opt(y, mo, d)
+        .and_then(|date| date.and_hms_opt(h, mi, s))
+        .map(|naive| naive.and_utc())
+        .ok_or_else(|| format!("no such time {y}-{mo}-{d} {h}:{mi}:{s}").into())
+}
+
+/// An instant on 2026-06-01, the day the minutes tests run on.
+fn jun1(h: u32, mi: u32, s: u32) -> Result<DateTime<Utc>, AnyError> {
+    utc(2026, 6, 1, h, mi, s)
+}
+
+/// The minutes by person, as `(person, minutes)` sorted by person.
+fn sorted(minutes: HashMap<String, i64>) -> Vec<(String, i64)> {
+    let mut out: Vec<(String, i64)> = minutes.into_iter().collect();
+    out.sort();
+    out
+}
+
+fn pairs(expected: &[(&str, i64)]) -> Vec<(String, i64)> {
+    let mut out: Vec<(String, i64)> = expected
+        .iter()
+        .map(|(user, minutes)| ((*user).to_string(), *minutes))
+        .collect();
+    out.sort();
+    out
+}
 
 // ---------------------------------------------------------------------------
 // The schedule-layers version (ScheduleLayersSave.ts getVersion)
@@ -159,6 +191,49 @@ fn version_is_the_one_node_gives_for_the_same_rows() -> TestResult {
     assert_eq!(
         ScheduleLayersSaveUtil::get_version(&big),
         "1-2-2-1goenh8g8la-3z6pxm9ql5"
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Minutes on call by person (OnCallTimeInRange.ts, OnCallTimeByUserQuery.ts)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn minutes_by_user_rounds_each_stretch_down_as_node_does() -> TestResult {
+    let stints: Vec<TimeLogStint> = vec![
+        // Two stretches of 90 seconds: a minute each.
+        ("a".to_string(), jun1(9, 0, 0)?, Some(jun1(10, 1, 30)?)),
+        ("a".to_string(), jun1(10, 30, 0)?, Some(jun1(10, 31, 30)?)),
+        // Overlapping stints, through two policies at once: counted once.
+        ("f".to_string(), jun1(10, 0, 0)?, Some(jun1(11, 0, 0)?)),
+        ("f".to_string(), jun1(10, 30, 0)?, Some(jun1(11, 30, 0)?)),
+        // Stints that touch are one stretch of a minute.
+        ("g".to_string(), jun1(11, 0, 0)?, Some(jun1(11, 0, 30)?)),
+        ("g".to_string(), jun1(11, 0, 30)?, Some(jun1(11, 1, 0)?)),
+        // Read to the millisecond, as a JavaScript date holds them: these
+        // touch, so they are one stretch of a minute too.
+        (
+            "j".to_string(),
+            jun1(12, 0, 0)?,
+            Some(jun1(12, 0, 30)? + Duration::microseconds(400)),
+        ),
+        (
+            "j".to_string(),
+            jun1(12, 0, 30)? + Duration::microseconds(900),
+            Some(jun1(12, 1, 0)?),
+        ),
+    ];
+
+    let minutes = ScheduleResolution::minutes_by_user(
+        &stints,
+        jun1(10, 0, 0)?,
+        jun1(14, 0, 0)?,
+        jun1(15, 0, 0)?,
+    );
+    assert_eq!(
+        sorted(minutes),
+        pairs(&[("a", 2), ("f", 90), ("g", 1), ("j", 1)])
     );
     Ok(())
 }
