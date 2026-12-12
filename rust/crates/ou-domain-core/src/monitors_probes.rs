@@ -38,23 +38,33 @@ pub const PACKET_CAPTURE_FILE_GONE_MESSAGE: &str =
 /// Exact message returned when a packet capture is missing or belongs to another project.
 pub const PACKET_CAPTURE_NOT_FOUND_MESSAGE: &str = "Packet capture not found.";
 
-/// Permissions allowed to stop an active packet capture.
+/// Who may stop a running capture: whoever may start one - the
+/// PacketCapture model's create list, with the Network product's Admin
+/// level beside Project Admin (Node's `PACKET_CAPTURE_STOP_PERMISSIONS`,
+/// `Types/PacketCapture/PacketCapturePermissions.ts`).
 pub const PACKET_CAPTURE_STOP_PERMISSIONS: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
-    "ProjectMember",
-    "EditPacketCapture",
-    "ManagePacketCapture",
+    "CreatePacketCapture",
+    "NetworkAdmin",
 ];
 
-/// Permissions allowed to download a packet capture's `.pcap` file.
+/// Who may download a capture's `.pcap` file, a permission of its own
+/// because the file holds the traffic itself - passwords, tokens and
+/// personal data that crossed the wire (Node's
+/// `PACKET_CAPTURE_DOWNLOAD_PERMISSIONS`).
 pub const PACKET_CAPTURE_DOWNLOAD_PERMISSIONS: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
-    "ProjectMember",
-    "ReadPacketCapture",
     "DownloadPacketCapture",
+    "NetworkAdmin",
 ];
+
+/// Node's `PACKET_CAPTURE_STOP_REFUSED_MESSAGE`.
+pub const PACKET_CAPTURE_STOP_REFUSED_MESSAGE: &str = "You do not have permission to stop packet captures. Ask a Project Admin for the Start Packet Capture permission.";
+
+/// Node's `PACKET_CAPTURE_DOWNLOAD_REFUSED_MESSAGE`.
+pub const PACKET_CAPTURE_DOWNLOAD_REFUSED_MESSAGE: &str = "You do not have permission to download packet captures. Ask a Project Admin for the Download Packet Capture permission.";
 
 /// Mounts all Monitor, MonitorTemplate, MonitorGroup, Probe, and PacketCapture routes.
 pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
@@ -1473,7 +1483,7 @@ async fn packet_capture_stop(
         &props,
         &project_id,
         PACKET_CAPTURE_STOP_PERMISSIONS,
-        "You do not have permission to stop packet captures in this project.",
+        PACKET_CAPTURE_STOP_REFUSED_MESSAGE,
     )?;
 
     let mut capture = state
@@ -1519,7 +1529,7 @@ async fn packet_capture_download(
         &props,
         &project_id,
         PACKET_CAPTURE_DOWNLOAD_PERMISSIONS,
-        "You do not have permission to download packet captures in this project.",
+        PACKET_CAPTURE_DOWNLOAD_REFUSED_MESSAGE,
     )?;
 
     let capture = state

@@ -21,6 +21,10 @@ use uuid::Uuid;
 const NO_ACCESS: &str = "You do not have access to this project.";
 const READ_ONLY: &str = "This credential is read-only and cannot perform write operations.";
 const MASTER_ONLY: &str = "Master administrator access is required.";
+/// Node's refusals of the packet capture routes
+/// (`Types/PacketCapture/PacketCapturePermissions.ts`).
+const STOP_REFUSED: &str = "You do not have permission to stop packet captures. Ask a Project Admin for the Start Packet Capture permission.";
+const DOWNLOAD_REFUSED: &str = "You do not have permission to download packet captures. Ask a Project Admin for the Download Packet Capture permission.";
 
 const MONITOR: &str = "21000000-0000-4000-8000-000000000001";
 const SECOND_MONITOR: &str = "21000000-0000-4000-8000-000000000002";
@@ -432,6 +436,13 @@ fn seed_captures(fx: &Fixture) {
         "Completed",
         Some(FOREIGN_PCAP_FILE),
     ));
+}
+
+async fn stored_capture(fx: &Fixture, id: &str) -> Res<PacketCaptureRecord> {
+    fx.store
+        .get_packet_capture(PROJECT, id)
+        .await?
+        .ok_or_else(|| "no such capture".into())
 }
 
 async fn stored_monitor(fx: &Fixture, id: &str) -> Res<MonitorRecord> {
@@ -2101,5 +2112,106 @@ async fn a_capture_without_a_file_of_its_project_is_not_downloaded() -> TestResu
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
+    Ok(())
+}
+
+/// Downloading a capture's file takes Project Owner, Project Admin,
+/// Download Packet Capture or Network Admin, as in Node: the file holds the
+/// traffic itself, so being a member, reading captures or starting them is
+/// not enough.
+#[tokio::test]
+async fn downloading_a_capture_takes_the_download_packet_capture_permission() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_captures(&fx);
+    let uri = format!("/api/packet-capture/{CAPTURE}/download");
+    let refused: [&[&str]; 5] = [
+        &["ProjectMember"],
+        &["ReadPacketCapture"],
+        &["CreatePacketCapture"],
+        &["NetworkMember", "NetworkViewer"],
+        &["EditPacketCapture", "ManagePacketCapture"],
+    ];
+    for permissions in refused {
+        grant(&fx.resolver, MEMBER, PROJECT, permissions);
+        fx.post(&uri)
+            .as_member()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, DOWNLOAD_REFUSED);
+    }
+    fx.post(&uri)
+        .as_outsider()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, DOWNLOAD_REFUSED);
+    assert!(fx.store.list_audit_logs().await?.is_empty());
+
+    for permission in ["ProjectAdmin", "DownloadPacketCapture", "NetworkAdmin"] {
+        grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
+        fx.post(&uri).as_member().send().await?.assert_ok();
+    }
+    fx.post(&uri).as_master().send().await?.assert_ok();
+    assert_eq!(fx.store.list_audit_logs().await?.len(), 4);
+    Ok(())
+}
+
+/// Stopping a capture takes what starting one takes, as in Node: Project
+/// Owner, Project Admin, Create Packet Capture or Network Admin.
+#[tokio::test]
+async fn stopping_a_capture_takes_the_permission_to_start_one() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_captures(&fx);
+    let uri = format!("/api/packet-capture/{RUNNING_CAPTURE}/stop");
+    let refused: [&[&str]; 5] = [
+        &["ProjectMember"],
+        &["ReadPacketCapture"],
+        &["DownloadPacketCapture"],
+        &["NetworkMember", "NetworkViewer"],
+        &["EditPacketCapture", "ManagePacketCapture"],
+    ];
+    for permissions in refused {
+        grant(&fx.resolver, MEMBER, PROJECT, permissions);
+        fx.post(&uri)
+            .as_member()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, STOP_REFUSED);
+    }
+    fx.post(&uri)
+        .as_outsider()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, STOP_REFUSED);
+    assert_eq!(
+        stored_capture(&fx, RUNNING_CAPTURE).await?.status,
+        "Running"
+    );
+    assert!(fx.store.list_audit_logs().await?.is_empty());
+
+    for permission in ["CreatePacketCapture", "NetworkAdmin", "ProjectAdmin"] {
+        grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
+        fx.post(&uri).as_member().send().await?.assert_ok();
+    }
+    fx.post(&uri).as_master().send().await?.assert_ok();
+
+    fx.post(&uri)
+        .project(PROJECT)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+    fx.post(&uri)
+        .bearer(&fx.owner)
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
+    for caller in [
+        fx.post(&uri).as_read_only_api_key(),
+        fx.post(&uri).as_read_only_mcp(),
+    ] {
+        caller
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
+    }
     Ok(())
 }
