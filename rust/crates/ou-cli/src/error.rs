@@ -102,23 +102,23 @@ impl CliError {
 
     /// Classifies the exit code following `ErrorHandler.ts`:
     /// AuthError is checked BEFORE NotFound so `"API Key not found in the request header"` exits 2.
+    /// A 401 or a 404 is the status OneUptime answered with, never those digits anywhere in the
+    /// message: a request that could not reach `127.0.0.1:40123`, or a refusal naming a record
+    /// whose ID holds `404`, is neither.
     pub fn exit_code(&self) -> CliExitCode {
         if let Some(code) = self.exit_code_override {
             return code;
         }
         let lower = self.message.to_ascii_lowercase();
-        if lower.contains("api key")
+        let status = self.resolved_status();
+        if status == Some(401)
+            || lower.contains("api key")
             || lower.contains("credentials")
             || self.message.contains("Unauthorized")
-            || self.message.contains("401")
-            || self.resolved_status() == Some(401)
         {
             return CliExitCode::AuthError;
         }
-        if self.message.contains("404")
-            || lower.contains("not found")
-            || self.resolved_status() == Some(404)
-        {
+        if status == Some(404) || lower.contains("not found") {
             return CliExitCode::NotFound;
         }
         CliExitCode::GeneralError
@@ -345,6 +345,43 @@ mod tests {
         let err = CliError::from("disk full".to_string());
         assert_eq!(err, CliError::new("disk full"));
         assert_eq!(err.exit_code(), CliExitCode::GeneralError);
+    }
+
+    /// REGRESSION: a message holding 401 or 404 anywhere was an auth or a not-found error, so
+    /// a request refused by a port such as 40123 or 34040 exited 2 or 3 with the key's or the
+    /// record's hint, and so did a refusal naming a record whose ID holds those digits.
+    #[test]
+    fn a_401_or_a_404_is_the_status_not_digits_in_the_message() {
+        for port in ["40123", "34040"] {
+            let err = CliError::new(format!(
+                "Request failed: error sending request for url (http://127.0.0.1:{port}/api/incident/get-list)"
+            ));
+            assert_eq!(err.exit_code(), CliExitCode::GeneralError, "{port}");
+            assert_eq!(err.resolved_status(), None);
+            assert!(
+                err.hint().unwrap_or_default().contains("oneuptime doctor"),
+                "{port}"
+            );
+        }
+        let refusal = CliError::api(
+            500,
+            "Monitor 5f3c4041-0404-4c1e-9a40-1d2e3f4a5b6c could not be checked.",
+        );
+        assert_eq!(refusal.exit_code(), CliExitCode::GeneralError);
+
+        // The status still decides, given or read from the message.
+        assert_eq!(
+            CliError::api(401, "Session expired").exit_code(),
+            CliExitCode::AuthError
+        );
+        assert_eq!(
+            CliError::new("API error (401): Session expired").exit_code(),
+            CliExitCode::AuthError
+        );
+        assert_eq!(
+            CliError::api(404, "Gone").exit_code(),
+            CliExitCode::NotFound
+        );
     }
 
     #[test]

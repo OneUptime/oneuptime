@@ -53,18 +53,24 @@ function statusOf(message: string): number | null {
  * with "API Key not found in the request header", and a key below its plan
  * with "API keys need the ... plan". Matched only as "API key", the first
  * exited as a general error and the second as "Not found".
+ *
+ * A 401 is told by the status OneUptime answered with, never by "401"
+ * anywhere in the message: a request that could not reach
+ * http://127.0.0.1:40123, or a refusal naming a record whose ID holds
+ * "401", is not about the key.
  */
-function isAuthError(message: string): boolean {
+function isAuthError(message: string, status: number | null): boolean {
   return (
+    status === 401 ||
     message.toLowerCase().includes("api key") ||
     message.includes("credentials") ||
-    message.includes("Unauthorized") ||
-    message.includes("401")
+    message.includes("Unauthorized")
   );
 }
 
-function isNotFound(message: string): boolean {
-  return message.includes("404") || message.includes("not found");
+// A 404 is told by the status too, as a 401 is.
+function isNotFound(message: string, status: number | null): boolean {
+  return status === 404 || message.includes("not found");
 }
 
 const KEYS_PAGE: string = "Project Settings → Advanced → API Keys";
@@ -147,7 +153,7 @@ export function describeError(
   const message: string = error.message;
   const status: number | null = statusOf(message);
 
-  if (isAuthError(message)) {
+  if (isAuthError(message, status)) {
     return {
       exitCode: ExitCode.AuthError,
       line: `Authentication error: ${message}`,
@@ -157,7 +163,7 @@ export function describeError(
     };
   }
 
-  if (isNotFound(message)) {
+  if (isNotFound(message, status)) {
     return {
       exitCode: ExitCode.NotFound,
       line: `Not found: ${message}`,
