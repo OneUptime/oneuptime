@@ -2,8 +2,8 @@
 //! memory budgets, recursion limits, and host capability bridges.
 
 use crate::crypto_host::{
-    compute_hash, compute_hmac, random_bytes, random_bytes_size_error, random_int, random_uuid,
-    DigestEncoding, HashAlgorithm, MAX_RANDOM_BYTES,
+    compute_hash_bytes, compute_hmac_bytes, random_bytes, random_bytes_size_error, random_int,
+    random_uuid, HashAlgorithm, MAX_CRYPTO_INPUT_CHARS, MAX_RANDOM_BYTES,
 };
 use crate::error::SandboxError;
 use crate::host::{HostRuntime, MAX_LOG_MESSAGE_CHARACTERS};
@@ -17,7 +17,10 @@ use crate::js::axios;
 use crate::js::date;
 use crate::js::heap::Tracked;
 use crate::js::json;
-use crate::js::value::{check_nesting_at, Builtin, EnvFrame, JsFunction, JsValue, NativeHandle};
+use crate::js::value::{
+    check_nesting_at, string_to_number, Builtin, EnvFrame, HashInput, HashState, JsFunction,
+    JsValue, NativeHandle,
+};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
@@ -1178,6 +1181,10 @@ impl Evaluator {
                     method: prop.to_string(),
                 })),
             },
+            // VMRunner's random bytes are an object with only `toString`.
+            JsValue::Native(NativeHandle::RandomBytes(_)) if prop != "toString" => {
+                Ok(JsValue::Undefined)
+            }
             JsValue::Native(handle) => Ok(JsValue::Native(NativeHandle::NativeMethod {
                 receiver: Box::new(handle.clone()),
                 method: prop.to_string(),
@@ -1652,33 +1659,22 @@ impl Evaluator {
             },
             NativeHandle::Axios => self.call_axios(method, args).await,
             NativeHandle::Crypto => match method {
-                "createHash" => {
-                    let alg_str = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                    let algorithm = HashAlgorithm::parse(&alg_str)?;
-                    Ok(JsValue::Native(NativeHandle::Hasher {
-                        algorithm,
-                        buffer: Arc::new(Mutex::new(Vec::new())),
-                    }))
-                }
-                "createHmac" => {
-                    let alg_str = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                    let algorithm = HashAlgorithm::parse(&alg_str)?;
-                    let key = args.get(1).map(JsValue::to_raw_bytes).unwrap_or_default();
-                    Ok(JsValue::Native(NativeHandle::Hmac {
-                        algorithm,
+                // As in VMRunner's shim, nothing is checked until the digest
+                // is made.
+                "createHash" | "createHmac" => {
+                    let key = (method == "createHmac")
+                        .then(|| HashInput::of(args.get(1).unwrap_or(&JsValue::Undefined)));
+                    Ok(JsValue::Native(NativeHandle::Hash(Arc::new(HashState {
+                        algorithm: args.first().unwrap_or(&JsValue::Undefined).to_js_string(),
                         key,
-                        buffer: Arc::new(Mutex::new(Vec::new())),
-                    }))
+                        data: Mutex::new(HashInput::empty()),
+                    }))))
                 }
-                "randomBytes" => {
-                    let size = args.first().map_or(f64::NAN, JsValue::to_number);
-                    if size.fract() != 0.0 || !(0.0..=MAX_RANDOM_BYTES as f64).contains(&size) {
-                        return Err(random_bytes_size_error());
-                    }
-                    let bytes = random_bytes(size as usize)?;
-                    self.host.memory.ensure_room(bytes.len())?;
-                    Ok(JsValue::bytes(bytes))
-                }
+                // The host reads the size as `Number(String(size))` when the
+                // bytes are made.
+                "randomBytes" => Ok(JsValue::Native(NativeHandle::RandomBytes(
+                    string_to_number(&args.first().unwrap_or(&JsValue::Undefined).to_js_string()),
+                ))),
                 "randomUUID" => Ok(JsValue::string(random_uuid())),
                 "randomInt" => {
                     let (min, max) = match (args.first(), args.get(1)) {
@@ -1697,43 +1693,30 @@ impl Evaluator {
                 }
                 _ => Err(callee.not_a_function()),
             },
-            NativeHandle::Hasher { algorithm, buffer } => match method {
+            NativeHandle::Hash(state) => match method {
+                // The shim keeps what `update` was last given.
                 "update" => {
-                    let chunk = args.first().map(JsValue::to_raw_bytes).unwrap_or_default();
-                    self.host.memory.allocate(chunk.len())?;
-                    buffer.lock().extend_from_slice(&chunk);
+                    *state.data.lock() = HashInput::of(args.first().unwrap_or(&JsValue::Undefined));
                     Ok(JsValue::Native(handle.clone()))
                 }
                 "digest" => {
-                    let enc_str = args
-                        .first()
-                        .map(JsValue::to_js_string)
-                        .unwrap_or_else(|| "hex".to_string());
-                    let enc = DigestEncoding::parse(&enc_str)?;
-                    let data = buffer.lock().clone();
-                    Ok(JsValue::string(compute_hash(*algorithm, &data, enc)))
+                    let digest =
+                        host_digest(&state.algorithm, state.key.as_ref(), &state.data.lock())?;
+                    Ok(digest_value(digest, args.first()))
                 }
                 _ => Err(callee.not_a_function()),
             },
-            NativeHandle::Hmac {
-                algorithm,
-                key,
-                buffer,
-            } => match method {
-                "update" => {
-                    let chunk = args.first().map(JsValue::to_raw_bytes).unwrap_or_default();
-                    self.host.memory.allocate(chunk.len())?;
-                    buffer.lock().extend_from_slice(&chunk);
-                    Ok(JsValue::Native(handle.clone()))
-                }
-                "digest" => {
-                    let enc_str = args
-                        .first()
-                        .map(JsValue::to_js_string)
-                        .unwrap_or_else(|| "hex".to_string());
-                    let enc = DigestEncoding::parse(&enc_str)?;
-                    let data = buffer.lock().clone();
-                    Ok(JsValue::string(compute_hmac(*algorithm, key, &data, enc)?))
+            NativeHandle::RandomBytes(size) => match method {
+                // Hex whatever the encoding asked, as VMRunner's host makes it.
+                "toString" => {
+                    if size.fract() != 0.0 || !(0.0..=MAX_RANDOM_BYTES as f64).contains(size) {
+                        return Err(random_bytes_size_error());
+                    }
+                    let bytes = random_bytes(*size as usize)?;
+                    self.host
+                        .memory
+                        .ensure_room(bytes.len().saturating_mul(2))?;
+                    Ok(JsValue::string(hex::encode(bytes)))
                 }
                 _ => Err(callee.not_a_function()),
             },
@@ -2608,6 +2591,90 @@ fn not_iterable(expr: &Expr) -> SandboxError {
         _ => format!("{} is not iterable", source_text(expr)),
     };
     SandboxError::RuntimeError(format!("TypeError: {message}"))
+}
+
+/// The digest VMRunner's host makes of `data` (`hostCrypto`), with `key` for
+/// an HMAC, checking what it is given in the host's order: its size limit,
+/// then the algorithm and the key and data as Node's crypto takes them.
+fn host_digest(
+    algorithm: &str,
+    key: Option<&HashInput>,
+    data: &HashInput,
+) -> Result<Vec<u8>, SandboxError> {
+    let kind = if key.is_some() {
+        "createHmac"
+    } else {
+        "createHash"
+    };
+    let too_long = |input: &HashInput| matches!(input, HashInput::Text(_, units) if *units > MAX_CRYPTO_INPUT_CHARS);
+    if key.is_some_and(too_long) || too_long(data) {
+        return Err(SandboxError::RuntimeError(format!(
+            "crypto.{kind} input exceeds maximum allowed size ({MAX_CRYPTO_INPUT_CHARS} characters)."
+        )));
+    }
+    let data_types = "Buffer, TypedArray, or DataView";
+    match key {
+        None => {
+            let algorithm = HashAlgorithm::parse(algorithm).map_err(|_| {
+                SandboxError::RuntimeError("Digest method not supported".to_string())
+            })?;
+            Ok(compute_hash_bytes(
+                algorithm,
+                taken(data, "data", data_types)?,
+            ))
+        }
+        Some(key) => {
+            let key = taken(
+                key,
+                "key",
+                "ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey",
+            )?;
+            let algorithm = HashAlgorithm::parse(algorithm).map_err(|_| {
+                SandboxError::RuntimeError(format!("TypeError: Invalid digest: {algorithm}"))
+            })?;
+            compute_hmac_bytes(algorithm, key, taken(data, "data", data_types)?)
+        }
+    }
+}
+
+/// The bytes of a hash's data or key, or Node's TypeError for an
+/// `argument` it refuses: it takes a string or one of `types`.
+fn taken<'a>(input: &'a HashInput, argument: &str, types: &str) -> Result<&'a [u8], SandboxError> {
+    match input {
+        HashInput::Text(bytes, _) => Ok(bytes),
+        HashInput::Refused(received) => Err(SandboxError::RuntimeError(format!(
+            "TypeError: The \"{argument}\" argument must be of type string or an instance of {types}. Received {received}"
+        ))),
+    }
+}
+
+/// A digest as Node's `digest(encoding)` writes it: a string in a Buffer
+/// encoding Node knows (in any case), the bytes themselves for any other;
+/// VMRunner's shim asks for hex when the encoding is falsy.
+fn digest_value(digest: Vec<u8>, encoding: Option<&JsValue>) -> JsValue {
+    let encoding = match encoding {
+        Some(encoding) if encoding.is_truthy() => encoding.to_js_string().to_ascii_lowercase(),
+        _ => "hex".to_string(),
+    };
+    let text = match encoding.as_str() {
+        "hex" => hex::encode(&digest),
+        "base64" => STANDARD.encode(&digest),
+        "base64url" => URL_SAFE_NO_PAD.encode(&digest),
+        "latin1" | "binary" => digest.iter().map(|&byte| char::from(byte)).collect(),
+        "ascii" => digest.iter().map(|&byte| char::from(byte & 0x7f)).collect(),
+        "utf8" | "utf-8" => String::from_utf8_lossy(&digest).into_owned(),
+        "ucs2" | "ucs-2" | "utf16le" | "utf-16le" => char::decode_utf16(
+            digest
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair)),
+        )
+        .map(|unit| unit.unwrap_or('\u{fffd}'))
+        .collect(),
+        _ => return JsValue::bytes(digest),
+    };
+    JsValue::string(text)
 }
 
 /// `Math.round`: the nearest integer, a tie rounded up (`Math.round(-2.5)`

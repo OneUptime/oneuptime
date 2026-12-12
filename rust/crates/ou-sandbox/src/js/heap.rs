@@ -180,4 +180,11 @@ mod tests {
     fn a_tracked_payload_prints_as_its_value() {
         assert_eq!(format!("{:?}", Tracked::new(String::from("x"))), "\"x\"");
     }
+
+    #[test]
+    fn a_value_slot_takes_no_more_than_forty_bytes() {
+        // Every array slot is this size: a variant that grows past it grows
+        // every value a script holds.
+        assert!(size_of::<JsValue>() <= 40, "{}", size_of::<JsValue>());
+    }
 }

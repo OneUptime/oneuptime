@@ -60,3 +60,133 @@ fn random_int_quotes_small_values_plainly() {
         ))
     );
 }
+
+#[tokio::test]
+async fn hashes_answer_as_vmrunners_shim_does() {
+    let result = run(
+        "const t = (f) => { try { return f(); } catch (e) { return 'E: ' + e.name + ': ' + e.message; } };
+         const raw = crypto.createHash('sha256').update('a').digest('xyz');
+         return [
+             t(() => crypto.createHash('sha256').update('a').update('b').digest()),
+             t(() => crypto.createHmac('sha256', 'k').update('a').update('b').digest('base64')),
+             t(() => crypto.createHash('sha256').update('a').digest(undefined)),
+             t(() => crypto.createHash('sha256').update('a').digest('')),
+             t(() => crypto.createHash('sha256').update('a').digest('latin1').length),
+             t(() => crypto.createHash('sha256').update('a').digest('binary').length),
+             t(() => crypto.createHash('sha256').update('a').digest('base64url')),
+             t(() => crypto.createHash('sha256').update('a').digest('utf8').length),
+             t(() => crypto.createHash('sha256').update('a').digest('HEX')),
+             t(() => crypto.createHash('sha256').update('a').digest('ascii').length),
+             t(() => crypto.createHash('sha256').update('a').digest('ucs2').length),
+             t(() => crypto.createHash('md5').update('a').digest('latin1')),
+             [typeof raw, raw.length, raw[0]],
+             t(() => crypto.createHash('SHA-256').update('a').digest()),
+             t(() => crypto.createHash('RSA-SHA1').update('a').digest().slice(0, 8)),
+             t(() => crypto.createHash('sha512WithRSAEncryption').update('a').digest().slice(0, 8)),
+             t(() => crypto.createHash('ssl3-md5').update('a').digest().slice(0, 8)),
+             t(() => crypto.createHash('sha_256').update('a').digest()),
+             t(() => typeof crypto.createHash('xyz')),
+             t(() => crypto.createHash('xyz').update(5).digest()),
+             t(() => crypto.createHash('sha256').digest()),
+             t(() => crypto.createHash('sha256').update().digest()),
+             t(() => crypto.createHash('sha256').update(12).digest()),
+             t(() => crypto.createHash('sha256').update(-0).digest()),
+             t(() => crypto.createHash('sha256').update(1e21).digest()),
+             t(() => crypto.createHash('sha256').update(true).digest()),
+             t(() => crypto.createHash('sha256').update({ a: 1 }).digest()),
+             t(() => crypto.createHash('sha256').update([1]).digest()),
+             t(() => crypto.createHash('sha256').update(new Date(0)).digest()),
+             t(() => crypto.createHmac('sha256', 'k').update(null).digest()),
+             t(() => crypto.createHmac('sha256').update('a').digest()),
+             t(() => crypto.createHmac('xyz', 5).update('a').digest()),
+             t(() => crypto.createHmac('xyz', 'k').update('a').digest()),
+             t(() => crypto.createHmac('md5', 'k').update('a').digest('hex')),
+             t(() => crypto.createHash('md5').update('é').digest('hex')),
+         ];",
+    )
+    .await;
+    assert_eq!(result.script_error, None, "{result:?}");
+    let sha256_a = "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb";
+    let data_refused = "E: TypeError: The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received";
+    let key_refused = "E: TypeError: The \"key\" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received";
+    assert_eq!(
+        result.return_value,
+        json!([
+            // Only the last update is hashed.
+            "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d",
+            "L7OYmM9rXK294jd9FNvHMxyq8IJdWRBtCQ3ut4Wqo4k=",
+            sha256_a,
+            sha256_a,
+            32,
+            32,
+            "ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs",
+            31,
+            sha256_a,
+            32,
+            16,
+            "\u{c}\u{c1}u\u{b9}\u{c0}\u{f1}\u{b6}\u{a8}1\u{c3}\u{99}\u{e2}iw&a",
+            ["object", 32, 202],
+            sha256_a,
+            "86f7e437",
+            "1f40fc92",
+            "0cc175b9",
+            "E: Error: Digest method not supported",
+            "object",
+            "E: Error: Digest method not supported",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            format!("{data_refused} undefined"),
+            format!("{data_refused} type number (12)"),
+            format!("{data_refused} type number (-0)"),
+            format!("{data_refused} type number (1e+21)"),
+            format!("{data_refused} type boolean (true)"),
+            format!("{data_refused} an instance of Object"),
+            format!("{data_refused} an instance of Array"),
+            format!("{data_refused} an instance of Date"),
+            format!("{data_refused} null"),
+            format!("{key_refused} undefined"),
+            format!("{key_refused} type number (5)"),
+            "E: TypeError: Invalid digest: xyz",
+            "ddcf3d210049e7135f61affae73731cd",
+            "66ddcd97cfdeabb2f6fb8a999b4bc76f",
+        ])
+    );
+}
+
+#[tokio::test]
+async fn random_bytes_are_hex_whatever_the_encoding_asked() {
+    let result = run(
+        "const t = (f) => { try { return f(); } catch (e) { return 'E: ' + e.message; } };
+         return [
+             t(() => crypto.randomBytes(4).toString('base64').length),
+             t(() => crypto.randomBytes(4).toString().length),
+             t(() => crypto.randomBytes(8).toString('utf8').length),
+             t(() => typeof crypto.randomBytes(4).length),
+             t(() => typeof crypto.randomBytes(2000000)),
+             t(() => crypto.randomBytes('3').toString().length),
+             t(() => crypto.randomBytes(2000000).toString()),
+             t(() => crypto.randomBytes(-1).toString()),
+             t(() => crypto.randomBytes(1.5).toString()),
+             t(() => crypto.randomBytes().toString()),
+             t(() => crypto.randomBytes(true).toString()),
+         ];",
+    )
+    .await;
+    assert_eq!(result.script_error, None, "{result:?}");
+    let refused = "E: crypto.randomBytes size must be an integer between 0 and 1000000.";
+    assert_eq!(
+        result.return_value,
+        json!([
+            8,
+            8,
+            16,
+            "undefined",
+            "object",
+            6,
+            refused,
+            refused,
+            refused,
+            refused,
+            refused
+        ])
+    );
+}

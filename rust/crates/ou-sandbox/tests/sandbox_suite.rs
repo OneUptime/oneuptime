@@ -605,11 +605,13 @@ async fn sandbox_crypto_helpers_and_rfc6238_totp() -> Result<(), Box<dyn std::er
         )
         .await;
     assert_eq!(res.script_error, None);
+    // VMRunner's shim hashes only what `update` was last given ("lo"), and
+    // its random bytes have no length, only `toString`.
     assert_eq!(
         res.return_value["h"],
-        json!("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+        json!("9294ab38039f60d2ec53822fb46b52c663af7ea478f4d17bf43da44ede5e166c")
     );
-    assert_eq!(res.return_value["rbLen"], json!(32));
+    assert_eq!(res.return_value.get("rbLen"), None);
     assert_eq!(res.return_value["rbHexLen"], json!(64));
     assert_eq!(res.return_value["uuidLen"], json!(36));
     assert_eq!(res.return_value["ri1Ok"], json!(true));
@@ -619,7 +621,7 @@ async fn sandbox_crypto_helpers_and_rfc6238_totp() -> Result<(), Box<dyn std::er
     // Reject crypto.randomBytes > 1,000,000 inside JS (VMRunner's limit)
     let big_rb = runner
         .run_code(
-            "return crypto.randomBytes(1000001);",
+            "return crypto.randomBytes(1000001).toString('hex');",
             SandboxOptions::default(),
         )
         .await;

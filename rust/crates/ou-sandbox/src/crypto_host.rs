@@ -18,6 +18,10 @@ use uuid::Uuid;
 /// `VMRunner`'s `MAX_SANDBOX_RANDOM_BYTES`).
 pub const MAX_RANDOM_BYTES: usize = 1_000_000;
 
+/// Longest data or key a hash or HMAC takes, in UTF-16 code units
+/// (`10 MiB`, `VMRunner`'s `MAX_SANDBOX_CRYPTO_INPUT_CHARS`).
+pub const MAX_CRYPTO_INPUT_CHARS: usize = 10 * 1024 * 1024;
+
 /// Maximum span supported by `crypto.randomInt(min, max)` (`2^48 - 1`, matching Node.js).
 pub const MAX_RANDOM_INT_RANGE: u64 = (1u64 << 48) - 1;
 
@@ -37,20 +41,22 @@ pub enum HashAlgorithm {
 }
 
 impl HashAlgorithm {
-    /// Parses a Node.js-compatible algorithm name (e.g. `"sha256"`, `"sha-256"`, `"md5"`).
+    /// Parses an algorithm by a name Node's crypto (OpenSSL) knows it by, in
+    /// any case: `"sha256"`, `"SHA-256"`, `"sha2-256"`, `"RSA-SHA256"`,
+    /// `"sha256WithRSAEncryption"`, `"md5"`, ... (not `"sha_256"`).
     pub fn parse(name: &str) -> Result<Self, SandboxError> {
-        let normalized: String = name
-            .trim()
-            .chars()
-            .filter(|c| *c != '-' && *c != '_')
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-        match normalized.as_str() {
-            "sha256" => Ok(Self::Sha256),
-            "sha384" => Ok(Self::Sha384),
-            "sha512" => Ok(Self::Sha512),
-            "sha1" => Ok(Self::Sha1),
-            "md5" => Ok(Self::Md5),
+        match name.to_ascii_lowercase().as_str() {
+            "sha256" | "sha-256" | "sha2-256" | "rsa-sha256" | "sha256withrsaencryption" => {
+                Ok(Self::Sha256)
+            }
+            "sha384" | "sha-384" | "sha2-384" | "rsa-sha384" | "sha384withrsaencryption" => {
+                Ok(Self::Sha384)
+            }
+            "sha512" | "sha-512" | "sha2-512" | "rsa-sha512" | "sha512withrsaencryption" => {
+                Ok(Self::Sha512)
+            }
+            "sha1" | "sha-1" | "rsa-sha1" | "ssl3-sha1" | "sha1withrsaencryption" => Ok(Self::Sha1),
+            "md5" | "rsa-md5" | "ssl3-md5" | "md5withrsaencryption" => Ok(Self::Md5),
             _ => Err(SandboxError::RuntimeError(format!(
                 "Unsupported crypto algorithm: {name}"
             ))),

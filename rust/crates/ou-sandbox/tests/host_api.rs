@@ -2,8 +2,8 @@
 //! limits scripts reach through them.
 
 use ou_sandbox::{
-    LogBuffer, MemoryTracker, SandboxError, SandboxOptions, SandboxRunner, TimerManager,
-    DEFAULT_SCRIPT_TIMEOUT_MS,
+    compute_hash, DigestEncoding, HashAlgorithm, LogBuffer, MemoryTracker, SandboxError,
+    SandboxOptions, SandboxRunner, TimerManager, DEFAULT_SCRIPT_TIMEOUT_MS,
 };
 use serde_json::json;
 use std::time::Duration;
@@ -67,23 +67,36 @@ fn the_memory_tracker_refuses_what_does_not_fit() {
 }
 
 #[tokio::test]
-async fn hashing_more_than_the_memory_limit_fails_the_script() {
+async fn a_hash_holds_only_what_it_was_last_given() {
+    // VMRunner's shim keeps the data of the last `update`; the hasher here
+    // kept every chunk, charged to the run and never let go, so hashing in a
+    // loop ran out of memory holding nothing.
     let result = SandboxRunner::new()
         .run_code(
             "const hash = crypto.createHash('sha256');
              const chunk = 'x'.repeat(400000);
-             for (let i = 0; i < 4; i++) { hash.update(chunk); }
+             for (let i = 0; i < 20; i++) { hash.update(chunk); }
+             for (let i = 0; i < 20; i++) {
+                 crypto.createHmac('sha256', 'k').update(chunk).digest('hex');
+             }
              return hash.digest('hex');",
             SandboxOptions {
-                memory_limit_bytes: 1024 * 1024,
+                // The chunk, the hash's copy of it and an HMAC's.
+                memory_limit_bytes: 2 * 1024 * 1024,
                 ..SandboxOptions::default()
             },
         )
         .await;
-    assert!(result
-        .script_error
-        .as_deref()
-        .is_some_and(|error| error.starts_with("Script memory limit exceeded (")));
+    assert_eq!(result.script_error, None, "{result:?}");
+    let chunk = "x".repeat(400_000);
+    assert_eq!(
+        result.return_value,
+        json!(compute_hash(
+            HashAlgorithm::Sha256,
+            chunk.as_bytes(),
+            DigestEncoding::Hex
+        ))
+    );
 }
 
 #[test]

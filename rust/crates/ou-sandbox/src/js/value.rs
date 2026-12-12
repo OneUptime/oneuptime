@@ -1,6 +1,5 @@
 //! Runtime value representation and ECMAScript coercions for `ou-sandbox`.
 
-use crate::crypto_host::HashAlgorithm;
 use crate::error::SandboxError;
 use crate::host::MAX_LOG_MESSAGE_CHARACTERS;
 use crate::js::ast::{Expr, Stmt};
@@ -373,22 +372,13 @@ pub enum NativeHandle {
     Axios,
     /// `crypto` helper object.
     Crypto,
-    /// Stateful `crypto.createHash` accumulator.
-    Hasher {
-        /// Selected hash algorithm.
-        algorithm: HashAlgorithm,
-        /// Accumulated bytes.
-        buffer: Arc<Mutex<Vec<u8>>>,
-    },
-    /// Stateful `crypto.createHmac` accumulator.
-    Hmac {
-        /// Selected HMAC algorithm.
-        algorithm: HashAlgorithm,
-        /// Secret key bytes.
-        key: Vec<u8>,
-        /// Accumulated bytes.
-        buffer: Arc<Mutex<Vec<u8>>>,
-    },
+    /// What `crypto.createHash` and `crypto.createHmac` return in VMRunner's
+    /// shim, shared by every copy of the handle.
+    Hash(Arc<HashState>),
+    /// What `crypto.randomBytes(size)` returns in VMRunner's shim: an object
+    /// whose `toString` checks `size` and makes that many random bytes, as
+    /// hex whatever the encoding asked.
+    RandomBytes(f64),
     /// `http` / `https` stub namespaces (`http.Agent`, `https.Agent`).
     HttpModule {
         /// `true` for `https`, `false` for `http`.
@@ -420,6 +410,68 @@ pub enum NativeHandle {
         /// Method name.
         method: String,
     },
+}
+
+/// A hash or HMAC as VMRunner's shim keeps one: what it was given, all
+/// checked only when `digest` hands it to the host.
+#[derive(Debug)]
+pub struct HashState {
+    /// The algorithm's name, as given.
+    pub algorithm: String,
+    /// An HMAC's key, as given; `None` for a hash.
+    pub key: Option<HashInput>,
+    /// What `update` was last given (the shim keeps only that).
+    pub data: Mutex<HashInput>,
+}
+
+/// The data or key a hash or HMAC is given, as VMRunner's host crypto takes
+/// it: a string, or a buffer's bytes; Node's crypto refuses anything else.
+#[derive(Debug, Clone)]
+pub enum HashInput {
+    /// The text's UTF-8 (or the buffer's bytes) and its length in UTF-16
+    /// code units, which the host's size limit counts.
+    Text(Tracked<Vec<u8>>, usize),
+    /// A value Node's crypto refuses, as its TypeError says it received it.
+    Refused(String),
+}
+
+impl HashInput {
+    /// What `value` is as a hash's data or key.
+    pub fn of(value: &JsValue) -> Self {
+        match value {
+            JsValue::String(text) => Self::Text(
+                Tracked::new(text.as_bytes().to_vec()),
+                text.encode_utf16().count(),
+            ),
+            JsValue::Bytes(bytes) => Self::Text(Tracked::new(bytes.to_vec()), bytes.len()),
+            other => Self::Refused(received_type(other)),
+        }
+    }
+
+    /// The empty string, which the shim starts from.
+    pub fn empty() -> Self {
+        Self::Text(Tracked::new(Vec::new()), 0)
+    }
+}
+
+/// A value as Node's ERR_INVALID_ARG_TYPE describes what it received
+/// (`determineSpecificType`).
+pub fn received_type(value: &JsValue) -> String {
+    match value {
+        JsValue::Undefined => "undefined".to_string(),
+        JsValue::Null => "null".to_string(),
+        JsValue::Bool(flag) => format!("type boolean ({flag})"),
+        JsValue::Number(n) if *n == 0.0 && n.is_sign_negative() => "type number (-0)".to_string(),
+        JsValue::Number(n) => format!("type number ({})", number_to_js_string(*n)),
+        JsValue::Array(_) => "an instance of Array".to_string(),
+        JsValue::Native(NativeHandle::Date(_)) => "an instance of Date".to_string(),
+        // Strings and buffers are taken, never refused.
+        JsValue::String(_)
+        | JsValue::Bytes(_)
+        | JsValue::Object(_)
+        | JsValue::Function(_)
+        | JsValue::Native(_) => "an instance of Object".to_string(),
+    }
 }
 
 /// Dynamically typed ECMAScript value.
