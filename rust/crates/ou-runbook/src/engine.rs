@@ -1276,6 +1276,18 @@ impl RunbookExecutionEngine {
                         }
                         result
                     }
+                    // A script step with nothing to run is done at once,
+                    // sending nothing (dispatchToAgent's isNoOp).
+                    RunbookStepType::JavaScript | RunbookStepType::Bash
+                        if step.script.is_empty() =>
+                    {
+                        RunnerJobResult {
+                            success: true,
+                            output: String::new(),
+                            exit_code: None,
+                            error_message: None,
+                        }
+                    }
                     RunbookStepType::JavaScript
                     | RunbookStepType::Bash
                     | RunbookStepType::Ssh

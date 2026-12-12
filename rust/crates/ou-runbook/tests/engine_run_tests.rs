@@ -616,3 +616,27 @@ async fn a_run_cancelled_while_its_step_runs_stays_cancelled() -> TestResult {
     assert!(h.claim().is_err(), "the next step is not sent");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_script_step_with_no_script_is_done_without_sending_anything() -> TestResult {
+    // StepExecutors.dispatchToAgent: a script step with nothing to run is a
+    // success at once (isNoOp) - no job, no wait for an agent.
+    let h = harness();
+    let mut bash = h.runner_step("noop", "Nothing yet");
+    bash.script = String::new();
+    let mut javascript = step("noop-js", "Nothing yet either", RunbookStepType::JavaScript);
+    javascript.script = String::new();
+    let mut blank = h.runner_step("blank", "Only spaces");
+    blank.script = "  ".to_string();
+    let execution = h.start(vec![bash, javascript, blank]).await?;
+    let parked = h.run(&execution).await?;
+    for noop in &parked.step_executions[..2] {
+        assert_eq!(noop.status, RunbookStepExecutionStatus::Completed);
+        assert_eq!(noop.output.as_deref(), Some(""));
+        assert_eq!(noop.runner_job_id, None);
+    }
+    // A script of spaces is a script: it is sent.
+    assert_eq!(parked.status, RunbookExecutionStatus::WaitingOnRunner);
+    assert_eq!(h.claim()?.step_id, "blank");
+    Ok(())
+}

@@ -658,6 +658,8 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     let mut park_step = make_step("p1", RunbookStepType::Bash);
     park_step.runner_id = Some(runner_id);
     park_step.claim_timeout_ms = Some(2_000);
+    // A step with no script is done without a job (Node's isNoOp).
+    park_step.script = "sleep 60".to_string();
     engine.upsert_runbook(Runbook {
         id: rb_park_id,
         project_id,
