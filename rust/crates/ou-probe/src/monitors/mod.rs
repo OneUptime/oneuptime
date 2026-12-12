@@ -22,7 +22,8 @@ use crate::monitors::dns_domain::{
     DNS_PORT,
 };
 use crate::monitors::network::{
-    check_ntp, check_ping, check_port, NetworkPathMonitor, PING_FALLBACK_PORT,
+    check_ntp, check_ping, check_port, HostResolver, NetworkPathMonitor, SystemResolver,
+    PING_FALLBACK_PORT,
 };
 use crate::monitors::snmp::{poll_snmp_get, SnmpVersion};
 use crate::monitors::ssl::check_ssl;
@@ -44,6 +45,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// RDAP bootstrap service the Domain monitor asks for `<base><domain>`.
@@ -67,6 +69,7 @@ pub struct MonitorExecutor {
     path_monitor: NetworkPathMonitor,
     rdap_base_url: String,
     resolv_conf_path: PathBuf,
+    host_resolver: Arc<dyn HostResolver>,
 }
 
 impl MonitorExecutor {
@@ -95,6 +98,7 @@ impl MonitorExecutor {
             path_monitor: NetworkPathMonitor::new(config.max_concurrent_traceroutes),
             rdap_base_url: DEFAULT_RDAP_BASE_URL.to_string(),
             resolv_conf_path: PathBuf::from(RESOLV_CONF_PATH),
+            host_resolver: Arc::new(SystemResolver),
         }
     }
 
@@ -115,6 +119,13 @@ impl MonitorExecutor {
     #[cfg(test)]
     pub(crate) fn with_resolv_conf_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.resolv_conf_path = path.into();
+        self
+    }
+
+    /// Looks up the names of DNS, DNSSEC and SNMP servers with `resolver` (a fake in tests).
+    #[cfg(test)]
+    pub(crate) fn with_host_resolver(mut self, resolver: impl HostResolver + 'static) -> Self {
+        self.host_resolver = Arc::new(resolver);
         self
     }
 
@@ -290,17 +301,17 @@ impl MonitorExecutor {
                 // Without a server the TS probe's `dns.Resolver` keeps the system's
                 // nameservers (and their ports): the dashboard saves a blank `hostname`.
                 let server = if resolver_str.is_empty() {
-                    Some(system_dns_server(&self.resolv_conf_path).await)
+                    Ok(system_dns_server(&self.resolv_conf_path).await)
                 } else {
-                    resolve_server_addr(resolver_str, port).await
+                    self.resolve_server_addr(resolver_str, port).await
                 };
                 let dns_res = match server {
-                    Some(addr) => {
+                    Ok(addr) => {
                         check_dns(addr, query_name, record_type, self.default_timeout).await
                     }
-                    None => DnsMonitorResponse {
-                        failure_cause: format!("Could not resolve DNS server '{resolver_str}'"),
-                        is_timeout: Some(false),
+                    Err(failure) => DnsMonitorResponse {
+                        failure_cause: failure.cause("DNS server", resolver_str),
+                        is_timeout: Some(failure.is_timeout()),
                         ..DnsMonitorResponse::default()
                     },
                 };
@@ -315,11 +326,12 @@ impl MonitorExecutor {
                     .get("domainName")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let sec_res = match resolve_dnssec_resolvers(cfg).await {
+                let sec_res = match self.resolve_dnssec_resolvers(cfg).await {
                     Ok(resolvers) => check_dnssec(domain, &resolvers, self.default_timeout).await,
-                    Err(failure_cause) => DnssecMonitorResponse {
+                    Err((failure_cause, is_timeout)) => DnssecMonitorResponse {
                         failure_cause,
                         domain_name: domain.to_string(),
+                        is_timeout,
                         ..DnssecMonitorResponse::default()
                     },
                 };
@@ -507,8 +519,8 @@ impl MonitorExecutor {
                             .collect()
                     })
                     .unwrap_or_default();
-                let snmp_res = match resolve_server_addr(host, port).await {
-                    Some(target) => {
+                let snmp_res = match self.resolve_server_addr(host, port).await {
+                    Ok(target) => {
                         poll_snmp_get(
                             target,
                             SnmpVersion::V2c,
@@ -518,9 +530,9 @@ impl MonitorExecutor {
                         )
                         .await
                     }
-                    None => SnmpMonitorResponse {
-                        failure_cause: format!("Could not resolve SNMP host '{host}'"),
-                        is_timeout: Some(false),
+                    Err(failure) => SnmpMonitorResponse {
+                        failure_cause: failure.cause("SNMP host", host),
+                        is_timeout: Some(failure.is_timeout()),
                         ..SnmpMonitorResponse::default()
                     },
                 };
@@ -598,10 +610,91 @@ impl MonitorExecutor {
     }
 }
 
-/// Resolves a configured server (an IP address, or a hostname looked up through
-/// the system resolver) to the first socket address to query.
-async fn resolve_server_addr(host: &str, port: u16) -> Option<SocketAddr> {
-    tokio::net::lookup_host((host, port)).await.ok()?.next()
+/// Why a configured server's name gave no address to query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServerLookupFailure {
+    /// The lookup failed or found no address.
+    Unresolved,
+    /// The lookup did not finish within the check timeout.
+    TimedOut,
+}
+
+impl ServerLookupFailure {
+    /// The failure cause reported for the server `host` (`role` says what it is).
+    fn cause(self, role: &str, host: &str) -> String {
+        match self {
+            Self::Unresolved => format!("Could not resolve {role} '{host}'"),
+            Self::TimedOut => format!("Timed out resolving {role} '{host}'"),
+        }
+    }
+
+    /// Whether the lookup ran out of time.
+    fn is_timeout(self) -> bool {
+        self == Self::TimedOut
+    }
+}
+
+/// Why the DNSSEC step cannot query its resolvers: the failure cause, and `Some(true)`
+/// when looking up a resolver's name timed out.
+type ResolverFailure = (String, Option<bool>);
+
+impl MonitorExecutor {
+    /// Resolves a configured server (an IP address, or a hostname looked up within the
+    /// check timeout) to the first socket address to query.
+    async fn resolve_server_addr(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Result<SocketAddr, ServerLookupFailure> {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(SocketAddr::new(ip, port));
+        }
+        let lookup = self.host_resolver.lookup(host, port);
+        let addrs = tokio::time::timeout(self.default_timeout, lookup)
+            .await
+            .map_err(|_| ServerLookupFailure::TimedOut)?;
+        addrs
+            .ok()
+            .and_then(|addrs| addrs.into_iter().next())
+            .ok_or(ServerLookupFailure::Unresolved)
+    }
+
+    /// Resolves the DNSSEC step's resolvers. An entry is an IP address or hostname
+    /// queried on port 53, or an `IP:port` / `[IPv6]:port` socket address.
+    async fn resolve_dnssec_resolvers(
+        &self,
+        cfg: &Value,
+    ) -> Result<Vec<SocketAddr>, ResolverFailure> {
+        let mut resolvers = Vec::new();
+        for entry in dnssec_resolver_entries(cfg) {
+            let addr = match entry.parse::<SocketAddr>() {
+                Ok(addr) => addr,
+                Err(_) if is_resolver_host(entry) => self
+                    .resolve_server_addr(entry, DNS_PORT)
+                    .await
+                    .map_err(|failure| {
+                        let cause = failure.cause("DNSSEC resolver", entry);
+                        (cause, failure.is_timeout().then_some(true))
+                    })?,
+                Err(_) => return Err((format!("Invalid resolver: {entry}"), None)),
+            };
+            resolvers.push(addr);
+        }
+        Ok(resolvers)
+    }
+}
+
+/// Whether a DNSSEC resolver entry is an IP address or a host name, as the TS probe's
+/// `DnssecMonitorUtil.isValidHostnameOrIP` accepts them.
+fn is_resolver_host(entry: &str) -> bool {
+    let is_alphanumeric = |c: char| c.is_ascii_alphanumeric();
+    entry.parse::<IpAddr>().is_ok()
+        || (entry.len() <= 253
+            && entry.starts_with(is_alphanumeric)
+            && entry.ends_with(is_alphanumeric)
+            && entry
+                .chars()
+                .all(|c| is_alphanumeric(c) || c == '-' || c == '.'))
 }
 
 /// The DNSSEC step's non-empty `resolvers` strings, or the defaults when it lists
@@ -620,20 +713,6 @@ fn dnssec_resolver_entries(cfg: &Value) -> Vec<&str> {
     } else {
         configured
     }
-}
-
-/// Resolves the DNSSEC step's resolvers. An entry is an IP address or hostname
-/// queried on port 53, or an `IP:port` / `[IPv6]:port` socket address.
-async fn resolve_dnssec_resolvers(cfg: &Value) -> Result<Vec<SocketAddr>, String> {
-    let mut resolvers = Vec::new();
-    for entry in dnssec_resolver_entries(cfg) {
-        let addr = match entry.parse::<SocketAddr>() {
-            Ok(addr) => Some(addr),
-            Err(_) => resolve_server_addr(entry, DNS_PORT).await,
-        };
-        resolvers.push(addr.ok_or_else(|| format!("Invalid resolver: {entry}"))?);
-    }
-    Ok(resolvers)
 }
 
 fn apply_http_outcome(resp: &mut ProbeMonitorResponse, out: website_api::HttpMonitorOutcome) {
@@ -747,7 +826,7 @@ fn parse_host_port(dest: &str, default_port: u16) -> (String, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{loopback_ssrf_policy, serve};
+    use crate::test_support::{loopback_ssrf_policy, serve, FakeResolver};
     use axum::body::Bytes;
     use axum::http::{HeaderMap, Method as AxumMethod};
     use axum::routing::{any, get, post};
@@ -1202,30 +1281,80 @@ mod tests {
         Ok(())
     }
 
-    // A NUL byte can never be looked up, so these fail without touching the network.
-    const UNRESOLVABLE_HOST: &str = "no\0such-host";
+    #[tokio::test]
+    async fn dns_step_looks_up_a_named_server() -> TestResult {
+        let resolver = start_dns(1).await?;
+        let exec = executor()?.with_host_resolver(FakeResolver::answering(&[resolver.ip()]));
+        let res = run_step(
+            &exec,
+            "DNS",
+            json!({ "queryName": "example.com", "hostname": "dns.example", "port": resolver.port() }),
+        )
+        .await;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn dns_and_snmp_steps_report_servers_that_do_not_resolve() -> TestResult {
-        let exec = executor()?;
+        let exec = executor()?.with_host_resolver(FakeResolver::failing("no such host"));
         let dns = run_step(
             &exec,
             "DNS",
-            json!({ "queryName": "example.com", "hostname": UNRESOLVABLE_HOST }),
+            json!({ "queryName": "example.com", "hostname": "dns.example" }),
         )
         .await;
         assert_eq!(dns.is_online, Some(false));
         assert_eq!(
             dns.failure_cause,
-            format!("Could not resolve DNS server '{UNRESOLVABLE_HOST}'")
+            "Could not resolve DNS server 'dns.example'"
         );
         assert_eq!(dns.dns_response.and_then(|d| d.is_timeout), Some(false));
 
-        let snmp = run_step(&exec, "SNMP", json!({ "hostname": UNRESOLVABLE_HOST })).await;
+        let snmp = run_step(&exec, "SNMP", json!({ "hostname": "snmp.example" })).await;
         assert_eq!(snmp.is_online, Some(false));
         assert_eq!(
             snmp.failure_cause,
-            format!("Could not resolve SNMP host '{UNRESOLVABLE_HOST}'")
+            "Could not resolve SNMP host 'snmp.example'"
+        );
+        assert_eq!(snmp.snmp_response.and_then(|s| s.is_timeout), Some(false));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn server_name_lookups_give_up_at_the_check_timeout() -> TestResult {
+        let exec = executor_with(&[("PROBE_MONITOR_CHECK_TIMEOUT_IN_MS", "1000")])?
+            .with_host_resolver(FakeResolver::hanging());
+        let (dns, snmp, dnssec) = tokio::join!(
+            run_step(
+                &exec,
+                "DNS",
+                json!({ "queryName": "example.com", "hostname": "dns.example" }),
+            ),
+            run_step(&exec, "SNMP", json!({ "hostname": "snmp.example" })),
+            run_step(
+                &exec,
+                "DNSSEC",
+                json!({ "domainName": "example.com", "resolvers": ["dns.example"] }),
+            ),
+        );
+        assert_eq!(
+            dns.failure_cause,
+            "Timed out resolving DNS server 'dns.example'"
+        );
+        assert_eq!(dns.dns_response.and_then(|d| d.is_timeout), Some(true));
+        assert_eq!(
+            snmp.failure_cause,
+            "Timed out resolving SNMP host 'snmp.example'"
+        );
+        assert_eq!(snmp.snmp_response.and_then(|s| s.is_timeout), Some(true));
+        assert_eq!(
+            dnssec.failure_cause,
+            "Timed out resolving DNSSEC resolver 'dns.example'"
+        );
+        assert_eq!(
+            dnssec.dnssec_response.and_then(|d| d.is_timeout),
+            Some(true)
         );
         Ok(())
     }
@@ -1250,20 +1379,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dnssec_step_rejects_a_resolver_it_cannot_resolve() -> TestResult {
+    async fn dnssec_step_rejects_invalid_resolver_entries() -> TestResult {
+        // Entries `DnssecMonitorUtil.isValidHostnameOrIP` rejects, even where a lookup would answer.
+        let exec =
+            executor()?.with_host_resolver(FakeResolver::answering(&[[127, 0, 0, 1].into()]));
+        for entry in [
+            "no\0such-host",
+            "dns example",
+            "-dns.example",
+            "dns.example.",
+            "dns_1.example",
+        ] {
+            let res = run_step(
+                &exec,
+                "DNSSEC",
+                json!({ "domainName": "example.com", "resolvers": ["127.0.0.1", entry] }),
+            )
+            .await;
+            assert_eq!(res.is_online, Some(false));
+            assert_eq!(res.failure_cause, format!("Invalid resolver: {entry}"));
+            let dnssec = res.dnssec_response.ok_or("missing DNSSEC response")?;
+            assert_eq!(dnssec.domain_name, "example.com");
+            assert_eq!(dnssec.is_timeout, None);
+            assert!(dnssec.resolver_checks.is_empty());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dnssec_step_reports_a_resolver_name_that_does_not_resolve() -> TestResult {
+        let exec = executor()?.with_host_resolver(FakeResolver::failing("no such host"));
         let res = run_step(
-            &executor()?,
+            &exec,
             "DNSSEC",
-            json!({ "domainName": "example.com", "resolvers": ["127.0.0.1", UNRESOLVABLE_HOST] }),
+            json!({ "domainName": "example.com", "resolvers": ["127.0.0.1", "dns.example"] }),
         )
         .await;
         assert_eq!(res.is_online, Some(false));
         assert_eq!(
             res.failure_cause,
-            format!("Invalid resolver: {UNRESOLVABLE_HOST}")
+            "Could not resolve DNSSEC resolver 'dns.example'"
         );
         let dnssec = res.dnssec_response.ok_or("missing DNSSEC response")?;
-        assert_eq!(dnssec.domain_name, "example.com");
+        assert_eq!(dnssec.is_timeout, None);
         assert!(dnssec.resolver_checks.is_empty());
         Ok(())
     }
@@ -1281,11 +1439,17 @@ mod tests {
                 "{cfg}"
             );
         }
-        let resolved =
-            resolve_dnssec_resolvers(&json!({ "resolvers": ["9.9.9.9", "[::1]:5353"] })).await?;
+        let exec =
+            executor()?.with_host_resolver(FakeResolver::answering(&[[192, 0, 2, 53].into()]));
+        let cfg = json!({ "resolvers": ["9.9.9.9", "[::1]:5353", "::1", "dns.example"] });
         assert_eq!(
-            resolved,
-            vec!["9.9.9.9:53".parse::<SocketAddr>()?, "[::1]:5353".parse()?]
+            exec.resolve_dnssec_resolvers(&cfg).await,
+            Ok(vec![
+                "9.9.9.9:53".parse::<SocketAddr>()?,
+                "[::1]:5353".parse()?,
+                "[::1]:53".parse()?,
+                "192.0.2.53:53".parse()?,
+            ])
         );
         Ok(())
     }

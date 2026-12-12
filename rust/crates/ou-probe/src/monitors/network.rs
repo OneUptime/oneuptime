@@ -43,16 +43,16 @@ const TRACEROUTE_PROGRAM: &str = "traceroute";
 // Host resolution & sockets shared by the network monitors
 // ---------------------------------------------------------------------------
 
-/// Host name resolution used by the network monitors (tests substitute fakes).
+/// Host name resolution used by the monitors (tests substitute fakes).
 #[async_trait]
-trait HostResolver: Send + Sync {
+pub(crate) trait HostResolver: Send + Sync + std::fmt::Debug {
     /// Resolves `host` into socket addresses carrying `port`.
     async fn lookup(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>>;
 }
 
 /// The operating system resolver (`getaddrinfo`).
 #[derive(Debug)]
-struct SystemResolver;
+pub(crate) struct SystemResolver;
 
 #[async_trait]
 impl HostResolver for SystemResolver {
@@ -1205,6 +1205,7 @@ pub fn parse_traceroute_output(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::FakeResolver;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use tokio::io::AsyncReadExt;
@@ -1214,46 +1215,6 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
-
-    /// Resolver answering every lookup after `delay` with `answer` (addresses get the port).
-    struct FakeResolver {
-        delay: Duration,
-        answer: Result<Vec<IpAddr>, &'static str>,
-    }
-
-    impl FakeResolver {
-        fn answering(ips: &[IpAddr]) -> Self {
-            Self {
-                delay: Duration::ZERO,
-                answer: Ok(ips.to_vec()),
-            }
-        }
-
-        fn failing(message: &'static str) -> Self {
-            Self {
-                delay: Duration::ZERO,
-                answer: Err(message),
-            }
-        }
-
-        fn hanging() -> Self {
-            Self {
-                delay: Duration::from_secs(3600),
-                answer: Ok(Vec::new()),
-            }
-        }
-    }
-
-    #[async_trait]
-    impl HostResolver for FakeResolver {
-        async fn lookup(&self, _host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
-            tokio::time::sleep(self.delay).await;
-            match &self.answer {
-                Ok(ips) => Ok(ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect()),
-                Err(message) => Err(std::io::Error::new(std::io::ErrorKind::NotFound, *message)),
-            }
-        }
-    }
 
     /// A listener whose accept queue (backlog 0) is already full: Linux drops further SYNs,
     /// so a new connection attempt hangs until the caller gives up. Keep both values alive.

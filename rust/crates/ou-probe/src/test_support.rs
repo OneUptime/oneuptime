@@ -132,6 +132,53 @@ async fn answer_raw_http_once(
     Ok(request)
 }
 
+/// Resolver answering every lookup after `delay` with `answer` (addresses get the port).
+#[derive(Debug)]
+pub(crate) struct FakeResolver {
+    delay: std::time::Duration,
+    answer: Result<Vec<std::net::IpAddr>, &'static str>,
+}
+
+impl FakeResolver {
+    /// Resolves every name to `ips`.
+    pub(crate) fn answering(ips: &[std::net::IpAddr]) -> Self {
+        Self {
+            delay: std::time::Duration::ZERO,
+            answer: Ok(ips.to_vec()),
+        }
+    }
+
+    /// Fails every lookup with `message`.
+    pub(crate) fn failing(message: &'static str) -> Self {
+        Self {
+            delay: std::time::Duration::ZERO,
+            answer: Err(message),
+        }
+    }
+
+    /// Never finishes a lookup (within any test's patience).
+    pub(crate) fn hanging() -> Self {
+        Self {
+            delay: std::time::Duration::from_secs(3600),
+            answer: Ok(Vec::new()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::monitors::network::HostResolver for FakeResolver {
+    async fn lookup(&self, _host: &str, port: u16) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        tokio::time::sleep(self.delay).await;
+        match &self.answer {
+            Ok(ips) => Ok(ips
+                .iter()
+                .map(|ip| std::net::SocketAddr::new(*ip, port))
+                .collect()),
+            Err(message) => Err(std::io::Error::new(std::io::ErrorKind::NotFound, *message)),
+        }
+    }
+}
+
 /// Every event emitted while a [`capture_logs`] guard is alive, rendered as
 /// `LEVEL field=value ...` lines.
 #[derive(Clone, Default)]
