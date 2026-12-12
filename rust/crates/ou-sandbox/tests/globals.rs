@@ -55,7 +55,7 @@ async fn parse_int_and_parse_float_read_as_javascript_reads() {
         ])
     );
 
-    let result = run("return [parseFloat('3.14abc'), parseFloat('.5'), parseFloat('-1e3'), parseFloat('abc'),
+    let result = run("return [parseFloat('3.25abc'), parseFloat('.5'), parseFloat('-1e3'), parseFloat('abc'),
              parseFloat('Infinity') === Infinity, parseFloat('-Infinityx') === -Infinity, parseFloat(' 2 '),
              parseFloat('5.'), parseFloat('.'), parseFloat('-.5e-2x'), parseFloat('1e'), parseFloat('1e+'),
              parseFloat('+3'), parseFloat('1.2.3'), parseFloat(''), parseFloat('e5'), parseFloat('0x10'),
@@ -65,7 +65,7 @@ async fn parse_int_and_parse_float_read_as_javascript_reads() {
     assert_eq!(
         result.return_value,
         json!([
-            3.14, 0.5, -1000, null, true, true, 2, 5, null, -0.005, 1, 1, 3, 1.2, null, null, 0,
+            3.25, 0.5, -1000, null, true, true, 2, 5, null, -0.005, 1, 1, 3, 1.2, null, null, 0,
             1.5
         ])
     );
