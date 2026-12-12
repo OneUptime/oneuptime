@@ -310,41 +310,166 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
 // FileAPI & CustomFieldFileAPI
 // ============================================================================
 
-fn build_file_response(file: &StoredFileRecord, as_attachment: bool, is_public: bool) -> Response {
-    let mut resp = (StatusCode::OK, file.bytes.clone()).into_response();
-    if let Ok(ct) = HeaderValue::from_str(&file.mime_type) {
-        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
-    }
-    if as_attachment {
-        let safe_name: String = file
-            .name
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' '))
-            .collect();
-        let filename = if safe_name.is_empty() {
-            "download.bin".to_string()
-        } else {
-            safe_name
-        };
-        if let Ok(disp) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
-            resp.headers_mut().insert(header::CONTENT_DISPOSITION, disp);
+/// Raster images, which carry no script: sent back as their type and shown
+/// in the page (Node's `SAFE_IMAGE_MIME_TYPES`, `Utils/Response.ts`). Not
+/// SVG, which is a document, nor PDF, which runs scripts of its own.
+const SAFE_IMAGE_MIME_TYPES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/x-icon",
+    "image/bmp",
+    "image/tiff",
+    "image/avif",
+    "image/heic",
+    "image/jpg",
+    "image/pjpeg",
+    "image/vnd.microsoft.icon",
+    "image/x-ms-bmp",
+];
+
+/// Browser-playable videos, shown in the page as raster images are (Node's
+/// `SAFE_VIDEO_MIME_TYPES`).
+const SAFE_VIDEO_MIME_TYPES: &[&str] = &[
+    "video/mp4",
+    "video/webm",
+    "video/quicktime",
+    "video/ogg",
+    "video/x-m4v",
+];
+
+/// The other types Node knows (its `MimeType` enum): sent back as they are,
+/// but always downloaded.
+const DOWNLOADED_MIME_TYPES: &[&str] = &[
+    "audio/aac",
+    "image/svg+xml",
+    "application/pdf",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    "application/rtf",
+    "application/vnd.oasis.opendocument.text",
+    "application/json",
+    "application/zip",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.oasis.opendocument.spreadsheet",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.oasis.opendocument.presentation",
+    "application/vnd.tcpdump.pcap",
+];
+
+/// What a type Node does not know goes out as: opaque bytes, never a page.
+const FALLBACK_MIME_TYPE: &str = "application/octet-stream";
+
+/// What every served file carries so that, opened on its own, it has no
+/// origin, runs no script and cannot be framed (Node's `setFileHeaders`).
+const FILE_CONTENT_SECURITY_POLICY: &str =
+    "sandbox; script-src 'none'; object-src 'none'; frame-ancestors 'none'";
+
+/// Node cuts a file's name at 100 UTF-16 code units (`String.slice`).
+const MAX_FILE_NAME_UNITS: usize = 100;
+
+/// The type a stored file goes out as (Node's `Response.getSafeFileType`).
+/// The stored type is whatever its uploader said, and sending back
+/// "text/html" would run the file as a page on OneUptime's own origin, so
+/// only a type Node knows is sent back.
+fn safe_file_type(stored: &str) -> &'static str {
+    let normalized = stored.trim().to_ascii_lowercase();
+    SAFE_IMAGE_MIME_TYPES
+        .iter()
+        .chain(SAFE_VIDEO_MIME_TYPES)
+        .chain(DOWNLOADED_MIME_TYPES)
+        .find(|known| **known == normalized)
+        .copied()
+        .unwrap_or(FALLBACK_MIME_TYPE)
+}
+
+/// `disposition; filename="…"; filename*=UTF-8''…` (RFC 6266), as Node's
+/// `Response.getContentDisposition` writes it: the name trimmed and cut at
+/// 100 UTF-16 units (a character the cut would split is left out), or
+/// "download"; once as ASCII for old clients, every character but letters,
+/// digits, `.`, `_` and `-` an underscore for each of its UTF-16 units, as
+/// JavaScript's replace makes them; and once whole, percent-encoded as
+/// `encodeURIComponent` and Node's escape of `!'()*` leave it. Neither can
+/// close the quoted string or split the header.
+fn content_disposition(disposition: &str, name: &str) -> String {
+    let mut file_name = String::new();
+    let mut units = 0;
+    for c in name.trim().chars() {
+        units += c.len_utf16();
+        if units > MAX_FILE_NAME_UNITS {
+            break;
         }
-        resp.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("no-store, no-cache, must-revalidate"),
-        );
-    } else if is_public {
-        resp.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("public, max-age=86400"),
-        );
-    } else {
-        resp.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("private, no-store"),
-        );
+        file_name.push(c);
     }
-    resp
+    if file_name.is_empty() {
+        file_name.push_str("download");
+    }
+    let ascii: String = file_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c.to_string()
+            } else {
+                "_".repeat(c.len_utf16())
+            }
+        })
+        .collect();
+    let encoded: String = file_name
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    format!("{disposition}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+}
+
+/// A stored file as Node's `Response.sendFileResponse` sends it: its type
+/// made safe; nosniff, a sandboxing policy and no framing, so a crafted file
+/// never runs as a page on OneUptime's origin; shown in the page only when it
+/// is a raster image or a playable video and not asked for as an attachment,
+/// downloaded otherwise.
+fn build_file_response(file: &StoredFileRecord, as_attachment: bool, is_public: bool) -> Response {
+    let file_type = safe_file_type(&file.mime_type);
+    let shows_inline = !as_attachment
+        && (SAFE_IMAGE_MIME_TYPES.contains(&file_type)
+            || SAFE_VIDEO_MIME_TYPES.contains(&file_type));
+    let disposition = if shows_inline { "inline" } else { "attachment" };
+    let cache_control = if as_attachment {
+        "no-store, no-cache, must-revalidate"
+    } else if is_public {
+        "public, max-age=86400"
+    } else {
+        "private, no-store"
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, file_type.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                content_disposition(disposition, &file.name),
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                FILE_CONTENT_SECURITY_POLICY.to_string(),
+            ),
+            (header::X_FRAME_OPTIONS, "DENY".to_string()),
+            (header::CACHE_CONTROL, cache_control.to_string()),
+        ],
+        file.bytes.clone(),
+    )
+        .into_response()
 }
 
 async fn get_image_by_token(

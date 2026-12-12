@@ -4,7 +4,9 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
-use ou_domain_core::{CoreDomainConfig, CoreStore, GlobalConfigState};
+use ou_domain_core::{
+    CoreDomainConfig, CoreStore, CustomFieldRecordEntry, GlobalConfigState, StoredFileRecord,
+};
 use serde_json::{json, Value};
 
 const MASTER_ONLY: &str = "Master administrator access is required.";
@@ -149,5 +151,217 @@ async fn projects_choose_a_call_voice_only_on_a_self_hosted_server_that_lets_the
     configure(&fx, |cfg| cfg.let_projects_choose_call_voice = true).await?;
     let reply = fx.get("/api/global-config/vars").send().await?;
     assert_eq!(reply.json["canProjectsChooseCallVoice"], json!(true));
+    Ok(())
+}
+
+const FILE: &str = "f1000000-0000-4000-8000-000000000001";
+const OTHER_FILE: &str = "f1000000-0000-4000-8000-000000000002";
+const RECORD: &str = "1c000000-0000-4000-8000-000000000001";
+
+/// What every served file goes out with besides its type and disposition, so
+/// that it can never run as a page on OneUptime's origin (Node's
+/// `Response.setFileHeaders`).
+const SANDBOX: &str = "sandbox; script-src 'none'; object-src 'none'; frame-ancestors 'none'";
+
+/// A public file of `PROJECT` that `OWNER` uploaded, with an access token.
+fn public_file(id: &str, name: &str, mime_type: &str) -> StoredFileRecord {
+    StoredFileRecord {
+        id: id.to_string(),
+        project_id: Some(PROJECT.to_string()),
+        uploader_user_id: Some(OWNER.to_string()),
+        image_access_token: Some(format!("token-{id}")),
+        is_public: true,
+        is_icon: false,
+        name: name.to_string(),
+        mime_type: mime_type.to_string(),
+        bytes: format!("bytes of {name}").into_bytes(),
+        readable_record_project_ids: Vec::new(),
+    }
+}
+
+/// An incident of `PROJECT` whose file custom field holds `files`.
+fn incident_holding(files: &[&str]) -> CustomFieldRecordEntry {
+    CustomFieldRecordEntry {
+        project_id: PROJECT.to_string(),
+        record_kind: "incident".to_string(),
+        record_id: RECORD.to_string(),
+        allowed_reader_user_ids: None,
+        custom_fields_readable: true,
+        held_file_ids: files.iter().map(ToString::to_string).collect(),
+    }
+}
+
+fn custom_field_file(file: &str) -> String {
+    format!("/api/custom-field-file/{PROJECT}/incident/{RECORD}/{file}")
+}
+
+/// The type, disposition and protections a file was served with.
+fn served_as(reply: &Reply) -> [Option<&str>; 5] {
+    [
+        reply.header("content-type"),
+        reply.header("content-disposition"),
+        reply.header("x-content-type-options"),
+        reply.header("content-security-policy"),
+        reply.header("x-frame-options"),
+    ]
+}
+
+fn protected<'a>(content_type: &'a str, disposition: &'a str) -> [Option<&'a str>; 5] {
+    [
+        Some(content_type),
+        Some(disposition),
+        Some("nosniff"),
+        Some(SANDBOX),
+        Some("DENY"),
+    ]
+}
+
+/// A stored type is what its uploader said. Only a type Node knows is sent
+/// back (`Response.getSafeFileType`), anything else as opaque bytes; and
+/// only raster images and browser-playable videos, which carry no script,
+/// are shown in the page - an SVG, a PDF or an HTML page downloads instead
+/// (`Response.setFileHeaders`). Every file carries nosniff, a sandboxing
+/// policy and a refusal to be framed.
+#[tokio::test]
+async fn an_image_route_shows_only_raster_images_and_videos_in_the_page() -> TestResult {
+    let fx = Fixture::new()?;
+    for (name, stored_type, served_type, disposition) in [
+        ("logo.png", "image/png", "image/png", "inline"),
+        ("photo.jpg", " IMAGE/JPEG ", "image/jpeg", "inline"),
+        (
+            "favicon.ico",
+            "image/vnd.microsoft.icon",
+            "image/vnd.microsoft.icon",
+            "inline",
+        ),
+        ("demo.mp4", "video/mp4", "video/mp4", "inline"),
+        (
+            "diagram.svg",
+            "image/svg+xml",
+            "image/svg+xml",
+            "attachment",
+        ),
+        (
+            "report.pdf",
+            "application/pdf",
+            "application/pdf",
+            "attachment",
+        ),
+        (
+            "page.html",
+            "text/html",
+            "application/octet-stream",
+            "attachment",
+        ),
+        (
+            "tool.js",
+            "application/javascript",
+            "application/octet-stream",
+            "attachment",
+        ),
+        ("blank", "", "application/octet-stream", "attachment"),
+    ] {
+        fx.store.insert_file(public_file(FILE, name, stored_type));
+        for uri in [
+            format!("/api/file/image/{FILE}"),
+            format!("/api/file/image/access-token/token-{FILE}"),
+        ] {
+            let reply = fx.get(&uri).send().await?;
+            reply.assert_ok();
+            let header = format!("{disposition}; filename=\"{name}\"; filename*=UTF-8''{name}");
+            assert_eq!(served_as(&reply), protected(served_type, &header), "{name}");
+            assert_eq!(reply.bytes, format!("bytes of {name}").into_bytes());
+            assert_eq!(reply.header("cache-control"), Some("public, max-age=86400"));
+        }
+    }
+    Ok(())
+}
+
+/// A custom field's file always downloads, raster image or not, and is
+/// never cached (Node's `CustomFieldFileAPI.download`).
+#[tokio::test]
+async fn a_custom_fields_file_always_downloads() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store
+        .insert_custom_field_record(incident_holding(&[FILE, OTHER_FILE]));
+    fx.store
+        .insert_file(public_file(FILE, "screenshot.png", "image/png"));
+    fx.store
+        .insert_file(public_file(OTHER_FILE, "notes.html", "text/html"));
+
+    let reply = fx.get(&custom_field_file(FILE)).as_owner().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        served_as(&reply),
+        protected(
+            "image/png",
+            "attachment; filename=\"screenshot.png\"; filename*=UTF-8''screenshot.png"
+        )
+    );
+    assert_eq!(reply.bytes, b"bytes of screenshot.png".to_vec());
+    assert_eq!(
+        reply.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate")
+    );
+
+    let reply = fx
+        .get(&custom_field_file(OTHER_FILE))
+        .as_owner()
+        .send()
+        .await?;
+    assert_eq!(
+        served_as(&reply),
+        protected(
+            "application/octet-stream",
+            "attachment; filename=\"notes.html\"; filename*=UTF-8''notes.html"
+        )
+    );
+    Ok(())
+}
+
+/// A file's name goes out twice (RFC 6266, Node's
+/// `Response.getContentDisposition`): as ASCII, every other character an
+/// underscore, for old clients; and whole, percent-encoded, so a non-Latin
+/// name downloads under its own name. Neither can close the quoted string
+/// or split the header. A name is cut at 100 characters, and a file with
+/// none is "download".
+#[tokio::test]
+async fn a_files_name_is_sent_safely_and_whole() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store
+        .insert_custom_field_record(incident_holding(&[FILE]));
+    let long = format!("{}.png", "a".repeat(120));
+    let cut = "a".repeat(100);
+    for (name, header) in [
+        (
+            "Q3 \"final\" (v2)!.pdf".to_string(),
+            "attachment; filename=\"Q3__final___v2__.pdf\"; filename*=UTF-8''Q3%20%22final%22%20%28v2%29%21.pdf".to_string(),
+        ),
+        (
+            "月次レポート.pdf".to_string(),
+            "attachment; filename=\"______.pdf\"; filename*=UTF-8''%E6%9C%88%E6%AC%A1%E3%83%AC%E3%83%9D%E3%83%BC%E3%83%88.pdf".to_string(),
+        ),
+        (
+            "it's\r\nSet-Cookie: x=1.txt".to_string(),
+            "attachment; filename=\"it_s__Set-Cookie__x_1.txt\"; filename*=UTF-8''it%27s%0D%0ASet-Cookie%3A%20x%3D1.txt".to_string(),
+        ),
+        (
+            "😀 ~.txt".to_string(),
+            "attachment; filename=\"____.txt\"; filename*=UTF-8''%F0%9F%98%80%20~.txt".to_string(),
+        ),
+        (
+            "  ".to_string(),
+            "attachment; filename=\"download\"; filename*=UTF-8''download".to_string(),
+        ),
+        (
+            long,
+            format!("attachment; filename=\"{cut}\"; filename*=UTF-8''{cut}"),
+        ),
+    ] {
+        fx.store.insert_file(public_file(FILE, &name, "application/pdf"));
+        let reply = fx.get(&custom_field_file(FILE)).as_owner().send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.header("content-disposition"), Some(header.as_str()), "{name}");
+    }
     Ok(())
 }
