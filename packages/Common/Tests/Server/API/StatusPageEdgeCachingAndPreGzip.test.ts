@@ -167,7 +167,12 @@ describe("Pre-gzipped cached JSON responses & CORS header deduplication", () => 
     });
 
     expect(res.headers["access-control-allow-origin"]).toBe("*");
-    expect(res.headers["access-control-allow-credentials"]).toBe("true");
+    /*
+     * Never beside a wildcard origin, which browsers refuse to pair it with:
+     * sent with every response, it would make any origin reflected later a
+     * credentialed cross-origin read (#13821).
+     */
+    expect(res.headers["access-control-allow-credentials"]).toBeUndefined();
     expect(res.headers["access-control-expose-headers"]).toBeDefined();
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
     // Preflight-only headers are not redundantly emitted on normal GET responses.
@@ -188,6 +193,9 @@ describe("Pre-gzipped cached JSON responses & CORS header deduplication", () => 
     );
     expect(preflight.status).toBe(204);
     expect(preflight.headers["access-control-max-age"]).toBe("86400");
+    expect(
+      preflight.headers["access-control-allow-credentials"],
+    ).toBeUndefined();
     expect(preflight.headers["access-control-allow-headers"]).toContain(
       "x-oneuptime-token",
     );
