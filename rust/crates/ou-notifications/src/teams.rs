@@ -17,7 +17,7 @@ use ou_markdown::{
 use parking_lot::Mutex;
 use reqwest::{redirect, Client};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -786,17 +786,18 @@ pub fn build_adaptive_card_v15(
         }
     }
 
-    let mut card = json!({
-        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-        "type": "AdaptiveCard",
-        "version": "1.5",
-        "body": body,
-    });
+    let mut card = Map::new();
+    card.insert(
+        "$schema".to_owned(),
+        json!("http://adaptivecards.io/schemas/adaptive-card.json"),
+    );
+    card.insert("type".to_owned(), json!("AdaptiveCard"));
+    card.insert("version".to_owned(), json!("1.5"));
+    card.insert("body".to_owned(), Value::Array(body));
     if !actions.is_empty() {
-        if let Some(obj) = card.as_object_mut() {
-            obj.insert("actions".to_owned(), Value::Array(actions));
-        }
+        card.insert("actions".to_owned(), Value::Array(actions));
     }
+    let card = Value::Object(card);
 
     if budget_bytes > 0 {
         MicrosoftTeamsMessageSize::fit_adaptive_card(&card, budget_bytes)
