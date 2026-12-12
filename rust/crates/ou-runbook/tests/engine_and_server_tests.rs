@@ -641,7 +641,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     let strict_worker = DefaultWorkerStepExecutor::default();
     let mut bad_http = make_step("ssrf", RunbookStepType::HttpRequest);
     bad_http.payload = json!({ "url": "http://169.254.169.254/latest/meta-data/" });
-    assert!(strict_worker.execute_http_step(&bad_http).await.is_err());
+    assert!(!strict_worker.execute_http_step(&bad_http).await.success);
 
     // Claim timeout expiry & Recovery Sweepers (all 4 crons)
     let sched_summary = engine.sweep_start_scheduled_runs(t0).await;

@@ -10,7 +10,7 @@ use crate::governance::{
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
-use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
+use ou_http_kit::{send_pinned_request, HttpClientError, RetryConfig, SsrfPolicy};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -526,16 +526,126 @@ impl RunbookQueueDispatcher for InMemoryRunbookQueue {
 }
 
 /// Worker-side executor for `HttpRequest` and `AI` runbook steps.
+///
+/// Each returns what Node's step executors return (`StepRunResult`): whether
+/// the step succeeded, its output and, for a failure, why - a failed HTTP
+/// step keeps the response it got as its output.
 #[async_trait]
 pub trait WorkerStepExecutor: Send + Sync + std::fmt::Debug {
     /// Executes an SSRF-guarded HTTP request step.
-    async fn execute_http_step(&self, step: &RunbookStep) -> Result<String, String>;
+    async fn execute_http_step(&self, step: &RunbookStep) -> RunnerJobResult;
     /// Executes an agentic AI step.
     async fn execute_ai_step(
         &self,
         step: &RunbookStep,
         inputs: &Map<String, Value>,
-    ) -> Result<String, String>;
+    ) -> RunnerJobResult;
+}
+
+/// The most of an answer an HTTP step reads (10 MiB), Node's
+/// `HTTP_STEP_MAX_RESPONSE_BYTES` (StepExecutors.ts).
+pub const HTTP_STEP_MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
+
+/// What a step's output keeps (50 000 bytes), Node's `MAX_OUTPUT_BYTES`
+/// (StepExecutors.ts).
+pub const MAX_STEP_OUTPUT_BYTES: usize = 50_000;
+
+/// Node's `truncate` (StepExecutors.ts): the first `MAX_STEP_OUTPUT_BYTES`
+/// bytes, a character they cut in two read as U+FFFD as Node's decoder
+/// reads it, and a note that the rest was cut.
+pub fn truncate_step_output(text: &str) -> String {
+    if text.len() <= MAX_STEP_OUTPUT_BYTES {
+        return text.to_string();
+    }
+    format!(
+        "{}\n... [output truncated]",
+        String::from_utf8_lossy(&text.as_bytes()[..MAX_STEP_OUTPUT_BYTES])
+    )
+}
+
+/// A step that failed before it produced any output.
+fn failed_step_result(error_message: String) -> RunnerJobResult {
+    RunnerJobResult {
+        success: false,
+        output: String::new(),
+        exit_code: None,
+        error_message: Some(error_message),
+    }
+}
+
+/// Repeated response headers whose later copies Node's http module drops
+/// (`matchKnownFields`, lib/_http_incoming.js).
+const SINGLE_VALUE_RESPONSE_HEADERS: &[&str] = &[
+    "content-type",
+    "content-length",
+    "user-agent",
+    "referer",
+    "host",
+    "authorization",
+    "proxy-authorization",
+    "if-modified-since",
+    "if-unmodified-since",
+    "from",
+    "location",
+    "max-forwards",
+    "retry-after",
+    "etag",
+    "last-modified",
+    "server",
+    "age",
+    "expires",
+];
+
+/// The response headers as Node's `JSON.stringify(response.headers, null, 2)`
+/// writes them: in the order they came, a value read as Latin-1, cookies to
+/// be set as a list, and a repeated header as Node's http module folds it.
+fn describe_response_headers(headers: &HeaderMap) -> String {
+    let json_text = |text: &str| Value::String(text.to_string()).to_string();
+    let entries: Vec<String> = headers
+        .keys()
+        .map(|name| {
+            let values: Vec<String> = headers
+                .get_all(name)
+                .iter()
+                .map(|value| {
+                    value
+                        .as_bytes()
+                        .iter()
+                        .map(|&byte| char::from(byte))
+                        .collect()
+                })
+                .collect();
+            let value_json = match name.as_str() {
+                "set-cookie" => {
+                    let items: Vec<String> = values.iter().map(|v| json_text(v)).collect();
+                    format!("[\n    {}\n  ]", items.join(",\n    "))
+                }
+                single if SINGLE_VALUE_RESPONSE_HEADERS.contains(&single) => {
+                    json_text(values.first().map(String::as_str).unwrap_or_default())
+                }
+                "cookie" => json_text(&values.join("; ")),
+                _ => json_text(&values.join(", ")),
+            };
+            format!("  {}: {value_json}", json_text(name.as_str()))
+        })
+        .collect();
+    if entries.is_empty() {
+        return "{}".to_string();
+    }
+    format!("{{\n{}\n}}", entries.join(",\n"))
+}
+
+/// The response body as axios hands it to Node's step: text that parses as
+/// JSON is parsed - a JSON string is the text it holds, anything else is
+/// laid out with two-space indents as `JSON.stringify(data, null, 2)` does
+/// (serde_json writes an object's keys sorted, where JavaScript keeps the
+/// server's order) - and any other text is as it came.
+fn describe_response_body(body: &str) -> String {
+    match serde_json::from_str::<Value>(body) {
+        Ok(Value::String(text)) => text,
+        Ok(parsed) => serde_json::to_string_pretty(&parsed).unwrap_or_default(),
+        Err(_) => body.to_string(),
+    }
 }
 
 /// Default worker-side executor using `ou-http-kit` with strict SSRF & DNS-pinning.
@@ -561,11 +671,11 @@ impl DefaultWorkerStepExecutor {
             format!("Runbook HTTP step host {host} could not be reached.")
         }
     }
-}
 
-#[async_trait]
-impl WorkerStepExecutor for DefaultWorkerStepExecutor {
-    async fn execute_http_step(&self, step: &RunbookStep) -> Result<String, String> {
+    /// Node's `runHttpStep`: the request the step describes, sent once with
+    /// redirects refused, and what came back. `Err` is a step that failed
+    /// before any answer: a target the guard refused, or no answer at all.
+    async fn send_http_step(&self, step: &RunbookStep) -> Result<RunnerJobResult, String> {
         // The target as Node's EgressGuard.assertUrlAllowed reads it, in its
         // words for the label "Runbook HTTP step".
         let url_str = step
@@ -621,19 +731,30 @@ impl WorkerStepExecutor for DefaultWorkerStepExecutor {
             }
         }
 
-        let body = step
-            .payload
-            .get("body")
-            .and_then(Value::as_str)
-            .map(|s| bytes::Bytes::from(s.to_owned()));
+        // Node parses a body that is JSON, and axios sends an object or an
+        // array as application/json unless the step names a content type.
+        // The text goes as written rather than re-serialized, so its key
+        // order stays the author's.
+        let body = step.payload.get("body").and_then(Value::as_str);
+        let is_json_payload = body
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .is_some_and(|parsed| parsed.is_object() || parsed.is_array());
+        if is_json_payload && !headers.contains_key(http::header::CONTENT_TYPE) {
+            headers.insert(
+                http::header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+        }
+        let body = body.map(|text| bytes::Bytes::from(text.to_owned()));
 
         let retry = RetryConfig {
             max_attempts: 1,
             request_timeout: Duration::from_millis(resolve_step_timeout_ms(step.timeout_in_ms)),
+            max_response_bytes: HTTP_STEP_MAX_RESPONSE_BYTES,
             ..RetryConfig::default()
         };
 
-        let resp = send_pinned_request(
+        let resp = match send_pinned_request(
             &self.ssrf_policy,
             &retry,
             method,
@@ -643,39 +764,67 @@ impl WorkerStepExecutor for DefaultWorkerStepExecutor {
             body,
         )
         .await
-        .map_err(|e| e.to_string())?;
+        {
+            Ok(resp) => resp,
+            // ResponseTooLarge.getMessage(HTTP_STEP_MAX_RESPONSE_BYTES).
+            Err(HttpClientError::ResponseTooLarge { .. }) => {
+                return Err("The answer was larger than 10\u{a0}MB, so it was not read.".to_string())
+            }
+            // The client's own words, which are not axios's.
+            Err(err) => return Err(err.to_string()),
+        };
 
-        let text = String::from_utf8_lossy(&resp.body).into_owned();
-        if resp.status.is_success() {
-            Ok(json!({
-                "status": resp.status.as_u16(),
-                "body": text,
-            })
-            .to_string())
-        } else {
-            Err(format!("HTTP {} response: {text}", resp.status.as_u16()))
-        }
+        // The status line carries the status's standard reason phrase, where
+        // Node shows the one the server sent: the client keeps no other.
+        let output = truncate_step_output(&format!(
+            "Status: {} {}\nHeaders: {}\nBody: {}",
+            resp.status.as_u16(),
+            resp.status.canonical_reason().unwrap_or_default(),
+            describe_response_headers(&resp.headers),
+            describe_response_body(&String::from_utf8_lossy(&resp.body)),
+        ));
+        let status = resp.status.as_u16();
+        Ok(RunnerJobResult {
+            success: (200..400).contains(&status),
+            output,
+            exit_code: None,
+            error_message: (!(200..400).contains(&status)).then(|| format!("HTTP {status}")),
+        })
+    }
+}
+
+#[async_trait]
+impl WorkerStepExecutor for DefaultWorkerStepExecutor {
+    async fn execute_http_step(&self, step: &RunbookStep) -> RunnerJobResult {
+        self.send_http_step(step)
+            .await
+            .unwrap_or_else(failed_step_result)
     }
 
     async fn execute_ai_step(
         &self,
         step: &RunbookStep,
         inputs: &Map<String, Value>,
-    ) -> Result<String, String> {
+    ) -> RunnerJobResult {
         let prompt = step
             .payload
             .get("prompt")
             .and_then(Value::as_str)
             .unwrap_or("");
         if prompt.trim().is_empty() {
-            return Err("AI step requires non-empty payload.prompt".to_string());
+            return failed_step_result("AI step requires non-empty payload.prompt".to_string());
         }
-        Ok(json!({
-            "status": "completed",
-            "prompt": prompt,
-            "inputKeys": inputs.keys().collect::<Vec<_>>(),
-        })
-        .to_string())
+        RunnerJobResult {
+            success: true,
+            output: json!({
+                "status": "completed",
+                "prompt": prompt,
+                "inputKeys": inputs.keys().collect::<Vec<_>>(),
+            })
+            .to_string(),
+            exit_code: None,
+            error_message: None,
+        }
     }
 }
 
@@ -1075,61 +1224,32 @@ impl RunbookExecutionEngine {
                     self.executions.write().insert(exec.id, exec.clone());
                     return Ok(exec);
                 }
-                RunbookStepType::HttpRequest => {
+                RunbookStepType::HttpRequest | RunbookStepType::Ai => {
                     exec.step_executions[idx].status = RunbookStepExecutionStatus::Running;
                     exec.step_executions[idx].started_at = Some(now);
-                    match self.worker_executor.execute_http_step(&step).await {
-                        Ok(out) => {
-                            exec.step_executions[idx].status =
-                                RunbookStepExecutionStatus::Completed;
-                            exec.step_executions[idx].output = Some(out);
-                            exec.step_executions[idx].completed_at = Some(now);
-                        }
-                        Err(err) => {
-                            exec.step_executions[idx].status = RunbookStepExecutionStatus::Failed;
-                            exec.step_executions[idx].error_message = Some(err.clone());
-                            exec.step_executions[idx].completed_at = Some(now);
-                            if !step.continue_on_error {
-                                exec.status = RunbookExecutionStatus::Failed;
-                                exec.status_message = Some(err);
-                                exec.completed_at = Some(now);
-                                exec.next_look_at = None;
-                                exec.stuck_after = None;
-                                exec.version += 1;
-                                self.executions.write().insert(exec.id, exec.clone());
-                                return Ok(exec);
-                            }
-                        }
-                    }
-                }
-                RunbookStepType::Ai => {
-                    exec.step_executions[idx].status = RunbookStepExecutionStatus::Running;
-                    exec.step_executions[idx].started_at = Some(now);
-                    match self
-                        .worker_executor
-                        .execute_ai_step(&step, &exec.inputs)
-                        .await
-                    {
-                        Ok(out) => {
-                            exec.step_executions[idx].status =
-                                RunbookStepExecutionStatus::Completed;
-                            exec.step_executions[idx].output = Some(out);
-                            exec.step_executions[idx].completed_at = Some(now);
-                        }
-                        Err(err) => {
-                            exec.step_executions[idx].status = RunbookStepExecutionStatus::Failed;
-                            exec.step_executions[idx].error_message = Some(err.clone());
-                            exec.step_executions[idx].completed_at = Some(now);
-                            if !step.continue_on_error {
-                                exec.status = RunbookExecutionStatus::Failed;
-                                exec.status_message = Some(err);
-                                exec.completed_at = Some(now);
-                                exec.next_look_at = None;
-                                exec.stuck_after = None;
-                                exec.version += 1;
-                                self.executions.write().insert(exec.id, exec.clone());
-                                return Ok(exec);
-                            }
+                    let res = if step.step_type == RunbookStepType::HttpRequest {
+                        self.worker_executor.execute_http_step(&step).await
+                    } else {
+                        self.worker_executor
+                            .execute_ai_step(&step, &exec.inputs)
+                            .await
+                    };
+                    exec.step_executions[idx].output = Some(res.output);
+                    exec.step_executions[idx].error_message = res.error_message.clone();
+                    exec.step_executions[idx].completed_at = Some(now);
+                    if res.success {
+                        exec.step_executions[idx].status = RunbookStepExecutionStatus::Completed;
+                    } else {
+                        exec.step_executions[idx].status = RunbookStepExecutionStatus::Failed;
+                        if !step.continue_on_error {
+                            exec.status = RunbookExecutionStatus::Failed;
+                            exec.status_message = res.error_message;
+                            exec.completed_at = Some(now);
+                            exec.next_look_at = None;
+                            exec.stuck_after = None;
+                            exec.version += 1;
+                            self.executions.write().insert(exec.id, exec.clone());
+                            return Ok(exec);
                         }
                     }
                 }
