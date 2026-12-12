@@ -30,7 +30,9 @@ use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use tokio::sync::watch;
 use uuid::Uuid;
 
 // ============================================================================
@@ -1910,71 +1912,84 @@ async fn status_ok_handler() -> Json<Value> {
     Json(json!({ "status": "ok" }))
 }
 
-async fn run_cached_health_check<F>(
-    state: &PlatformDomainState,
-    check_name: &str,
+/// A status check's probe: `Ok`, or the status and message it fails with.
+type HealthCheckProbe = Pin<Box<dyn Future<Output = Result<(), (u16, String)>> + Send>>;
+
+/// StatusAPI.runCachedCheck: a check that ran in the last TTL answers from
+/// the cache; otherwise callers share the one check in flight.
+async fn run_cached_health_check(
+    state: &Arc<PlatformDomainState>,
+    check_name: &'static str,
     default_error_msg: &str,
-    probe_fn: F,
-) -> Result<Json<Value>, PlatformError>
-where
-    F: Future<Output = Result<(), (u16, String)>>,
-{
+    probe: HealthCheckProbe,
+) -> Result<Json<Value>, PlatformError> {
     let now = state.config.now();
-    let flight = {
+    let mut flight = {
         let mut coord = state.health_coordinator.lock().await;
         if let Some(cached) = coord.get_cached(check_name, now) {
             return outcome_to_response(cached, default_error_msg);
         }
-        coord.join_or_start(check_name)
+        match coord.join_or_start(check_name) {
+            Err(running) => running,
+            Ok(tx) => {
+                let rx = tx.subscribe();
+                // As Node's in-flight promise, the check runs to its end even when
+                // the request that started it goes away, so those that joined it
+                // get its answer and the next check can start.
+                tokio::spawn(finish_health_check(
+                    Arc::clone(state),
+                    check_name,
+                    probe,
+                    tx,
+                ));
+                rx
+            }
+        }
+    };
+    let outcome = flight
+        .wait_for(Option::is_some)
+        .await
+        .ok()
+        .and_then(|answered| answered.clone())
+        .unwrap_or(CachedHealthOutcome::Err {
+            status: 500,
+            message: default_error_msg.to_string(),
+        });
+    outcome_to_response(outcome, default_error_msg)
+}
+
+/// Runs a check, caches its outcome (not readiness during shutdown) and
+/// gives it to everyone waiting on it.
+async fn finish_health_check(
+    state: Arc<PlatformDomainState>,
+    check_name: &'static str,
+    probe: HealthCheckProbe,
+    answer: watch::Sender<Option<CachedHealthOutcome>>,
+) {
+    let outcome = match probe.await {
+        Ok(()) => {
+            if check_name == "ready" && state.config.is_shutting_down() {
+                CachedHealthOutcome::Err {
+                    status: 503,
+                    message: "Server is shutting down.".to_string(),
+                }
+            } else {
+                CachedHealthOutcome::Ok
+            }
+        }
+        Err((status, message)) => CachedHealthOutcome::Err { status, message },
     };
 
-    match flight {
-        Err(mut rx) => {
-            // Follower: await leader's single-flight result without re-running probe.
-            let existing = rx.borrow().clone();
-            let outcome = if let Some(out) = existing {
-                out
-            } else {
-                let _ = rx.changed().await;
-                rx.borrow().clone().unwrap_or(CachedHealthOutcome::Err {
-                    status: 500,
-                    message: default_error_msg.to_string(),
-                })
-            };
-            outcome_to_response(outcome, default_error_msg)
-        }
-        Ok(tx) => {
-            let result = probe_fn.await;
-            let outcome = match result {
-                Ok(()) => {
-                    if check_name == "ready" && state.config.is_shutting_down() {
-                        CachedHealthOutcome::Err {
-                            status: 503,
-                            message: "Server is shutting down.".to_string(),
-                        }
-                    } else {
-                        CachedHealthOutcome::Ok
-                    }
-                }
-                Err((status, message)) => CachedHealthOutcome::Err { status, message },
-            };
-
-            let should_cache = !(check_name == "ready" && state.config.is_shutting_down());
-            let finish_now = state.config.now();
-            {
-                let mut coord = state.health_coordinator.lock().await;
-                coord.finish(
-                    check_name,
-                    outcome.clone(),
-                    finish_now,
-                    state.config.health_check_cache_ttl_ms,
-                    should_cache,
-                );
-            }
-            let _ = tx.send(Some(outcome.clone()));
-            outcome_to_response(outcome, default_error_msg)
-        }
-    }
+    let should_cache = !(check_name == "ready" && state.config.is_shutting_down());
+    let finish_now = state.config.now();
+    state.health_coordinator.lock().await.finish(
+        check_name,
+        outcome.clone(),
+        finish_now,
+        state.config.health_check_cache_ttl_ms,
+        should_cache,
+    );
+    answer.send_replace(Some(outcome));
 }
 
 fn outcome_to_response(
@@ -2010,18 +2025,23 @@ async fn status_ready_handler(
     let timeout_ms = state.config.ready_check_timeout_ms.max(1);
     let probe = Arc::clone(&state.health_probe);
 
-    run_cached_health_check(&state, "ready", "Server is not ready", async move {
-        match tokio::time::timeout(
-            std::time::Duration::from_millis(timeout_ms),
-            probe.check_ready(),
-        )
-        .await
-        {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(msg)) => Err((500, msg)),
-            Err(_) => Err((503, "Readiness check timed out.".to_string())),
-        }
-    })
+    run_cached_health_check(
+        &state,
+        "ready",
+        "Server is not ready",
+        Box::pin(async move {
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(timeout_ms),
+                probe.check_ready(),
+            )
+            .await
+            {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(msg)) => Err((500, msg)),
+                Err(_) => Err((503, "Readiness check timed out.".to_string())),
+            }
+        }),
+    )
     .await
 }
 
@@ -2035,9 +2055,12 @@ async fn status_live_handler(
     }
 
     let probe = Arc::clone(&state.health_probe);
-    run_cached_health_check(&state, "live", "Server is not live", async move {
-        probe.check_live().await.map_err(|msg| (500, msg))
-    })
+    run_cached_health_check(
+        &state,
+        "live",
+        "Server is not live",
+        Box::pin(async move { probe.check_live().await.map_err(|msg| (500, msg)) }),
+    )
     .await
 }
 
@@ -2045,9 +2068,12 @@ async fn status_database_handler(
     State(state): State<Arc<PlatformDomainState>>,
 ) -> Result<Json<Value>, PlatformError> {
     let probe = Arc::clone(&state.health_probe);
-    run_cached_health_check(&state, "database", "Database is not ready", async move {
-        probe.check_database().await.map_err(|msg| (500, msg))
-    })
+    run_cached_health_check(
+        &state,
+        "database",
+        "Database is not ready",
+        Box::pin(async move { probe.check_database().await.map_err(|msg| (500, msg)) }),
+    )
     .await
 }
 
@@ -2059,7 +2085,7 @@ async fn status_global_cache_handler(
         &state,
         "global-cache",
         "Global cache is not ready",
-        async move { probe.check_global_cache().await.map_err(|msg| (500, msg)) },
+        Box::pin(async move { probe.check_global_cache().await.map_err(|msg| (500, msg)) }),
     )
     .await
 }
@@ -2072,12 +2098,12 @@ async fn status_analytics_database_handler(
         &state,
         "analytics-database",
         "Analytics database is not ready",
-        async move {
+        Box::pin(async move {
             probe
                 .check_analytics_database()
                 .await
                 .map_err(|msg| (500, msg))
-        },
+        }),
     )
     .await
 }

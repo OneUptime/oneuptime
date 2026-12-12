@@ -1877,3 +1877,74 @@ fn only_a_signed_in_member_passes_the_project_member_guard() -> TestResult {
     ));
     Ok(())
 }
+
+fn state_with_probe(probe: &Arc<InMemoryHealthProbe>) -> Arc<PlatformDomainState> {
+    Arc::new(PlatformDomainState::with_components(
+        PlatformConfig::default(),
+        Arc::new(InMemoryPlatformStore::new()),
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::clone(probe) as Arc<dyn ou_domain_platform::state::HealthProbe>,
+        Arc::new(InMemoryImporterClient::default()),
+    ))
+}
+
+/// As Node's in-flight promise, a check runs to its end when the request
+/// that started it goes away (a probe's client timing out): the next caller
+/// joins it instead of finding a check that will never finish.
+#[tokio::test]
+async fn a_status_check_whose_caller_hangs_up_still_answers_the_next() -> TestResult {
+    let probe = Arc::new(InMemoryHealthProbe::default());
+    *probe.ready_delay_ms.write() = 300;
+    let state = state_with_probe(&probe);
+    let router = build_router(Arc::clone(&state));
+
+    let first = tokio::spawn({
+        let router = router.clone();
+        async move { send(&router, Method::GET, "/status/ready", &[], None).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    first.abort();
+    assert!(first.await.is_err(), "the first caller hung up");
+
+    let next = send(&router, Method::GET, "/status/ready", &[], None).await?;
+    assert_eq!(next.status, StatusCode::OK, "{}", next.text()?);
+    assert_eq!(
+        probe.calls("ready"),
+        1,
+        "the next caller joined the running check"
+    );
+
+    // And it was cached as any finished check is.
+    let again = send(&router, Method::GET, "/status/ready", &[], None).await?;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(probe.calls("ready"), 1);
+    Ok(())
+}
+
+/// A readiness check that passes after shutdown began answers 503 and is not
+/// cached (StatusAPI.runCachedCheck).
+#[tokio::test]
+async fn readiness_passing_after_shutdown_began_is_unavailable_and_not_cached() -> TestResult {
+    let probe = Arc::new(InMemoryHealthProbe::default());
+    *probe.ready_delay_ms.write() = 200;
+    let state = state_with_probe(&probe);
+    let router = build_router(Arc::clone(&state));
+
+    let first = tokio::spawn({
+        let router = router.clone();
+        async move { send(&router, Method::GET, "/status/ready", &[], None).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    state.begin_graceful_shutdown().await;
+    let answered = first.await??;
+    assert_eq!(answered.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(answered.json()?["message"], "Server is shutting down.");
+    assert!(state
+        .health_coordinator
+        .lock()
+        .await
+        .get_cached("ready", state.config.now())
+        .is_none());
+    Ok(())
+}
