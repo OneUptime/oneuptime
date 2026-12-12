@@ -15,8 +15,8 @@ Node.js 22 or later, or any browser with `fetch`.
 
 ## The models
 
-`src/generated` holds, for each of OneUptime's Postgres models (707) and
-the ClickHouse models of its registry (30):
+`src/generated` holds, for each OneUptime model some permission may use
+through the API (Postgres and ClickHouse alike):
 
 - an interface of its record, each field optional (a record holds the fields
   it was read or written with) and `| null` where the column can hold null:
@@ -25,9 +25,28 @@ the ClickHouse models of its registry (30):
   `IncidentRelation`;
 - a descriptor: its table, its API path, each column's type, TypeScript type,
   nullability and flags (encrypted, hashed, computed, unique, ...), who may
-  create, read and change it, and its relations: `IncidentDescriptor`.
+  create, read and change it as the model declares it, and its relations:
+  `IncidentDescriptor`.
 
 `DATABASE_MODEL_DESCRIPTORS` and `ANALYTICS_MODEL_DESCRIPTORS` list them all.
+
+Left out are the models no permission may create, read, update or delete:
+their table access lists are all empty, so the API lets only OneUptime
+itself and a server admin reach them. They are the license server's records
+(`EnterpriseLicense`, its instances, activity and access links), the
+server's own settings, keys and health records (`GlobalConfig`,
+`InstanceSamlSigningKey`, `InstanceHealthLog`, ...), sessions and tokens
+(`EmailVerificationToken`, `StatusPagePrivateUserSession`, `McpOAuthToken`,
+...), and ClickHouse's internal tables (the metric aggregates and
+baselines, the Security Events vaults). The opening comment of
+`src/generated/Index.ts` names every one. A relation to one of them is typed
+`JSONObject`: the API answers with what the relation may read of the record.
+
+A column's descriptor gives the lists its model declares, and the server
+widens a few: the id and timestamps follow the table's lists, the columns
+that say who created and last changed a record are read by its readers
+(though declared empty), and a column a model marks to be read through
+relations is read, through a relation, by whoever may read the relation.
 
 A descriptor is typed by its interface: one whose column has another type than
 its field, says it can hold null when the field cannot (or the other way

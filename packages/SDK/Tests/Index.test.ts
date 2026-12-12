@@ -1,7 +1,43 @@
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
 import * as Sdk from "../src/index";
 
 const PROJECT_ID: string = "6ee0a2a2-0b1f-4a8e-9b51-36c4a2d1e0a1";
+
+const GENERATED_DIRECTORY: string = path.resolve(
+  __dirname,
+  "..",
+  "src",
+  "generated",
+);
+
+// The index's opening comment, which names the models the SDK leaves out.
+const OPENING_COMMENT: RegExp = /\/\*([\s\S]*?)\*\//;
+
+// "Postgres (77):" in that comment: how many of a kind are left out.
+const LEFT_OUT_COUNT: RegExp = /^ \* (?:Postgres|ClickHouse) \((\d+)\):/gm;
+
+// A model's class name in that comment's lists, followed by a comma or the full stop.
+const LISTED_NAME: RegExp = /\b([A-Z][A-Za-z0-9]*)[,.]/g;
+
+const modelFileCount: (folder: string) => number = (folder: string): number => {
+  return fs.readdirSync(path.join(GENERATED_DIRECTORY, folder)).length;
+};
+
+// The class names of the models the SDK leaves out, as the generated index lists them.
+const leftOutModels: () => Array<string> = (): Array<string> => {
+  const index: string = fs.readFileSync(
+    path.join(GENERATED_DIRECTORY, "Index.ts"),
+    "utf8",
+  );
+  const comment: string = OPENING_COMMENT.exec(index)?.[1] || "";
+  const lists: string = comment.slice(comment.indexOf(" * Postgres"));
+
+  return Array.from(lists.matchAll(LISTED_NAME), (match: RegExpMatchArray) => {
+    return match[1] || "";
+  });
+};
 
 describe("@oneuptime/sdk", () => {
   test("exports every model's descriptor, each once", () => {
@@ -10,16 +46,18 @@ describe("@oneuptime/sdk", () => {
     const analytics: ReadonlyArray<Sdk.AnyAnalyticsModelDescriptor> =
       Sdk.ANALYTICS_MODEL_DESCRIPTORS;
 
-    expect(database).toHaveLength(707);
-    // The ClickHouse models of Common's registry: the Security Events vaults are left out.
-    expect(analytics).toHaveLength(30);
+    // One for each file the generator wrote.
+    expect(database.length).toBeGreaterThan(600);
+    expect(database).toHaveLength(modelFileCount("DatabaseModels"));
+    expect(analytics.length).toBeGreaterThan(20);
+    expect(analytics).toHaveLength(modelFileCount("AnalyticsModels"));
     expect(
       new Set(
         database.map((descriptor: Sdk.AnyDatabaseModelDescriptor) => {
           return descriptor.tableName;
         }),
       ).size,
-    ).toBe(707);
+    ).toBe(database.length);
     expect(
       database.every((descriptor: Sdk.AnyDatabaseModelDescriptor) => {
         return descriptor.kind === "Database";
@@ -34,7 +72,38 @@ describe("@oneuptime/sdk", () => {
     expect(analytics).toContain(Sdk.LogDescriptor);
   });
 
-  test("every relation leads to a model it exports, and every API is under its own path", () => {
+  test("leaves out the models no permission may use, and its index names them", () => {
+    const leftOut: Array<string> = leftOutModels();
+    const index: string = fs.readFileSync(
+      path.join(GENERATED_DIRECTORY, "Index.ts"),
+      "utf8",
+    );
+    const counted: number = Array.from(
+      index.matchAll(LEFT_OUT_COUNT),
+      (match: RegExpMatchArray): number => {
+        return Number(match[1]);
+      },
+    ).reduce((sum: number, count: number): number => {
+      return sum + count;
+    }, 0);
+
+    expect(leftOut).toHaveLength(counted);
+    // The license server's records, the server's own settings, a Security Events vault.
+    expect(leftOut).toEqual(
+      expect.arrayContaining([
+        "EnterpriseLicense",
+        "GlobalConfig",
+        "SecurityUserVault",
+      ]),
+    );
+    expect(
+      leftOut.filter((name: string): boolean => {
+        return Object.keys(Sdk).includes(`${name}Descriptor`);
+      }),
+    ).toEqual([]);
+  });
+
+  test("every relation leads to a model it exports or one it leaves out, and every API is under its own path", () => {
     const registry: Sdk.ModelRegistry = Sdk.createModelRegistry(
       Sdk.DATABASE_MODEL_DESCRIPTORS,
     );
@@ -48,12 +117,20 @@ describe("@oneuptime/sdk", () => {
       },
     );
 
+    const leftOut: Array<string> = leftOutModels();
+
     expect(targets.length).toBeGreaterThan(3000);
+    // A relation to a model left out is typed JSONObject; the API answers what the relation reads of it.
+    expect(
+      targets.filter((target: string) => {
+        return !registry.has(target) && !leftOut.includes(target);
+      }),
+    ).toEqual([]);
     expect(
       targets.filter((target: string) => {
         return !registry.has(target);
-      }),
-    ).toEqual([]);
+      }).length,
+    ).toBeGreaterThan(0);
 
     const paths: Array<string> = [
       ...Sdk.DATABASE_MODEL_DESCRIPTORS,

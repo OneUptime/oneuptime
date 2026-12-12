@@ -368,15 +368,27 @@ mod tests {
         }
     }
 
-    /// The files `generate ts-sdk` writes: a model each (the ClickHouse ones of the registry) and
-    /// the index.
+    /// The files `generate ts-sdk` writes: one for each model some permission may use, and the
+    /// index.
     fn sdk_file_count() -> usize {
-        ou_schema_ir::PG_TABLES.len()
-            + ou_schema_ir::CH_TABLES
-                .iter()
-                .filter(|table| table.is_exported)
-                .count()
-            + 1
+        let any = |lists: [&[&str]; 4]| lists.iter().any(|list| !list.is_empty());
+        let pg = ou_schema_ir::PG_TABLES.iter().filter(|t| {
+            any([
+                t.create_permissions(),
+                t.read_permissions(),
+                t.update_permissions(),
+                t.delete_permissions(),
+            ])
+        });
+        let ch = ou_schema_ir::CH_TABLES.iter().filter(|t| {
+            any([
+                t.create_permissions(),
+                t.read_permissions(),
+                t.update_permissions(),
+                t.delete_permissions(),
+            ])
+        });
+        pg.count() + ch.count() + 1
     }
 
     #[test]

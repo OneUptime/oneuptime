@@ -5,8 +5,8 @@ import {
   IncidentDescriptor,
 } from "../src/generated/DatabaseModels/Incident";
 import { IncidentStateDescriptor } from "../src/generated/DatabaseModels/IncidentState";
-import { AcmeCertificateDescriptor } from "../src/generated/DatabaseModels/AcmeCertificate";
-import { LogCountBaselineDescriptor } from "../src/generated/AnalyticsModels/LogCountBaseline";
+import { ResourceAiAgentDescriptor } from "../src/generated/DatabaseModels/ResourceAiAgent";
+import { RumSessionDescriptor } from "../src/generated/AnalyticsModels/RumSession";
 import {
   DEFAULT_LIMIT,
   FetchFunction,
@@ -371,16 +371,16 @@ describe("a model's routes, as the dashboard calls them", () => {
     const client: OneUptimeClient = new OneUptimeClient({ url: URL });
 
     expect(() => {
-      return client.model(AcmeCertificateDescriptor);
+      return client.model(ResourceAiAgentDescriptor);
     }).toThrow(
       new OneUptimeSdkError(
-        "AcmeCertificate has no API of its own: its records are read and written through other models.",
+        "ResourceAiAgent has no API of its own: its records are read and written through other models.",
       ),
     );
     expect(() => {
-      return client.analyticsModel(LogCountBaselineDescriptor);
+      return client.analyticsModel(RumSessionDescriptor);
     }).toThrow(
-      "LogCountBaseline has no API of its own: its records are read and written through other models.",
+      "RumSession has no API of its own: its records are read and written through other models.",
     );
   });
 });

@@ -1,7 +1,7 @@
 //! The `@oneuptime/sdk` TypeScript generator (`oneuptime generate ts-sdk`).
 //!
-//! For every Postgres model (`PG_TABLES`) and every ClickHouse model of Common's AnalyticsModels
-//! registry (`CH_TABLES` with `is_exported`) in ou-schema-ir it writes
+//! For every model in ou-schema-ir that some permission may use through the API - Postgres
+//! (`PG_TABLES`) and ClickHouse (`CH_TABLES`) - it writes
 //! `src/generated/<DatabaseModels|AnalyticsModels>/<Model>.ts`, holding
 //!
 //! - `interface <Model>`: the record as the API sends and receives it, every field optional (a
@@ -14,11 +14,14 @@
 //! depends on nothing but ou-schema-ir (not the release version), so it changes only when a
 //! model does.
 //!
-//! A ClickHouse model kept out of the registry (`Models/AnalyticsModels/Index.ts`) is kept out of
-//! the SDK too: the API, MCP, CLI, OpenAPI and live-update generators read only the registry, and
-//! the models left out of it - the Security Events vaults, whose tables only their own modules may
-//! name (SecurityUserVaultGuard, SecurityAddressVaultGuard) - have no API to call. Every Postgres
-//! model in ou-schema-ir is one of Common's registry (`AllModelTypes`).
+//! A model whose table access lists are all empty - no permission may create, read, update or
+//! delete its records - is left out, and `Index.ts` names it: the API lets only OneUptime itself
+//! and a server admin reach it, so a public SDK has nothing to say of it. Those are the license
+//! server's records, the server's own settings, keys and health records, sessions and tokens, and
+//! ClickHouse's internal tables - the Security Events vaults among them, whose tables only their
+//! own modules may name (SecurityUserVaultGuard, SecurityAddressVaultGuard). A relation to a model
+//! left out is typed `JSONObject`: the API answers with what the relation may read of the record
+//! (its id, and the columns it shows on a related row).
 
 use crate::files::GeneratedFiles;
 use ou_schema_ir::{ChTableDescriptor, PgTableDescriptor, CH_TABLES, PG_TABLES};
@@ -294,7 +297,8 @@ pub struct DatabaseModelFlags {
     pub workflow_delete: bool,
 }
 
-/// Who may create, read, update and delete a model's records (`@TableAccessControl`).
+/// Who may create, read, update and delete a model's records (`@TableAccessControl`, or an
+/// analytics model's `accessControl`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TableAccessSpec {
     /// Permissions that may create.
@@ -305,6 +309,29 @@ pub struct TableAccessSpec {
     pub update: Vec<String>,
     /// Permissions that may delete.
     pub delete: Vec<String>,
+}
+
+impl TableAccessSpec {
+    /// The lists of a table's ou-schema-ir descriptor.
+    fn from_lists(create: &[&str], read: &[&str], update: &[&str], delete: &[&str]) -> Self {
+        let owned = |list: &[&str]| -> Vec<String> { list.iter().map(|s| s.to_string()).collect() };
+        Self {
+            create: owned(create),
+            read: owned(read),
+            update: owned(update),
+            delete: owned(delete),
+        }
+    }
+
+    /// Whether no permission may create, read, update or delete the records: the API refuses
+    /// every request for them but OneUptime's own and a server admin's, and the SDK leaves the
+    /// model out.
+    pub fn is_empty(&self) -> bool {
+        self.create.is_empty()
+            && self.read.is_empty()
+            && self.update.is_empty()
+            && self.delete.is_empty()
+    }
 }
 
 /// One Postgres column.
@@ -428,12 +455,12 @@ impl DatabaseModelSpec {
                 workflow_update: table.workflow_update,
                 workflow_delete: table.workflow_delete,
             },
-            access: TableAccessSpec {
-                create: owned(table.create_permissions()),
-                read: owned(table.read_permissions()),
-                update: owned(table.update_permissions()),
-                delete: owned(table.delete_permissions()),
-            },
+            access: TableAccessSpec::from_lists(
+                table.create_permissions(),
+                table.read_permissions(),
+                table.update_permissions(),
+                table.delete_permissions(),
+            ),
             columns: table
                 .columns()
                 .iter()
@@ -519,9 +546,8 @@ pub struct AnalyticsModelSpec {
     pub enable_mcp: bool,
     /// `@IsOperationalResource`.
     pub is_operational_resource: bool,
-    /// Whether the model is in Common's AnalyticsModels registry (`Models/AnalyticsModels/Index.ts`):
-    /// the SDK describes only those.
-    pub is_exported: bool,
+    /// Who may do what with the table (`accessControl`; empty lists where the model gives none).
+    pub access: TableAccessSpec,
     /// The columns, in order.
     pub columns: Vec<AnalyticsColumnSpec>,
 }
@@ -541,7 +567,12 @@ impl AnalyticsModelSpec {
             enable_documentation: table.enable_documentation,
             enable_mcp: table.enable_mcp,
             is_operational_resource: table.is_operational_resource,
-            is_exported: table.is_exported,
+            access: TableAccessSpec::from_lists(
+                table.create_permissions(),
+                table.read_permissions(),
+                table.update_permissions(),
+                table.delete_permissions(),
+            ),
             columns: table
                 .columns()
                 .iter()
@@ -1323,9 +1354,43 @@ fn analytics_column_literal(column: &AnalyticsColumnSpec) -> String {
     format!("{{ {} }}", parts.join(", "))
 }
 
-fn render_index(database: &[ModelNames], analytics: &[ModelNames]) -> String {
+/// The comment lines naming the models of one kind the SDK leaves out (`label`: "Postgres"),
+/// wrapped to 100 columns.
+fn render_left_out(out: &mut String, label: &str, class_names: &[&str]) {
+    if class_names.is_empty() {
+        let _ = writeln!(out, " * {label}: none.");
+        return;
+    }
+    let mut line = format!(" * {label} ({}):", class_names.len());
+    for (index, name) in class_names.iter().enumerate() {
+        let end = if index + 1 == class_names.len() {
+            "."
+        } else {
+            ","
+        };
+        let word = format!(" {}{end}", comment_text(name));
+        if line.len() + word.len() > 100 {
+            let _ = writeln!(out, "{line}");
+            line = " *  ".to_string();
+        }
+        line.push_str(&word);
+    }
+    let _ = writeln!(out, "{line}");
+}
+
+fn render_index(
+    database: &[ModelNames],
+    analytics: &[ModelNames],
+    left_out_database: &[&str],
+    left_out_analytics: &[&str],
+) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "{GENERATED_HEADER}\n");
+    out.push_str("/*\n * The models some permission may use through the API. Left out are those no permission may\n * create, read, update or delete - their table access lists are all empty, so the API lets only\n * OneUptime itself and a server admin reach them. A relation to one of them is typed `JSONObject`.\n *\n");
+    render_left_out(&mut out, "Postgres", left_out_database);
+    out.push_str(" *\n");
+    render_left_out(&mut out, "ClickHouse", left_out_analytics);
+    out.push_str(" */\n\n");
     out.push_str("import type {\n  AnyAnalyticsModelDescriptor,\n  AnyDatabaseModelDescriptor,\n} from \"../runtime/Descriptor\";\n");
     for names in database.iter().chain(analytics) {
         let _ = writeln!(
@@ -1352,13 +1417,16 @@ fn render_index(database: &[ModelNames], analytics: &[ModelNames]) -> String {
 }
 
 /// Generates the SDK's `src/generated` tree (paths relative to the SDK package) from model
-/// specifications: every Postgres model, and the ClickHouse models of the registry
-/// (`is_exported`). `src/generated` is owned: a file in it the models no longer produce is stale.
+/// specifications: every model some permission may use through the API, the index naming the
+/// others. `src/generated` is owned: a file in it the models no longer produce is stale.
 pub fn generate_ts_sdk(
     database: &[DatabaseModelSpec],
     analytics: &[AnalyticsModelSpec],
 ) -> Result<GeneratedFiles, TsSdkError> {
-    let analytics: Vec<&AnalyticsModelSpec> = analytics.iter().filter(|m| m.is_exported).collect();
+    let (database, left_out_database): (Vec<&DatabaseModelSpec>, Vec<&DatabaseModelSpec>) =
+        database.iter().partition(|m| !m.access.is_empty());
+    let (analytics, left_out_analytics): (Vec<&AnalyticsModelSpec>, Vec<&AnalyticsModelSpec>) =
+        analytics.iter().partition(|m| !m.access.is_empty());
     let database_names: Vec<ModelNames> = database
         .iter()
         .map(|m| ModelNames::new(&m.class_name, DATABASE_MODELS_DIRECTORY))
@@ -1391,9 +1459,22 @@ pub fn generate_ts_sdk(
     for (model, names) in analytics.iter().zip(&analytics_names) {
         files.insert(names.file_path(), render_analytics_model(model, names));
     }
+    let left_out_database: Vec<&str> = left_out_database
+        .iter()
+        .map(|m| m.class_name.as_str())
+        .collect();
+    let left_out_analytics: Vec<&str> = left_out_analytics
+        .iter()
+        .map(|m| m.class_name.as_str())
+        .collect();
     files.insert(
         format!("{GENERATED_DIRECTORY}/Index.ts"),
-        render_index(&database_names, &analytics_names),
+        render_index(
+            &database_names,
+            &analytics_names,
+            &left_out_database,
+            &left_out_analytics,
+        ),
     );
     Ok(files)
 }
@@ -1692,6 +1773,14 @@ mod tests {
         }
     }
 
+    /// Who may read a synthetic model: enough for the SDK to describe it.
+    fn readable() -> TableAccessSpec {
+        TableAccessSpec {
+            read: vec!["ProjectMember".to_string()],
+            ..TableAccessSpec::default()
+        }
+    }
+
     fn user_model() -> DatabaseModelSpec {
         DatabaseModelSpec {
             class_name: "User".to_string(),
@@ -1699,6 +1788,7 @@ mod tests {
             singular_name: "User".to_string(),
             plural_name: "Users".to_string(),
             crud_api_path: Some("/user".to_string()),
+            access: readable(),
             columns: vec![DatabaseColumnSpec {
                 name: "_id".to_string(),
                 sql_type: "uuid".to_string(),
@@ -1721,7 +1811,7 @@ mod tests {
             sort_keys: vec!["projectId".to_string(), "time".to_string()],
             default_sort_column: "time".to_string(),
             enable_documentation: true,
-            is_exported: true,
+            access: readable(),
             columns: vec![
                 AnalyticsColumnSpec {
                     key: "projectId".to_string(),
@@ -1816,6 +1906,7 @@ mod tests {
         );
 
         let index = files.get_text("src/generated/Index.ts").ok_or("Index.ts")?;
+        assert!(index.contains(" * Postgres: none.\n *\n * ClickHouse: none.\n */\n"));
         assert!(index
             .contains("import { ResellerPlanDescriptor } from \"./DatabaseModels/ResellerPlan\";"));
         assert!(index.contains("export * from \"./AnalyticsModels/Log\";"));
@@ -1827,7 +1918,7 @@ mod tests {
             &[],
             &[AnalyticsModelSpec {
                 class_name: "Bare".to_string(),
-                is_exported: true,
+                access: readable(),
                 ..AnalyticsModelSpec::default()
             }],
         )?;
@@ -1845,6 +1936,7 @@ mod tests {
         let named = |class_name: &str| DatabaseModelSpec {
             class_name: class_name.to_string(),
             table_name: class_name.to_string(),
+            access: readable(),
             ..DatabaseModelSpec::default()
         };
         // Two class names that make the same type name.
@@ -1866,7 +1958,7 @@ mod tests {
             &[named("Probe")],
             &[AnalyticsModelSpec {
                 class_name: "probe".to_string(),
-                is_exported: true,
+                access: readable(),
                 ..AnalyticsModelSpec::default()
             }],
         );
@@ -1912,6 +2004,7 @@ mod tests {
         let named = |class_name: &str| DatabaseModelSpec {
             class_name: class_name.to_string(),
             table_name: class_name.to_string(),
+            access: readable(),
             ..DatabaseModelSpec::default()
         };
         let files = generate_ts_sdk(
@@ -1929,7 +2022,7 @@ mod tests {
             &[AnalyticsModelSpec {
                 class_name: "ModelEvent".to_string(),
                 table_name: "ModelEvent".to_string(),
-                is_exported: true,
+                access: readable(),
                 ..AnalyticsModelSpec::default()
             }],
         )?;
@@ -1962,33 +2055,100 @@ mod tests {
     }
 
     #[test]
-    fn clickhouse_models_outside_the_registry_are_left_out() -> TestResult {
+    fn models_no_permission_may_use_are_left_out() -> TestResult {
+        // A key only OneUptime reads, which a described model relates to, ...
+        let key = DatabaseModelSpec {
+            class_name: "SigningKey".to_string(),
+            table_name: "SigningKey".to_string(),
+            ..DatabaseModelSpec::default()
+        };
+        let mut user = user_model();
+        user.relations.push(RelationSpec {
+            property_name: "signingKey".to_string(),
+            relation_type: "many-to-one".to_string(),
+            target_table: "SigningKey".to_string(),
+            join_column: Some("signingKeyId".to_string()),
+            nullable: true,
+            ..RelationSpec::default()
+        });
+        // ... and a vault: no permission may do anything with either. Deleting alone is something.
         let vault = AnalyticsModelSpec {
             class_name: "SecretVault".to_string(),
             table_name: "SecretVaultV1".to_string(),
-            is_exported: false,
             ..AnalyticsModelSpec::default()
         };
-        let files = generate_ts_sdk(&[], &[odd_analytics_model(), vault])?;
+        let deletable = DatabaseModelSpec {
+            class_name: "Deletable".to_string(),
+            table_name: "Deletable".to_string(),
+            access: TableAccessSpec {
+                delete: vec!["ProjectOwner".to_string()],
+                ..TableAccessSpec::default()
+            },
+            ..DatabaseModelSpec::default()
+        };
+        assert!(key.access.is_empty() && vault.access.is_empty());
+        assert!(!deletable.access.is_empty());
+        let files = generate_ts_sdk(&[key, user, deletable], &[odd_analytics_model(), vault])?;
         assert_eq!(
             files.files().keys().collect::<Vec<_>>(),
             vec![
                 "src/generated/AnalyticsModels/Log.ts",
+                "src/generated/DatabaseModels/Deletable.ts",
+                "src/generated/DatabaseModels/User.ts",
                 "src/generated/Index.ts"
             ]
         );
+        // The relation is a plain object, ...
+        let user_text = files
+            .get_text("src/generated/DatabaseModels/User.ts")
+            .ok_or("User.ts")?;
+        assert!(user_text.contains("  signingKey?: JSONObject | null;\n"));
+        assert!(user_text.contains("import type { JSONObject } from \"../../runtime/Json\";"));
+        assert!(!user_text.contains("from \"./SigningKey\""));
+        // ... and the index says what is left out, and why; the vault's table is named nowhere.
+        let index = files.get_text("src/generated/Index.ts").ok_or("Index.ts")?;
+        assert!(index.contains("their table access lists are all empty"));
+        assert!(index
+            .contains(" * Postgres (1): SigningKey.\n *\n * ClickHouse (1): SecretVault.\n */\n"));
+        assert!(!index.contains("SigningKeyDescriptor"));
+        assert!(!index.contains("SecretVaultDescriptor"));
         for (path, bytes) in files.files() {
             let text = std::str::from_utf8(bytes)?;
-            assert!(!text.contains("SecretVault"), "{path} names the vault");
+            assert!(
+                !text.contains("SecretVaultV1"),
+                "{path} names the vault's table"
+            );
         }
-        let index = files.get_text("src/generated/Index.ts").ok_or("Index.ts")?;
-        assert!(index.contains("  LogDescriptor,\n];\n"));
         Ok(())
     }
 
-    /// The ClickHouse models of Common's registry, which the SDK describes.
-    fn registry_ch_tables() -> usize {
-        CH_TABLES.iter().filter(|table| table.is_exported).count()
+    /// The Postgres and ClickHouse tables some permission may use, which the SDK describes.
+    fn described_tables() -> (usize, usize) {
+        let any = |lists: [&[&str]; 4]| lists.iter().any(|list| !list.is_empty());
+        (
+            PG_TABLES
+                .iter()
+                .filter(|t| {
+                    any([
+                        t.create_permissions(),
+                        t.read_permissions(),
+                        t.update_permissions(),
+                        t.delete_permissions(),
+                    ])
+                })
+                .count(),
+            CH_TABLES
+                .iter()
+                .filter(|t| {
+                    any([
+                        t.create_permissions(),
+                        t.read_permissions(),
+                        t.update_permissions(),
+                        t.delete_permissions(),
+                    ])
+                })
+                .count(),
+        )
     }
 
     #[test]
@@ -1996,16 +2156,39 @@ mod tests {
         let first = generate_ts_sdk_from_schema_ir()?;
         let second = generate_ts_sdk_from_schema_ir()?;
         assert_eq!(first, second);
-        // One file per model, and the index: the models outside the registry, the vaults among
-        // them, are named nowhere.
-        assert!(registry_ch_tables() < CH_TABLES.len());
-        assert_eq!(first.len(), PG_TABLES.len() + registry_ch_tables() + 1);
+        // One file per model some permission may use, and the index, which names the others.
+        let (database, analytics) = described_tables();
+        assert!(database < PG_TABLES.len() && analytics < CH_TABLES.len());
+        assert_eq!(first.len(), database + analytics + 1);
+        let index = first.get_text("src/generated/Index.ts").ok_or("Index.ts")?;
+        assert!(index.contains(&format!(" * Postgres ({}): ", PG_TABLES.len() - database)));
+        assert!(index.contains(&format!(
+            " * ClickHouse ({}): ",
+            CH_TABLES.len() - analytics
+        )));
+        // The license server's records are no project's to use: only the index names them. The
+        // vaults' tables are named nowhere.
         for (path, bytes) in first.files() {
             let text = std::str::from_utf8(bytes)?;
+            if path != "src/generated/Index.ts" {
+                assert!(
+                    !text.contains("EnterpriseLicense"),
+                    "{path} names EnterpriseLicense"
+                );
+            }
             for vault in ["SecurityUserVaultV1", "SecurityAddressVaultV1"] {
                 assert!(!text.contains(vault), "{path} names {vault}");
             }
         }
+        for left_out in ["EnterpriseLicense", "GlobalConfig", "SecurityUserVault"] {
+            assert!(
+                index.contains(&format!(" {left_out},")),
+                "the index names {left_out}"
+            );
+        }
+        assert!(index
+            .lines()
+            .all(|line| line.len() <= 100 || line.starts_with("import ")));
 
         let incident = first
             .get_text("src/generated/DatabaseModels/Incident.ts")
@@ -2040,11 +2223,7 @@ mod tests {
         assert!(log.contains("  kind: \"AnalyticsDatabase\",\n"));
         assert!(log.contains("  time?: Date;\n"));
 
-        let index = first.get_text("src/generated/Index.ts").ok_or("Index.ts")?;
-        assert_eq!(
-            index.matches("export * from").count(),
-            PG_TABLES.len() + registry_ch_tables()
-        );
+        assert_eq!(index.matches("export * from").count(), database + analytics);
         // Every file ends with a newline and has no trailing spaces.
         for (path, bytes) in first.files() {
             let text = std::str::from_utf8(bytes)?;
