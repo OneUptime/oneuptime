@@ -3,16 +3,20 @@
 //! checks it, and the listeners, PROXY protocol and certificates as nginx serves them.
 
 use ou_frontend_host::tls::{
-    generate_self_signed_with_window, parse_proxy_protocol, parse_ssl_ecdh_curve, parse_x509_der,
-    summarize_tls_policy, validate_own_cert_files, validate_own_cert_pem, CertFindingLevel,
-    CertificatePairPem, CertificateSource, CidrEntry, KeyExchangeGroup, ListenerRole,
-    ListenerTopology, OwnCertValidation, ProxyProtocolHeader, ProxyProtocolVersion,
-    SniCertResolver, TlsAccessLogFields, TlsError, TlsPolicy, TlsProtocolPolicy,
-    TrustedProxyAllowlist, SECP384R1MLKEM1024, SECP521R1,
+    certificate_covers_host, compile_certified_key, generate_self_signed_with_window,
+    normalize_hostname, parse_certificate_ndjson, parse_pem_blocks, parse_proxy_protocol,
+    parse_ssl_ecdh_curve, parse_x509_der, summarize_tls_policy, validate_own_cert_files,
+    validate_own_cert_pem, CertFindingLevel, CertificatePairPem, CertificateSource, CidrEntry,
+    IngressReadiness, KeyExchangeGroup, ListenerRole, ListenerTopology, NdjsonCertRecord,
+    OwnCertValidation, ParsedX509Info, ProxyProtocolHeader, ProxyProtocolVersion, SniCertResolver,
+    TlsAccessLogFields, TlsError, TlsPolicy, TlsProtocolPolicy, TrustedProxyAllowlist,
+    SECP384R1MLKEM1024, SECP521R1,
 };
 
+use aws_lc_rs::encoding::AsDer;
+use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
 use base64::Engine as _;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{
@@ -1413,5 +1417,502 @@ fn each_port_listens_once_without_ipv6_or_with_an_address() -> TestResult {
         listening(&named, ListenerRole::Https),
         ["[::1]:7850".parse::<SocketAddr>()?]
     );
+    Ok(())
+}
+
+// ============================================================================
+// Certificates as DER: what reads as one, and what does not
+// ============================================================================
+
+const OID_COUNTRY: &[u8] = &[0x55, 0x04, 0x06];
+const OID_SUBJECT_ALT_NAME: &[u8] = &[0x55, 0x1d, 0x11];
+
+fn extensions(list: &[Vec<u8>]) -> Vec<u8> {
+    tlv(0xa3, &seq(list))
+}
+
+/// A subjectAltName extension: its OID, then what follows it, as written.
+fn san_extension(after_oid: &[Vec<u8>]) -> Vec<u8> {
+    let mut parts = vec![tlv(0x06, OID_SUBJECT_ALT_NAME)];
+    parts.extend_from_slice(after_oid);
+    seq(&parts)
+}
+
+fn certificate_error(der: &[u8]) -> String {
+    match parse_x509_der(der) {
+        Err(TlsError::Certificate(message)) => message,
+        other => format!("not a certificate error: {other:?}"),
+    }
+}
+
+/// DER that is no certificate, or a certificate missing a field it must have, is refused,
+/// whatever the byte it goes wrong at.
+#[test]
+fn der_that_is_no_certificate_is_refused() -> TestResult {
+    for (der, said) in [
+        (vec![], "unexpected EOF in DER"),
+        (vec![0x30], "unexpected EOF reading DER length"),
+        (vec![0x30, 0x80], "invalid DER length"),
+        (vec![0x30, 0x85, 1, 2, 3, 4, 5], "invalid DER length"),
+        (vec![0x30, 0x82, 0x01], "invalid DER length"),
+        (vec![0x30, 0x05, 0x01], "truncated DER value"),
+        (
+            tlv(0x31, &[]),
+            "X.509 certificate must be a single DER SEQUENCE",
+        ),
+        (
+            [Cert::new().der(), vec![0]].concat(),
+            "X.509 certificate must be a single DER SEQUENCE",
+        ),
+        (
+            seq(&[tlv(0x31, &[]), tlv(0x05, &[])]),
+            "invalid TBSCertificate",
+        ),
+        (seq(&[Cert::new().tbs()]), "invalid TBSCertificate"),
+    ] {
+        assert_eq!(certificate_error(&der), said, "{der:02x?}");
+    }
+
+    let broken = [
+        (
+            Cert {
+                serial: tlv(0x04, &[1]),
+                ..Cert::new()
+            },
+            "missing serialNumber",
+        ),
+        (
+            Cert {
+                signature: tlv(0x06, OID_ECDSA_WITH_SHA256),
+                ..Cert::new()
+            },
+            "missing signature algorithm",
+        ),
+        (
+            Cert {
+                issuer: tlv(0x31, &[]),
+                ..Cert::new()
+            },
+            "missing issuer",
+        ),
+        (
+            Cert {
+                validity: tlv(0x31, &[]),
+                ..Cert::new()
+            },
+            "missing validity",
+        ),
+        (
+            Cert {
+                subject: tlv(0x31, &[]),
+                ..Cert::new()
+            },
+            "missing subject",
+        ),
+        (
+            Cert {
+                spki: tlv(0x31, &[]),
+                ..Cert::new()
+            },
+            "missing subjectPublicKeyInfo",
+        ),
+        (
+            Cert::with_validity(utc("251301000000Z"), utc("350101000000Z")),
+            "invalid calendar date in certificate",
+        ),
+        (
+            Cert::with_validity(tlv(0x04, b"250101000000Z"), utc("350101000000Z")),
+            "invalid ASN.1 time tag 0x04 value '250101000000Z'",
+        ),
+        (
+            Cert {
+                validity: seq(&[utc("250101000000Z")]),
+                ..Cert::new()
+            },
+            "unexpected EOF in DER",
+        ),
+    ];
+    for (cert, said) in broken {
+        assert_eq!(certificate_error(&cert.der()), said);
+    }
+    Ok(())
+}
+
+/// A version 1 certificate (no version field) reads; issuer and subject unique IDs are read
+/// past; an extensions field that holds no list of extensions is read as none.
+#[test]
+fn optional_certificate_fields_are_read_past() -> TestResult {
+    let v1 = parse_x509_der(
+        &Cert {
+            version: Vec::new(),
+            ..Cert::new()
+        }
+        .der(),
+    )?;
+    assert_eq!(v1.subject_cn.as_deref(), Some("oneuptime.example.com"));
+    assert_eq!(v1.issuer_display(), "Acme Corp");
+
+    let unique_ids = Cert {
+        rest: [tlv(0x81, &[0, 1]), tlv(0x82, &[0, 2])].concat(),
+        ..Cert::new()
+    };
+    assert_eq!(parse_x509_der(&unique_ids.der())?.subject_cn, v1.subject_cn);
+
+    let no_list = Cert {
+        rest: tlv(0xa3, &tlv(0x31, &[])),
+        ..Cert::new()
+    };
+    let read = parse_x509_der(&no_list.der())?;
+    assert!(read.san_dns_names.is_empty() && read.san_ip_addrs.is_empty());
+    assert_eq!(read.covered_names(), ["oneuptime.example.com"]);
+    Ok(())
+}
+
+/// Subject alternative names are read from the extension whether it is marked critical or
+/// not; names of other kinds, and names that are no name, are left out; an extension that
+/// is not one is read past.
+#[test]
+fn subject_alternative_names_are_read_as_written() -> TestResult {
+    let names = seq(&[
+        tlv(0x82, b"a.example.com"),
+        tlv(0x82, &[0xff, 0xfe]),
+        tlv(0x87, &[192, 0, 2, 1]),
+        tlv(0x87, &[1, 2, 3, 4, 5]),
+        tlv(0x87, &Ipv6Addr::LOCALHOST.octets()),
+        tlv(0x81, b"admin@example.com"),
+        vec![0x82, 0x05, b'x'],
+    ]);
+    let cert = Cert {
+        rest: extensions(&[
+            tlv(0x04, &[]),
+            seq(&[tlv(0x02, &[1]), tlv(0x04, &[])]),
+            seq(&[tlv(0x06, &[0x55, 0x1d, 0x25]), tlv(0x04, &[])]),
+            san_extension(&[tlv(0x04, &names)]),
+            san_extension(&[
+                tlv(0x01, &[0xff]),
+                tlv(0x04, &seq(&[tlv(0x82, b"critical.example.com")])),
+            ]),
+            san_extension(&[tlv(0x01, &[0xff]), tlv(0x05, &[])]),
+            san_extension(&[tlv(0x05, &[])]),
+            san_extension(&[tlv(0x04, &tlv(0x31, &[]))]),
+        ]),
+        ..Cert::new()
+    };
+    let read = parse_x509_der(&cert.der())?;
+    assert_eq!(
+        read.san_dns_names,
+        ["a.example.com", "critical.example.com"]
+    );
+    assert_eq!(
+        read.san_ip_addrs,
+        [
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+            IpAddr::V6(Ipv6Addr::LOCALHOST)
+        ]
+    );
+    assert_eq!(
+        read.covered_names(),
+        ["a.example.com", "critical.example.com", "192.0.2.1", "::1"]
+    );
+    assert!(certificate_covers_host(&read, "192.0.2.1"));
+    assert!(certificate_covers_host(&read, "[::1]"));
+    assert!(!certificate_covers_host(&read, "192.0.2.2"));
+    assert!(!certificate_covers_host(&read, "oneuptime.example.com"));
+    Ok(())
+}
+
+/// An issuer's organization and common name are the first of each it names in UTF-8;
+/// anything else in the name, readable or not, is read past.
+#[test]
+fn an_issuer_is_named_by_its_first_organization() -> TestResult {
+    let set = tlv(
+        0x31,
+        &[
+            tlv(0x04, &[]),
+            seq(&[tlv(0x0c, b"no OID")]),
+            seq(&[tlv(0x06, OID_ORGANIZATION)]),
+            seq(&[tlv(0x06, OID_ORGANIZATION), tlv(0x0c, &[0xff])]),
+            seq(&[tlv(0x06, OID_COUNTRY), tlv(0x13, b"US")]),
+            seq(&[tlv(0x06, OID_ORGANIZATION), tlv(0x0c, b"First Org")]),
+            seq(&[tlv(0x06, OID_ORGANIZATION), tlv(0x0c, b"Second Org")]),
+            vec![0x30, 0x05],
+        ]
+        .concat(),
+    );
+    let issuer = tlv(
+        0x30,
+        &[tlv(0x30, &[]), set, vec![0x31, 0x05, 0x30]].concat(),
+    );
+    let read = parse_x509_der(
+        &Cert {
+            issuer,
+            ..Cert::new()
+        }
+        .der(),
+    )?;
+    assert_eq!(read.issuer_org.as_deref(), Some("First Org"));
+    assert_eq!(read.issuer_cn, None);
+    assert_eq!(read.issuer_display(), "First Org");
+    Ok(())
+}
+
+/// Names are matched as browsers match them: no name for an empty host, a wildcard of a
+/// whole label above at least two, the host's leftmost label alone.
+#[test]
+fn hosts_are_matched_as_browsers_match_them() -> TestResult {
+    let info = |dns: &[&str]| ParsedX509Info {
+        not_before: Utc::now(),
+        not_after: Utc::now(),
+        issuer_org: None,
+        issuer_cn: None,
+        subject_cn: Some("cn.example.com".to_string()),
+        san_dns_names: dns.iter().map(|name| name.to_string()).collect(),
+        san_ip_addrs: Vec::new(),
+    };
+    let wildcard = info(&["*.example.com"]);
+    assert!(!certificate_covers_host(&wildcard, "  "));
+    assert!(certificate_covers_host(&wildcard, "status.example.com"));
+    assert!(!certificate_covers_host(&wildcard, "fooexample.com"));
+    assert!(!certificate_covers_host(&wildcard, "status.example.org"));
+    assert!(!certificate_covers_host(&info(&["*.com"]), "example.com"));
+    assert!(!certificate_covers_host(
+        &info(&["*.*.example.com"]),
+        "a.b.example.com"
+    ));
+    assert!(certificate_covers_host(&info(&[]), "CN.example.com"));
+
+    assert_eq!(normalize_hostname("[::1"), "[::1");
+    assert_eq!(normalize_hostname("2001:DB8::1"), "2001:db8::1");
+    Ok(())
+}
+
+// ============================================================================
+// PEM blocks, keys, and the certificates this ingress makes
+// ============================================================================
+
+/// The DER of the first PEM block in `text`.
+fn first_der(text: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    match parse_pem_blocks(text).into_iter().next() {
+        Some((_, Ok(der))) => Ok(der),
+        Some((_, Err(error))) => Err(error.into()),
+        None => Err("no PEM block".into()),
+    }
+}
+
+/// A PEM block is read to its END line: a BEGIN line cut short, or no END line, ends the
+/// blocks; a block whose base64 is not is unreadable.
+#[test]
+fn pem_blocks_are_read_to_their_end_line() -> TestResult {
+    assert!(parse_pem_blocks("-----BEGIN CERTIFICATE").is_empty());
+    assert!(parse_pem_blocks("-----BEGIN CERTIFICATE-----\nAAAA\n").is_empty());
+    let blocks = parse_pem_blocks("-----BEGIN X-----\n!!\n-----END X-----\n");
+    assert_eq!(blocks.len(), 1);
+    assert!(
+        matches!(&blocks[0], (label, Err(TlsError::Certificate(message)))
+        if label == "X" && message.starts_with("invalid PEM base64: "))
+    );
+    Ok(())
+}
+
+/// The certificates this ingress makes for itself read back as made: a name for an empty
+/// common name, no empty alternative names, times past 2049 and before 1950 as
+/// GeneralizedTime, and lengths of every DER size.
+#[test]
+fn certificates_this_ingress_makes_read_back_as_made() -> TestResult {
+    let start = Utc
+        .with_ymd_and_hms(1949, 12, 31, 0, 0, 0)
+        .single()
+        .ok_or("a date")?;
+    let end = Utc
+        .with_ymd_and_hms(2051, 1, 1, 0, 0, 0)
+        .single()
+        .ok_or("a date")?;
+    let nameless = generate_self_signed_with_window(" ", &["", " ", "[]"], start, end)?;
+    let read = parse_x509_der(&first_der(&nameless.certificate_pem)?)?;
+    assert_eq!(read.subject_cn.as_deref(), Some("localhost"));
+    assert!(read.san_dns_names.is_empty() && read.san_ip_addrs.is_empty());
+    assert_eq!((read.not_before, read.not_after), (start, end));
+    assert_eq!(read.issuer_display(), "OneUptime");
+
+    let long_name = format!("{}.example.com", "a".repeat(120));
+    let many: Vec<String> = (0..300)
+        .map(|i| format!("{i}.{}.example.com", "b".repeat(230)))
+        .collect();
+    let mut sans: Vec<&str> = vec!["[2001:db8::1]", long_name.as_str()];
+    sans.extend(many.iter().map(String::as_str));
+    let now = Utc::now();
+    let large =
+        generate_self_signed_with_window(&long_name, &sans, now, now + ChronoDuration::days(1))?;
+    let read = parse_x509_der(&first_der(&large.certificate_pem)?)?;
+    assert_eq!(read.subject_cn.as_deref(), Some(long_name.as_str()));
+    assert_eq!(read.san_ip_addrs, [IpAddr::V6("2001:db8::1".parse()?)]);
+    assert_eq!(read.san_dns_names.len(), 301);
+    Ok(())
+}
+
+/// A key file may hold other blocks before the key, and an EC key in SEC1 form; keys of a
+/// form rustls cannot sign with are unreadable.
+#[test]
+fn keys_are_read_in_the_forms_nginx_serves() -> TestResult {
+    let now = Utc::now();
+    let good = pair_for_days(now, 90)?;
+    let check = |key: &str| {
+        let validation =
+            validate_own_cert_pem(&good.certificate_pem, key, HOST, "cert.pem", "key.pem", now);
+        validation
+            .findings
+            .iter()
+            .map(|f| f.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let bundled = format!("{}{}", good.certificate_pem, good.private_key_pem);
+    assert_eq!(check(&bundled), ["own-certificate-valid"]);
+
+    let pkcs8 = first_der(&good.private_key_pem)?;
+    let key_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &pkcs8)?;
+    let sec1 = key_pair.private_key().as_der()?;
+    let sec1_bytes: &[u8] = (*sec1).as_ref();
+    assert_eq!(
+        check(&pem("EC PRIVATE KEY", sec1_bytes)),
+        ["own-certificate-valid"]
+    );
+
+    for label in ["EC PRIVATE KEY", "RSA PRIVATE KEY"] {
+        assert_eq!(
+            check(&pem(label, &[1, 2, 3])),
+            ["own-certificate-key-unreadable"],
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+/// A certificate and key compile into what rustls serves only as a pair: other blocks among
+/// the certificates are left out; a key of another certificate, or none, is refused.
+#[test]
+fn certificates_compile_only_with_their_own_key() -> TestResult {
+    let now = Utc::now();
+    let good = pair_for_days(now, 90)?;
+    let other = pair_for_days(now, 90)?;
+    let with_other_blocks = format!("{}{}", other.private_key_pem, good.certificate_pem);
+    let compiled = compile_certified_key(&with_other_blocks, &good.private_key_pem)?;
+    assert_eq!(compiled.cert.len(), 1);
+
+    let refused = |certificate: &str, key: &str| match compile_certified_key(certificate, key) {
+        Err(TlsError::Certificate(message)) => message,
+        other => format!("not refused: {other:?}"),
+    };
+    assert_eq!(
+        refused(&good.certificate_pem, &other.private_key_pem),
+        "private key does not match leaf certificate"
+    );
+    assert_eq!(
+        refused(&good.certificate_pem, ""),
+        "private key invalid: own-certificate-no-key"
+    );
+    assert!(
+        refused(&good.certificate_pem, &pem("EC PRIVATE KEY", &[1, 2, 3]))
+            .starts_with("unsupported private key: ")
+    );
+    assert!(refused(
+        "-----BEGIN CERTIFICATE-----\n!!\n-----END CERTIFICATE-----\n",
+        &good.private_key_pem
+    )
+    .starts_with("invalid PEM base64: "));
+    assert_eq!(
+        refused("", &good.private_key_pem),
+        "no PEM certificate blocks found"
+    );
+    Ok(())
+}
+
+// ============================================================================
+// Certificates from the app, by name and precedence
+// ============================================================================
+
+fn record(domain: &str, source: CertificateSource, pair: &CertificatePairPem) -> NdjsonCertRecord {
+    NdjsonCertRecord {
+        domain: domain.to_string(),
+        certificate: pair.certificate_pem.clone(),
+        private_key: pair.private_key_pem.clone(),
+        source,
+        is_account_key: false,
+    }
+}
+
+/// A customer's certificate for a domain wins over the ACME one, whichever comes first;
+/// records that cannot be served are left out of a batch, which marks the first sync done.
+#[test]
+fn a_customers_certificate_wins_over_acmes_for_its_domain() -> TestResult {
+    let now = Utc::now();
+    let resolver = SniCertResolver::new("")?;
+    assert_eq!(resolver.primary_host(), "localhost");
+    let debug = format!("{resolver:?}");
+    assert!(debug.contains("primary_host: \"localhost\""), "{debug}");
+    assert!(!resolver.readiness().has_completed_first_sync());
+
+    let customer = pair(&["status.example.com"], now, now + ChronoDuration::days(90))?;
+    let acme = pair(&["status.example.com"], now, now + ChronoDuration::days(90))?;
+    assert!(resolver.upsert_domain_cert(
+        "Status.Example.com ",
+        CertificateSource::DashboardDomain,
+        &customer.certificate_pem,
+        &customer.private_key_pem
+    )?);
+    assert!(!resolver.upsert_domain_cert(
+        "status.example.com",
+        CertificateSource::AcmeCertificate,
+        &acme.certificate_pem,
+        &acme.private_key_pem
+    )?);
+    let served = resolver.resolve_for_host(Some("status.example.com"));
+    assert_eq!(
+        served.cert[0].as_ref(),
+        first_der(&customer.certificate_pem)?.as_slice()
+    );
+
+    let mut account_key = record(
+        "account.example.com",
+        CertificateSource::AcmeCertificate,
+        &acme,
+    );
+    account_key.is_account_key = true;
+    let mut unservable = record("broken.example.com", CertificateSource::FormDomain, &acme);
+    unservable.private_key = customer.private_key_pem.clone();
+    let applied = resolver.apply_ndjson_records(&[
+        account_key,
+        record("Not A Domain", CertificateSource::FormDomain, &acme),
+        unservable,
+        record("form.example.com", CertificateSource::FormDomain, &customer),
+        record(
+            "form.example.com",
+            CertificateSource::StatusPageDomain,
+            &acme,
+        ),
+    ]);
+    assert_eq!(applied, 1);
+    assert!(resolver.readiness().has_completed_first_sync());
+    let served = resolver.resolve_for_host(Some("form.example.com"));
+    assert_eq!(
+        served.cert[0].as_ref(),
+        first_der(&customer.certificate_pem)?.as_slice()
+    );
+    Ok(())
+}
+
+/// The feed's records: blank lines are none, and a record that names no source is an ACME
+/// certificate's.
+#[test]
+fn feed_records_without_a_source_are_acme_certificates() -> TestResult {
+    let records = parse_certificate_ndjson(
+        "\n   \n{\"domain\":\"a.example.com\",\"certificate\":\"c\",\"privateKey\":\"k\"}\n",
+    );
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].source, CertificateSource::AcmeCertificate);
+    assert!(!records[0].is_account_key);
+
+    let readiness = IngressReadiness::default();
+    assert!(readiness.is_live());
+    assert!(!readiness.has_completed_first_sync());
     Ok(())
 }
