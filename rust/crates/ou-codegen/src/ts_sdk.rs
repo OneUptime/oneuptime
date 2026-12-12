@@ -22,6 +22,10 @@
 //! own modules may name (SecurityUserVaultGuard, SecurityAddressVaultGuard). A relation to a model
 //! left out is typed `JSONObject`: the API answers with what the relation may read of the record
 //! (its id, and the columns it shows on a related row).
+//!
+//! Who may do what with a Postgres column is decided as the server decides it: the lists the
+//! model declares, merged as Common's `DatabaseBaseModel` merges them
+//! (`DatabaseModelSpec::merge_column_access`).
 
 use crate::files::GeneratedFiles;
 use ou_schema_ir::{ChTableDescriptor, PgTableDescriptor, CH_TABLES, PG_TABLES};
@@ -367,12 +371,22 @@ pub struct DatabaseColumnSpec {
     pub server_owned: Option<String>,
     /// The column a many-to-one relation is stored in, when it differs from this one.
     pub relation_column: Option<String>,
-    /// Permissions that may set it on create.
+    /// Whether a reader of a relation to the model may read it through the relation, whoever
+    /// the lists below name (`canReadOnRelationQuery`).
+    pub read_on_relation: bool,
+    /// Permissions that may set it on create, as the server enforces them.
     pub create: Vec<String>,
-    /// Permissions that may read it.
+    /// Permissions that may read it, as the server enforces them.
     pub read: Vec<String>,
-    /// Permissions that may change it.
+    /// Permissions that may change it, as the server enforces them.
     pub update: Vec<String>,
+}
+
+impl DatabaseColumnSpec {
+    /// Whether some permission may set, read or change the column.
+    pub fn has_access(&self) -> bool {
+        !(self.create.is_empty() && self.read.is_empty() && self.update.is_empty())
+    }
 }
 
 /// One Postgres relation.
@@ -426,10 +440,10 @@ pub struct DatabaseModelSpec {
 }
 
 impl DatabaseModelSpec {
-    /// The specification of a model from its ou-schema-ir descriptor.
+    /// The specification of a model from its ou-schema-ir descriptor, each column with the lists
+    /// the server enforces (`merge_column_access`).
     pub fn from_descriptor(table: &PgTableDescriptor) -> Self {
-        let owned = |list: &[&str]| -> Vec<String> { list.iter().map(|s| s.to_string()).collect() };
-        Self {
+        let mut spec = Self {
             class_name: table.class_name.to_string(),
             table_name: table.table_name.to_string(),
             singular_name: table.singular_name.to_string(),
@@ -480,9 +494,10 @@ impl DatabaseModelSpec {
                     length: col.length.map(str::to_string),
                     server_owned: col.server_owned.map(str::to_string),
                     relation_column: col.many_to_one_relation_column.map(str::to_string),
-                    create: owned(col.create_permissions()),
-                    read: owned(col.read_permissions()),
-                    update: owned(col.update_permissions()),
+                    read_on_relation: col.can_read_on_relation_query,
+                    create: owned_list(col.create_permissions()),
+                    read: owned_list(col.read_permissions()),
+                    update: owned_list(col.update_permissions()),
                 })
                 .collect(),
             relations: table
@@ -498,8 +513,177 @@ impl DatabaseModelSpec {
                     on_delete: rel.on_delete.map(str::to_string),
                 })
                 .collect(),
+        };
+        spec.merge_column_access();
+        spec
+    }
+
+    /// Gives each column the lists the server enforces rather than the ones the model declares:
+    /// Common's `DatabaseBaseModel.getColumnAccessControlForAllColumns` merges the declared lists
+    /// with the table's for the columns every model has, and the rule base models' overrides of it
+    /// do the same for theirs. ou-schema-ir holds what the models declare (empty lists where they
+    /// declare nothing, which the server reads as closed), so the merge is mirrored here, by the
+    /// base models' column names (`undeclared_columns_are_the_ones_the_merge_names` holds it to what
+    /// ou-schema-ir records).
+    pub fn merge_column_access(&mut self) {
+        let merged: Vec<[Vec<String>; 3]> = self
+            .columns
+            .iter()
+            .map(|column| self.merged_access(column))
+            .collect();
+        for (column, [create, read, update]) in self.columns.iter_mut().zip(merged) {
+            column.create = create;
+            column.read = read;
+            column.update = update;
         }
     }
+
+    fn has_column(&self, name: &str) -> bool {
+        self.columns.iter().any(|c| c.name == name)
+    }
+
+    /// Who reads when a record was created, changed and deleted, and its version: the table's
+    /// readers, but where the table names the SSO marker, Project API Key in its place, each
+    /// permission once (`timestampReadPermissions`). A session awaiting its project's SSO sign-in
+    /// reads none of them (`ColumnPermissions.getExcludedColumnNamesForRead`).
+    fn record_readers(&self) -> Vec<String> {
+        let read = &self.access.read;
+        if !read.iter().any(|p| p == SSO_MARKER_PERMISSION) {
+            return read.clone();
+        }
+        let mut readers: Vec<String> = Vec::with_capacity(read.len());
+        for permission in read {
+            let permission = if permission == SSO_MARKER_PERMISSION {
+                PROJECT_API_KEY_PERMISSION
+            } else {
+                permission.as_str()
+            };
+            if !readers.iter().any(|p| p == permission) {
+                readers.push(permission.to_string());
+            }
+        }
+        readers
+    }
+
+    /// Who may set, read and change `column`, as the server decides it.
+    fn merged_access(&self, column: &DatabaseColumnSpec) -> [Vec<String>; 3] {
+        let table = &self.access;
+        let table_lists = || {
+            [
+                table.create.clone(),
+                table.read.clone(),
+                table.update.clone(),
+            ]
+        };
+        let read_only = |read: Vec<String>| [Vec::new(), read, Vec::new()];
+        let name = column.name.as_str();
+
+        if name == ID_COLUMN {
+            return table_lists();
+        }
+        if TIMESTAMP_COLUMNS.contains(&name) {
+            return [
+                table.create.clone(),
+                self.record_readers(),
+                table.update.clone(),
+            ];
+        }
+        if name == VERSION_COLUMN {
+            return read_only(self.record_readers());
+        }
+        if RECORD_ACTOR_COLUMNS.contains(&name) {
+            let readers = self
+                .columns
+                .iter()
+                .find(|c| c.name == CREATED_BY_USER_ID_COLUMN)
+                .map_or(&table.read, |c| &c.read);
+            return read_only(
+                readers
+                    .iter()
+                    .filter(|p| *p != PUBLIC_PERMISSION)
+                    .cloned()
+                    .collect(),
+            );
+        }
+        if self.has_column(RULE_CRITERIA_COLUMN) && self.has_column(RULE_EMPTIED_LIMITS_COLUMN) {
+            if name == RULE_CRITERIA_COLUMN {
+                return table_lists();
+            }
+            if name == RULE_EMPTIED_LIMITS_COLUMN {
+                return read_only(table.read.clone());
+            }
+        }
+        if ON_CALL_RULE_COLUMNS.contains(&name)
+            && ON_CALL_RULE_COLUMNS.iter().all(|c| self.has_column(c))
+        {
+            return table_lists();
+        }
+        [
+            column.create.clone(),
+            column.read.clone(),
+            column.update.clone(),
+        ]
+    }
+}
+
+// ============================================================================
+// Who the server lets use a column
+// ============================================================================
+
+/// The column every record is known by, which takes the table's lists (`DEFAULT_ACCESS_CONTROL_COLUMNS`
+/// in Common's `DatabaseBaseModel`).
+const ID_COLUMN: &str = "_id";
+
+/// When a record was created, changed and deleted: the table's lists, but read by Project API Key
+/// where the table names the SSO marker (`TIMESTAMP_ACCESS_CONTROL_COLUMNS`).
+const TIMESTAMP_COLUMNS: [&str; 3] = ["createdAt", "deletedAt", "updatedAt"];
+
+/// The row's version: no read check asks about it but a session's awaiting its project's SSO
+/// sign-in (`ColumnPermissions.getExcludedColumnNamesForRead`), so it is read as the timestamps
+/// are, and no list lets anyone write it.
+const VERSION_COLUMN: &str = "version";
+
+/// What created a record and what last changed it: read by whoever may read who created it, or the
+/// record where the model does not say who created it, never by a status page's visitor; written by
+/// no request (`RECORD_ACTOR_COLUMNS`, `getRecordActorReaders`).
+const RECORD_ACTOR_COLUMNS: [&str; 7] = [
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUserId",
+    "lastModifiedByUser",
+];
+
+/// The column that says who created a record, whose readers read the record-actor columns.
+const CREATED_BY_USER_ID_COLUMN: &str = "createdByUserId";
+
+/// A status page's visitor, who never reads what created a record.
+const PUBLIC_PERMISSION: &str = "Public";
+
+/// A session awaiting its project's SSO sign-in, and who reads the timestamps in its place.
+const SSO_MARKER_PERMISSION: &str = "UnAuthorizedSsoUser";
+const PROJECT_API_KEY_PERMISSION: &str = "ProjectApiKey";
+
+/// A rule's columns (`RuleBaseModel`): its criteria take the table's lists; why OneUptime switched it
+/// off is read with the rule and written by OneUptime alone. A model with both is a rule.
+const RULE_CRITERIA_COLUMN: &str = "criteria";
+const RULE_EMPTIED_LIMITS_COLUMN: &str = "emptiedLimits";
+
+/// An on-call rule's columns (`OnCallRuleBaseModel`), which take the table's lists. A model with
+/// every one of them is an on-call rule.
+const ON_CALL_RULE_COLUMNS: [&str; 6] = [
+    "whenToPage",
+    "workingHours",
+    "workingHoursTimezone",
+    "workingHoursHolidayCalendarId",
+    "aiHoldTimeInMinutes",
+    "pageAs",
+];
+
+fn owned_list(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
 }
 
 /// One ClickHouse column.
@@ -1172,6 +1356,7 @@ fn database_column_literal(column: &DatabaseColumnSpec, table: &TableAccessSpec)
         ("hashed", column.hashed),
         ("secret", column.secret),
         ("shownOnce", column.shown_once),
+        ("readOnRelation", column.read_on_relation),
     ] {
         if set {
             parts.push(format!("{key}: true"));
@@ -1488,6 +1673,8 @@ pub fn generate_ts_sdk_from_schema_ir() -> Result<GeneratedFiles, TsSdkError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::read::GzDecoder;
+    use std::path::Path;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -2122,6 +2309,270 @@ mod tests {
         Ok(())
     }
 
+    const NOBODY: &[&str] = &[];
+
+    /// A text column with the lists given (create, read, update).
+    fn column(name: &str, lists: [&[&str]; 3]) -> DatabaseColumnSpec {
+        let [create, read, update] = lists;
+        DatabaseColumnSpec {
+            name: name.to_string(),
+            sql_type: "varchar".to_string(),
+            column_type: Some("Text".to_string()),
+            create: owned_list(create),
+            read: owned_list(read),
+            update: owned_list(update),
+            ..DatabaseColumnSpec::default()
+        }
+    }
+
+    /// A column's lists after the merge: create, read, update.
+    fn lists_of(model: &DatabaseModelSpec, name: &str) -> Option<[Vec<String>; 3]> {
+        model
+            .columns
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| [c.create.clone(), c.read.clone(), c.update.clone()])
+    }
+
+    #[test]
+    fn the_columns_every_model_has_take_the_lists_the_server_gives_them() {
+        let owner: &[&str] = &["ProjectOwner"];
+        let table = TableAccessSpec {
+            create: owned_list(&["CreateThing", "ProjectOwner"]),
+            read: owned_list(&["ProjectApiKey", "ProjectOwner", "UnAuthorizedSsoUser"]),
+            update: owned_list(&["EditThing"]),
+            delete: owned_list(&["DeleteThing"]),
+        };
+        let undeclared = [
+            "_id",
+            "createdAt",
+            "deletedAt",
+            "updatedAt",
+            "version",
+            "createdByActorType",
+            "lastModifiedByUserId",
+            "criteria",
+            "emptiedLimits",
+            "whenToPage",
+            "workingHours",
+            "workingHoursTimezone",
+            "workingHoursHolidayCalendarId",
+            "aiHoldTimeInMinutes",
+            "pageAs",
+            "resetToken",
+        ];
+        let mut thing = DatabaseModelSpec {
+            class_name: "Thing".to_string(),
+            table_name: "Thing".to_string(),
+            access: table.clone(),
+            columns: undeclared
+                .into_iter()
+                .map(|name| column(name, [NOBODY, NOBODY, NOBODY]))
+                .chain([
+                    column(
+                        "createdByUserId",
+                        [NOBODY, &["ProjectOwner", "Public"], NOBODY],
+                    ),
+                    column("title", [owner, owner, owner]),
+                ])
+                .collect(),
+            ..DatabaseModelSpec::default()
+        };
+        thing.merge_column_access();
+        let table_lists = [
+            table.create.clone(),
+            table.read.clone(),
+            table.update.clone(),
+        ];
+        let read_only = |read: &[&str]| [Vec::new(), owned_list(read), Vec::new()];
+
+        // The id, a rule's criteria and an on-call rule's columns: the table's lists.
+        for name in [
+            "_id",
+            "criteria",
+            "whenToPage",
+            "workingHours",
+            "workingHoursTimezone",
+            "workingHoursHolidayCalendarId",
+            "aiHoldTimeInMinutes",
+            "pageAs",
+        ] {
+            assert_eq!(lists_of(&thing, name), Some(table_lists.clone()), "{name}");
+        }
+        // The timestamps: the table's, Project API Key reading in the SSO marker's place, once.
+        for name in ["createdAt", "deletedAt", "updatedAt"] {
+            assert_eq!(
+                lists_of(&thing, name),
+                Some([
+                    table.create.clone(),
+                    owned_list(&["ProjectApiKey", "ProjectOwner"]),
+                    table.update.clone()
+                ]),
+                "{name}"
+            );
+        }
+        // The version: read as the timestamps are, set by nobody.
+        assert_eq!(
+            lists_of(&thing, "version"),
+            Some(read_only(&["ProjectApiKey", "ProjectOwner"]))
+        );
+        // Why OneUptime switched a rule off: read with the rule, set by nobody.
+        assert_eq!(
+            lists_of(&thing, "emptiedLimits"),
+            Some([Vec::new(), table.read.clone(), Vec::new()])
+        );
+        // What created and last changed it: read by who may read who created it, never by a
+        // status page's visitor.
+        for name in ["createdByActorType", "lastModifiedByUserId"] {
+            assert_eq!(lists_of(&thing, name), Some(read_only(owner)), "{name}");
+        }
+        // The rest as declared: a token nobody's, the title and who created it their own lists'.
+        assert_eq!(lists_of(&thing, "resetToken"), Some(read_only(NOBODY)));
+        assert_eq!(
+            lists_of(&thing, "title"),
+            Some([owned_list(owner), owned_list(owner), owned_list(owner)])
+        );
+        assert_eq!(
+            lists_of(&thing, "createdByUserId"),
+            Some(read_only(&["ProjectOwner", "Public"]))
+        );
+
+        // A model that does not say who created a record: the record's readers read what did. A
+        // `criteria` without `emptiedLimits` is no rule's, and some on-call columns no on-call
+        // rule's: they keep their own lists. Without the SSO marker, the version's readers are
+        // the table's, a status page's visitor among them.
+        let mut other = DatabaseModelSpec {
+            access: TableAccessSpec {
+                read: owned_list(&["Public", "ProjectOwner"]),
+                ..table.clone()
+            },
+            columns: vec![
+                column("createdByActorId", [NOBODY, NOBODY, NOBODY]),
+                column("criteria", [NOBODY, owner, NOBODY]),
+                column("whenToPage", [NOBODY, NOBODY, NOBODY]),
+                column("version", [NOBODY, NOBODY, NOBODY]),
+            ],
+            ..DatabaseModelSpec::default()
+        };
+        other.merge_column_access();
+        assert_eq!(
+            lists_of(&other, "version"),
+            Some(read_only(&["Public", "ProjectOwner"]))
+        );
+        assert_eq!(lists_of(&other, "createdByActorId"), Some(read_only(owner)));
+        assert_eq!(lists_of(&other, "criteria"), Some(read_only(owner)));
+        assert_eq!(lists_of(&other, "whenToPage"), Some(read_only(NOBODY)));
+    }
+
+    fn schema_ir_spec(table_name: &str) -> Result<DatabaseModelSpec, String> {
+        ou_schema_ir::find_pg_table(table_name)
+            .map(DatabaseModelSpec::from_descriptor)
+            .ok_or(format!("missing {table_name}"))
+    }
+
+    fn column_of(model: &DatabaseModelSpec, name: &str) -> Result<DatabaseColumnSpec, String> {
+        model
+            .columns
+            .iter()
+            .find(|c| c.name == name)
+            .cloned()
+            .ok_or(format!("{} has no {name}", model.class_name))
+    }
+
+    #[test]
+    fn schema_ir_models_carry_the_lists_the_server_enforces() -> TestResult {
+        // A person's reset and sign-in tokens are OneUptime's alone.
+        let user = schema_ir_spec("User")?;
+        for token in ["resetPasswordToken", "magicLinkToken"] {
+            assert!(!column_of(&user, token)?.has_access(), "{token}");
+        }
+        // Project API Key reads when a project was created, in the SSO marker's place.
+        let project = schema_ir_spec("Project")?;
+        assert!(project
+            .access
+            .read
+            .iter()
+            .any(|p| p == SSO_MARKER_PERMISSION));
+        // So it reads its version, which a session awaiting the SSO sign-in reads no more than when
+        // the project was created.
+        for name in ["createdAt", "version"] {
+            let read = column_of(&project, name)?.read;
+            assert!(
+                read.iter().any(|p| p == PROJECT_API_KEY_PERMISSION),
+                "{name}"
+            );
+            assert!(!read.iter().any(|p| p == SSO_MARKER_PERMISSION), "{name}");
+        }
+        // A rule's criteria and an on-call rule's columns are the rule's to write.
+        let rule = schema_ir_spec("IncidentOnCallRule")?;
+        let criteria = column_of(&rule, "criteria")?;
+        assert_eq!(criteria.update, rule.access.update);
+        assert_eq!(column_of(&rule, "whenToPage")?.create, rule.access.create);
+        let emptied = column_of(&rule, "emptiedLimits")?;
+        assert!(emptied.create.is_empty() && emptied.update.is_empty());
+        assert_eq!(emptied.read, rule.access.read);
+        // A call log does not say who created it: its readers read what did.
+        let call_log = schema_ir_spec("CallLog")?;
+        assert!(call_log
+            .columns
+            .iter()
+            .all(|c| c.name != CREATED_BY_USER_ID_COLUMN));
+        assert_eq!(
+            column_of(&call_log, "createdByActorType")?.read,
+            call_log.access.read
+        );
+        // A probe's being global is read through relations alone.
+        let is_global = column_of(&schema_ir_spec("Probe")?, "isGlobalProbe")?;
+        assert!(!is_global.has_access() && is_global.read_on_relation);
+        Ok(())
+    }
+
+    /// The undeclared columns of a model some permission may use that the merge leaves closed, as
+    /// the server leaves them.
+    const CLOSED_UNDECLARED_COLUMNS: [(&str, &str); 2] = [
+        // Nobody may read a file's record, so nobody reads its version.
+        ("File", "version"),
+        // Declared with no lists (it is deprecated): a reader of a relation to the service reads it.
+        ("Service", "serviceLanguage"),
+    ];
+
+    /// ou-schema-ir records a column the model declares no lists for as closed. The server opens
+    /// such a column only where Common's base models merge lists into it by name, which the
+    /// generator mirrors; a new undeclared column is either one of those (and the merge must name
+    /// it) or closed (and listed above).
+    #[test]
+    fn undeclared_columns_are_the_ones_the_merge_names() -> TestResult {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema-ir/schema-ir.json.gz");
+        let ir: serde_json::Value =
+            serde_json::from_reader(GzDecoder::new(std::fs::File::open(path)?))?;
+        let mut closed: Vec<(String, String)> = Vec::new();
+        let mut undeclared = 0;
+        for model in ir["postgresModels"].as_array().ok_or("no postgresModels")? {
+            let spec = schema_ir_spec(model["tableName"].as_str().ok_or("no tableName")?)?;
+            if spec.access.is_empty() {
+                continue;
+            }
+            for column in model["columns"].as_array().ok_or("no columns")? {
+                if !column["accessControl"].is_null() {
+                    continue;
+                }
+                undeclared += 1;
+                let name = column["name"].as_str().ok_or("no name")?;
+                if !column_of(&spec, name)?.has_access() {
+                    closed.push((spec.class_name.clone(), name.to_string()));
+                }
+            }
+        }
+        closed.sort();
+        assert_eq!(
+            closed,
+            CLOSED_UNDECLARED_COLUMNS.map(|(m, c)| (m.to_string(), c.to_string()))
+        );
+        // Every model's id, timestamps and version, and the rules' columns.
+        assert!(undeclared > 3000, "{undeclared}");
+        Ok(())
+    }
+
     /// The Postgres and ClickHouse tables some permission may use, which the SDK describes.
     fn described_tables() -> (usize, usize) {
         let any = |lists: [&[&str]; 4]| lists.iter().any(|list| !list.is_empty());
@@ -2207,6 +2658,10 @@ mod tests {
             "  accessControlColumn: \"labels\",\n",
             "  slugifyColumn: \"title\",\n",
             "    labels: { type: \"many-to-many\", target: \"Label\"",
+            // The id and what created the record, with the lists the server reads them by.
+            "    _id: { type: \"Object ID\", sqlType: \"uuid\", tsType: \"string\", nullable: true, primary: true, computed: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },",
+            "    createdByActorType: { type: \"Text\", sqlType: \"varchar\", tsType: \"string\", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },",
+            "    version: { type: \"Number\", sqlType: \"int4\", tsType: \"number\", nullable: true, computed: true, access: { read: TABLE_READ } },",
         ] {
             assert!(incident.contains(expected), "Incident.ts lacks {expected:?}");
         }

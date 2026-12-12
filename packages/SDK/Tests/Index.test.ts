@@ -103,6 +103,33 @@ describe("@oneuptime/sdk", () => {
     ).toEqual([]);
   });
 
+  test("gives each column the lists the server enforces, not only the ones its model declares", () => {
+    // The id follows the table's lists, though no model declares any for it.
+    expect(Sdk.IncidentDescriptor.columns._id.access).toEqual({
+      create: Sdk.IncidentDescriptor.access.create,
+      read: Sdk.IncidentDescriptor.access.read,
+      update: Sdk.IncidentDescriptor.access.update,
+    });
+    // The version is read with the record; what created it, by whoever reads who did.
+    expect(Sdk.IncidentDescriptor.columns.version.access).toEqual({
+      read: Sdk.IncidentDescriptor.access.read,
+    });
+    expect(Sdk.IncidentDescriptor.columns.createdByActorType.access).toEqual({
+      read: Sdk.IncidentDescriptor.columns.createdByUserId.access?.read,
+    });
+    // Project API Key reads when a project was created, and its version, in the SSO marker's place.
+    expect(Sdk.ProjectDescriptor.access.read).toContain("UnAuthorizedSsoUser");
+    for (const column of ["createdAt", "version"] as const) {
+      const read: Sdk.PermissionList | undefined =
+        Sdk.ProjectDescriptor.columns[column].access?.read;
+      expect(read).toContain("ProjectApiKey");
+      expect(read).not.toContain("UnAuthorizedSsoUser");
+    }
+    // A probe's being global is read through a relation to it, whoever its own lists name.
+    expect(Sdk.ProbeDescriptor.columns.isGlobalProbe.readOnRelation).toBe(true);
+    expect(Sdk.ProbeDescriptor.columns.isGlobalProbe.access).toBeUndefined();
+  });
+
   test("every relation leads to a model it exports or one it leaves out, and every API is under its own path", () => {
     const registry: Sdk.ModelRegistry = Sdk.createModelRegistry(
       Sdk.DATABASE_MODEL_DESCRIPTORS,

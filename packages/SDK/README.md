@@ -25,7 +25,7 @@ through the API (Postgres and ClickHouse alike):
   `IncidentRelation`;
 - a descriptor: its table, its API path, each column's type, TypeScript type,
   nullability and flags (encrypted, hashed, computed, unique, ...), who may
-  create, read and change it as the model declares it, and its relations:
+  create, read and change it as the server enforces it, and its relations:
   `IncidentDescriptor`.
 
 `DATABASE_MODEL_DESCRIPTORS` and `ANALYTICS_MODEL_DESCRIPTORS` list them all.
@@ -42,11 +42,16 @@ baselines, the Security Events vaults). The opening comment of
 `src/generated/Index.ts` names every one. A relation to one of them is typed
 `JSONObject`: the API answers with what the relation may read of the record.
 
-A column's descriptor gives the lists its model declares, and the server
-widens a few: the id and timestamps follow the table's lists, the columns
-that say who created and last changed a record are read by its readers
-(though declared empty), and a column a model marks to be read through
-relations can be read through a relation by whoever may read the relation.
+A column's descriptor gives the lists the server enforces: the ones its model
+declares, merged as Common's models merge them. The id follows the table's
+lists, and so do the timestamps, but that Project API Key reads them where
+the table names the SSO marker; the version is read as the timestamps are.
+The columns that say what created and last changed a record are read by
+whoever may read who created it (the record's readers, where the model does
+not say), never by a status page's visitor, and no request writes them. A
+rule's criteria and an on-call rule's paging and working-hours columns follow
+the table's lists. A column marked `readOnRelation` can be read through a
+relation by whoever may read the relation, whatever its own lists say.
 
 A descriptor is typed by its interface: one whose column has another type than
 its field, says it can hold null when the field cannot (or the other way

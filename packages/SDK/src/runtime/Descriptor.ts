@@ -11,7 +11,13 @@ import type { JSONArray, JSONObject, JSONValue } from "./Json";
 // The names of the permissions that may do something, as Common's Permission enum writes them.
 export type PermissionList = ReadonlyArray<string>;
 
-// Who may create, read and change a column. A column without a list is closed to that.
+/*
+ * Who may create, read and change a column, as the server enforces it (the
+ * lists the model declares, merged as Common's DatabaseBaseModel merges them
+ * for the id, the timestamps, the version, what created and last changed a
+ * record, and a rule's columns). A column without a list is closed to that,
+ * though a relation read may still return it (readOnRelation).
+ */
 export interface ColumnAccess {
   readonly create?: PermissionList;
   readonly read?: PermissionList;
@@ -114,6 +120,8 @@ export interface DatabaseColumnDescriptor {
   readonly hashed?: true;
   readonly secret?: true;
   readonly shownOnce?: true;
+  // A reader of a relation to the model may read it through the relation, whoever its own lists name.
+  readonly readOnRelation?: true;
   readonly length?: number;
   // When OneUptime writes it, rather than the caller.
   readonly serverOwned?: string;
