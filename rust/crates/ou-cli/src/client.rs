@@ -551,10 +551,12 @@ mod tests {
         Ok((base, server))
     }
 
-    /// A loopback URL nothing listens on (the ephemeral port is freed again).
-    fn closed_port_url() -> Result<String, Box<dyn std::error::Error>> {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-        Ok(format!("http://{}", listener.local_addr()?))
+    /// A loopback URL that refuses connections: its port stays bound to the returned socket,
+    /// which never listens, so no other test can start a server there while it is held.
+    fn refusing_url() -> Result<(String, tokio::net::TcpSocket), Box<dyn std::error::Error>> {
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        socket.bind("127.0.0.1:0".parse()?)?;
+        Ok((format!("http://{}", socket.local_addr()?), socket))
     }
 
     #[test]
@@ -630,7 +632,8 @@ mod tests {
 
     #[tokio::test]
     async fn unreachable_server_fails_with_request_failed() -> TestResult {
-        let client = ApiClient::new(closed_port_url()?, "valid-key")?;
+        let (url, _bound) = refusing_url()?;
+        let client = ApiClient::new(url, "valid-key")?;
         let err = client
             .count("/incident", json!({}))
             .await
@@ -649,7 +652,8 @@ mod tests {
 
     #[tokio::test]
     async fn admin_doctor_health_on_unreachable_server_fails_with_request_failed() -> TestResult {
-        let client = ApiClient::new(closed_port_url()?, "valid-key")?;
+        let (url, _bound) = refusing_url()?;
+        let client = ApiClient::new(url, "valid-key")?;
         let err = client
             .get_admin_doctor_health()
             .await
@@ -701,7 +705,8 @@ mod tests {
     #[tokio::test]
     async fn api_key_that_cannot_be_a_header_is_refused_before_sending() -> TestResult {
         // Nothing listens: a request that went out would fail with "Request failed" instead.
-        let client = ApiClient::new(closed_port_url()?, "key-with\nnewline")?;
+        let (url, _bound) = refusing_url()?;
+        let client = ApiClient::new(url, "key-with\nnewline")?;
         let err = client
             .count("/incident", json!({}))
             .await
@@ -717,8 +722,9 @@ mod tests {
 
     #[tokio::test]
     async fn ingestion_key_that_cannot_be_a_header_is_refused_before_sending() -> TestResult {
+        let (url, _bound) = refusing_url()?;
         let err = ApiClient::post_ingest(
-            &closed_port_url()?,
+            &url,
             "ing\n123",
             "/telemetry/change-events/v1/ingest",
             json!({}),
