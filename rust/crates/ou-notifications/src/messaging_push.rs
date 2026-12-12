@@ -13,7 +13,7 @@ use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveTime, Utc};
 use http::header::InvalidHeaderValue;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use ou_http_kit::{sign_oneuptime_webhook, verify_sha256_signature, PinnedDnsResolver, SsrfPolicy};
@@ -1415,43 +1415,188 @@ const fn is_retryable_webhook_status(code: u16) -> bool {
     matches!(code, 429 | 500..=599)
 }
 
-/// An HTTP date in any of the three forms RFC 9110 §5.6.7 has recipients read:
-/// IMF-fixdate, RFC 850 and asctime (Node `Common/Utils/RetryAfter.ts`).
-fn parse_http_date(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc2822(value)
-        .map(|at| at.with_timezone(&Utc))
-        .ok()
-        .or_else(|| {
-            NaiveDateTime::parse_from_str(value, "%A, %d-%b-%y %H:%M:%S GMT")
-                .ok()
-                .map(|at| at.and_utc())
-        })
-        .or_else(|| {
-            NaiveDateTime::parse_from_str(value, "%a %b %e %H:%M:%S %Y")
-                .ok()
-                .map(|at| at.and_utc())
-        })
+/// The months of an HTTP date, as it writes them.
+const HTTP_DATE_MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+/// The day names of an IMF-fixdate and an asctime date.
+const HTTP_DATE_DAY_NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+/// The day names of an RFC 850 date.
+const HTTP_DATE_LONG_DAY_NAMES: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+/// How far ahead an RFC 850 date's two-digit year may land (RFC 9110 §5.6.7).
+const TWO_DIGIT_YEAR_LOOKAHEAD_YEARS: i32 = 50;
+
+/// What is left to read of an HTTP date, read from its start exactly as written:
+/// case, spaces and all.
+struct HttpDateReader<'a>(&'a str);
+
+impl HttpDateReader<'_> {
+    /// Reads `literal`.
+    fn literal(&mut self, literal: &str) -> Option<()> {
+        self.0 = self.0.strip_prefix(literal)?;
+        Some(())
+    }
+
+    /// Reads one of `names`: its place among them, from 1.
+    fn one_of(&mut self, names: &[&str]) -> Option<u32> {
+        let (place, rest) = (1..)
+            .zip(names)
+            .find_map(|(place, name)| Some((place, self.0.strip_prefix(name)?)))?;
+        self.0 = rest;
+        Some(place)
+    }
+
+    /// Reads `count` ASCII digits, as the number they write.
+    fn digits(&mut self, count: usize) -> Option<u32> {
+        let (digits, rest) = self.0.split_at_checked(count)?;
+        let number = digits.bytes().try_fold(0, |number: u32, byte| {
+            byte.is_ascii_digit()
+                .then(|| number * 10 + u32::from(byte - b'0'))
+        })?;
+        self.0 = rest;
+        Some(number)
+    }
+
+    /// Reads a time of day, `08:49:37`.
+    fn time_of_day(&mut self) -> Option<[u32; 3]> {
+        let hour = self.digits(2)?;
+        self.literal(":")?;
+        let minute = self.digits(2)?;
+        self.literal(":")?;
+        Some([hour, minute, self.digits(2)?])
+    }
+
+    /// Whether everything was read.
+    fn is_done(&self) -> Option<()> {
+        self.0.is_empty().then_some(())
+    }
+}
+
+/// A date written in UTC, in milliseconds since the epoch, as Node's `toUtcMs` reads
+/// it: `None` for a day the month does not have or a time past 23:59:60 — never the
+/// date it would roll over to — and a second of 60, a leap second, is the next
+/// minute's first.
+fn utc_ms(year: i32, month: u32, day: u32, [hour, minute, second]: [u32; 3]) -> Option<i64> {
+    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    (hour <= 23 && minute <= 59 && second <= 60).then(|| {
+        date.and_time(NaiveTime::MIN).and_utc().timestamp_millis()
+            + i64::from((hour * 60 + minute) * 60 + second) * 1_000
+    })
+}
+
+/// IMF-fixdate, `Sun, 06 Nov 1994 08:49:37 GMT`, the shape senders send.
+fn imf_fixdate(text: &str) -> Option<i64> {
+    let mut date = HttpDateReader(text);
+    date.one_of(&HTTP_DATE_DAY_NAMES)?;
+    date.literal(", ")?;
+    let day = date.digits(2)?;
+    date.literal(" ")?;
+    let month = date.one_of(&HTTP_DATE_MONTHS)?;
+    date.literal(" ")?;
+    let year = date.digits(4)?;
+    date.literal(" ")?;
+    let time = date.time_of_day()?;
+    date.literal(" GMT")?;
+    date.is_done()?;
+    utc_ms(i32::try_from(year).ok()?, month, day, time)
+}
+
+/// An RFC 850 date, `Sunday, 06-Nov-94 08:49:37 GMT`. Its two-digit year is this
+/// century's, unless that is more than 50 years after `now`: then it is the century
+/// before's (Node's `readRfc850Date`). Read in December 2026, `75` is 2075 and `77`
+/// is 1977.
+fn rfc_850_date(text: &str, now: DateTime<Utc>) -> Option<i64> {
+    let mut date = HttpDateReader(text);
+    date.one_of(&HTTP_DATE_LONG_DAY_NAMES)?;
+    date.literal(", ")?;
+    let day = date.digits(2)?;
+    date.literal("-")?;
+    let month = date.one_of(&HTTP_DATE_MONTHS)?;
+    date.literal("-")?;
+    let two_digit_year = date.digits(2)?;
+    date.literal(" ")?;
+    let time = date.time_of_day()?;
+    date.literal(" GMT")?;
+    date.is_done()?;
+
+    let this_year = now.year();
+    let year = this_year - this_year % 100 + i32::try_from(two_digit_year).ok()?;
+    // Now, 50 years on, as JavaScript's setUTCFullYear moves it: from a 29 February
+    // to the 1 March of a year without one.
+    let lookahead_end =
+        NaiveDate::from_ymd_opt(this_year + TWO_DIGIT_YEAR_LOOKAHEAD_YEARS, now.month(), 1)?
+            .checked_add_days(Days::new(u64::from(now.day() - 1)))?
+            .and_time(now.time())
+            .and_utc()
+            .timestamp_millis();
+    let at = utc_ms(year, month, day, time)?;
+    if at > lookahead_end {
+        utc_ms(year - 100, month, day, time)
+    } else {
+        Some(at)
+    }
+}
+
+/// An asctime date, `Sun Nov  6 08:49:37 1994`, its day `" 6"` or `"06"`.
+fn asctime_date(text: &str) -> Option<i64> {
+    let mut date = HttpDateReader(text);
+    date.one_of(&HTTP_DATE_DAY_NAMES)?;
+    date.literal(" ")?;
+    let month = date.one_of(&HTTP_DATE_MONTHS)?;
+    date.literal(" ")?;
+    let day = match date.literal(" ") {
+        Some(()) => date.digits(1)?,
+        None => date.digits(2)?,
+    };
+    date.literal(" ")?;
+    let time = date.time_of_day()?;
+    date.literal(" ")?;
+    let year = date.digits(4)?;
+    date.is_done()?;
+    utc_ms(i32::try_from(year).ok()?, month, day, time)
+}
+
+/// An HTTP date in one of the three shapes RFC 9110 §5.6.7 has recipients read —
+/// IMF-fixdate, RFC 850 and asctime — exactly as written, as Node's
+/// `Common/Utils/RetryAfter.ts` (`parseHttpDate`) reads it: the time it names, in
+/// milliseconds since the epoch, or `None` for any other text. Its day name is not
+/// checked against its date. `now` is what an RFC 850 date's two-digit year is read
+/// against.
+fn parse_http_date(text: &str, now: DateTime<Utc>) -> Option<i64> {
+    imf_fixdate(text)
+        .or_else(|| rfc_850_date(text, now))
+        .or_else(|| asctime_date(text))
+}
+
+/// How many milliseconds a `Retry-After` value asks to wait at `now`, held to
+/// `0..=5s`, or `None` when it is neither delay-seconds (digits and nothing else) nor
+/// an HTTP date, once spaces and tabs around it are left out (Node's
+/// `RetryAfter.parseMs` with `minMs: 0` and `maxMs: WEBHOOK_MAX_RETRY_AFTER_MS`).
+fn retry_after_ms(value: &str, now: DateTime<Utc>) -> Option<u64> {
+    let text = value.trim_matches([' ', '\t']);
+    let wait_ms = if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+        // Digits too many for a number are the ceiling.
+        text.parse::<i64>()
+            .map_or(i64::MAX, |seconds| seconds.saturating_mul(1_000))
+    } else {
+        parse_http_date(text, now)? - now.timestamp_millis()
+    };
+    Some(wait_ms.clamp(0, WEBHOOK_MAX_RETRY_AFTER_MS).unsigned_abs())
 }
 
 /// The wait a `Retry-After` header asks for — delay-seconds or an HTTP date — held
 /// to `0..=5s`, or `None` when there is none to read (`RetryAfter.msFromHeaders`).
 fn read_retry_after(headers: &HeaderMap) -> Option<Duration> {
-    let value = headers
-        .get(http::header::RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim_matches([' ', '\t']);
-    let wait_ms = if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
-        // Digits too many for a number are the ceiling.
-        value
-            .parse::<i64>()
-            .map_or(i64::MAX, |seconds| seconds.saturating_mul(1_000))
-    } else {
-        parse_http_date(value)?.timestamp_millis() - Utc::now().timestamp_millis()
-    };
-    Some(Duration::from_millis(
-        wait_ms.clamp(0, WEBHOOK_MAX_RETRY_AFTER_MS).unsigned_abs(),
-    ))
+    let value = headers.get(http::header::RETRY_AFTER)?.to_str().ok()?;
+    retry_after_ms(value, Utc::now()).map(Duration::from_millis)
 }
 
 /// Sends an outgoing webhook as Node's `WebhookService` does: `Content-Type`,
@@ -1562,4 +1707,181 @@ pub async fn send_signed_webhook(
         tokio::time::sleep(retry_after.unwrap_or(backoff)).await;
     }
     Ok(delivery)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// What the dates are read at: 2026-12-12T10:00:00Z.
+    fn now() -> Result<DateTime<Utc>, &'static str> {
+        Utc.with_ymd_and_hms(2026, 12, 12, 10, 0, 0)
+            .single()
+            .ok_or("no such time")
+    }
+
+    fn ms(rfc3339: &str) -> Result<i64, chrono::ParseError> {
+        Ok(DateTime::parse_from_rfc3339(rfc3339)?.timestamp_millis())
+    }
+
+    // The expected values are what Node's RetryAfter.parseHttpDate and
+    // RetryAfter.parseMs (minMs 0, maxMs 5000) return at the same time.
+
+    #[test]
+    fn each_of_the_three_shapes_is_read() -> TestResult {
+        for text in [
+            "Sun, 06 Nov 1994 08:49:37 GMT",
+            "Sunday, 06-Nov-94 08:49:37 GMT",
+            "Sun Nov  6 08:49:37 1994",
+            "Sun Nov 06 08:49:37 1994",
+        ] {
+            assert_eq!(
+                parse_http_date(text, now()?),
+                Some(ms("1994-11-06T08:49:37Z")?),
+                "{text}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_day_name_is_not_checked_against_the_date() -> TestResult {
+        // 6 November 1994 was a Sunday: chrono refused this, Node reads it.
+        assert_eq!(
+            parse_http_date("Mon, 06 Nov 1994 08:49:37 GMT", now()?),
+            Some(ms("1994-11-06T08:49:37Z")?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_leap_second_is_the_next_minutes_first() -> TestResult {
+        assert_eq!(
+            parse_http_date("Thu, 31 Dec 2026 23:59:60 GMT", now()?),
+            Some(ms("2027-01-01T00:00:00Z")?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn forms_node_does_not_read_are_no_date() -> TestResult {
+        for text in [
+            // chrono's RFC 2822 reader took each of these.
+            "06 Nov 1994 08:49:37 GMT",
+            "Sun, 6 Nov 1994 08:49:37 GMT",
+            "Sun, 06 Nov 94 08:49:37 GMT",
+            "Sun, 06 Nov 1994 08:49:37 +0000",
+            "Sun, 06 Nov 1994 08:49:37 UT",
+            "Sun, 06 Nov 1994 08:49:37 UTC",
+            "Sun, 06 Nov 1994 08:49 GMT",
+            "sun, 06 nov 1994 08:49:37 gmt",
+            "Sun,  06 Nov 1994 08:49:37 GMT",
+            "Sun, 06 Nov 1994 08:49:37 GMT (comment)",
+            // An RFC 850 date with a short day name, a long year or a month in capitals.
+            "Sun, 06-Nov-94 08:49:37 GMT",
+            "Sunday, 06-Nov-1994 08:49:37 GMT",
+            "Sunday, 06-NOV-94 08:49:37 GMT",
+            // asctime's day is " 6" or "06" and its year four digits.
+            "Sun Nov 6 08:49:37 1994",
+            "Sun  Nov  6 08:49:37 1994",
+            "Sun Nov  6 08:49:37 94",
+            // Digits are ASCII digits.
+            "Sun, é6 Nov 1994 08:49:37 GMT",
+            "Sun, 0é Nov 1994 08:49:37 GMT",
+            // Days and times there are not are never the ones they roll over to.
+            "Sun, 31 Nov 1994 08:49:37 GMT",
+            "Sun, 00 Nov 1994 08:49:37 GMT",
+            "Sun Nov  0 08:49:37 1994",
+            "Sun, 06 Nov 1994 24:00:00 GMT",
+            "Sun, 06 Nov 1994 08:60:00 GMT",
+            "Sun, 06 Nov 1994 08:49:61 GMT",
+            "",
+        ] {
+            assert_eq!(parse_http_date(text, now()?), None, "{text:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_two_digit_year_is_this_centurys_unless_more_than_fifty_years_ahead() -> TestResult {
+        for (text, expected) in [
+            // chrono's %y read this as 1975 (a Thursday, so the day name agreed): a
+            // date gone by, so no wait at all.
+            ("Thursday, 06-Nov-75 08:49:37 GMT", "2075-11-06T08:49:37Z"),
+            ("Friday, 06-Nov-26 08:49:37 GMT", "2026-11-06T08:49:37Z"),
+            // Fifty years ahead to the second is still ahead; a second more is not.
+            ("Sunday, 12-Dec-76 10:00:00 GMT", "2076-12-12T10:00:00Z"),
+            ("Sunday, 12-Dec-76 10:00:01 GMT", "1976-12-12T10:00:01Z"),
+            ("Sunday, 06-Nov-77 08:49:37 GMT", "1977-11-06T08:49:37Z"),
+            ("Thursday, 29-Feb-96 08:49:37 GMT", "1996-02-29T08:49:37Z"),
+            ("Tuesday, 29-Feb-00 08:49:37 GMT", "2000-02-29T08:49:37Z"),
+        ] {
+            assert_eq!(parse_http_date(text, now()?), Some(ms(expected)?), "{text}");
+        }
+        // 2027 has no 29 February, and the century before is not tried.
+        assert_eq!(
+            parse_http_date("Sunday, 29-Feb-27 08:49:37 GMT", now()?),
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn fifty_years_on_from_a_29_february_is_the_1_march() -> TestResult {
+        let leap_day = Utc
+            .with_ymd_and_hms(2028, 2, 29, 10, 0, 0)
+            .single()
+            .ok_or("no such time")?;
+        assert_eq!(
+            parse_http_date("Tuesday, 01-Mar-78 10:00:00 GMT", leap_day),
+            Some(ms("2078-03-01T10:00:00Z")?)
+        );
+        assert_eq!(
+            parse_http_date("Tuesday, 01-Mar-78 10:00:01 GMT", leap_day),
+            Some(ms("1978-03-01T10:00:01Z")?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn retry_after_is_delay_seconds_or_a_date_held_to_five_seconds() -> TestResult {
+        let now = now()?;
+        for (value, expected) in [
+            ("2", 2_000),
+            (" \t3\t ", 3_000),
+            ("0", 0),
+            ("120", 5_000),
+            ("9999999999999999999999999999999999999999", 5_000),
+            ("Sat, 12 Dec 2026 10:00:02 GMT", 2_000),
+            ("Saturday, 12-Dec-26 10:00:02 GMT", 2_000),
+            ("Sun, 06 Nov 1994 08:49:37 GMT", 0),
+            // 2075, not 1975: the longest wait, not none.
+            ("Thursday, 06-Nov-75 08:49:37 GMT", 5_000),
+        ] {
+            assert_eq!(retry_after_ms(value, now), Some(expected), "{value:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retry_after_that_is_neither_is_none() -> TestResult {
+        for value in [
+            "",
+            " \t ",
+            "1.5",
+            "-5",
+            "+5",
+            "5 seconds",
+            "1e3",
+            "0x10",
+            "120, 120",
+            "soon",
+        ] {
+            assert_eq!(retry_after_ms(value, now()?), None, "{value:?}");
+        }
+        Ok(())
+    }
 }
