@@ -93,7 +93,7 @@ async fn run_script(
     evaluator.cancel_all_timers();
 
     match res {
-        Ok(Ok(js_val)) => Ok(js_val.to_json()),
+        Ok(Ok(js_val)) => js_val.to_json(&host.memory),
         Ok(Err(err)) => Err(err),
         Err(_) => Err(host.overall_timeout()),
     }

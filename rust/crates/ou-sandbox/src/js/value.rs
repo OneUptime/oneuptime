@@ -1,17 +1,19 @@
 //! Runtime value representation and ECMAScript coercions for `ou-sandbox`.
 
 use crate::error::SandboxError;
-use crate::host::MAX_LOG_MESSAGE_CHARACTERS;
+use crate::host::{MemoryTracker, MAX_LOG_MESSAGE_CHARACTERS};
 use crate::js::ast::{Expr, Stmt};
 use crate::js::date;
-use crate::js::heap::{self, Tracked, BINDING_BYTES};
+use crate::js::heap::{self, Tracked, BINDING_BYTES, OBJECT_ENTRY_BYTES};
 use crate::js::json;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use base64::Engine as _;
 use parking_lot::Mutex;
 use serde_json::{Map, Number, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// Bytes a Uint8Array's byte costs as an entry of the JSON object written
+/// for it: the entry, and its key of up to eight digits.
+const BYTE_ENTRY_BYTES: usize = OBJECT_ENTRY_BYTES + 8;
 
 /// Shared mutable lexical environment frame used by closures.
 #[derive(Debug, Default)]
@@ -400,8 +402,6 @@ pub enum NativeHandle {
     /// A date `new Date(...)` made: its time value, milliseconds since 1970
     /// UTC, NaN if the date is invalid.
     Date(f64),
-    /// `Buffer` global namespace.
-    BufferNs,
     /// Built-in global function (e.g., `setTimeout`, `clearTimeout`, `sleep`, `parseInt`, etc.).
     BuiltinFn(Builtin),
     /// Bound method on a native namespace (e.g., `axios.get`, `console.log`, `crypto.createHash`).
@@ -533,7 +533,11 @@ impl JsValue {
             Self::Native(
                 NativeHandle::Axios(_)
                 | NativeHandle::BuiltinFn(_)
-                | NativeHandle::NativeMethod { .. },
+                | NativeHandle::NativeMethod { .. }
+                | NativeHandle::ObjectNs
+                | NativeHandle::ArrayNs
+                | NativeHandle::DateNs
+                | NativeHandle::PromiseNs,
             ) => "function",
             Self::Native(_) => "object",
         }
@@ -582,7 +586,12 @@ impl JsValue {
             Self::Bool(b) => b.to_string(),
             Self::Number(n) => number_to_js_string(*n),
             Self::String(s) => s.to_string(),
-            Self::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
+            // A Uint8Array lists its bytes.
+            Self::Bytes(bytes) => bytes
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
             Self::Array(items) => items
                 .iter()
                 .map(|item| match item {
@@ -603,7 +612,10 @@ impl JsValue {
     /// three UTF-8 bytes each.
     pub fn to_console_string(&self) -> String {
         match self {
-            Self::Array(_) | Self::Object(_) | Self::Native(NativeHandle::Date(_)) => {
+            Self::Array(_)
+            | Self::Object(_)
+            | Self::Bytes(_)
+            | Self::Native(NativeHandle::Date(_)) => {
                 let mut text = String::new();
                 // Cut short, the text is the start of the whole, as the message
                 // keeps it.
@@ -616,27 +628,6 @@ impl JsValue {
                 text
             }
             other => other.to_js_string(),
-        }
-    }
-
-    /// Encodes `Bytes` or UTF-8 string bytes according to `"hex"`, `"base64"`, `"base64url"`, or `"utf8"`.
-    pub fn encode_bytes(bytes: &[u8], encoding: &str) -> Result<String, SandboxError> {
-        match encoding.trim().to_ascii_lowercase().as_str() {
-            "hex" => Ok(hex::encode(bytes)),
-            "base64" => Ok(STANDARD.encode(bytes)),
-            "base64url" => Ok(URL_SAFE_NO_PAD.encode(bytes)),
-            "utf8" | "utf-8" => Ok(String::from_utf8_lossy(bytes).into_owned()),
-            other => Err(SandboxError::RuntimeError(format!(
-                "Unsupported buffer encoding: {other}"
-            ))),
-        }
-    }
-
-    /// Extracts raw bytes for crypto operations.
-    pub fn to_raw_bytes(&self) -> Vec<u8> {
-        match self {
-            Self::Bytes(b) => b.to_vec(),
-            other => other.to_js_string().into_bytes(),
         }
     }
 
@@ -660,6 +651,14 @@ impl JsValue {
             (left, Self::Bool(b)) => left.loose_eq(&Self::Number(if *b { 1.0 } else { 0.0 })),
             (Self::Number(a), Self::String(_)) => *a == other.to_number(),
             (Self::String(_), Self::Number(b)) => self.to_number() == *b,
+            // An object against a number or a string is the primitive it
+            // makes, its string: `valueOf` gives none of these a primitive.
+            (Self::Number(_) | Self::String(_), object) if object.is_object() => {
+                self.loose_eq(&Self::string(object.to_js_string()))
+            }
+            (object, Self::Number(_) | Self::String(_)) if object.is_object() => {
+                Self::string(object.to_js_string()).loose_eq(other)
+            }
             _ => self.strict_eq(other),
         }
     }
@@ -675,23 +674,6 @@ impl JsValue {
                 limit == 0 || map.values().any(|item| item.nesting_exceeds(limit - 1))
             }
             _ => false,
-        }
-    }
-
-    /// Estimates the heap footprint of a value for memory budget accounting.
-    pub fn estimated_bytes(&self) -> usize {
-        match self {
-            Self::Undefined | Self::Null | Self::Bool(_) | Self::Number(_) => 16,
-            Self::String(s) => 24 + s.len(),
-            Self::Bytes(b) => 24 + b.len(),
-            Self::Array(items) => 24 + items.iter().map(Self::estimated_bytes).sum::<usize>(),
-            Self::Object(map) => {
-                48 + map
-                    .iter()
-                    .map(|(k, v)| 24 + k.len() + v.estimated_bytes())
-                    .sum::<usize>()
-            }
-            Self::Function(_) | Self::Native(_) => 64,
         }
     }
 
@@ -727,13 +709,17 @@ impl JsValue {
         }
     }
 
+    /// Whether this value is an object to JavaScript: no primitive.
+    fn is_object(&self) -> bool {
+        !matches!(
+            self,
+            Self::Undefined | Self::Null | Self::Bool(_) | Self::Number(_) | Self::String(_)
+        )
+    }
+
     /// Whether `typeof` this value is `"function"`.
     fn is_function(&self) -> bool {
-        matches!(
-            self,
-            Self::Function(_)
-                | Self::Native(NativeHandle::BuiltinFn(_) | NativeHandle::NativeMethod { .. })
-        )
+        self.type_of() == "function"
     }
 
     /// Whether this value is a function or holds values that may be.
@@ -757,9 +743,12 @@ impl JsValue {
         }
     }
 
-    /// Converts a `JsValue` into a `serde_json::Value` (`None` for `Undefined`/functions).
-    pub fn to_json(&self) -> Option<Value> {
-        match self {
+    /// Converts a `JsValue` into a `serde_json::Value` (`None` for
+    /// `Undefined`/functions). A Uint8Array is an object of its bytes, as
+    /// JSON writes one: an entry for each byte, which must fit in `memory`
+    /// first.
+    pub fn to_json(&self, memory: &MemoryTracker) -> Result<Option<Value>, SandboxError> {
+        Ok(match self {
             // A date is written by its `toJSON`: its ISO string, or null.
             Self::Native(NativeHandle::Date(time)) => {
                 Some(date::iso_string(*time).map_or(Value::Null, Value::String))
@@ -780,22 +769,32 @@ impl JsValue {
                 }
             }
             Self::String(s) => Some(Value::String(s.to_string())),
-            Self::Bytes(b) => Some(Value::String(STANDARD.encode(b.as_slice()))),
-            Self::Array(items) => Some(Value::Array(
-                items
-                    .iter()
-                    .map(|item| item.to_json().unwrap_or(Value::Null))
-                    .collect(),
-            )),
+            Self::Bytes(bytes) => {
+                memory.ensure_room(bytes.len().saturating_mul(BYTE_ENTRY_BYTES))?;
+                Some(Value::Object(
+                    bytes
+                        .iter()
+                        .enumerate()
+                        .map(|(index, byte)| (index.to_string(), Value::from(*byte)))
+                        .collect(),
+                ))
+            }
+            Self::Array(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items.iter() {
+                    out.push(item.to_json(memory)?.unwrap_or(Value::Null));
+                }
+                Some(Value::Array(out))
+            }
             Self::Object(map) => {
                 let mut out = Map::new();
                 for (k, v) in map.iter() {
-                    if let Some(jv) = v.to_json() {
+                    if let Some(jv) = v.to_json(memory)? {
                         out.insert(k.clone(), jv);
                     }
                 }
                 Some(Value::Object(out))
             }
-        }
+        })
     }
 }

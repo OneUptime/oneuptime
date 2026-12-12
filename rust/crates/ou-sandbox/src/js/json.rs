@@ -12,8 +12,6 @@ use crate::js::heap::OBJECT_ENTRY_BYTES;
 use crate::js::value::{
     nesting_too_deep, number_to_js_string, JsValue, NativeHandle, MAX_VALUE_DEPTH,
 };
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
 use std::collections::BTreeMap;
 use std::mem::size_of;
 
@@ -104,8 +102,25 @@ impl Writer<'_> {
             }
             JsValue::Number(_) => self.push("null")?,
             JsValue::String(text) => self.quoted(text)?,
-            // A buffer is written as its base64, as a returned one is.
-            JsValue::Bytes(bytes) => self.quoted(&STANDARD.encode(bytes.as_slice()))?,
+            // A Uint8Array is an object of its bytes, by index.
+            JsValue::Bytes(bytes) => {
+                let outer = self.indent.len();
+                self.indent.push_str(self.gap);
+                for (index, byte) in bytes.iter().enumerate() {
+                    self.push(if index == 0 { "{" } else { "," })?;
+                    self.line_break()?;
+                    self.quoted(&index.to_string())?;
+                    self.push(if self.gap.is_empty() { ":" } else { ": " })?;
+                    self.push(&byte.to_string())?;
+                }
+                self.indent.truncate(outer);
+                if bytes.is_empty() {
+                    self.push("{}")?;
+                } else {
+                    self.line_break()?;
+                    self.push("}")?;
+                }
+            }
             // A date is written by its `toJSON`: its ISO string, or null.
             JsValue::Native(NativeHandle::Date(time)) => match date::iso_string(*time) {
                 Some(iso) => self.quoted(&iso)?,

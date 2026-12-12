@@ -195,8 +195,6 @@ async fn js_language_features_closures_control_flow_and_builtins() {
         const parsedJson = JSON.parse(JSON.stringify({ ok: true, hex: 0x10, sci: 1.5e2 }));
         const objEntries = Object.fromEntries(Object.entries({ k1: "v1" }));
         const objAssigned = Object.assign({ x: 1 }, { y: 2 });
-        const bufHex = Buffer.from("hello", "utf8").toString("hex");
-        const bufRound = Buffer.from(bufHex, "hex").toString("utf8");
         const encodedUri = encodeURIComponent("a b+c/d");
         const decodedUri = decodeURIComponent(encodedUri);
         const dateObj = new Date("2026-01-01T00:00:00Z");
@@ -252,7 +250,6 @@ async fn js_language_features_closures_control_flow_and_builtins() {
             objKeys: Object.keys(objAssigned),
             objVals: Object.values(objAssigned),
             objEntries,
-            bufRound,
             encodedUri,
             decodedUri,
             parseIntHex: parseInt("0xff"),
@@ -304,7 +301,6 @@ async fn js_language_features_closures_control_flow_and_builtins() {
     assert_eq!(res.return_value["hasEight"], json!(true));
     assert_eq!(res.return_value["allPos"], json!(true));
     assert_eq!(res.return_value["eachAcc"], json!(18));
-    assert_eq!(res.return_value["bufRound"], json!("hello"));
     assert_eq!(res.return_value["decodedUri"], json!("a b+c/d"));
     assert_eq!(res.return_value["parseIntHex"], json!(255));
     assert_eq!(res.return_value["typeofMissing"], json!("undefined"));

@@ -511,6 +511,68 @@ async fn an_arraybuffer_response_is_its_bytes() {
     );
 }
 
+/// The data of an `arraybuffer` response is a Uint8Array in VMRunner: its
+/// elements are the bytes, it prints them as a list and writes them out as
+/// an object of index to byte, whatever `toString` is asked for. There is no
+/// `Buffer` to make one of. Every answer is VMRunner's.
+#[tokio::test]
+async fn arraybuffer_data_is_a_uint8array_as_vmrunner_hands_it_over() {
+    let result = run_with(
+        "const r = await axios.get('https://api.example.com/bytes?hex=414243', { responseType: 'arraybuffer' });
+         const e = await axios.get('https://api.example.com/bytes?hex=', { responseType: 'arraybuffer' });
+         const d = r.data;
+         console.log(d);
+         let buffer;
+         try { Buffer.from('a'); } catch (error) { buffer = [error.name, error.message]; }
+         return [typeof d, d.length, d.toString(), d.toString('hex'), JSON.stringify(d), String(d), `${d}`,
+                 Array.from(d), Object.keys(d), Object.values(d), d == '65,66,67', d + '', e.data.length,
+                 String(e.data), JSON.stringify(e.data), d, typeof Buffer, buffer];",
+        Arc::new(Echoing),
+    )
+    .await;
+    assert_eq!(result.script_error, None, "{result:?}");
+    assert_eq!(
+        result.return_value,
+        json!([
+            "object",
+            3,
+            "65,66,67",
+            "65,66,67",
+            "{\"0\":65,\"1\":66,\"2\":67}",
+            "65,66,67",
+            "65,66,67",
+            [65, 66, 67],
+            ["0", "1", "2"],
+            [65, 66, 67],
+            true,
+            "65,66,67",
+            0,
+            "",
+            "{}",
+            { "0": 65, "1": 66, "2": 67 },
+            "undefined",
+            ["ReferenceError", "Buffer is not defined"]
+        ])
+    );
+    assert_eq!(result.log_messages, ["{\"0\":65,\"1\":66,\"2\":67}"]);
+
+    // Indented, as any object is.
+    let result = run_with(
+        "const r = await axios.get('https://api.example.com/bytes?hex=4142', { responseType: 'arraybuffer' });
+         const e = await axios.get('https://api.example.com/bytes?hex=', { responseType: 'arraybuffer' });
+         return [JSON.stringify(r.data, null, 1), JSON.stringify({ d: r.data, e: e.data }, null, '--')];",
+        Arc::new(Echoing),
+    )
+    .await;
+    assert_eq!(
+        result.return_value,
+        json!([
+            "{\n \"0\": 65,\n \"1\": 66\n}",
+            "{\n--\"d\": {\n----\"0\": 65,\n----\"1\": 66\n--},\n--\"e\": {}\n}"
+        ])
+    );
+}
+
 #[tokio::test]
 async fn a_body_that_cannot_be_read_rejects_before_its_status_is_judged() {
     let caught = |config: &str| {

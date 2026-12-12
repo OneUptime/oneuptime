@@ -79,12 +79,12 @@ async fn operators_convert_their_operands_as_javascript_does() {
 async fn spread_goes_over_what_for_of_goes_over() {
     let result = run("const f = (a, b, c) => [a, b, c];
          return [f(...[1, 2], 3), f(...'ab'), Math.max(...[1, 5, 3]), [...'ab'], [...[1, 2], 3],
-                 [...Buffer.from('A')], {...{a: 1}, b: 2}, {...[1, 2]}, {...'ab'}, {...null}, {...5}];")
+                 {...{a: 1}, b: 2}, {...[1, 2]}, {...'ab'}, {...null}, {...5}];")
     .await;
     assert_eq!(result.script_error, None);
     assert_eq!(
         result.return_value,
-        json!([[1, 2, 3], ["a", "b", null], 5, ["a", "b"], [1, 2, 3], [65],
+        json!([[1, 2, 3], ["a", "b", null], 5, ["a", "b"], [1, 2, 3],
                {"a": 1, "b": 2}, {"0": 1, "1": 2}, {"0": "a", "1": "b"}, {}, {}])
     );
     for (code, message) in [

@@ -150,7 +150,6 @@ async fn array_methods_call_back_any_function_and_refuse_the_rest() {
         ("[1].map([])", "object is not a function"),
         ("[].forEach(3)", "number 3 is not a function"),
         ("[1].map(JSON)", "object is not a function"),
-        ("[1].map(Buffer.from('a'))", "object is not a function"),
         ("[1].map(JSON.foo)", "undefined is not a function"),
         (
             "[].reduce((a, b) => a)",

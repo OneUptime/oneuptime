@@ -196,7 +196,6 @@ async fn a_method_nothing_has_is_named_as_v8_names_it() {
         ("Array.foo();", "Array.foo is not a function"),
         ("Promise.foo();", "Promise.foo is not a function"),
         ("Date.foo();", "Date.foo is not a function"),
-        ("Buffer.foo();", "Buffer.foo is not a function"),
         ("console.warn('x');", "console.warn is not a function"),
         ("oneuptime.foo();", "oneuptime.foo is not a function"),
         ("crypto.foo();", "crypto.foo is not a function"),
@@ -211,10 +210,6 @@ async fn a_method_nothing_has_is_named_as_v8_names_it() {
         ("'abc'.foo();", "\"abc\".foo is not a function"),
         ("const s = 'abc'; s.foo();", "s.foo is not a function"),
         ("const a = [1]; a.foo();", "a.foo is not a function"),
-        (
-            "const b = Buffer.from('a'); b.foo();",
-            "b.foo is not a function",
-        ),
         ("const f = JSON.foo; f();", "f is not a function"),
         ("const x = Math; x.foo();", "x.foo is not a function"),
     ] {
