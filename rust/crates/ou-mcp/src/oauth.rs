@@ -1,0 +1,2310 @@
+//! MCP OAuth 2.1 Authorization Server:
+//! - RFC 9728 Protected Resource Metadata & RFC 8414 Authorization Server Metadata
+//! - Mandatory PKCE `S256` (`plain` rejected)
+//! - Dynamic Client Registration (DCR) with fail-closed rate limiting (60/15m -> `503`)
+//! - Client ID Metadata Documents (CIMD) with public-only DNS-pinned SSRF guard + 5m–24h cache
+//! - Single-use authorization codes (`oumcp_ac_`), opaque access (`oumcp_at_`) & refresh (`oumcp_rt_`)
+//!   tokens stored as unkeyed SHA-256 hex digests, CAS refresh rotation + 60s reuse grace window +
+//!   post-grace replay family revocation
+//! - Uncached live access enforcement & 60s signed `McpDelegationToken` (never forwarding raw OAuth tokens)
+
+use async_trait::async_trait;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use http::{HeaderMap, Method, StatusCode};
+use moka::future::Cache as MokaCache;
+use ou_base_api::McpDelegationClaims;
+use ou_cache::CacheBackend;
+use ou_crypto::{sign_hs256_jwt, verify_hs256_jwt};
+use ou_http_kit::{send_pinned_request, AllowlistEntry, RetryConfig, SsrfPolicy};
+use parking_lot::RwLock;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv6Addr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use subtle::ConstantTimeEq;
+use thiserror::Error;
+use url::Url;
+use uuid::Uuid;
+
+// ============================================================================
+// 1. Constants, Token Prefixes & TTLs
+// ============================================================================
+
+/// Namespace prefix shared by every secret issued by the MCP OAuth server.
+pub const MCP_SECRET_NAMESPACE: &str = "oumcp_";
+/// Authorization code prefix (`oumcp_ac_`).
+pub const MCP_AUTH_CODE_PREFIX: &str = "oumcp_ac_";
+/// Access token prefix (`oumcp_at_`).
+pub const MCP_ACCESS_TOKEN_PREFIX: &str = "oumcp_at_";
+/// Refresh token prefix (`oumcp_rt_`).
+pub const MCP_REFRESH_TOKEN_PREFIX: &str = "oumcp_rt_";
+/// Confidential client secret prefix (`oumcp_cs_`).
+pub const MCP_CLIENT_SECRET_PREFIX: &str = "oumcp_cs_";
+
+/// Authorization code TTL (`5 minutes`).
+pub const AUTH_CODE_TTL_SECS: i64 = 5 * 60;
+/// Access token TTL (`1 hour`).
+pub const ACCESS_TOKEN_TTL_SECS: i64 = 60 * 60;
+/// Refresh token sliding TTL (`30 days`).
+pub const REFRESH_TOKEN_TTL_SECS: i64 = 30 * 24 * 60 * 60;
+/// Refresh token reuse grace window (`60 seconds`).
+pub const REFRESH_REUSE_GRACE_SECS: i64 = 60;
+/// Pending consent authorization request TTL (`10 minutes`).
+pub const AUTH_REQUEST_TTL_SECS: i64 = 10 * 60;
+/// Internal `McpDelegationToken` TTL (`60 seconds`).
+pub const DELEGATION_TOKEN_TTL_SECS: i64 = 60;
+/// Expired token retention window (`1 day`, retained to detect post-expiry refresh replay).
+pub const EXPIRED_TOKEN_RETENTION_SECS: i64 = 24 * 60 * 60;
+
+/// Maximum OAuth HTTP request body size (`64 KiB`).
+pub const OAUTH_MAX_BODY_BYTES: usize = 64 * 1024;
+/// Maximum CIMD client_id URL length (`500` chars).
+pub const MAX_CLIENT_ID_URL_LENGTH: usize = 500;
+/// Maximum CIMD document response size (`64 KiB`).
+pub const CIMD_MAX_DOCUMENT_BYTES: usize = 64 * 1024;
+/// CIMD HTTP fetch timeout (`5 seconds`).
+pub const CIMD_FETCH_TIMEOUT_SECS: u64 = 5;
+/// CIMD default cache TTL (`15 minutes`).
+pub const CIMD_DEFAULT_CACHE_TTL_SECS: u64 = 15 * 60;
+/// CIMD minimum cache TTL (`5 minutes`).
+pub const CIMD_MIN_CACHE_TTL_SECS: u64 = 5 * 60;
+/// CIMD maximum cache TTL (`24 hours`).
+pub const CIMD_MAX_CACHE_TTL_SECS: u64 = 24 * 60 * 60;
+/// CIMD negative error cache TTL (`60 seconds`).
+pub const CIMD_FAILURE_CACHE_TTL_SECS: u64 = 60;
+/// CIMD in-memory LRU cache capacity (`1,000` entries).
+pub const CIMD_MAX_CACHE_ENTRIES: u64 = 1_000;
+
+/// RFC 9728 well-known path suffix.
+pub const PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX: &str = "/.well-known/oauth-protected-resource";
+/// RFC 8414 well-known path suffix.
+pub const AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX: &str = "/.well-known/oauth-authorization-server";
+
+// ============================================================================
+// 2. Canonical OAuth Configuration & Discovery Metadata
+// ============================================================================
+
+/// Canonical OAuth 2.1 configuration strictly derived from server settings (NEVER from `Host` header).
+#[derive(Debug, Clone)]
+pub struct McpOAuthConfig {
+    /// Server scheme (`"https"` or `"http"`).
+    pub protocol: String,
+    /// Server canonical host authority (e.g. `"oneuptime.example.com"`).
+    pub host: String,
+    /// When `true` (`DISABLE_MCP_OAUTH=true`), disables MCP OAuth entirely.
+    pub disabled: bool,
+    /// Whether Client ID Metadata Documents (CIMD) are enabled.
+    pub cimd_enabled: bool,
+    /// Secret signing key for 60s HS256 `McpDelegationToken`.
+    pub token_signing_key: String,
+    /// Optional documentation URL advertised in discovery metadata.
+    pub documentation_url: String,
+}
+
+impl McpOAuthConfig {
+    /// Builds canonical OAuth configuration from server scheme, host, and signing key.
+    pub fn new(
+        protocol: impl Into<String>,
+        host: impl Into<String>,
+        token_signing_key: impl Into<String>,
+    ) -> Self {
+        let proto = protocol.into().trim_end_matches("://").to_string();
+        let host_clean = host.into().trim_end_matches('/').to_string();
+        let docs = format!("{proto}://{host_clean}/docs/mcp");
+        Self {
+            protocol: proto,
+            host: host_clean,
+            disabled: false,
+            cimd_enabled: true,
+            token_signing_key: token_signing_key.into(),
+            documentation_url: docs,
+        }
+    }
+
+    /// Canonical issuer AND resource identifier (`"<protocol>://<host>/mcp"`).
+    pub fn issuer(&self) -> String {
+        format!("{}://{}/mcp", self.protocol, self.host)
+    }
+
+    /// Canonical protected resource identifier (identical to `issuer`).
+    pub fn resource(&self) -> String {
+        self.issuer()
+    }
+
+    /// Canonical protected resource metadata URL referenced in `WWW-Authenticate`.
+    pub fn protected_resource_metadata_url(&self) -> String {
+        format!("{}{PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX}", self.issuer())
+    }
+
+    /// Authorization endpoint URL.
+    pub fn authorization_endpoint(&self) -> String {
+        format!("{}/oauth/authorize", self.issuer())
+    }
+
+    /// Token endpoint URL.
+    pub fn token_endpoint(&self) -> String {
+        format!("{}/oauth/token", self.issuer())
+    }
+
+    /// Dynamic Client Registration endpoint URL.
+    pub fn registration_endpoint(&self) -> String {
+        format!("{}/oauth/register", self.issuer())
+    }
+
+    /// Token revocation endpoint URL.
+    pub fn revocation_endpoint(&self) -> String {
+        format!("{}/oauth/revoke", self.issuer())
+    }
+
+    /// Builds RFC 9728 Protected Resource Metadata document.
+    pub fn protected_resource_metadata(&self) -> Value {
+        json!({
+            "resource": self.resource(),
+            "authorization_servers": [self.issuer()],
+            "scopes_supported": ["mcp:read", "mcp:write"],
+            "bearer_methods_supported": ["header"],
+            "resource_name": "OneUptime MCP Server",
+            "resource_documentation": self.documentation_url,
+        })
+    }
+
+    /// Builds RFC 8414 Authorization Server Metadata document.
+    pub fn authorization_server_metadata(&self) -> Value {
+        let mut obj = Map::new();
+        obj.insert("issuer".to_string(), json!(self.issuer()));
+        obj.insert(
+            "authorization_endpoint".to_string(),
+            json!(self.authorization_endpoint()),
+        );
+        obj.insert("token_endpoint".to_string(), json!(self.token_endpoint()));
+        obj.insert(
+            "registration_endpoint".to_string(),
+            json!(self.registration_endpoint()),
+        );
+        obj.insert(
+            "revocation_endpoint".to_string(),
+            json!(self.revocation_endpoint()),
+        );
+        obj.insert(
+            "scopes_supported".to_string(),
+            json!(["mcp:read", "mcp:write", "offline_access"]),
+        );
+        obj.insert("response_types_supported".to_string(), json!(["code"]));
+        obj.insert("response_modes_supported".to_string(), json!(["query"]));
+        obj.insert(
+            "grant_types_supported".to_string(),
+            json!(["authorization_code", "refresh_token"]),
+        );
+        obj.insert(
+            "token_endpoint_auth_methods_supported".to_string(),
+            json!(["none", "client_secret_post", "client_secret_basic"]),
+        );
+        obj.insert(
+            "revocation_endpoint_auth_methods_supported".to_string(),
+            json!(["none", "client_secret_post", "client_secret_basic"]),
+        );
+        obj.insert(
+            "code_challenge_methods_supported".to_string(),
+            json!(["S256"]),
+        );
+        obj.insert(
+            "authorization_response_iss_parameter_supported".to_string(),
+            json!(true),
+        );
+        obj.insert(
+            "service_documentation".to_string(),
+            json!(self.documentation_url),
+        );
+        if self.cimd_enabled {
+            obj.insert(
+                "client_id_metadata_document_supported".to_string(),
+                json!(true),
+            );
+        }
+        Value::Object(obj)
+    }
+}
+
+// ============================================================================
+// 3. Scopes, Secrets, PKCE S256 & Bearer Challenges
+// ============================================================================
+
+/// OAuth 2.1 scopes issued by OneUptime MCP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum McpOAuthScope {
+    /// Read-only access to MCP tools (`mcp:read`).
+    #[serde(rename = "mcp:read")]
+    Read,
+    /// Read and write access (`mcp:write`, implies `mcp:read`).
+    #[serde(rename = "mcp:write")]
+    Write,
+    /// OpenID Connect offline access compatibility scope (`offline_access`).
+    #[serde(rename = "offline_access")]
+    OfflineAccess,
+}
+
+impl McpOAuthScope {
+    /// Wire string representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "mcp:read",
+            Self::Write => "mcp:write",
+            Self::OfflineAccess => "offline_access",
+        }
+    }
+
+    /// Parses a single scope token.
+    pub fn parse(token: &str) -> Option<Self> {
+        match token {
+            "mcp:read" => Some(Self::Read),
+            "mcp:write" => Some(Self::Write),
+            "offline_access" => Some(Self::OfflineAccess),
+            _ => None,
+        }
+    }
+
+    /// Parses a space-delimited scope string into `(canonical_scopes, unknown_tokens)`.
+    pub fn parse_list(raw: &str) -> (Vec<Self>, Vec<String>) {
+        let mut seen = HashSet::new();
+        let mut unknown = Vec::new();
+        for tok in raw.split_whitespace() {
+            if let Some(s) = Self::parse(tok) {
+                seen.insert(s);
+            } else {
+                unknown.push(tok.to_string());
+            }
+        }
+        let mut ordered = Vec::new();
+        for candidate in [Self::Read, Self::Write, Self::OfflineAccess] {
+            if seen.contains(&candidate) {
+                ordered.push(candidate);
+            }
+        }
+        (ordered, unknown)
+    }
+
+    /// Formats scopes in canonical order.
+    pub fn format_list(scopes: &[Self]) -> String {
+        let set: HashSet<Self> = scopes.iter().copied().collect();
+        [Self::Read, Self::Write, Self::OfflineAccess]
+            .into_iter()
+            .filter(|s| set.contains(s))
+            .map(Self::as_str)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Returns `true` if `scopes` authorizes write tools.
+    pub fn grants_write(scopes: &[Self]) -> bool {
+        scopes.contains(&Self::Write)
+    }
+
+    /// Returns `true` if `scopes` authorizes read tools (`mcp:write` implies `mcp:read`).
+    pub fn grants_read(scopes: &[Self]) -> bool {
+        scopes.contains(&Self::Read) || scopes.contains(&Self::Write)
+    }
+}
+
+/// Token kind minted by `McpOAuthSecret`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum McpOAuthTokenType {
+    /// Single-use authorization code (`oumcp_ac_`).
+    AuthorizationCode,
+    /// Short-lived access token (`oumcp_at_`).
+    AccessToken,
+    /// Rotating refresh token (`oumcp_rt_`).
+    RefreshToken,
+}
+
+impl McpOAuthTokenType {
+    /// Returns the exact typed prefix (`oumcp_ac_`, `oumcp_at_`, `oumcp_rt_`).
+    pub const fn prefix(self) -> &'static str {
+        match self {
+            Self::AuthorizationCode => MCP_AUTH_CODE_PREFIX,
+            Self::AccessToken => MCP_ACCESS_TOKEN_PREFIX,
+            Self::RefreshToken => MCP_REFRESH_TOKEN_PREFIX,
+        }
+    }
+}
+
+/// Generates, validates, hashes, and constant-time compares MCP OAuth secrets.
+#[derive(Debug, Default)]
+pub struct McpOAuthSecret;
+
+impl McpOAuthSecret {
+    /// Mints a 256-bit CSPRNG secret (`<prefix><43 base64url chars>`).
+    pub fn mint(token_type: McpOAuthTokenType) -> String {
+        format!("{}{}", token_type.prefix(), Self::random_body())
+    }
+
+    /// Mints a confidential client secret (`oumcp_cs_<43 base64url chars>`).
+    pub fn mint_client_secret() -> String {
+        format!("{MCP_CLIENT_SECRET_PREFIX}{}", Self::random_body())
+    }
+
+    /// Unkeyed SHA-256 lowercase hex digest (64 chars) stored in the database.
+    pub fn hash(secret: &str) -> String {
+        hex::encode(Sha256::digest(secret.as_bytes()))
+    }
+
+    /// Constant-time comparison of two SHA-256 hex digests.
+    pub fn is_hash_equal(a: &str, b: &str) -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+    }
+
+    /// Validates that `secret` has exact prefix + 43 base64url chars for `token_type`.
+    pub fn is_valid_shape(secret: &str, token_type: McpOAuthTokenType) -> bool {
+        secret
+            .strip_prefix(token_type.prefix())
+            .is_some_and(is_43_base64url)
+    }
+
+    /// Validates that `secret` has exact `oumcp_cs_` prefix + 43 base64url chars.
+    pub fn is_valid_client_secret_shape(secret: &str) -> bool {
+        secret
+            .strip_prefix(MCP_CLIENT_SECRET_PREFIX)
+            .is_some_and(is_43_base64url)
+    }
+
+    /// Returns `true` when `value` starts with `oumcp_at_`.
+    pub fn looks_like_access_token(value: &str) -> bool {
+        value.starts_with(MCP_ACCESS_TOKEN_PREFIX)
+    }
+
+    /// Returns `true` when `value` starts with `oumcp_` (any issued MCP secret).
+    pub fn looks_like_issued_secret(value: &str) -> bool {
+        value.starts_with(MCP_SECRET_NAMESPACE)
+    }
+
+    fn random_body() -> String {
+        let mut bytes = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        URL_SAFE_NO_PAD.encode(bytes)
+    }
+}
+
+fn is_43_base64url(s: &str) -> bool {
+    s.len() == 43
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Mandatory PKCE `S256` verifier/challenge checker (RFC 7636; `plain` is strictly refused).
+#[derive(Debug, Default)]
+pub struct Pkce;
+
+impl Pkce {
+    /// Required PKCE method (`"S256"`).
+    pub const METHOD_S256: &'static str = "S256";
+
+    /// Returns `true` iff `challenge` is a 43-char base64url string.
+    pub fn is_valid_code_challenge(challenge: &str) -> bool {
+        is_43_base64url(challenge)
+    }
+
+    /// Returns `true` iff `verifier` is `43..=128` chars from RFC 7636 `[A-Za-z0-9\-._~]`.
+    pub fn is_valid_code_verifier(verifier: &str) -> bool {
+        (43..=128).contains(&verifier.len())
+            && verifier
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+    }
+
+    /// Computes `base64url(SHA-256(verifier))`.
+    pub fn compute_challenge(verifier: &str) -> String {
+        URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+    }
+
+    /// Verifies `verifier` against `challenge` in constant time.
+    pub fn verify(verifier: &str, challenge: &str) -> bool {
+        if !Self::is_valid_code_verifier(verifier) || !Self::is_valid_code_challenge(challenge) {
+            return false;
+        }
+        let actual = Self::compute_challenge(verifier);
+        actual.len() == challenge.len() && bool::from(actual.as_bytes().ct_eq(challenge.as_bytes()))
+    }
+}
+
+/// RFC 6750 / RFC 9728 `WWW-Authenticate` Bearer challenge payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BearerChallenge {
+    /// HTTP status code (`401` or `403`).
+    pub status: StatusCode,
+    /// Full `WWW-Authenticate` header value.
+    pub header_value: String,
+    /// OAuth error code (`invalid_token` or `insufficient_scope`).
+    pub error: &'static str,
+    /// Human-readable error description.
+    pub error_description: String,
+}
+
+impl BearerChallenge {
+    /// Builds a `401 invalid_token` challenge pointing to protected resource metadata.
+    pub fn unauthorized(cfg: &McpOAuthConfig, description: impl Into<String>) -> Self {
+        Self::build(
+            cfg,
+            StatusCode::UNAUTHORIZED,
+            "invalid_token",
+            description.into(),
+        )
+    }
+
+    /// Builds a `403 insufficient_scope` challenge asking for `mcp:read mcp:write`.
+    pub fn insufficient_scope(cfg: &McpOAuthConfig, description: impl Into<String>) -> Self {
+        Self::build(
+            cfg,
+            StatusCode::FORBIDDEN,
+            "insufficient_scope",
+            description.into(),
+        )
+    }
+
+    fn build(
+        cfg: &McpOAuthConfig,
+        status: StatusCode,
+        error: &'static str,
+        description: String,
+    ) -> Self {
+        let quoted_desc: String = description
+            .chars()
+            .map(|c| {
+                let cp = c as u32;
+                if (0x20..=0x7E).contains(&cp) && c != '"' && c != '\\' {
+                    c
+                } else {
+                    '\''
+                }
+            })
+            .collect();
+        let meta = cfg.protected_resource_metadata_url();
+        let header_value = format!(
+            "Bearer error=\"{error}\", resource_metadata=\"{meta}\", scope=\"mcp:read mcp:write\", error_description=\"{quoted_desc}\""
+        );
+        Self {
+            status,
+            header_value,
+            error,
+            error_description: description,
+        }
+    }
+}
+
+// ============================================================================
+// 4. OAuth Errors, Client Auth Methods & Redirect URI Validation
+// ============================================================================
+
+/// OAuth 2.1 error returned by authorization, token, registration, consent, or revocation routes.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[error("{code}: {description}")]
+pub struct OAuthError {
+    /// HTTP status code.
+    pub status: StatusCode,
+    /// OAuth 2.1 error identifier (`invalid_request`, `invalid_client`, `invalid_grant`, etc.).
+    pub code: &'static str,
+    /// Human-readable explanation.
+    pub description: String,
+}
+
+impl OAuthError {
+    /// Creates an `OAuthError`.
+    pub fn new(status: StatusCode, code: &'static str, description: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            description: description.into(),
+        }
+    }
+
+    /// Serializes as RFC 6749 error JSON.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "error": self.code,
+            "error_description": self.description
+        })
+    }
+}
+
+/// Supported OAuth 2.1 token endpoint client authentication methods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClientAuthMethod {
+    /// Public client (PKCE only, no client secret).
+    #[serde(rename = "none")]
+    None,
+    /// Confidential client sending `client_secret` in POST form/JSON body.
+    #[serde(rename = "client_secret_post")]
+    ClientSecretPost,
+    /// Confidential client sending HTTP Basic auth (`Authorization: Basic ...`).
+    #[serde(rename = "client_secret_basic")]
+    ClientSecretBasic,
+}
+
+/// Validates an OAuth redirect URI (`https://` or loopback `http://127.0.0.1` / `[::1]` / `localhost`, no fragment).
+pub fn validate_redirect_uri(uri: &str) -> Result<String, OAuthError> {
+    if uri.is_empty() || uri.len() > 2_048 || uri.contains('#') {
+        return Err(OAuthError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_redirect_uri",
+            "redirect_uri must be a non-empty URI without a fragment",
+        ));
+    }
+    if !uri.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
+        return Err(OAuthError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_redirect_uri",
+            "redirect_uri contains disallowed characters",
+        ));
+    }
+    let parsed = Url::parse(uri).map_err(|_| {
+        OAuthError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_redirect_uri",
+            "redirect_uri is not a valid URL",
+        )
+    })?;
+    let scheme = parsed.scheme();
+    let host = parsed.host_str().unwrap_or("");
+    let is_loopback = matches!(host, "127.0.0.1" | "[::1]" | "::1" | "localhost");
+    match scheme {
+        "https" if !host.is_empty() => Ok(uri.to_string()),
+        "http" if is_loopback => Ok(uri.to_string()),
+        _ => Err(OAuthError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_redirect_uri",
+            "redirect_uri must use https:// (or http:// only for loopback hosts)",
+        )),
+    }
+}
+
+// ============================================================================
+// 5. Client ID Metadata Documents (CIMD) — Strict Public SSRF + Caching
+// ============================================================================
+
+/// Pluggable DNS lookup for CIMD fetching (production uses system DNS; tests can pin mock servers).
+#[async_trait]
+pub trait CimdDnsLookup: Send + Sync + std::fmt::Debug {
+    /// Resolves `host:port` into IP addresses.
+    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, String>;
+}
+
+/// Default production DNS resolver for CIMD fetches.
+#[derive(Debug, Default)]
+pub struct SystemCimdDnsLookup;
+
+#[async_trait]
+impl CimdDnsLookup for SystemCimdDnsLookup {
+    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, String> {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(vec![ip]);
+        }
+        let addrs = tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(addrs.map(|sa| sa.ip()).collect())
+    }
+}
+
+/// Resolved OAuth client metadata (from DCR or CIMD).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisteredOAuthClient {
+    /// Unique client identifier (UUID/DCR ID or `https://...` CIMD URL).
+    pub client_id: String,
+    /// Human-readable client display name.
+    pub client_name: String,
+    /// Allowed redirect URIs.
+    pub redirect_uris: Vec<String>,
+    /// Token endpoint auth method.
+    pub token_endpoint_auth_method: ClientAuthMethod,
+    /// Unkeyed SHA-256 hex digest of `oumcp_cs_*` client secret for confidential clients.
+    #[serde(skip_serializing)]
+    pub client_secret_hash: Option<String>,
+    /// True if resolved dynamically from a CIMD URL.
+    pub is_cimd: bool,
+}
+
+#[derive(Debug, Clone)]
+struct CimdCacheEntry {
+    result: Result<RegisteredOAuthClient, OAuthError>,
+    expires_at: Instant,
+}
+
+/// Fetches, validates, and caches Client ID Metadata Documents with strict public-only SSRF enforcement.
+pub struct CimdResolver {
+    cache: MokaCache<String, CimdCacheEntry>,
+    dns: Arc<dyn CimdDnsLookup>,
+    test_allowlist: Vec<AllowlistEntry>,
+    allow_http_for_tests: bool,
+}
+
+impl std::fmt::Debug for CimdResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CimdResolver")
+            .field("entry_count", &self.cache.entry_count())
+            .finish()
+    }
+}
+
+impl Default for CimdResolver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CimdResolver {
+    /// Builds a production `CimdResolver` (strictly `https://`, strictly public-only, 1,000-entry LRU).
+    pub fn new() -> Self {
+        Self {
+            cache: MokaCache::builder()
+                .max_capacity(CIMD_MAX_CACHE_ENTRIES)
+                .build(),
+            dns: Arc::new(SystemCimdDnsLookup),
+            test_allowlist: Vec::new(),
+            allow_http_for_tests: false,
+        }
+    }
+
+    /// Configures a custom DNS resolver and SSRF allowlist (intended for local mock server tests).
+    pub fn with_test_transport(
+        mut self,
+        dns: Arc<dyn CimdDnsLookup>,
+        allowlist: Vec<AllowlistEntry>,
+        allow_http: bool,
+    ) -> Self {
+        self.dns = dns;
+        self.test_allowlist = allowlist;
+        self.allow_http_for_tests = allow_http;
+        self
+    }
+
+    /// Checks whether `client_id` is a valid Client ID Metadata Document URL (`https://`, non-root
+    /// path, no userinfo/fragment/dot-segments including `%2e`, `<= 500` printable ASCII chars).
+    pub fn is_metadata_document_url(client_id: &str) -> bool {
+        if !client_id.starts_with("https://")
+            || client_id.len() > MAX_CLIENT_ID_URL_LENGTH
+            || client_id.contains('#')
+            || !client_id.bytes().all(|b| (0x21..=0x7E).contains(&b))
+        {
+            return false;
+        }
+        let Ok(parsed) = Url::parse(client_id) else {
+            return false;
+        };
+        if parsed.scheme() != "https"
+            || parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return false;
+        }
+        let path = parsed.path();
+        if path.is_empty() || path == "/" {
+            return false;
+        }
+        // Inspect raw path segments BEFORE URL parser normalization so `/./` and `/../` (or `%2e`) are rejected.
+        let after_scheme = &client_id["https://".len()..];
+        let without_query = after_scheme.split('?').next().unwrap_or(after_scheme);
+        let segments = without_query.split('/').skip(1);
+        for seg in segments {
+            let decoded = seg.to_ascii_lowercase().replace("%2e", ".");
+            if decoded == "." || decoded == ".." {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Fetches (or returns cached) CIMD client metadata for `client_id`.
+    pub async fn resolve(&self, client_id: &str) -> Result<RegisteredOAuthClient, OAuthError> {
+        if let Some(cached) = self.cache.get(client_id).await {
+            if Instant::now() < cached.expires_at {
+                return cached.result;
+            }
+            self.cache.invalidate(client_id).await;
+        }
+
+        let is_valid_url = Self::is_metadata_document_url(client_id)
+            || (self.allow_http_for_tests
+                && client_id.starts_with("http://")
+                && client_id.len() <= MAX_CLIENT_ID_URL_LENGTH);
+        if !is_valid_url {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_client_metadata",
+                "client_id is not a valid HTTPS Client ID Metadata Document URL",
+            ));
+        }
+
+        let (result, ttl_secs) = self.fetch_and_validate(client_id).await;
+        self.cache
+            .insert(
+                client_id.to_string(),
+                CimdCacheEntry {
+                    result: result.clone(),
+                    expires_at: Instant::now() + Duration::from_secs(ttl_secs),
+                },
+            )
+            .await;
+        result
+    }
+
+    async fn fetch_and_validate(
+        &self,
+        client_id: &str,
+    ) -> (Result<RegisteredOAuthClient, OAuthError>, u64) {
+        let Ok(parsed) = Url::parse(client_id) else {
+            return (
+                Err(OAuthError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_client_metadata",
+                    "malformed client_id URL",
+                )),
+                CIMD_FAILURE_CACHE_TTL_SECS,
+            );
+        };
+        let host = parsed
+            .host_str()
+            .unwrap_or("")
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        let port = parsed.port_or_known_default().unwrap_or(443);
+
+        let policy = SsrfPolicy {
+            allowed_protocols: if self.allow_http_for_tests {
+                vec!["https".to_string(), "http".to_string()]
+            } else {
+                vec!["https".to_string()]
+            },
+            allow_private_networks: false, // STRICTLY public-only on EVERY install
+            allowlist: self.test_allowlist.clone(),
+            opaque_errors: true,
+        };
+
+        let ips = match self.dns.resolve(host, port).await {
+            Ok(ips) => ips,
+            Err(_) => {
+                return (
+                    Err(OAuthError::new(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_client_metadata",
+                        "Could not resolve Client ID Metadata Document host.",
+                    )),
+                    CIMD_FAILURE_CACHE_TTL_SECS,
+                );
+            }
+        };
+
+        let retry = RetryConfig {
+            max_attempts: 1,
+            base_delay: Duration::from_millis(50),
+            max_delay: Duration::from_millis(50),
+            request_timeout: Duration::from_secs(CIMD_FETCH_TIMEOUT_SECS),
+            max_response_bytes: CIMD_MAX_DOCUMENT_BYTES,
+        };
+
+        let resp = match send_pinned_request(
+            &policy,
+            &retry,
+            Method::GET,
+            client_id,
+            ips,
+            HeaderMap::new(),
+            None,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                return (
+                    Err(OAuthError::new(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_client_metadata",
+                        format!("Failed to fetch Client ID Metadata Document: {e}"),
+                    )),
+                    CIMD_FAILURE_CACHE_TTL_SECS,
+                );
+            }
+        };
+
+        if !resp.status.is_success() {
+            return (
+                Err(OAuthError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_client_metadata",
+                    format!(
+                        "Client ID Metadata Document endpoint returned HTTP {}",
+                        resp.status.as_u16()
+                    ),
+                )),
+                CIMD_FAILURE_CACHE_TTL_SECS,
+            );
+        }
+
+        let doc: Value = match serde_json::from_slice(&resp.body) {
+            Ok(v) => v,
+            Err(_) => {
+                return (
+                    Err(OAuthError::new(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_client_metadata",
+                        "Client ID Metadata Document is not valid JSON",
+                    )),
+                    CIMD_FAILURE_CACHE_TTL_SECS,
+                );
+            }
+        };
+
+        let doc_client_id = doc.get("client_id").and_then(Value::as_str).unwrap_or("");
+        if doc_client_id != client_id {
+            return (
+                Err(OAuthError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_client_metadata",
+                    "Document client_id does not match fetched URL",
+                )),
+                CIMD_FAILURE_CACHE_TTL_SECS,
+            );
+        }
+
+        let auth_method = doc
+            .get("token_endpoint_auth_method")
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        if auth_method != "none" {
+            return (
+                Err(OAuthError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_client_metadata",
+                    "CIMD clients must use token_endpoint_auth_method='none'",
+                )),
+                CIMD_FAILURE_CACHE_TTL_SECS,
+            );
+        }
+
+        let raw_redirects = doc
+            .get("redirect_uris")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut redirect_uris = Vec::new();
+        for item in raw_redirects {
+            let Some(u) = item.as_str() else {
+                continue;
+            };
+            match validate_redirect_uri(u) {
+                Ok(valid) => redirect_uris.push(valid),
+                Err(e) => return (Err(e), CIMD_FAILURE_CACHE_TTL_SECS),
+            }
+        }
+        if redirect_uris.is_empty() {
+            return (
+                Err(OAuthError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_client_metadata",
+                    "Client ID Metadata Document must include at least one valid redirect_uri",
+                )),
+                CIMD_FAILURE_CACHE_TTL_SECS,
+            );
+        }
+
+        let client_name = doc
+            .get("client_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(host)
+            .to_string();
+
+        let ttl = parse_cache_control_max_age(&resp.headers)
+            .unwrap_or(CIMD_DEFAULT_CACHE_TTL_SECS)
+            .clamp(CIMD_MIN_CACHE_TTL_SECS, CIMD_MAX_CACHE_TTL_SECS);
+
+        (
+            Ok(RegisteredOAuthClient {
+                client_id: client_id.to_string(),
+                client_name,
+                redirect_uris,
+                token_endpoint_auth_method: ClientAuthMethod::None,
+                client_secret_hash: None,
+                is_cimd: true,
+            }),
+            ttl,
+        )
+    }
+}
+
+fn parse_cache_control_max_age(headers: &HeaderMap) -> Option<u64> {
+    let raw = headers.get(http::header::CACHE_CONTROL)?.to_str().ok()?;
+    for part in raw.split(',') {
+        let trimmed = part.trim().to_ascii_lowercase();
+        if let Some(secs) = trimmed.strip_prefix("max-age=") {
+            if let Ok(n) = secs.trim().parse::<u64>() {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+// ============================================================================
+// 6. Rate Limiter (15m Fixed Window, IPv4 & IPv6 /64 Bucketing, Fail-Closed DCR)
+// ============================================================================
+
+/// Rate-limit bucket types matching `McpOAuthRateLimit.ts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum McpRateLimitBucket {
+    /// `/mcp/oauth/authorize`: 300 / 15m (fail-open).
+    Authorize,
+    /// `/mcp/oauth/token`: 1200 / 15m (fail-open).
+    Token,
+    /// `/mcp/oauth/register` (DCR): 60 / 15m (**fail-closed** -> `503` if cache down).
+    Register,
+    /// `/mcp/oauth/revoke`: 600 / 15m (fail-open).
+    Revoke,
+    /// `/mcp/oauth/consent/*`: 600 / 15m (fail-open).
+    Consent,
+    /// `/mcp` JSON-RPC requests per IP: 3000 / 15m (fail-open).
+    McpRequestIp,
+    /// `/mcp` JSON-RPC requests per SHA-256(credential): 1500 / 15m (fail-open).
+    McpRequestCredential,
+}
+
+impl McpRateLimitBucket {
+    /// Maximum allowed requests per 15-minute fixed window.
+    pub const fn max_requests(self) -> u64 {
+        match self {
+            Self::Authorize => 300,
+            Self::Token => 1_200,
+            Self::Register => 60,
+            Self::Revoke | Self::Consent => 600,
+            Self::McpRequestIp => 3_000,
+            Self::McpRequestCredential => 1_500,
+        }
+    }
+
+    /// True if cache errors must reject requests with `503 Service Unavailable`.
+    pub const fn is_fail_closed(self) -> bool {
+        matches!(self, Self::Register)
+    }
+
+    const fn key_prefix(self) -> &'static str {
+        match self {
+            Self::Authorize => "mcp:rl:auth",
+            Self::Token => "mcp:rl:token",
+            Self::Register => "mcp:rl:dcr",
+            Self::Revoke => "mcp:rl:revoke",
+            Self::Consent => "mcp:rl:consent",
+            Self::McpRequestIp => "mcp:rl:req:ip",
+            Self::McpRequestCredential => "mcp:rl:req:cred",
+        }
+    }
+}
+
+/// Normalizes a client IP into its rate-limit bucket key (IPv4 exact; IPv6 masked to `/64`).
+pub fn ip_rate_limit_key(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            let masked = Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0);
+            format!("{masked}/64")
+        }
+    }
+}
+
+/// 15-minute fixed-window rate limiter backed by `ou-cache::CacheBackend`.
+pub struct McpRateLimiter {
+    cache: Arc<dyn CacheBackend>,
+    window_secs: u64,
+    overrides: RwLock<HashMap<McpRateLimitBucket, u64>>,
+}
+
+impl std::fmt::Debug for McpRateLimiter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpRateLimiter")
+            .field("window_secs", &self.window_secs)
+            .finish()
+    }
+}
+
+impl McpRateLimiter {
+    /// Creates a 15-minute fixed-window limiter backed by `cache`.
+    pub fn new(cache: Arc<dyn CacheBackend>) -> Self {
+        Self {
+            cache,
+            window_secs: 15 * 60,
+            overrides: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// Overrides the limit for `bucket` (for env tuning or testing).
+    pub fn set_limit_override(&self, bucket: McpRateLimitBucket, limit: u64) {
+        self.overrides.write().insert(bucket, limit);
+    }
+
+    /// Consumes 1 unit from `(bucket, subject)`. Returns `429` on limit exceeded, or `503` if
+    /// `bucket.is_fail_closed()` and the cache backend errors.
+    pub async fn check(
+        &self,
+        bucket: McpRateLimitBucket,
+        subject: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), OAuthError> {
+        let limit = self
+            .overrides
+            .read()
+            .get(&bucket)
+            .copied()
+            .unwrap_or_else(|| bucket.max_requests());
+        let win_id = u64::try_from(now.timestamp().max(0)).unwrap_or(0) / self.window_secs;
+        let cache_key = format!("{}:{win_id}:{subject}", bucket.key_prefix());
+
+        let current = match self.cache.get(&cache_key).await {
+            Ok(Some(raw)) => raw.parse::<u64>().unwrap_or(0),
+            Ok(None) => 0,
+            Err(_) if bucket.is_fail_closed() => {
+                return Err(OAuthError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "temporarily_unavailable",
+                    "Rate limit store unavailable; registration temporarily disabled.",
+                ));
+            }
+            Err(_) => return Ok(()),
+        };
+
+        if current >= limit {
+            return Err(OAuthError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limit_exceeded",
+                "Too many requests. Try again later.",
+            ));
+        }
+
+        let next = current.saturating_add(1);
+        if self
+            .cache
+            .set(
+                &cache_key,
+                next.to_string(),
+                Duration::from_secs(self.window_secs),
+            )
+            .await
+            .is_err()
+            && bucket.is_fail_closed()
+        {
+            return Err(OAuthError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                "Rate limit store unavailable; registration temporarily disabled.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+// ============================================================================
+// 7. Live Uncached Access Verification & 60s Signed McpDelegationToken
+// ============================================================================
+
+/// Live user/project standing checked uncached on EVERY OAuth MCP tool invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveUserAccess {
+    /// User UUID.
+    pub user_id: String,
+    /// User email (embedded in 60s delegation token).
+    pub user_email: String,
+    /// User display name (embedded in 60s delegation token).
+    pub user_name: String,
+    /// True if user is active and unblocked.
+    pub user_active: bool,
+    /// True if user is a member of `project_id`.
+    pub is_project_member: bool,
+    /// True if project exists and is unblocked.
+    pub project_active: bool,
+    /// True if one of user's teams holds `AuthorizeMcpClient`.
+    pub has_authorize_mcp_permission: bool,
+    /// True if project SSO freshness requirement is satisfied.
+    pub sso_fresh: bool,
+    /// User's project permissions for downstream RBAC checks.
+    pub permissions: Vec<String>,
+}
+
+/// Uncached live access oracle consulted on every OAuth tool call.
+#[async_trait]
+pub trait LiveAccessChecker: Send + Sync + std::fmt::Debug {
+    /// Loads live user, membership, project, `AuthorizeMcpClient`, and SSO freshness status.
+    async fn check_live_access(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Option<LiveUserAccess>, String>;
+}
+
+/// In-memory `LiveAccessChecker` for deterministic unit and integration testing.
+#[derive(Debug, Default)]
+pub struct InMemoryLiveAccessChecker {
+    records: RwLock<HashMap<(String, String), LiveUserAccess>>,
+}
+
+impl InMemoryLiveAccessChecker {
+    /// Creates an empty live access store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Upserts live access standing for `(user_id, project_id)`.
+    pub fn upsert(&self, project_id: impl Into<String>, access: LiveUserAccess) {
+        let key = (access.user_id.clone(), project_id.into());
+        self.records.write().insert(key, access);
+    }
+}
+
+#[async_trait]
+impl LiveAccessChecker for InMemoryLiveAccessChecker {
+    async fn check_live_access(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Option<LiveUserAccess>, String> {
+        Ok(self
+            .records
+            .read()
+            .get(&(user_id.to_string(), project_id.to_string()))
+            .cloned())
+    }
+}
+
+/// Signed 60-second internal delegation JWT forwarded to backend APIs instead of raw `oumcp_at_`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpDelegationTokenPayload {
+    /// Grant UUID.
+    pub grant_id: String,
+    /// OAuth client ID.
+    pub client_id: String,
+    /// Human-readable OAuth client name.
+    pub client_name: String,
+    /// Acting user UUID.
+    pub user_id: String,
+    /// Acting user email.
+    pub user_email: String,
+    /// Acting user display name.
+    pub user_name: String,
+    /// Pinned project UUID.
+    pub project_id: String,
+    /// Whether write operations are permitted.
+    pub can_write: bool,
+    /// Issued-at Unix timestamp (seconds).
+    pub iat: i64,
+    /// Expiration Unix timestamp (seconds; `iat + 60`).
+    pub exp: i64,
+}
+
+impl McpDelegationTokenPayload {
+    /// Converts into `ou-base-api::McpDelegationClaims`.
+    pub fn to_base_api_claims(&self) -> McpDelegationClaims {
+        McpDelegationClaims {
+            grant_id: self.grant_id.clone(),
+            client_id: self.client_id.clone(),
+            client_name: self.client_name.clone(),
+            user_id: self.user_id.clone(),
+            project_id: self.project_id.clone(),
+            can_write: self.can_write,
+        }
+    }
+}
+
+/// Authenticated OAuth principal returned after live uncached access checks succeed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthenticatedOAuthPrincipal {
+    /// Grant UUID.
+    pub grant_id: String,
+    /// Client ID.
+    pub client_id: String,
+    /// Client display name.
+    pub client_name: String,
+    /// Acting user ID.
+    pub user_id: String,
+    /// Acting user email.
+    pub user_email: String,
+    /// Acting user name.
+    pub user_name: String,
+    /// Pinned project ID.
+    pub project_id: String,
+    /// Scopes granted to this token.
+    pub scopes: Vec<McpOAuthScope>,
+    /// True iff `mcp:write` is granted.
+    pub can_write: bool,
+    /// Live permissions held by the user in `project_id`.
+    pub permissions: Vec<String>,
+    /// Fresh 60-second HS256-signed delegation token (never the raw `oumcp_at_` access token!).
+    pub delegation_token: String,
+}
+
+// ============================================================================
+// 8. Core OAuth 2.1 Server Engine (DCR, Authorize, Consent, Token, Revoke)
+// ============================================================================
+
+/// Pending authorization request awaiting user consent (`10m` TTL).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAuthRequest {
+    /// Authorization request UUID.
+    pub request_id: String,
+    /// Client ID.
+    pub client_id: String,
+    /// Resolved client name.
+    pub client_name: String,
+    /// Validated redirect URI.
+    pub redirect_uri: String,
+    /// Requested scopes.
+    pub scopes: Vec<McpOAuthScope>,
+    /// PKCE S256 challenge.
+    pub code_challenge: String,
+    /// Optional client opaque `state`.
+    pub state: Option<String>,
+    /// Resource URI (canonical issuer).
+    pub resource: String,
+    /// Expiration timestamp.
+    pub expires_at: DateTime<Utc>,
+    /// True once approved or denied.
+    pub settled: bool,
+}
+
+#[derive(Debug, Clone)]
+struct OAuthGrant {
+    grant_id: String,
+    client_id: String,
+    client_name: String,
+    user_id: String,
+    project_id: String,
+    scopes: Vec<McpOAuthScope>,
+    resource: String,
+    revoked: bool,
+}
+
+#[derive(Debug, Clone)]
+struct StoredToken {
+    token_type: McpOAuthTokenType,
+    grant_id: String,
+    client_id: String,
+    redirect_uri: Option<String>,
+    code_challenge: Option<String>,
+    expires_at: DateTime<Utc>,
+    /// Set atomically on single-use consumption (auth codes and rotated refresh tokens).
+    consumed_at: Option<DateTime<Utc>>,
+    revoked: bool,
+}
+
+/// Request payload for `POST /mcp/oauth/register` (DCR).
+#[derive(Debug, Clone, Deserialize)]
+pub struct RegisterClientRequest {
+    /// Client display name.
+    pub client_name: String,
+    /// Allowed redirect URIs.
+    pub redirect_uris: Vec<String>,
+    /// Token endpoint authentication method (default `"none"`).
+    #[serde(default)]
+    pub token_endpoint_auth_method: Option<ClientAuthMethod>,
+}
+
+/// Response returned by `POST /mcp/oauth/register`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisterClientResponse {
+    /// Issued client ID.
+    pub client_id: String,
+    /// Client display name.
+    pub client_name: String,
+    /// Registered redirect URIs.
+    pub redirect_uris: Vec<String>,
+    /// Client auth method.
+    pub token_endpoint_auth_method: ClientAuthMethod,
+    /// Plaintext `oumcp_cs_*` client secret (returned ONCE for confidential clients).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+}
+
+/// Parameters for `GET|POST /mcp/oauth/authorize`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AuthorizeParams {
+    /// Must be `"code"`.
+    pub response_type: String,
+    /// Registered or CIMD client ID.
+    pub client_id: String,
+    /// Redirect URI matching the client's registered list.
+    pub redirect_uri: String,
+    /// Mandatory PKCE S256 code challenge.
+    pub code_challenge: String,
+    /// Mandatory `"S256"` (`"plain"` rejected).
+    pub code_challenge_method: String,
+    /// Requested space-delimited scopes (default `"mcp:read"`).
+    #[serde(default)]
+    pub scope: Option<String>,
+    /// Optional client CSRF `state`.
+    #[serde(default)]
+    pub state: Option<String>,
+    /// Optional RFC 8707 `resource` (must match canonical issuer when provided).
+    #[serde(default)]
+    pub resource: Option<String>,
+}
+
+/// Parameters for `POST /mcp/oauth/token`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TokenEndpointParams {
+    /// `"authorization_code"` or `"refresh_token"`.
+    pub grant_type: String,
+    /// Authorization code (`oumcp_ac_*`).
+    #[serde(default)]
+    pub code: Option<String>,
+    /// Must match the authorization request's `redirect_uri`.
+    #[serde(default)]
+    pub redirect_uri: Option<String>,
+    /// PKCE code verifier.
+    #[serde(default)]
+    pub code_verifier: Option<String>,
+    /// Refresh token (`oumcp_rt_*`).
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    /// Client ID (may also arrive via HTTP Basic auth).
+    #[serde(default)]
+    pub client_id: Option<String>,
+    /// Client secret (may also arrive via HTTP Basic auth).
+    #[serde(default)]
+    pub client_secret: Option<String>,
+    /// Optional RFC 8707 resource check.
+    #[serde(default)]
+    pub resource: Option<String>,
+}
+
+/// Response returned by `POST /mcp/oauth/token`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TokenEndpointResponse {
+    /// Opaque access token (`oumcp_at_*`).
+    pub access_token: String,
+    /// Always `"Bearer"`.
+    pub token_type: String,
+    /// Access token lifetime in seconds (`3600`).
+    pub expires_in: i64,
+    /// Rotating refresh token (`oumcp_rt_*`).
+    pub refresh_token: String,
+    /// Canonical space-delimited granted scopes.
+    pub scope: String,
+}
+
+#[derive(Debug, Default)]
+struct OAuthStore {
+    clients: HashMap<String, RegisteredOAuthClient>,
+    auth_requests: HashMap<String, PendingAuthRequest>,
+    grants: HashMap<String, OAuthGrant>,
+    /// Keyed strictly by unkeyed SHA-256 hex digest of the token.
+    tokens_by_hash: HashMap<String, StoredToken>,
+}
+
+/// Complete MCP OAuth 2.1 authorization engine.
+pub struct McpOAuthServer {
+    /// Canonical server OAuth config.
+    pub config: McpOAuthConfig,
+    /// Client ID Metadata Document resolver with SSRF guard & cache.
+    pub cimd: Arc<CimdResolver>,
+    /// Live uncached user/project/team/SSO access oracle.
+    pub live_access: Arc<dyn LiveAccessChecker>,
+    /// Fixed-window rate limiter.
+    pub rate_limiter: Arc<McpRateLimiter>,
+    store: RwLock<OAuthStore>,
+}
+
+impl std::fmt::Debug for McpOAuthServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpOAuthServer")
+            .field("issuer", &self.config.issuer())
+            .field("disabled", &self.config.disabled)
+            .finish()
+    }
+}
+
+impl McpOAuthServer {
+    /// Creates an `McpOAuthServer`.
+    pub fn new(
+        config: McpOAuthConfig,
+        cimd: Arc<CimdResolver>,
+        live_access: Arc<dyn LiveAccessChecker>,
+        rate_limiter: Arc<McpRateLimiter>,
+    ) -> Self {
+        Self {
+            config,
+            cimd,
+            live_access,
+            rate_limiter,
+            store: RwLock::new(OAuthStore::default()),
+        }
+    }
+
+    fn ensure_enabled(&self) -> Result<(), OAuthError> {
+        if self.config.disabled {
+            return Err(OAuthError::new(
+                StatusCode::NOT_FOUND,
+                "oauth_disabled",
+                "MCP OAuth is disabled on this server.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Dynamic Client Registration (`POST /mcp/oauth/register`).
+    pub fn register_client(
+        &self,
+        req: RegisterClientRequest,
+    ) -> Result<RegisterClientResponse, OAuthError> {
+        self.ensure_enabled()?;
+        let name = req.client_name.trim();
+        if name.is_empty() || name.len() > 200 {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_client_metadata",
+                "client_name must be 1..=200 characters",
+            ));
+        }
+        if req.redirect_uris.is_empty() || req.redirect_uris.len() > 20 {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_redirect_uri",
+                "1..=20 redirect_uris are required",
+            ));
+        }
+        let mut validated = Vec::with_capacity(req.redirect_uris.len());
+        for uri in &req.redirect_uris {
+            validated.push(validate_redirect_uri(uri)?);
+        }
+        let auth_method = req
+            .token_endpoint_auth_method
+            .unwrap_or(ClientAuthMethod::None);
+        let client_id = format!("ou_client_{}", Uuid::new_v4().simple());
+        let (plain_secret, secret_hash) = match auth_method {
+            ClientAuthMethod::None => (None, None),
+            ClientAuthMethod::ClientSecretPost | ClientAuthMethod::ClientSecretBasic => {
+                let s = McpOAuthSecret::mint_client_secret();
+                let h = McpOAuthSecret::hash(&s);
+                (Some(s), Some(h))
+            }
+        };
+
+        let record = RegisteredOAuthClient {
+            client_id: client_id.clone(),
+            client_name: name.to_string(),
+            redirect_uris: validated.clone(),
+            token_endpoint_auth_method: auth_method,
+            client_secret_hash: secret_hash,
+            is_cimd: false,
+        };
+        self.store.write().clients.insert(client_id.clone(), record);
+
+        Ok(RegisterClientResponse {
+            client_id,
+            client_name: name.to_string(),
+            redirect_uris: validated,
+            token_endpoint_auth_method: auth_method,
+            client_secret: plain_secret,
+        })
+    }
+
+    /// Resolves a client from local DCR store or via SSRF-guarded CIMD fetch.
+    pub async fn resolve_client(
+        &self,
+        client_id: &str,
+    ) -> Result<RegisteredOAuthClient, OAuthError> {
+        if let Some(existing) = self.store.read().clients.get(client_id).cloned() {
+            return Ok(existing);
+        }
+        if self.config.cimd_enabled
+            && (CimdResolver::is_metadata_document_url(client_id)
+                || (self.cimd.allow_http_for_tests && client_id.starts_with("http://")))
+        {
+            return self.cimd.resolve(client_id).await;
+        }
+        Err(OAuthError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_client",
+            "Unknown client_id",
+        ))
+    }
+
+    /// Starts an OAuth 2.1 PKCE S256 authorization request (creates a 10-minute consent record).
+    pub async fn start_authorization(
+        &self,
+        params: AuthorizeParams,
+        now: DateTime<Utc>,
+    ) -> Result<PendingAuthRequest, OAuthError> {
+        self.ensure_enabled()?;
+        if params.response_type != "code" {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "unsupported_response_type",
+                "response_type must be 'code'",
+            ));
+        }
+        if params.code_challenge_method != Pkce::METHOD_S256 {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "PKCE code_challenge_method must be 'S256' ('plain' is not allowed)",
+            ));
+        }
+        if !Pkce::is_valid_code_challenge(&params.code_challenge) {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "Invalid PKCE S256 code_challenge",
+            ));
+        }
+
+        let canonical_resource = self.config.resource();
+        if let Some(ref res) = params.resource {
+            if res.trim() != canonical_resource {
+                return Err(OAuthError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_target",
+                    "resource parameter does not match this MCP server",
+                ));
+            }
+        }
+
+        let client = self.resolve_client(&params.client_id).await?;
+        if !client
+            .redirect_uris
+            .iter()
+            .any(|u| u == &params.redirect_uri)
+        {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_redirect_uri",
+                "redirect_uri is not registered for this client",
+            ));
+        }
+
+        let scope_str = params.scope.as_deref().unwrap_or("mcp:read");
+        let (mut scopes, unknown) = McpOAuthScope::parse_list(scope_str);
+        if !unknown.is_empty() {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_scope",
+                format!("Unsupported scope(s): {}", unknown.join(", ")),
+            ));
+        }
+        if scopes.is_empty() {
+            scopes.push(McpOAuthScope::Read);
+        }
+
+        let req = PendingAuthRequest {
+            request_id: Uuid::new_v4().to_string(),
+            client_id: client.client_id,
+            client_name: client.client_name,
+            redirect_uri: params.redirect_uri,
+            scopes,
+            code_challenge: params.code_challenge,
+            state: params.state,
+            resource: canonical_resource,
+            expires_at: now + ChronoDuration::seconds(AUTH_REQUEST_TTL_SECS),
+            settled: false,
+        };
+        self.store
+            .write()
+            .auth_requests
+            .insert(req.request_id.clone(), req.clone());
+        Ok(req)
+    }
+
+    /// Reads pending consent request details (`POST /mcp/oauth/consent/details`).
+    pub fn consent_details(
+        &self,
+        request_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<PendingAuthRequest, OAuthError> {
+        self.ensure_enabled()?;
+        let guard = self.store.read();
+        let req = guard.auth_requests.get(request_id).ok_or_else(|| {
+            OAuthError::new(
+                StatusCode::NOT_FOUND,
+                "invalid_request",
+                "Authorization request not found",
+            )
+        })?;
+        if req.settled || now >= req.expires_at {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "Authorization request has expired or was already handled",
+            ));
+        }
+        Ok(req.clone())
+    }
+
+    /// Approves consent (`POST /mcp/oauth/consent/approve`), minting a 5-minute single-use `oumcp_ac_*` code.
+    pub async fn approve_consent(
+        &self,
+        request_id: &str,
+        user_id: &str,
+        project_id: &str,
+        approved_scopes: Option<Vec<McpOAuthScope>>,
+        now: DateTime<Utc>,
+    ) -> Result<(String, String), OAuthError> {
+        self.ensure_enabled()?;
+        // Verify live user/project/AuthorizeMcpClient standing before granting consent
+        let access = self
+            .live_access
+            .check_live_access(user_id, project_id)
+            .await
+            .map_err(|e| OAuthError::new(StatusCode::INTERNAL_SERVER_ERROR, "server_error", e))?
+            .ok_or_else(|| {
+                OAuthError::new(
+                    StatusCode::FORBIDDEN,
+                    "access_denied",
+                    "User does not have access to this project",
+                )
+            })?;
+        if !access.user_active
+            || !access.project_active
+            || !access.is_project_member
+            || !access.has_authorize_mcp_permission
+            || !access.sso_fresh
+        {
+            return Err(OAuthError::new(
+                StatusCode::FORBIDDEN,
+                "access_denied",
+                "User is not authorized to approve MCP clients for this project",
+            ));
+        }
+
+        let mut guard = self.store.write();
+        let req = guard.auth_requests.get_mut(request_id).ok_or_else(|| {
+            OAuthError::new(
+                StatusCode::NOT_FOUND,
+                "invalid_request",
+                "Authorization request not found",
+            )
+        })?;
+        if req.settled || now >= req.expires_at {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "Authorization request expired or already settled",
+            ));
+        }
+        req.settled = true;
+
+        // Narrow scopes if user deselected write on the consent screen
+        let final_scopes = match approved_scopes {
+            Some(chosen) if !chosen.is_empty() => chosen
+                .into_iter()
+                .filter(|s| req.scopes.contains(s) || *s == McpOAuthScope::Read)
+                .collect(),
+            _ => req.scopes.clone(),
+        };
+
+        let grant_id = Uuid::new_v4().to_string();
+        let grant = OAuthGrant {
+            grant_id: grant_id.clone(),
+            client_id: req.client_id.clone(),
+            client_name: req.client_name.clone(),
+            user_id: user_id.to_string(),
+            project_id: project_id.to_string(),
+            scopes: final_scopes,
+            resource: req.resource.clone(),
+            revoked: false,
+        };
+        let redirect_uri = req.redirect_uri.clone();
+        let state_param = req.state.clone();
+        let challenge = req.code_challenge.clone();
+        let client_id = req.client_id.clone();
+
+        let code = McpOAuthSecret::mint(McpOAuthTokenType::AuthorizationCode);
+        let code_hash = McpOAuthSecret::hash(&code);
+        guard.grants.insert(grant_id.clone(), grant);
+        guard.tokens_by_hash.insert(
+            code_hash,
+            StoredToken {
+                token_type: McpOAuthTokenType::AuthorizationCode,
+                grant_id,
+                client_id,
+                redirect_uri: Some(redirect_uri.clone()),
+                code_challenge: Some(challenge),
+                expires_at: now + ChronoDuration::seconds(AUTH_CODE_TTL_SECS),
+                consumed_at: None,
+                revoked: false,
+            },
+        );
+
+        let redirect_url = build_oauth_redirect(
+            &redirect_uri,
+            &[
+                ("code", code.as_str()),
+                ("iss", self.config.issuer().as_str()),
+            ],
+            state_param.as_deref(),
+        );
+        Ok((code, redirect_url))
+    }
+
+    /// Denies consent (`POST /mcp/oauth/consent/deny`), returning the `access_denied` redirect URL.
+    pub fn deny_consent(&self, request_id: &str, now: DateTime<Utc>) -> Result<String, OAuthError> {
+        self.ensure_enabled()?;
+        let mut guard = self.store.write();
+        let req = guard.auth_requests.get_mut(request_id).ok_or_else(|| {
+            OAuthError::new(
+                StatusCode::NOT_FOUND,
+                "invalid_request",
+                "Authorization request not found",
+            )
+        })?;
+        if req.settled || now >= req.expires_at {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "Authorization request expired or already settled",
+            ));
+        }
+        req.settled = true;
+        Ok(build_oauth_redirect(
+            &req.redirect_uri,
+            &[
+                ("error", "access_denied"),
+                ("iss", self.config.issuer().as_str()),
+            ],
+            req.state.as_deref(),
+        ))
+    }
+
+    /// Token Endpoint (`POST /mcp/oauth/token`): exchanges `authorization_code` or rotates `refresh_token`.
+    pub async fn exchange_token(
+        &self,
+        params: TokenEndpointParams,
+        basic_auth: Option<(&str, &str)>,
+        now: DateTime<Utc>,
+    ) -> Result<TokenEndpointResponse, OAuthError> {
+        self.ensure_enabled()?;
+        let (client_id, client_secret) = resolve_client_credentials(&params, basic_auth)?;
+        let client = self.resolve_client(&client_id).await?;
+        verify_client_authentication(&client, client_secret.as_deref(), basic_auth.is_some())?;
+
+        if let Some(ref res) = params.resource {
+            if res.trim() != self.config.resource() {
+                return Err(OAuthError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_target",
+                    "resource parameter does not match this server",
+                ));
+            }
+        }
+
+        match params.grant_type.as_str() {
+            "authorization_code" => self.exchange_auth_code(&client, &params, now),
+            "refresh_token" => self.exchange_refresh_token(&client, &params, now),
+            _ => Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "unsupported_grant_type",
+                "Supported grant_type values are authorization_code and refresh_token",
+            )),
+        }
+    }
+
+    fn exchange_auth_code(
+        &self,
+        client: &RegisteredOAuthClient,
+        params: &TokenEndpointParams,
+        now: DateTime<Utc>,
+    ) -> Result<TokenEndpointResponse, OAuthError> {
+        let code = params.code.as_deref().unwrap_or("");
+        if !McpOAuthSecret::is_valid_shape(code, McpOAuthTokenType::AuthorizationCode) {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Invalid authorization code",
+            ));
+        }
+        let verifier = params.code_verifier.as_deref().unwrap_or("");
+        let redirect_uri = params.redirect_uri.as_deref().unwrap_or("");
+        let code_hash = McpOAuthSecret::hash(code);
+
+        let mut guard = self.store.write();
+        let Some(stored) = guard.tokens_by_hash.get_mut(&code_hash) else {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Authorization code not found",
+            ));
+        };
+        let grant_id = stored.grant_id.clone();
+
+        // Single-use CAS: reusing a consumed code revokes the grant family immediately!
+        if stored.consumed_at.is_some() {
+            revoke_grant_family_locked(&mut guard, &grant_id);
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Authorization code was already used; grant revoked",
+            ));
+        }
+        if stored.revoked || now >= stored.expires_at || stored.client_id != client.client_id {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Authorization code is expired, revoked, or bound to another client",
+            ));
+        }
+        if stored.redirect_uri.as_deref() != Some(redirect_uri) {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "redirect_uri mismatch",
+            ));
+        }
+        let challenge = stored.code_challenge.as_deref().unwrap_or("");
+        if !Pkce::verify(verifier, challenge) {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "PKCE S256 verification failed",
+            ));
+        }
+        // Mark consumed atomically
+        stored.consumed_at = Some(now);
+
+        let Some(grant) = guard.grants.get(&grant_id).cloned() else {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Associated grant not found",
+            ));
+        };
+        if grant.revoked {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Grant has been revoked",
+            ));
+        }
+
+        Ok(issue_token_pair_locked(&mut guard, &grant, now))
+    }
+
+    fn exchange_refresh_token(
+        &self,
+        client: &RegisteredOAuthClient,
+        params: &TokenEndpointParams,
+        now: DateTime<Utc>,
+    ) -> Result<TokenEndpointResponse, OAuthError> {
+        let rt = params.refresh_token.as_deref().unwrap_or("");
+        if !McpOAuthSecret::is_valid_shape(rt, McpOAuthTokenType::RefreshToken) {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Invalid refresh token",
+            ));
+        }
+        let rt_hash = McpOAuthSecret::hash(rt);
+        let mut guard = self.store.write();
+        let Some(stored) = guard.tokens_by_hash.get_mut(&rt_hash) else {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Refresh token not found",
+            ));
+        };
+        let grant_id = stored.grant_id.clone();
+
+        if stored.client_id != client.client_id {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Refresh token does not belong to this client",
+            ));
+        }
+
+        // Single-use rotation + 60s reuse grace window + replay family revocation!
+        if let Some(consumed_at) = stored.consumed_at {
+            let elapsed = now.signed_duration_since(consumed_at).num_seconds();
+            if elapsed > REFRESH_REUSE_GRACE_SECS {
+                revoke_grant_family_locked(&mut guard, &grant_id);
+                return Err(OAuthError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_grant",
+                    "Refresh token replay detected outside 60s grace window; entire grant family revoked",
+                ));
+            }
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Refresh token was already rotated within the 60s grace window",
+            ));
+        }
+
+        if stored.revoked {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Refresh token has been revoked",
+            ));
+        }
+
+        if now >= stored.expires_at {
+            // Retain expired token up to 1d so replay detection still sees it.
+            let since_expiry = now.signed_duration_since(stored.expires_at).num_seconds();
+            if since_expiry > EXPIRED_TOKEN_RETENTION_SECS {
+                guard.tokens_by_hash.remove(&rt_hash);
+            }
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Refresh token has expired",
+            ));
+        }
+
+        // Atomic CAS consume
+        stored.consumed_at = Some(now);
+
+        let Some(grant) = guard.grants.get(&grant_id).cloned() else {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Associated grant not found",
+            ));
+        };
+        if grant.revoked {
+            return Err(OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "Grant has been revoked",
+            ));
+        }
+
+        Ok(issue_token_pair_locked(&mut guard, &grant, now))
+    }
+
+    /// Revokes an access token or refresh token and its entire grant family (RFC 7009).
+    pub fn revoke_token(&self, token: &str) -> Result<(), OAuthError> {
+        self.ensure_enabled()?;
+        if token.trim().is_empty() {
+            return Ok(());
+        }
+        let hash = McpOAuthSecret::hash(token.trim());
+        let mut guard = self.store.write();
+        if let Some(grant_id) = guard.tokens_by_hash.get(&hash).map(|t| t.grant_id.clone()) {
+            revoke_grant_family_locked(&mut guard, &grant_id);
+        }
+        Ok(())
+    }
+
+    /// Authenticates a Bearer `oumcp_at_*` access token with uncached live checks and mints a
+    /// fresh 60s HS256-signed `McpDelegationToken` (never forwarding the raw OAuth token).
+    pub async fn authenticate_access_token(
+        &self,
+        raw_token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<AuthenticatedOAuthPrincipal, BearerChallenge> {
+        if self.config.disabled {
+            return Err(BearerChallenge::unauthorized(
+                &self.config,
+                "MCP OAuth is disabled on this server.",
+            ));
+        }
+        if !McpOAuthSecret::is_valid_shape(raw_token, McpOAuthTokenType::AccessToken) {
+            return Err(BearerChallenge::unauthorized(
+                &self.config,
+                "The access token is invalid, expired or has been revoked.",
+            ));
+        }
+
+        let token_hash = McpOAuthSecret::hash(raw_token);
+        let grant = {
+            let guard = self.store.read();
+            let Some(stored) = guard.tokens_by_hash.get(&token_hash) else {
+                return Err(BearerChallenge::unauthorized(
+                    &self.config,
+                    "The access token is invalid, expired or has been revoked.",
+                ));
+            };
+            if stored.token_type != McpOAuthTokenType::AccessToken
+                || stored.revoked
+                || now >= stored.expires_at
+            {
+                return Err(BearerChallenge::unauthorized(
+                    &self.config,
+                    "The access token is invalid, expired or has been revoked.",
+                ));
+            }
+            let Some(grant) = guard.grants.get(&stored.grant_id).cloned() else {
+                return Err(BearerChallenge::unauthorized(
+                    &self.config,
+                    "The access token is invalid, expired or has been revoked.",
+                ));
+            };
+            if grant.revoked || grant.resource != self.config.resource() {
+                return Err(BearerChallenge::unauthorized(
+                    &self.config,
+                    "The access token is invalid, expired or has been revoked.",
+                ));
+            }
+            grant
+        };
+
+        // Uncached live access check on EVERY tool invocation
+        let live = self
+            .live_access
+            .check_live_access(&grant.user_id, &grant.project_id)
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| {
+                BearerChallenge::unauthorized(
+                    &self.config,
+                    "You are no longer a member of the project this MCP client is connected to.",
+                )
+            })?;
+
+        if !live.user_active
+            || !live.project_active
+            || !live.is_project_member
+            || !live.has_authorize_mcp_permission
+            || !live.sso_fresh
+        {
+            return Err(BearerChallenge::unauthorized(
+                &self.config,
+                "Access to this project is no longer active or SSO re-authentication is required.",
+            ));
+        }
+
+        let can_write = McpOAuthScope::grants_write(&grant.scopes);
+        let iat = now.timestamp();
+        let delegation_payload = McpDelegationTokenPayload {
+            grant_id: grant.grant_id.clone(),
+            client_id: grant.client_id.clone(),
+            client_name: grant.client_name.clone(),
+            user_id: live.user_id.clone(),
+            user_email: live.user_email.clone(),
+            user_name: live.user_name.clone(),
+            project_id: grant.project_id.clone(),
+            can_write,
+            iat,
+            exp: iat + DELEGATION_TOKEN_TTL_SECS,
+        };
+        let delegation_token = sign_hs256_jwt(&delegation_payload, &self.config.token_signing_key)
+            .map_err(|_| {
+                BearerChallenge::unauthorized(&self.config, "Could not mint delegation token.")
+            })?;
+
+        Ok(AuthenticatedOAuthPrincipal {
+            grant_id: grant.grant_id,
+            client_id: grant.client_id,
+            client_name: grant.client_name,
+            user_id: live.user_id,
+            user_email: live.user_email,
+            user_name: live.user_name,
+            project_id: grant.project_id,
+            scopes: grant.scopes,
+            can_write,
+            permissions: live.permissions,
+            delegation_token,
+        })
+    }
+
+    /// Verifies a 60-second `McpDelegationToken` minted by this server.
+    pub fn verify_delegation_token(
+        &self,
+        raw_jwt: &str,
+        now: DateTime<Utc>,
+    ) -> Result<McpDelegationTokenPayload, OAuthError> {
+        let payload: McpDelegationTokenPayload =
+            verify_hs256_jwt(raw_jwt, &self.config.token_signing_key).map_err(|_| {
+                OAuthError::new(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_token",
+                    "Invalid MCP delegation token signature",
+                )
+            })?;
+        if now.timestamp() >= payload.exp {
+            return Err(OAuthError::new(
+                StatusCode::UNAUTHORIZED,
+                "invalid_token",
+                "MCP delegation token has expired",
+            ));
+        }
+        Ok(payload)
+    }
+}
+
+fn issue_token_pair_locked(
+    store: &mut OAuthStore,
+    grant: &OAuthGrant,
+    now: DateTime<Utc>,
+) -> TokenEndpointResponse {
+    let at = McpOAuthSecret::mint(McpOAuthTokenType::AccessToken);
+    let rt = McpOAuthSecret::mint(McpOAuthTokenType::RefreshToken);
+    let at_hash = McpOAuthSecret::hash(&at);
+    let rt_hash = McpOAuthSecret::hash(&rt);
+
+    store.tokens_by_hash.insert(
+        at_hash,
+        StoredToken {
+            token_type: McpOAuthTokenType::AccessToken,
+            grant_id: grant.grant_id.clone(),
+            client_id: grant.client_id.clone(),
+            redirect_uri: None,
+            code_challenge: None,
+            expires_at: now + ChronoDuration::seconds(ACCESS_TOKEN_TTL_SECS),
+            consumed_at: None,
+            revoked: false,
+        },
+    );
+    store.tokens_by_hash.insert(
+        rt_hash,
+        StoredToken {
+            token_type: McpOAuthTokenType::RefreshToken,
+            grant_id: grant.grant_id.clone(),
+            client_id: grant.client_id.clone(),
+            redirect_uri: None,
+            code_challenge: None,
+            expires_at: now + ChronoDuration::seconds(REFRESH_TOKEN_TTL_SECS),
+            consumed_at: None,
+            revoked: false,
+        },
+    );
+
+    TokenEndpointResponse {
+        access_token: at,
+        token_type: "Bearer".to_string(),
+        expires_in: ACCESS_TOKEN_TTL_SECS,
+        refresh_token: rt,
+        scope: McpOAuthScope::format_list(&grant.scopes),
+    }
+}
+
+fn revoke_grant_family_locked(store: &mut OAuthStore, grant_id: &str) {
+    if let Some(grant) = store.grants.get_mut(grant_id) {
+        grant.revoked = true;
+    }
+    for tok in store.tokens_by_hash.values_mut() {
+        if tok.grant_id == grant_id {
+            tok.revoked = true;
+        }
+    }
+}
+
+/// Parses an HTTP `Authorization: Basic <base64>` header into `(client_id, client_secret)`.
+pub fn parse_basic_client_auth(headers: &HeaderMap) -> Option<(String, String)> {
+    let raw = headers.get(http::header::AUTHORIZATION)?.to_str().ok()?;
+    let b64 = raw.strip_prefix("Basic ")?.trim();
+    let decoded = STANDARD.decode(b64).ok()?;
+    let text = String::from_utf8(decoded).ok()?;
+    let (id, secret) = text.split_once(':')?;
+    let id_dec = percent_encoding::percent_decode_str(id)
+        .decode_utf8()
+        .ok()?
+        .into_owned();
+    let sec_dec = percent_encoding::percent_decode_str(secret)
+        .decode_utf8()
+        .ok()?
+        .into_owned();
+    Some((id_dec, sec_dec))
+}
+
+fn resolve_client_credentials(
+    params: &TokenEndpointParams,
+    basic_auth: Option<(&str, &str)>,
+) -> Result<(String, Option<String>), OAuthError> {
+    if let Some((bid, bsec)) = basic_auth {
+        if let Some(ref pid) = params.client_id {
+            if pid != bid {
+                return Err(OAuthError::new(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_client",
+                    "Mismatched client_id between Basic header and request body",
+                ));
+            }
+        }
+        return Ok((bid.to_string(), Some(bsec.to_string())));
+    }
+    let cid = params
+        .client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            OAuthError::new(
+                StatusCode::UNAUTHORIZED,
+                "invalid_client",
+                "client_id is required",
+            )
+        })?;
+    Ok((cid.to_string(), params.client_secret.clone()))
+}
+
+fn verify_client_authentication(
+    client: &RegisteredOAuthClient,
+    presented_secret: Option<&str>,
+    used_basic: bool,
+) -> Result<(), OAuthError> {
+    match client.token_endpoint_auth_method {
+        ClientAuthMethod::None => Ok(()),
+        ClientAuthMethod::ClientSecretBasic => {
+            if !used_basic {
+                return Err(OAuthError::new(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_client",
+                    "Client requires HTTP Basic authentication",
+                ));
+            }
+            verify_stored_client_secret(client, presented_secret)
+        }
+        ClientAuthMethod::ClientSecretPost => {
+            if used_basic {
+                return Err(OAuthError::new(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_client",
+                    "Client requires client_secret_post authentication",
+                ));
+            }
+            verify_stored_client_secret(client, presented_secret)
+        }
+    }
+}
+
+fn verify_stored_client_secret(
+    client: &RegisteredOAuthClient,
+    presented: Option<&str>,
+) -> Result<(), OAuthError> {
+    let secret = presented.unwrap_or("");
+    let expected_hash = client.client_secret_hash.as_deref().unwrap_or("");
+    if !McpOAuthSecret::is_valid_client_secret_shape(secret)
+        || !McpOAuthSecret::is_hash_equal(&McpOAuthSecret::hash(secret), expected_hash)
+    {
+        return Err(OAuthError::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid_client",
+            "Invalid client_secret",
+        ));
+    }
+    Ok(())
+}
+
+fn build_oauth_redirect(base: &str, params: &[(&str, &str)], state: Option<&str>) -> String {
+    let mut url = match Url::parse(base) {
+        Ok(u) => u,
+        Err(_) => return base.to_string(),
+    };
+    {
+        let mut qp = url.query_pairs_mut();
+        for &(k, v) in params {
+            qp.append_pair(k, v);
+        }
+        if let Some(st) = state {
+            qp.append_pair("state", st);
+        }
+    }
+    url.to_string()
+}

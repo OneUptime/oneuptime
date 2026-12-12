@@ -1,0 +1,791 @@
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use chrono::Utc;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use http_body_util::BodyExt as _;
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_mcp::*;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::sync::Arc;
+use tower::ServiceExt as _;
+
+async fn mint_oauth_token(
+    state: &McpState,
+    user_id: &str,
+    project_id: &str,
+    scope: &str,
+) -> Result<TokenEndpointResponse, Box<dyn std::error::Error>> {
+    let now = Utc::now();
+    let reg = state.oauth.register_client(RegisterClientRequest {
+        client_name: "Test MCP Client".to_string(),
+        redirect_uris: vec!["http://127.0.0.1:9000/cb".to_string()],
+        token_endpoint_auth_method: Some(ClientAuthMethod::None),
+    })?;
+    let verifier = "v".repeat(50);
+    let challenge = Pkce::compute_challenge(&verifier);
+    let req = state
+        .oauth
+        .start_authorization(
+            AuthorizeParams {
+                response_type: "code".to_string(),
+                client_id: reg.client_id.clone(),
+                redirect_uri: "http://127.0.0.1:9000/cb".to_string(),
+                code_challenge: challenge,
+                code_challenge_method: "S256".to_string(),
+                scope: Some(scope.to_string()),
+                state: None,
+                resource: Some(state.oauth.config.resource()),
+            },
+            now,
+        )
+        .await?;
+    let (code, _) = state
+        .oauth
+        .approve_consent(&req.request_id, user_id, project_id, None, now)
+        .await?;
+    let tokens = state
+        .oauth
+        .exchange_token(
+            TokenEndpointParams {
+                grant_type: "authorization_code".to_string(),
+                code: Some(code),
+                redirect_uri: Some("http://127.0.0.1:9000/cb".to_string()),
+                code_verifier: Some(verifier),
+                refresh_token: None,
+                client_id: Some(reg.client_id),
+                client_secret: None,
+                resource: None,
+            },
+            None,
+            now,
+        )
+        .await?;
+    Ok(tokens)
+}
+
+fn build_test_mcp_state(
+    policy: WritePolicy,
+) -> (
+    Arc<McpState>,
+    Arc<InMemoryMcpBackend>,
+    Arc<InMemoryApiKeyVerifier>,
+) {
+    let cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "test-signing-key");
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
+    let rl = Arc::new(McpRateLimiter::new(cache));
+    let live = Arc::new(InMemoryLiveAccessChecker::new());
+    live.upsert(
+        "proj-1",
+        LiveUserAccess {
+            user_id: "user-1".to_string(),
+            user_email: "alice@example.com".to_string(),
+            user_name: "Alice".to_string(),
+            user_active: true,
+            is_project_member: true,
+            project_active: true,
+            has_authorize_mcp_permission: true,
+            sso_fresh: true,
+            permissions: vec!["ProjectOwner".to_string()],
+        },
+    );
+    let oauth = Arc::new(McpOAuthServer::new(
+        cfg,
+        Arc::new(CimdResolver::new()),
+        live,
+        rl,
+    ));
+    let backend = Arc::new(InMemoryMcpBackend::new());
+    let api_keys = Arc::new(InMemoryApiKeyVerifier::new());
+    api_keys.insert(
+        "ro-api-key-1",
+        ApiKeyIdentity {
+            project_id: Some("proj-1".to_string()),
+            key_name: "RO Key".to_string(),
+            permissions: BTreeSet::from(["ProjectMember".to_string()]),
+            can_write: false,
+            is_master_admin: false,
+        },
+    );
+    api_keys.insert(
+        "rw-api-key-1",
+        ApiKeyIdentity {
+            project_id: Some("proj-1".to_string()),
+            key_name: "RW Key".to_string(),
+            permissions: BTreeSet::from(["ProjectOwner".to_string()]),
+            can_write: true,
+            is_master_admin: false,
+        },
+    );
+    let state = Arc::new(McpState::with_components(
+        Arc::new(McpCatalog::build_from_schema_ir()),
+        oauth,
+        policy,
+        backend.clone(),
+        api_keys.clone(),
+    ));
+    (state, backend, api_keys)
+}
+
+#[tokio::test]
+async fn mcp_transport_negotiation_gzip_zip_bomb_and_stateless_http(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (state, _, _) = build_test_mcp_state(WritePolicy::default());
+    let app = build_router(Arc::clone(&state));
+
+    // 1. GET /mcp discovery vs 405 when SSE requested
+    let get_json = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/mcp")
+                .header(header::ACCEPT, "application/json")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(get_json.status(), StatusCode::OK);
+    let get_sse = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/mcp")
+                .header(header::ACCEPT, "text/event-stream")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(get_sse.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    // 2. Accept 406 & Content-Type 415 vs text/plain relabeled as JSON
+    let bad_accept = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header(header::ACCEPT, "text/html")
+                .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))?,
+        )
+        .await?;
+    assert_eq!(bad_accept.status(), StatusCode::NOT_ACCEPTABLE);
+
+    let bad_ct = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header(header::CONTENT_TYPE, "application/xml")
+                .body(Body::from("<xml/>"))?,
+        )
+        .await?;
+    assert_eq!(bad_ct.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    // text/plain (Python aiohttp / OpenAI scanner compatibility) + newer protocol version downgrade!
+    let text_plain = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .header(HEADER_MCP_PROTOCOL_VERSION, "2026-07-28, 2025-06-18")
+                .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))?,
+        )
+        .await?;
+    assert_eq!(text_plain.status(), StatusCode::OK);
+    assert_eq!(
+        text_plain
+            .headers()
+            .get(HEADER_MCP_PROTOCOL_VERSION)
+            .and_then(|v| v.to_str().ok()),
+        Some(LATEST_PROTOCOL_VERSION)
+    );
+
+    // Unsupported older protocol version -> 400 on ping, but DROPPED on initialize!
+    let old_ping = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header(HEADER_MCP_PROTOCOL_VERSION, "2020-01-01")
+                .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))?,
+        )
+        .await?;
+    assert_eq!(old_ping.status(), StatusCode::BAD_REQUEST);
+
+    let init_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header(HEADER_MCP_PROTOCOL_VERSION, "2020-01-01")
+                .header(header::ACCEPT, "text/event-stream")
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28"}}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(init_resp.status(), StatusCode::OK);
+    assert_eq!(
+        init_resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("text/event-stream")
+    );
+    let sid = init_resp
+        .headers()
+        .get(HEADER_MCP_SESSION_ID)
+        .and_then(|v| v.to_str().ok())
+        .ok_or("missing session id")?
+        .to_string();
+    assert!(state.is_session_active(&sid));
+    let init_sse = String::from_utf8(init_resp.into_body().collect().await?.to_bytes().to_vec())?;
+    assert!(init_sse.starts_with("event: message\ndata: "));
+    assert!(init_sse.contains(LATEST_PROTOCOL_VERSION));
+
+    // notifications/initialized -> 202 Accepted
+    let notif = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(notif.status(), StatusCode::ACCEPTED);
+
+    // DELETE /mcp closes tracked session
+    let del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri("/mcp")
+                .header(HEADER_MCP_SESSION_ID, &sid)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(del.status(), StatusCode::OK);
+    assert!(!state.is_session_active(&sid));
+
+    // Gzip decompression works for normal payload and blocks zip-bomb > 1 MiB with 413!
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(br#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#)?;
+    let gz_ok = enc.finish()?;
+    let gz_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header(header::CONTENT_ENCODING, "gzip")
+                .body(Body::from(gz_ok))?,
+        )
+        .await?;
+    assert_eq!(gz_resp.status(), StatusCode::OK);
+
+    let mut bomb_enc = GzEncoder::new(Vec::new(), Compression::best());
+    bomb_enc.write_all(&vec![b'A'; MAX_MCP_BODY_BYTES + 4096])?;
+    let gz_bomb = bomb_enc.finish()?;
+    assert!(gz_bomb.len() < 10_000); // tiny compressed wire body, >1 MiB decompressed
+    let bomb_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header(header::CONTENT_ENCODING, "gzip")
+                .body(Body::from(gz_bomb))?,
+        )
+        .await?;
+    assert_eq!(bomb_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (state, backend, _) = build_test_mcp_state(WritePolicy::default());
+    backend.restrict_column("Incident", "customFields");
+    let app = build_router(Arc::clone(&state));
+
+    let ro_tok = mint_oauth_token(&state, "user-1", "proj-1", "mcp:read").await?;
+    let rw_tok = mint_oauth_token(&state, "user-1", "proj-1", "mcp:read mcp:write").await?;
+
+    // 1. Unauthenticated pass-through for tools/list and public tools
+    let list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list_json: Value =
+        serde_json::from_slice(&list_resp.into_body().collect().await?.to_bytes())?;
+    assert!(
+        list_json["result"]["tools"]
+            .as_array()
+            .ok_or("tools")?
+            .len()
+            <= CORE_TOOLSET_MAX_TOOLS
+    );
+
+    let help_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"oneuptime_help","arguments":{}}}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(help_resp.status(), StatusCode::OK);
+
+    // 2. Protected tool without credential -> 401 + WWW-Authenticate
+    let unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_incidents","arguments":{}}}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    let www = unauth
+        .headers()
+        .get(header::WWW_AUTHENTICATE)
+        .and_then(|v| v.to_str().ok())
+        .ok_or("missing WWW-Authenticate")?;
+    assert!(www.contains(
+        "resource_metadata=\"https://mcp.oneuptime.test/mcp/.well-known/oauth-protected-resource\""
+    ));
+
+    // OAuth secret in wrong header (`x-api-key`) or refresh token in Bearer -> 401
+    let wrong_hdr = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header(HEADER_X_API_KEY, &ro_tok.access_token)
+                .body(Body::from(r#"{"jsonrpc":"2.0","id":4,"method":"ping"}"#))?,
+        )
+        .await?;
+    assert_eq!(wrong_hdr.status(), StatusCode::UNAUTHORIZED);
+
+    let rt_as_bearer = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", ro_tok.refresh_token),
+                )
+                .body(Body::from(r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#))?,
+        )
+        .await?;
+    assert_eq!(rt_as_bearer.status(), StatusCode::UNAUTHORIZED);
+
+    // 3. Read-only OAuth token: read works (with delegation token + audit log), write -> 403 insufficient_scope!
+    let whoami = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header(header::AUTHORIZATION, format!("Bearer {}", ro_tok.access_token))
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"oneuptime_whoami","arguments":{}}}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(whoami.status(), StatusCode::OK);
+    let whoami_json: Value =
+        serde_json::from_slice(&whoami.into_body().collect().await?.to_bytes())?;
+    let txt = whoami_json["result"]["content"][0]["text"]
+        .as_str()
+        .ok_or("text")?;
+    assert!(txt.contains("\"hasDelegationToken\":true") && txt.contains("\"canWrite\":false"));
+
+    let ro_write = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header(header::AUTHORIZATION, format!("Bearer {}", ro_tok.access_token))
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"create_incident","arguments":{"data":{"title":"Outage"}}}}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(ro_write.status(), StatusCode::FORBIDDEN);
+    assert!(ro_write
+        .headers()
+        .get(header::WWW_AUTHENTICATE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|h| h.contains("insufficient_scope")));
+
+    // 4. Read-write OAuth token: full CRUD on Schema-IR Incident + restricted column retry + resources + prompts
+    let created = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header(header::AUTHORIZATION, format!("Bearer {}", rw_tok.access_token))
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"create_incident","arguments":{"data":{"title":"API Down","customFields":{"x":1}}}}}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created_json: Value =
+        serde_json::from_slice(&created.into_body().collect().await?.to_bytes())?;
+    let created_inner: Value = serde_json::from_str(
+        created_json["result"]["content"][0]["text"]
+            .as_str()
+            .ok_or("txt")?,
+    )?;
+    let inc_id = created_inner["_id"].as_str().ok_or("_id")?.to_string();
+
+    // get_incident triggers restricted column strip retry for `customFields`!
+    let got = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header(header::AUTHORIZATION, format!("Bearer {}", rw_tok.access_token))
+                .body(Body::from(
+                    json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"get_incident","arguments":{"id":inc_id}}}).to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(got.status(), StatusCode::OK);
+    let got_json: Value = serde_json::from_slice(&got.into_body().collect().await?.to_bytes())?;
+    let got_text = got_json["result"]["content"][0]["text"]
+        .as_str()
+        .ok_or("got_text")?;
+    assert!(got_text.contains("\"strippedColumns\":[\"customFields\"]"));
+
+    // Batch JSON-RPC: update_incident, count_incidents, delete_incident, resources/list, resources/read, prompts/list, prompts/get, unknown method
+    let batch = json!([
+        {"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"update_incident","arguments":{"id":inc_id,"data":{"title":"API Recovering"}}}},
+        {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"count_incidents","arguments":{}}},
+        {"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"delete_incident","arguments":{"id":inc_id}}},
+        {"jsonrpc":"2.0","id":13,"method":"resources/list"},
+        {"jsonrpc":"2.0","id":14,"method":"resources/read","params":{"uri":"oneuptime://schema/summary"}},
+        {"jsonrpc":"2.0","id":15,"method":"prompts/list"},
+        {"jsonrpc":"2.0","id":16,"method":"prompts/get","params":{"name":"slo_burn_analysis","arguments":{"service":"api"}}},
+        {"jsonrpc":"2.0","id":17,"method":"unknown/method"}
+    ]);
+    let batch_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", rw_tok.access_token),
+                )
+                .body(Body::from(batch.to_string()))?,
+        )
+        .await?;
+    assert_eq!(batch_resp.status(), StatusCode::OK);
+    let batch_arr: Value =
+        serde_json::from_slice(&batch_resp.into_body().collect().await?.to_bytes())?;
+    assert_eq!(batch_arr.as_array().map(Vec::len), Some(8));
+    assert_eq!(
+        batch_arr[7]["error"]["code"],
+        json!(JSONRPC_METHOD_NOT_FOUND)
+    );
+
+    // Verify audit log recorded client metadata
+    let audits = state.audit_entries();
+    assert!(audits.iter().any(|a| a.tool_name == "create_incident"
+        && a.mcp_client_name.as_deref() == Some("Test MCP Client")));
+
+    // 5. Explicit ?toolsets=incidents scopes BOTH tools/list and tools/call; API key pass-through
+    let scoped_miss = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp?toolsets=incidents")
+                .header(HEADER_X_API_KEY, "rw-api-key-1")
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"list_monitors","arguments":{}}}"#,
+                ))?,
+        )
+        .await?;
+    let scoped_val: Value =
+        serde_json::from_slice(&scoped_miss.into_body().collect().await?.to_bytes())?;
+    assert_eq!(scoped_val["result"]["isError"], json!(true));
+
+    // REST endpoints /mcp/tools & /mcp/health
+    assert_eq!(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/mcp/tools?toolsets=ai")
+                    .body(Body::empty())?
+            )
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(Request::builder().uri("/mcp/health").body(Body::empty())?)
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+
+    // 6. Live Closed-Loop SSE Events (/mcp/events with Last-Event-ID replay)
+    let ev1 = state.publish_event("proj-1", "incident.created", json!({"id": "i-1"}));
+    let ev2 = state.publish_event("proj-1", "investigation.completed", json!({"id": "inv-1"}));
+    assert_eq!(ev2.id, ev1.id + 1);
+    let sse_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp/events")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", ro_tok.access_token),
+                )
+                .header("last-event-id", ev1.id.to_string())
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    let sse_text = String::from_utf8(sse_resp.into_body().collect().await?.to_bytes().to_vec())?;
+    assert!(sse_text.contains("investigation.completed") && !sse_text.contains("incident.created"));
+    assert!(sse_text.contains("retry: 5000"));
+
+    // 7. Signed Outbound Webhooks (/mcp/webhooks): SSRF guard, mcp:write enforcement, create/list/delete
+    let wh_ro = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp/webhooks")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", ro_tok.access_token),
+                )
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"url":"https://agent.example.com/hook"}"#))?,
+        )
+        .await?;
+    assert_eq!(wh_ro.status(), StatusCode::FORBIDDEN);
+
+    let wh_ssrf = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp/webhooks")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", rw_tok.access_token),
+                )
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"url":"https://169.254.169.254/hook"}"#))?,
+        )
+        .await?;
+    assert_eq!(wh_ssrf.status(), StatusCode::BAD_REQUEST);
+
+    let wh_create = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp/webhooks")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", rw_tok.access_token),
+                )
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"url":"https://agent.example.com/hook","events":["incident.created"]}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(wh_create.status(), StatusCode::CREATED);
+    let wh_val: Value = serde_json::from_slice(&wh_create.into_body().collect().await?.to_bytes())?;
+    let wh_id = wh_val["webhook"]["id"].as_str().ok_or("wh_id")?.to_string();
+    let wh_secret = wh_val["webhook"]["secret"]
+        .as_str()
+        .ok_or("secret")?
+        .to_string();
+    assert!(McpState::sign_webhook_payload(&wh_secret, b"{}").starts_with("sha256="));
+
+    let wh_list = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp/webhooks")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", ro_tok.access_token),
+                )
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(wh_list.status(), StatusCode::OK);
+    let wh_list_val: Value =
+        serde_json::from_slice(&wh_list.into_body().collect().await?.to_bytes())?;
+    assert!(wh_list_val["webhooks"][0].get("secret").is_none()); // secret masked on list!
+
+    let wh_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/mcp/webhooks/{wh_id}"))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", rw_tok.access_token),
+                )
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(wh_del.status(), StatusCode::OK);
+
+    // 8. End-to-end HTTP OAuth 2.1 routes (/mcp/oauth/{register,authorize,consent/*,token,revoke})
+    let reg_http = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp/oauth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"client_name":"HTTP Client","redirect_uris":["https://app.example.com/cb"]}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(reg_http.status(), StatusCode::CREATED);
+    assert_eq!(
+        reg_http
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    let reg_json: Value =
+        serde_json::from_slice(&reg_http.into_body().collect().await?.to_bytes())?;
+    let cid = reg_json["client_id"].as_str().ok_or("cid")?.to_string();
+
+    let verifier = "z".repeat(48);
+    let challenge = Pkce::compute_challenge(&verifier);
+    let auth_http = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp/oauth/authorize")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "response_type=code&client_id={cid}&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb&code_challenge={challenge}&code_challenge_method=S256&scope=mcp%3Aread"
+                )))?,
+        )
+        .await?;
+    assert_eq!(auth_http.status(), StatusCode::OK);
+    let auth_json: Value =
+        serde_json::from_slice(&auth_http.into_body().collect().await?.to_bytes())?;
+    let req_id = auth_json["authorizationRequest"]["requestId"]
+        .as_str()
+        .ok_or("req_id")?
+        .to_string();
+
+    assert_eq!(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/mcp/oauth/consent/details")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({"requestId": req_id}).to_string()))?,
+            )
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+
+    let approve_http = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp/oauth/consent/approve")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"requestId": req_id, "userId": "user-1", "projectId": "proj-1"})
+                        .to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(approve_http.status(), StatusCode::OK);
+    let approve_json: Value =
+        serde_json::from_slice(&approve_http.into_body().collect().await?.to_bytes())?;
+    let code = approve_json["code"].as_str().ok_or("code")?.to_string();
+
+    let token_http = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp/oauth/token")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "grant_type=authorization_code&code={code}&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb&code_verifier={verifier}&client_id={cid}"
+                )))?,
+        )
+        .await?;
+    assert_eq!(token_http.status(), StatusCode::OK);
+    let tok_json: Value =
+        serde_json::from_slice(&token_http.into_body().collect().await?.to_bytes())?;
+    let access_tok = tok_json["access_token"].as_str().ok_or("at")?.to_string();
+
+    let revoke_http = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp/oauth/revoke")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("token={access_tok}")))?,
+        )
+        .await?;
+    assert_eq!(revoke_http.status(), StatusCode::OK);
+
+    Ok(())
+}

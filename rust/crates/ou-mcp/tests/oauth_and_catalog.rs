@@ -1,0 +1,668 @@
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use axum::routing::get;
+use axum::{Json, Router};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use chrono::{Duration as ChronoDuration, TimeZone, Utc};
+use http_body_util::BodyExt as _;
+use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
+use ou_http_kit::AllowlistEntry;
+use ou_mcp::*;
+use serde_json::{json, Map, Value};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tower::ServiceExt as _;
+
+#[derive(Debug)]
+struct AlwaysFailingCache;
+
+#[async_trait]
+impl CacheBackend for AlwaysFailingCache {
+    async fn get(&self, _key: &str) -> Result<Option<String>, CacheError> {
+        Err(CacheError::Backend("redis offline".to_string()))
+    }
+    async fn set(&self, _key: &str, _value: String, _ttl: Duration) -> Result<(), CacheError> {
+        Err(CacheError::Backend("redis offline".to_string()))
+    }
+    async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+        Err(CacheError::Backend("redis offline".to_string()))
+    }
+}
+
+#[derive(Debug)]
+struct MockCimdDns {
+    ip: IpAddr,
+}
+
+#[async_trait]
+impl CimdDnsLookup for MockCimdDns {
+    async fn resolve(&self, _host: &str, _port: u16) -> Result<Vec<IpAddr>, String> {
+        Ok(vec![self.ip])
+    }
+}
+
+fn live_member(user_id: &str) -> LiveUserAccess {
+    LiveUserAccess {
+        user_id: user_id.to_string(),
+        user_email: format!("{user_id}@example.com"),
+        user_name: "Alice SRE".to_string(),
+        user_active: true,
+        is_project_member: true,
+        project_active: true,
+        has_authorize_mcp_permission: true,
+        sso_fresh: true,
+        permissions: vec!["ProjectOwner".to_string()],
+    }
+}
+
+#[tokio::test]
+async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Secret prefixes, shapes, constant-time SHA-256 comparison & scopes
+    let ac = McpOAuthSecret::mint(McpOAuthTokenType::AuthorizationCode);
+    let at = McpOAuthSecret::mint(McpOAuthTokenType::AccessToken);
+    let rt = McpOAuthSecret::mint(McpOAuthTokenType::RefreshToken);
+    let cs = McpOAuthSecret::mint_client_secret();
+    assert!(McpOAuthSecret::is_valid_shape(
+        &ac,
+        McpOAuthTokenType::AuthorizationCode
+    ));
+    assert!(McpOAuthSecret::is_valid_shape(
+        &at,
+        McpOAuthTokenType::AccessToken
+    ));
+    assert!(McpOAuthSecret::is_valid_shape(
+        &rt,
+        McpOAuthTokenType::RefreshToken
+    ));
+    assert!(McpOAuthSecret::is_valid_client_secret_shape(&cs));
+    assert!(McpOAuthSecret::looks_like_access_token(&at));
+    assert!(!McpOAuthSecret::looks_like_access_token(&rt));
+    assert!(McpOAuthSecret::looks_like_issued_secret(&cs));
+    assert!(McpOAuthSecret::is_hash_equal(
+        &McpOAuthSecret::hash(&at),
+        &McpOAuthSecret::hash(&at)
+    ));
+    assert!(!McpOAuthSecret::is_hash_equal("abc", "abcd"));
+
+    let (scopes, unknown) = McpOAuthScope::parse_list("offline_access mcp:write bad:scope");
+    assert_eq!(
+        scopes,
+        vec![McpOAuthScope::Write, McpOAuthScope::OfflineAccess]
+    );
+    assert_eq!(unknown, vec!["bad:scope".to_string()]);
+    assert!(McpOAuthScope::grants_read(&scopes)); // mcp:write implies mcp:read!
+    assert!(McpOAuthScope::grants_write(&scopes));
+
+    // 2. PKCE S256 & Redirect URI validation
+    let verifier = "a".repeat(64);
+    let challenge = Pkce::compute_challenge(&verifier);
+    assert!(Pkce::verify(&verifier, &challenge));
+    assert!(!Pkce::verify("too-short", &challenge));
+    assert!(!Pkce::verify(&"b".repeat(64), &challenge));
+    assert!(validate_redirect_uri("https://client.example.com/cb").is_ok());
+    assert!(validate_redirect_uri("http://127.0.0.1:8787/cb").is_ok());
+    assert!(validate_redirect_uri("http://localhost:8787/cb").is_ok());
+    assert!(validate_redirect_uri("http://[::1]:8787/cb").is_ok());
+    assert!(validate_redirect_uri("http://evil.example.com/cb").is_err());
+    assert!(validate_redirect_uri("https://client.example.com/cb#frag").is_err());
+
+    // 3. CIMD URL validation (rejects http, root, userinfo, fragment, dot-segments including %2e, >500 chars)
+    assert!(CimdResolver::is_metadata_document_url(
+        "https://claude.ai/oauth/mcp-client.json"
+    ));
+    assert!(!CimdResolver::is_metadata_document_url(
+        "http://claude.ai/oauth/mcp-client.json"
+    ));
+    assert!(!CimdResolver::is_metadata_document_url(
+        "https://claude.ai/"
+    ));
+    assert!(!CimdResolver::is_metadata_document_url(
+        "https://user:pass@claude.ai/client.json"
+    ));
+    assert!(!CimdResolver::is_metadata_document_url(
+        "https://claude.ai/client.json#frag"
+    ));
+    assert!(!CimdResolver::is_metadata_document_url(
+        "https://claude.ai/a/../client.json"
+    ));
+    assert!(!CimdResolver::is_metadata_document_url(
+        "https://claude.ai/a/%2e%2e/client.json"
+    ));
+    assert!(!CimdResolver::is_metadata_document_url(&format!(
+        "https://a.com/{}",
+        "x".repeat(500)
+    )));
+
+    // 4. CIMD live fetch + Cache-Control max-age + LRU hit + negative cache on invalid document
+    let cimd_hits = Arc::new(AtomicU32::new(0));
+    let cimd_hits_c = Arc::clone(&cimd_hits);
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let valid_url = format!("http://cimd.test:{port}/client.json");
+    let valid_url_c = valid_url.clone();
+    let bad_url = format!("http://cimd.test:{port}/bad-client.json");
+    let cimd_app = Router::new()
+        .route(
+            "/client.json",
+            get(move || {
+                let hits = Arc::clone(&cimd_hits_c);
+                let u = valid_url_c.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::OK,
+                        [(header::CACHE_CONTROL, "public, max-age=1200")],
+                        Json(json!({
+                            "client_id": u,
+                            "client_name": "Claude Desktop",
+                            "redirect_uris": ["http://127.0.0.1:9999/cb"],
+                            "token_endpoint_auth_method": "none"
+                        })),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/bad-client.json",
+            get(|| async {
+                Json(json!({
+                    "client_id": "https://wrong.id/client.json",
+                    "redirect_uris": ["https://ok.example/cb"],
+                    "token_endpoint_auth_method": "none"
+                }))
+            }),
+        );
+    let cimd_srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, cimd_app).await;
+    });
+
+    let cimd_resolver = Arc::new(CimdResolver::new().with_test_transport(
+        Arc::new(MockCimdDns {
+            ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        }),
+        vec![AllowlistEntry::ExactHost("cimd.test".to_string())],
+        true,
+    ));
+    let c1 = cimd_resolver.resolve(&valid_url).await?;
+    assert_eq!(c1.client_name, "Claude Desktop");
+    assert!(c1.is_cimd);
+    // Second resolve hits cache without extra HTTP call!
+    let _c2 = cimd_resolver.resolve(&valid_url).await?;
+    assert_eq!(cimd_hits.load(Ordering::SeqCst), 1);
+    // Mismatched client_id fails and negative-caches
+    assert!(cimd_resolver.resolve(&bad_url).await.is_err());
+    cimd_srv.abort();
+
+    // 5. Full OAuth 2.1 flow: DCR -> Authorize (reject plain!) -> Consent -> Token -> Refresh -> Replay Revocation -> Live Checks -> 60s Delegation Token
+    let cfg = McpOAuthConfig::new("https", "oneuptime.example.com", "signing-secret-123");
+    assert_eq!(cfg.issuer(), "https://oneuptime.example.com/mcp");
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
+    let rl = Arc::new(McpRateLimiter::new(cache));
+    let live = Arc::new(InMemoryLiveAccessChecker::new());
+    live.upsert("proj-1", live_member("user-1"));
+    let oauth = Arc::new(McpOAuthServer::new(cfg, cimd_resolver, live.clone(), rl));
+
+    let t0 = Utc
+        .with_ymd_and_hms(2026, 7, 1, 12, 0, 0)
+        .single()
+        .ok_or("t0")?;
+
+    // DCR confidential client (client_secret_basic)
+    let reg = oauth.register_client(RegisterClientRequest {
+        client_name: "Cursor IDE".to_string(),
+        redirect_uris: vec!["http://127.0.0.1:4567/callback".to_string()],
+        token_endpoint_auth_method: Some(ClientAuthMethod::ClientSecretBasic),
+    })?;
+    let client_secret = reg.client_secret.clone().ok_or("expected client_secret")?;
+
+    // PKCE `plain` MUST be rejected!
+    let plain_err = oauth
+        .start_authorization(
+            AuthorizeParams {
+                response_type: "code".to_string(),
+                client_id: reg.client_id.clone(),
+                redirect_uri: "http://127.0.0.1:4567/callback".to_string(),
+                code_challenge: challenge.clone(),
+                code_challenge_method: "plain".to_string(),
+                scope: Some("mcp:read mcp:write".to_string()),
+                state: Some("st-1".to_string()),
+                resource: Some("https://oneuptime.example.com/mcp".to_string()),
+            },
+            t0,
+        )
+        .await;
+    assert!(plain_err.is_err());
+
+    // Valid S256 authorize -> consent details -> deny path
+    let deny_req = oauth
+        .start_authorization(
+            AuthorizeParams {
+                response_type: "code".to_string(),
+                client_id: reg.client_id.clone(),
+                redirect_uri: "http://127.0.0.1:4567/callback".to_string(),
+                code_challenge: challenge.clone(),
+                code_challenge_method: "S256".to_string(),
+                scope: Some("mcp:read".to_string()),
+                state: Some("st-deny".to_string()),
+                resource: None,
+            },
+            t0,
+        )
+        .await?;
+    assert_eq!(
+        oauth.consent_details(&deny_req.request_id, t0)?.client_name,
+        "Cursor IDE"
+    );
+    let deny_redir = oauth.deny_consent(&deny_req.request_id, t0)?;
+    assert!(deny_redir.contains("error=access_denied") && deny_redir.contains("iss="));
+
+    // Valid S256 authorize -> approve -> token exchange
+    let auth_req = oauth
+        .start_authorization(
+            AuthorizeParams {
+                response_type: "code".to_string(),
+                client_id: reg.client_id.clone(),
+                redirect_uri: "http://127.0.0.1:4567/callback".to_string(),
+                code_challenge: challenge.clone(),
+                code_challenge_method: "S256".to_string(),
+                scope: Some("mcp:read mcp:write offline_access".to_string()),
+                state: Some("st-ok".to_string()),
+                resource: Some("https://oneuptime.example.com/mcp".to_string()),
+            },
+            t0,
+        )
+        .await?;
+    let (code, redir) = oauth
+        .approve_consent(&auth_req.request_id, "user-1", "proj-1", None, t0)
+        .await?;
+    assert!(redir.contains(&code) && redir.contains("iss="));
+
+    // Wrong PKCE verifier rejected
+    assert!(oauth
+        .exchange_token(
+            TokenEndpointParams {
+                grant_type: "authorization_code".to_string(),
+                code: Some(code.clone()),
+                redirect_uri: Some("http://127.0.0.1:4567/callback".to_string()),
+                code_verifier: Some("b".repeat(64)),
+                refresh_token: None,
+                client_id: None,
+                client_secret: None,
+                resource: None,
+            },
+            Some((&reg.client_id, &client_secret)),
+            t0,
+        )
+        .await
+        .is_err());
+
+    // Valid exchange
+    let tok1 = oauth
+        .exchange_token(
+            TokenEndpointParams {
+                grant_type: "authorization_code".to_string(),
+                code: Some(code.clone()),
+                redirect_uri: Some("http://127.0.0.1:4567/callback".to_string()),
+                code_verifier: Some(verifier.clone()),
+                refresh_token: None,
+                client_id: None,
+                client_secret: None,
+                resource: None,
+            },
+            Some((&reg.client_id, &client_secret)),
+            t0,
+        )
+        .await?;
+    assert!(McpOAuthSecret::is_valid_shape(
+        &tok1.access_token,
+        McpOAuthTokenType::AccessToken
+    ));
+    assert!(McpOAuthSecret::is_valid_shape(
+        &tok1.refresh_token,
+        McpOAuthTokenType::RefreshToken
+    ));
+    assert_eq!(tok1.expires_in, ACCESS_TOKEN_TTL_SECS);
+
+    // Live uncached access authentication + 60s McpDelegationToken (NOT raw access token)
+    let principal = oauth
+        .authenticate_access_token(&tok1.access_token, t0)
+        .await
+        .map_err(|e| e.error_description)?;
+    assert_ne!(principal.delegation_token, tok1.access_token);
+    assert!(principal.can_write);
+    let del_payload = oauth.verify_delegation_token(&principal.delegation_token, t0)?;
+    assert_eq!(
+        del_payload.to_base_api_claims().grant_id,
+        principal.grant_id
+    );
+    // Delegation token expires after 60s!
+    assert!(oauth
+        .verify_delegation_token(
+            &principal.delegation_token,
+            t0 + ChronoDuration::seconds(61)
+        )
+        .is_err());
+
+    // Uncached live check immediately blocks revoked user/SSO!
+    let mut stale_sso = live_member("user-1");
+    stale_sso.sso_fresh = false;
+    live.upsert("proj-1", stale_sso);
+    assert!(oauth
+        .authenticate_access_token(&tok1.access_token, t0)
+        .await
+        .is_err());
+    live.upsert("proj-1", live_member("user-1"));
+
+    // Refresh rotation -> reuse INSIDE 60s grace does NOT revoke new family -> reuse OUTSIDE 60s grace REVOKES ENTIRE FAMILY!
+    let t_rot = t0 + ChronoDuration::minutes(10);
+    let tok2 = oauth
+        .exchange_token(
+            TokenEndpointParams {
+                grant_type: "refresh_token".to_string(),
+                code: None,
+                redirect_uri: None,
+                code_verifier: None,
+                refresh_token: Some(tok1.refresh_token.clone()),
+                client_id: None,
+                client_secret: None,
+                resource: None,
+            },
+            Some((&reg.client_id, &client_secret)),
+            t_rot,
+        )
+        .await?;
+    assert_ne!(tok2.refresh_token, tok1.refresh_token);
+
+    // Replay old rt1 within 60s grace -> invalid_grant, but tok2 STILL valid!
+    assert!(oauth
+        .exchange_token(
+            TokenEndpointParams {
+                grant_type: "refresh_token".to_string(),
+                code: None,
+                redirect_uri: None,
+                code_verifier: None,
+                refresh_token: Some(tok1.refresh_token.clone()),
+                client_id: None,
+                client_secret: None,
+                resource: None,
+            },
+            Some((&reg.client_id, &client_secret)),
+            t_rot + ChronoDuration::seconds(30),
+        )
+        .await
+        .is_err());
+    assert!(oauth
+        .authenticate_access_token(&tok2.access_token, t_rot + ChronoDuration::seconds(31))
+        .await
+        .is_ok());
+
+    // Replay old rt1 OUTSIDE 60s grace -> ENTIRE grant family revoked! tok2 is now dead!
+    assert!(oauth
+        .exchange_token(
+            TokenEndpointParams {
+                grant_type: "refresh_token".to_string(),
+                code: None,
+                redirect_uri: None,
+                code_verifier: None,
+                refresh_token: Some(tok1.refresh_token.clone()),
+                client_id: None,
+                client_secret: None,
+                resource: None,
+            },
+            Some((&reg.client_id, &client_secret)),
+            t_rot + ChronoDuration::seconds(65),
+        )
+        .await
+        .is_err());
+    assert!(oauth
+        .authenticate_access_token(&tok2.access_token, t_rot + ChronoDuration::seconds(66))
+        .await
+        .is_err());
+
+    // 6. Fail-closed DCR rate limiter (returns 503 when cache offline) + IPv6 /64 bucketing
+    assert_eq!(
+        ip_rate_limit_key(IpAddr::V6("2001:db8:abcd:0012::1".parse::<Ipv6Addr>()?)),
+        ip_rate_limit_key(IpAddr::V6(
+            "2001:db8:abcd:0012:ffff::99".parse::<Ipv6Addr>()?
+        ))
+    );
+    let failing_rl = Arc::new(McpRateLimiter::new(Arc::new(AlwaysFailingCache)));
+    let dcr_err = failing_rl
+        .check(McpRateLimitBucket::Register, "1.2.3.4", t0)
+        .await
+        .err()
+        .ok_or("expected fail-closed 503")?;
+    assert_eq!(dcr_err.status, StatusCode::SERVICE_UNAVAILABLE);
+    // Fail-open buckets continue working when cache is offline
+    assert!(failing_rl
+        .check(McpRateLimitBucket::McpRequestIp, "1.2.3.4", t0)
+        .await
+        .is_ok());
+
+    // 7. Well-known metadata served at all 6 paths with canonical issuer even under spoofed Host header
+    let state = Arc::new(McpState::new(
+        McpOAuthConfig::new("https", "canonical.oneuptime.com", "sec"),
+        WritePolicy::default(),
+    ));
+    let app = build_router(state);
+    for path in [
+        "/mcp/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-authorization-server/mcp",
+        "/mcp/.well-known/oauth-authorization-server",
+        "/.well-known/oauth-authorization-server",
+    ] {
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(path)
+            .header(header::HOST, "evil.spoofed.host")
+            .body(Body::empty())?;
+        let resp = app.clone().oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::OK, "path {path}");
+        assert_eq!(
+            resp.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("public, max-age=300")
+        );
+        let bytes = resp.into_body().collect().await?.to_bytes();
+        let val: Value = serde_json::from_slice(&bytes)?;
+        let txt = val.to_string();
+        assert!(txt.contains("https://canonical.oneuptime.com/mcp"));
+        assert!(!txt.contains("evil.spoofed.host"));
+    }
+
+    // parse_basic_client_auth helper
+    let mut hdrs = axum::http::HeaderMap::new();
+    hdrs.insert(
+        header::AUTHORIZATION,
+        format!("Basic {}", STANDARD.encode("cid%201:sec%3A2")).parse()?,
+    );
+    assert_eq!(
+        parse_basic_client_auth(&hdrs),
+        Some(("cid 1".to_string(), "sec:2".to_string()))
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn schema_ir_catalog_toolsets_core_budget_policies_and_column_retry(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let catalog = McpCatalog::build_from_schema_ir();
+    assert!(catalog.pg_mcp_table_count() >= 50);
+    assert!(catalog.ch_mcp_table_count() >= 5);
+    assert!(catalog.total_tool_count() > 200);
+
+    // Representative PG & CH Schema-IR generated tools
+    let create_inc = catalog
+        .find_tool("create_incident")
+        .ok_or("create_incident")?;
+    assert_eq!(create_inc.table_name.as_deref(), Some("Incident"));
+    assert_eq!(create_inc.crud_api_path.as_deref(), Some("/incident"));
+    assert!(create_inc.is_mutating());
+
+    let list_logs = catalog.find_tool("list_logs").ok_or("list_logs")?;
+    assert!(list_logs.is_analytics);
+    assert!(!list_logs.is_mutating());
+    assert!(catalog.find_tool("create_log").is_none()); // ClickHouse analytics are strictly read-only!
+
+    // Critical UX/Token Budget Invariant: default `core` profile <= 60 tools AND < 64 KiB serialized!
+    let core_tools = catalog.list_tools(None, WritePolicy::default(), true);
+    assert!(
+        core_tools.len() <= CORE_TOOLSET_MAX_TOOLS,
+        "core profile had {} tools (> 60)",
+        core_tools.len()
+    );
+    let core_wire: Vec<Value> = core_tools.iter().map(|t| t.to_mcp_wire_json()).collect();
+    let core_bytes = serde_json::to_vec(&json!({ "tools": core_wire }))?.len();
+    assert!(
+        core_bytes < CORE_TOOLSET_MAX_BYTES,
+        "core tools/list payload was {core_bytes} bytes (>= 64 KiB)"
+    );
+
+    // All 18 toolsets + aliases
+    assert_eq!(AVAILABLE_TOOLSETS.len(), 18);
+    assert_eq!(normalize_toolset_name("intelligence"), Some("sre"));
+    assert_eq!(normalize_toolset_name("ai"), Some("closed-loop"));
+    assert_eq!(
+        parse_toolsets_param(Some("intelligence,ai"))?,
+        Some(vec!["sre", "closed-loop"])
+    );
+    assert!(parse_toolsets_param(Some("unknown_set")).is_err());
+
+    for &ts in AVAILABLE_TOOLSETS {
+        let matched = catalog.list_tools(Some(&[ts]), WritePolicy::default(), true);
+        assert!(!matched.is_empty(), "toolset '{ts}' matched 0 tools");
+    }
+
+    // Write policies: MCP_READ_ONLY, MCP_ALLOW_DESTRUCTIVE=false, read-only credential
+    let ro_tools = catalog.list_tools(
+        Some(&["all"]),
+        WritePolicy {
+            read_only: true,
+            allow_destructive: true,
+        },
+        true,
+    );
+    assert!(ro_tools.iter().all(|t| !t.is_mutating()));
+
+    let no_del = catalog.list_tools(
+        Some(&["incidents"]),
+        WritePolicy {
+            read_only: false,
+            allow_destructive: false,
+        },
+        true,
+    );
+    assert!(no_del.iter().all(|t| !t.is_destructive()));
+    assert!(catalog
+        .resolve_callable_tool(
+            "delete_incident",
+            None,
+            WritePolicy {
+                read_only: false,
+                allow_destructive: false,
+            },
+            true
+        )
+        .is_err());
+    assert!(catalog
+        .resolve_callable_tool("create_incident", None, WritePolicy::default(), false)
+        .is_err());
+
+    // AlwaysAskWrites refusals
+    let accept_data = Map::from_iter([("status".to_string(), json!("Accepted"))]);
+    let err1 = check_always_ask_writes(
+        "DataSecurityIssue",
+        McpOperation::Update,
+        Some(&accept_data),
+    )
+    .err()
+    .ok_or("expected AlwaysAsk refusal")?;
+    assert!(err1.starts_with(ASKS_IN_EVERY_MODE_REFUSAL_PREFIX));
+
+    let suppress_data = Map::from_iter([("isSuppressed".to_string(), json!(true))]);
+    assert!(check_always_ask_writes(
+        "DataSecurityFinding",
+        McpOperation::Update,
+        Some(&suppress_data)
+    )
+    .is_err());
+    assert!(
+        check_always_ask_writes("DataSecurityResidencyRule", McpOperation::Create, None).is_err()
+    );
+    // Benign DataSecurityIssue update (e.g. assigning owner) is still allowed!
+    let assign_data = Map::from_iter([("title".to_string(), json!("Renamed"))]);
+    assert!(check_always_ask_writes(
+        "DataSecurityIssue",
+        McpOperation::Update,
+        Some(&assign_data)
+    )
+    .is_ok());
+
+    // 10-attempt restricted-column stripping read retry
+    let (val, stripped) = execute_read_with_column_retry(
+        vec![
+            "a".to_string(),
+            "secret1".to_string(),
+            "secret2".to_string(),
+        ],
+        |cols| async move {
+            if cols.contains(&"secret1".to_string()) {
+                return Err(BackendReadError::RestrictedColumn("secret1".to_string()));
+            }
+            if cols.contains(&"secret2".to_string()) {
+                return Err(BackendReadError::RestrictedColumn("secret2".to_string()));
+            }
+            Ok(json!({ "cols": cols }))
+        },
+    )
+    .await?;
+    assert_eq!(stripped, vec!["secret1".to_string(), "secret2".to_string()]);
+    assert_eq!(val["cols"], json!(["a"]));
+
+    // Exhausting >10 restricted columns returns clean error
+    let many_cols: Vec<String> = (0..12).map(|i| format!("c{i}")).collect();
+    let too_many = execute_read_with_column_retry(many_cols, |cols| async move {
+        Err(BackendReadError::RestrictedColumn(
+            cols.first().cloned().unwrap_or_default(),
+        ))
+    })
+    .await;
+    assert!(too_many.is_err());
+
+    // Resources & prompts
+    assert!(catalog.read_resource("oneuptime://schema/summary").is_ok());
+    assert!(catalog.read_resource("oneuptime://schema/tables").is_ok());
+    assert!(catalog
+        .read_resource("oneuptime://schema/table/Incident")
+        .is_ok());
+    assert!(catalog
+        .read_resource("oneuptime://schema/table/LogItemV3")
+        .is_ok());
+    assert!(catalog
+        .read_resource("oneuptime://docs/getting-started")
+        .is_ok());
+    assert!(catalog.read_resource("oneuptime://missing").is_err());
+
+    assert!(catalog
+        .get_prompt(
+            "investigate_incident",
+            &Map::from_iter([("incidentId".to_string(), json!("inc-1"))])
+        )
+        .is_ok());
+    assert!(catalog
+        .get_prompt("investigate_incident", &Map::new())
+        .is_err());
+    assert!(catalog.get_prompt("unknown_prompt", &Map::new()).is_err());
+
+    Ok(())
+}

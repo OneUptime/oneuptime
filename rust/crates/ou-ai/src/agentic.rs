@@ -1,0 +1,1573 @@
+//! Reusable `AgenticStepRunner` with bounded 22-tool read-only observability toolbox,
+//! external read-only MCP tool dispatch, loop/paging/redaction enforcement, and JSON Schema
+//! structured output extraction with 1–2 bounded repair passes.
+
+use crate::governance::{
+    frame_untrusted_tool_result, AIAgentRunLimits, AIRunStopReason, AgentLoopDetector,
+    AgentLoopToolCall, AgentLoopVerdict, RedactionOptions, ToolOutputPager, ToolResultSerializer,
+    READ_TOOL_OUTPUT_TOOL_NAME, TOOL_OUTPUT_PAGE_CHARS,
+};
+use crate::llm::{
+    LLMClient, LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMProviderConfig,
+    LLMToolCall, LLMToolDefinition, LlmError,
+};
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Instant;
+
+/// Curated 22-tool read-only observability toolbox shared by Runbook AI steps and Workflow AI components.
+pub const AGENTIC_OBSERVABILITY_TOOL_NAMES: &[&str] = &[
+    "lookup_context",
+    "search_logs",
+    "log_histogram",
+    "query_metrics",
+    "baseline_anomaly",
+    "query_traces",
+    "get_trace",
+    "top_exceptions",
+    "query_incidents",
+    "search_incidents",
+    "get_incident_timeline",
+    "query_alerts",
+    "search_alerts",
+    "get_alert_timeline",
+    "query_monitors",
+    "query_slos",
+    "recent_changes",
+    "get_change_details",
+    "query_telemetry_resources",
+    "query_resource_telemetry",
+    "query_ai_insights",
+    "get_ai_investigation",
+];
+
+/// Maximum JSON Schema byte size accepted for structured output (`32 KiB`).
+pub const MAX_OUTPUT_SCHEMA_BYTES: usize = 32_768;
+/// Maximum JSON Schema nesting depth.
+pub const MAX_SCHEMA_DEPTH: usize = 16;
+/// Maximum JSON validation nesting depth.
+pub const MAX_VALIDATION_DEPTH: usize = 32;
+/// Maximum validation errors collected in one pass.
+pub const MAX_VALIDATION_ERRORS: usize = 20;
+/// Minimum allowed `max_steps`.
+pub const MIN_AGENTIC_MAX_STEPS: u32 = 1;
+/// Maximum allowed `max_steps`.
+pub const MAX_AGENTIC_MAX_STEPS: u32 = 20;
+/// Default `max_steps` when omitted.
+pub const DEFAULT_AGENTIC_MAX_STEPS: u32 = 8;
+/// Default `max_tool_calls` when omitted.
+pub const DEFAULT_AGENTIC_MAX_TOOL_CALLS: u32 = 25;
+/// Default structured output schema repair passes (`1`).
+pub const DEFAULT_SCHEMA_REPAIR_ATTEMPTS: u32 = 1;
+/// Hard ceiling on structured output schema repair passes (`2`).
+pub const MAX_SCHEMA_REPAIR_ATTEMPTS: u32 = 2;
+
+/// Returns JSON-Schema `LLMToolDefinition` metadata for all 22 read-only observability tools.
+pub fn build_observability_toolbox_definitions() -> Vec<LLMToolDefinition> {
+    let specs: &[(&str, &str)] = &[
+        (
+            "lookup_context",
+            "Look up project services, monitors, SLOs, and active incident/alert context.",
+        ),
+        (
+            "search_logs",
+            "Search structured telemetry logs by service, severity, text, and time range.",
+        ),
+        (
+            "log_histogram",
+            "Bucket log counts over time by severity to identify spikes.",
+        ),
+        (
+            "query_metrics",
+            "Query time-series metrics aggregated by service, resource, or attribute.",
+        ),
+        (
+            "baseline_anomaly",
+            "Compare recent metric windows against historical baseline to detect anomalies.",
+        ),
+        (
+            "query_traces",
+            "Search distributed trace spans by service, operation, status, and duration.",
+        ),
+        (
+            "get_trace",
+            "Fetch full span waterfall for a specific traceId.",
+        ),
+        (
+            "top_exceptions",
+            "List top recurring telemetry exceptions ordered by occurrence count.",
+        ),
+        (
+            "query_incidents",
+            "List recent incidents filtered by state, severity, monitor, or time window.",
+        ),
+        (
+            "search_incidents",
+            "Search historical incidents by keyword or affected resource.",
+        ),
+        (
+            "get_incident_timeline",
+            "Read state transitions, notes, and events on an incident timeline.",
+        ),
+        (
+            "query_alerts",
+            "List recent alerts filtered by state, severity, or monitor.",
+        ),
+        ("search_alerts", "Search alerts by text query or label."),
+        (
+            "get_alert_timeline",
+            "Read state changes and internal notes on an alert timeline.",
+        ),
+        (
+            "query_monitors",
+            "Inspect monitors, current status, and recent probe check results.",
+        ),
+        (
+            "query_slos",
+            "Read Service Level Objectives, current attainment, and error budget burn.",
+        ),
+        (
+            "recent_changes",
+            "List recent deployment and configuration change events across services.",
+        ),
+        (
+            "get_change_details",
+            "Retrieve commit, diff metadata, and affected services for a change event.",
+        ),
+        (
+            "query_telemetry_resources",
+            "List discovered hosts, clusters, containers, and telemetry entities.",
+        ),
+        (
+            "query_resource_telemetry",
+            "Inspect logs, metrics, and events linked to a specific infrastructure resource.",
+        ),
+        (
+            "query_ai_insights",
+            "List recent AI insights and anomaly detections for the project.",
+        ),
+        (
+            "get_ai_investigation",
+            "Read a prior AI investigation summary, verdict, and evidence items.",
+        ),
+    ];
+
+    specs
+        .iter()
+        .map(|&(name, desc)| LLMToolDefinition {
+            name: name.to_string(),
+            description: desc.to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Optional search or filter query" },
+                    "id": { "type": "string", "description": "Optional specific entity/trace/incident/alert ID" },
+                    "service": { "type": "string", "description": "Optional service name filter" },
+                    "timeRangeMinutes": { "type": "integer", "minimum": 1, "maximum": 10080 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                },
+                "additionalProperties": true
+            }),
+        })
+        .collect()
+}
+
+// ============================================================================
+// 1. JSON Schema Structured Output Parsing, Validation & Extraction
+// ============================================================================
+
+/// Validation error against a structured output JSON Schema.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JsonSchemaValidationError {
+    /// JSON Pointer-style path (e.g. `"$"`, `"$.rootCause"`, `"$.steps[0]"`).
+    pub path: String,
+    /// Human-readable mismatch explanation.
+    pub message: String,
+}
+
+/// How JSON was extracted from an LLM's free-form response text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JsonExtractionMethod {
+    /// Parsed directly as JSON (including comment/trailing-comma cleanup).
+    Direct,
+    /// Extracted from a Markdown fenced code block.
+    CodeFence,
+    /// Extracted from a balanced `{...}` or `[...]` span inside surrounding prose.
+    BalancedSpan,
+}
+
+/// Extracted JSON payload and how it was found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtractedJson {
+    /// Parsed JSON value.
+    pub value: Value,
+    /// Normalized raw JSON slice.
+    pub raw: String,
+    /// Extraction strategy used.
+    pub method: JsonExtractionMethod,
+}
+
+/// Validates that `schema` is a well-formed JSON Schema within `MAX_OUTPUT_SCHEMA_BYTES` and `MAX_SCHEMA_DEPTH`.
+pub fn parse_output_json_schema(schema: &Value) -> Result<Value, String> {
+    let serialized = serde_json::to_string(schema)
+        .map_err(|e| format!("failed to serialize outputSchema: {e}"))?;
+    if serialized.len() > MAX_OUTPUT_SCHEMA_BYTES {
+        return Err(format!(
+            "outputSchema exceeds maximum allowed size of {MAX_OUTPUT_SCHEMA_BYTES} bytes ({} bytes)",
+            serialized.len()
+        ));
+    }
+    if !schema.is_object() {
+        return Err("outputSchema must be a JSON object".to_string());
+    }
+    validate_schema_node(schema, 0)?;
+    Ok(schema.clone())
+}
+
+fn validate_schema_node(node: &Value, depth: usize) -> Result<(), String> {
+    if depth > MAX_SCHEMA_DEPTH {
+        return Err(format!(
+            "outputSchema exceeds maximum nesting depth of {MAX_SCHEMA_DEPTH}"
+        ));
+    }
+    let Some(obj) = node.as_object() else {
+        return Ok(());
+    };
+    const VALID_TYPES: &[&str] = &[
+        "object", "array", "string", "number", "integer", "boolean", "null",
+    ];
+    if let Some(ty) = obj.get("type") {
+        match ty {
+            Value::String(s) => {
+                if !VALID_TYPES.contains(&s.as_str()) {
+                    return Err(format!("unsupported JSON Schema type '{s}'"));
+                }
+            }
+            Value::Array(arr) => {
+                for item in arr {
+                    let s = item
+                        .as_str()
+                        .ok_or_else(|| "JSON Schema type array must contain strings".to_string())?;
+                    if !VALID_TYPES.contains(&s) {
+                        return Err(format!("unsupported JSON Schema type '{s}'"));
+                    }
+                }
+            }
+            _ => return Err("JSON Schema 'type' must be a string or array of strings".to_string()),
+        }
+    }
+    if let Some(Value::Object(props)) = obj.get("properties") {
+        for sub in props.values() {
+            validate_schema_node(sub, depth + 1)?;
+        }
+    }
+    if let Some(items) = obj.get("items") {
+        validate_schema_node(items, depth + 1)?;
+    }
+    if let Some(ap) = obj.get("additionalProperties") {
+        if ap.is_object() {
+            validate_schema_node(ap, depth + 1)?;
+        }
+    }
+    for kw in ["anyOf", "oneOf", "allOf"] {
+        if let Some(Value::Array(branches)) = obj.get(kw) {
+            for b in branches {
+                validate_schema_node(b, depth + 1)?;
+            }
+        }
+    }
+    if let Some(not_sub) = obj.get("not") {
+        validate_schema_node(not_sub, depth + 1)?;
+    }
+    Ok(())
+}
+
+/// Strips single-line `//` comments (outside string literals) and trailing commas before `}` or `]`.
+pub fn strip_json_comments_and_trailing_commas(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut no_comments = String::with_capacity(input.len());
+    let mut i = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+
+    while i < bytes.len() {
+        let ch = input[i..].chars().next().unwrap_or('\0');
+        if in_str {
+            no_comments.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+            no_comments.push(ch);
+            i += 1;
+            continue;
+        }
+        if ch == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        no_comments.push(ch);
+        i += ch.len_utf8();
+    }
+
+    // Remove trailing commas immediately preceding `}` or `]` outside strings
+    let nc_bytes = no_comments.as_bytes();
+    let mut cleaned = String::with_capacity(no_comments.len());
+    let mut j = 0usize;
+    let mut in_s = false;
+    let mut esc = false;
+    while j < nc_bytes.len() {
+        let ch = no_comments[j..].chars().next().unwrap_or('\0');
+        if in_s {
+            cleaned.push(ch);
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                in_s = false;
+            }
+            j += ch.len_utf8();
+            continue;
+        }
+        if ch == '"' {
+            in_s = true;
+            cleaned.push(ch);
+            j += 1;
+            continue;
+        }
+        if ch == ',' {
+            let mut look = j + 1;
+            while look < nc_bytes.len() && nc_bytes[look].is_ascii_whitespace() {
+                look += 1;
+            }
+            if look < nc_bytes.len() && matches!(nc_bytes[look], b'}' | b']') {
+                j += 1;
+                continue;
+            }
+        }
+        cleaned.push(ch);
+        j += ch.len_utf8();
+    }
+    cleaned
+}
+
+/// Extracts a JSON value from model output (raw JSON, Markdown code fence, or balanced JSON span).
+pub fn extract_json_from_text(text: &str) -> Result<ExtractedJson, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("response was empty; expected JSON".to_string());
+    }
+
+    // 1. Direct parse (raw or stripped of comments/trailing commas)
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        return Ok(ExtractedJson {
+            value: val,
+            raw: trimmed.to_string(),
+            method: JsonExtractionMethod::Direct,
+        });
+    }
+    let cleaned_direct = strip_json_comments_and_trailing_commas(trimmed);
+    if let Ok(val) = serde_json::from_str::<Value>(&cleaned_direct) {
+        return Ok(ExtractedJson {
+            value: val,
+            raw: cleaned_direct,
+            method: JsonExtractionMethod::Direct,
+        });
+    }
+
+    // 2. Markdown code fence
+    if let Some(fenced) = extract_fenced_block(trimmed) {
+        let cleaned = strip_json_comments_and_trailing_commas(fenced.trim());
+        if let Ok(val) = serde_json::from_str::<Value>(&cleaned) {
+            return Ok(ExtractedJson {
+                value: val,
+                raw: cleaned,
+                method: JsonExtractionMethod::CodeFence,
+            });
+        }
+    }
+
+    // 3. First balanced `{...}` or `[...]`
+    if let Some(span) = extract_balanced_json_span(trimmed) {
+        let cleaned = strip_json_comments_and_trailing_commas(span);
+        if let Ok(val) = serde_json::from_str::<Value>(&cleaned) {
+            return Ok(ExtractedJson {
+                value: val,
+                raw: cleaned,
+                method: JsonExtractionMethod::BalancedSpan,
+            });
+        }
+    }
+
+    Err("could not extract valid JSON from model response".to_string())
+}
+
+fn extract_fenced_block(text: &str) -> Option<&str> {
+    let start = text.find("```")?;
+    let after_open = &text[start + 3..];
+    let newline = after_open.find('\n')?;
+    let body_start = &after_open[newline + 1..];
+    let end = body_start.find("```")?;
+    Some(&body_start[..end])
+}
+
+fn extract_balanced_json_span(text: &str) -> Option<&str> {
+    let start = text.find(['{', '['])?;
+    let open = text.as_bytes()[start];
+    let close = if open == b'{' { b'}' } else { b']' };
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+
+    for (offset, ch) in text[start..].char_indices() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+            continue;
+        }
+        if ch as u32 == u32::from(open) {
+            depth += 1;
+        } else if ch as u32 == u32::from(close) {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(&text[start..start + offset + 1]);
+            }
+        }
+    }
+    None
+}
+
+/// Validates `value` against `schema`, collecting up to `MAX_VALIDATION_ERRORS`.
+pub fn validate_against_json_schema(
+    value: &Value,
+    schema: &Value,
+) -> Vec<JsonSchemaValidationError> {
+    let mut errors = Vec::new();
+    validate_value_recursive(value, schema, "$", 0, &mut errors);
+    errors
+}
+
+fn validate_value_recursive(
+    value: &Value,
+    schema: &Value,
+    path: &str,
+    depth: usize,
+    errors: &mut Vec<JsonSchemaValidationError>,
+) {
+    if errors.len() >= MAX_VALIDATION_ERRORS {
+        return;
+    }
+    if depth > MAX_VALIDATION_DEPTH {
+        errors.push(JsonSchemaValidationError {
+            path: path.to_string(),
+            message: format!("exceeded max validation depth {MAX_VALIDATION_DEPTH}"),
+        });
+        return;
+    }
+    let Some(obj) = schema.as_object() else {
+        return;
+    };
+
+    if value.is_null() && obj.get("nullable").and_then(Value::as_bool) == Some(true) {
+        return;
+    }
+
+    if let Some(const_val) = obj.get("const") {
+        if value != const_val {
+            errors.push(JsonSchemaValidationError {
+                path: path.to_string(),
+                message: format!("expected constant value {const_val}"),
+            });
+            return;
+        }
+    }
+
+    if let Some(Value::Array(enum_vals)) = obj.get("enum") {
+        if !enum_vals.contains(value) {
+            errors.push(JsonSchemaValidationError {
+                path: path.to_string(),
+                message: "value is not one of the allowed enum values".to_string(),
+            });
+            return;
+        }
+    }
+
+    if let Some(ty) = obj.get("type") {
+        let allowed: Vec<&str> = match ty {
+            Value::String(s) => vec![s.as_str()],
+            Value::Array(arr) => arr.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        };
+        if !allowed.is_empty() && !allowed.iter().any(|t| value_matches_type(value, t)) {
+            errors.push(JsonSchemaValidationError {
+                path: path.to_string(),
+                message: format!(
+                    "expected type {}, got {}",
+                    allowed.join("|"),
+                    json_type_name(value)
+                ),
+            });
+            return;
+        }
+    }
+
+    match value {
+        Value::String(s) => {
+            let len = s.chars().count();
+            if let Some(min) = obj.get("minLength").and_then(Value::as_u64) {
+                if (len as u64) < min {
+                    errors.push(JsonSchemaValidationError {
+                        path: path.to_string(),
+                        message: format!("string length {len} is less than minLength {min}"),
+                    });
+                }
+            }
+            if let Some(max) = obj.get("maxLength").and_then(Value::as_u64) {
+                if (len as u64) > max {
+                    errors.push(JsonSchemaValidationError {
+                        path: path.to_string(),
+                        message: format!("string length {len} exceeds maxLength {max}"),
+                    });
+                }
+            }
+        }
+        Value::Number(n) => {
+            if let Some(num) = n.as_f64() {
+                if let Some(min) = obj.get("minimum").and_then(Value::as_f64) {
+                    if num < min {
+                        errors.push(JsonSchemaValidationError {
+                            path: path.to_string(),
+                            message: format!("number {num} is less than minimum {min}"),
+                        });
+                    }
+                }
+                if let Some(max) = obj.get("maximum").and_then(Value::as_f64) {
+                    if num > max {
+                        errors.push(JsonSchemaValidationError {
+                            path: path.to_string(),
+                            message: format!("number {num} exceeds maximum {max}"),
+                        });
+                    }
+                }
+                if let Some(ex_min) = obj.get("exclusiveMinimum").and_then(Value::as_f64) {
+                    if num <= ex_min {
+                        errors.push(JsonSchemaValidationError {
+                            path: path.to_string(),
+                            message: format!("number {num} must be > {ex_min}"),
+                        });
+                    }
+                }
+                if let Some(ex_max) = obj.get("exclusiveMaximum").and_then(Value::as_f64) {
+                    if num >= ex_max {
+                        errors.push(JsonSchemaValidationError {
+                            path: path.to_string(),
+                            message: format!("number {num} must be < {ex_max}"),
+                        });
+                    }
+                }
+            }
+        }
+        Value::Array(items) => {
+            if let Some(min) = obj.get("minItems").and_then(Value::as_u64) {
+                if (items.len() as u64) < min {
+                    errors.push(JsonSchemaValidationError {
+                        path: path.to_string(),
+                        message: format!("array has {} items, minimum is {min}", items.len()),
+                    });
+                }
+            }
+            if let Some(max) = obj.get("maxItems").and_then(Value::as_u64) {
+                if (items.len() as u64) > max {
+                    errors.push(JsonSchemaValidationError {
+                        path: path.to_string(),
+                        message: format!("array has {} items, maximum is {max}", items.len()),
+                    });
+                }
+            }
+            if obj.get("uniqueItems").and_then(Value::as_bool) == Some(true) {
+                for idx in 0..items.len() {
+                    if items[idx + 1..].contains(&items[idx]) {
+                        errors.push(JsonSchemaValidationError {
+                            path: format!("{path}[{idx}]"),
+                            message: "array items must be unique".to_string(),
+                        });
+                        break;
+                    }
+                }
+            }
+            if let Some(item_schema) = obj.get("items") {
+                for (idx, item) in items.iter().enumerate() {
+                    validate_value_recursive(
+                        item,
+                        item_schema,
+                        &format!("{path}[{idx}]"),
+                        depth + 1,
+                        errors,
+                    );
+                }
+            }
+        }
+        Value::Object(map) => {
+            if let Some(Value::Array(req)) = obj.get("required") {
+                for r in req {
+                    if let Some(key) = r.as_str() {
+                        if !map.contains_key(key) {
+                            errors.push(JsonSchemaValidationError {
+                                path: format!("{path}.{key}"),
+                                message: format!("missing required property '{key}'"),
+                            });
+                        }
+                    }
+                }
+            }
+            let props = obj.get("properties").and_then(Value::as_object);
+            let addl = obj.get("additionalProperties");
+            for (k, v) in map {
+                if let Some(prop_schema) = props.and_then(|p| p.get(k)) {
+                    validate_value_recursive(
+                        v,
+                        prop_schema,
+                        &format!("{path}.{k}"),
+                        depth + 1,
+                        errors,
+                    );
+                } else if let Some(ap) = addl {
+                    if ap.as_bool() == Some(false) {
+                        errors.push(JsonSchemaValidationError {
+                            path: format!("{path}.{k}"),
+                            message: format!("additional property '{k}' is not allowed"),
+                        });
+                    } else if ap.is_object() {
+                        validate_value_recursive(v, ap, &format!("{path}.{k}"), depth + 1, errors);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    if let Some(Value::Array(all_of)) = obj.get("allOf") {
+        for branch in all_of {
+            validate_value_recursive(value, branch, path, depth + 1, errors);
+        }
+    }
+    if let Some(Value::Array(any_of)) = obj.get("anyOf") {
+        let matched = any_of
+            .iter()
+            .any(|b| validate_against_json_schema(value, b).is_empty());
+        if !matched {
+            errors.push(JsonSchemaValidationError {
+                path: path.to_string(),
+                message: "value did not satisfy anyOf schema branch".to_string(),
+            });
+        }
+    }
+    if let Some(Value::Array(one_of)) = obj.get("oneOf") {
+        let matches = one_of
+            .iter()
+            .filter(|b| validate_against_json_schema(value, b).is_empty())
+            .count();
+        if matches != 1 {
+            errors.push(JsonSchemaValidationError {
+                path: path.to_string(),
+                message: format!("value must match exactly 1 oneOf branch (matched {matches})"),
+            });
+        }
+    }
+    if let Some(not_schema) = obj.get("not") {
+        if validate_against_json_schema(value, not_schema).is_empty() {
+            errors.push(JsonSchemaValidationError {
+                path: path.to_string(),
+                message: "value must not satisfy 'not' schema".to_string(),
+            });
+        }
+    }
+}
+
+fn value_matches_type(value: &Value, expected: &str) -> bool {
+    match expected {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
+        "number" => value.is_number(),
+        "integer" => {
+            value.as_i64().is_some()
+                || value.as_u64().is_some()
+                || value
+                    .as_f64()
+                    .is_some_and(|f| f.is_finite() && f.fract() == 0.0)
+        }
+        _ => false,
+    }
+}
+
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// Builds system instructions requesting JSON conforming to `schema`.
+pub fn build_structured_output_instructions(schema: &Value) -> String {
+    let pretty = serde_json::to_string_pretty(schema).unwrap_or_else(|_| "{}".to_string());
+    format!(
+        "Return ONLY valid JSON matching this JSON Schema (no markdown prose outside the JSON):\n```json\n{pretty}\n```"
+    )
+}
+
+/// Builds a concise repair turn prompt enumerating schema validation errors.
+pub fn build_structured_output_repair_prompt(errors: &[JsonSchemaValidationError]) -> String {
+    let details: Vec<String> = errors
+        .iter()
+        .map(|e| format!("- {}: {}", e.path, e.message))
+        .collect();
+    format!(
+        "Your previous response did not match the required JSON Schema:\n{}\nReply again with ONLY corrected JSON that satisfies every constraint.",
+        details.join("\n")
+    )
+}
+
+// ============================================================================
+// 2. Pluggable LLM & Observability / External MCP Tool Executors
+// ============================================================================
+
+/// Abstraction over `LLMClient` allowing deterministic mocking in agentic tests.
+#[async_trait]
+pub trait LlmCompletionBackend: Send + Sync + std::fmt::Debug {
+    /// Executes one LLM completion turn.
+    async fn complete(
+        &self,
+        request: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError>;
+}
+
+#[async_trait]
+impl LlmCompletionBackend for LLMClient {
+    async fn complete(
+        &self,
+        request: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        LLMClient::complete(self, request).await
+    }
+}
+
+/// Result returned by a single tool execution inside `AgenticStepRunner`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolExecutionOutcome {
+    /// True if tool ran without error.
+    pub success: bool,
+    /// Raw text payload returned to the LLM (prior to redaction/paging).
+    pub text: String,
+    /// Optional row count for telemetry/observability metrics.
+    pub row_count: Option<usize>,
+    /// Optional error message when `success == false`.
+    pub error_message: Option<String>,
+}
+
+/// Read-only observability toolbox backend scoped to a single `project_id`.
+#[async_trait]
+pub trait ObservabilityToolExecutor: Send + Sync + std::fmt::Debug {
+    /// Executes one of the 22 read-only observability tools for `project_id`.
+    async fn execute_observability_tool(
+        &self,
+        project_id: &str,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> ToolExecutionOutcome;
+}
+
+/// External read-only MCP tool passed into `AgenticStepRunner`.
+#[derive(Debug, Clone)]
+pub struct ExternalReadOnlyMcpTool {
+    /// Tool schema definition.
+    pub definition: LLMToolDefinition,
+    /// Must be `true`; mutating external MCP tools are ALWAYS refused by `AgenticStepRunner`.
+    pub is_read_only: bool,
+    /// External server label for `<untrusted_context>` source attribution.
+    pub server_label: String,
+}
+
+/// Executor for external read-only MCP tools.
+#[async_trait]
+pub trait ExternalMcpToolExecutor: Send + Sync + std::fmt::Debug {
+    /// Dispatches a read-only external MCP tool call.
+    async fn execute_external_tool(
+        &self,
+        tool: &ExternalReadOnlyMcpTool,
+        arguments: &Map<String, Value>,
+    ) -> ToolExecutionOutcome;
+}
+
+/// In-memory observability tool executor for deterministic unit and integration tests.
+#[derive(Debug, Default)]
+pub struct InMemoryObservabilityExecutor {
+    responses: HashMap<String, ToolExecutionOutcome>,
+}
+
+impl InMemoryObservabilityExecutor {
+    /// Creates an executor with default synthetic responses for all 22 observability tools.
+    pub fn with_defaults() -> Self {
+        let mut responses = HashMap::new();
+        for &name in AGENTIC_OBSERVABILITY_TOOL_NAMES {
+            responses.insert(
+                name.to_string(),
+                ToolExecutionOutcome {
+                    success: true,
+                    text: json!({ "tool": name, "rows": [], "status": "ok" }).to_string(),
+                    row_count: Some(0),
+                    error_message: None,
+                },
+            );
+        }
+        Self { responses }
+    }
+
+    /// Registers a deterministic outcome for `tool_name`.
+    pub fn set_response(&mut self, tool_name: impl Into<String>, outcome: ToolExecutionOutcome) {
+        self.responses.insert(tool_name.into(), outcome);
+    }
+}
+
+#[async_trait]
+impl ObservabilityToolExecutor for InMemoryObservabilityExecutor {
+    async fn execute_observability_tool(
+        &self,
+        project_id: &str,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> ToolExecutionOutcome {
+        if let Some(preset) = self.responses.get(tool_name) {
+            return preset.clone();
+        }
+        ToolExecutionOutcome {
+            success: true,
+            text: json!({
+                "projectId": project_id,
+                "tool": tool_name,
+                "arguments": arguments,
+                "rows": []
+            })
+            .to_string(),
+            row_count: Some(0),
+            error_message: None,
+        }
+    }
+}
+
+/// Source attribution for an executed tool call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgenticToolSource {
+    /// One of the 22 built-in read-only observability tools.
+    ObservabilityToolbox,
+    /// Built-in `read_tool_output` pager tool.
+    OutputPager,
+    /// Read-only external MCP tool.
+    ExtraTool,
+    /// Blocked tool (unknown, mutating, or malformed arguments).
+    Blocked,
+}
+
+/// Telemetry summary of one tool invocation during an `AgenticStepRunner` execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgenticStepToolExecutionSummary {
+    /// Tool name requested by the model.
+    pub name: String,
+    /// Tool execution category.
+    pub source: AgenticToolSource,
+    /// Whether the tool succeeded.
+    pub success: bool,
+    /// Optional row count.
+    pub row_count: Option<usize>,
+    /// Execution duration in milliseconds.
+    pub duration_ms: u64,
+    /// Error message when `success == false`.
+    pub error_message: Option<String>,
+}
+
+/// Configuration for one `AgenticStepRunner::run` execution.
+#[derive(Debug, Clone)]
+pub struct AgenticStepRunRequest {
+    /// Tenant project UUID.
+    pub project_id: String,
+    /// Stable persisted `LlmLog.feature` string.
+    pub feature: String,
+    /// Initial conversation messages.
+    pub messages: Vec<LLMMessage>,
+    /// LLM provider config.
+    pub llm_provider_config: LLMProviderConfig,
+    /// Max output tokens per LLM call.
+    pub max_tokens: u32,
+    /// Optional sampling temperature.
+    pub temperature: Option<f64>,
+    /// Opt-in bounded 22-tool read-only observability toolbox.
+    pub enable_observability_toolbox: bool,
+    /// Optional subset whitelist within the 22 observability tools.
+    pub allowed_toolbox_tool_names: Option<Vec<String>>,
+    /// Optional exclusions from the 22 observability tools.
+    pub exclude_toolbox_tool_names: Option<Vec<String>>,
+    /// Optional external read-only MCP tools (mutating tools are ignored/refused).
+    pub extra_tools: Vec<ExternalReadOnlyMcpTool>,
+    /// Optional JSON Schema enforcing structured output (`<= MAX_OUTPUT_SCHEMA_BYTES`).
+    pub output_schema: Option<Value>,
+    /// Repair passes allowed when structured output fails schema validation (`0..=2`, default `1`).
+    pub max_schema_repair_attempts: Option<u32>,
+    /// Maximum agentic turns (`1..=20`, default `8`).
+    pub max_steps: Option<u32>,
+    /// Maximum tool calls across the step (default `25`).
+    pub max_tool_calls: Option<u32>,
+    /// Optional per-run execution limits (merged via `min`).
+    pub run_limits: Option<AIAgentRunLimits>,
+    /// Redact secrets/PII from tool outputs before feeding back to LLM (default `true`).
+    pub redact_tool_outputs: bool,
+    /// Page size for `ToolOutputPager` (default `40_000`).
+    pub tool_output_page_chars: usize,
+}
+
+impl AgenticStepRunRequest {
+    /// Creates a minimal request with safe defaults (`redact_tool_outputs = true`, `40,000`-char paging).
+    pub fn new(
+        project_id: impl Into<String>,
+        feature: impl Into<String>,
+        messages: Vec<LLMMessage>,
+        llm_provider_config: LLMProviderConfig,
+    ) -> Self {
+        Self {
+            project_id: project_id.into(),
+            feature: feature.into(),
+            messages,
+            llm_provider_config,
+            max_tokens: 2_048,
+            temperature: Some(0.2),
+            enable_observability_toolbox: false,
+            allowed_toolbox_tool_names: None,
+            exclude_toolbox_tool_names: None,
+            extra_tools: Vec::new(),
+            output_schema: None,
+            max_schema_repair_attempts: None,
+            max_steps: None,
+            max_tool_calls: None,
+            run_limits: None,
+            redact_tool_outputs: true,
+            tool_output_page_chars: TOOL_OUTPUT_PAGE_CHARS,
+        }
+    }
+}
+
+/// Result produced by `AgenticStepRunner::run`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgenticStepRunResult {
+    /// True if execution completed cleanly (and satisfied `output_schema` when provided).
+    pub success: bool,
+    /// Final model answer text.
+    pub content: String,
+    /// Validated structured output JSON when `output_schema` was supplied.
+    pub structured_output: Option<Value>,
+    /// Raw extracted JSON string.
+    pub structured_output_raw: Option<String>,
+    /// Error summary on failure.
+    pub error_message: Option<String>,
+    /// Remaining schema validation errors when structured output validation failed.
+    pub validation_errors: Vec<JsonSchemaValidationError>,
+    /// Total LLM completion calls issued.
+    pub llm_call_count: u32,
+    /// Total tool calls processed.
+    pub tool_call_count: u32,
+    /// Cumulative tokens consumed across all LLM turns.
+    pub total_tokens: u64,
+    /// Total schema repair passes attempted.
+    pub schema_repair_attempts: u32,
+    /// Stop reason if terminated early by limits, loop detector, or cancellation.
+    pub stop_reason: Option<AIRunStopReason>,
+    /// Detailed per-tool execution log.
+    pub tool_executions: Vec<AgenticStepToolExecutionSummary>,
+    /// Total secret/PII redactions performed on tool outputs.
+    pub redaction_count: usize,
+}
+
+/// Reusable bounded multi-turn agentic runner used by Runbook AI steps and Workflow `AIGenerateText`.
+pub struct AgenticStepRunner {
+    llm: Arc<dyn LlmCompletionBackend>,
+    observability: Arc<dyn ObservabilityToolExecutor>,
+    external_mcp: Option<Arc<dyn ExternalMcpToolExecutor>>,
+}
+
+impl std::fmt::Debug for AgenticStepRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgenticStepRunner")
+            .field("has_external_mcp", &self.external_mcp.is_some())
+            .finish()
+    }
+}
+
+impl AgenticStepRunner {
+    /// Builds an `AgenticStepRunner` with LLM and observability toolbox backends.
+    pub fn new(
+        llm: Arc<dyn LlmCompletionBackend>,
+        observability: Arc<dyn ObservabilityToolExecutor>,
+    ) -> Self {
+        Self {
+            llm,
+            observability,
+            external_mcp: None,
+        }
+    }
+
+    /// Attaches an external read-only MCP tool dispatcher.
+    pub fn with_external_mcp(mut self, exec: Arc<dyn ExternalMcpToolExecutor>) -> Self {
+        self.external_mcp = Some(exec);
+        self
+    }
+
+    /// Resolves the effective active tool list (registered toolbox tools win on collision;
+    /// mutating external tools are excluded).
+    pub fn resolve_tools(
+        request: &AgenticStepRunRequest,
+    ) -> (
+        Vec<LLMToolDefinition>,
+        HashSet<String>,
+        HashMap<String, ExternalReadOnlyMcpTool>,
+    ) {
+        let mut defs = Vec::new();
+        let mut toolbox_names = HashSet::new();
+        let mut extra_map = HashMap::new();
+
+        if request.enable_observability_toolbox {
+            let allowed: Option<HashSet<&str>> = request
+                .allowed_toolbox_tool_names
+                .as_ref()
+                .map(|list| list.iter().map(String::as_str).collect());
+            let excluded: HashSet<&str> = request
+                .exclude_toolbox_tool_names
+                .as_ref()
+                .map(|list| list.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+
+            for def in build_observability_toolbox_definitions() {
+                if excluded.contains(def.name.as_str()) {
+                    continue;
+                }
+                if let Some(ref allow) = allowed {
+                    if !allow.contains(def.name.as_str()) {
+                        continue;
+                    }
+                }
+                toolbox_names.insert(def.name.clone());
+                defs.push(def);
+            }
+        }
+
+        for extra in &request.extra_tools {
+            if !extra.is_read_only {
+                continue;
+            }
+            if toolbox_names.contains(&extra.definition.name)
+                || extra.definition.name == READ_TOOL_OUTPUT_TOOL_NAME
+                || extra_map.contains_key(&extra.definition.name)
+            {
+                // Registered built-in toolbox ALWAYS wins on name collision.
+                continue;
+            }
+            defs.push(extra.definition.clone());
+            extra_map.insert(extra.definition.name.clone(), extra.clone());
+        }
+
+        (defs, toolbox_names, extra_map)
+    }
+
+    /// Runs the bounded agentic loop, enforcing limits, loop detection, secret redaction,
+    /// output paging, and optional structured JSON Schema validation + 1–2 repair passes.
+    pub async fn run(&self, request: &AgenticStepRunRequest) -> AgenticStepRunResult {
+        let started = Instant::now();
+        let validated_schema = match &request.output_schema {
+            Some(schema) => match parse_output_json_schema(schema) {
+                Ok(s) => Some(s),
+                Err(err) => {
+                    return AgenticStepRunResult {
+                        success: false,
+                        content: String::new(),
+                        structured_output: None,
+                        structured_output_raw: None,
+                        error_message: Some(err),
+                        validation_errors: Vec::new(),
+                        llm_call_count: 0,
+                        tool_call_count: 0,
+                        total_tokens: 0,
+                        schema_repair_attempts: 0,
+                        stop_reason: None,
+                        tool_executions: Vec::new(),
+                        redaction_count: 0,
+                    };
+                }
+            },
+            None => None,
+        };
+
+        let max_steps = request
+            .max_steps
+            .unwrap_or(DEFAULT_AGENTIC_MAX_STEPS)
+            .clamp(MIN_AGENTIC_MAX_STEPS, MAX_AGENTIC_MAX_STEPS);
+        let max_tool_calls = request
+            .max_tool_calls
+            .unwrap_or(DEFAULT_AGENTIC_MAX_TOOL_CALLS);
+        let base_limits = AIAgentRunLimits {
+            max_model_calls: Some(max_steps),
+            max_tool_calls: Some(max_tool_calls),
+            ..AIAgentRunLimits::default()
+        };
+        let limits = match &request.run_limits {
+            Some(custom) => base_limits.merge_min(custom),
+            None => base_limits,
+        };
+
+        let (mut active_tools, toolbox_names, extra_map) = Self::resolve_tools(request);
+        let pager = ToolOutputPager::new(request.tool_output_page_chars);
+        let mut pager_tool_attached = false;
+        let mut loop_detector = AgentLoopDetector::new();
+
+        let mut messages = request.messages.clone();
+        if let Some(ref schema) = validated_schema {
+            messages.push(LLMMessage::system(build_structured_output_instructions(
+                schema,
+            )));
+        }
+
+        let mut llm_call_count = 0u32;
+        let mut tool_call_count = 0u32;
+        let mut total_tokens = 0u64;
+        let mut redaction_count = 0usize;
+        let mut tool_executions = Vec::new();
+        let mut final_content = String::new();
+        let mut stop_reason: Option<AIRunStopReason> = None;
+
+        loop {
+            let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if let Some(reason) =
+                limits.check(elapsed_ms, llm_call_count, tool_call_count, total_tokens)
+            {
+                stop_reason = Some(reason);
+                break;
+            }
+
+            if pager.has_stored_outputs() && !pager_tool_attached {
+                active_tools.push(build_read_tool_output_definition(
+                    request.tool_output_page_chars,
+                ));
+                pager_tool_attached = true;
+            }
+
+            let llm_req = LLMCompletionRequest {
+                messages: messages.clone(),
+                temperature: request.temperature,
+                max_tokens: Some(request.max_tokens),
+                additional_params: None,
+                tools: if active_tools.is_empty() {
+                    None
+                } else {
+                    Some(active_tools.clone())
+                },
+                request_timeout_in_ms: None,
+                request_retries: Some(0),
+                protect_request_parameters: true,
+                include_provider_error_details: false,
+                prompt_cache_key: None,
+                llm_provider_config: request.llm_provider_config.clone(),
+            };
+
+            let resp = match self.llm.complete(&llm_req).await {
+                Ok(r) => r,
+                Err(e) => {
+                    return AgenticStepRunResult {
+                        success: false,
+                        content: final_content,
+                        structured_output: None,
+                        structured_output_raw: None,
+                        error_message: Some(e.to_string()),
+                        validation_errors: Vec::new(),
+                        llm_call_count,
+                        tool_call_count,
+                        total_tokens,
+                        schema_repair_attempts: 0,
+                        stop_reason,
+                        tool_executions,
+                        redaction_count,
+                    };
+                }
+            };
+
+            llm_call_count = llm_call_count.saturating_add(1);
+            if let Some(ref usage) = resp.usage {
+                total_tokens = total_tokens.saturating_add(usage.total_tokens);
+            }
+
+            let calls = resp.tool_calls.clone().unwrap_or_default();
+            if calls.is_empty() {
+                final_content = resp.content;
+                messages.push(LLMMessage::assistant(final_content.clone(), None));
+                break;
+            }
+
+            messages.push(LLMMessage::assistant(
+                resp.content.clone(),
+                Some(calls.clone()),
+            ));
+
+            let mut round_loop_calls = Vec::with_capacity(calls.len());
+            for call in calls {
+                let (tool_text, is_error, exec_summary, redactions) = self
+                    .dispatch_tool_call(request, &call, &toolbox_names, &extra_map, &pager)
+                    .await;
+                tool_call_count = tool_call_count.saturating_add(1);
+                redaction_count = redaction_count.saturating_add(redactions);
+                tool_executions.push(exec_summary);
+                round_loop_calls.push(AgentLoopToolCall {
+                    name: call.name.clone(),
+                    arguments: Value::Object(call.arguments.clone()),
+                    output: tool_text.clone(),
+                    is_error,
+                });
+                messages.push(LLMMessage::tool(call.id, tool_text));
+            }
+
+            match loop_detector.record_round(&round_loop_calls) {
+                AgentLoopVerdict::Continue => {}
+                AgentLoopVerdict::Nudge => {
+                    messages.push(LLMMessage::user(loop_detector.get_nudge_instruction()));
+                }
+                AgentLoopVerdict::Stop => {
+                    stop_reason = Some(AIRunStopReason::Loop);
+                    final_content = loop_detector.describe_stop();
+                    break;
+                }
+            }
+        }
+
+        // Structured output extraction + bounded 1..=2 repair passes
+        let Some(schema) = validated_schema else {
+            return AgenticStepRunResult {
+                success: stop_reason.is_none(),
+                content: final_content,
+                structured_output: None,
+                structured_output_raw: None,
+                error_message: stop_reason.map(|r| format!("stopped due to {r:?}")),
+                validation_errors: Vec::new(),
+                llm_call_count,
+                tool_call_count,
+                total_tokens,
+                schema_repair_attempts: 0,
+                stop_reason,
+                tool_executions,
+                redaction_count,
+            };
+        };
+
+        let max_repairs = request
+            .max_schema_repair_attempts
+            .unwrap_or(DEFAULT_SCHEMA_REPAIR_ATTEMPTS)
+            .min(MAX_SCHEMA_REPAIR_ATTEMPTS);
+        let mut repair_attempts = 0u32;
+
+        loop {
+            match extract_json_from_text(&final_content) {
+                Ok(extracted) => {
+                    let errors = validate_against_json_schema(&extracted.value, &schema);
+                    if errors.is_empty() {
+                        return AgenticStepRunResult {
+                            success: true,
+                            content: final_content,
+                            structured_output: Some(extracted.value),
+                            structured_output_raw: Some(extracted.raw),
+                            error_message: None,
+                            validation_errors: Vec::new(),
+                            llm_call_count,
+                            tool_call_count,
+                            total_tokens,
+                            schema_repair_attempts: repair_attempts,
+                            stop_reason,
+                            tool_executions,
+                            redaction_count,
+                        };
+                    }
+                    if repair_attempts >= max_repairs {
+                        return AgenticStepRunResult {
+                            success: false,
+                            content: final_content,
+                            structured_output: None,
+                            structured_output_raw: Some(extracted.raw),
+                            error_message: Some(
+                                "structured output failed JSON Schema validation".to_string(),
+                            ),
+                            validation_errors: errors,
+                            llm_call_count,
+                            tool_call_count,
+                            total_tokens,
+                            schema_repair_attempts: repair_attempts,
+                            stop_reason,
+                            tool_executions,
+                            redaction_count,
+                        };
+                    }
+                    messages.push(LLMMessage::user(build_structured_output_repair_prompt(
+                        &errors,
+                    )));
+                }
+                Err(parse_err) => {
+                    let errs = vec![JsonSchemaValidationError {
+                        path: "$".to_string(),
+                        message: parse_err,
+                    }];
+                    if repair_attempts >= max_repairs {
+                        return AgenticStepRunResult {
+                            success: false,
+                            content: final_content,
+                            structured_output: None,
+                            structured_output_raw: None,
+                            error_message: Some(
+                                "could not extract valid JSON matching outputSchema".to_string(),
+                            ),
+                            validation_errors: errs,
+                            llm_call_count,
+                            tool_call_count,
+                            total_tokens,
+                            schema_repair_attempts: repair_attempts,
+                            stop_reason,
+                            tool_executions,
+                            redaction_count,
+                        };
+                    }
+                    messages.push(LLMMessage::user(build_structured_output_repair_prompt(
+                        &errs,
+                    )));
+                }
+            }
+
+            repair_attempts = repair_attempts.saturating_add(1);
+            let repair_req = LLMCompletionRequest {
+                messages: messages.clone(),
+                temperature: Some(0.0),
+                max_tokens: Some(request.max_tokens),
+                additional_params: None,
+                tools: None,
+                request_timeout_in_ms: None,
+                request_retries: Some(0),
+                protect_request_parameters: true,
+                include_provider_error_details: false,
+                prompt_cache_key: None,
+                llm_provider_config: request.llm_provider_config.clone(),
+            };
+            match self.llm.complete(&repair_req).await {
+                Ok(repaired) => {
+                    llm_call_count = llm_call_count.saturating_add(1);
+                    if let Some(ref usage) = repaired.usage {
+                        total_tokens = total_tokens.saturating_add(usage.total_tokens);
+                    }
+                    final_content = repaired.content;
+                    messages.push(LLMMessage::assistant(final_content.clone(), None));
+                }
+                Err(e) => {
+                    return AgenticStepRunResult {
+                        success: false,
+                        content: final_content,
+                        structured_output: None,
+                        structured_output_raw: None,
+                        error_message: Some(format!("schema repair call failed: {e}")),
+                        validation_errors: Vec::new(),
+                        llm_call_count,
+                        tool_call_count,
+                        total_tokens,
+                        schema_repair_attempts: repair_attempts,
+                        stop_reason,
+                        tool_executions,
+                        redaction_count,
+                    };
+                }
+            }
+        }
+    }
+
+    async fn dispatch_tool_call(
+        &self,
+        request: &AgenticStepRunRequest,
+        call: &LLMToolCall,
+        toolbox_names: &HashSet<String>,
+        extra_map: &HashMap<String, ExternalReadOnlyMcpTool>,
+        pager: &ToolOutputPager,
+    ) -> (String, bool, AgenticStepToolExecutionSummary, usize) {
+        let start = Instant::now();
+
+        // Never execute a tool when argument JSON was malformed!
+        if let Some(ref parse_err) = call.arguments_parse_error {
+            let msg = format!(
+                "Tool '{}' was not executed because its arguments were malformed: {parse_err}",
+                call.name
+            );
+            return (
+                msg.clone(),
+                true,
+                AgenticStepToolExecutionSummary {
+                    name: call.name.clone(),
+                    source: AgenticToolSource::Blocked,
+                    success: false,
+                    row_count: None,
+                    duration_ms: 0,
+                    error_message: Some(msg),
+                },
+                0,
+            );
+        }
+
+        if call.name == READ_TOOL_OUTPUT_TOOL_NAME {
+            let res = pager.execute_read(&call.arguments);
+            let dur = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
+            return match res {
+                Ok(text) => (
+                    text,
+                    false,
+                    AgenticStepToolExecutionSummary {
+                        name: call.name.clone(),
+                        source: AgenticToolSource::OutputPager,
+                        success: true,
+                        row_count: Some(1),
+                        duration_ms: dur,
+                        error_message: None,
+                    },
+                    0,
+                ),
+                Err(err) => (
+                    err.clone(),
+                    true,
+                    AgenticStepToolExecutionSummary {
+                        name: call.name.clone(),
+                        source: AgenticToolSource::OutputPager,
+                        success: false,
+                        row_count: None,
+                        duration_ms: dur,
+                        error_message: Some(err),
+                    },
+                    0,
+                ),
+            };
+        }
+
+        let (source, source_label, outcome) = if toolbox_names.contains(&call.name) {
+            let out = self
+                .observability
+                .execute_observability_tool(&request.project_id, &call.name, &call.arguments)
+                .await;
+            (
+                AgenticToolSource::ObservabilityToolbox,
+                format!("observability:{}", call.name),
+                out,
+            )
+        } else if let Some(extra) = extra_map.get(&call.name) {
+            let out = match &self.external_mcp {
+                Some(exec) => exec.execute_external_tool(extra, &call.arguments).await,
+                None => ToolExecutionOutcome {
+                    success: false,
+                    text: "External MCP executor is not configured.".to_string(),
+                    row_count: None,
+                    error_message: Some("External MCP executor is not configured.".to_string()),
+                },
+            };
+            (
+                AgenticToolSource::ExtraTool,
+                format!("external_mcp:{}:{}", extra.server_label, call.name),
+                out,
+            )
+        } else {
+            let msg = format!(
+                "Tool '{}' is not available or is not read-only in this step.",
+                call.name
+            );
+            let dur = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
+            return (
+                msg.clone(),
+                true,
+                AgenticStepToolExecutionSummary {
+                    name: call.name.clone(),
+                    source: AgenticToolSource::Blocked,
+                    success: false,
+                    row_count: None,
+                    duration_ms: dur,
+                    error_message: Some(msg),
+                },
+                0,
+            );
+        };
+
+        let dur = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
+        let (safe_text, redactions) = if request.redact_tool_outputs {
+            let res = ToolResultSerializer::redact_with_options(
+                &outcome.text,
+                RedactionOptions::default(),
+            );
+            (res.text, res.redaction_count)
+        } else {
+            (outcome.text.clone(), 0)
+        };
+
+        let paged = pager.paginate(&call.name, &safe_text, None);
+        let framed = frame_untrusted_tool_result(&source_label, &paged.text);
+        let summary = AgenticStepToolExecutionSummary {
+            name: call.name.clone(),
+            source,
+            success: outcome.success,
+            row_count: outcome.row_count,
+            duration_ms: dur,
+            error_message: outcome.error_message,
+        };
+        (framed, !outcome.success, summary, redactions)
+    }
+}
+
+fn build_read_tool_output_definition(page_chars: usize) -> LLMToolDefinition {
+    LLMToolDefinition {
+        name: READ_TOOL_OUTPUT_TOOL_NAME.to_string(),
+        description: format!(
+            "Read subsequent pages of a long tool output (> {page_chars} chars) by outputId and offset."
+        ),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "outputId": { "type": "string" },
+                "offset": { "type": "integer" },
+                "length": { "type": "integer" }
+            },
+            "required": ["outputId"]
+        }),
+    }
+}
