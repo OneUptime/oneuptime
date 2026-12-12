@@ -6,7 +6,7 @@
 
 use crate::postmortem::{
     find_project_attachment, PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT,
-    PUBLIC_NOTE_APPROVAL_TEXT_MAX_LENGTH,
+    PUBLIC_NOTE_APPROVAL_TEXT_MAX_LENGTH, PUBLIC_NOTE_DECIDER_NOT_A_PERSON,
 };
 use crate::state::{
     apply_no_cache_headers, assert_authenticated_project_member,
@@ -240,49 +240,61 @@ pub fn router(state: Arc<IncidentsDomainState>) -> Router {
             post(ai_activity_outcomes_records),
         );
 
-    r = mount_public_note_approval_routes(r, "/incident-public-note", NoteKind::IncidentPublicNote);
+    r = mount_public_note_approval_routes(
+        r,
+        "/incident-public-note",
+        NoteKind::IncidentPublicNote,
+        "Incidents",
+    );
     r = mount_public_note_approval_routes(
         r,
         "/incident-episode-public-note",
         NoteKind::IncidentEpisodePublicNote,
+        "Incidents",
     );
     r = mount_public_note_approval_routes(
         r,
         "/scheduled-maintenance-public-note",
         NoteKind::ScheduledMaintenancePublicNote,
+        "ScheduledMaintenance",
     );
 
     r.with_state(state)
 }
 
+/// `PublicNoteApprovalRoutes.register`: `product` is the product the notes are of, which
+/// `ServerProductRoutes.refuseWhileOff` asks about before a decision, a resubmission or a
+/// withdrawn edit.
 fn mount_public_note_approval_routes(
     router: Router<Arc<IncidentsDomainState>>,
     base_path: &str,
     note_kind: NoteKind,
+    product: &'static str,
 ) -> Router<Arc<IncidentsDomainState>> {
+    let notes = PublicNoteRoute { note_kind, product };
     router
         .route(
             &format!("{base_path}/{{noteId}}/approve"),
             post(move |state, headers, path, body| {
-                handle_public_note_decide(state, headers, path, body, note_kind, true)
+                handle_public_note_decide(state, headers, path, body, notes, true)
             }),
         )
         .route(
             &format!("{base_path}/{{noteId}}/reject"),
             post(move |state, headers, path, body| {
-                handle_public_note_decide(state, headers, path, body, note_kind, false)
+                handle_public_note_decide(state, headers, path, body, notes, false)
             }),
         )
         .route(
             &format!("{base_path}/{{noteId}}/resubmit"),
             post(move |state, headers, path| {
-                handle_public_note_resubmit(state, headers, path, note_kind)
+                handle_public_note_edit_action(state, headers, path, notes, false)
             }),
         )
         .route(
             &format!("{base_path}/{{noteId}}/discard-edit"),
             post(move |state, headers, path| {
-                handle_public_note_discard_edit(state, headers, path, note_kind)
+                handle_public_note_edit_action(state, headers, path, notes, true)
             }),
         )
         .route(
@@ -1625,15 +1637,37 @@ async fn get_alert_internal_note_attachment(
     .await
 }
 
+/// The kind of public note a `PublicNoteApprovalRoutes` route is mounted for.
+#[derive(Debug, Clone, Copy)]
+struct PublicNoteRoute {
+    note_kind: NoteKind,
+    product: &'static str,
+}
+
+impl PublicNoteRoute {
+    /// `ServerProductRoutes.refuseWhileOff`: after the caller is read, before the route.
+    async fn refuse_while_off(
+        self,
+        state: &IncidentsDomainState,
+        props: &InteractionProps,
+    ) -> Result<(), DomainError> {
+        let tenant_id = props.tenant_id.as_deref().map(str::to_lowercase);
+        state
+            .assert_product_enabled(tenant_id.as_deref(), self.product)
+            .await
+    }
+}
+
+/// `POST <note path>/:noteId/approve` and `/reject`: the caller is a signed-in member of the
+/// project before the note ID and the comment (reason) are read.
 async fn handle_public_note_decide(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
     Path(note_id_raw): Path<String>,
     body: Option<Json<Value>>,
-    note_kind: NoteKind,
+    notes: PublicNoteRoute,
     approve: bool,
 ) -> Result<Response, DomainError> {
-    let note_id = parse_uuid(&note_id_raw, "A valid note ID is required.")?;
     let body_map = parse_body_obj(body);
     let props = authenticate_http(
         state.auth_resolver.as_ref(),
@@ -1643,6 +1677,10 @@ async fn handle_public_note_decide(
         Some(body_map.clone()),
     )
     .await?;
+    notes.refuse_while_off(&state, &props).await?;
+    assert_authenticated_user(&props, PUBLIC_NOTE_DECIDER_NOT_A_PERSON)?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
+    let note_id = parse_uuid(&note_id_raw, "A valid note ID is required.")?;
 
     let text_key = if approve { "comment" } else { "reason" };
     let text = match body_map.get(text_key) {
@@ -1655,22 +1693,23 @@ async fn handle_public_note_decide(
         Some(_) => return Err(DomainError::BadData(format!("{text_key} must be text."))),
     };
 
-    let project_id = props.tenant_id.clone().unwrap_or_default();
     let teams = caller_teams(&state, &props, &project_id).await;
     let outcome = state
         .approval_engine
-        .decide(note_kind, &note_id, approve, &text, &props, &teams)
+        .decide(notes.note_kind, &note_id, approve, &text, &props, &teams)
         .await?;
     Ok(json_no_cache(&outcome))
 }
 
-async fn handle_public_note_resubmit(
+/// `POST <note path>/:noteId/resubmit` and `/discard-edit`: the caller is a principal of the
+/// project before the note ID is read.
+async fn handle_public_note_edit_action(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
     Path(note_id_raw): Path<String>,
-    note_kind: NoteKind,
+    notes: PublicNoteRoute,
+    discard: bool,
 ) -> Result<Response, DomainError> {
-    let note_id = parse_uuid(&note_id_raw, "A valid note ID is required.")?;
     let props = authenticate_http(
         state.auth_resolver.as_ref(),
         &headers,
@@ -1679,35 +1718,25 @@ async fn handle_public_note_resubmit(
         None,
     )
     .await?;
-    let outcome = state
-        .approval_engine
-        .resubmit(note_kind, &note_id, &props)
-        .await?;
-    Ok(json_no_cache(&outcome))
-}
-
-async fn handle_public_note_discard_edit(
-    State(state): State<Arc<IncidentsDomainState>>,
-    headers: HeaderMap,
-    Path(note_id_raw): Path<String>,
-    note_kind: NoteKind,
-) -> Result<Response, DomainError> {
+    notes.refuse_while_off(&state, &props).await?;
+    assert_authenticated_project_principal(&props)?;
     let note_id = parse_uuid(&note_id_raw, "A valid note ID is required.")?;
-    let props = authenticate_http(
-        state.auth_resolver.as_ref(),
-        &headers,
-        HashMap::new(),
-        HashMap::new(),
-        None,
-    )
-    .await?;
-    let outcome = state
-        .approval_engine
-        .discard_edit(note_kind, &note_id, &props)
-        .await?;
+    let outcome = if discard {
+        state
+            .approval_engine
+            .discard_edit(notes.note_kind, &note_id, &props)
+            .await?
+    } else {
+        state
+            .approval_engine
+            .resubmit(notes.note_kind, &note_id, &props)
+            .await?
+    };
     Ok(json_no_cache(&outcome))
 }
 
+/// `POST <note path>/approval/notes`: the caller is a principal of the project before the
+/// note IDs are read.
 async fn handle_public_note_approval_notes(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -1723,6 +1752,7 @@ async fn handle_public_note_approval_notes(
         Some(body_map.clone()),
     )
     .await?;
+    let project_id = assert_authenticated_project_principal(&props)?;
     let raw_list = body_map
         .get("noteIds")
         .and_then(Value::as_array)
@@ -1742,7 +1772,6 @@ async fn handle_public_note_approval_notes(
             ids.push(id);
         }
     }
-    let project_id = assert_authenticated_project_principal(&props)?;
     let teams = caller_teams(&state, &props, &project_id).await;
     let summaries = state
         .approval_engine

@@ -317,6 +317,7 @@ impl Caller {
 #[derive(Debug)]
 struct World {
     app: axum::Router,
+    state: Arc<IncidentsDomainState>,
     store: Arc<InMemoryIncidentsStore>,
     auth: Arc<InMemoryAuthResolver>,
 }
@@ -345,7 +346,12 @@ impl World {
             .upsert_project(ProjectRecord::new(OTHER_PROJ, "Other"))
             .await?;
         let app = ou_domain_incidents::build_router(Arc::clone(&state));
-        Ok(Self { app, store, auth })
+        Ok(Self {
+            app,
+            state,
+            store,
+            auth,
+        })
     }
 
     /// Signs `user` in, holding `permissions` (allow rows) in `project_id` and on `teams`.
@@ -1804,5 +1810,154 @@ async fn starting_an_action_item_code_task_follows_node() -> TestResult {
         StatusCode::BAD_REQUEST,
         "This action item is closed. Reopen it first, then ask OneUptime AI for its pull request.",
     );
+    Ok(())
+}
+
+// ============================================================================
+// `PublicNoteApprovalRoutes`
+// ============================================================================
+
+const NOT_A_PERSON: &str =
+    "Only a signed-in person can approve or reject a public note: approvers are people.";
+
+/// `PublicNoteApprovalRoutes.register`: `ServerProductRoutes.refuseWhileOff` runs once the
+/// caller is read, then the route asks who the caller is, and only then reads the note ID
+/// (`readNoteId`), the comment or reason (`readText`) and the note IDs (`readNoteIds`).
+#[tokio::test]
+async fn approval_routes_check_the_caller_before_reading_the_request() -> TestResult {
+    let w = World::new().await?;
+    let anonymous = Caller::anonymous();
+    let key = w.api_key(KEY_1, &["ProjectOwner"], false)?;
+    let owner = w.owner()?;
+
+    for uri in [
+        "/incident-public-note/not-a-note/approve",
+        "/incident-public-note/not-a-note/reject",
+        "/incident-public-note/not-a-note/resubmit",
+        "/incident-public-note/not-a-note/discard-edit",
+    ] {
+        assert_eq!(
+            w.post(uri, &anonymous, json!({})).await?.0,
+            StatusCode::UNAUTHORIZED,
+            "{uri}"
+        );
+    }
+    let answer = w
+        .post(
+            "/incident-public-note/approval/notes",
+            &anonymous,
+            json!({ "noteIds": "all" }),
+        )
+        .await?;
+    assert_eq!(answer.0, StatusCode::UNAUTHORIZED);
+
+    for (uri, body) in [
+        ("/incident-public-note/not-a-note/approve", json!({})),
+        (
+            &*format!("/incident-public-note/{NOTE_1}/reject"),
+            json!({ "reason": 5 }),
+        ),
+    ] {
+        assert_refused(
+            &w.post(uri, &key, body).await?,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            NOT_A_PERSON,
+        );
+    }
+
+    let answer = w
+        .post(
+            "/incident-public-note/not-a-note/approve",
+            &owner,
+            json!({}),
+        )
+        .await?;
+    assert_refused(
+        &answer,
+        StatusCode::BAD_REQUEST,
+        "A valid note ID is required.",
+    );
+    let answer = w
+        .post(
+            &format!("/incident-public-note/{NOTE_1}/approve"),
+            &owner,
+            json!({ "comment": ["ok"] }),
+        )
+        .await?;
+    assert_refused(&answer, StatusCode::BAD_REQUEST, "comment must be text.");
+    let answer = w
+        .post(
+            "/incident-public-note/not-a-note/resubmit",
+            &owner,
+            json!({}),
+        )
+        .await?;
+    assert_refused(
+        &answer,
+        StatusCode::BAD_REQUEST,
+        "A valid note ID is required.",
+    );
+    Ok(())
+}
+
+/// A decision, a resubmission and a withdrawn edit are refused while the server has the
+/// notes' product off (`ServerProductRoutes.refuseWhileOff`): Incidents for incident and
+/// episode notes, Scheduled Maintenance for maintenance notes. Before anything else, so an
+/// API key is told the product is off, not that it is not a person.
+#[tokio::test]
+async fn approval_decisions_wait_while_the_product_is_off() -> TestResult {
+    let w = World::new().await?;
+    let key = w.api_key(KEY_1, &["ProjectOwner"], false)?;
+    w.state
+        .server_disabled_products
+        .write()
+        .insert("ScheduledMaintenance".to_string());
+    for action in ["approve", "reject", "resubmit", "discard-edit"] {
+        let (status, body) = w
+            .post(
+                &format!("/scheduled-maintenance-public-note/{NOTE_1}/{action}"),
+                &key,
+                json!({}),
+            )
+            .await?;
+        assert!(
+            status.is_client_error() && status != StatusCode::UNPROCESSABLE_ENTITY,
+            "{action}: {status} {body}"
+        );
+        assert_ne!(body["message"], NOT_A_PERSON);
+    }
+    let answer = w
+        .post(
+            &format!("/incident-public-note/{NOTE_1}/approve"),
+            &key,
+            json!({}),
+        )
+        .await?;
+    assert_refused(&answer, StatusCode::UNPROCESSABLE_ENTITY, NOT_A_PERSON);
+
+    w.state
+        .server_disabled_products
+        .write()
+        .insert("Incidents".to_string());
+    for base in ["/incident-public-note", "/incident-episode-public-note"] {
+        let (status, body) = w
+            .post(&format!("{base}/{NOTE_1}/approve"), &key, json!({}))
+            .await?;
+        assert!(
+            status.is_client_error() && status != StatusCode::UNPROCESSABLE_ENTITY,
+            "{base}: {status} {body}"
+        );
+    }
+    // Where each note stands, and who approves, are reads: asked while the product is off.
+    let owner = w.owner()?;
+    let (status, body) = w
+        .post(
+            "/incident-public-note/approval/notes",
+            &owner,
+            json!({ "noteIds": [] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "notes": [] }));
     Ok(())
 }

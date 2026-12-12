@@ -503,6 +503,10 @@ impl PostmortemDocumentEngine {
 // Public Note Approval Engine (`PublicNoteApprovalEngine.ts` + `Routes`)
 // ============================================================================
 
+/// Why a caller who is not a person may not decide (`PublicNoteApprovalMessages.notAPerson`).
+pub(crate) const PUBLIC_NOTE_DECIDER_NOT_A_PERSON: &str =
+    "Only a signed-in person can approve or reject a public note: approvers are people.";
+
 /// Outcome returned by `approve`, `reject`, `resubmit`, and `discard-edit`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -566,10 +570,7 @@ impl PublicNoteApprovalEngine {
         props: &InteractionProps,
         caller_team_ids: &[String],
     ) -> Result<PublicNoteApprovalOutcome, DomainError> {
-        let user_id = assert_authenticated_user(
-            props,
-            "Only a signed-in person can approve or reject a public note: approvers are people.",
-        )?;
+        let user_id = assert_authenticated_user(props, PUBLIC_NOTE_DECIDER_NOT_A_PERSON)?;
         let (project_id, _) = assert_authenticated_project_member(props)?;
 
         let mut note = self
