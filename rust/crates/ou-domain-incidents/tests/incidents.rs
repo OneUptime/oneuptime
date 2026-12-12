@@ -1530,3 +1530,113 @@ async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> Te
     assert_eq!(body["records"], json!([]));
     Ok(())
 }
+
+/// Node's AI readers read with the caller's props: the logs and insights of incidents
+/// (alerts) take a permission to read them (`IncidentAlertAiLogsReader.assertCanReadSubjects`),
+/// and every entry, count and record is about an incident or alert the caller may read.
+#[tokio::test]
+async fn ai_activity_follows_the_callers_read_access() -> TestResult {
+    let w = World::new().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    let mut secret = incident(INC_2);
+    secret.privacy = private_to(&[OWNER], &[]);
+    w.store.upsert_incident(secret).await?;
+    w.store.upsert_alert(alert(ALERT_1)).await?;
+    let hours = chrono::Duration::hours;
+    for (id, subject, created_at) in [
+        ("ai-1", ("incident", INC_1), t0()),
+        ("ai-2", ("incident", INC_2), t0() - hours(1)),
+        ("ai-3", ("alert", ALERT_1), t0() - hours(2)),
+        (
+            "ai-4",
+            ("incident", "d9999999-9999-4999-8999-999999999999"),
+            t0() - hours(3),
+        ),
+    ] {
+        w.store
+            .add_ai_activity_log(ai_log(
+                id,
+                subject,
+                "Investigation",
+                "confirmed",
+                created_at,
+            ))
+            .await?;
+    }
+    let alert_viewer = w.sign_in(LIMITED, &["AlertViewer"])?;
+    let incident_viewer = w.sign_in(MEMBER, &["IncidentViewer"])?;
+    let read_alerts = refusal("read", "alerts", "Project Owner, Project Admin, Project Member, Viewer, Alert Admin, Alert Member, Alert Viewer, Read Alert");
+
+    for uri in [
+        "/ai-activity/incident/logs",
+        "/ai-activity/incident/insights",
+    ] {
+        assert_refused(
+            &w.post(uri, &alert_viewer, json!({})).await?,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            READ_INCIDENTS_REFUSAL,
+        );
+    }
+    for uri in ["/ai-activity/alert/logs", "/ai-activity/alert/insights"] {
+        assert_refused(
+            &w.post(uri, &incident_viewer, json!({})).await?,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &read_alerts,
+        );
+    }
+
+    let records = json!({ "part": "rootCauses", "outcome": "confirmed" });
+    let (_, logs) = w
+        .post("/ai-activity/incident/logs", &incident_viewer, json!({}))
+        .await?;
+    assert_eq!(ids_of(&logs["logs"]), vec!["ai-1"]);
+    let (_, insights) = w
+        .post(
+            "/ai-activity/incident/insights",
+            &incident_viewer,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(insights["totalCount"], 1);
+    let (_, outcomes) = w
+        .post("/ai-activity/outcomes", &incident_viewer, json!({}))
+        .await?;
+    assert_eq!(outcomes["totalCount"], 1);
+    let (_, listed) = w
+        .post(
+            "/ai-activity/outcomes/records",
+            &incident_viewer,
+            records.clone(),
+        )
+        .await?;
+    assert_eq!(ids_of(&listed["records"]), vec!["ai-1"]);
+
+    let (_, logs) = w
+        .post("/ai-activity/alert/logs", &alert_viewer, json!({}))
+        .await?;
+    assert_eq!(ids_of(&logs["logs"]), vec!["ai-3"]);
+    let (_, listed) = w
+        .post(
+            "/ai-activity/outcomes/records",
+            &alert_viewer,
+            records.clone(),
+        )
+        .await?;
+    assert_eq!(ids_of(&listed["records"]), vec!["ai-3"]);
+
+    let owner = w.owner()?;
+    let (_, logs) = w
+        .post("/ai-activity/incident/logs", &owner, json!({}))
+        .await?;
+    assert_eq!(ids_of(&logs["logs"]), vec!["ai-1", "ai-2"]);
+    let (_, listed) = w
+        .post("/ai-activity/outcomes/records", &owner, records)
+        .await?;
+    assert_eq!(ids_of(&listed["records"]), vec!["ai-1", "ai-2", "ai-3"]);
+    let (_, outcomes) = w.post("/ai-activity/outcomes", &owner, json!({})).await?;
+    assert_eq!(
+        outcomes,
+        json!({ "totalCount": 3, "byOutcome": { "confirmed": 3 }, "byModel": { "gpt-4o": 3 } })
+    );
+    Ok(())
+}

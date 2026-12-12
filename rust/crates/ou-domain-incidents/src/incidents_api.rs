@@ -12,9 +12,10 @@ use crate::state::{
     apply_no_cache_headers, assert_authenticated_project_member,
     assert_authenticated_project_principal, assert_authenticated_user, assert_credential_can_write,
     assert_credentials_present, assert_tenant_scoped, authenticate_http, get_openable_project_ids,
-    holds_any_permission, json_no_cache, parse_uuid, CallSummaryStatus, DomainError, EpisodeKind,
-    EpisodeMemberRecord, IncidentsDomainState, NoteKind, PostmortemActionItemRecord,
-    ProviderTranscriptResult, RootCauseSuggestionStatus, StateTimelineRecordKind,
+    holds_any_permission, json_no_cache, parse_uuid, AiActivityLogEntry, CallSummaryStatus,
+    DomainError, EpisodeKind, EpisodeMemberRecord, IncidentsDomainState, NoteKind,
+    PostmortemActionItemRecord, ProviderTranscriptResult, RootCauseSuggestionStatus,
+    StateTimelineRecordKind,
 };
 use crate::state_timeline::can_access_related_record;
 use axum::extract::{Path, Query, State};
@@ -2632,6 +2633,58 @@ async fn who_was_told_response(
     })))
 }
 
+/// The read permissions of an AI log's subject kind (`"incident"` or `"alert"`).
+fn ai_subject_read_access(subject_kind: &str) -> &'static TableAccess {
+    if subject_kind == "incident" {
+        &INCIDENT_READ
+    } else {
+        &ALERT_READ
+    }
+}
+
+/// The project's AI log entries the caller may read: Node's readers
+/// (`IncidentAlertAiLogsReader`, `IncidentAlertAiInsightsReader`, `AiOutcomesReader`) read
+/// every row with the caller's props, so each entry is about an incident or alert of the
+/// project that the caller may read, a private one included only for its owners.
+async fn readable_ai_logs(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<Vec<AiActivityLogEntry>, DomainError> {
+    let teams = caller_teams(state, props, project_id).await;
+    let mut readable = Vec::new();
+    for log in state
+        .incidents_store
+        .list_ai_activity_logs(project_id)
+        .await?
+    {
+        if !ai_subject_read_access(&log.subject_kind).is_held(props, project_id) {
+            continue;
+        }
+        let privacy = if log.subject_kind == "incident" {
+            state
+                .incidents_store
+                .get_incident(&log.subject_id)
+                .await?
+                .filter(|i| i.project_id.eq_ignore_ascii_case(project_id))
+                .map(|i| i.privacy)
+        } else {
+            state
+                .incidents_store
+                .get_alert(&log.subject_id)
+                .await?
+                .filter(|a| a.project_id.eq_ignore_ascii_case(project_id))
+                .map(|a| a.privacy)
+        };
+        if privacy
+            .is_some_and(|privacy| can_access_related_record(&privacy, project_id, props, &teams))
+        {
+            readable.push(log);
+        }
+    }
+    Ok(readable)
+}
+
 async fn ai_activity_incident_logs(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -2664,6 +2717,8 @@ async fn ai_activity_logs(
     )
     .await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
+    // `IncidentAlertAiLogsReader.assertCanReadSubjects`.
+    ai_subject_read_access(subject_kind).assert_held(&props, &project_id, "read")?;
 
     let before: Option<DateTime<Utc>> = match body_map.get("before") {
         None | Some(Value::Null) => None,
@@ -2703,9 +2758,7 @@ async fn ai_activity_logs(
         }
     };
 
-    let logs: Vec<_> = state
-        .incidents_store
-        .list_ai_activity_logs(&project_id)
+    let logs: Vec<_> = readable_ai_logs(&state, &props, &project_id)
         .await?
         .into_iter()
         .filter(|l| {
@@ -2749,11 +2802,11 @@ async fn ai_activity_insights(
     )
     .await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
+    // `IncidentAlertAiInsightsReader` asks `assertCanReadSubjects` too.
+    ai_subject_read_access(subject_kind).assert_held(&props, &project_id, "read")?;
 
     let cutoff = state.clock.now() - Duration::days(30);
-    let logs: Vec<_> = state
-        .incidents_store
-        .list_ai_activity_logs(&project_id)
+    let logs: Vec<_> = readable_ai_logs(&state, &props, &project_id)
         .await?
         .into_iter()
         .filter(|l| l.subject_kind == subject_kind && l.created_at >= cutoff)
@@ -2785,10 +2838,7 @@ async fn ai_activity_outcomes(
     )
     .await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
-    let logs = state
-        .incidents_store
-        .list_ai_activity_logs(&project_id)
-        .await?;
+    let logs = readable_ai_logs(&state, &props, &project_id).await?;
 
     let mut by_outcome: BTreeMap<String, usize> = BTreeMap::new();
     let mut by_model: BTreeMap<String, usize> = BTreeMap::new();
@@ -2879,9 +2929,7 @@ async fn ai_activity_outcomes_records(
         }
     };
 
-    let records: Vec<_> = state
-        .incidents_store
-        .list_ai_activity_logs(&project_id)
+    let records: Vec<_> = readable_ai_logs(&state, &props, &project_id)
         .await?
         .into_iter()
         .filter(|l| l.outcome == outcome && window_end.is_none_or(|we| l.created_at <= we))
