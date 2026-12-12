@@ -368,12 +368,10 @@ async fn nginx_status_handler(State(ctx): State<Arc<RouterContext>>, req: Reques
     ctx.state.metrics.nginx_status_response(peer)
 }
 
-async fn liveness_handler(State(ctx): State<Arc<RouterContext>>) -> Response {
-    if ctx.state.sni_resolver.readiness().is_live() {
-        (StatusCode::OK, "ok").into_response()
-    } else {
-        (StatusCode::SERVICE_UNAVAILABLE, "not live").into_response()
-    }
+/// A process that answers is live: liveness depends on nothing, neither the database nor the
+/// certificates (`IngressReadiness::is_live` is always true).
+async fn liveness_handler() -> Response {
+    (StatusCode::OK, "ok").into_response()
 }
 
 async fn readiness_handler(State(ctx): State<Arc<RouterContext>>) -> Response {
@@ -442,17 +440,18 @@ async fn ingress_fallback_handler(State(ctx): State<Arc<RouterContext>>, req: Re
     );
 
     if decision.redirect_to_https {
-        let host_clean = normalize_hostname(raw_host);
-        let pq = uri.path_and_query().map(|p| p.as_str()).unwrap_or(path);
-        let location = format!("https://{host_clean}{pq}");
-        let mut resp_headers = HeaderMap::new();
-        if let Ok(val) = HeaderValue::from_str(&location) {
-            resp_headers.insert(header::LOCATION, val);
-        }
-        if let Ok(val) = HeaderValue::from_str(&req_id) {
-            resp_headers.insert(HEADER_X_REQUEST_ID.clone(), val);
-        }
-        return (StatusCode::MOVED_PERMANENTLY, resp_headers).into_response();
+        // nginx's `return 301 https://$host$request_uri`: a host and a request target that
+        // came as a header and a URI, so always a header value.
+        let location = format!(
+            "https://{}{}",
+            normalize_hostname(raw_host),
+            uri.path_and_query().map_or(path, |pq| pq.as_str())
+        );
+        let response = (
+            StatusCode::MOVED_PERMANENTLY,
+            [(header::LOCATION, location)],
+        );
+        return with_request_id(response.into_response(), &req_id);
     }
 
     if ctx.state.config.edge_rate_limit_enabled
@@ -462,11 +461,7 @@ async fn ingress_fallback_handler(State(ctx): State<Arc<RouterContext>>, req: Re
             .rate_limiter
             .check(client_ip, std::time::Instant::now())
     {
-        let mut resp = EdgeRateLimiter::too_many_requests_response();
-        if let Ok(val) = HeaderValue::from_str(&req_id) {
-            resp.headers_mut().insert(HEADER_X_REQUEST_ID.clone(), val);
-        }
-        return resp;
+        return with_request_id(EdgeRateLimiter::too_many_requests_response(), &req_id);
     }
 
     if !decision.suppress_access_log {
@@ -589,13 +584,14 @@ impl FrontendHostServer {
         Ok(recorded)
     }
 
-    /// Serves plaintext HTTP on `listener` (port `7849`) until `shutdown` fires,
-    /// draining active connections within the graceful shutdown ceiling.
+    /// Serves plaintext HTTP on `listener` (port `7849`) until `shutdown` fires, then waits
+    /// for the open connections to finish. axum's server answers a failed connection by closing
+    /// it, never by stopping: it returns `Ok` once `shutdown` has fired, and nothing else.
     pub async fn serve_http_on(
         &self,
         listener: TcpListener,
         shutdown: oneshot::Receiver<()>,
-    ) -> Result<(), TlsError> {
+    ) -> std::io::Result<()> {
         let router = build_ingress_router(Arc::clone(&self.state), false);
         axum::serve(
             listener,
@@ -605,6 +601,5 @@ impl FrontendHostServer {
             let _ = shutdown.await;
         })
         .await
-        .map_err(|e| TlsError::Rustls(format!("HTTP server error: {e}")))
     }
 }
