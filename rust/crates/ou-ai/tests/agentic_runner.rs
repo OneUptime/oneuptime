@@ -295,15 +295,13 @@ async fn structured_output_is_repaired_or_refused() -> TestResult {
     let (run, script) = runner(vec![answer(" "), answer(r#"{"severity": "low"}"#)]);
     let result = run.run(&request).await;
     assert!(result.success);
-    let asked = script.asked.lock();
-    let repair_turns = &asked[1].messages;
+    let repair_turns = script.asked.lock()[1].messages.clone();
     assert!(!repair_turns
         .iter()
         .any(|m| m.role == MessageRole::Assistant));
-    assert!(repair_turns.iter().any(|m| m.content.starts_with(
-        "Your previous response could not be accepted as valid structured JSON: AI response was empty"
-    )));
-    drop(asked);
+    assert!(repair_turns.iter().any(|m| m
+        .content
+        .starts_with("Your previous response could not be accepted as valid structured JSON: AI response was empty")));
 
     // No repair once the run's tokens are spent.
     let (run, script) = runner(vec![answer("no json"), answer(r#"{"severity": "low"}"#)]);
