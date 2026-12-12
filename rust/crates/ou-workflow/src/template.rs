@@ -10,7 +10,7 @@
 use crate::js;
 use crate::types::{WorkflowError, WorkflowVariable, WorkflowVariableType};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1095,6 +1095,16 @@ pub enum VariableScopeRef {
     Global,
 }
 
+impl VariableScopeRef {
+    /// How a path names the scope: `local` or `global`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VariableScopeRef::Local => "local",
+            VariableScopeRef::Global => "global",
+        }
+    }
+}
+
 /// Extracted reference to a workflow variable inside step arguments.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WorkflowVariableReference {
@@ -1194,11 +1204,28 @@ pub trait OAuth2TokenRefresher: Send + Sync + Debug {
     ) -> Result<OAuth2TokenUpdate, WorkflowError>;
 }
 
+/// What [`refresh_referenced_oauth_variables`] did, for the run to note.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OAuth2RefreshOutcome {
+    /// Lines for the run's log, in order.
+    pub logs: Vec<String>,
+    /// The lines among them that are warnings about the step
+    /// (`logStepWarning`), for its trace.
+    pub warnings: Vec<String>,
+    /// The tokens fetched, to be kept out of logs.
+    pub new_secrets: Vec<String>,
+}
+
 /// `refreshOAuthVariablesUsedByComponent`: before a step runs, each OAuth
 /// 2.0 variable its `arguments` refer to whose access token will not do
 /// gets one from `refresher`, in the order the references first appear.
-/// `variables` and `storage` take the token, and the tokens are given back
-/// to be kept out of logs.
+/// `variables` and `storage` take the token; the outcome holds what the
+/// log says and the tokens to keep out of it.
+///
+/// Where the refresher fails, a cached token that has not expired yet
+/// (it is inside the last minute) is used, with a warning; otherwise the
+/// step fails with the reason: "Could not get an OAuth 2.0 access token
+/// for {{local.variables.name}}: reason".
 ///
 /// A reference is to the last OAuth 2.0 variable of its name and scope,
 /// the one whose value the storage map holds; a global one is left alone
@@ -1217,8 +1244,8 @@ pub async fn refresh_referenced_oauth_variables(
     refresher: &dyn OAuth2TokenRefresher,
     run_started_at: DateTime<Utc>,
     deadline: Instant,
-) -> Result<Vec<String>, WorkflowError> {
-    let mut new_secrets = Vec::new();
+) -> Result<OAuth2RefreshOutcome, WorkflowError> {
+    let mut outcome = OAuth2RefreshOutcome::default();
     for reference in component_variable_references(arguments) {
         if reference.scope == VariableScopeRef::Global && withhold_global_variables {
             continue;
@@ -1240,10 +1267,39 @@ pub async fn refresh_referenced_oauth_variables(
             continue;
         }
 
+        let label = format!(
+            "{{{{{}.variables.{}}}}}",
+            reference.scope.as_str(),
+            reference.name
+        );
         let timeout = token_request_timeout(deadline);
-        let token = refresher
+        let token = match refresher
             .refresh_token(variable, run_started_at, timeout)
-            .await?;
+            .await
+        {
+            Ok(token) => token,
+            Err(reason) => {
+                let has_token = variable
+                    .oauth_access_token
+                    .as_deref()
+                    .is_some_and(|token| !token.is_empty());
+                let unexpired = variable
+                    .oauth_token_expires_at
+                    .filter(|expires_at| has_token && *expires_at > Utc::now());
+                let Some(expires_at) = unexpired else {
+                    return Err(WorkflowError::BadData(format!(
+                        "Could not get an OAuth 2.0 access token for {label}: {reason}"
+                    )));
+                };
+                let warning = format!(
+                    "Could not refresh the OAuth 2.0 access token for {label}: {reason} Using the cached token, which expires at {}.",
+                    to_iso_string(expires_at)
+                );
+                outcome.logs.push(warning.clone());
+                outcome.warnings.push(warning);
+                continue;
+            }
+        };
 
         variable.oauth_access_token = Some(token.access_token.clone());
         variable.oauth_token_expires_at = token.expires_at;
@@ -1258,9 +1314,32 @@ pub async fn refresh_referenced_oauth_variables(
             VariableScopeRef::Global => &mut storage.global_variables,
         };
         values.insert(reference.name, Value::String(token.access_token.clone()));
-        new_secrets.push(token.access_token);
+        outcome.logs.push(match (token.did_refresh, token.expires_at) {
+            (true, Some(expires_at)) => format!(
+                "Fetched a new OAuth 2.0 access token for {label}, valid until {}.",
+                to_iso_string(expires_at)
+            ),
+            (true, None) => format!(
+                "Fetched a new OAuth 2.0 access token for {label}. The identity provider did not say when it expires, so a new one is fetched on every run."
+            ),
+            (false, _) => format!(
+                "Using the OAuth 2.0 access token for {label} that another run fetched moments ago."
+            ),
+        });
+        outcome.new_secrets.push(token.access_token);
     }
-    Ok(new_secrets)
+    Ok(outcome)
+}
+
+/// `Date.prototype.toISOString`: a year before 0 or after 9999 is written
+/// with a sign and six digits.
+fn to_iso_string(at: DateTime<Utc>) -> String {
+    let year = match at.year() {
+        year @ 0..=9999 => format!("{year:04}"),
+        year if year < 0 => format!("-{:06}", -year),
+        year => format!("+{year:06}"),
+    };
+    format!("{year}{}", at.format("-%m-%dT%H:%M:%S%.3fZ"))
 }
 
 /// `getVariableReferencesOfComponent`: the references of every argument,
@@ -1731,13 +1810,16 @@ mod tests {
         };
         // Two steps of one run: fetched for the first, at the run's start,
         // and used for the second.
-        assert_eq!(refresh(run_started_at).await?, ["first"]);
-        assert_eq!(refresh(run_started_at).await?, Vec::<String>::new());
+        assert_eq!(refresh(run_started_at).await?.new_secrets, ["first"]);
+        assert_eq!(
+            refresh(run_started_at).await?,
+            OAuth2RefreshOutcome::default()
+        );
         // The next run fetches it again; one fetched at no known time is
         // fetched for every step.
         let next_run = Utc::now();
-        assert_eq!(refresh(next_run).await?, ["second"]);
-        assert_eq!(refresh(next_run).await?, ["third"]);
+        assert_eq!(refresh(next_run).await?.new_secrets, ["second"]);
+        assert_eq!(refresh(next_run).await?.new_secrets, ["third"]);
         assert_eq!(provider.requested(), ["v1", "v1", "v1"]);
         assert_eq!(variables[0].oauth_access_token.as_deref(), Some("third"));
         assert_eq!(storage.local_variables.get("tok"), Some(&json!("third")));
@@ -1792,7 +1874,8 @@ mod tests {
                 now,
                 deadline,
             )
-            .await?;
+            .await?
+            .new_secrets;
             requested.push((
                 provider.requested(),
                 secrets,
@@ -1825,6 +1908,113 @@ mod tests {
                 ),
             ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_log_tells_of_each_token_as_node_writes_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        let at = |year, month, day, hour, millisecond| {
+            chrono::NaiveDate::from_ymd_opt(year, month, day)
+                .and_then(|date| date.and_hms_milli_opt(hour, 4, 5, millisecond))
+                .map(|at| at.and_utc())
+                .ok_or("no such date")
+        };
+        let soon = now + chrono::Duration::seconds(30);
+        let refused = || {
+            Err(WorkflowError::BadData(
+                "The identity provider said no.".to_string(),
+            ))
+        };
+        let fetched = |token: &str, expires_at: Option<DateTime<Utc>>, did_refresh: bool| {
+            Ok(OAuth2TokenUpdate {
+                access_token: token.to_string(),
+                expires_at,
+                refreshed_at: Some(now),
+                did_refresh,
+            })
+        };
+        let args = arguments(json!({
+            "a": "{{local.variables.a}} {{local.variables.b}} {{local.variables.c}}",
+            "b": "{{local.variables.d}} {{global.variables.e}} {{local.variables.f}}",
+        }));
+        let mut variables = vec![
+            oauth_variable("a", Some("w"), "a", Some(soon)),
+            oauth_variable("b", Some("w"), "b", None),
+            oauth_variable("c", Some("w"), "c", None),
+            oauth_variable("d", Some("w"), "d", None),
+            oauth_variable("e", None, "e", None),
+            oauth_variable("f", Some("w"), "f", None),
+        ];
+        let provider = Provider::answering(vec![
+            refused(),
+            fetched("tb", Some(at(2030, 1, 2, 3, 6)?), true),
+            fetched("tc", None, true),
+            fetched("td", Some(soon), false),
+            fetched("te", Some(at(10000, 1, 1, 0, 0)?), true),
+            fetched("tf", Some(at(-1, 12, 31, 23, 500)?), true),
+        ]);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let outcome = refresh_referenced_oauth_variables(
+            &args,
+            &mut variables,
+            &mut StorageMap::default(),
+            false,
+            &provider,
+            now,
+            deadline,
+        )
+        .await?;
+        let warning = format!(
+            "Could not refresh the OAuth 2.0 access token for {{{{local.variables.a}}}}: The identity provider said no. Using the cached token, which expires at {}.",
+            soon.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        );
+        assert_eq!(
+            outcome,
+            OAuth2RefreshOutcome {
+                logs: vec![
+                    warning.clone(),
+                    "Fetched a new OAuth 2.0 access token for {{local.variables.b}}, valid until 2030-01-02T03:04:05.006Z.".to_string(),
+                    "Fetched a new OAuth 2.0 access token for {{local.variables.c}}. The identity provider did not say when it expires, so a new one is fetched on every run.".to_string(),
+                    "Using the OAuth 2.0 access token for {{local.variables.d}} that another run fetched moments ago.".to_string(),
+                    "Fetched a new OAuth 2.0 access token for {{global.variables.e}}, valid until +010000-01-01T00:04:05.000Z.".to_string(),
+                    "Fetched a new OAuth 2.0 access token for {{local.variables.f}}, valid until -000001-12-31T23:04:05.500Z.".to_string(),
+                ],
+                warnings: vec![warning],
+                new_secrets: ["tb", "tc", "td", "te", "tf"].map(str::to_string).to_vec(),
+            }
+        );
+        // The step goes on with the cached token.
+        assert_eq!(variables[0].oauth_access_token.as_deref(), Some("cached-a"));
+
+        // With no token that has not expired yet, the step fails.
+        let expired = Some(now - chrono::Duration::minutes(5));
+        let no_token = WorkflowVariable {
+            oauth_access_token: None,
+            ..oauth_variable("g", Some("w"), "g", Some(now + chrono::Duration::hours(1)))
+        };
+        let mut errors = Vec::new();
+        for variable in [
+            oauth_variable("g", Some("w"), "g", expired),
+            no_token,
+            oauth_variable("g", Some("w"), "g", None),
+        ] {
+            let provider = Provider::answering(vec![refused()]);
+            let failed = refresh_referenced_oauth_variables(
+                &arguments(json!({ "auth": "{{ local.variables.g }}" })),
+                &mut [variable],
+                &mut StorageMap::default(),
+                false,
+                &provider,
+                now,
+                deadline,
+            )
+            .await;
+            errors.push(failed.map_err(|error| error.to_string()));
+        }
+        let error = Err("Could not get an OAuth 2.0 access token for {{local.variables.g}}: The identity provider said no.".to_string());
+        assert_eq!(errors, [error.clone(), error.clone(), error]);
         Ok(())
     }
 

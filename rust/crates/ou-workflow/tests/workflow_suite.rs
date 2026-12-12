@@ -309,7 +309,7 @@ async fn template_prevents_second_order_injection_and_handles_json_slots_and_eac
         sm.local_variables.get("myOAuth"),
         Some(&json!("fresh-token-1"))
     );
-    assert_eq!(new_secrets, ["fresh-token-1"]);
+    assert_eq!(new_secrets.new_secrets, ["fresh-token-1"]);
     assert!(NoopOAuth2Refresher
         .refresh_token(&vars[0], Utc::now(), Duration::from_secs(1))
         .await

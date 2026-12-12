@@ -854,7 +854,7 @@ impl WorkflowEngine {
 
             // JIT OAuth 2.0 variable refresh before step interpolation: the
             // variables the step's own arguments name, not a trigger's payload.
-            let new_oauth_secrets = match refresh_referenced_oauth_variables(
+            let refreshed = match refresh_referenced_oauth_variables(
                 &node.arguments,
                 &mut variables,
                 &mut storage,
@@ -865,16 +865,17 @@ impl WorkflowEngine {
             )
             .await
             {
-                Ok(s) => s,
+                Ok(refreshed) => refreshed,
                 Err(err) => {
-                    raw_logs.push(format!("OAuth 2.0 refresh failed at '{node_id}': {err}"));
+                    raw_logs.push(err.to_string());
                     final_status = WorkflowStatus::Error;
                     break;
                 }
             };
-            if !new_oauth_secrets.is_empty() {
+            raw_logs.extend(refreshed.logs);
+            if !refreshed.new_secrets.is_empty() {
                 let mut combined = secrets;
-                combined.extend(new_oauth_secrets);
+                combined.extend(refreshed.new_secrets);
                 secrets = get_secret_values_for_redaction(combined.iter().map(String::as_str));
             }
 
