@@ -296,8 +296,13 @@ pub enum OwnerTablePredicate {
         /// Boolean column name.
         column: &'static str,
     },
-    /// `"pending"."isOwnerNotifiedOfResourceCreation" = FALSE AND "pending"."createdAt" <= $p::timestamptz`
-    CreatedBeforeHold,
+    /// `"pending"."<column>" = FALSE AND "pending"."createdAt" <= $p::timestamptz`: the
+    /// records let go long enough ago (`getCreatedNotificationsDueQueries`).
+    CreatedBeforeHold {
+        /// The table's own "owners told it was created" column:
+        /// `isOwnerNotifiedOfResourceCreation` on Incident, `isOwnerNotifiedOfAlertCreation` on Alert.
+        column: &'static str,
+    },
     /// `"pending"."createdNotificationHeldAt" <= $p::timestamptz`
     HeldBeforeMax,
     /// `"pending"."nextReminderNotificationAt" < $p::timestamptz`
@@ -407,11 +412,11 @@ pub fn build_owner_notification_probe(
                         "\"pending\".\"deletedAt\" IS NULL AND \"pending\".\"{column}\" = FALSE AND \"pending\".\"isPublished\" = TRUE"
                     )
                 }
-                OwnerTablePredicate::CreatedBeforeHold => {
+                OwnerTablePredicate::CreatedBeforeHold { column } => {
                     parameters.push(OwnerProbeParam::Timestamp(created_before));
                     let p = parameters.len();
                     format!(
-                        "\"pending\".\"deletedAt\" IS NULL AND \"pending\".\"isOwnerNotifiedOfResourceCreation\" = FALSE AND \"pending\".\"createdAt\" <= ${p}::timestamptz"
+                        "\"pending\".\"deletedAt\" IS NULL AND \"pending\".\"{column}\" = FALSE AND \"pending\".\"createdAt\" <= ${p}::timestamptz"
                     )
                 }
                 OwnerTablePredicate::HeldBeforeMax => {
@@ -900,7 +905,9 @@ pub fn all_owner_notification_jobs() -> Vec<DispatchedOwnerNotificationJob> {
             probes: vec![
                 OwnerTableProbe {
                     table_name: "Incident",
-                    predicate: P::CreatedBeforeHold,
+                    predicate: P::CreatedBeforeHold {
+                        column: "isOwnerNotifiedOfResourceCreation",
+                    },
                 },
                 OwnerTableProbe {
                     table_name: "Incident",
@@ -970,7 +977,9 @@ pub fn all_owner_notification_jobs() -> Vec<DispatchedOwnerNotificationJob> {
             probes: vec![
                 OwnerTableProbe {
                     table_name: "Alert",
-                    predicate: P::CreatedBeforeHold,
+                    predicate: P::CreatedBeforeHold {
+                        column: "isOwnerNotifiedOfAlertCreation",
+                    },
                 },
                 OwnerTableProbe {
                     table_name: "Alert",
