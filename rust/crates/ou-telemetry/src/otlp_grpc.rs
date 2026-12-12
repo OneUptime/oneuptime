@@ -41,6 +41,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
 
 /// Default OTLP/gRPC listening port.
@@ -379,6 +380,10 @@ async fn read_incoming_bounded(
     Ok(out)
 }
 
+/// How long the accept loop pauses after a failed accept before trying again;
+/// a shutdown asked for meanwhile waits out the pause.
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
+
 /// Handle to a running native HTTP/2 OTLP/gRPC server. Dropping it without
 /// calling [`OtlpGrpcServerHandle::shutdown`] leaves the server running.
 pub struct OtlpGrpcServerHandle {
@@ -425,11 +430,12 @@ pub async fn spawn_otlp_grpc_server(
     let task = tokio::spawn(async move {
         tokio::pin!(stop);
         loop {
-            tokio::select! {
-                accept_res = listener.accept() => {
-                    let Ok((stream, _peer)) = accept_res else {
-                        break;
-                    };
+            let accepted = tokio::select! {
+                accepted = listener.accept() => accepted,
+                () = &mut stop => break,
+            };
+            match accepted {
+                Ok((stream, _peer)) => {
                     let svc = Arc::clone(&service);
                     tokio::spawn(async move {
                         let io = TokioIo::new(stream);
@@ -442,7 +448,10 @@ pub async fn spawn_otlp_grpc_server(
                             .await;
                     });
                 }
-                () = &mut stop => break,
+                // A failed accept (EMFILE while the process is out of
+                // descriptors, say) is waited out, as axum::serve does for
+                // the HTTP listener, not the end of the server.
+                Err(_) => tokio::time::sleep(ACCEPT_RETRY_DELAY).await,
             }
         }
     });
