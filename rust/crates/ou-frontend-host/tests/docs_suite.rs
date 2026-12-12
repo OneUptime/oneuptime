@@ -1339,3 +1339,20 @@ async fn a_code_span_keeps_its_comment_whatever_its_first_character() -> TestRes
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn an_english_anchor_is_no_new_id_where_the_page_has_it() -> TestResult {
+    use ou_frontend_host::docs::{add_english_anchor_aliases, DocsAnchorAlias};
+    // AnchorAliases.ts RENDERED_ID, /\sid="([^"]*)"/: an id after any white space
+    // is the page's, and no alias takes it again.
+    let aliases = [DocsAnchorAlias {
+        anchor: "installieren".to_string(),
+        english_anchor: "install".to_string(),
+    }];
+    let html = "<h2 id=\"installieren\" class=\"docs-heading docs-h2\">Installieren</h2><p\nid=\"install\">x</p>";
+    assert_eq!(
+        add_english_anchor_aliases(html, &aliases),
+        "<h2 id=\"installieren\" data-english-anchor=\"install\" class=\"docs-heading docs-h2\">Installieren</h2><p\nid=\"install\">x</p>"
+    );
+    Ok(())
+}

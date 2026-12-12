@@ -817,15 +817,19 @@ pub fn add_english_anchor_aliases(html: &str, aliases: &[DocsAnchorAlias]) -> St
     if aliases.is_empty() {
         return html.to_string();
     }
+    // RENDERED_ID, /\sid="([^"]*)"/g: every id after white space is the page's.
     let mut used_ids: HashSet<String> = HashSet::new();
     let mut scan = html;
-    while let Some(idx) = scan.find(" id=\"") {
-        let after = &scan[idx + 5..];
-        if let Some(end) = after.find('"') {
+    while let Some(idx) = scan.find("id=\"") {
+        let after = &scan[idx + 4..];
+        let Some(end) = after.find('"') else {
+            break;
+        };
+        if scan[..idx].chars().next_back().is_some_and(is_js_space) {
             used_ids.insert(after[..end].to_string());
             scan = &after[end + 1..];
         } else {
-            break;
+            scan = &scan[idx + 1..];
         }
     }
 
