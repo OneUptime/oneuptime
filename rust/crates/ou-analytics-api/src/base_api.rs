@@ -304,8 +304,8 @@ async fn handle_aggregate(
             let key_payload = json!({
                 "rawQuery": raw_query_snapshot,
                 "scopedQuery": req.query,
-                "startTimestamp": req.start_timestamp.to_rfc3339(),
-                "endTimestamp": req.end_timestamp.to_rfc3339(),
+                "startTimestamp": { "_type": "DateTime", "value": req.start_timestamp.to_rfc3339() },
+                "endTimestamp": { "_type": "DateTime", "value": req.end_timestamp.to_rfc3339() },
                 "aggregationType": req.aggregation_type,
                 "aggregateColumnName": req.aggregate_column_name,
                 "aggregationTimestampColumnName": req.aggregation_timestamp_column_name,

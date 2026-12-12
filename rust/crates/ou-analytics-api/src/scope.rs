@@ -12,7 +12,7 @@ use ou_wire::{ExceptionCode, HEADER_API_KEY, HEADER_MULTI_TENANT, HEADER_TENANT_
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1209,35 +1209,38 @@ impl SnappedWindowCache {
     }
 
     /// Canonicalizes a JSON payload by sorting keys deterministically and snapping
-    /// ISO timestamps to `bucket`.
+    /// `DateTime` values (`{"_type": "DateTime", "value": ...}`) to `bucket`
+    /// (`SnappedWindowCache.canonicalize`). As Node snaps only `Date` instances,
+    /// a string is kept whole even when it reads as a time: it is a value the
+    /// query compares, and two of them in one bucket ask different questions.
     pub fn canonicalize_value(value: &Value, bucket: SnappedWindowBucket) -> Value {
         match value {
-            Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
-            Value::String(s) => {
-                if let Ok(dt) = parse_datetime_value(value) {
-                    Value::String(bucket.snap_datetime_iso(dt))
-                } else {
-                    Value::String(s.clone())
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => value.clone(),
+            Value::Object(map) if map.get("_type").and_then(Value::as_str) == Some("DateTime") => {
+                match parse_datetime_value(value) {
+                    Ok(dt) => Value::String(bucket.snap_datetime_iso(dt)),
+                    // Not a time: kept as the object it is.
+                    Err(_) => Self::canonicalize_object(map, bucket),
                 }
             }
+            Value::Object(map) => Self::canonicalize_object(map, bucket),
             Value::Array(items) => Value::Array(
                 items
                     .iter()
                     .map(|el| Self::canonicalize_value(el, bucket))
                     .collect(),
             ),
-            Value::Object(map) => {
-                let mut sorted_keys: Vec<&String> = map.keys().collect();
-                sorted_keys.sort();
-                let mut out = Map::new();
-                for k in sorted_keys {
-                    if let Some(v) = map.get(k) {
-                        out.insert(k.clone(), Self::canonicalize_value(v, bucket));
-                    }
-                }
-                Value::Object(out)
-            }
         }
+    }
+
+    /// An object with its keys sorted and each value canonicalized.
+    fn canonicalize_object(map: &Map<String, Value>, bucket: SnappedWindowBucket) -> Value {
+        let sorted: BTreeMap<&String, &Value> = map.iter().collect();
+        let mut out = Map::new();
+        for (key, field) in sorted {
+            out.insert(key.clone(), Self::canonicalize_value(field, bucket));
+        }
+        Value::Object(out)
     }
 
     /// Builds a hashed cache key `<namespace>:<tenant_id>:<sha256>`.

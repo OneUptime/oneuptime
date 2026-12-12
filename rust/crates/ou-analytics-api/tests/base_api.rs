@@ -403,6 +403,67 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
 }
 
 #[tokio::test]
+async fn an_aggregate_is_answered_from_the_cache_only_for_the_same_question(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| {
+        (
+            200,
+            ndjson(&[json!({"time": "2026-05-01 10:00:00", "severityNumber": 3})]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+    let aggregate = |body_filter: &str, start: &str| {
+        json!({
+            "aggregateBy": {
+                "query": {"body": body_filter},
+                "startTimestamp": {"_type": "DateTime", "value": start},
+                "endTimestamp": {"_type": "DateTime", "value": "2026-05-01T11:00:00Z"},
+                "aggregationType": "Count",
+                "aggregateColumnName": "severityNumber",
+                "aggregationTimestampColumnName": "time"
+            }
+        })
+    };
+
+    let first = aggregate("2026-05-01T10:12:31Z", "2026-05-01T10:00:01Z");
+    let (status, body) =
+        send_json(&router, Method::POST, "/logs/aggregate", &hdrs, Some(first)).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(mock.request_count(), 1);
+
+    // A window a few seconds later, in the same bucket, asks the same question.
+    let jittered = aggregate("2026-05-01T10:12:31Z", "2026-05-01T10:00:07Z");
+    let (status, cached) = send_json(
+        &router,
+        Method::POST,
+        "/logs/aggregate",
+        &hdrs,
+        Some(jittered),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cached, body);
+    assert_eq!(mock.request_count(), 1);
+
+    // A filter on another text, though it reads as a time in the same bucket,
+    // is another question: ClickHouse answers it.
+    let other_text = aggregate("2026-05-01T10:12:44Z", "2026-05-01T10:00:01Z");
+    let (status, _) = send_json(
+        &router,
+        Method::POST,
+        "/logs/aggregate",
+        &hdrs,
+        Some(other_text),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mock.request_count(), 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn audit_log_and_cloud_cost_subclass_extensions() -> Result<(), Box<dyn std::error::Error>> {
     let mock = MockClickHouse::start(|req| {
         if req.contains("33333333-3333-3333-3333-333333333333") {

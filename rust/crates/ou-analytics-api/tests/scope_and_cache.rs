@@ -555,16 +555,40 @@ async fn snapped_window_cache_buckets_canonicalization_and_hit_miss(
     let payload_a = json!({
         "b": 2,
         "a": [1, {"_type": "DateTime", "value": "2026-05-01T10:12:31Z"}],
-        "ts": "2026-05-01T10:12:31Z"
+        "ts": {"value": "2026-05-01T10:12:31Z", "_type": "DateTime"}
     });
     let payload_b = json!({
-        "ts": "2026-05-01T10:12:44Z",
+        "ts": {"_type": "DateTime", "value": "2026-05-01T10:12:44Z"},
         "a": [1, {"_type": "DateTime", "value": "2026-05-01T10:12:44Z"}],
         "b": 2
     });
     let k_a = SnappedWindowCache::build_key("MetricItemV3", "t-1", &payload_a, b_short);
     let k_b = SnappedWindowCache::build_key("MetricItemV3", "t-1", &payload_b, b_short);
     assert_eq!(k_a, k_b);
+    assert!(k_a.starts_with("MetricItemV3:t-1:"));
+    assert_eq!(
+        SnappedWindowCache::canonicalize_value(&payload_b, b_short),
+        json!({"a": [1, "2026-05-01T10:12:30+00:00"], "b": 2, "ts": "2026-05-01T10:12:30+00:00"})
+    );
+
+    // Only DateTime values are snapped, as Node snaps only Dates: a string that
+    // reads as a time is a value the query compares, kept whole.
+    let body_a = json!({"body": "2026-05-01T10:12:31Z"});
+    let body_b = json!({"body": "2026-05-01T10:12:44Z"});
+    assert_ne!(
+        SnappedWindowCache::build_key("LogItemV3", "t-1", &body_a, b_short),
+        SnappedWindowCache::build_key("LogItemV3", "t-1", &body_b, b_short)
+    );
+    assert_eq!(
+        SnappedWindowCache::canonicalize_value(&body_a, b_short),
+        body_a
+    );
+    // A DateTime holding no time is kept as the object it is, keys sorted.
+    let not_a_time = json!({"value": "soon", "_type": "DateTime"});
+    assert_eq!(
+        SnappedWindowCache::canonicalize_value(&not_a_time, b_short),
+        json!({"_type": "DateTime", "value": "soon"})
+    );
 
     // Cache get/set hit/miss backed by ou-cache
     let cache = SnappedWindowCache::default();
