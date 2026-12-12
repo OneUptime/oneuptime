@@ -113,6 +113,13 @@ fn a_single_quoted_value_that_never_closes_ends_no_tag() {
 }
 
 #[test]
+fn after_a_tag_that_never_ends_a_quoted_value_still_runs_to_its_closing_quote() {
+    // Read from the table worked out once the <b> never ended: the ">" between the quotes
+    // does not end the <i>.
+    assert_eq!(plain(r#"<b x='y> <i title="z>w">a</i> c"#), "b x='y> a c");
+}
+
+#[test]
 fn a_quote_opens_a_value_only_after_an_equals_sign() {
     assert_eq!(plain("<p it's>quoted</p>after"), "quoted\n\nafter");
 }
