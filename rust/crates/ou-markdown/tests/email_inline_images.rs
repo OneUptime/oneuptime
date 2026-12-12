@@ -107,3 +107,26 @@ fn an_image_with_no_alt_text_left_out_is_noted_as_an_image() {
         r#"<span style="color:#64748b;font-style:italic;">[Image too large to include in this email]</span>"#
     );
 }
+
+#[test]
+fn a_byte_order_mark_around_alt_text_is_trimmed_away() {
+    assert_eq!(
+        attach_with_no_room(&format!(r#"<img src="{PNG_DATA_URL}" alt="{BOM}x {BOM}">"#)),
+        r#"<span style="color:#64748b;font-style:italic;">[x: image too large to include in this email]</span>"#
+    );
+}
+
+#[test]
+fn a_next_line_character_is_part_of_alt_text() {
+    assert_eq!(
+        attach_with_no_room(&format!(r#"<img src="{PNG_DATA_URL}" alt="{NEL}x">"#)),
+        format!(
+            r#"<span style="color:#64748b;font-style:italic;">[{NEL}x: image too large to include in this email]</span>"#
+        )
+    );
+}
+
+/// U+FEFF, which JavaScript's `trim()` trims and Rust's does not.
+const BOM: char = '\u{FEFF}';
+/// U+0085, which Rust's `trim()` trims and JavaScript's does not.
+const NEL: char = '\u{85}';

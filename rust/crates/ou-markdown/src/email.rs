@@ -648,7 +648,7 @@ where
 
 fn left_out_image_notice(alt_text: &str, reason: &str) -> String {
     let cleaned = alt_text.replace('<', "&lt;").replace('>', "&gt;");
-    let alt = cleaned.trim();
+    let alt = js_trim(&cleaned);
     let notice = if alt.is_empty() {
         format!("Image {reason}")
     } else {
