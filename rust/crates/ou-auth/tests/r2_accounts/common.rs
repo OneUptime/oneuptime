@@ -1,0 +1,292 @@
+//! Shared harness of the `r2_accounts` suites: an Identity router over the
+//! in-memory stores, whose account email lands in an outbox the tests read
+//! the way the mailbox's owner would.
+
+use async_trait::async_trait;
+use aws_lc_rs::rsa::{KeyPair as RsaKeyPair, KeySize};
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use bytes::Bytes;
+use chrono::{Duration, Utc};
+use http::HeaderMap;
+use http_body_util::BodyExt;
+use ou_auth::account_mail::{AccountMail, InMemoryAccountMailer};
+use ou_auth::crypto_tokens::PasswordHash;
+use ou_auth::oidc::{OidcHttpFetcher, OidcHttpResponse};
+use ou_auth::passkeys::{ChallengeStore, InMemoryChallengeStore};
+use ou_auth::router::{
+    build_identity_router, IdentityAppState, IdentityStore, InMemoryIdentityStore,
+    SamlProviderConfig, UserRecord,
+};
+use ou_auth::saml::{
+    cert_pem_to_raw_b64, SamlServiceProvider, SAML2_ASSERTION_NS, SAML_BEARER_METHOD,
+    SAML_PROTOCOL_NS, SAML_STATUS_SUCCESS,
+};
+use ou_auth::xml_dsig::{build_enveloped_rsa_sha256_signature_xml, build_self_signed_rsa_x509_pem};
+use ou_auth::{AuthConfig, AuthError, HttpProtocol};
+use serde_json::Value;
+use std::sync::Arc;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+pub type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+pub const SECRET: &str = "r2-accounts-operator-encryption-secret-42";
+pub const HOST: &str = "oneuptime.example.com";
+pub const PROJECT: &str = "3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+pub const TEAM: &str = "4d2e3f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a";
+pub const PROVIDER: &str = "5e3f4a6b-7c8d-4e9f-a0b1-2c3d4e5f6a7b";
+pub const ISSUER: &str = "https://idp.example.com";
+
+/// A fetcher for routes that never reach out.
+#[derive(Debug, Default)]
+pub struct NoFetcher;
+
+#[async_trait]
+impl OidcHttpFetcher for NoFetcher {
+    async fn fetch(
+        &self,
+        _method: Method,
+        url: &str,
+        _headers: HeaderMap,
+        _body: Option<Bytes>,
+    ) -> Result<OidcHttpResponse, AuthError> {
+        Err(AuthError::NotFound(format!("no fetches here: {url}")))
+    }
+}
+
+pub struct App {
+    pub router: axum::Router,
+    pub state: Arc<IdentityAppState>,
+    pub store: Arc<InMemoryIdentityStore>,
+    pub mailer: Arc<InMemoryAccountMailer>,
+}
+
+impl App {
+    /// A self-hosted server.
+    pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        Self::with_config(AuthConfig::new(HOST, HttpProtocol::Https, SECRET))
+    }
+
+    /// OneUptime's cloud (`IsBillingEnabled`).
+    pub fn cloud() -> Result<Self, Box<dyn std::error::Error>> {
+        let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+        config.is_billing_enabled = true;
+        Self::with_config(config)
+    }
+
+    pub fn with_config(config: AuthConfig) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::with_challenges(config, Arc::new(InMemoryChallengeStore::new()))
+    }
+
+    pub fn with_challenges(
+        config: AuthConfig,
+        challenges: Arc<dyn ChallengeStore>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let store = Arc::new(InMemoryIdentityStore::new());
+        let mailer = Arc::new(InMemoryAccountMailer::new());
+        let state = IdentityAppState::new(config, store.clone(), challenges, Arc::new(NoFetcher))?
+            .with_mailer(mailer.clone());
+        let state = Arc::new(state);
+        Ok(Self {
+            router: build_identity_router(state.clone()),
+            state,
+            store,
+            mailer,
+        })
+    }
+
+    pub async fn send(
+        &self,
+        req: Request<Body>,
+    ) -> Result<(StatusCode, HeaderMap, Vec<u8>), Box<dyn std::error::Error>> {
+        let resp = self.router.clone().oneshot(req).await?;
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = resp.into_body().collect().await?.to_bytes().to_vec();
+        Ok((status, headers, bytes))
+    }
+
+    pub async fn post(
+        &self,
+        uri: &str,
+        body: Value,
+    ) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&body)?))?;
+        let (status, headers, bytes) = self.send(request).await?;
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)?
+        };
+        Ok((status, headers, value))
+    }
+
+    pub async fn get(&self, uri: &str) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .body(Body::empty())?;
+        let (status, _, bytes) = self.send(request).await?;
+        Ok((status, serde_json::from_slice(&bytes)?))
+    }
+
+    pub async fn post_form(
+        &self,
+        uri: &str,
+        fields: &[(&str, &str)],
+    ) -> Result<(StatusCode, HeaderMap, Vec<u8>), Box<dyn std::error::Error>> {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(fields)
+            .finish();
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))?;
+        self.send(request).await
+    }
+
+    /// The email sent so far, once the work after the answers is done.
+    pub async fn outbox(&self) -> Result<Vec<AccountMail>, Box<dyn std::error::Error>> {
+        let done = self.state.after_answer.wait();
+        tokio::time::timeout(std::time::Duration::from_secs(30), done).await?;
+        Ok(self.mailer.sent())
+    }
+
+    /// The account at `email`.
+    pub async fn account(&self, email: &str) -> Result<UserRecord, Box<dyn std::error::Error>> {
+        Ok(self
+            .store
+            .find_user_by_email(email)
+            .await?
+            .ok_or("no such account")?)
+    }
+
+    /// Seeds `PROJECT` with `TEAM` and room for `seats`, and its enabled SAML
+    /// provider `PROVIDER` that adds newcomers to `TEAM`.
+    pub fn seed_project_saml(&self, idp: &Idp, seats: usize) {
+        self.store
+            .seed_project(PROJECT, vec![TEAM.to_string()], Some(seats));
+        self.store
+            .seed_saml_provider(saml_provider(PROVIDER, idp, &[TEAM]));
+    }
+
+    /// Signs in through `PROJECT`'s provider as `email`.
+    pub async fn saml_sign_in(
+        &self,
+        idp: &Idp,
+        email: &str,
+    ) -> Result<(StatusCode, HeaderMap, Vec<u8>), Box<dyn std::error::Error>> {
+        let sp = SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, PROJECT, PROVIDER);
+        let response = STANDARD.encode(idp.response(&sp, email)?);
+        self.post_form(
+            &format!("/api/identity/idp-login/{PROJECT}/{PROVIDER}"),
+            &[("SAMLResponse", &response)],
+        )
+        .await
+    }
+}
+
+/// `PROJECT`'s enabled SAML provider `id`, adding newcomers to `teams`.
+pub fn saml_provider(id: &str, idp: &Idp, teams: &[&str]) -> SamlProviderConfig {
+    SamlProviderConfig {
+        id: id.to_string(),
+        owner_id: Some(PROJECT.to_string()),
+        name: "Project IdP".to_string(),
+        description: String::new(),
+        is_enabled: true,
+        sign_on_url: format!("{ISSUER}/sso"),
+        sign_out_url: None,
+        sign_out_of_identity_provider: false,
+        issuer_url: ISSUER.to_string(),
+        public_certificate_pem: idp.cert.clone(),
+        default_team_ids: teams.iter().map(|t| t.to_string()).collect(),
+        disable_sign_up_with_sso: false,
+        global_attachments: vec![],
+    }
+}
+
+/// A verified, unblocked account with `password`.
+pub fn user(email: &str, password: &str) -> Result<UserRecord, AuthError> {
+    let salt = PasswordHash::generate_salt();
+    Ok(UserRecord {
+        id: Uuid::new_v4().to_string(),
+        email: email.to_string(),
+        name: "Test User".to_string(),
+        timezone: None,
+        profile_pic_id: None,
+        password_hash: PasswordHash::hash(password, &salt, SECRET)?,
+        password_salt: Some(salt),
+        is_password_generated: false,
+        is_email_verified: true,
+        is_blocked: false,
+        is_master_admin: false,
+        enable_two_factor_auth: false,
+        totp_secret: None,
+        pending_totp_secret: None,
+        backup_code_hashes: Vec::new(),
+        email_verification_token: None,
+        reset_password_token: None,
+        magic_link_token: None,
+    })
+}
+
+/// The value of `name` in `link`'s query.
+pub fn query_value(link: &str, name: &str) -> Result<String, Box<dyn std::error::Error>> {
+    Ok(url::Url::parse(link)?
+        .query_pairs()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned())
+        .ok_or("no such query parameter")?)
+}
+
+/// A SAML identity provider that signs what it asserts.
+pub struct Idp {
+    key: RsaKeyPair,
+    pub cert: String,
+}
+
+impl Idp {
+    pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let key = RsaKeyPair::generate(KeySize::Rsa2048)?;
+        let cert = build_self_signed_rsa_x509_pem(&key, "idp.example.com")?;
+        Ok(Self { key, cert })
+    }
+
+    /// A signed response naming `email`.
+    pub fn response(
+        &self,
+        sp: &SamlServiceProvider,
+        email: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        let (nb, noa, at) = (
+            (now - Duration::seconds(30)).to_rfc3339(),
+            (now + Duration::seconds(300)).to_rfc3339(),
+            now.to_rfc3339(),
+        );
+        let assertion_id = format!("_a_{}", Uuid::new_v4().simple());
+        let assertion = format!(
+            r#"<saml:Assertion xmlns:saml="{SAML2_ASSERTION_NS}" ID="{assertion_id}" Version="2.0" IssueInstant="{at}"><saml:Issuer>{ISSUER}</saml:Issuer><saml:Subject><saml:NameID>{email}</saml:NameID><saml:SubjectConfirmation Method="{SAML_BEARER_METHOD}"><saml:SubjectConfirmationData Recipient="{}" NotOnOrAfter="{noa}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="{nb}" NotOnOrAfter="{noa}"><saml:AudienceRestriction><saml:Audience>{}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement AuthnInstant="{at}" SessionIndex="_si_1"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement></saml:Assertion>"#,
+            sp.reply_url, sp.entity_id
+        );
+        let signature = build_enveloped_rsa_sha256_signature_xml(
+            &assertion,
+            &assertion_id,
+            &self.key,
+            Some(&cert_pem_to_raw_b64(&self.cert)?),
+        )?;
+        let assertion = assertion.replace("</saml:Issuer>", &format!("</saml:Issuer>{signature}"));
+        Ok(format!(
+            r#"<samlp:Response xmlns:samlp="{SAML_PROTOCOL_NS}" ID="_r_{assertion_id}" Version="2.0" IssueInstant="{at}" Destination="{}"><saml:Issuer xmlns:saml="{SAML2_ASSERTION_NS}">{ISSUER}</saml:Issuer><samlp:Status><samlp:StatusCode Value="{SAML_STATUS_SUCCESS}"/></samlp:Status>{assertion}</samlp:Response>"#,
+            sp.reply_url
+        ))
+    }
+}

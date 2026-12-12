@@ -6,7 +6,6 @@
 //! - `ProjectSsoIdentityBinding`, `ProjectSsoSignInGate`, `SsoTeamMembership`, `GlobalSsoProvisioning`
 //! - `SamlSingleLogout` (HTTP-Redirect signed RSA-SHA256 + HTTP-POST up to 64 KiB + HMAC request IDs)
 
-use crate::crypto_tokens::TokenSigningKey;
 use crate::oidc::is_valid_email;
 use crate::passkeys::ChallengeStore;
 use crate::xml_dsig::{
@@ -1570,51 +1569,6 @@ impl ProjectSsoSignInGate {
                 should_provision_new_user: true,
             },
         }
-    }
-
-    /// Computes a 24h HMAC-SHA256 confirmation token bound to `(kind, projectId, providerId, email, expiresAt)`.
-    pub fn sign_confirmation_hmac(
-        key: &TokenSigningKey,
-        kind: &str,
-        project_id: &str,
-        provider_id: &str,
-        email: &str,
-        expires_at_unix: i64,
-    ) -> String {
-        let derived = key.derive_key("project-sso-sign-in-confirmation");
-        let msg = format!(
-            "{kind}:{project_id}:{provider_id}:{}:{expires_at_unix}",
-            email.to_ascii_lowercase()
-        );
-        let mac = ou_crypto::derive_purpose_key(&hex::encode(derived), &msg);
-        format!("{expires_at_unix}.{}", hex::encode(mac))
-    }
-
-    /// Verifies a 24h HMAC-SHA256 confirmation token in constant time and checks expiry.
-    pub fn verify_confirmation_hmac(
-        key: &TokenSigningKey,
-        token: &str,
-        kind: &str,
-        project_id: &str,
-        provider_id: &str,
-        email: &str,
-        now: DateTime<Utc>,
-    ) -> Result<(), AuthError> {
-        let (exp_str, mac_hex) = token
-            .split_once('.')
-            .ok_or_else(|| AuthError::BadData("This link is not valid.".to_string()))?;
-        let exp: i64 = exp_str
-            .parse()
-            .map_err(|_| AuthError::BadData("This link is not valid.".to_string()))?;
-        let expected = Self::sign_confirmation_hmac(key, kind, project_id, provider_id, email, exp);
-        let (_, expected_hex) = expected.split_once('.').unwrap_or(("", ""));
-        if !bool::from(mac_hex.as_bytes().ct_eq(expected_hex.as_bytes())) {
-            return Err(AuthError::BadData("This link is not valid.".to_string()));
-        }
-        if now.timestamp() >= exp {
-            return Err(AuthError::BadData("This link has expired.".to_string()));
-        }
-        Ok(())
     }
 }
 
@@ -3228,12 +3182,6 @@ mod tests {
     #[test]
     fn governance_gates_team_membership_and_global_provisioning(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let key = TokenSigningKey::from_encryption_secret(Some("gov-secret-123"));
-        let now = Utc
-            .with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
-            .single()
-            .ok_or("now")?;
-
         // Hosted ProjectSsoSignInGate: uniform CheckEmail for admin, blocked, unconfirmed, newcomer
         let admin = ProjectSsoGateUser {
             is_blocked: false,
@@ -3261,46 +3209,6 @@ mod tests {
         let d_self_new_ok = ProjectSsoSignInGate::evaluate(false, None, true);
         assert_eq!(d_self_new_ok.outcome, ProjectSsoGateOutcome::SignIn);
         assert!(d_self_new_ok.should_provision_new_user);
-
-        // 24h HMAC confirmation token
-        let exp = now.timestamp() + PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS;
-        let tok = ProjectSsoSignInGate::sign_confirmation_hmac(
-            &key,
-            "saml",
-            "proj-1",
-            "sso-1",
-            "alice@example.com",
-            exp,
-        );
-        ProjectSsoSignInGate::verify_confirmation_hmac(
-            &key,
-            &tok,
-            "saml",
-            "proj-1",
-            "sso-1",
-            "ALICE@EXAMPLE.COM",
-            now,
-        )?;
-        assert!(ProjectSsoSignInGate::verify_confirmation_hmac(
-            &key,
-            &tok,
-            "saml",
-            "proj-1",
-            "sso-1",
-            "bob@example.com",
-            now,
-        )
-        .is_err());
-        assert!(ProjectSsoSignInGate::verify_confirmation_hmac(
-            &key,
-            &tok,
-            "saml",
-            "proj-1",
-            "sso-1",
-            "alice@example.com",
-            now + ChronoDuration::hours(25),
-        )
-        .is_err());
 
         // Team filtering drops foreign/deleted teams & deduplicates
         let valid: HashSet<String> = ["t1".to_string(), "t2".to_string()].into_iter().collect();
@@ -4285,20 +4193,6 @@ mod tests {
             None,
         );
         assert!(!url?.contains("RelayState"));
-
-        let key = TokenSigningKey::from_encryption_secret(Some("gov-secret-123"));
-        for token in ["no-dot", "soon.abc"] {
-            assert!(ProjectSsoSignInGate::verify_confirmation_hmac(
-                &key,
-                token,
-                "saml",
-                "p1",
-                "s1",
-                "ada@example.com",
-                now,
-            )
-            .is_err());
-        }
 
         let signing_key = SamlSigningKey::generate("oneuptime.example.com")?;
         let name_id = SamlNameId {

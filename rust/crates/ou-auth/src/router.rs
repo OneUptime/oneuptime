@@ -9,6 +9,9 @@
 
 pub use crate::store::*;
 
+use crate::account_links::is_hyphenated_uuid;
+use crate::account_mail::{AccountMailer, UndeliveredAccountMailer};
+use crate::after_answer::AfterAnswer;
 use crate::crypto_tokens::{
     build_dashboard_private_user_cookies, build_form_private_user_cookies, build_global_sso_cookie,
     build_project_sso_cookie, build_status_page_session_cookies, build_user_logout_cookies,
@@ -39,14 +42,18 @@ use crate::passkeys::{
     RegistrationResponsePayload, RelyingPartyConfig, StoredWebAuthnCredential,
     UserVerificationPolicy,
 };
+use crate::project_sso_confirmation::{
+    confirm_account_page, confirm_new_account_page, expired_link_page, invalid_link_page,
+    is_confirmation_signature_valid, is_project_sso_kind, outcome_page, read_new_account_token,
+    request_confirmation, request_confirmation_for_new_account, PROJECT_SSO_NEW_ACCOUNT_PARAMETER,
+};
 use crate::saml::{
     create_saml_request_url, filter_project_teams, is_usable_single_logout_url,
     verify_saml_response, GlobalSsoProvisioning, ProjectSsoGateOutcome, ProjectSsoGateUser,
     ProjectSsoIdentityBinding, ProjectSsoSignInGate, SamlAssertionOneTimeUse, SamlProviderKind,
     SamlServiceProvider, SamlSingleLogout, SsoTeamMembershipOutcome,
-    PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS, PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
-    PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE, PROJECT_SSO_IDENTITY_MISMATCH_ERROR,
-    PROJECT_SSO_SIGN_IN_REFUSED_TITLE, SAML_STATUS_SUCCESS,
+    PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE, PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE,
+    PROJECT_SSO_IDENTITY_MISMATCH_ERROR, PROJECT_SSO_SIGN_IN_REFUSED_TITLE, SAML_STATUS_SUCCESS,
 };
 use crate::{AuthConfig, AuthError};
 use axum::extract::{Path, Query, RawQuery, State};
@@ -65,6 +72,11 @@ use std::time::Duration;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+/// Whose consent a project SSO sign-in asks after when no account has its
+/// address (Node's `NO_ACCOUNT_CONSENT_STAND_IN`): nobody's, so the answer is
+/// always no, and the read takes the time a real one does.
+pub const NO_ACCOUNT_CONSENT_STAND_IN: &str = "00000000-0000-4000-8000-000000000000";
+
 /// Shared state passed to all Identity Axum handlers.
 #[derive(Debug, Clone)]
 pub struct IdentityAppState {
@@ -78,6 +90,11 @@ pub struct IdentityAppState {
     pub challenges: Arc<dyn ChallengeStore>,
     /// SSRF-guarded HTTP fetcher for OIDC & social providers.
     pub oidc_fetcher: Arc<dyn OidcHttpFetcher>,
+    /// Delivers the account emails (`AccountMailer`): nothing is delivered
+    /// until one is set with [`IdentityAppState::with_mailer`].
+    pub mailer: Arc<dyn AccountMailer>,
+    /// Work started after an answer has gone (`AfterAnswer`).
+    pub after_answer: AfterAnswer,
 }
 
 impl IdentityAppState {
@@ -95,7 +112,15 @@ impl IdentityAppState {
             store,
             challenges,
             oidc_fetcher,
+            mailer: Arc::new(UndeliveredAccountMailer),
+            after_answer: AfterAnswer::default(),
         })
+    }
+
+    /// The same state, delivering account email with `mailer`.
+    pub fn with_mailer(mut self, mailer: Arc<dyn AccountMailer>) -> Self {
+        self.mailer = mailer;
+        self
     }
 }
 
@@ -389,6 +414,38 @@ fn user_webauthn_routes() -> Router<Arc<IdentityAppState>> {
 // ============================================================================
 // Shared HTTP Helpers
 // ============================================================================
+
+/// What Express's body parsers leave on `req.body`: a posted form's fields
+/// as text (a field sent more than once as a list, as the `qs` parser lists
+/// it), a JSON body as it is, and no fields (`{}`) for anything else.
+fn posted_fields(headers: &HeaderMap, body: &[u8]) -> Result<Value, AuthError> {
+    let content_type = headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if content_type.starts_with("application/x-www-form-urlencoded") {
+        let mut fields = serde_json::Map::new();
+        for (name, value) in url::form_urlencoded::parse(body) {
+            let value = Value::String(value.into_owned());
+            match fields.entry(name.into_owned()) {
+                serde_json::map::Entry::Vacant(slot) => {
+                    slot.insert(value);
+                }
+                serde_json::map::Entry::Occupied(mut slot) => match slot.get_mut() {
+                    Value::Array(values) => values.push(value),
+                    first => *first = Value::Array(vec![first.take(), value]),
+                },
+            }
+        }
+        return Ok(Value::Object(fields));
+    }
+    if content_type.starts_with("application/json") {
+        return serde_json::from_slice(body)
+            .map_err(|e| AuthError::BadData(format!("Invalid JSON body: {e}")));
+    }
+    Ok(Value::Object(serde_json::Map::new()))
+}
 
 fn payload_data(body: &Value) -> &Value {
     body.get("data").filter(|v| v.is_object()).unwrap_or(body)
@@ -2110,93 +2167,71 @@ async fn handle_saml_signing_certificate(
         .into_response())
 }
 
-async fn handle_project_sso_confirmation_get(
-    Path((kind, project_id, provider_id)): Path<(String, String, String)>,
-    Query(query): Query<HashMap<String, String>>,
-) -> Result<Response, AuthError> {
-    let token = query.get("token").cloned().unwrap_or_default();
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "kind": kind,
-            "projectId": project_id,
-            "providerId": provider_id,
-            "tokenPresent": !token.is_empty(),
-            "action": "POST this URL to confirm project single sign-on.",
-        })),
-    )
-        .into_response())
+/// A text parameter as Node's `readString` reads it: `""` unless it is text.
+fn text_of<'a>(source: &'a Value, key: &str) -> &'a str {
+    source.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
+/// `GET /sso-sign-in-confirmation/{kind}/{projectId}/{providerId}`: the page
+/// a confirmation link opens, asking to confirm, or saying why it cannot
+/// (Node's `API/ProjectSsoSignInConfirmation.ts`). It spends nothing.
+async fn handle_project_sso_confirmation_get(
+    State(state): State<Arc<IdentityAppState>>,
+    Path((kind, project_id, provider_id)): Path<(String, String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let read = |key: &str| query.get(key).map(String::as_str).unwrap_or_default();
+    let key = &state.config.token_signing_key;
+    let account = read(PROJECT_SSO_NEW_ACCOUNT_PARAMETER);
+    let page = if !account.is_empty() {
+        match read_new_account_token(key, account, &kind, &project_id, &provider_id) {
+            None => invalid_link_page(),
+            Some(claims) if claims.is_expired => expired_link_page(),
+            Some(_) => confirm_new_account_page(&kind, &project_id, &provider_id, account),
+        }
+    } else {
+        let (token, signature) = (read("token"), read("signature"));
+        let is_signed_link = is_project_sso_kind(&kind)
+            && is_hyphenated_uuid(&project_id)
+            && is_hyphenated_uuid(&provider_id)
+            && is_hyphenated_uuid(token)
+            && is_confirmation_signature_valid(
+                key,
+                token,
+                signature,
+                &kind,
+                &project_id,
+                &provider_id,
+            );
+        match is_signed_link {
+            true => confirm_account_page(&kind, &project_id, &provider_id, token, signature),
+            false => invalid_link_page(),
+        }
+    };
+    (StatusCode::OK, Json(page)).into_response()
+}
+
+/// `POST /sso-sign-in-confirmation/{kind}/{projectId}/{providerId}`: confirms
+/// the link the page carries - an account's signed token, spent here, or a
+/// new account's claim - and answers the page it ends on.
 async fn handle_project_sso_confirmation_post(
     State(state): State<Arc<IdentityAppState>>,
     Path((kind, project_id, provider_id)): Path<(String, String, String)>,
-    Json(body): Json<Value>,
+    headers: HeaderMap,
+    body: bytes::Bytes,
 ) -> Result<Response, AuthError> {
-    let data = payload_data(&body);
-    let token = CredentialGuard::assert_present(field_str(data, "token"), "Token", None)?;
-    let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    ProjectSsoSignInGate::verify_confirmation_hmac(
-        &state.config.token_signing_key,
-        token,
-        &kind,
-        &project_id,
-        &provider_id,
-        email,
-        Utc::now(),
-    )?;
-
-    let user = match state.store.find_user_by_email(email).await? {
-        Some(mut u) => {
-            if u.is_blocked || u.is_master_admin {
-                return Err(AuthError::Forbidden(
-                    "Account cannot confirm project SSO.".to_string(),
-                ));
-            }
-            u.is_email_verified = true;
-            state.store.upsert_user(u).await?
-        }
-        None => {
-            let salt = PasswordHash::generate_salt();
-            let hash = PasswordHash::hash(
-                &generate_opaque_token(),
-                &salt,
-                &state.config.encryption_secret,
-            )?;
-            state
-                .store
-                .upsert_user(UserRecord {
-                    id: Uuid::new_v4().to_string(),
-                    email: email.to_ascii_lowercase(),
-                    name: field_str(data, "name").unwrap_or("User").to_string(),
-                    timezone: None,
-                    profile_pic_id: None,
-                    password_hash: hash,
-                    password_salt: Some(salt),
-                    is_password_generated: true,
-                    is_email_verified: true,
-                    is_blocked: false,
-                    is_master_admin: false,
-                    enable_two_factor_auth: false,
-                    totp_secret: None,
-                    pending_totp_secret: None,
-                    backup_code_hashes: Vec::new(),
-                    email_verification_token: None,
-                    reset_password_token: None,
-                    magic_link_token: None,
-                })
-                .await?
-        }
+    let body = posted_fields(&headers, &body)?;
+    let account = text_of(&body, PROJECT_SSO_NEW_ACCOUNT_PARAMETER);
+    let outcome = if !account.is_empty() {
+        let confirm = crate::project_sso_confirmation::confirm_new_account;
+        confirm(&state, account, &kind, &project_id, &provider_id).await?
+    } else {
+        let (token, signature) = (text_of(&body, "token"), text_of(&body, "signature"));
+        let confirm = crate::project_sso_confirmation::confirm;
+        confirm(&state, token, signature, &kind, &project_id, &provider_id).await?
     };
-    state
-        .store
-        .grant_project_sso_consent(&project_id, &user.id)
-        .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "outcome": "confirmed", "userId": user.id })),
-    )
-        .into_response())
+    let page = outcome_page(outcome, &kind, &project_id, &provider_id);
+    Ok((StatusCode::OK, Json(page)).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -3329,15 +3364,14 @@ async fn complete_project_sso_login(
 
     let valid_teams = state.store.valid_project_teams(project_id).await?;
     let joinable_teams = filter_project_teams(default_team_ids, &valid_teams);
-    let has_consent = match existing.as_ref() {
-        Some(u) => {
-            state
-                .store
-                .has_project_sso_consent(project_id, &u.id)
-                .await?
-        }
-        None => false,
-    };
+    // Asked of every address: its account's consent, or a stand-in's when it
+    // has none, so no sign-in answers sooner for the account behind it
+    // (`ProjectSsoSignInGate.decideOnHostedService`).
+    let consent_of = existing
+        .as_ref()
+        .map_or(NO_ACCOUNT_CONSENT_STAND_IN, |u| u.id.as_str());
+    let consent = state.store.has_project_sso_consent(project_id, consent_of);
+    let has_consent = consent.await? && existing.is_some();
 
     let decision = ProjectSsoSignInGate::evaluate(
         state.config.is_billing_enabled,
@@ -3352,25 +3386,37 @@ async fn complete_project_sso_login(
 
     match decision.outcome {
         ProjectSsoGateOutcome::CheckEmail => {
-            let exp = Utc::now().timestamp() + PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS;
-            let confirm_token = if decision.should_send_confirmation_email {
-                Some(ProjectSsoSignInGate::sign_confirmation_hmac(
-                    &state.config.token_signing_key,
-                    kind,
-                    project_id,
-                    provider_id,
-                    email,
-                    exp,
-                ))
-            } else {
-                None
-            };
+            // The link goes to the mailbox, once the answer has gone
+            // (`ProjectSsoSignInGate.decideOnHostedService`): the answer is the
+            // same for every address, and never carries the link.
+            if decision.should_send_confirmation_email {
+                let state = state.clone();
+                let (email, name) = (email.to_string(), name.map(str::to_string));
+                let (kind, project, provider) = (
+                    kind.to_string(),
+                    project_id.to_string(),
+                    provider_id.to_string(),
+                );
+                let after_answer = state.after_answer.clone();
+                after_answer.run(async move {
+                    let (kind, project, provider) = (&kind, &project, &provider);
+                    match existing {
+                        Some(user) => {
+                            request_confirmation(&state, &user, kind, project, provider).await
+                        }
+                        None => {
+                            let name = name.as_deref();
+                            let ask = request_confirmation_for_new_account;
+                            ask(&state, &email, name, kind, project, provider).await
+                        }
+                    }
+                });
+            }
             return Ok((
                 StatusCode::OK,
                 Json(json!({
                     "title": PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE,
                     "message": PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
-                    "confirmationToken": confirm_token,
                 })),
             )
                 .into_response());

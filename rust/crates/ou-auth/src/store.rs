@@ -232,6 +232,32 @@ pub struct ResellerRecord {
     pub password: String,
 }
 
+/// A link emailed to an account's address (a row of Node's
+/// `EmailVerificationToken` table): it names the account and the address it
+/// went to, and stops working at `expires_at`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EmailVerificationTokenRecord {
+    /// The token the link carries (a UUID).
+    pub token: String,
+    /// The account it was sent for.
+    pub user_id: String,
+    /// The address it was sent to.
+    pub email: String,
+    /// When it stops working.
+    pub expires_at: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for EmailVerificationTokenRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmailVerificationTokenRecord")
+            .field("token", &"<redacted>")
+            .field("user_id", &self.user_id)
+            .field("email", &self.email)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
 /// Private-access resource scope (StatusPage, Dashboard, or Form).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PrivateResourceKind {
@@ -386,6 +412,20 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Marks an invitation accepted and adds `user_id` to its project/team.
     async fn accept_invitation(&self, token: &str, user_id: &str) -> Result<(), AuthError>;
 
+    /// Stores a link emailed to an account (`EmailVerificationTokenService.create`).
+    async fn save_email_verification_token(
+        &self,
+        record: EmailVerificationTokenRecord,
+    ) -> Result<(), AuthError>;
+    /// The emailed link carrying `token`, if one is stored.
+    async fn find_email_verification_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<EmailVerificationTokenRecord>, AuthError>;
+    /// Deletes the emailed link carrying `token`: `true` only for the one call
+    /// that deleted it (`deleteOneBy` answering 1).
+    async fn delete_email_verification_token(&self, token: &str) -> Result<bool, AuthError>;
+
     /// Lists enabled Global SAML & OIDC providers.
     async fn list_global_saml_providers(&self) -> Result<Vec<SamlProviderConfig>, AuthError>;
     async fn list_global_oidc_providers(&self) -> Result<Vec<OidcProviderConfig>, AuthError>;
@@ -497,6 +537,7 @@ struct MemState {
     sessions: HashMap<String, UserSessionRecord>,
     webauthn: HashMap<String, StoredWebAuthnCredential>,
     invitations: HashMap<String, InvitationRecord>,
+    email_verification_tokens: HashMap<String, EmailVerificationTokenRecord>,
     saml_providers: HashMap<String, SamlProviderConfig>,
     oidc_providers: HashMap<String, OidcProviderConfig>,
     sso_bindings: HashMap<(String, String), String>,
@@ -854,6 +895,40 @@ impl IdentityStore for InMemoryIdentityStore {
                 .insert(user_id.to_string());
         }
         Ok(())
+    }
+
+    async fn save_email_verification_token(
+        &self,
+        record: EmailVerificationTokenRecord,
+    ) -> Result<(), AuthError> {
+        self.inner
+            .write()
+            .email_verification_tokens
+            .insert(record.token.to_ascii_lowercase(), record);
+        Ok(())
+    }
+
+    async fn find_email_verification_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<EmailVerificationTokenRecord>, AuthError> {
+        let key = token.to_ascii_lowercase();
+        Ok(self
+            .inner
+            .read()
+            .email_verification_tokens
+            .get(&key)
+            .cloned())
+    }
+
+    async fn delete_email_verification_token(&self, token: &str) -> Result<bool, AuthError> {
+        let key = token.to_ascii_lowercase();
+        Ok(self
+            .inner
+            .write()
+            .email_verification_tokens
+            .remove(&key)
+            .is_some())
     }
 
     async fn list_global_saml_providers(&self) -> Result<Vec<SamlProviderConfig>, AuthError> {

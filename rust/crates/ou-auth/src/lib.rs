@@ -4,9 +4,13 @@
 //! Implements Phase 4.4 (#13733) and Phase 4.5 (#13734) with strict wire parity
 //! to OneUptime's Node.js Identity feature set.
 
+pub mod account_links;
+pub mod account_mail;
+pub mod after_answer;
 pub mod crypto_tokens;
 pub mod oidc;
 pub mod passkeys;
+pub mod project_sso_confirmation;
 pub mod reauthentication;
 pub mod router;
 pub mod saml;

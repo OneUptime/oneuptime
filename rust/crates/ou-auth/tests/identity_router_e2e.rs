@@ -18,16 +18,18 @@ use bytes::Bytes;
 use chrono::{Duration as ChronoDuration, Utc};
 use http::HeaderMap;
 use http_body_util::BodyExt;
+use ou_auth::account_mail::InMemoryAccountMailer;
 use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, PasswordHash};
 use ou_auth::oidc::{
     GoogleSignInConfig, Jwk, JwkSet, MicrosoftSignInConfig, OidcDiscoveryDocument, OidcHttpFetcher,
     OidcHttpResponse, MICROSOFT_CONSUMER_TENANT_ID,
 };
 use ou_auth::passkeys::{challenge_keys::sha256_b64url, ChallengeStore, InMemoryChallengeStore};
+use ou_auth::project_sso_confirmation::confirmation_signature;
 use ou_auth::router::{
-    build_identity_router, GlobalAuthSettings, IdentityAppState, IdentityStore,
-    InMemoryIdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
-    PrivateResourceKind, PrivateUserRecord, SamlProviderConfig, UserRecord,
+    build_identity_router, EmailVerificationTokenRecord, GlobalAuthSettings, IdentityAppState,
+    IdentityStore, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
+    PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord, SamlProviderConfig, UserRecord,
 };
 use ou_auth::saml::{
     cert_pem_to_raw_b64, GlobalSsoAttachment, SamlServiceProvider, SamlSigningKey,
@@ -81,6 +83,7 @@ impl OidcHttpFetcher for MockFetcher {
 struct TestApp {
     router: axum::Router,
     state: Arc<IdentityAppState>,
+    mailer: Arc<InMemoryAccountMailer>,
     store: Arc<InMemoryIdentityStore>,
     challenges: Arc<InMemoryChallengeStore>,
     fetcher: Arc<MockFetcher>,
@@ -109,16 +112,16 @@ impl TestApp {
         let store = Arc::new(InMemoryIdentityStore::new());
         let challenges = Arc::new(InMemoryChallengeStore::new());
         let fetcher = Arc::new(MockFetcher::default());
-        let state = Arc::new(IdentityAppState::new(
-            cfg,
-            store.clone(),
-            challenges.clone(),
-            fetcher.clone(),
-        )?);
+        let mailer = Arc::new(InMemoryAccountMailer::new());
+        let state = Arc::new(
+            IdentityAppState::new(cfg, store.clone(), challenges.clone(), fetcher.clone())?
+                .with_mailer(mailer.clone()),
+        );
         let router = build_identity_router(state.clone());
         Ok(Self {
             router,
             state,
+            mailer,
             store,
             challenges,
             fetcher,
@@ -1299,24 +1302,33 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
     assert_eq!(st, StatusCode::OK);
     let check_email: Value = serde_json::from_slice(&bytes)?;
     assert_eq!(check_email["title"], "Check your email.");
-    let conf_tok = check_email["confirmationToken"]
-        .as_str()
-        .ok_or("conf tok")?;
+    // The link goes to the mailbox; the test reads it where the owner would.
+    let mailed = hosted.state.after_answer.wait();
+    tokio::time::timeout(std::time::Duration::from_secs(30), mailed).await?;
+    let link = hosted
+        .mailer
+        .sent()
+        .into_iter()
+        .find(|mail| mail.to == "hostednew@example.com")
+        .and_then(|mail| mail.link)
+        .ok_or("confirmation link")?;
+    let link = Url::parse(&link)?;
+    let account = link
+        .query_pairs()
+        .find(|(k, _)| k == "account")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("account")?;
 
     let conf_uri = format!("/api/identity/sso-sign-in-confirmation/saml/{proj_id}/{proj_sso_id}");
     let (st, _, _) = hosted
-        .get_req(&format!("{conf_uri}?token={conf_tok}"), &[])
+        .get_req(&format!("{conf_uri}?account={account}"), &[])
         .await?;
     assert_eq!(st, StatusCode::OK);
     let (st, _, post_conf) = hosted
-        .post_json(
-            &conf_uri,
-            json!({"token": conf_tok, "email": "hostednew@example.com"}),
-            &[],
-        )
+        .post_json(&conf_uri, json!({ "account": account }), &[])
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(post_conf["outcome"], "confirmed");
+    assert_eq!(post_conf["title"], "Single sign-on confirmed.");
 
     Ok(())
 }
@@ -3032,40 +3044,44 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let team_e = Uuid::new_v4().to_string();
     app.store.seed_project(&proj_e, vec![team_e.clone()], None);
 
-    // Project SSO confirmation for blocked user (403) and existing normal user (200)
-    let conf_exp = Utc::now().timestamp() + 3600;
-    let tok_blk = ou_auth::saml::ProjectSsoSignInGate::sign_confirmation_hmac(
-        &app.state.config.token_signing_key,
-        "saml",
-        &proj_e,
-        "p-c",
-        "blocked@example.com",
-        conf_exp,
-    );
-    let (st, _, _) = app
-        .post_json(
-            &format!("/api/identity/sso-sign-in-confirmation/saml/{proj_e}/p-c"),
-            json!({"token": tok_blk, "email": "blocked@example.com"}),
-            &[],
-        )
-        .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
-    let tok_ex = ou_auth::saml::ProjectSsoSignInGate::sign_confirmation_hmac(
-        &app.state.config.token_signing_key,
-        "saml",
-        &proj_e,
-        "p-c",
-        "nopass@example.com",
-        conf_exp,
-    );
-    let (st, _, _) = app
-        .post_json(
-            &format!("/api/identity/sso-sign-in-confirmation/saml/{proj_e}/p-c"),
-            json!({"token": tok_ex, "email": "nopass@example.com"}),
-            &[],
-        )
-        .await?;
-    assert_eq!(st, StatusCode::OK);
+    // Project SSO confirmation for a blocked account, and for one whose
+    // provider is not the project's any more.
+    let provider_c = Uuid::new_v4().to_string();
+    for (email, title) in [
+        ("blocked@example.com", "Account blocked."),
+        ("nopass@example.com", "Single sign-on is not available."),
+    ] {
+        let user = app
+            .store
+            .find_user_by_email(email)
+            .await?
+            .ok_or("confirming user")?;
+        let token = Uuid::new_v4().to_string();
+        app.store
+            .save_email_verification_token(EmailVerificationTokenRecord {
+                token: token.clone(),
+                user_id: user.id,
+                email: user.email,
+                expires_at: Utc::now() + ChronoDuration::hours(1),
+            })
+            .await?;
+        let signature = confirmation_signature(
+            &app.state.config.token_signing_key,
+            &token,
+            "saml",
+            &proj_e,
+            &provider_c,
+        );
+        let (st, _, page) = app
+            .post_json(
+                &format!("/api/identity/sso-sign-in-confirmation/saml/{proj_e}/{provider_c}"),
+                json!({"token": token, "signature": signature}),
+                &[],
+            )
+            .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(page["title"], title);
+    }
 
     // Disabled SAML & OIDC providers + 404s across scopes
     let dis_saml = Uuid::new_v4().to_string();

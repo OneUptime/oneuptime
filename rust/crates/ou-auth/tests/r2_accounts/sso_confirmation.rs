@@ -1,0 +1,655 @@
+//! Confirming project single sign-on from the mailbox on OneUptime's cloud,
+//! as Node's `ProjectSsoSignInConfirmation` does: the sign-in's answer never
+//! carries the link, the link goes to the address the provider asserted, and
+//! an account's link works once.
+
+use crate::common::{
+    query_value, saml_provider, user, App, Idp, NoFetcher, TestResult, HOST, PROJECT, PROVIDER,
+    SECRET, TEAM,
+};
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use chrono::{Duration, Utc};
+use ou_auth::account_mail::AccountMailKind;
+use ou_auth::crypto_tokens::JsonWebToken;
+use ou_auth::passkeys::{FailingChallengeStore, InMemoryChallengeStore};
+use ou_auth::project_sso_confirmation::{
+    check_link, confirmation_signature, request_confirmation, request_confirmation_for_new_account,
+    spend_and_join, ProjectSsoConfirmationOutcome,
+};
+use ou_auth::router::{
+    build_identity_router, EmailVerificationTokenRecord, IdentityAppState, IdentityStore,
+    InMemoryIdentityStore, OidcProviderConfig,
+};
+use ou_auth::{AuthConfig, HttpProtocol};
+use serde_json::{json, Map, Value};
+use std::sync::Arc;
+use uuid::Uuid;
+
+const CONFIRM: &str = "/api/identity/sso-sign-in-confirmation";
+
+fn confirm_uri(kind: &str, provider: &str) -> String {
+    format!("{CONFIRM}/{kind}/{PROJECT}/{provider}")
+}
+
+/// Stores a link for `email`'s account, as the sign-in would, that stops
+/// working at `expires_at`; answers its token and signature.
+async fn stored_link(
+    app: &App,
+    email: &str,
+    kind: &str,
+    provider: &str,
+    expires_at: chrono::DateTime<Utc>,
+) -> Result<(String, String), Box<dyn std::error::Error>> {
+    let account = app.account(email).await?;
+    let token = Uuid::new_v4().to_string();
+    app.store
+        .save_email_verification_token(EmailVerificationTokenRecord {
+            token: token.clone(),
+            user_id: account.id,
+            email: account.email,
+            expires_at,
+        })
+        .await?;
+    let key = &app.state.config.token_signing_key;
+    let signature = confirmation_signature(key, &token, kind, PROJECT, provider);
+    Ok((token, signature))
+}
+
+async fn confirm_page(
+    app: &App,
+    kind: &str,
+    provider: &str,
+    body: Value,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let (status, _, page) = app.post(&confirm_uri(kind, provider), body).await?;
+    assert_eq!(status, StatusCode::OK);
+    Ok(page)
+}
+
+/// A new account's claim, signed as the sign-in signs it, `age` ago.
+fn new_account_claim(
+    app: &App,
+    email: &str,
+    provider: &str,
+    age: Duration,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut claims = Map::new();
+    claims.insert(
+        "purpose".into(),
+        "project-sso-new-account-confirmation".into(),
+    );
+    claims.insert("email".into(), email.into());
+    claims.insert("name".into(), "  Grace  ".into());
+    claims.insert("kind".into(), "saml".into());
+    claims.insert("projectId".into(), PROJECT.to_uppercase().into());
+    claims.insert("providerId".into(), provider.into());
+    let key = &app.state.config.token_signing_key;
+    Ok(JsonWebToken::sign_json_payload(
+        key,
+        claims,
+        24 * 60 * 60,
+        Some(Utc::now() - age),
+    )?)
+}
+
+/// The mailbox gets the link; the sign-in's answer is the same "check your
+/// email" for every address and never carries it. Before, the answer
+/// carried a token that, posted back, let whoever held the provider's
+/// assertion confirm in the account owner's place.
+#[tokio::test]
+async fn a_cloud_sign_in_mails_the_link_and_never_answers_it() -> TestResult {
+    let app = App::cloud()?;
+    let idp = Idp::new()?;
+    app.seed_project_saml(&idp, 10);
+    app.store
+        .upsert_user(user("ada@example.com", "Ada-Password-1")?)
+        .await?;
+
+    let (status, _, body) = app.saml_sign_in(&idp, "ada@example.com").await?;
+    assert_eq!(status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&body)?;
+    assert_eq!(
+        body,
+        json!({
+            "title": "Check your email.",
+            "message": "If this address can sign in through this project's single sign-on, we have emailed it a link to finish signing in. You only need to do this once for this project. Please do not forget to check spam.",
+        })
+    );
+
+    let outbox = app.outbox().await?;
+    assert_eq!(outbox.len(), 1);
+    let mail = &outbox[0];
+    assert_eq!(mail.kind, AccountMailKind::ConfirmProjectSsoSignIn);
+    assert_eq!(mail.to, "ada@example.com");
+    assert_eq!(
+        mail.subject,
+        "Confirm single sign-on for your OneUptime account"
+    );
+    let link = mail.link.clone().ok_or("link")?;
+    let prefix = format!(
+        "https://{HOST}/identity/sso-sign-in-confirmation/saml/{PROJECT}/{PROVIDER}?token="
+    );
+    assert!(link.starts_with(&prefix));
+    let (token, signature) = (
+        query_value(&link, "token")?,
+        query_value(&link, "signature")?,
+    );
+    let key = &app.state.config.token_signing_key;
+    assert_eq!(
+        signature,
+        confirmation_signature(key, &token, "saml", PROJECT, PROVIDER)
+    );
+    assert!(!format!("{mail:?}").contains(&token));
+
+    // The page the link opens asks to confirm, and spends nothing.
+    let (status, page) = app
+        .get(&format!(
+            "{}?token={token}&signature={signature}",
+            confirm_uri("saml", PROVIDER)
+        ))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["title"], "Confirm single sign-on.");
+    assert_eq!(page["token"], token.as_str());
+    assert_eq!(page["signature"], signature.as_str());
+    assert_eq!(
+        page["formAction"],
+        format!("/identity/sso-sign-in-confirmation/saml/{PROJECT}/{PROVIDER}")
+    );
+
+    let body = json!({ "token": token, "signature": signature });
+    let page = confirm_page(&app, "saml", PROVIDER, body.clone()).await?;
+    assert_eq!(page["title"], "Single sign-on confirmed.");
+    assert_eq!(
+        page["linkUrl"],
+        format!("/identity/sso/{PROJECT}/{PROVIDER}")
+    );
+    let ada = app.account("ada@example.com").await?;
+    assert!(app.store.has_project_sso_consent(PROJECT, &ada.id).await?);
+    assert!(app.store.user_projects(&ada.id).await?.contains(PROJECT));
+
+    // Once: the same link again is one already used.
+    let page = confirm_page(&app, "saml", PROVIDER, body).await?;
+    assert_eq!(page["title"], "This link is not valid.");
+
+    // And the provider now signs Ada in.
+    let (status, _, _) = app.saml_sign_in(&idp, "ada@example.com").await?;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    Ok(())
+}
+
+/// A blocked account and a OneUptime administrator get the same answer,
+/// and no email.
+#[tokio::test]
+async fn blocked_and_administrator_accounts_get_the_answer_and_no_email() -> TestResult {
+    let app = App::cloud()?;
+    let idp = Idp::new()?;
+    app.seed_project_saml(&idp, 10);
+    let mut blocked = user("blocked@example.com", "Blocked-Password-1")?;
+    blocked.is_blocked = true;
+    app.store.upsert_user(blocked).await?;
+    let mut admin = user("boss@example.com", "Boss-Password-1")?;
+    admin.is_master_admin = true;
+    app.store.upsert_user(admin).await?;
+    for email in ["blocked@example.com", "boss@example.com"] {
+        let (status, _, body) = app.saml_sign_in(&idp, email).await?;
+        assert_eq!(status, StatusCode::OK);
+        let body: Value = serde_json::from_slice(&body)?;
+        assert_eq!(body["title"], "Check your email.");
+    }
+    assert!(app.outbox().await?.is_empty());
+    Ok(())
+}
+
+/// At most one email per account and project, and per new address and
+/// project, in five minutes (`takeEmailSlot`).
+#[tokio::test]
+async fn one_email_per_account_and_project_in_five_minutes() -> TestResult {
+    let app = App::cloud()?;
+    let idp = Idp::new()?;
+    app.seed_project_saml(&idp, 10);
+    app.store
+        .upsert_user(user("ada@example.com", "Ada-Password-1")?)
+        .await?;
+    for email in [
+        "ada@example.com",
+        "ada@example.com",
+        "new@example.com",
+        "NEW@example.com",
+    ] {
+        let (status, _, _) = app.saml_sign_in(&idp, email).await?;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let sent: Vec<String> = app.outbox().await?.into_iter().map(|m| m.to).collect();
+    assert_eq!(sent, vec!["ada@example.com", "new@example.com"]);
+    Ok(())
+}
+
+/// A failure while asking (here, the store that keeps the five-minute
+/// slots) sends nothing and reaches no answer: Node logs it.
+#[tokio::test]
+async fn a_failure_while_asking_sends_nothing() -> TestResult {
+    let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+    config.is_billing_enabled = true;
+    let app = App::with_challenges(config, Arc::new(FailingChallengeStore))?;
+    let ada = user("ada@example.com", "Ada-Password-1")?;
+    request_confirmation(&app.state, &ada, "saml", PROJECT, PROVIDER).await;
+    request_confirmation_for_new_account(
+        &app.state,
+        "new@example.com",
+        None,
+        "saml",
+        PROJECT,
+        PROVIDER,
+    )
+    .await;
+    assert!(app.outbox().await?.is_empty());
+    Ok(())
+}
+
+/// The account's link is checked in Node's order, and each refusal ends on
+/// Node's page; only a confirmation spends it.
+#[tokio::test]
+async fn an_accounts_link_is_checked_as_node_checks_it() -> TestResult {
+    let app = App::new()?;
+    let idp = Idp::new()?;
+    app.seed_project_saml(&idp, 1);
+    let in_an_hour = Utc::now() + Duration::hours(1);
+    for email in ["ada@example.com", "moved@example.com", "late@example.com"] {
+        app.store
+            .upsert_user(user(email, "Some-Password-1")?)
+            .await?;
+    }
+    let mut boss = user("boss@example.com", "Boss-Password-1")?;
+    boss.is_master_admin = true;
+    app.store.upsert_user(boss).await?;
+    let mut blocked = user("blocked@example.com", "Blocked-Password-1")?;
+    blocked.is_blocked = true;
+    app.store.upsert_user(blocked).await?;
+
+    let invalid = "This link is not valid.";
+    let (token, signature) =
+        stored_link(&app, "ada@example.com", "saml", PROVIDER, in_an_hour).await?;
+    for (kind, token, signature) in [
+        ("ldap", token.as_str(), signature.as_str()),
+        ("saml", "not-a-uuid", signature.as_str()),
+        ("saml", token.as_str(), "0".repeat(64).as_str()),
+    ] {
+        let body = json!({ "token": token, "signature": signature });
+        assert_eq!(
+            confirm_page(&app, kind, PROVIDER, body).await?["title"],
+            invalid
+        );
+    }
+    let (status, page) = app
+        .get(&format!(
+            "{}?token={token}&signature=00",
+            confirm_uri("saml", PROVIDER)
+        ))
+        .await?;
+    assert_eq!(
+        (status, page["title"].as_str()),
+        (StatusCode::OK, Some(invalid))
+    );
+
+    // Signed, but never stored.
+    let unknown = Uuid::new_v4().to_string();
+    let key = &app.state.config.token_signing_key;
+    let unknown_signature = confirmation_signature(key, &unknown, "saml", PROJECT, PROVIDER);
+    let body = json!({ "token": unknown, "signature": unknown_signature });
+    assert_eq!(
+        confirm_page(&app, "saml", PROVIDER, body).await?["title"],
+        invalid
+    );
+
+    // Past its time, the link says so, and stays so.
+    let long_ago = Utc::now() - Duration::seconds(1);
+    let (token, signature) =
+        stored_link(&app, "late@example.com", "saml", PROVIDER, long_ago).await?;
+    let body = json!({ "token": token, "signature": signature });
+    for _ in 0..2 {
+        let page = confirm_page(&app, "saml", PROVIDER, body.clone()).await?;
+        assert_eq!(page["title"], "This link has expired.");
+    }
+
+    // The account no longer has the address the link went to.
+    let (token, signature) =
+        stored_link(&app, "moved@example.com", "saml", PROVIDER, in_an_hour).await?;
+    let mut moved = app.account("moved@example.com").await?;
+    moved.email = "elsewhere@example.com".to_string();
+    app.store.upsert_user(moved).await?;
+    let body = json!({ "token": token, "signature": signature });
+    assert_eq!(
+        confirm_page(&app, "saml", PROVIDER, body).await?["title"],
+        invalid
+    );
+
+    // A OneUptime administrator never signs in through a project's provider.
+    let (token, signature) =
+        stored_link(&app, "boss@example.com", "saml", PROVIDER, in_an_hour).await?;
+    let body = json!({ "token": token, "signature": signature });
+    assert_eq!(
+        confirm_page(&app, "saml", PROVIDER, body).await?["title"],
+        invalid
+    );
+
+    let (token, signature) =
+        stored_link(&app, "blocked@example.com", "saml", PROVIDER, in_an_hour).await?;
+    let body = json!({ "token": token, "signature": signature });
+    assert_eq!(
+        confirm_page(&app, "saml", PROVIDER, body).await?["title"],
+        "Account blocked."
+    );
+
+    // A provider turned off, or another project's, is not available.
+    let off = Uuid::new_v4().to_string();
+    let mut provider = saml_provider(&off, &idp, &[TEAM]);
+    provider.is_enabled = false;
+    app.store.seed_saml_provider(provider);
+    let (token, signature) = stored_link(&app, "ada@example.com", "saml", &off, in_an_hour).await?;
+    let body = json!({ "token": token, "signature": signature });
+    let page = confirm_page(&app, "saml", &off, body.clone()).await?;
+    assert_eq!(page["title"], "Single sign-on is not available.");
+
+    // A provider with no teams of its project has nowhere to add Ada.
+    let teamless = Uuid::new_v4().to_string();
+    app.store
+        .seed_saml_provider(saml_provider(&teamless, &idp, &["another-projects-team"]));
+    let (token, signature) =
+        stored_link(&app, "ada@example.com", "saml", &teamless, in_an_hour).await?;
+    let body = json!({ "token": token, "signature": signature });
+    assert_eq!(
+        confirm_page(&app, "saml", &teamless, body).await?["title"],
+        "No teams added."
+    );
+
+    // The project's one seat goes to Ada; the next newcomer finds no room.
+    let (token, signature) =
+        stored_link(&app, "ada@example.com", "saml", PROVIDER, in_an_hour).await?;
+    let body = json!({ "token": token, "signature": signature });
+    assert_eq!(
+        confirm_page(&app, "saml", PROVIDER, body).await?["title"],
+        "Single sign-on confirmed."
+    );
+    app.store
+        .upsert_user(user("next@example.com", "Next-Password-1")?)
+        .await?;
+    let (token, signature) =
+        stored_link(&app, "next@example.com", "saml", PROVIDER, in_an_hour).await?;
+    let body = json!({ "token": token, "signature": signature });
+    assert_eq!(
+        confirm_page(&app, "saml", PROVIDER, body).await?["title"],
+        "No room in this project."
+    );
+    Ok(())
+}
+
+/// An OIDC provider's link confirms the same way, and continues to its own
+/// sign-in; an account already in the project joins no team again, and an
+/// unverified one is verified by the link.
+#[tokio::test]
+async fn an_oidc_providers_link_confirms_too() -> TestResult {
+    let app = App::new()?;
+    app.store
+        .seed_project(PROJECT, vec![TEAM.to_string()], Some(10));
+    let oidc = Uuid::new_v4().to_string();
+    app.store.seed_oidc_provider(OidcProviderConfig {
+        id: oidc.clone(),
+        owner_id: Some(PROJECT.to_string()),
+        name: "Project OIDC".to_string(),
+        description: String::new(),
+        is_enabled: true,
+        discovery_url: "https://oidc.example.com/.well-known/openid-configuration".to_string(),
+        authorization_endpoint: "https://oidc.example.com/authorize".to_string(),
+        client_id: "client".to_string(),
+        client_secret: "client-secret".to_string(),
+        scopes: "openid email".to_string(),
+        email_claim: "email".to_string(),
+        default_team_ids: vec![TEAM.to_string()],
+        disable_sign_up_with_sso: false,
+        global_attachments: vec![],
+    });
+    let mut ada = user("ada@example.com", "Ada-Password-1")?;
+    ada.is_email_verified = false;
+    let ada = app.store.upsert_user(ada).await?;
+    app.store
+        .add_user_to_project_teams(PROJECT, &ada.id, &[TEAM.to_string()])
+        .await?;
+    let in_an_hour = Utc::now() + Duration::hours(1);
+    let (token, signature) =
+        stored_link(&app, "ada@example.com", "oidc", &oidc, in_an_hour).await?;
+    let body = json!({ "token": token, "signature": signature });
+    let page = confirm_page(&app, "oidc", &oidc, body).await?;
+    assert_eq!(page["title"], "Single sign-on confirmed.");
+    assert_eq!(page["linkUrl"], format!("/identity/oidc/{PROJECT}/{oidc}"));
+    let ada = app.account("ada@example.com").await?;
+    assert!(ada.is_email_verified);
+    assert!(app.store.has_project_sso_consent(PROJECT, &ada.id).await?);
+    Ok(())
+}
+
+/// An address with no account gets a signed claim instead of a stored
+/// token: it sets the account up, works until it expires, and is read only
+/// for its own kind, project and provider.
+#[tokio::test]
+async fn an_address_with_no_account_confirms_with_a_signed_claim() -> TestResult {
+    let app = App::cloud()?;
+    let idp = Idp::new()?;
+    app.seed_project_saml(&idp, 10);
+    let (status, _, _) = app.saml_sign_in(&idp, "grace@example.com").await?;
+    assert_eq!(status, StatusCode::OK);
+    let outbox = app.outbox().await?;
+    let link = outbox
+        .iter()
+        .find(|mail| mail.to == "grace@example.com")
+        .and_then(|mail| mail.link.clone())
+        .ok_or("link")?;
+    let account = query_value(&link, "account")?;
+
+    let (status, page) = app
+        .get(&format!(
+            "{}?account={account}",
+            confirm_uri("saml", PROVIDER)
+        ))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["title"], "Confirm single sign-on.");
+    assert_eq!(page["account"], account.as_str());
+
+    let body = json!({ "account": account });
+    let page = confirm_page(&app, "saml", PROVIDER, body.clone()).await?;
+    assert_eq!(page["title"], "Single sign-on confirmed.");
+    let grace = app.account("grace@example.com").await?;
+    assert!(grace.is_email_verified && grace.is_password_generated);
+    assert!(
+        app.store
+            .has_project_sso_consent(PROJECT, &grace.id)
+            .await?
+    );
+    // Not stored, so not spent: it works until it expires, as Node's does.
+    let page = confirm_page(&app, "saml", PROVIDER, body).await?;
+    assert_eq!(page["title"], "Single sign-on confirmed.");
+
+    // A claim read for its own link only, and one past its 24 hours.
+    let expired = new_account_claim(&app, "late@example.com", PROVIDER, Duration::hours(25))?;
+    let other_provider = Uuid::new_v4().to_string();
+    let invalid = "This link is not valid.";
+    for (claim, kind, path_provider, title) in [
+        (expired.as_str(), "saml", PROVIDER, "This link has expired."),
+        ("not-a-claim", "saml", PROVIDER, invalid),
+        (account.as_str(), "saml", other_provider.as_str(), invalid),
+        (account.as_str(), "ldap", PROVIDER, invalid),
+    ] {
+        let uri = format!("{}?account={claim}", confirm_uri(kind, path_provider));
+        assert_eq!(app.get(&uri).await?.1["title"], title);
+        let body = json!({ "account": claim });
+        assert_eq!(
+            confirm_page(&app, kind, path_provider, body).await?["title"],
+            title
+        );
+    }
+
+    // The claim's account is refused as the stored token's is.
+    let mut boss = user("boss@example.com", "Boss-Password-1")?;
+    boss.is_master_admin = true;
+    app.store.upsert_user(boss).await?;
+    let mut blocked = user("blocked@example.com", "Blocked-Password-1")?;
+    blocked.is_blocked = true;
+    app.store.upsert_user(blocked).await?;
+    for (email, provider, title) in [
+        ("boss@example.com", PROVIDER, "This link is not valid."),
+        ("blocked@example.com", PROVIDER, "Account blocked."),
+        (
+            "gone@example.com",
+            other_provider.as_str(),
+            "Single sign-on is not available.",
+        ),
+    ] {
+        let claim = new_account_claim(&app, email, provider, Duration::zero())?;
+        let body = json!({ "account": claim });
+        assert_eq!(
+            confirm_page(&app, "saml", provider, body).await?["title"],
+            title
+        );
+    }
+    let teamless = Uuid::new_v4().to_string();
+    app.store
+        .seed_saml_provider(saml_provider(&teamless, &idp, &["another-projects-team"]));
+    let claim = new_account_claim(&app, "lin@example.com", &teamless, Duration::zero())?;
+    let body = json!({ "account": claim });
+    assert_eq!(
+        confirm_page(&app, "saml", &teamless, body).await?["title"],
+        "No teams added."
+    );
+    Ok(())
+}
+
+/// Two confirmations of one link that both pass the checks before either
+/// spends it: only the first lets the account in, as Node's `deleteOneBy`
+/// answering 1 lets only one in. And teams removed between the checks and
+/// the join leave none to add the account to.
+#[tokio::test]
+async fn a_link_spent_since_it_was_checked_is_one_already_used() -> TestResult {
+    let app = App::new()?;
+    let idp = Idp::new()?;
+    app.seed_project_saml(&idp, 10);
+    app.store
+        .upsert_user(user("ada@example.com", "Ada-Password-1")?)
+        .await?;
+    let in_an_hour = Utc::now() + Duration::hours(1);
+    let (token, signature) =
+        stored_link(&app, "ada@example.com", "saml", PROVIDER, in_an_hour).await?;
+    let check = || check_link(&app.state, &token, &signature, "saml", PROJECT, PROVIDER);
+    let first = check().await?.map_err(|o| format!("{o:?}"))?;
+    let second = check().await?.map_err(|o| format!("{o:?}"))?;
+    assert!(!format!("{first:?}").contains(&token));
+    let outcome = spend_and_join(&app.state, first).await?;
+    assert_eq!(outcome, ProjectSsoConfirmationOutcome::Confirmed);
+    let outcome = spend_and_join(&app.state, second).await?;
+    assert_eq!(outcome, ProjectSsoConfirmationOutcome::InvalidLink);
+
+    app.store
+        .upsert_user(user("lin@example.com", "Lin-Password-1")?)
+        .await?;
+    let (token, signature) =
+        stored_link(&app, "lin@example.com", "saml", PROVIDER, in_an_hour).await?;
+    let checked = check_link(&app.state, &token, &signature, "saml", PROJECT, PROVIDER).await?;
+    let checked = checked.map_err(|o| format!("{o:?}"))?;
+    app.store
+        .seed_project(PROJECT, vec!["a-new-team".to_string()], Some(10));
+    let outcome = spend_and_join(&app.state, checked).await?;
+    assert_eq!(outcome, ProjectSsoConfirmationOutcome::NoDefaultTeams);
+    Ok(())
+}
+
+/// A server with no mail delivery set up sends nothing, and says so in its
+/// log without the link; the stored link names its account, not its token.
+#[tokio::test]
+async fn a_server_that_cannot_email_sends_nothing() -> TestResult {
+    let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+    config.is_billing_enabled = true;
+    let store = Arc::new(InMemoryIdentityStore::new());
+    let state = IdentityAppState::new(
+        config,
+        store.clone(),
+        Arc::new(InMemoryChallengeStore::new()),
+        Arc::new(NoFetcher),
+    )?;
+    let _router = build_identity_router(Arc::new(state.clone()));
+    let ada = store
+        .upsert_user(user("ada@example.com", "Ada-Password-1")?)
+        .await?;
+    request_confirmation(&state, &ada, "saml", PROJECT, PROVIDER).await;
+
+    let record = EmailVerificationTokenRecord {
+        token: "c0ffee00-0000-4000-8000-000000000001".to_string(),
+        user_id: ada.id,
+        email: ada.email,
+        expires_at: Utc::now(),
+    };
+    let printed = format!("{record:?}");
+    assert!(!printed.contains("c0ffee00") && printed.contains("ada@example.com"));
+    Ok(())
+}
+
+/// The page posts its form as a browser posts one, and the fields are read
+/// as Express's body parsers leave them: a field sent more than once is a
+/// list, which reads as no text, so the link is not valid and stays unspent;
+/// a body that is neither a form nor JSON has no fields; a JSON body that
+/// does not parse is refused.
+#[tokio::test]
+async fn a_posted_form_is_read_as_express_reads_it() -> TestResult {
+    let app = App::new()?;
+    let idp = Idp::new()?;
+    app.seed_project_saml(&idp, 10);
+    app.store
+        .upsert_user(user("ada@example.com", "Ada-Password-1")?)
+        .await?;
+    let in_an_hour = Utc::now() + Duration::hours(1);
+    let (token, signature) =
+        stored_link(&app, "ada@example.com", "saml", PROVIDER, in_an_hour).await?;
+    let (token, signature) = (token.as_str(), signature.as_str());
+    let uri = confirm_uri("saml", PROVIDER);
+    let page_of = |bytes: Vec<u8>| serde_json::from_slice::<Value>(&bytes);
+
+    for fields in [
+        vec![("token", token), ("token", token), ("signature", signature)],
+        vec![
+            ("token", token),
+            ("signature", signature),
+            ("signature", signature),
+            ("signature", signature),
+        ],
+    ] {
+        let (status, _, page) = app.post_form(&uri, &fields).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(page_of(page)?["title"], "This link is not valid.");
+    }
+
+    let as_text = Request::builder()
+        .method(Method::POST)
+        .uri(&uri)
+        .header(header::CONTENT_TYPE, "text/plain")
+        .body(Body::from(format!("token={token}&signature={signature}")))?;
+    let (status, _, page) = app.send(as_text).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page_of(page)?["title"], "This link is not valid.");
+
+    let broken = Request::builder()
+        .method(Method::POST)
+        .uri(&uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{\"token\":"))?;
+    let (status, _, refusal) = app.send(broken).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let refusal = page_of(refusal)?;
+    let message = refusal["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with("Invalid JSON body: "), "{message}");
+
+    let fields = [("token", token), ("signature", signature)];
+    let (status, _, page) = app.post_form(&uri, &fields).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page_of(page)?["title"], "Single sign-on confirmed.");
+    Ok(())
+}
