@@ -134,6 +134,7 @@ impl IntoResponse for DomainError {
         } else {
             Some(&details)
         };
+        // No domain error carries a retry time, so the wire response never has a Retry-After.
         let wire = build_error_response(
             self.exception_code(),
             &self.to_string(),
@@ -143,13 +144,7 @@ impl IntoResponse for DomainError {
             None,
         );
         let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let mut response = (status, Json(Value::Object(wire.body))).into_response();
-        if let Some(retry_after) = wire.retry_after {
-            if let Ok(val) = HeaderValue::from_str(&retry_after) {
-                response.headers_mut().insert(header::RETRY_AFTER, val);
-            }
-        }
-        response
+        (status, Json(Value::Object(wire.body))).into_response()
     }
 }
 
