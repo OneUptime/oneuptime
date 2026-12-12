@@ -1098,34 +1098,16 @@ async fn splunk_hec_events(
         }
 
         if ev_field.as_str() == Some("metric") {
-            if let Some(fields) = obj.get("fields").and_then(Value::as_object) {
-                if let (Some(name), Some(val)) = (
-                    fields.get("metric_name").and_then(Value::as_str),
-                    fields.get("_value").and_then(Value::as_f64),
-                ) {
-                    metric_rows.push(json!({
-                        "projectId": policy.project_id,
-                        "time": time,
-                        "name": name,
-                        "value": val,
-                        "attributes": attrs,
-                        "source": "splunk-hec",
-                    }));
-                }
-                for (fk, fv) in fields {
-                    if let Some(mname) = fk.strip_prefix("metric_name:") {
-                        if let Some(val) = fv.as_f64() {
-                            metric_rows.push(json!({
-                                "projectId": policy.project_id,
-                                "time": time,
-                                "name": mname,
-                                "value": val,
-                                "attributes": attrs,
-                                "source": "splunk-hec",
-                            }));
-                        }
-                    }
-                }
+            let fields = obj.get("fields").and_then(Value::as_object);
+            for (name, value) in splunk_measurements(fields) {
+                metric_rows.push(json!({
+                    "projectId": policy.project_id,
+                    "time": time,
+                    "name": name,
+                    "value": value,
+                    "attributes": attrs,
+                    "source": "splunk-hec",
+                }));
             }
         } else {
             let body_text = match ev_field {
@@ -1168,6 +1150,66 @@ async fn splunk_hec_events(
     }
 
     Ok(splunk_json(StatusCode::OK, "Success", 0))
+}
+
+/// A metric event's measurements as Node's `measurementsOf` and
+/// `readMetricValue` read them: `metric_name` with `_value`, then each
+/// `metric_name:<name>` with its own value. A name is trimmed and a blank
+/// one passed over; a value is a number, or numeric text of at most 64
+/// characters ("42", "0.5", "1e3"); "NaN", "+Inf" and anything else are no
+/// value.
+fn splunk_measurements(fields: Option<&Map<String, Value>>) -> Vec<(String, f64)> {
+    let Some(fields) = fields else {
+        return Vec::new();
+    };
+    let single = fields
+        .get("metric_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| (name, fields.get("_value")));
+    let prefixed = fields.iter().filter_map(|(key, value)| {
+        let name = key.strip_prefix("metric_name:")?.trim();
+        (!name.is_empty()).then_some((name, Some(value)))
+    });
+    single
+        .into_iter()
+        .chain(prefixed)
+        .filter_map(|(name, value)| Some((name.to_string(), splunk_metric_value(value?)?)))
+        .collect()
+}
+
+fn splunk_metric_value(value: &Value) -> Option<f64> {
+    match value {
+        Value::String(text) => (text.trim().len() <= 64)
+            .then(|| numeric_text_value(text))
+            .flatten(),
+        other => other.as_f64(),
+    }
+}
+
+/// The number `text` (trimmed) writes, when it is one as Node's NUMBER_TEXT
+/// / NUMERIC_TEXT reads numbers, `[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?`,
+/// and finite.
+fn numeric_text_value(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (unsigned, None),
+    };
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let mantissa_ok =
+        digits(whole) && digits(fraction) && !(whole.is_empty() && fraction.is_empty());
+    let exponent_ok = exponent.is_none_or(|exponent| {
+        let exponent = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        !exponent.is_empty() && digits(exponent)
+    });
+    (mantissa_ok && exponent_ok)
+        .then(|| text.parse::<f64>().ok())
+        .flatten()
+        .filter(|value| value.is_finite())
 }
 
 async fn splunk_hec_raw(

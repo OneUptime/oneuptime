@@ -1531,3 +1531,56 @@ async fn loki_label_sets_are_read_as_node_reads_them() -> TestResult {
     assert_eq!(buffer.rows_for_table("LogItemV3").len(), 5);
     Ok(())
 }
+
+#[tokio::test]
+async fn splunk_metric_events_are_read_as_node_reads_them() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "hec-key"));
+    let app = compatible::router(state);
+    // Node's SplunkHec.measurementsOf / readMetricValue: names trimmed and
+    // blank ones passed over; values are numbers or numeric text.
+    let long = format!("1{}", "0".repeat(70));
+    let events = [
+        json!({"event": "metric", "time": 1_700_000_000, "fields": {"metric_name": " cpu.user ", "_value": "42.5"}}),
+        json!({"event": "metric", "fields": {"metric_name": "  ", "_value": 1}}),
+        json!({"event": "metric", "fields": {"metric_name": "no.value"}}),
+        json!({"event": "metric", "fields": {"metric_name": "text.value", "_value": "high"}}),
+        json!({"event": "metric", "fields": {
+            "metric_name:mem.free": "1e3", "metric_name: ": 5, "metric_name:nan": "NaN",
+            "metric_name:inf": "+Inf", "metric_name:huge": "1e999", "metric_name:long": long,
+            "metric_name:disk": 7, "metric_name:obj": {}, "metric_name:dot": ".", "metric_name:exp": "1e"
+        }}),
+        json!({"event": "metric"}),
+        json!({"event": "metric", "fields": "not an object"}),
+        json!({"event": "metric", "fields": {"metric_name": "neg", "_value": " -.5E+1 "}}),
+    ];
+    let body: String = events.iter().map(Value::to_string).collect();
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/services/collector/event")
+        .header("authorization", "Splunk hec-key")
+        .body(Body::from(body))?;
+    let (status, _, bytes) = send(&app, req).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes)?,
+        json!({"text": "Success", "code": 0})
+    );
+    let rows = buffer.rows_for_table("MetricItemV3");
+    let mut points: Vec<(String, f64)> = rows
+        .iter()
+        .filter_map(|r| Some((r["name"].as_str()?.to_string(), r["value"].as_f64()?)))
+        .collect();
+    points.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        points,
+        [
+            ("cpu.user".to_string(), 42.5),
+            ("disk".to_string(), 7.0),
+            ("mem.free".to_string(), 1000.0),
+            ("neg".to_string(), -5.0),
+        ]
+    );
+    assert!(buffer.rows_for_table("LogItemV3").is_empty());
+    Ok(())
+}
