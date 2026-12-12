@@ -1070,3 +1070,49 @@ async fn a_slack_url_verification_is_read_from_the_body_nodes_parsers_read() -> 
     assert_eq!(cases, 8);
     Ok(())
 }
+
+/// Node inflates a body when its `Content-Encoding`, every value joined with
+/// `", "`, *includes* `gzip` (`isGzip` in `AppBodyParsers.ts`), case and all.
+#[tokio::test]
+async fn a_body_is_inflated_when_its_encoding_includes_gzip_as_node_reads_it() -> TestResult {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(br#"{"inflated":true}"#)?;
+    let compressed = encoder.finish()?;
+
+    let guard = GzipRequestBody::default();
+    let app = Router::new()
+        .route(
+            "/ingest",
+            post(|body: axum::body::Bytes| async move { body }),
+        )
+        .layer(from_fn(move |req, next| guard.handle(req, next)));
+    for (encodings, inflated) in [
+        (&["gzip"][..], true),
+        (&["x-gzip"][..], true),
+        (&["gzip, br"][..], true),
+        (&[" gzip "][..], true),
+        (&["br", "gzip"][..], true),
+        (&["GZIP"][..], false),
+        (&["Gzip"][..], false),
+        (&["br"][..], false),
+        (&["deflate", "identity"][..], false),
+    ] {
+        let mut request = Request::post("/ingest").header("content-type", "application/json");
+        for encoding in encodings {
+            request = request.header("content-encoding", *encoding);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::from(compressed.clone()))?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK, "{encodings:?}");
+        let seen = to_bytes(response.into_body(), 1 << 20).await?;
+        if inflated {
+            assert_eq!(&seen[..], br#"{"inflated":true}"#, "{encodings:?}");
+        } else {
+            assert_eq!(&seen[..], &compressed[..], "{encodings:?}");
+        }
+    }
+    Ok(())
+}

@@ -510,12 +510,17 @@ impl GzipRequestBody {
 
     /// Axum middleware transparently inflating `Content-Encoding: gzip` request bodies
     /// with decompression-bomb protection (`413` + `Connection: close`, or `400` on corrupt gzip).
+    ///
+    /// A body is gzip as Node's `isGzip` (`AppBodyParsers.ts`) reads it: the
+    /// `Content-Encoding` Node's HTTP parser hands over, every value joined with
+    /// `", "`, *includes* `gzip`, case and all. So `x-gzip` and `gzip, br` are
+    /// inflated, and `GZIP` is not.
     pub async fn handle(self, req: Request<Body>, next: Next) -> Response<Body> {
         let is_gzip = req
             .headers()
-            .get(header::CONTENT_ENCODING)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("gzip"));
+            .get_all(header::CONTENT_ENCODING)
+            .iter()
+            .any(|value| value.as_bytes().windows(4).any(|word| word == b"gzip"));
 
         if !is_gzip {
             return next.run(req).await;
