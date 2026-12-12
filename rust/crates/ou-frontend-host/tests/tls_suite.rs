@@ -722,3 +722,35 @@ fn the_otlp_port_listens_with_http2_off() -> TestResult {
     assert!(listening(&off, ListenerRole::OtlpGrpcH2c).is_empty());
     Ok(())
 }
+
+/// 7848, this server's own port while the PROXY protocol is on, is nginx's `listen
+/// ${NGINX_LISTEN_ADDRESS}7848`: every IPv4 address (Docker Compose publishes it on the
+/// host's 127.0.0.1 alone, which reaches the container on its own address), or the one
+/// NGINX_LISTEN_ADDRESS names, and never an IPv6 twin.
+#[test]
+fn the_local_port_listens_where_nginx_listens_on_7848() -> TestResult {
+    let everywhere = ListenerTopology {
+        explicit_bind_addr: None,
+        enable_ipv6: true,
+        proxy_protocol_enabled: true,
+        ..ListenerTopology::default()
+    };
+    assert_eq!(
+        listening(&everywhere, ListenerRole::LocalBypass),
+        ["0.0.0.0:7848".parse::<SocketAddr>()?]
+    );
+    let named = ListenerTopology {
+        explicit_bind_addr: Some("10.0.0.5".parse()?),
+        ..everywhere.clone()
+    };
+    assert_eq!(
+        listening(&named, ListenerRole::LocalBypass),
+        ["10.0.0.5:7848".parse::<SocketAddr>()?]
+    );
+    let without = ListenerTopology {
+        proxy_protocol_enabled: false,
+        ..everywhere
+    };
+    assert!(listening(&without, ListenerRole::LocalBypass).is_empty());
+    Ok(())
+}

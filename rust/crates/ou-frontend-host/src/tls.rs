@@ -3046,10 +3046,17 @@ impl ListenerTopology {
                 });
             }
         }
+        // nginx's `listen ${NGINX_LISTEN_ADDRESS}7848`: every IPv4 address unless
+        // NGINX_LISTEN_ADDRESS names one, and no IPv6 twin. Docker Compose publishes it on the
+        // host's 127.0.0.1 alone, which reaches the container on its own address, not on its
+        // loopback.
         if self.proxy_protocol_enabled {
+            let ip = self
+                .explicit_bind_addr
+                .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
             planned.push(PlannedListener {
                 role: ListenerRole::LocalBypass,
-                addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.local_bypass_port),
+                addr: SocketAddr::new(ip, self.local_bypass_port),
                 requires_proxy_protocol: false,
             });
         }
