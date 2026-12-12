@@ -329,7 +329,7 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
             .and_then(|v| v.to_str().ok()),
         Some("no-store")
     );
-    assert_eq!(body_sec["webhookSecretKey"], secret);
+    assert_eq!(body_sec["secretKey"], secret);
 
     let (st_reset, hdrs_reset, body_reset) = send_req(
         &app,
@@ -346,7 +346,7 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
             .and_then(|v| v.to_str().ok()),
         Some("no-store")
     );
-    let new_secret = body_reset["webhookSecretKey"]
+    let new_secret = body_reset["secretKey"]
         .as_str()
         .ok_or("new secret")?
         .to_string();

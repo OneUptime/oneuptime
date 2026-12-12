@@ -1074,13 +1074,26 @@ async fn handle_read_webhook_secret(
     Path(runbook_id_str): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let rb = match authorize_webhook_key_route(&state, &headers, &runbook_id_str) {
+    let mut rb = match authorize_webhook_key_route(&state, &headers, &runbook_id_str) {
         Ok((_, rb)) => rb,
         Err(r) => return r,
     };
+    // Node's readSecretKey: only a key the server could have made is shown,
+    // and a webhook that is on always has a URL to show, so its key is made
+    // on the first read (RunbookService.ensureWebhookSecretKey). Made
+    // without an audit entry, as Node's is: nothing a caller sent changed.
+    let mut secret_key = rb
+        .webhook_secret_key
+        .clone()
+        .filter(|key| is_webhook_secret_key_shape(key));
+    if secret_key.is_none() && rb.is_webhook_enabled {
+        let key = generate_webhook_secret_key();
+        rb.webhook_secret_key = Some(key.clone());
+        state.engine.upsert_runbook(rb.clone());
+        secret_key = Some(key);
+    }
     no_store_json(json!({
-        "runbookId": rb.id,
-        "webhookSecretKey": rb.webhook_secret_key,
+        "secretKey": secret_key,
         "isWebhookEnabled": rb.is_webhook_enabled,
     }))
 }
@@ -1104,7 +1117,7 @@ async fn handle_reset_webhook_secret(
             Utc::now(),
         )
         .map_or_else(map_engine_error, |key| {
-            no_store_json(json!({ "runbookId": rb.id, "webhookSecretKey": key }))
+            no_store_json(json!({ "secretKey": key }))
         })
 }
 

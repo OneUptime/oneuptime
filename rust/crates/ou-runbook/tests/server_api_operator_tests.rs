@@ -302,3 +302,80 @@ async fn an_operator_is_refused_in_nodes_words() -> TestResult {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn the_webhook_key_routes_answer_as_node_does() -> TestResult {
+    let operator = Operator::new();
+    let manage = Some("runbook:manage-webhook");
+
+    // A webhook that is on always has a URL to show: the key is made on the
+    // first read, and the next read shows the same one.
+    let on = runbook(
+        operator.project_id,
+        vec![step("s1", RunbookStepType::Manual)],
+    );
+    let on_id = on.id;
+    operator.engine.upsert_runbook(on);
+    let (status, first) = operator
+        .post(
+            &format!("/runbook/webhook-secret/{on_id}"),
+            manage,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let key = first["secretKey"].as_str().ok_or("no key")?.to_string();
+    assert!(ou_runbook::is_webhook_secret_key_shape(&key), "{key}");
+    assert_eq!(first, json!({ "secretKey": key, "isWebhookEnabled": true }));
+    let stored = operator.engine.get_runbook(on_id).ok_or("gone")?;
+    assert_eq!(stored.webhook_secret_key.as_deref(), Some(key.as_str()));
+    let (_, again) = operator
+        .post(
+            &format!("/runbook/webhook-secret/{on_id}"),
+            manage,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(again["secretKey"], json!(key));
+
+    // A webhook that is off shows no key, makes none, and never shows one
+    // the server could not have made.
+    let mut off = runbook(
+        operator.project_id,
+        vec![step("s1", RunbookStepType::Manual)],
+    );
+    off.is_webhook_enabled = false;
+    off.webhook_secret_key = Some("not-a-key".to_string());
+    let off_id = off.id;
+    operator.engine.upsert_runbook(off);
+    let (status, body) = operator
+        .post(
+            &format!("/runbook/webhook-secret/{off_id}"),
+            manage,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "secretKey": null, "isWebhookEnabled": false })
+    );
+    let stored = operator.engine.get_runbook(off_id).ok_or("gone")?;
+    assert_eq!(stored.webhook_secret_key.as_deref(), Some("not-a-key"));
+
+    // A reset answers the new key alone, and the old one stops working.
+    let (status, reset) = operator
+        .post(
+            &format!("/runbook/webhook-secret/{on_id}/reset"),
+            manage,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let fresh = reset["secretKey"].as_str().ok_or("no key")?.to_string();
+    assert_ne!(fresh, key);
+    assert_eq!(reset, json!({ "secretKey": fresh }));
+    let stored = operator.engine.get_runbook(on_id).ok_or("gone")?;
+    assert_eq!(stored.webhook_secret_key.as_deref(), Some(fresh.as_str()));
+    Ok(())
+}
