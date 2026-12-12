@@ -883,11 +883,10 @@ fn q_encoded(ch: char) -> String {
     }
 }
 
-/// `text` as RFC 2047 encoded words, as nodemailer writes a header's text
-/// (`mimeFuncs.encodeWord(text, encoding, 52)`), `Q` or `B` as it picks: words
-/// of whole characters, at most 52 characters each, separated by a space.
-fn encoded_words(text: &str) -> String {
-    let q = q_encoding_suits(text);
+/// `text` as RFC 2047 encoded words, `Q` if `q` else `B`, as nodemailer writes
+/// a header's text (`mimeFuncs.encodeWord(text, encoding, 52)`): words of whole
+/// characters, at most 52 characters each, separated by a space.
+fn encoded_words(text: &str, q: bool) -> String {
     // 52 less the 12 of `=?UTF-8?Q?` and `?=`: 40 characters of `Q` text, or
     // 30 bytes of text, which base64 writes in 40.
     let budget = if q { 40 } else { 30 };
@@ -974,26 +973,34 @@ fn text_header(name: &str, value: &str) -> String {
     if value.is_ascii() {
         format!("{name}: {value}\r\n")
     } else {
-        folded_header(name, &encoded_words(&value))
+        folded_header(name, &encoded_words(&value, q_encoding_suits(&value)))
     }
 }
 
+/// A sender whose name is not all ASCII, the name as encoded words (`Q` when
+/// `q_suits` it) outside quotes, where a reader decodes them (RFC 2047 5(3));
+/// `None` for any other name, or none.
+fn encoded_mailbox(email: &str, name: Option<&str>, q_suits: fn(&str) -> bool) -> Option<String> {
+    let name = name.map(sanitize_header_value).filter(|n| !n.is_ascii())?;
+    let words = encoded_words(&name, q_suits(&name));
+    Some(format!("{words} <{}>", sanitize_header_value(email)))
+}
+
 /// The `From` header and its CRLF. A name that is not all ASCII goes as
-/// encoded words outside quotes, where a reader decodes them (RFC 2047 5(3)),
-/// as nodemailer writes it (`MimeNode._encodeAddressName`), folded; any other
-/// as [`format_mailbox`] writes it.
+/// encoded words, as nodemailer writes it (`MimeNode._encodeAddressName`),
+/// folded; any other as [`format_mailbox`] writes it.
 fn from_header(email: &str, name: Option<&str>) -> String {
-    match name.map(sanitize_header_value).filter(|n| !n.is_ascii()) {
-        Some(name) => folded_header(
-            "From",
-            &format!(
-                "{} <{}>",
-                encoded_words(&name),
-                sanitize_header_value(email)
-            ),
-        ),
+    match encoded_mailbox(email, name, q_encoding_suits) {
+        Some(from) => folded_header("From", &from),
         None => format!("From: {}\r\n", format_mailbox(email, name)),
     }
+}
+
+/// The sender as Amazon SES reads `FromEmailAddress`, which asks for a name
+/// beyond ASCII as encoded words: always `B` then, as Node writes it
+/// (`formatMailbox` with `encodeNonAscii`); any other as [`format_mailbox`].
+fn ses_mailbox(email: &str, name: Option<&str>) -> String {
+    encoded_mailbox(email, name, |_| false).unwrap_or_else(|| format_mailbox(email, name))
 }
 
 /// Builds a standards-compliant RFC 5322 MIME message (`multipart/mixed` ->
@@ -1874,7 +1881,7 @@ impl MailTransport for AmazonSesTransport {
         let url = format!("{}/v2/email/outbound-emails", base.trim_end_matches('/'));
         let mime = build_mime_message(message);
         let payload = json!({
-            "FromEmailAddress": format_mailbox(&message.from_email, message.from_name.as_deref()),
+            "FromEmailAddress": ses_mailbox(&message.from_email, message.from_name.as_deref()),
             "Destination": { "ToAddresses": [message.to] },
             "Content": { "Raw": { "Data": STANDARD.encode(mime.as_bytes()) } }
         })

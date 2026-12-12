@@ -242,6 +242,37 @@ async fn amazon_ses_signs_with_the_region_written_in_lowercase() -> TestResult {
 }
 
 #[tokio::test]
+async fn amazon_ses_takes_a_sender_name_beyond_ascii_as_b_encoded_words() -> TestResult {
+    let (origin, received) = provider(200, &[], r#"{"MessageId":"ses-1"}"#.to_owned()).await?;
+    let mut email = message("<p>Hi</p>");
+    for name in ["Jörg Müller", "株式会社ワンアップタイム 通知", "Alerts"] {
+        email.from_name = Some(name.to_owned());
+        ses("eu-west-1", &origin).send_mail(&email).await?;
+    }
+    let received = received.lock();
+    let mut senders = Vec::new();
+    for (_, _, body) in received.iter() {
+        let payload: serde_json::Value = serde_json::from_str(body)?;
+        senders.push(
+            payload["FromEmailAddress"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        );
+    }
+    // Node's formatMailbox with encodeNonAscii: nodemailer's encodeWord(name, "B", 52).
+    assert_eq!(
+        senders,
+        [
+            "=?UTF-8?B?SsO2cmcgTcO8bGxlcg==?= <alerts@oneuptime.local>",
+            "=?UTF-8?B?5qCq5byP5Lya56S+44Ov44Oz44Ki44OD44OX44K/?= =?UTF-8?B?44Kk44OgIOmAmuefpQ==?= <alerts@oneuptime.local>",
+            "\"Alerts\" <alerts@oneuptime.local>",
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn sendgrid_finds_an_attachments_error_after_500_characters_of_others() -> TestResult {
     // SendGrid lists every error; the one naming `attachments` can come after
     // more than the 500 characters a log line keeps, and must still be read.
