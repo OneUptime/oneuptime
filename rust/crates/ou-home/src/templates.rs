@@ -165,12 +165,12 @@ fn register_helpers(
         "include_partial",
         |state: &State<'_, '_>, path: String, locals: Option<Value>| -> Result<Value, JinjaError> {
             let tmpl = state.env().get_template(&path)?;
-            let mut merged: BTreeMap<String, Value> = BTreeMap::new();
-            for key in state.exports() {
-                if let Some(val) = state.lookup(key) {
-                    merged.insert(key.to_string(), val);
-                }
-            }
+            // Every exported name resolves in the current frame.
+            let mut merged: BTreeMap<String, Value> = state
+                .exports()
+                .into_iter()
+                .filter_map(|key| state.lookup(key).map(|val| (key.to_string(), val)))
+                .collect();
             // Also propagate known site-wide and page-level variables from the parent context.
             for key in [
                 "homeUrl",
@@ -243,13 +243,11 @@ fn register_helpers(
                 }
             }
             if let Some(extra) = locals {
-                if let Ok(iter) = extra.try_iter() {
-                    for k in iter {
-                        if let Some(k_str) = k.as_str() {
-                            if let Ok(v) = extra.get_item(&k) {
-                                merged.insert(k_str.to_string(), v);
-                            }
-                        }
+                // Only string keys of an iterable `locals` are merged. `get_item` fails only
+                // on an undefined value, which iterates as empty.
+                for k in extra.try_iter().into_iter().flatten() {
+                    if let Some(k_str) = k.as_str() {
+                        merged.insert(k_str.to_string(), extra.get_item(&k).unwrap_or_default());
                     }
                 }
             }
@@ -345,16 +343,16 @@ fn register_helpers(
         "js_replace",
         |s: Value, pattern: String, replacement: String| -> String {
             let text = value_to_js_string(&s);
-            if pattern.starts_with('/') && pattern.len() > 2 {
-                if let Some(last_slash) = pattern.rfind('/') {
-                    if last_slash > 0 {
-                        let body = &pattern[1..last_slash];
-                        let flags = &pattern[last_slash + 1..];
-                        if flags.contains('g') {
-                            return text.replace(body, &replacement);
-                        }
-                        return text.replacen(body, &replacement, 1);
+            // `/body/flags` is a regex literal; anything else is replaced literally (first match).
+            if pattern.len() > 2 {
+                if let Some((body, flags)) = pattern
+                    .strip_prefix('/')
+                    .and_then(|rest| rest.rsplit_once('/'))
+                {
+                    if flags.contains('g') {
+                        return text.replace(body, &replacement);
                     }
+                    return text.replacen(body, &replacement, 1);
                 }
             }
             text.replacen(&pattern, &replacement, 1)
@@ -388,9 +386,13 @@ fn register_helpers(
 
     env.add_function("js_concat", |a: Value, b: Value| -> Value {
         let mut items: Vec<Value> = a.try_iter().map(Iterator::collect).unwrap_or_default();
-        if let Ok(iter) = b.try_iter() {
+        // `Array.prototype.concat` spreads an array but appends a string or number whole.
+        // Minijinja iterates a string by character, and `none`/undefined as empty (appending nothing).
+        if b.as_str().is_some() {
+            items.push(b);
+        } else if let Ok(iter) = b.try_iter() {
             items.extend(iter);
-        } else if !b.is_undefined() && !b.is_none() {
+        } else {
             items.push(b);
         }
         Value::from(items)
@@ -408,13 +410,10 @@ fn register_helpers(
         "js_set_key",
         |obj: Value, key: Value, val: Value| -> Value {
             let mut map: BTreeMap<String, Value> = BTreeMap::new();
-            if let Ok(iter) = obj.try_iter() {
-                for k in iter {
-                    if let Some(ks) = k.as_str() {
-                        if let Ok(existing) = obj.get_item(&k) {
-                            map.insert(ks.to_string(), existing);
-                        }
-                    }
+            // `get_item` fails only on an undefined value, which iterates as empty.
+            for k in obj.try_iter().into_iter().flatten() {
+                if let Some(ks) = k.as_str() {
+                    map.insert(ks.to_string(), obj.get_item(&k).unwrap_or_default());
                 }
             }
             map.insert(value_to_js_string(&key), val);
@@ -737,17 +736,136 @@ pub fn custom_template_error(template: &str, message: impl Into<String>) -> Temp
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn test_engine() -> Result<TemplateEngine, TemplateError> {
-        TemplateEngine::new(
+    /// Resolvers shared by every test engine: assets get a fixed `?v=` and tags a `/blog/tag/` path.
+    pub(crate) fn test_resolvers() -> (StaticUrlResolver, BlogTagPathResolver) {
+        (
             Arc::new(|p| format!("{p}?v=test12345678")),
             Arc::new(|tag| {
                 let trimmed = tag.trim().to_lowercase().replace(' ', "-");
                 (!trimmed.is_empty()).then(|| format!("/blog/tag/{trimmed}"))
             }),
         )
+    }
+
+    pub(crate) fn test_engine() -> Result<TemplateEngine, TemplateError> {
+        let (static_url, tag_path) = test_resolvers();
+        TemplateEngine::new(static_url, tag_path)
+    }
+
+    /// Renders `source` (registered as `_test.txt`) on a fresh test engine.
+    fn render_source(
+        source: &'static str,
+        context: &JsonValue,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let mut engine = test_engine()?;
+        engine.env.add_template(
+            "_child.txt",
+            "seo={{ seo }}|top={{ top }}|extra={{ extra }}",
+        )?;
+        engine.env.add_template("_test.txt", source)?;
+        Ok(engine.render("_test.txt", context)?)
+    }
+
+    #[test]
+    fn asset_and_tag_resolvers_reach_templates() -> Result<(), Box<dyn std::error::Error>> {
+        let out = render_source(
+            "{{ home_script_url('/js/nav.js') }}|{{ blog_tag_path('Open Telemetry') }}|{{ blog_tag_path(' ') is none }}",
+            &serde_json::json!({}),
+        )?;
+        assert_eq!(
+            out,
+            "/js/nav.js?v=test12345678|/blog/tag/open-telemetry|True"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn include_partial_passes_exports_and_defined_page_variables(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // A top-level `set` is exported to the partial; a page variable set to undefined is not.
+        let out = render_source(
+            "{% set top = 'T' %}{% set seo = missing %}{{ include_partial('_child.txt', none) }}",
+            &serde_json::json!({ "seo": "page-seo" }),
+        )?;
+        assert_eq!(out, "seo=|top=T|extra=");
+        let kept = render_source(
+            "{{ include_partial('_child.txt', none) }}",
+            &serde_json::json!({ "seo": "page-seo" }),
+        )?;
+        assert_eq!(kept, "seo=page-seo|top=|extra=");
+        Ok(())
+    }
+
+    #[test]
+    fn include_partial_merges_only_string_keyed_locals() -> Result<(), Box<dyn std::error::Error>> {
+        let out = render_source(
+            "{{ include_partial('_child.txt', {'extra': 'E', 1: 'one'}) }}#{{ include_partial('_child.txt', 42) }}#{{ include_partial('_child.txt', [7]) }}",
+            &serde_json::json!({}),
+        )?;
+        assert_eq!(out, "seo=|top=|extra=E#seo=|top=|extra=#seo=|top=|extra=");
+        Ok(())
+    }
+
+    #[test]
+    fn js_replace_treats_only_slash_delimited_patterns_as_regex(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let out = render_source(
+            "{{ js_replace('a/bb-a/bb', '/bb', 'X') }}|{{ js_replace('xx', '//', 'y') }}|{{ js_replace('a.a', '/./g', '-') }}",
+            &serde_json::json!({}),
+        )?;
+        // `/bb` has no closing slash: replaced literally once. `//` is too short to be a regex.
+        assert_eq!(out, "aX-a/bb|xx|a-a");
+        Ok(())
+    }
+
+    #[test]
+    fn js_concat_spreads_arrays_but_appends_strings_and_numbers_whole(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let out = render_source(
+            "{{ js_concat([1], 'ab') | length }}|{{ js_concat([1], 'ab')[1] }}|{{ js_concat([1], [2, 3]) | length }}|{{ js_concat([1], 4)[1] }}|{{ js_concat([1], none) | length }}",
+            &serde_json::json!({}),
+        )?;
+        assert_eq!(out, "2|ab|3|4|1");
+        Ok(())
+    }
+
+    #[test]
+    fn js_set_key_copies_only_string_keys() -> Result<(), Box<dyn std::error::Error>> {
+        let out = render_source(
+            "{{ js_set_key({'a': 1, 2: 'two'}, 'b', 3) | tojson }}",
+            &serde_json::json!({}),
+        )?;
+        assert_eq!(out, r#"{"a":1,"b":3}"#);
+        Ok(())
+    }
+
+    #[test]
+    fn helpers_skip_undefined_entries() -> Result<(), Box<dyn std::error::Error>> {
+        let out = render_source(
+            "{{ js_index_by([missing, {'k': 'x'}], 'k') | length }}|{{ sum_contributions([missing, {'contributions': 2}]) }}|[{{ display_name(missing) }}]",
+            &serde_json::json!({}),
+        )?;
+        assert_eq!(out, "1|2|[]");
+        Ok(())
+    }
+
+    #[test]
+    fn section_of_is_none_without_iterable_guide_sections() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let undefined_guide = render_source(
+            "{% set guide = missing %}{{ section_of('s1') is none }}",
+            &serde_json::json!({}),
+        )?;
+        assert_eq!(undefined_guide, "True");
+        let scalar_sections = render_source(
+            "{{ section_of('s1') is none }}",
+            &serde_json::json!({ "guide": { "sections": 42 } }),
+        )?;
+        assert_eq!(scalar_sections, "True");
+        Ok(())
     }
 
     #[test]
@@ -866,10 +984,11 @@ mod tests {
             .render("_test_render_err.txt", &serde_json::json!({}))
             .is_err());
         // Exercise TemplateError::Compile formatting as well
+        let (static_url, tag_path) = test_resolvers();
         let bad_compile = TemplateEngine::compile_from_pairs(
             &[("broken.html.j2", "{% if unclosed")],
-            Arc::new(|p| p.to_string()),
-            Arc::new(|_| None),
+            static_url,
+            tag_path,
         );
         assert!(bad_compile.is_err());
         assert!(out.contains("add=4.0|a1|5|x;"));
@@ -884,10 +1003,11 @@ mod tests {
         assert!(err.to_string().contains("boom"));
 
         // EJS-compatible HTML auto-escaping preserves `/` while escaping `& < > " '`
+        let (static_url, tag_path) = test_resolvers();
         let esc_engine = TemplateEngine::compile_from_pairs(
             &[("escape.html.j2", "<a href=\"{{ url }}\">{{ text }}</a>")],
-            Arc::new(|p| p.to_string()),
-            Arc::new(|_| None),
+            static_url,
+            tag_path,
         )?;
         let escaped = esc_engine.render(
             "escape.html.j2",
