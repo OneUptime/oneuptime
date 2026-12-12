@@ -131,7 +131,7 @@ pub struct PostmortemWriteBackResult {
     pub is_note_written: bool,
     /// Write source used (`WriteSource::PostmortemEditor`).
     pub write_source: WriteSource,
-    /// Markdown written back.
+    /// The document's markdown, written back or not; empty when nobody opened the document.
     pub markdown: String,
 }
 
@@ -371,9 +371,10 @@ impl PostmortemDocumentEngine {
         let lock = self.row_lock(incident_id);
         let _guard = lock.lock().await;
 
-        let handle = self
-            .document(incident_id)
-            .ok_or_else(|| DomainError::NotFound("Postmortem document not found.".to_string()))?;
+        // `compact`: a document nobody opened has nothing to fold.
+        let Some(handle) = self.document(incident_id) else {
+            return Ok(0);
+        };
         let folded = Self::fold_log_in_place(&mut handle.lock());
         Ok(folded)
     }
@@ -387,9 +388,14 @@ impl PostmortemDocumentEngine {
         let lock = self.row_lock(incident_id);
         let _guard = lock.lock().await;
 
-        let handle = self
-            .document(incident_id)
-            .ok_or_else(|| DomainError::NotFound("Postmortem document not found.".to_string()))?;
+        // `writeBack`: a document nobody opened has nothing to write back.
+        let Some(handle) = self.document(incident_id) else {
+            return Ok(PostmortemWriteBackResult {
+                is_note_written: false,
+                write_source: WriteSource::PostmortemEditor,
+                markdown: String::new(),
+            });
+        };
         let markdown = {
             let mut doc = handle.lock();
             Self::fold_log_in_place(&mut doc);

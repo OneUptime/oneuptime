@@ -307,6 +307,22 @@ async fn edits_are_written_back_once_as_the_postmortem_editor() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_postmortem_nobody_opened_has_nothing_to_fold_write_back_or_close() -> TestResult {
+    let bundle = with_note("# A").await?;
+    let engine = &bundle.0.postmortem_engine;
+    assert_eq!(engine.compact(INC).await?, 0);
+    let written = engine.write_back(INC).await?;
+    assert!(!written.is_note_written);
+    assert_eq!(written.write_source, WriteSource::PostmortemEditor);
+    assert_eq!(written.markdown, "");
+    assert!(engine.close_editing_session(INC, true).await?.is_none());
+    assert!(engine.get_document(INC).is_none());
+    assert_eq!(note_of(&bundle).await?, "# A");
+    assert!(bundle.1.list_feed_items("Incident", INC).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_session_closes_once_nobody_has_edited_for_two_minutes() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
