@@ -782,7 +782,7 @@ async fn project_can_send(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_authenticated_project_member(&props, &project_id)?;
     let project = require_project(&state, &project_id).await?;
     Ok(Json(json!({
         "projectId": project.id,
@@ -800,7 +800,7 @@ async fn get_project_products(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_authenticated_project_member(&props, &project_id)?;
     let project = require_project(&state, &project_id).await?;
     let pinned = props
         .user_id

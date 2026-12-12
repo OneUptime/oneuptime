@@ -9,12 +9,12 @@ use crate::state::{
 };
 use crate::users::iso_millis;
 use crate::{
-    assert_authenticated_project_member, assert_authenticated_project_principal,
-    assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
-    assert_master_admin, assert_master_admin_or_master_api_key, assert_permitted_in_project,
-    assert_tenant_scoped, authenticate, generate_random_secret_uuid, holds_any_of,
-    holds_any_project_permission, is_project_member, master_api_key_hash, no_cache_json,
-    no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
+    assert_authenticated_project_member, assert_authenticated_user, assert_credential_can_write,
+    assert_credentials_present, assert_master_admin, assert_master_admin_or_master_api_key,
+    assert_permitted_in_project, assert_reads_project_records, assert_tenant_scoped, authenticate,
+    generate_random_secret_uuid, holds_any_of, holds_any_project_permission, is_project_member,
+    master_api_key_hash, no_cache_json, no_store_json, parse_json_object, parse_uuid, secret_hint,
+    DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -648,7 +648,7 @@ async fn download_custom_field_file(
     else {
         return Err(not_found());
     };
-    if assert_authenticated_project_principal(&props, &project_id).is_err() {
+    if assert_reads_project_records(&props, &project_id).is_err() {
         return Err(not_found());
     }
 
@@ -1326,7 +1326,7 @@ async fn handle_option_usage(
     let field_id = parse_uuid(&id, "Invalid custom field definition ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_reads_project_records(&props, &project_id)?;
 
     let def = state
         .store
@@ -1579,20 +1579,13 @@ async fn handle_check_dns(
     headers: HeaderMap,
     qp: HashMap<String, String>,
 ) -> Result<Json<Value>, DomainError> {
-    let cname_target = cname_record_for(&state, kind);
-    let domain_id = parse_uuid(&id, "The domain ID is not valid.")?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
-    let domain = state
-        .store
-        .get_custom_domain(kind, &domain_id)
-        .await?
-        .filter(|d| d.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::BadData(DOMAIN_NOT_CHANGEABLE_MESSAGE.to_string()))?;
+    // Node's check asks what changing the domain asks: it writes down what
+    // the check found and orders the certificate once the record is there.
+    let (domain, cname_target) =
+        find_domain_caller_may_change(&state, kind, &id, &headers, qp).await?;
     let diag = state
         .dns_checker
-        .check_dns(&domain.full_domain, cname_target)
+        .check_dns(&domain.full_domain, &cname_target)
         .await?;
     Ok(Json(diag))
 }
@@ -1669,10 +1662,10 @@ async fn handle_certificates(
     headers: HeaderMap,
     qp: HashMap<String, String>,
 ) -> Result<Json<Value>, DomainError> {
-    let pid = parse_uuid(&parent_id, "Invalid parent ID.")?;
+    let pid = parse_uuid(&parent_id, "The ID is not valid.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_reads_project_records(&props, &project_id)?;
     let domains = state
         .store
         .list_custom_domains_for_parent(kind, &pid)

@@ -383,21 +383,35 @@ pub(crate) fn is_project_member(props: &InteractionProps, project_id: &str) -> b
         .is_some_and(|access| !access.is_sso_sign_in_awaited)
 }
 
-/// Requires an authenticated project principal (human member OR project API key scoped to `project_id`).
+/// Requires a principal of `project_id` (Node's
+/// `CommonAPI.assertAuthenticatedProjectPrincipal`): a member of the
+/// project or one of its API keys. Being a master admin makes nobody a
+/// principal of a project they are not in.
 pub(crate) fn assert_authenticated_project_principal(
     props: &InteractionProps,
     project_id: &str,
 ) -> Result<(), DomainError> {
     assert_credentials_present(props)?;
-    if props.is_root || props.is_master_admin {
-        return Ok(());
-    }
     if props.tenant_access(project_id).is_none() {
         return Err(DomainError::NotAuthorized(
             NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
         ));
     }
     Ok(())
+}
+
+/// Requires a caller who reads `project_id`'s records with their own props,
+/// as a Node route that reads them through its ORM does: a principal of the
+/// project, or a master admin, whose reads the ORM keeps to the project and
+/// asks nothing more of (Node's `BasePermission`).
+pub(crate) fn assert_reads_project_records(
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<(), DomainError> {
+    if props.is_master_admin {
+        return Ok(());
+    }
+    assert_authenticated_project_principal(props, project_id)
 }
 
 /// Whether the request came with the instance's master API key: a master

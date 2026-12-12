@@ -400,6 +400,7 @@ async fn a_master_administrator_lists_and_voids_invoices() -> TestResult {
 async fn numbering_and_retention_are_read_by_the_projects_principals() -> TestResult {
     let fx = Fixture::new()?;
     known_but_gone(&fx);
+    grant(&fx.resolver, OWNER, UNKNOWN_PROJECT, &["ProjectOwner"]);
     edit_project(&fx, PROJECT, "Acme Prod", |p| {
         p.numbering.incident_counter = 42;
         p.numbering.incident_prefix = "OPS-".to_string();
@@ -480,9 +481,17 @@ async fn numbering_and_retention_are_read_by_the_projects_principals() -> TestRe
             .send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NO_ACCESS);
+        // Node asks for a principal of the project, which a master admin
+        // outside it is not.
+        let call = if get { fx.get(&uri) } else { fx.post(&uri) };
+        call.by_master()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NO_ACCESS);
         let gone = uri.replace(PROJECT, UNKNOWN_PROJECT);
         let call = if get { fx.get(&gone) } else { fx.post(&gone) };
-        call.by_master()
+        call.bearer(&fx.owner)
+            .project(UNKNOWN_PROJECT)
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Project not found.");
@@ -824,21 +833,22 @@ async fn what_a_project_can_send_and_shows_is_read_by_its_principals() -> TestRe
     );
     let theirs = fx.get("/api/project-products").by_owner().send().await?;
     assert_eq!(theirs.json["pinnedProducts"], json!([]));
-    let key = fx
-        .get("/api/project-products")
-        .with_api_key()
-        .send()
-        .await?;
-    assert_eq!(key.json["pinnedProducts"], json!([]));
 
+    // Both are a signed-in member's (Node's `assertAuthenticatedProjectMember`):
+    // a key, an outsider and a master admin outside the project are refused.
+    grant(&fx.resolver, OWNER, UNKNOWN_PROJECT, &["ProjectOwner"]);
     for uri in ["/api/project-can-send", "/api/project-products"] {
+        for call in [
+            fx.get(uri).by_outsider(),
+            fx.get(uri).with_api_key(),
+            fx.get(uri).by_master(),
+        ] {
+            call.send()
+                .await?
+                .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NO_ACCESS);
+        }
         fx.get(uri)
-            .by_outsider()
-            .send()
-            .await?
-            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NO_ACCESS);
-        fx.get(uri)
-            .bearer(&fx.master)
+            .bearer(&fx.owner)
             .project(UNKNOWN_PROJECT)
             .send()
             .await?

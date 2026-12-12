@@ -274,11 +274,20 @@ async fn a_project_route_needs_credentials_a_project_and_access_to_it() -> TestR
             "You are not authorized to access this project's data.",
         );
 
+    // Node asks for a signed-in member: a key, or a master admin who is
+    // not in the project, is somebody outside it.
+    for call in [
+        fx.get("/api/project-can-send").by_master(),
+        fx.get("/api/project-can-send").with_api_key(),
+    ] {
+        call.send().await?.assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "You are not authorized to access this project's data.",
+        );
+    }
     for call in [
         fx.get("/api/project-can-send").by_owner(),
         fx.get("/api/project-can-send").by_member(),
-        fx.get("/api/project-can-send").by_master(),
-        fx.get("/api/project-can-send").with_api_key(),
     ] {
         let reply = call.send().await?;
         reply.assert_ok();

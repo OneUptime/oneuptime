@@ -2303,7 +2303,7 @@ async fn changing_a_custom_domain_is_refused_to_anybody_who_may_not() -> TestRes
             .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
         fx.store
             .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
-        for action in ["verify-cname", "order-ssl", "reissue-ssl"] {
+        for action in ["verify-cname", "order-ssl", "reissue-ssl", "check-dns"] {
             let uri = format!("{base}/{action}/{DOMAIN}");
             for (call, status, message) in [
                 (
@@ -2368,7 +2368,7 @@ async fn changing_a_custom_domain_is_refused_to_anybody_who_may_not() -> TestRes
         let (base, _, _) = kind_of(kind);
         off.store
             .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        for action in ["verify-cname", "order-ssl", "reissue-ssl"] {
+        for action in ["verify-cname", "order-ssl", "reissue-ssl", "check-dns"] {
             for call in [
                 off.get(&format!("{base}/{action}/{DOMAIN}")).by_owner(),
                 off.get(&format!("{base}/{action}/not-a-domain")),
@@ -2433,21 +2433,20 @@ async fn no_certificate_is_ordered_for_a_domain_whose_cname_is_not_verified() ->
 }
 
 /// Checking a domain's DNS tells what the lookup found against what its
-/// CNAME record must point to; whoever may open the domain's project may
-/// check it, a read-only credential too.
+/// CNAME record must point to. Node's check asks what changing the domain
+/// asks (refused alike, below): the domain's edit permissions in the
+/// project, which a master admin holds in any.
 #[tokio::test]
-async fn whoever_may_open_a_project_checks_its_custom_domains_dns() -> TestResult {
+async fn whoever_may_change_a_custom_domain_checks_its_dns() -> TestResult {
     let fx = Fixture::new()?;
     for kind in KINDS {
         let (base, host, cname) = kind_of(kind);
         fx.store
             .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        fx.store
-            .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
         let uri = format!("{base}/check-dns/{DOMAIN}");
         for call in [
-            fx.get(&uri).by_member(),
-            fx.get(&uri).with_read_only_api_key(),
+            fx.get(&uri).by_owner(),
+            fx.get(&uri).with_api_key(),
             fx.get(&uri).by_master(),
         ] {
             let reply = call.send().await?;
@@ -2458,32 +2457,6 @@ async fn whoever_may_open_a_project_checks_its_custom_domains_dns() -> TestResul
                     "domain": host, "expectedCname": cname, "found": true, "records": [cname],
                 })
             );
-        }
-        for (call, status, message) in [
-            (
-                fx.get(&format!("{base}/check-dns/not-a-domain")).by_owner(),
-                StatusCode::BAD_REQUEST,
-                "The domain ID is not valid.",
-            ),
-            (fx.get(&uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
-            (
-                fx.get(&uri).bearer(&fx.owner),
-                StatusCode::BAD_REQUEST,
-                "Project ID is required. Please pass the project ID in the 'tenantid' header.",
-            ),
-            (
-                fx.get(&uri).by_outsider(),
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "You are not authorized to access this project's data.",
-            ),
-            (
-                fx.get(&format!("{base}/check-dns/{OTHER_DOMAIN}"))
-                    .by_owner(),
-                StatusCode::BAD_REQUEST,
-                DOMAIN_NOT_CHANGEABLE_MESSAGE,
-            ),
-        ] {
-            call.send().await?.assert_error(status, message);
         }
     }
     Ok(())
@@ -2575,9 +2548,12 @@ async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> T
         fx.store
             .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
         let uri = format!("{base}/certificates/{PARENT}");
+        // Node reads them with the caller's props: a master admin reads
+        // them in any project.
         for call in [
             fx.get(&uri).by_member(),
             fx.get(&uri).with_read_only_api_key(),
+            fx.get(&uri).by_master(),
         ] {
             let reply = call.send().await?;
             reply.assert_ok();
@@ -2608,7 +2584,7 @@ async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> T
                 fx.get(&format!("{base}/certificates/not-a-parent"))
                     .by_owner(),
                 StatusCode::BAD_REQUEST,
-                "Invalid parent ID.",
+                "The ID is not valid.",
             ),
             (fx.get(&uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
             (
