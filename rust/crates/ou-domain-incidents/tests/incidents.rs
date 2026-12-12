@@ -4553,3 +4553,57 @@ async fn affected_resources_list_only_kinds_the_caller_may_read() -> TestResult 
     assert_eq!(readable(&body), expected);
     Ok(())
 }
+
+/// The odd cases of the active incidents and the resource search, as Node reads them: a
+/// project listed twice is read once, a private incident the caller may not see is not
+/// counted, a page offset that is no number is none, and a kind's resources come by name.
+#[tokio::test]
+async fn active_incidents_and_resources_read_the_odd_cases_as_node_does() -> TestResult {
+    let w = World::new().await?;
+    let created = incident_states(&w, PROJ).await?;
+    for (id, privacy) in [
+        (INC_1, PrivacyScope::default()),
+        (INC_2, private_to(&[OWNER], &[])),
+    ] {
+        let mut open = incident(id);
+        open.current_incident_state_id = created.clone();
+        open.privacy = privacy;
+        w.store.upsert_incident(open).await?;
+    }
+    let across = w
+        .sign_in_to(MEMBER, PROJ, allow(&["ProjectUser", "IncidentViewer"]), &[])?
+        .multi_tenant();
+    w.auth.set_user_global_permissions(
+        MEMBER,
+        UserGlobalAccessPermission {
+            project_ids: vec![PROJ.to_string(), PROJ.to_uppercase()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    let (status, body) = w
+        .post("/incident/active/get-list?skip=none", &across, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["count"], 1);
+    assert_eq!(body["data"][0]["id"], INC_1);
+
+    for (id, name) in [
+        ("a0000000-0000-4000-8000-000000000001", "Web"),
+        ("a0000000-0000-4000-8000-000000000002", "Api"),
+    ] {
+        w.store
+            .upsert_affected_resource(resource(id, "host", name))
+            .await?;
+    }
+    let (status, body) = w
+        .post(
+            "/affected-resources/search",
+            &w.owner()?,
+            json!({ "kinds": ["host"] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["groups"][0]["items"][0]["name"], "Api");
+    assert_eq!(body["groups"][0]["items"][1]["name"], "Web");
+    Ok(())
+}
