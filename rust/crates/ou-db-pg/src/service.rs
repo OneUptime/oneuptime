@@ -552,29 +552,29 @@ pub fn parse_list_changes(
         }
         let obj = raw.as_object().ok_or_else(|| {
             DbError::BadData(format!(
-                "{key} must be an object mapping list fields to arrays of IDs."
+                "{key} lists the entries of each list by its field, such as {{ \"labels\": [\"<label id>\"] }}. Send an object."
             ))
         })?;
         for (col, entries_val) in obj {
             if !allowed.contains(&col.as_str()) {
-                return Err(DbError::BadData(format!(
-                    "'{col}' in {key} is not a list relation on {}.",
-                    table.singular_name
+                return Err(DbError::BadData(unknown_list_message(
+                    table, &allowed, key, col,
                 )));
             }
             if data_keys.is_some_and(|d| d.contains_key(col)) {
-                return Err(DbError::BadData(format!(
-                    "'{col}' was sent in both data and {key}. Send a list either whole in data or via addToList/removeFromList, not both."
-                )));
+                return Err(DbError::BadData(sent_whole_and_by_entry_message(col)));
             }
+            let side = if is_add { "add" } else { "take off" };
             let entries = entries_val.as_array().ok_or_else(|| {
-                DbError::BadData(format!("{key}.{col} must be an array of record IDs."))
+                DbError::BadData(format!(
+                    "{key}.{col} lists the IDs of the records to {side}, such as [\"<id>\"]. Send a list."
+                ))
             })?;
             let entry = changes.entry(col.clone()).or_default();
             for item in entries {
                 let id = extract_list_entry_id(item).ok_or_else(|| {
                     DbError::BadData(format!(
-                        "{key}.{col} contains an invalid record ID. Send a UUID string, ObjectID, or object with _id."
+                        "{key}.{col} has an entry that is not the ID of a record: {item}. Send the record's ID, or an object with its _id."
                     ))
                 })?;
                 let target = if is_add {
@@ -592,7 +592,7 @@ pub fn parse_list_changes(
     for (col, ch) in &changes {
         if let Some(conflict) = ch.add.iter().find(|id| ch.remove.contains(id)) {
             return Err(DbError::BadData(format!(
-                "{conflict} is both added to {col} and removed from it. Send it in addToList or removeFromList, not both."
+                "{conflict} is both added to {col} and taken off it. Send it in addToList or in removeFromList, not both."
             )));
         }
     }
@@ -602,6 +602,27 @@ pub fn parse_list_changes(
     } else {
         Ok(Some(changes))
     }
+}
+
+/// Node's `ListChangesUtil.getUnknownListMessage`.
+fn unknown_list_message(table: &PgTableDescriptor, lists: &[&str], key: &str, col: &str) -> String {
+    let model = table.singular_name;
+    if lists.is_empty() {
+        return format!(
+            "{model} has no list of related records, so {key} cannot name {col}. Send the field in data instead."
+        );
+    }
+    format!(
+        "{model} has no list of related records called {col}. {key} can name: {}.",
+        lists.join(", ")
+    )
+}
+
+/// Node's `ListChangesUtil.getSentWholeAndByEntryMessage`.
+fn sent_whole_and_by_entry_message(col: &str) -> String {
+    format!(
+        "{col} is both in data and in addToList or removeFromList. Send the whole list in data, or the entries to add and take off in addToList and removeFromList."
+    )
 }
 
 fn extract_list_entry_id(val: &Value) -> Option<Uuid> {
@@ -3610,9 +3631,7 @@ impl PgService {
         if let Some(ref changes) = list_changes {
             for col in changes.keys() {
                 if patch.contains_key(col) {
-                    return Err(DbError::BadData(format!(
-                        "'{col}' cannot be sent in both data and addToList/removeFromList."
-                    )));
+                    return Err(DbError::BadData(sent_whole_and_by_entry_message(col)));
                 }
             }
         }
@@ -4689,6 +4708,38 @@ mod tests {
             "ab-0123456789"
         );
         assert_eq!(slugify_char_map().len(), 641);
+    }
+
+    /// Node's `ListChangesUtil.fromRequestBody` refusals, word for word.
+    #[test]
+    fn list_changes_are_refused_in_nodes_words() -> Result<(), Box<dyn std::error::Error>> {
+        let service = find_pg_table("Service").ok_or("Service")?;
+        let label = find_pg_table("Label").ok_or("Label")?;
+        let refusal = |table: &PgTableDescriptor, body: Value, data: Option<Value>| {
+            let body = body.as_object().cloned().unwrap_or_default();
+            let data = data.and_then(|d| d.as_object().cloned());
+            parse_list_changes(table, &body, data.as_ref())
+                .err()
+                .map(|e| e.to_string())
+        };
+        let refused = [
+            (service, json!({"addToList": []}), None, "addToList lists the entries of each list by its field, such as { \"labels\": [\"<label id>\"] }. Send an object."),
+            (service, json!({"addToList": {"nope": []}}), None, "Service has no list of related records called nope. addToList can name: labels."),
+            (label, json!({"removeFromList": {"labels": []}}), None, "Label has no list of related records, so removeFromList cannot name labels. Send the field in data instead."),
+            (service, json!({"addToList": {"labels": "x"}}), None, "addToList.labels lists the IDs of the records to add, such as [\"<id>\"]. Send a list."),
+            (service, json!({"removeFromList": {"labels": "x"}}), None, "removeFromList.labels lists the IDs of the records to take off, such as [\"<id>\"]. Send a list."),
+            (service, json!({"addToList": {"labels": [5]}}), None, "addToList.labels has an entry that is not the ID of a record: 5. Send the record's ID, or an object with its _id."),
+            (service, json!({"addToList": {"labels": [L1]}, "removeFromList": {"labels": [L1]}}), None, "77777777-7777-4777-8777-777777777777 is both added to labels and taken off it. Send it in addToList or in removeFromList, not both."),
+            (service, json!({"addToList": {"labels": [L1]}}), Some(json!({"labels": []})), "labels is both in data and in addToList or removeFromList. Send the whole list in data, or the entries to add and take off in addToList and removeFromList."),
+        ];
+        for (table, body, data, said) in refused {
+            assert_eq!(
+                refusal(table, body.clone(), data).as_deref(),
+                Some(said),
+                "{body}"
+            );
+        }
+        Ok(())
     }
 
     fn tenant_props(tenant: &str, perms: Vec<UserPermission>) -> InteractionProps {
