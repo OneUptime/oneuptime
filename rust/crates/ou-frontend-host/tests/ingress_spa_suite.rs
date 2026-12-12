@@ -48,7 +48,9 @@ fn a_referer_token_is_redacted_in_any_case() {
 }
 
 /// Reads a response's body as text.
-async fn body_text(response: axum::response::Response) -> Result<String, Box<dyn std::error::Error>> {
+async fn body_text(
+    response: axum::response::Response,
+) -> Result<String, Box<dyn std::error::Error>> {
     use http_body_util::BodyExt;
 
     let bytes = response.into_body().collect().await?.to_bytes();
@@ -152,10 +154,7 @@ async fn a_page_never_kept_is_a_502_while_the_app_is_unreachable() -> TestResult
         )
         .await;
     assert_eq!(never_kept.status(), StatusCode::BAD_GATEWAY);
-    assert_eq!(
-        header_of(&never_kept, "retry-after").as_deref(),
-        Some("10")
-    );
+    assert_eq!(header_of(&never_kept, "retry-after").as_deref(), Some("10"));
     Ok(())
 }
 
@@ -207,12 +206,19 @@ async fn only_the_failures_nginx_names_are_answered_from_a_stale_copy() -> TestR
                 false,
                 "00000002-after",
                 expired,
-                app_answers(Ok((failed, HeaderMap::new(), Bytes::from_static(b"failed")))),
+                app_answers(Ok((
+                    failed,
+                    HeaderMap::new(),
+                    Bytes::from_static(b"failed"),
+                ))),
             )
             .await;
         if matches!(status, 500 | 502 | 503 | 504) {
             assert_eq!(answer.status(), StatusCode::OK, "{status}");
-            assert_eq!(header_of(&answer, "x-cache-status").as_deref(), Some("STALE"));
+            assert_eq!(
+                header_of(&answer, "x-cache-status").as_deref(),
+                Some("STALE")
+            );
             assert_eq!(body_text(answer).await?, "kept");
         } else {
             assert_eq!(answer.status(), failed);
@@ -252,7 +258,10 @@ async fn the_apps_request_id_is_never_passed_on() -> TestResult {
         )
         .await;
     assert_eq!(header_of(&answer, "x-request-id"), None);
-    assert_eq!(header_of(&answer, "x-cache-status").as_deref(), Some("BYPASS"));
+    assert_eq!(
+        header_of(&answer, "x-cache-status").as_deref(),
+        Some("BYPASS")
+    );
     Ok(())
 }
 
@@ -290,7 +299,10 @@ fn a_custom_domains_bare_assets_are_kept_like_its_bare_dist() {
             "/assets/fonts/inter/inter-latin.woff2",
             "status.acme.test:/assets/fonts/inter/inter-latin.woff2",
         ),
-        ("/dist/Index-ABCDEF12.js", "status.acme.test:/dist/Index-ABCDEF12.js"),
+        (
+            "/dist/Index-ABCDEF12.js",
+            "status.acme.test:/dist/Index-ABCDEF12.js",
+        ),
     ] {
         assert_eq!(
             static_asset_cache_key("Status.Acme.Test:443", path).as_deref(),
@@ -338,18 +350,33 @@ async fn a_file_sent_as_it_is_is_gzipped_and_varied_as_nginx_does() -> TestResul
     let cache_control = "public, max-age=0, must-revalidate";
 
     // Only a .br beside it, for a browser that takes gzip and not brotli.
-    let gzipped = serve_precompressed_file(dir.path(), "only-br.js", Some("gzip, br;q=0"), cache_control)
-        .ok_or("only-br.js")?;
-    assert_eq!(header_of(&gzipped, "content-encoding").as_deref(), Some("gzip"));
-    assert_eq!(header_of(&gzipped, "vary").as_deref(), Some("Accept-Encoding"));
+    let gzipped = serve_precompressed_file(
+        dir.path(),
+        "only-br.js",
+        Some("gzip, br;q=0"),
+        cache_control,
+    )
+    .ok_or("only-br.js")?;
+    assert_eq!(
+        header_of(&gzipped, "content-encoding").as_deref(),
+        Some("gzip")
+    );
+    assert_eq!(
+        header_of(&gzipped, "vary").as_deref(),
+        Some("Accept-Encoding")
+    );
     let body = axum::body::to_bytes(gzipped.into_body(), usize::MAX).await?;
     assert_eq!(gunzip(&body)?, big.as_bytes());
 
     // Nothing beside it, for a browser that takes no gzip: as it is, varied all the same.
-    let as_it_is = serve_precompressed_file(dir.path(), "plain.js", Some("identity"), cache_control)
-        .ok_or("plain.js")?;
+    let as_it_is =
+        serve_precompressed_file(dir.path(), "plain.js", Some("identity"), cache_control)
+            .ok_or("plain.js")?;
     assert_eq!(header_of(&as_it_is, "content-encoding"), None);
-    assert_eq!(header_of(&as_it_is, "vary").as_deref(), Some("Accept-Encoding"));
+    assert_eq!(
+        header_of(&as_it_is, "vary").as_deref(),
+        Some("Accept-Encoding")
+    );
     assert_eq!(body_text(as_it_is).await?, big);
 
     // Under gzip_min_length nginx compresses nothing, and says nothing of it.
@@ -368,7 +395,10 @@ fn xml_and_web_manifests_carry_no_charset() {
     use ou_frontend_host::ingress::content_type_for_path;
     use std::path::Path;
 
-    assert_eq!(content_type_for_path(Path::new("sitemap.xml")), "application/xml");
+    assert_eq!(
+        content_type_for_path(Path::new("sitemap.xml")),
+        "application/xml"
+    );
     assert_eq!(
         content_type_for_path(Path::new("site.webmanifest")),
         "application/manifest+json"
@@ -403,4 +433,81 @@ fn realtime_arguments_are_read_as_nginx_reads_them() {
             "{uri}"
         );
     }
+}
+
+/// ProductBrandingUtil.replaceProductName: `OneUptime` as a word of its own -
+/// `/(^|[^A-Za-z0-9_\-/.@])OneUptime(s?)(?![A-Za-z0-9_/@]|\.[A-Za-z0-9])/g` - its plural or
+/// genitive "s" kept, and never inside a domain, an address, a path or a handle.
+#[test]
+fn the_product_name_is_replaced_where_node_replaces_it() {
+    use ou_frontend_host::spa::replace_product_name_words;
+
+    for (text, renamed) in [
+        ("OneUptime", "Acme"),
+        (
+            "Welcome to OneUptime Dashboard",
+            "Welcome to Acme Dashboard",
+        ),
+        ("OneUptime's incidents", "Acme's incidents"),
+        ("All OneUptimes report here", "All Acmes report here"),
+        ("Use OneUptime. Then rest.", "Use Acme. Then rest."),
+        ("(OneUptime), \"OneUptime\"", "(Acme), \"Acme\""),
+        ("OneUptime OneUptime", "Acme Acme"),
+        ("\u{e9}OneUptime", "\u{e9}Acme"),
+        ("OneUptime-powered", "Acme-powered"),
+        // Common/Tests/Types/Branding/ProductBranding.test.ts
+        (
+            "OneUptime, OneUptime and OneUptime.",
+            "Acme, Acme and Acme.",
+        ),
+        ("\u{ab}OneUptime\u{bb}", "\u{ab}Acme\u{bb}"),
+        (
+            "\u{7531} OneUptime \u{63d0}\u{4f9b}",
+            "\u{7531} Acme \u{63d0}\u{4f9b}",
+        ),
+        (
+            "Line one\nOneUptime on line two",
+            "Line one\nAcme on line two",
+        ),
+        (
+            "Ge OneUptimes support \u{e5}tkomst",
+            "Ge Acmes support \u{e5}tkomst",
+        ),
+    ] {
+        assert_eq!(replace_product_name_words(text, "Acme"), renamed, "{text}");
+    }
+    for kept in [
+        "Visit OneUptime.com",
+        "Mail hello@OneUptime",
+        "OneUptime@example.com",
+        "github.com/OneUptime/oneuptime",
+        "docs/OneUptime",
+        "my-OneUptime",
+        "x.OneUptime",
+        "an_OneUptime",
+        "OneUptime_x",
+        "OneUptimeX and XOneUptime",
+        "OneUptimes2",
+        "Call OneUptimeReplay.identify()",
+        "the X-OneUptime-Signature header",
+        "OneUptime.png",
+        "type @OneUptime in the message box",
+        "OneUptimesque",
+    ] {
+        assert_eq!(replace_product_name_words(kept, "Acme"), kept);
+    }
+    // The name goes in as it is: no "$&" read as a pattern, no "OneUptime" in it replaced again.
+    assert_eq!(
+        replace_product_name_words("Sign in to OneUptime", "$& $1 $$"),
+        "Sign in to $& $1 $$"
+    );
+    assert_eq!(
+        replace_product_name_words("Sign in to OneUptime", "OneUptime by Acme"),
+        "Sign in to OneUptime by Acme"
+    );
+    // No name to put in its place: the text as it is.
+    assert_eq!(
+        replace_product_name_words("Use OneUptime", "  "),
+        "Use OneUptime"
+    );
 }

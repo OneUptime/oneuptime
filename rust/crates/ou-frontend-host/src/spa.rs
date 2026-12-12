@@ -245,31 +245,42 @@ impl ProductBrandingProvider for StaticProductBrandingProvider {
     }
 }
 
-/// Replaces whole-word occurrences of `"OneUptime"` with `replacement`.
+/// Replaces `OneUptime` where it is a word of its own with `replacement`, as
+/// ProductBrandingUtil.replaceProductName does:
+/// `/(^|[^A-Za-z0-9_\-/.@])OneUptime(s?)(?![A-Za-z0-9_/@]|\.[A-Za-z0-9])/g`, its plural or
+/// genitive "s" kept. Never inside a domain, an address, a path or a handle; with no
+/// `replacement` to put there, `input` stays as it is.
 pub fn replace_product_name_words(input: &str, replacement: &str) -> String {
-    let needle = DEFAULT_PRODUCT_NAME;
-    let bytes = input.as_bytes();
+    if replacement.trim().is_empty() {
+        return input.to_string();
+    }
     let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if input[i..].starts_with(needle) {
-            let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-            let after_idx = i + needle.len();
-            let after_ok = after_idx == bytes.len() || !bytes[after_idx].is_ascii_alphanumeric();
-            if before_ok && after_ok {
-                out.push_str(replacement);
-                i = after_idx;
-                continue;
-            }
-        }
-        if let Some(ch) = input[i..].chars().next() {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
-            break;
+    let mut copied = 0;
+    for (at, _) in input.match_indices(DEFAULT_PRODUCT_NAME) {
+        let starts_word = input[..at].chars().next_back().is_none_or(|c| {
+            !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/' | '.' | '@'))
+        });
+        let end = at + DEFAULT_PRODUCT_NAME.len();
+        let plural = input[end..].starts_with('s');
+        let word_end = end + usize::from(plural);
+        if starts_word && !continues_product_name(&input[word_end..]) {
+            out.push_str(&input[copied..at]);
+            out.push_str(replacement);
+            copied = end;
         }
     }
+    out.push_str(&input[copied..]);
     out
+}
+
+/// `(?![A-Za-z0-9_/@]|\.[A-Za-z0-9])`: what `rest`, after the product name, may not start with.
+fn continues_product_name(rest: &str) -> bool {
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some('.') => chars.next().is_some_and(|c| c.is_ascii_alphanumeric()),
+        Some(c) => c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '@'),
+        None => false,
+    }
 }
 
 /// Produces a customized `/manifest.json` matching `BrandedManifest.ts`, or `None` when
