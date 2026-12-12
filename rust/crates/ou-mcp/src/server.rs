@@ -70,6 +70,10 @@ pub const HEADER_X_API_KEY: &str = "x-api-key";
 // Standard JSON-RPC 2.0 error codes
 /// Parse error (`-32700`).
 pub const JSONRPC_PARSE_ERROR: i64 = -32700;
+/// The most messages one JSON-RPC batch may hold (the MCP SDK's `MAX_BATCH_SIZE`).
+pub const MAX_JSONRPC_BATCH_SIZE: usize = 100;
+/// The `_meta` member naming the task a request belongs to (the MCP SDK's `RELATED_TASK_META_KEY`).
+const RELATED_TASK_META_KEY: &str = "io.modelcontextprotocol/related-task";
 /// Invalid Request (`-32600`).
 pub const JSONRPC_INVALID_REQUEST: i64 = -32600;
 /// Method not found (`-32601`).
@@ -1300,48 +1304,45 @@ async fn mcp_post_handler(
         return challenge_to_response(ch);
     }
 
-    // 9. Dispatch single or batch JSON-RPC 2.0 message(s)
+    // 9. The messages, read and refused as the MCP SDK's transport reads and refuses them
+    let (is_batch, items) = match parsed {
+        Value::Array(items) => (true, items),
+        single => (false, vec![single]),
+    };
+    if items.len() > MAX_JSONRPC_BATCH_SIZE {
+        let message =
+            format!("Invalid Request: Batch must not exceed {MAX_JSONRPC_BATCH_SIZE} messages");
+        return transport_refusal(StatusCode::BAD_REQUEST, JSONRPC_INVALID_REQUEST, &message);
+    }
+    let Some(messages) = items
+        .iter()
+        .map(read_jsonrpc_message)
+        .collect::<Option<Vec<_>>>()
+    else {
+        let message = "Parse error: Invalid JSON-RPC message";
+        return transport_refusal(StatusCode::BAD_REQUEST, JSONRPC_PARSE_ERROR, message);
+    };
+    if messages.len() > 1 && items.iter().any(is_initialize_request) {
+        let message = "Invalid Request: Only one initialization request is allowed";
+        return transport_refusal(StatusCode::BAD_REQUEST, JSONRPC_INVALID_REQUEST, message);
+    }
+
+    // 10. Each request answered in turn; notifications and responses are answered with nothing
     let mut created_session_id: Option<String> = None;
-    let payload: Option<Value> = match parsed {
-        Value::Array(batch) => {
-            if batch.is_empty() {
-                Some(jsonrpc_error(
-                    Value::Null,
-                    JSONRPC_INVALID_REQUEST,
-                    "Empty JSON-RPC batch",
-                ))
-            } else {
-                let mut responses = Vec::new();
-                for item in batch {
-                    if let Some(resp) = dispatch_jsonrpc_message(
-                        &state,
-                        &item,
-                        explicit_toolsets.as_deref(),
-                        &cred,
-                        &mut created_session_id,
-                    )
-                    .await
-                    {
-                        responses.push(resp);
-                    }
-                }
-                if responses.is_empty() {
-                    None
-                } else {
-                    Some(Value::Array(responses))
-                }
-            }
+    let mut responses = Vec::new();
+    for message in &messages {
+        if let JsonRpcMessage::Request(request) = message {
+            let explicit = explicit_toolsets.as_deref();
+            let cred = &cred;
+            let answer =
+                dispatch_jsonrpc_request(&state, request, explicit, cred, &mut created_session_id);
+            responses.push(answer.await);
         }
-        single => {
-            dispatch_jsonrpc_message(
-                &state,
-                &single,
-                explicit_toolsets.as_deref(),
-                &cred,
-                &mut created_session_id,
-            )
-            .await
-        }
+    }
+    let payload = match (responses.len(), is_batch) {
+        (0, _) => None,
+        (_, true) => Some(Value::Array(responses)),
+        (_, false) => responses.pop(),
     };
 
     let Some(response_value) = payload else {
@@ -1386,49 +1387,137 @@ fn attach_mcp_headers(resp: &mut Response, protocol_version: &str, session_id: O
     headers.extend(session.map(|v| (HeaderName::from_static(HEADER_MCP_SESSION_ID), v)));
 }
 
-async fn dispatch_jsonrpc_message(
+/// A JSON-RPC request: a message that expects an answer.
+#[derive(Debug)]
+struct JsonRpcRequest<'a> {
+    id: &'a Value,
+    method: &'a str,
+    params: Option<&'a Map<String, Value>>,
+}
+
+/// What a JSON-RPC message is, read as the MCP SDK's transport reads one
+/// (`JSONRPCMessageSchema`): each kind strict, holding no member beyond its own. Notifications
+/// (`notifications/initialized`, `notifications/cancelled`, ...) and a client's answers to a
+/// server's requests - this server sends none - are taken and answered with nothing.
+#[derive(Debug)]
+enum JsonRpcMessage<'a> {
+    Request(JsonRpcRequest<'a>),
+    NotificationOrResponse,
+}
+
+/// A JavaScript safe integer, as zod's `number().int()` takes one.
+fn is_safe_integer(value: &Value) -> bool {
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    value
+        .as_f64()
+        .is_some_and(|n| n.fract() == 0.0 && n.abs() <= MAX_SAFE_INTEGER)
+}
+
+/// A request id, as the SDK's `RequestIdSchema` takes one: a string or a safe integer (no null).
+fn is_request_id(value: &Value) -> bool {
+    value.is_string() || is_safe_integer(value)
+}
+
+/// Params or a result, as the SDK reads them: an object whose `_meta`, if any, is an object whose
+/// progress token is an id and whose related task names its own (`RequestMetaSchema`).
+fn has_valid_meta(object: &Map<String, Value>) -> bool {
+    match object.get("_meta") {
+        None => true,
+        Some(Value::Object(meta)) => {
+            meta.get("progressToken").is_none_or(is_request_id)
+                && meta
+                    .get(RELATED_TASK_META_KEY)
+                    .is_none_or(|task| task.get("taskId").is_some_and(Value::is_string))
+        }
+        Some(_) => false,
+    }
+}
+
+fn read_jsonrpc_message(value: &Value) -> Option<JsonRpcMessage<'_>> {
+    let message = value
+        .as_object()
+        .filter(|m| m.get("jsonrpc").and_then(Value::as_str) == Some("2.0"))?;
+    let has_only = |members: &[&str]| message.keys().all(|key| members.contains(&key.as_str()));
+    let params = match message.get("params") {
+        None => None,
+        Some(Value::Object(params)) if has_valid_meta(params) => Some(params),
+        Some(_) => return None,
+    };
+    let id = message.get("id");
+    match message.get("method") {
+        Some(Value::String(method)) => match id {
+            Some(id) if is_request_id(id) && has_only(&["jsonrpc", "id", "method", "params"]) => {
+                Some(JsonRpcMessage::Request(JsonRpcRequest {
+                    id,
+                    method,
+                    params,
+                }))
+            }
+            None if has_only(&["jsonrpc", "method", "params"]) => {
+                Some(JsonRpcMessage::NotificationOrResponse)
+            }
+            _ => None,
+        },
+        Some(_) => None,
+        None => {
+            let result = id.is_some_and(is_request_id)
+                && has_only(&["jsonrpc", "id", "result"])
+                && message
+                    .get("result")
+                    .and_then(Value::as_object)
+                    .is_some_and(has_valid_meta);
+            let error = id.is_none_or(is_request_id)
+                && has_only(&["jsonrpc", "id", "error"])
+                && message.get("error").is_some_and(|error| {
+                    error.get("code").is_some_and(is_safe_integer)
+                        && error.get("message").is_some_and(Value::is_string)
+                });
+            (result || error).then_some(JsonRpcMessage::NotificationOrResponse)
+        }
+    }
+}
+
+/// An `initialize` request, as the SDK's `isInitializeRequest` tells one: with the protocol
+/// version, capabilities and client name and version its `InitializeRequestSchema` requires.
+fn is_initialize_request(message: &Value) -> bool {
+    let params = message.get("params");
+    let client = params.and_then(|p| p.get("clientInfo"));
+    message.get("method").and_then(Value::as_str) == Some("initialize")
+        && params
+            .and_then(|p| p.get("protocolVersion"))
+            .is_some_and(Value::is_string)
+        && params
+            .and_then(|p| p.get("capabilities"))
+            .is_some_and(Value::is_object)
+        && client
+            .and_then(|c| c.get("name"))
+            .is_some_and(Value::is_string)
+        && client
+            .and_then(|c| c.get("version"))
+            .is_some_and(Value::is_string)
+}
+
+/// A request the MCP SDK's transport refuses as a whole, as it refuses one
+/// (`createJsonErrorResponse`): a JSON-RPC error with no id.
+fn transport_refusal(status: StatusCode, code: i64, message: &str) -> Response {
+    (status, Json(jsonrpc_error(Value::Null, code, message))).into_response()
+}
+
+/// Answers one request. The transport around it reads and refuses messages as the MCP SDK's
+/// does; the methods are this port's own, and differ from Node's `McpServer` (follow-ups, with
+/// the catalog rewrite): Node's server offers tools only, so `resources/*` and `prompts/*`,
+/// answered here, are "Method not found" there; each method reads the params it uses, and one
+/// missing is `-32602` here where the SDK's schemas answer `-32603` with zod's issue list; and
+/// `initialize` names this port's server and capabilities.
+async fn dispatch_jsonrpc_request(
     state: &McpState,
-    msg: &Value,
+    request: &JsonRpcRequest<'_>,
     explicit_toolsets: Option<&[&str]>,
     cred: &McpCredential,
     created_session_id: &mut Option<String>,
-) -> Option<Value> {
-    let Some(obj) = msg.as_object() else {
-        return Some(jsonrpc_error(
-            Value::Null,
-            JSONRPC_INVALID_REQUEST,
-            "JSON-RPC message must be an object",
-        ));
-    };
-    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        let id = obj.get("id").cloned().unwrap_or(Value::Null);
-        return Some(jsonrpc_error(
-            id,
-            JSONRPC_INVALID_REQUEST,
-            "jsonrpc must be '2.0'",
-        ));
-    }
-    let Some(method) = obj.get("method").and_then(Value::as_str) else {
-        let id = obj.get("id").cloned().unwrap_or(Value::Null);
-        return Some(jsonrpc_error(
-            id,
-            JSONRPC_INVALID_REQUEST,
-            "method is required",
-        ));
-    };
-    let id_opt = obj.get("id").cloned();
-    let params = obj
-        .get("params")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-
-    // JSON-RPC notifications have no `id` -> no response payload
-    if method == "notifications/initialized" && id_opt.is_none() {
-        return None;
-    }
-    let id = id_opt.unwrap_or(Value::Null);
-
+) -> Value {
+    let params = request.params.cloned().unwrap_or_default();
+    let (id, method) = (request.id.clone(), request.method);
     match method {
         "initialize" => {
             let client_ver = params.get("protocolVersion").and_then(Value::as_str);
@@ -1440,7 +1529,7 @@ async fn dispatch_jsonrpc_message(
             let sid = Uuid::new_v4().to_string();
             state.sessions.write().insert(sid.clone());
             *created_session_id = Some(sid);
-            Some(jsonrpc_ok(
+            jsonrpc_ok(
                 id,
                 json!({
                     "protocolVersion": agreed,
@@ -1454,9 +1543,9 @@ async fn dispatch_jsonrpc_message(
                         "version": env!("CARGO_PKG_VERSION")
                     }
                 }),
-            ))
+            )
         }
-        "ping" => Some(jsonrpc_ok(id, json!({}))),
+        "ping" => jsonrpc_ok(id, json!({})),
         "tools/list" => {
             // Unauthenticated callers see full server-policy tools (lazy gating happens on call);
             // authenticated read-only credentials see only read-only tools!
@@ -1470,15 +1559,15 @@ async fn dispatch_jsonrpc_message(
                 .into_iter()
                 .map(McpToolDescriptor::to_mcp_wire_json)
                 .collect();
-            Some(jsonrpc_ok(id, json!({ "tools": list })))
+            jsonrpc_ok(id, json!({ "tools": list }))
         }
         "tools/call" => {
             let Some(tool_name) = params.get("name").and_then(Value::as_str) else {
-                return Some(jsonrpc_error(
+                return jsonrpc_error(
                     id,
                     JSONRPC_INVALID_PARAMS,
                     "params.name is required for tools/call",
-                ));
+                );
             };
             let arguments = params
                 .get("arguments")
@@ -1499,13 +1588,13 @@ async fn dispatch_jsonrpc_message(
             ) {
                 Ok(t) => t,
                 Err(msg) => {
-                    return Some(jsonrpc_ok(
+                    return jsonrpc_ok(
                         id,
                         json!({
                             "isError": true,
                             "content": [{ "type": "text", "text": msg }]
                         }),
-                    ));
+                    );
                 }
             };
 
@@ -1528,37 +1617,34 @@ async fn dispatch_jsonrpc_message(
             match result {
                 Ok(val) => {
                     let text = val.to_string();
-                    Some(jsonrpc_ok(
+                    jsonrpc_ok(
                         id,
                         json!({
                             "isError": false,
                             "content": [{ "type": "text", "text": text }]
                         }),
-                    ))
+                    )
                 }
-                Err(err_msg) => Some(jsonrpc_ok(
+                Err(err_msg) => jsonrpc_ok(
                     id,
                     json!({
                         "isError": true,
                         "content": [{ "type": "text", "text": err_msg }]
                     }),
-                )),
+                ),
             }
         }
-        "resources/list" => Some(jsonrpc_ok(
-            id,
-            json!({ "resources": state.catalog.list_resources() }),
-        )),
+        "resources/list" => jsonrpc_ok(id, json!({ "resources": state.catalog.list_resources() })),
         "resources/read" => {
             let Some(uri) = params.get("uri").and_then(Value::as_str) else {
-                return Some(jsonrpc_error(
+                return jsonrpc_error(
                     id,
                     JSONRPC_INVALID_PARAMS,
                     "params.uri is required for resources/read",
-                ));
+                );
             };
             match state.catalog.read_resource(uri) {
-                Ok((mime, text)) => Some(jsonrpc_ok(
+                Ok((mime, text)) => jsonrpc_ok(
                     id,
                     json!({
                         "contents": [{
@@ -1567,21 +1653,18 @@ async fn dispatch_jsonrpc_message(
                             "text": text
                         }]
                     }),
-                )),
-                Err(err) => Some(jsonrpc_error(id, JSONRPC_INVALID_PARAMS, &err)),
+                ),
+                Err(err) => jsonrpc_error(id, JSONRPC_INVALID_PARAMS, &err),
             }
         }
-        "prompts/list" => Some(jsonrpc_ok(
-            id,
-            json!({ "prompts": state.catalog.list_prompts() }),
-        )),
+        "prompts/list" => jsonrpc_ok(id, json!({ "prompts": state.catalog.list_prompts() })),
         "prompts/get" => {
             let Some(name) = params.get("name").and_then(Value::as_str) else {
-                return Some(jsonrpc_error(
+                return jsonrpc_error(
                     id,
                     JSONRPC_INVALID_PARAMS,
                     "params.name is required for prompts/get",
-                ));
+                );
             };
             let args = params
                 .get("arguments")
@@ -1589,15 +1672,12 @@ async fn dispatch_jsonrpc_message(
                 .cloned()
                 .unwrap_or_default();
             match state.catalog.get_prompt(name, &args) {
-                Ok(rendered) => Some(jsonrpc_ok(id, rendered)),
-                Err(err) => Some(jsonrpc_error(id, JSONRPC_INVALID_PARAMS, &err)),
+                Ok(rendered) => jsonrpc_ok(id, rendered),
+                Err(err) => jsonrpc_error(id, JSONRPC_INVALID_PARAMS, &err),
             }
         }
-        _ => Some(jsonrpc_error(
-            id,
-            JSONRPC_METHOD_NOT_FOUND,
-            &format!("Method '{method}' not found"),
-        )),
+        // As the SDK's Protocol answers a method it has no handler for.
+        _ => jsonrpc_error(id, JSONRPC_METHOD_NOT_FOUND, "Method not found"),
     }
 }
 

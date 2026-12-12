@@ -404,64 +404,143 @@ async fn the_protocol_version_header_is_negotiated_and_initialize_ignores_a_bad_
 }
 
 #[tokio::test]
-async fn json_rpc_messages_are_dispatched_or_refused_one_by_one() -> TestResult {
+async fn json_rpc_messages_are_read_and_refused_as_the_sdk_transport_reads_them() -> TestResult {
     let (_, app) = app();
-    let error_code = |v: &Value| v["error"]["code"].as_i64();
-
-    // An empty batch, and messages that are not requests.
-    let reply = post_rpc(&app, "[]").await?;
-    assert_eq!(error_code(&reply.json()), Some(JSONRPC_INVALID_REQUEST));
-    let reply = post_rpc(
-        &app,
-        json!([1, {"jsonrpc": "1.0", "id": 5, "method": "ping"}, {"jsonrpc": "2.0", "id": 6}])
-            .to_string(),
-    )
-    .await?;
-    let replies = reply.json();
-    assert_eq!(
-        (0..3)
-            .map(|i| (replies[i]["id"].clone(), error_code(&replies[i])))
-            .collect::<Vec<_>>(),
-        [
-            (Value::Null, Some(JSONRPC_INVALID_REQUEST)),
-            (json!(5), Some(JSONRPC_INVALID_REQUEST)),
-            (json!(6), Some(JSONRPC_INVALID_REQUEST)),
-        ]
-    );
-
-    // A batch of notifications has nothing to answer: 202.
-    let reply = post_rpc(
-        &app,
-        json!([{"jsonrpc": "2.0", "method": "notifications/initialized"}]).to_string(),
-    )
-    .await?;
-    assert_eq!(
-        (reply.status, reply.text.as_str()),
-        (StatusCode::ACCEPTED, "")
-    );
-
-    // Methods that need a parameter, and ones that do not exist.
-    for (method, params, code) in [
-        ("tools/call", json!({}), JSONRPC_INVALID_PARAMS),
-        ("resources/read", json!({}), JSONRPC_INVALID_PARAMS),
+    let refusal = |reply: &Reply| {
+        let body = reply.json();
         (
-            "resources/read",
-            json!({"uri": "oneuptime://nope"}),
-            JSONRPC_INVALID_PARAMS,
-        ),
-        ("prompts/get", json!({}), JSONRPC_INVALID_PARAMS),
-        (
-            "prompts/get",
-            json!({"name": "no-such-prompt"}),
-            JSONRPC_INVALID_PARAMS,
-        ),
-        ("no/such/method", json!({}), JSONRPC_METHOD_NOT_FOUND),
+            reply.status,
+            body["error"]["code"].as_i64(),
+            body["error"]["message"].as_str().map(str::to_string),
+            body["id"].clone(),
+        )
+    };
+    let invalid_message = (
+        StatusCode::BAD_REQUEST,
+        Some(JSONRPC_PARSE_ERROR),
+        Some("Parse error: Invalid JSON-RPC message".to_string()),
+        Value::Null,
+    );
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+
+    // Messages the SDK's JSONRPCMessageSchema does not take refuse the whole request, alone or
+    // beside a good one: each kind is strict, ids are strings or integers, params objects.
+    for bad in [
+        json!(1),
+        json!({"jsonrpc": "1.0", "id": 5, "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": 6}),
+        json!({"jsonrpc": "2.0", "id": null, "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": 1.5, "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": true, "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "extra": true}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized", "extra": true}),
+        json!({"jsonrpc": "2.0", "method": 5}),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": []}),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"_meta": 1}}),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"_meta": {"progressToken": true}}}),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"_meta": {"io.modelcontextprotocol/related-task": {}}}}),
+        json!({"jsonrpc": "2.0", "id": 1, "result": []}),
+        json!({"jsonrpc": "2.0", "result": {}}),
+        json!({"jsonrpc": "2.0", "id": 1, "result": {}, "error": {"code": 1, "message": "x"}}),
+        json!({"jsonrpc": "2.0", "error": {"code": 1.5, "message": "x"}}),
+        json!({"jsonrpc": "2.0", "error": {"code": 1}}),
     ] {
-        let reply = post_rpc(&app, rpc(method, params.clone())).await?;
-        assert_eq!(error_code(&reply.json()), Some(code), "{method} {params}");
+        // (A lone scalar never gets this far: the body parser refuses it.)
+        let alone = Some(bad.clone()).filter(Value::is_object);
+        for body in alone
+            .into_iter()
+            .chain([json!([ping.clone(), bad.clone()])])
+        {
+            let reply = post_rpc(&app, body.to_string()).await?;
+            assert_eq!(refusal(&reply), invalid_message, "{body}");
+        }
     }
 
-    // The ones that exist.
+    // Notifications, and a client's answers, are taken and answered with nothing: a request
+    // holding only those (or nothing at all) is a 202.
+    for nothing_to_answer in [
+        json!([]),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!([
+            {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}},
+            {"jsonrpc": "2.0", "id": "a", "result": {"_meta": {"progressToken": 7, "io.modelcontextprotocol/related-task": {"taskId": "t"}}}},
+            {"jsonrpc": "2.0", "error": {"code": -1, "message": "no"}},
+            {"jsonrpc": "2.0", "id": 2, "error": {"code": -1, "message": "no", "data": {}}}
+        ]),
+    ] {
+        let reply = post_rpc(&app, nothing_to_answer.to_string()).await?;
+        assert_eq!(
+            (reply.status, reply.text.as_str()),
+            (StatusCode::ACCEPTED, ""),
+            "{nothing_to_answer}"
+        );
+    }
+    let mixed = json!([{"jsonrpc": "2.0", "method": "notifications/initialized"}, ping.clone()]);
+    let reply = post_rpc(&app, mixed.to_string()).await?;
+    assert_eq!(
+        reply.json(),
+        json!([{"jsonrpc": "2.0", "id": 1, "result": {}}])
+    );
+
+    // At most 100 messages a batch, counted before they are read.
+    let reply = post_rpc(
+        &app,
+        Value::Array(vec![json!(1); MAX_JSONRPC_BATCH_SIZE + 1]).to_string(),
+    )
+    .await?;
+    assert_eq!(
+        refusal(&reply),
+        (
+            StatusCode::BAD_REQUEST,
+            Some(JSONRPC_INVALID_REQUEST),
+            Some("Invalid Request: Batch must not exceed 100 messages".to_string()),
+            Value::Null
+        )
+    );
+
+    // An initialize request (as InitializeRequestSchema tells one) goes alone.
+    let initialize = json!({"jsonrpc": "2.0", "id": 9, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "c", "version": "1"}
+    }});
+    let reply = post_rpc(&app, json!([initialize, ping]).to_string()).await?;
+    assert_eq!(
+        refusal(&reply),
+        (
+            StatusCode::BAD_REQUEST,
+            Some(JSONRPC_INVALID_REQUEST),
+            Some("Invalid Request: Only one initialization request is allowed".to_string()),
+            Value::Null
+        )
+    );
+
+    // A method nobody handles, as the SDK's Protocol answers it.
+    let reply = post_rpc(&app, rpc("no/such/method", json!({}))).await?;
+    assert_eq!(
+        reply.json()["error"],
+        json!({"code": JSONRPC_METHOD_NOT_FOUND, "message": "Method not found"})
+    );
+    Ok(())
+}
+
+/// Resources, prompts and the params each method reads are this port's own (see
+/// `dispatch_jsonrpc_request`): Node's server offers tools only.
+#[tokio::test]
+async fn the_ports_own_methods_answer_or_refuse_by_their_params() -> TestResult {
+    let (_, app) = app();
+    for (method, params) in [
+        ("tools/call", json!({})),
+        ("resources/read", json!({})),
+        ("resources/read", json!({"uri": "oneuptime://nope"})),
+        ("prompts/get", json!({})),
+        ("prompts/get", json!({"name": "no-such-prompt"})),
+    ] {
+        let reply = post_rpc(&app, rpc(method, params.clone())).await?;
+        assert_eq!(
+            reply.json()["error"]["code"].as_i64(),
+            Some(JSONRPC_INVALID_PARAMS),
+            "{method} {params}"
+        );
+    }
     let reply = post_rpc(&app, rpc("resources/list", json!({}))).await?;
     let uri = reply.json()["result"]["resources"][0]["uri"]
         .as_str()
@@ -471,15 +550,14 @@ async fn json_rpc_messages_are_dispatched_or_refused_one_by_one() -> TestResult 
     assert_eq!(reply.json()["result"]["contents"][0]["uri"], json!(uri));
     let reply = post_rpc(&app, rpc("prompts/list", json!({}))).await?;
     let prompts = reply.json()["result"]["prompts"].clone();
-    let prompt = prompts.as_array().and_then(|p| {
-        p.iter().find(|p| {
-            p["arguments"].as_array().is_none_or(Vec::is_empty)
-                || p["arguments"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().all(|a| a["required"] != json!(true)))
-        })
-    });
-    let name = prompt
+    let needs_nothing = |prompt: &&Value| {
+        prompt["arguments"]
+            .as_array()
+            .is_none_or(|args| args.iter().all(|a| a["required"] != json!(true)))
+    };
+    let name = prompts
+        .as_array()
+        .and_then(|p| p.iter().find(needs_nothing))
         .and_then(|p| p["name"].as_str())
         .ok_or("a prompt without required arguments")?;
     let reply = post_rpc(&app, rpc("prompts/get", json!({"name": name}))).await?;
