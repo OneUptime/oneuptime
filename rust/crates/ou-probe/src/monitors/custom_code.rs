@@ -1398,7 +1398,7 @@ fn format_js_value(v: &Value) -> String {
 /// Formats `x` as ECMAScript's Number::toString does: the shortest digits that read back
 /// as `x`, written out in full from 1e-6 up to 1e21 and in exponent form (`1e+21`,
 /// `1.5e-7`) beyond; `-0` prints as `0`.
-fn js_number_to_string(x: f64) -> String {
+pub(crate) fn js_number_to_string(x: f64) -> String {
     if x.is_nan() {
         return "NaN".to_string();
     }

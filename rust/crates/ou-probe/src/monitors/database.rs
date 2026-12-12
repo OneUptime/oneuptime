@@ -7,11 +7,13 @@
 //!   `collectedGroups`, and `unavailableGroups` (with `MissingPermission`, `NotSupportedByEngine`,
 //!   `Timeout`, `Error` and copy-pasteable `remediation` GRANTs).
 
+use crate::monitors::custom_code::js_number_to_string;
 use crate::wire::{
     DatabaseMetricGroupStatus, DatabaseMetricGroupUnavailableReason, DatabaseMonitorResponse,
     SqlMonitorResponse,
 };
 use async_trait::async_trait;
+use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::postgres::PgPoolOptions;
@@ -367,12 +369,218 @@ fn pg_cell_to_json(row: &sqlx::postgres::PgRow, idx: usize, type_name: &str) -> 
             .flatten()
             .and_then(serde_json::Number::from_f64)
             .map_or(Value::Null, Value::Number),
+        // node-postgres left these as PostgreSQL's text; the TS probe reported that text.
+        "NUMERIC" => pg_binary_cell(row, idx)
+            .and_then(pg_numeric_text)
+            .map_or(Value::Null, Value::String),
+        "TIME" => pg_binary_cell(row, idx)
+            .and_then(pg_time_text)
+            .map_or(Value::Null, Value::String),
+        "TIMETZ" => pg_binary_cell(row, idx)
+            .and_then(pg_timetz_text)
+            .map_or(Value::Null, Value::String),
+        "UUID" => pg_binary_cell(row, idx)
+            .and_then(|bytes| uuid::Uuid::from_slice(bytes).ok())
+            .map_or(Value::Null, |uuid| Value::String(uuid.to_string())),
+        // It parsed these into Dates, which `coerceCell` reported as ISO strings.
+        "TIMESTAMP" | "TIMESTAMPTZ" => pg_binary_cell(row, idx)
+            .and_then(pg_timestamp_iso)
+            .map_or(Value::Null, Value::String),
+        "DATE" => pg_binary_cell(row, idx)
+            .and_then(pg_date_iso)
+            .map_or(Value::Null, Value::String),
+        // It parsed JSON with `JSON.parse` (see `pg_json_value`).
+        "JSON" => pg_binary_cell(row, idx)
+            .and_then(pg_json_value)
+            .unwrap_or(Value::Null),
+        // Binary JSONB is a format version byte (1) followed by the JSON text.
+        "JSONB" => pg_binary_cell(row, idx)
+            .and_then(|bytes| bytes.strip_prefix(&[1]))
+            .and_then(pg_json_value)
+            .unwrap_or(Value::Null),
+        "OID" => pg_binary_cell(row, idx)
+            .and_then(|bytes| Some(u32::from_be_bytes(bytes.try_into().ok()?)))
+            .map_or(Value::Null, |oid| Value::Number(oid.into())),
+        // node-postgres returned a Buffer, which `coerceCell` reported as a placeholder.
+        "BYTEA" => {
+            pg_binary_cell(row, idx).map_or(Value::Null, |_| Value::String("[binary]".to_string()))
+        }
         _ => row
             .try_get::<Option<String>, _>(idx)
             .ok()
             .flatten()
             .map_or(Value::Null, Value::String),
     }
+}
+
+/// The bytes of a non-NULL cell. Prepared statements, which the executor runs, return
+/// every cell in PostgreSQL's binary format.
+fn pg_binary_cell(row: &sqlx::postgres::PgRow, idx: usize) -> Option<&[u8]> {
+    row.try_get_raw(idx).ok()?.as_bytes().ok()
+}
+
+/// Seconds from the Unix epoch to 2000-01-01, PostgreSQL's epoch for binary dates and times.
+const PG_EPOCH_UNIX_SECONDS: i64 = 946_684_800;
+
+/// A binary NUMERIC as PostgreSQL prints it: a header of digit count, weight of the first
+/// digit, sign and display scale, then base-10000 digits.
+fn pg_numeric_text(bytes: &[u8]) -> Option<String> {
+    let word = |at: usize| Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
+    let (count, weight, sign, scale) = (word(0)?, word(2)? as i16, word(4)?, word(6)?);
+    match sign {
+        0xC000 => return Some("NaN".to_string()),
+        0xD000 => return Some("Infinity".to_string()),
+        0xF000 => return Some("-Infinity".to_string()),
+        _ => {}
+    }
+    let digits = (0..usize::from(count))
+        .map(|i| word(8 + 2 * i))
+        .collect::<Option<Vec<u16>>>()?;
+    // The base-10000 digit worth 10000^(weight - position), zero beyond those stored.
+    let digit = |position: i32| {
+        usize::try_from(position)
+            .ok()
+            .and_then(|position| digits.get(position))
+            .copied()
+            .unwrap_or(0)
+    };
+    let mut text = String::from(if sign == 0x4000 { "-" } else { "" });
+    // The integer part runs from the first digit (or the units, below 1) to the units.
+    let units = i32::from(weight);
+    let first = units.min(0);
+    text.push_str(&digit(first).to_string());
+    for position in first + 1..=units {
+        text.push_str(&format!("{:04}", digit(position)));
+    }
+    if scale > 0 {
+        let mut fraction = String::new();
+        let mut position = units + 1;
+        while fraction.len() < usize::from(scale) {
+            fraction.push_str(&format!("{:04}", digit(position)));
+            position += 1;
+        }
+        fraction.truncate(usize::from(scale));
+        text.push('.');
+        text.push_str(&fraction);
+    }
+    Some(text)
+}
+
+/// `dt` as JavaScript's `Date.prototype.toISOString()` writes it.
+fn js_iso_string(dt: DateTime<Utc>) -> String {
+    let year = dt.year();
+    let year = if (0..=9999).contains(&year) {
+        format!("{year:04}")
+    } else {
+        format!("{year:+07}")
+    };
+    format!("{year}-{}", dt.format("%m-%dT%H:%M:%S%.3fZ"))
+}
+
+/// A binary TIMESTAMP or TIMESTAMPTZ (microseconds since 2000-01-01, UTC for TIMESTAMPTZ)
+/// as an ISO string. node-postgres read a TIMESTAMP in the probe's local time zone; this
+/// reads it as UTC, the zone the probe's container runs in by default. `infinity` has no
+/// date, as it had none in JavaScript.
+fn pg_timestamp_iso(bytes: &[u8]) -> Option<String> {
+    let micros = i64::from_be_bytes(bytes.try_into().ok()?);
+    let unix_micros = micros.checked_add(PG_EPOCH_UNIX_SECONDS * 1_000_000)?;
+    DateTime::from_timestamp_micros(unix_micros).map(js_iso_string)
+}
+
+/// A binary DATE (days since 2000-01-01) as the ISO string of its midnight.
+fn pg_date_iso(bytes: &[u8]) -> Option<String> {
+    let days = i64::from(i32::from_be_bytes(bytes.try_into().ok()?));
+    DateTime::from_timestamp(PG_EPOCH_UNIX_SECONDS + days * 86_400, 0).map(js_iso_string)
+}
+
+/// Microseconds since midnight as PostgreSQL prints a time: `HH:MM:SS[.ffffff]`.
+fn pg_time_of_day(micros: i64) -> String {
+    let (seconds, fraction) = (micros / 1_000_000, micros % 1_000_000);
+    let mut text = format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    );
+    if fraction != 0 {
+        text.push_str(format!(".{fraction:06}").trim_end_matches('0'));
+    }
+    text
+}
+
+/// A binary TIME as PostgreSQL prints it.
+fn pg_time_text(bytes: &[u8]) -> Option<String> {
+    Some(pg_time_of_day(i64::from_be_bytes(bytes.try_into().ok()?)))
+}
+
+/// A binary TIMETZ (the time, then the zone in seconds west of UTC) as PostgreSQL
+/// prints it: `HH:MM:SS[.ffffff]` and the offset as `+HH`, `+HH:MM` or `+HH:MM:SS`.
+fn pg_timetz_text(bytes: &[u8]) -> Option<String> {
+    let micros = i64::from_be_bytes(bytes.get(..8)?.try_into().ok()?);
+    let west = i32::from_be_bytes(bytes.get(8..)?.try_into().ok()?);
+    let offset = west.unsigned_abs();
+    let (hours, minutes, seconds) = (offset / 3600, offset / 60 % 60, offset % 60);
+    let sign = if west <= 0 { '+' } else { '-' };
+    let zone = match (minutes, seconds) {
+        (0, 0) => format!("{sign}{hours:02}"),
+        (_, 0) => format!("{sign}{hours:02}:{minutes:02}"),
+        _ => format!("{sign}{hours:02}:{minutes:02}:{seconds:02}"),
+    };
+    Some(format!("{}{zone}", pg_time_of_day(micros)))
+}
+
+/// A JSON cell as node-postgres parsed it and the TS probe's `coerceCell` reported it:
+/// a scalar as itself, an object or array as its `JSON.stringify` text.
+fn pg_json_value(text: &[u8]) -> Option<Value> {
+    let text = std::str::from_utf8(text).ok()?;
+    match serde_json::from_str::<Value>(text).ok()? {
+        Value::Object(_) | Value::Array(_) => Some(Value::String(js_json_compact(text))),
+        scalar => Some(scalar),
+    }
+}
+
+/// `JSON.stringify(JSON.parse(text))` for valid JSON `text`: keys stay in order,
+/// whitespace goes, and strings and numbers are written as JavaScript writes them.
+/// (JavaScript also moves integer-like keys first and keeps one of repeated keys.)
+fn js_json_compact(text: &str) -> String {
+    let mut compact = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let token_len = match first {
+            '"' => json_string_len(rest),
+            '-' | '0'..='9' => rest
+                .find(|c: char| !matches!(c, '-' | '+' | '.' | 'e' | 'E' | '0'..='9'))
+                .unwrap_or(rest.len()),
+            _ => first.len_utf8(),
+        };
+        let (token, tail) = rest.split_at(token_len);
+        match first {
+            '"' => {
+                let value = serde_json::from_str::<String>(token).unwrap_or_default();
+                compact.push_str(&serde_json::to_string(&value).unwrap_or_default());
+            }
+            '-' | '0'..='9' => {
+                compact.push_str(&js_number_to_string(token.parse().unwrap_or_default()));
+            }
+            ' ' | '\t' | '\n' | '\r' => {}
+            _ => compact.push_str(token),
+        }
+        rest = tail;
+    }
+    compact
+}
+
+/// The length of the JSON string token (quotes included) that `text` starts with.
+fn json_string_len(text: &str) -> usize {
+    let mut escaped = false;
+    text.char_indices()
+        .skip(1)
+        .find(|&(_, c)| {
+            let closes = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            closes
+        })
+        .map_or(text.len(), |(at, _)| at + 1)
 }
 
 // ---------------------------------------------------------------------------
@@ -1083,6 +1291,162 @@ mod tests {
         assert!(received.contains(&b'P'));
         assert!(received.contains(&b'B'));
         Ok(())
+    }
+
+    // The bytes below are what PostgreSQL 15 sends for each value, from
+    // `encode(<type>_send(value), 'hex')`.
+
+    #[tokio::test]
+    async fn postgres_executor_reports_cells_the_way_the_ts_probe_did(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let columns = [
+            ("amount", 1700),   // NUMERIC 123.4500
+            ("at", 1184),       // TIMESTAMPTZ '2024-01-15 10:30:00.123456+00'
+            ("local_at", 1114), // TIMESTAMP '2024-01-15 10:30:00.5'
+            ("day", 1082),      // DATE '2024-01-15'
+            ("opens", 1083),    // TIME '10:30:00.5'
+            ("opens_tz", 1266), // TIMETZ '10:30:00+05:30'
+            ("id", 2950),       // UUID
+            ("doc", 3802),      // JSONB
+            ("raw_doc", 114),   // JSON
+            ("rel", 26),        // OID
+            ("blob", 17),       // BYTEA
+            ("missing", 2950),  // UUID (NULL)
+        ];
+        let row = [
+            "0002000000000004007b1194",
+            "0002b1f843c09c40",
+            "0002b1f843c65b20",
+            "0000224c",
+            "00000008cd15db20",
+            "00000008cd0e3a00ffffb2a8",
+            "a0eebc999c0b4ef8bb6d6bb9bd380a11",
+            "017b2262223a20312c20226161223a205b312c20322e35302c2022782079225d7d",
+            "7b2262223a20312c2020226161223a20747275657d",
+            "000004eb",
+            "0102",
+        ]
+        .iter()
+        .map(|cell| hex::decode(cell).map(Some))
+        .chain([Ok(None)])
+        .collect::<Result<Vec<_>, _>>()?;
+        let (server, dsn) =
+            start_fake_postgres(pg_startup_ok(), pg_select_replies(&columns, &[row])).await?;
+
+        let res = run_sql_monitor(
+            &sql_request("SELECT * FROM cells", &dsn),
+            &DefaultSqlExecutor,
+        )
+        .await;
+
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.scalar_value, Some(json!("123.4500")));
+        assert_eq!(
+            res.first_row.map(Value::Object),
+            Some(json!({
+                "amount": "123.4500",
+                "at": "2024-01-15T10:30:00.123Z",
+                "local_at": "2024-01-15T10:30:00.500Z",
+                "day": "2024-01-15T00:00:00.000Z",
+                "opens": "10:30:00.5",
+                "opens_tz": "10:30:00+05:30",
+                "id": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+                "doc": r#"{"b":1,"aa":[1,2.5,"x y"]}"#,
+                "raw_doc": r#"{"b":1,"aa":true}"#,
+                "rel": 1259,
+                "blob": "[binary]",
+                "missing": null,
+            }))
+        );
+        tokio::time::timeout(Duration::from_secs(10), server).await???;
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_cells_read_as_postgresql_prints_them() -> Result<(), Box<dyn std::error::Error>> {
+        for (sent, text) in [
+            ("0002000000000004007b1194", "123.4500"),
+            ("0001ffff40000003000a", "-0.001"),
+            ("00010001000000000001", "10000"),
+            ("0000000000000000", "0"),
+            ("0001fffd0000000a0064", "0.0000000001"),
+            ("000300010000000304d2162e2328", "12345678.900"),
+            ("00000000c0000000", "NaN"),
+            ("00000000d0000020", "Infinity"),
+            ("00000000f0000020", "-Infinity"),
+        ] {
+            assert_eq!(pg_numeric_text(&hex::decode(sent)?).as_deref(), Some(text));
+        }
+        // A header announcing a digit that is not there.
+        assert_eq!(pg_numeric_text(&hex::decode("0001000000000000")?), None);
+        Ok(())
+    }
+
+    #[test]
+    fn date_and_timestamp_cells_read_as_javascript_iso_strings(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // What `Date.prototype.toISOString()` returns for each, in Node v26.
+        for (sent, iso) in [
+            ("0002b1f843c09c40", Some("2024-01-15T10:30:00.123Z")),
+            ("ff1fc63d1bb12000", Some("0000-01-01T00:00:00.000Z")), // 0001-01-01 BC
+            ("0487db00298953d8", Some("+012345-06-07T08:09:10.999Z")),
+            ("7fffffffffffffff", None), // infinity
+            ("8000000000000000", None), // -infinity
+        ] {
+            assert_eq!(pg_timestamp_iso(&hex::decode(sent)?).as_deref(), iso);
+        }
+        assert_eq!(pg_timestamp_iso(&[0; 4]), None);
+        assert_eq!(
+            pg_date_iso(&hex::decode("0000224c")?).as_deref(),
+            Some("2024-01-15T00:00:00.000Z")
+        );
+        assert_eq!(pg_date_iso(&hex::decode("7fffffff")?), None); // infinity
+        assert_eq!(pg_date_iso(&hex::decode("80000000")?), None); // -infinity
+        assert_eq!(pg_date_iso(&[0; 8]), None);
+        Ok(())
+    }
+
+    #[test]
+    fn time_cells_read_as_postgresql_prints_them() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            pg_time_text(&hex::decode("00000008cd15db20")?).as_deref(),
+            Some("10:30:00.5")
+        );
+        assert_eq!(
+            pg_time_text(&hex::decode("000000141dd76000")?).as_deref(),
+            Some("24:00:00")
+        );
+        assert_eq!(pg_time_text(&[0; 4]), None);
+        for (sent, text) in [
+            ("00000008cd0e3a00ffffb2a8", "10:30:00+05:30"),
+            ("00000008cd100ec000007080", "10:30:00.12-08"),
+            ("00000008cd0e3a0000003147", "10:30:00-03:30:15"),
+        ] {
+            assert_eq!(pg_timetz_text(&hex::decode(sent)?).as_deref(), Some(text));
+        }
+        assert_eq!(pg_timetz_text(&[0; 4]), None);
+        assert_eq!(pg_timetz_text(&[0; 10]), None);
+        Ok(())
+    }
+
+    #[test]
+    fn json_cells_read_as_the_ts_probe_reported_them() {
+        // JSON.parse, then coerceCell: objects and arrays become their JSON.stringify
+        // text, as Node v26 writes it.
+        assert_eq!(
+            pg_json_value(
+                br#"{"s": "\u00e9\/\n", "n": -0.0, "e": 1E3, "big": 1e21, "small": 0.0000001}"#
+            ),
+            Some(json!(
+                r#"{"s":"é/\n","n":0,"e":1000,"big":1e+21,"small":1e-7}"#
+            ))
+        );
+        assert_eq!(pg_json_value(b"[ ]"), Some(json!("[]")));
+        assert_eq!(pg_json_value(b"42"), Some(json!(42)));
+        assert_eq!(pg_json_value(br#""text""#), Some(json!("text")));
+        assert_eq!(pg_json_value(b"null"), Some(Value::Null));
+        assert_eq!(pg_json_value(b"{"), None);
+        assert_eq!(pg_json_value(&[0xff]), None);
     }
 
     #[tokio::test]
