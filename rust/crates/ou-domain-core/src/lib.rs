@@ -208,11 +208,48 @@ pub(crate) async fn authenticate(
     Ok(authenticate_request(state.auth.as_ref(), &input).await?)
 }
 
+/// What an anonymous caller is told (Node's
+/// `DatabaseCommonInteractionPropsUtil.AUTHENTICATION_REQUIRED_MESSAGE`).
+pub const AUTHENTICATION_REQUIRED_MESSAGE: &str =
+    "Authentication required. Please sign in to access this resource.";
+
+/// What a caller with no project is told (Node's `CommonAPI.assertTenantScoped`).
+pub const PROJECT_ID_REQUIRED_MESSAGE: &str =
+    "Project ID is required. Please pass the project ID in the 'tenantid' header.";
+
+/// What a caller that is not a person is told by a route that acts as one
+/// (Node's `CommonAPI.assertAuthenticatedUser`).
+pub const USER_SESSION_REQUIRED_MESSAGE: &str = "A logged-in user session is required.";
+
+/// What a caller outside the project is told (Node's
+/// `CommonAPI.assertAuthenticatedProjectMember` and
+/// `assertAuthenticatedProjectPrincipal`).
+pub const NOT_AUTHORIZED_FOR_PROJECT_MESSAGE: &str =
+    "You are not authorized to access this project's data.";
+
+/// What a read-only MCP client is told when it writes (Node's
+/// `DatabaseCommonInteractionPropsUtil.READ_ONLY_CREDENTIAL_MESSAGE`).
+pub const READ_ONLY_CREDENTIAL_MESSAGE: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
+
+/// What a read-only project API key is told when it writes. Node has no
+/// read-only API keys (only an MCP grant can be read-only), so this one is
+/// the Rust server's own.
+pub const READ_ONLY_API_KEY_MESSAGE: &str =
+    "This credential is read-only and cannot perform write operations.";
+
+/// What a request with no session is told by a master admin's route
+/// (Node's `MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware`).
+pub const ACCESS_TOKEN_REQUIRED_MESSAGE: &str = "Unauthorized: Access token is required.";
+
+/// What a signed-in person who is not a master admin is told by one.
+pub const MASTER_ADMIN_ONLY_MESSAGE: &str =
+    "Unauthorized: Only master admins can perform this action.";
+
 /// Rejects anonymous callers with HTTP 401.
 pub(crate) fn assert_credentials_present(props: &InteractionProps) -> Result<(), DomainError> {
     if props.is_anonymous() {
         return Err(DomainError::NotAuthenticated(
-            "Authentication required.".to_string(),
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
         ));
     }
     Ok(())
@@ -223,25 +260,17 @@ pub(crate) fn assert_tenant_scoped(props: &InteractionProps) -> Result<String, D
     assert_credentials_present(props)?;
     props
         .normalized_tenant_id()
-        .ok_or_else(|| DomainError::BadData("Project ID is required.".to_string()))
+        .ok_or_else(|| DomainError::BadData(PROJECT_ID_REQUIRED_MESSAGE.to_string()))
 }
 
 /// Requires an interactive authenticated human user (rejects anonymous with 401 and API keys with 422).
 pub(crate) fn assert_authenticated_user(props: &InteractionProps) -> Result<String, DomainError> {
     assert_credentials_present(props)?;
-    if props.user_type == UserType::Api {
-        return Err(DomainError::NotAuthorized(
-            "This endpoint requires a signed-in user session and cannot be called with an API key."
-                .to_string(),
-        ));
-    }
     props
         .user_id
         .clone()
-        .filter(|u| !u.trim().is_empty())
-        .ok_or_else(|| {
-            DomainError::NotAuthorized("This endpoint requires a signed-in user.".to_string())
-        })
+        .filter(|u| props.user_type != UserType::Api && !u.trim().is_empty())
+        .ok_or_else(|| DomainError::NotAuthorized(USER_SESSION_REQUIRED_MESSAGE.to_string()))
 }
 
 /// Requires a signed-in human member of `project_id` (master admins/root allowed).
@@ -255,7 +284,7 @@ pub(crate) fn assert_authenticated_project_member(
     }
     if props.tenant_access(project_id).is_none() {
         return Err(DomainError::NotAuthorized(
-            "You are not a member of this project.".to_string(),
+            NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
         ));
     }
     Ok(uid)
@@ -272,49 +301,66 @@ pub(crate) fn assert_authenticated_project_principal(
     }
     if props.tenant_access(project_id).is_none() {
         return Err(DomainError::NotAuthorized(
-            "You do not have access to this project.".to_string(),
+            NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
         ));
     }
     Ok(())
 }
 
+/// Whether the request came with the instance's master API key.
+pub(crate) fn is_master_api_key(props: &InteractionProps) -> bool {
+    props.api_key_name.as_deref() == Some(MASTER_API_KEY_AUDIT_NAME)
+}
+
 /// Requires a master admin's own session (or internal root), as Node's
-/// `isAuthorizedMasterAdminMiddleware` does. Anonymous gets 401; non-admin
-/// gets 422; the instance's master API key gets 401 like any request without
-/// an access token: a static key that could set somebody's password or take
-/// them off a project would be a headless account takeover, so Node opens
-/// only a few reads to it (see [`assert_master_admin_or_master_api_key`]).
+/// `isAuthorizedMasterAdminMiddleware` does. It reads the access token
+/// alone: a request without one (anonymous, a project API key, the master
+/// API key) gets 401 "Unauthorized: Access token is required.", and a
+/// signed-in person who is not a master admin gets 422. The master API key is
+/// refused like any request without an access token: a static key that could
+/// set somebody's password or take them off a project would be a headless
+/// account takeover, so Node opens only a few reads to it (see
+/// [`assert_master_admin_or_master_api_key`]).
 pub(crate) fn assert_master_admin(props: &InteractionProps) -> Result<(), DomainError> {
-    assert_master_admin_or_master_api_key(props)?;
-    if props.api_key_name.as_deref() == Some(MASTER_API_KEY_AUDIT_NAME) {
+    if is_master_api_key(props) {
         return Err(DomainError::NotAuthenticated(
-            "Unauthorized: Access token is required.".to_string(),
+            ACCESS_TOKEN_REQUIRED_MESSAGE.to_string(),
         ));
     }
-    Ok(())
+    assert_master_admin_or_master_api_key(props)
 }
 
 /// Requires a master admin or the instance's master API key (Node's
 /// `isAuthorizedMasterAdminOrMasterApiKeyMiddleware`), for the reads Node
-/// opens to the key.
+/// opens to the key. Anything else falls to the session check, with its
+/// words.
 pub(crate) fn assert_master_admin_or_master_api_key(
     props: &InteractionProps,
 ) -> Result<(), DomainError> {
-    assert_credentials_present(props)?;
     if props.is_root || props.is_master_admin {
         return Ok(());
     }
+    if props.user_id.is_none() || props.user_type == UserType::Api {
+        return Err(DomainError::NotAuthenticated(
+            ACCESS_TOKEN_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
     Err(DomainError::NotAuthorized(
-        "Master administrator access is required.".to_string(),
+        MASTER_ADMIN_ONLY_MESSAGE.to_string(),
     ))
 }
 
 /// Refuses write operations when the caller holds a read-only credential (e.g. read-only API key or MCP grant).
+/// Root writes are the server's own and are let through, as in Node's
+/// `DatabaseCommonInteractionPropsUtil.assertCredentialCanWrite`.
 pub(crate) fn assert_credential_can_write(props: &InteractionProps) -> Result<(), DomainError> {
-    if props.is_read_only_credential {
-        return Err(DomainError::NotAuthorized(
-            "This credential is read-only and cannot perform write operations.".to_string(),
-        ));
+    if props.is_read_only_credential && !props.is_root {
+        let message = if props.mcp_oauth_grant_id.is_some() {
+            READ_ONLY_CREDENTIAL_MESSAGE
+        } else {
+            READ_ONLY_API_KEY_MESSAGE
+        };
+        return Err(DomainError::NotAuthorized(message.to_string()));
     }
     Ok(())
 }

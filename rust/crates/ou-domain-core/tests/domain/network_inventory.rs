@@ -16,7 +16,9 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 const READ_ONLY: &str = "This credential is read-only and cannot perform write operations.";
-const NO_ACCESS: &str = "You do not have access to this project.";
+/// Node's refusal of a write through a read-only MCP grant.
+const READ_ONLY_MCP: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
+const NO_ACCESS: &str = "You are not authorized to access this project's data.";
 
 const DEVICE_CORE: &str = "0d000000-0000-4000-8000-000000000001";
 const DEVICE_EDGE: &str = "0d000000-0000-4000-8000-000000000002";
@@ -718,7 +720,7 @@ async fn every_route_refuses_an_anonymous_caller() -> TestResult {
             &reply,
             &route.uri,
             StatusCode::UNAUTHORIZED,
-            "Authentication required.",
+            "Authentication required. Please sign in to access this resource.",
         );
     }
     Ok(())
@@ -752,7 +754,7 @@ async fn every_route_needs_a_project_auth_knows() -> TestResult {
             &reply,
             &route.uri,
             StatusCode::BAD_REQUEST,
-            "Project ID is required.",
+            "Project ID is required. Please pass the project ID in the 'tenantid' header.",
         );
         let reply = route
             .call(&fx)
@@ -775,16 +777,16 @@ async fn a_route_that_changes_anything_refuses_a_read_only_credential() -> TestR
     let fx = Fixture::new()?;
     seed_everything(&fx).await?;
     for route in every_route().into_iter().filter(|route| route.writes) {
-        for call in [
-            route.call(&fx).with_read_only_api_key(),
-            route.call(&fx).through_read_only_mcp(),
+        for (call, refusal) in [
+            (route.call(&fx).with_read_only_api_key(), READ_ONLY),
+            (route.call(&fx).through_read_only_mcp(), READ_ONLY_MCP),
         ] {
             let reply = call.send().await?;
             assert_refused(
                 &reply,
                 &route.uri,
                 StatusCode::UNPROCESSABLE_ENTITY,
-                READ_ONLY,
+                refusal,
             );
         }
     }
@@ -2624,7 +2626,7 @@ async fn ai_agents_are_reset_and_keyed_by_signed_in_users_only() -> TestResult {
             &reply,
             uri,
             StatusCode::UNPROCESSABLE_ENTITY,
-            "This endpoint requires a signed-in user session and cannot be called with an API key.",
+            "A logged-in user session is required.",
         );
     }
     for (kind, id) in [("kubernetes-cluster", CLUSTER), ("host", HOST_WEB)] {

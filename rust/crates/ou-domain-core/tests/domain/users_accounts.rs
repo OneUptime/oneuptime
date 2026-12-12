@@ -91,7 +91,10 @@ async fn sign_in_management_describes_the_callers_own_sign_in() -> TestResult {
     fx.get("/api/user/sign-in-management")
         .send()
         .await?
-        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+        .assert_error(
+            StatusCode::UNAUTHORIZED,
+            "Authentication required. Please sign in to access this resource.",
+        );
     let ghost = sign(&fx.resolver, NOBODY, false)?;
     fx.get("/api/user/sign-in-management")
         .bearer(&ghost)
@@ -308,7 +311,7 @@ async fn a_profile_update_changes_only_what_it_names() -> TestResult {
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "This credential is read-only and cannot perform write operations.",
+            "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.",
         );
     Ok(())
 }
@@ -367,7 +370,7 @@ async fn a_profile_picture_is_public_and_cached_for_five_minutes() -> TestResult
 #[tokio::test]
 async fn account_tools_are_for_master_administrators_only() -> TestResult {
     let fx = Fixture::new()?;
-    let refused = "Master administrator access is required.";
+    let refused = "Unauthorized: Only master admins can perform this action.";
     let routes = [
         ("POST", format!("/api/user/{MEMBER}/projects")),
         ("POST", format!("/api/user/{MEMBER}/remove-from-project")),
@@ -814,7 +817,7 @@ async fn backup_codes_are_shown_once_and_stored_hashed() -> TestResult {
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "This credential is read-only and cannot perform write operations.",
+            "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.",
         );
     Ok(())
 }

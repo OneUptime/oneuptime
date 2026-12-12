@@ -184,14 +184,20 @@ async fn a_project_route_needs_credentials_a_project_and_access_to_it() -> TestR
         .project(PROJECT)
         .send()
         .await?
-        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+        .assert_error(
+            StatusCode::UNAUTHORIZED,
+            "Authentication required. Please sign in to access this resource.",
+        );
 
     let owner = fx.owner.clone();
     fx.get("/api/project-can-send")
         .bearer(&owner)
         .send()
         .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+        );
 
     fx.get("/api/project-can-send")
         .bearer(&owner)
@@ -209,7 +215,7 @@ async fn a_project_route_needs_credentials_a_project_and_access_to_it() -> TestR
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "You do not have access to this project.",
+            "You are not authorized to access this project's data.",
         );
 
     for call in [
@@ -246,7 +252,7 @@ async fn a_signed_in_member_route_refuses_keys_nameless_admins_and_non_members()
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "This endpoint requires a signed-in user session and cannot be called with an API key.",
+            "A logged-in user session is required.",
         );
 
     fx.post("/api/project-products/pins")
@@ -257,7 +263,7 @@ async fn a_signed_in_member_route_refuses_keys_nameless_admins_and_non_members()
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "This endpoint requires a signed-in user.",
+            "A logged-in user session is required.",
         );
 
     fx.post("/api/project-products/pins")
@@ -267,7 +273,7 @@ async fn a_signed_in_member_route_refuses_keys_nameless_admins_and_non_members()
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "You are not a member of this project.",
+            "You are not authorized to access this project's data.",
         );
 
     // A master administrator is let through without being a member.
@@ -285,11 +291,13 @@ async fn an_administrator_route_refuses_everybody_but_master_administrators() ->
     let fx = Fixture::new()?;
     let uri = format!("/api/project/{PROJECT}/extend-trial");
 
-    fx.put(&uri)
-        .json(json!({ "days": 7 }))
-        .send()
-        .await?
-        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+    // No access token: Node's isAuthorizedMasterAdminMiddleware asks for one.
+    for call in [fx.put(&uri), fx.put(&uri).with_api_key()] {
+        call.json(json!({ "days": 7 })).send().await?.assert_error(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized: Access token is required.",
+        );
+    }
     fx.put(&uri)
         .by_owner()
         .json(json!({ "days": 7 }))
@@ -297,7 +305,7 @@ async fn an_administrator_route_refuses_everybody_but_master_administrators() ->
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "Master administrator access is required.",
+            "Unauthorized: Only master admins can perform this action.",
         );
     // The master API key is no master administrator's session (Node's
     // isAuthorizedMasterAdminMiddleware reads an access token).
@@ -322,19 +330,25 @@ async fn an_administrator_route_refuses_everybody_but_master_administrators() ->
 #[tokio::test]
 async fn a_read_only_credential_cannot_write() -> TestResult {
     let fx = Fixture::new()?;
-    for call in [
-        fx.post("/api/project-products/visibility")
-            .with_read_only_api_key(),
-        fx.post("/api/project-products/visibility")
-            .through_read_only_mcp(),
+    // Node's words for a read-only MCP grant
+    // (`DatabaseCommonInteractionPropsUtil.READ_ONLY_CREDENTIAL_MESSAGE`);
+    // Node has no read-only API keys, so theirs are the Rust server's own.
+    for (call, refusal) in [
+        (
+            fx.post("/api/project-products/visibility")
+                .with_read_only_api_key(),
+            "This credential is read-only and cannot perform write operations.",
+        ),
+        (
+            fx.post("/api/project-products/visibility")
+                .through_read_only_mcp(),
+            "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.",
+        ),
     ] {
         call.json(json!({ "visibleProducts": ["incidents"] }))
             .send()
             .await?
-            .assert_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "This credential is read-only and cannot perform write operations.",
-            );
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refusal);
     }
     Ok(())
 }

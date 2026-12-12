@@ -428,7 +428,7 @@ async fn testing_a_custom_channel_takes_an_owner_or_admin_and_a_channel() -> Tes
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "Master administrator access is required.",
+            "Unauthorized: Only master admins can perform this action.",
         );
     for (body, target) in [
         (
@@ -838,7 +838,7 @@ async fn a_member_registers_a_push_device_in_their_project() -> TestResult {
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "You are not a member of this project.",
+            "You are not authorized to access this project's data.",
         );
     Ok(())
 }

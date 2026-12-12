@@ -19,12 +19,13 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
-const NO_ACCESS: &str = "You do not have access to this project.";
+const NO_ACCESS: &str = "You are not authorized to access this project's data.";
 const READ_ONLY: &str = "This credential is read-only and cannot perform write operations.";
-const MASTER_ONLY: &str = "Master administrator access is required.";
-const NOT_A_MEMBER: &str = "You are not a member of this project.";
-const NEEDS_SESSION: &str =
-    "This endpoint requires a signed-in user session and cannot be called with an API key.";
+/// Node's refusal of a write through a read-only MCP grant.
+const READ_ONLY_MCP: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
+const MASTER_ONLY: &str = "Unauthorized: Only master admins can perform this action.";
+const NOT_A_MEMBER: &str = "You are not authorized to access this project's data.";
+const NEEDS_SESSION: &str = "A logged-in user session is required.";
 /// Node's refusal of a record of another project, or of none.
 const NOT_THIS_PROJECTS: &str = "You are not authorized to access this project's data.";
 /// Node's refusals of the packet capture routes
@@ -98,12 +99,18 @@ async fn assert_needs_a_project_principal(fx: &Fixture, verb: Verb, uri: &str) -
         .project(PROJECT)
         .send()
         .await?
-        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+        .assert_error(
+            StatusCode::UNAUTHORIZED,
+            "Authentication required. Please sign in to access this resource.",
+        );
     request(fx, verb, uri)
         .bearer(&fx.owner)
         .send()
         .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+        );
     request(fx, verb, uri)
         .by_outsider()
         .send()
@@ -224,7 +231,7 @@ async fn assert_needs_a_writing_project_principal(
         .through_read_only_mcp()
         .send()
         .await?
-        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY_MCP);
     Ok(())
 }
 
@@ -359,34 +366,29 @@ async fn assert_names_a_group_of_the_project(fx: &Fixture, verb: Verb, route: &s
     Ok(())
 }
 
-/// The refusals of a route for a master administrator's session: no
-/// credentials (401), the master API key (401), and anybody else (422).
+/// The refusals of a route for a master administrator's session: a request
+/// with no access token (no credentials, the master API key, a project API
+/// key) gets 401, and anybody else signed in gets 422.
 async fn assert_needs_a_master_administrators_session(
     fx: &Fixture,
     verb: Verb,
     uri: &str,
 ) -> TestResult {
-    request(fx, verb, uri)
-        .send()
-        .await?
-        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
-    request(fx, verb, uri)
-        .with_master_api_key()
-        .send()
-        .await?
-        .assert_error(
+    for caller in [
+        request(fx, verb, uri),
+        request(fx, verb, uri).with_master_api_key(),
+        request(fx, verb, uri).with_api_key(),
+    ] {
+        caller.send().await?.assert_error(
             StatusCode::UNAUTHORIZED,
             "Unauthorized: Access token is required.",
         );
-    for caller in [
-        request(fx, verb, uri).by_owner(),
-        request(fx, verb, uri).with_api_key(),
-    ] {
-        caller
-            .send()
-            .await?
-            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
     }
+    request(fx, verb, uri)
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
     Ok(())
 }
 
@@ -2079,10 +2081,10 @@ async fn anyone_signed_in_lists_the_global_probes() -> TestResult {
             ]
         );
     }
-    fx.post(uri)
-        .send()
-        .await?
-        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+    fx.post(uri).send().await?.assert_error(
+        StatusCode::UNAUTHORIZED,
+        "Authentication required. Please sign in to access this resource.",
+    );
     Ok(())
 }
 
@@ -2156,16 +2158,14 @@ async fn a_master_administrator_reads_a_global_probes_recent_problems() -> TestR
 /// global probe, or none (422), for a master administrator as well.
 async fn assert_a_project_probes_page(fx: &Fixture, route: &str) -> TestResult {
     let uri = format!("/api/probe/{PROJECT_PROBE}/{route}");
-    fx.get(&uri)
-        .project(PROJECT)
-        .send()
-        .await?
-        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
-    fx.get(&uri)
-        .bearer(&fx.owner)
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
+    fx.get(&uri).project(PROJECT).send().await?.assert_error(
+        StatusCode::UNAUTHORIZED,
+        "Authentication required. Please sign in to access this resource.",
+    );
+    fx.get(&uri).bearer(&fx.owner).send().await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+    );
     fx.get(&uri)
         .with_api_key()
         .send()
@@ -2636,16 +2636,14 @@ async fn a_capture_without_a_file_of_its_project_is_not_downloaded() -> TestResu
     assert!(fx.store.list_audit_logs().await?.is_empty());
 
     let uri = format!("/api/packet-capture/{CAPTURE}/download");
-    fx.post(&uri)
-        .project(PROJECT)
-        .send()
-        .await?
-        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
-    fx.post(&uri)
-        .bearer(&fx.owner)
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
+    fx.post(&uri).project(PROJECT).send().await?.assert_error(
+        StatusCode::UNAUTHORIZED,
+        "Authentication required. Please sign in to access this resource.",
+    );
+    fx.post(&uri).bearer(&fx.owner).send().await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+    );
     Ok(())
 }
 
@@ -2728,24 +2726,22 @@ async fn stopping_a_capture_takes_the_permission_to_start_one() -> TestResult {
     }
     fx.post(&uri).by_master().send().await?.assert_ok();
 
-    fx.post(&uri)
-        .project(PROJECT)
-        .send()
-        .await?
-        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
-    fx.post(&uri)
-        .bearer(&fx.owner)
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
-    for caller in [
-        fx.post(&uri).with_read_only_api_key(),
-        fx.post(&uri).through_read_only_mcp(),
+    fx.post(&uri).project(PROJECT).send().await?.assert_error(
+        StatusCode::UNAUTHORIZED,
+        "Authentication required. Please sign in to access this resource.",
+    );
+    fx.post(&uri).bearer(&fx.owner).send().await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+    );
+    for (caller, refusal) in [
+        (fx.post(&uri).with_read_only_api_key(), READ_ONLY),
+        (fx.post(&uri).through_read_only_mcp(), READ_ONLY_MCP),
     ] {
         caller
             .send()
             .await?
-            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refusal);
     }
     Ok(())
 }

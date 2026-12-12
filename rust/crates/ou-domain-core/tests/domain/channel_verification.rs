@@ -145,7 +145,10 @@ async fn verify_says_what_the_request_is_missing() -> TestResult {
         .json(json!({ "itemId": ROW, "code": CODE }))
         .send()
         .await?
-        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+        .assert_error(
+            StatusCode::UNAUTHORIZED,
+            "Authentication required. Please sign in to access this resource.",
+        );
     fx.post(&uri)
         .with_api_key()
         .json(json!({ "itemId": ROW, "code": CODE }))
@@ -153,7 +156,7 @@ async fn verify_says_what_the_request_is_missing() -> TestResult {
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "This endpoint requires a signed-in user session and cannot be called with an API key.",
+            "A logged-in user session is required.",
         );
     fx.post(&uri)
         .through_read_only_mcp()
@@ -162,7 +165,7 @@ async fn verify_says_what_the_request_is_missing() -> TestResult {
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "This credential is read-only and cannot perform write operations.",
+            "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.",
         );
     assert!(!row(&fx, kind, ROW).await?.is_verified);
     Ok(())
@@ -392,13 +395,16 @@ async fn resend_says_what_the_request_is_missing() -> TestResult {
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "This credential is read-only and cannot perform write operations.",
+            "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.",
         );
     fx.post(&uri)
         .json(json!({ "itemId": ROW }))
         .send()
         .await?
-        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+        .assert_error(
+            StatusCode::UNAUTHORIZED,
+            "Authentication required. Please sign in to access this resource.",
+        );
     Ok(())
 }
 
@@ -749,7 +755,10 @@ async fn the_status_is_only_for_the_rows_owner_while_they_are_a_member() -> Test
         .json(json!({ "itemId": ROW }))
         .send()
         .await?
-        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+        .assert_error(
+            StatusCode::UNAUTHORIZED,
+            "Authentication required. Please sign in to access this resource.",
+        );
     Ok(())
 }
 

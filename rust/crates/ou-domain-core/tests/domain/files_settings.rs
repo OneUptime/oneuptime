@@ -19,8 +19,8 @@ use ou_domain_core::{
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-const MASTER_ONLY: &str = "Master administrator access is required.";
-const SIGN_IN_FIRST: &str = "Authentication required.";
+const MASTER_ONLY: &str = "Unauthorized: Only master admins can perform this action.";
+const SIGN_IN_FIRST: &str = "Authentication required. Please sign in to access this resource.";
 
 /// The server's products as a fresh installation has them: every one on.
 fn every_product_on() -> Value {
@@ -49,15 +49,16 @@ async fn the_server_products_are_read_by_a_master_admin_or_the_master_api_key() 
         assert_eq!(reply.json, json!({ "products": every_product_on() }));
     }
 
-    fx.get(uri)
-        .send()
-        .await?
-        .assert_error(StatusCode::UNAUTHORIZED, SIGN_IN_FIRST);
+    // No access token (Node's isAuthorizedMasterAdminMiddleware): 401.
+    for call in [fx.get(uri), fx.get(uri).with_api_key()] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_REQUIRED);
+    }
     for call in [
         fx.get(uri).by_owner(),
         fx.get(uri).by_member(),
         fx.get(uri).by_outsider(),
-        fx.get(uri).with_api_key(),
         fx.get(uri).through_read_only_mcp(),
     ] {
         call.send()
@@ -1035,23 +1036,23 @@ async fn the_server_settings_take_a_master_admins_own_session() -> TestResult {
     let before = serde_json::to_value(fx.store.get_global_config().await?)?;
     for (method, uri) in MASTER_SESSION_ROUTES {
         let route = format!("{method} {uri}");
-        let reply = request(&fx, method, uri).send().await?;
-        assert_refused(&reply, StatusCode::UNAUTHORIZED, SIGN_IN_FIRST, &route);
-        let reply = request(&fx, method, uri)
-            .with_master_api_key()
-            .send()
-            .await?;
-        assert_refused(
-            &reply,
-            StatusCode::UNAUTHORIZED,
-            ACCESS_TOKEN_REQUIRED,
-            &route,
-        );
+        for call in [
+            request(&fx, method, uri),
+            request(&fx, method, uri).with_master_api_key(),
+            request(&fx, method, uri).with_api_key(),
+        ] {
+            let reply = call.send().await?;
+            assert_refused(
+                &reply,
+                StatusCode::UNAUTHORIZED,
+                ACCESS_TOKEN_REQUIRED,
+                &route,
+            );
+        }
         for call in [
             request(&fx, method, uri).by_owner(),
             request(&fx, method, uri).by_member(),
             request(&fx, method, uri).by_outsider(),
-            request(&fx, method, uri).with_api_key(),
             request(&fx, method, uri).through_read_only_mcp(),
         ] {
             let reply = call.send().await?;
@@ -1082,15 +1083,16 @@ async fn the_setup_checklist_is_read_by_a_master_admin_or_the_master_api_key() -
         reply.assert_ok();
         assert_eq!(reply.json, json!({ "hidden": false, "choices": {} }));
     }
-    fx.get(uri)
-        .send()
-        .await?
-        .assert_error(StatusCode::UNAUTHORIZED, SIGN_IN_FIRST);
-    for call in [fx.get(uri).by_owner(), fx.get(uri).with_api_key()] {
+    for call in [fx.get(uri), fx.get(uri).with_api_key()] {
         call.send()
             .await?
-            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
+            .assert_error(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_REQUIRED);
     }
+    fx.get(uri)
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
     Ok(())
 }
 
@@ -1694,14 +1696,13 @@ async fn a_fields_option_usage_is_kept_to_its_own_project_and_table() -> TestRes
         .send()
         .await?
         .assert_error(StatusCode::UNAUTHORIZED, SIGN_IN_FIRST);
-    fx.get(&uri)
-        .bearer(&fx.owner)
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
+    fx.get(&uri).bearer(&fx.owner).send().await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+    );
     fx.get(&uri).by_outsider().send().await?.assert_error(
         StatusCode::UNPROCESSABLE_ENTITY,
-        "You do not have access to this project.",
+        "You are not authorized to access this project's data.",
     );
     let not_found = "Custom field definition not found.";
     for call in [
@@ -1803,14 +1804,14 @@ async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> Tes
         (
             fx.post(RECHARGE).with_api_key().json(fifty.clone()),
             StatusCode::UNPROCESSABLE_ENTITY,
-            "This endpoint requires a signed-in user session and cannot be called with an API key.",
+            "A logged-in user session is required.",
         ),
         (
             fx.post(RECHARGE)
                 .through_read_only_mcp()
                 .json(fifty.clone()),
             StatusCode::UNPROCESSABLE_ENTITY,
-            "This credential is read-only and cannot perform write operations.",
+            "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.",
         ),
         (
             fx.post(RECHARGE).by_member().json(fifty.clone()),
@@ -1914,17 +1915,17 @@ async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
         (
             fx.get(uri).bearer(&fx.member),
             StatusCode::BAD_REQUEST,
-            "Project ID is required.",
+            "Project ID is required. Please pass the project ID in the 'tenantid' header.",
         ),
         (
             fx.get(uri).with_api_key(),
             StatusCode::UNPROCESSABLE_ENTITY,
-            "This endpoint requires a signed-in user session and cannot be called with an API key.",
+            "A logged-in user session is required.",
         ),
         (
             fx.get(uri).by_outsider(),
             StatusCode::UNPROCESSABLE_ENTITY,
-            "You are not a member of this project.",
+            "You are not authorized to access this project's data.",
         ),
         (
             fx.get(uri).bearer(&fx.master).project(UNKNOWN_PROJECT),
@@ -2135,12 +2136,12 @@ async fn changing_a_custom_domain_is_refused_to_anybody_who_may_not() -> TestRes
                 (
                     fx.get(&uri).through_read_only_mcp(),
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    "This credential is read-only and cannot perform write operations.",
+                    "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.",
                 ),
                 (
                     fx.get(&uri).bearer(&fx.owner),
                     StatusCode::BAD_REQUEST,
-                    "Project ID is required.",
+                    "Project ID is required. Please pass the project ID in the 'tenantid' header.",
                 ),
                 (
                     fx.get(&uri).by_member(),
@@ -2284,12 +2285,12 @@ async fn whoever_may_open_a_project_checks_its_custom_domains_dns() -> TestResul
             (
                 fx.get(&uri).bearer(&fx.owner),
                 StatusCode::BAD_REQUEST,
-                "Project ID is required.",
+                "Project ID is required. Please pass the project ID in the 'tenantid' header.",
             ),
             (
                 fx.get(&uri).by_outsider(),
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "You do not have access to this project.",
+                "You are not authorized to access this project's data.",
             ),
             (
                 fx.get(&format!("{base}/check-dns/{OTHER_DOMAIN}"))
@@ -2429,12 +2430,12 @@ async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> T
             (
                 fx.get(&uri).bearer(&fx.owner),
                 StatusCode::BAD_REQUEST,
-                "Project ID is required.",
+                "Project ID is required. Please pass the project ID in the 'tenantid' header.",
             ),
             (
                 fx.get(&uri).by_outsider(),
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "You do not have access to this project.",
+                "You are not authorized to access this project's data.",
             ),
         ] {
             call.send().await?.assert_error(status, message);
@@ -2515,7 +2516,7 @@ async fn verifying_a_projects_domain_is_refused_to_anybody_who_may_not() -> Test
         (
             fx.get(&uri).bearer(&fx.owner),
             StatusCode::BAD_REQUEST,
-            "Project ID is required.",
+            "Project ID is required. Please pass the project ID in the 'tenantid' header.",
         ),
         (
             fx.get(&uri).with_read_only_api_key(),
@@ -2649,17 +2650,17 @@ async fn a_projects_members_get_the_addresses_that_connect_github() -> TestResul
             (
                 fx.get(uri).bearer(&fx.member),
                 StatusCode::BAD_REQUEST,
-                "Project ID is required.",
+                "Project ID is required. Please pass the project ID in the 'tenantid' header.",
             ),
             (
                 fx.get(uri).with_api_key(),
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "This endpoint requires a signed-in user session and cannot be called with an API key.",
+                "A logged-in user session is required.",
             ),
             (
                 fx.get(uri).by_outsider(),
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "You are not a member of this project.",
+                "You are not authorized to access this project's data.",
             ),
         ] {
             call.send().await?.assert_error(status, message);
@@ -2694,7 +2695,7 @@ async fn a_signed_in_person_lists_the_github_installations_they_may_connect() ->
         .assert_error(StatusCode::UNAUTHORIZED, SIGN_IN_FIRST);
     fx.get(uri).with_api_key().send().await?.assert_error(
         StatusCode::UNPROCESSABLE_ENTITY,
-        "This endpoint requires a signed-in user session and cannot be called with an API key.",
+        "A logged-in user session is required.",
     );
     Ok(())
 }

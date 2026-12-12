@@ -16,12 +16,16 @@ use ou_domain_core::{CoreStore, ProjectRecord, TeamRecord, UserRecord};
 use serde_json::{json, Value};
 
 const READ_ONLY: &str = "This credential is read-only and cannot perform write operations.";
-const NO_ACCESS: &str = "You do not have access to this project.";
-const NOT_A_MEMBER: &str = "You are not a member of this project.";
-const MASTER_ONLY: &str = "Master administrator access is required.";
+/// Node's refusal of a write through a read-only MCP grant.
+const READ_ONLY_MCP: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
+const NO_ACCESS: &str = "You are not authorized to access this project's data.";
+const NOT_A_MEMBER: &str = "You are not authorized to access this project's data.";
+const MASTER_ONLY: &str = "Unauthorized: Only master admins can perform this action.";
+/// Node's refusal, on a master admin's route, of a request with no access
+/// token: anonymous, or with an API key.
+const ACCESS_TOKEN_REQUIRED: &str = "Unauthorized: Access token is required.";
 const TOO_SHORT: &str = "Type at least 2 letters to search the project's members.";
-const NEEDS_SESSION: &str =
-    "This endpoint requires a signed-in user session and cannot be called with an API key.";
+const NEEDS_SESSION: &str = "A logged-in user session is required.";
 
 const SUPPORT_TEAM: &str = "0e000000-0000-4000-8000-000000000011";
 const PENDING_MEMBERSHIP: &str = "0e000000-0000-4000-8000-000000000012";
@@ -680,7 +684,7 @@ async fn saved_sign_in_settings_are_for_signed_in_project_owners() -> TestResult
             .through_read_only_mcp()
             .send()
             .await?
-            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY_MCP);
     }
     fx.post(&format!("{base}/people/nope/clear"))
         .by_owner()
@@ -1115,16 +1119,18 @@ async fn invite_suggestions_in_a_named_project_are_a_master_administrators() -> 
     let fx = Fixture::new()?;
     seed_support_team(&fx);
     let uri = format!("/api/team-member/invite-suggestions-in-project/{PROJECT}");
-    for call in [
-        fx.post(&uri).by_owner(),
-        fx.post(&uri).by_member(),
-        fx.post(&uri).with_api_key(),
-    ] {
+    for call in [fx.post(&uri).by_owner(), fx.post(&uri).by_member()] {
         call.json(json!({ "query": "acme" }))
             .send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
     }
+    fx.post(&uri)
+        .with_api_key()
+        .json(json!({ "query": "acme" }))
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_REQUIRED);
     // A tenant the request names as well is not the project read.
     let reply = fx
         .post(&uri)
@@ -1161,14 +1167,16 @@ async fn pending_invitations_are_listed_and_resent() -> TestResult {
         .await?;
     assert_eq!(reply.json, json!({ "data": pending, "count": 1 }));
     // Whether an address has an account here is the server's to tell.
-    for call in [
-        fx.post("/api/team-member/not-signed-up").by_owner(),
-        fx.post("/api/team-member/not-signed-up").with_api_key(),
-    ] {
-        call.send()
-            .await?
-            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
-    }
+    fx.post("/api/team-member/not-signed-up")
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
+    fx.post("/api/team-member/not-signed-up")
+        .with_api_key()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_REQUIRED);
     let reply = fx
         .post("/api/team-member/invitation-emails-not-sent")
         .by_owner()
@@ -1275,15 +1283,20 @@ async fn pending_invitations_across_projects_are_for_master_administrators() -> 
     );
     // Every project's invitations are the Admin Dashboard's to read: not
     // even an owner sees them through this route, their own project's either.
-    for call in [fx.post(uri).by_owner(), fx.post(uri).with_api_key()] {
-        call.send()
-            .await?
-            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
-    }
+    fx.post(uri)
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
+    fx.post(uri)
+        .with_api_key()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_REQUIRED);
     fx.post(uri)
         .send()
         .await?
-        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+        .assert_error(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_REQUIRED);
     Ok(())
 }
 
@@ -1348,16 +1361,18 @@ async fn an_invitation_link_is_a_master_administrators_to_hand_out() -> TestResu
         .assert_error(StatusCode::NOT_FOUND, "Team member invitation not found.");
     // The link claims the account at the invited address: nobody but a
     // master administrator gets it, not even the project's owner or a key.
-    for call in [
-        fx.post(uri).by_owner(),
-        fx.post(uri).with_api_key(),
-        fx.post(uri).by_member(),
-    ] {
+    for call in [fx.post(uri).by_owner(), fx.post(uri).by_member()] {
         call.json(json!({ "teamMemberId": PENDING_MEMBERSHIP }))
             .send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
     }
+    fx.post(uri)
+        .with_api_key()
+        .json(json!({ "teamMemberId": PENDING_MEMBERSHIP }))
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_REQUIRED);
     Ok(())
 }
 
@@ -1478,7 +1493,7 @@ async fn a_member_leaves_their_own_membership_unless_a_team_needs_them() -> Test
         .through_read_only_mcp()
         .send()
         .await?
-        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY_MCP);
     Ok(())
 }
 
