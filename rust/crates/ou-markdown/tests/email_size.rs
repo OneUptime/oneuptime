@@ -84,3 +84,40 @@ fn html_without_the_note_is_left_as_it_is() {
         "<p>a</p>"
     );
 }
+
+// ---------------------------------------------------------------------------
+// HTML cut to fit.
+// ---------------------------------------------------------------------------
+
+/// `html` cut to leave `kept` bytes of it before the note.
+fn cut_keeping(html: &str, kept: usize) -> String {
+    EmailSize::cut_html(html, EMAIL_TRUNCATED_TEXT_NOTE_HTML.len() + kept)
+}
+
+#[test]
+fn a_character_reference_cut_is_measured_in_utf16_code_units() {
+    // 21 code units from the "&", in 41 bytes: a reference being cut, as Node reads it.
+    let html = format!("a&{}{}", "é".repeat(20), "x".repeat(500));
+    assert_eq!(
+        cut_keeping(&html, 42),
+        format!("a{EMAIL_TRUNCATED_TEXT_NOTE_HTML}")
+    );
+}
+
+#[test]
+fn an_ampersand_32_code_units_back_starts_a_reference_being_cut() {
+    let html = format!("a&{}{}", "x".repeat(31), "y".repeat(500));
+    assert_eq!(
+        cut_keeping(&html, 33),
+        format!("a{EMAIL_TRUNCATED_TEXT_NOTE_HTML}")
+    );
+}
+
+#[test]
+fn an_ampersand_33_code_units_back_is_text() {
+    let html = format!("a&{}{}", "x".repeat(32), "y".repeat(500));
+    assert_eq!(
+        cut_keeping(&html, 34),
+        format!("a&{}{EMAIL_TRUNCATED_TEXT_NOTE_HTML}", "x".repeat(32))
+    );
+}

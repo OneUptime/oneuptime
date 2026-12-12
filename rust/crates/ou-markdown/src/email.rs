@@ -1185,7 +1185,7 @@ impl EmailSize {
 
     /// Cuts `html` to at most `max_bytes` UTF-8 bytes, appending
     /// [`EMAIL_TRUNCATED_TEXT_NOTE_HTML`], and NEVER splitting a multi-byte
-    /// UTF-8 character, an `<...>` HTML tag, or an `&...;` entity (`<= 32` bytes).
+    /// UTF-8 character, an `<...>` HTML tag, or an `&...;` entity (`<= 32` UTF-16 code units).
     pub fn cut_html(html: &str, max_bytes: usize) -> String {
         if html.len() <= max_bytes {
             return html.to_owned();
@@ -1202,12 +1202,13 @@ impl EmailSize {
             }
         }
 
-        // Never split inside an `&...;` character entity up to 32 bytes long.
+        // Never split inside an `&...;` character reference: an `&` with no `;` or `>` after
+        // it, at most 32 UTF-16 code units back, as Node measures it.
         let prefix = &html[..cut];
         if let Some(last_amp) = prefix.rfind('&') {
             let after_semi = prefix.rfind(';').is_none_or(|s| last_amp > s);
             let after_gt = prefix.rfind('>').is_none_or(|g| last_amp > g);
-            if after_semi && after_gt && cut - last_amp <= 32 {
+            if after_semi && after_gt && prefix[last_amp..].encode_utf16().nth(32).is_none() {
                 cut = last_amp;
             }
         }
