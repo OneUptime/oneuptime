@@ -1,0 +1,182 @@
+//! How the code agent's sandbox driver runs a command, against Node's
+//! (`packages/Runner/Sandbox/RunnerSandboxDriver.ts`, executeSpawnedCommand).
+
+use ou_runbook::{
+    CodeAgentError, RunnerSandboxConfig, RunnerSandboxDriver, SandboxExecutionResult,
+    SandboxRuntimeMode, SecretRedactor,
+};
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+async fn run(
+    driver: &RunnerSandboxDriver,
+    dir: &Path,
+    command: &str,
+    timeout: Duration,
+) -> Result<SandboxExecutionResult, CodeAgentError> {
+    driver
+        .execute(
+            dir,
+            command,
+            &BTreeMap::new(),
+            timeout,
+            &SecretRedactor::new(),
+        )
+        .await
+}
+
+async fn run_on_host(
+    dir: &Path,
+    command: &str,
+    timeout: Duration,
+) -> Result<SandboxExecutionResult, CodeAgentError> {
+    run(
+        &RunnerSandboxDriver::new(RunnerSandboxConfig::default()),
+        dir,
+        command,
+        timeout,
+    )
+    .await
+}
+
+/// Whether the process `pid` has ended (gone, or a zombie waiting to be reaped),
+/// waiting up to three seconds for it to.
+async fn ended(pid: &str) -> bool {
+    for _ in 0..30 {
+        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return true;
+        };
+        let state = stat.rsplit(')').next().unwrap_or_default().trim_start();
+        if state.starts_with('Z') {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+fn stop(pid: &str) {
+    let _ = std::process::Command::new("kill").arg(pid).status();
+}
+
+#[tokio::test]
+async fn a_command_out_of_time_keeps_what_it_printed() -> TestResult {
+    let dir = TempDir::new()?;
+    let result = run_on_host(
+        dir.path(),
+        "echo started; echo warming up >&2; sleep 5",
+        Duration::from_millis(500),
+    )
+    .await?;
+    assert!(result.timed_out);
+    assert_eq!(result.exit_code, None);
+    assert_eq!(result.output, "started\nwarming up\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_command_out_of_time_is_killed_with_everything_it_started() -> TestResult {
+    let dir = TempDir::new()?;
+    let result = run_on_host(
+        dir.path(),
+        "sleep 30 & echo $! > background.pid; sleep 30",
+        Duration::from_millis(500),
+    )
+    .await?;
+    assert!(result.timed_out);
+    let pid = fs::read_to_string(dir.path().join("background.pid"))?;
+    let pid = pid.trim();
+    let killed = ended(pid).await;
+    stop(pid);
+    assert!(killed, "a program the command started outlived it");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_command_is_done_when_it_exits_though_a_program_it_started_runs_on() -> TestResult {
+    let dir = TempDir::new()?;
+    let started = Instant::now();
+    let result = run_on_host(
+        dir.path(),
+        "sleep 30 & echo $! > background.pid; echo started",
+        Duration::from_secs(8),
+    )
+    .await?;
+    let pid = fs::read_to_string(dir.path().join("background.pid"))?;
+    stop(pid.trim());
+    assert!(!result.timed_out);
+    assert_eq!(result.exit_code, Some(0));
+    assert_eq!(result.output, "started\n");
+    // Node waits two seconds after the exit for the rest of the output, no more.
+    assert!(started.elapsed() < Duration::from_secs(5));
+    Ok(())
+}
+
+#[tokio::test]
+async fn output_reads_in_the_order_it_was_printed() -> TestResult {
+    let dir = TempDir::new()?;
+    let result = run_on_host(
+        dir.path(),
+        "echo one; sleep 0.3; echo two >&2; sleep 0.3; printf three",
+        Duration::from_secs(10),
+    )
+    .await?;
+    assert_eq!(result.output, "one\ntwo\nthree");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_command_gets_no_input() -> TestResult {
+    // A command that waits for input fails at once rather than at its time limit.
+    let dir = TempDir::new()?;
+    let result = run_on_host(
+        dir.path(),
+        "read -r line; echo \"read $?\"",
+        Duration::from_secs(10),
+    )
+    .await?;
+    assert_eq!(result.output, "read 1\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_container_out_of_time_is_removed() -> TestResult {
+    // An engine that logs how it was called and runs a "container" that never ends.
+    let dir = TempDir::new()?;
+    let engine = dir.path().join("engine");
+    let calls = dir.path().join("calls.log");
+    fs::write(
+        &engine,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nif [ \"$1\" = run ]; then echo container up; exec sleep 30; fi\n",
+            calls.display()
+        ),
+    )?;
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755))?;
+    let workspace = dir.path().join("workspace");
+    fs::create_dir(&workspace)?;
+    let driver = RunnerSandboxDriver::new(RunnerSandboxConfig {
+        mode: SandboxRuntimeMode::Docker,
+        engine_binary: Some(engine.display().to_string()),
+        ..RunnerSandboxConfig::default()
+    });
+
+    let result = run(&driver, &workspace, "npm test", Duration::from_millis(500)).await?;
+    assert!(result.timed_out);
+    assert_eq!(result.output, "container up\n");
+    let log = fs::read_to_string(&calls)?;
+    let lines: Vec<&str> = log.lines().collect();
+    let name = lines
+        .first()
+        .and_then(|run| run.split(" --name ").nth(1))
+        .and_then(|rest| rest.split(' ').next())
+        .ok_or("the container was not named")?;
+    assert_eq!(lines.get(1), Some(&format!("rm -f {name}").as_str()));
+    Ok(())
+}

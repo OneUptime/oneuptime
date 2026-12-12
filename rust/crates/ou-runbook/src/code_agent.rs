@@ -1847,10 +1847,8 @@ impl RunnerSandboxDriver {
                 .arg(command)
                 .current_dir(workspace_dir)
                 .env_clear()
-                .envs(env)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            return run_command_with_timeout(cmd, timeout, redactor).await;
+                .envs(env);
+            return run_command_with_timeout(cmd, timeout, redactor, None).await;
         }
 
         let container_name = format!("ou-sandbox-{}", Uuid::new_v4().simple());
@@ -1858,10 +1856,10 @@ impl RunnerSandboxDriver {
             self.build_container_argv(workspace_dir, command, caller_env, &container_name)?;
 
         let mut cmd = Command::new(&engine);
-        cmd.args(&args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        run_command_with_timeout(cmd, timeout, redactor).await
+        cmd.args(&args);
+        let mut removal = Command::new(&engine);
+        removal.args(["rm", "-f", &container_name]);
+        run_command_with_timeout(cmd, timeout, redactor, Some(removal)).await
     }
 }
 
@@ -1873,37 +1871,116 @@ fn format_cpus(cpus: f64) -> String {
     }
 }
 
+/// How long the output of a command that has exited may still arrive (Node's
+/// `AGENT_COMMAND_OUTPUT_DRAIN_GRACE_MS`). The end of a test run can still be in the pipe
+/// when the command exits; a program the command left running holds the pipe open, so
+/// past this the command is done with what has arrived.
+const COMMAND_OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+/// How long removing the container of a command out of time may take (Node's
+/// `CONTAINER_REMOVE_TIMEOUT_MS`).
+const CONTAINER_REMOVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Runs `cmd` for at most `timeout`, as Node's `executeSpawnedCommand` runs a command:
+/// with no input, in a process group of its own, its output (stdout and stderr in the
+/// order they arrived) redacted. A command out of time is killed with everything it
+/// started and its container removed (`removal`), and what it printed until then kept.
 async fn run_command_with_timeout(
     mut cmd: Command,
     timeout: Duration,
     redactor: &SecretRedactor,
+    removal: Option<Command>,
 ) -> Result<SandboxExecutionResult, CodeAgentError> {
-    let child = cmd
-        .spawn()
-        .map_err(|e| CodeAgentError::Io(format!("failed to spawn command: {e}")))?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let mut child = cmd.spawn().map_err(io_failure("failed to spawn command"))?;
+    let (sender, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(forward_output(child.stdout.take(), sender.clone()));
+    tokio::spawn(forward_output(child.stderr.take(), sender));
 
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(out)) => {
-            let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
-            if !out.stderr.is_empty() {
-                if !combined.is_empty() && !combined.ends_with('\n') {
-                    combined.push('\n');
-                }
-                combined.push_str(&String::from_utf8_lossy(&out.stderr));
-            }
-            Ok(SandboxExecutionResult {
-                exit_code: out.status.code(),
-                output: redactor.redact(&combined, &[]),
-                timed_out: false,
-            })
+    let mut output = Vec::new();
+    let deadline = tokio::time::Instant::now() + timeout;
+    let exit = loop {
+        tokio::select! {
+            Some(chunk) = arrived.recv() => output.extend(chunk),
+            status = child.wait() => break Some(status.map_err(io_failure("command wait error"))?),
+            () = tokio::time::sleep_until(deadline) => break None,
         }
-        Ok(Err(e)) => Err(CodeAgentError::Io(format!("command wait error: {e}"))),
-        Err(_) => Ok(SandboxExecutionResult {
-            exit_code: None,
-            output: "Command timed out.".to_string(),
-            timed_out: true,
-        }),
+    };
+    if exit.is_none() {
+        kill_process_group(&mut child).await;
+        if let Some(removal) = removal {
+            remove_container(removal).await;
+        }
     }
+
+    // What is still on its way.
+    let grace = tokio::time::sleep(COMMAND_OUTPUT_DRAIN_GRACE);
+    tokio::pin!(grace);
+    while let Some(chunk) = tokio::select! {
+        chunk = arrived.recv() => chunk,
+        () = &mut grace => None,
+    } {
+        output.extend(chunk);
+    }
+
+    Ok(SandboxExecutionResult {
+        exit_code: exit.and_then(|status| status.code()),
+        output: redactor.redact(&String::from_utf8_lossy(&output), &[]),
+        timed_out: exit.is_none(),
+    })
+}
+
+/// The I/O error for a step running a command that failed: `context`, then what failed.
+fn io_failure(context: &'static str) -> impl FnOnce(std::io::Error) -> CodeAgentError {
+    move |error| CodeAgentError::Io(format!("{context}: {error}"))
+}
+
+/// Sends on what `pipe` carries as it arrives. Once the command is done with, nobody
+/// takes it: it is read on and let go, so a program the command left running is not cut
+/// off mid-write (Node reads on and drops it too).
+async fn forward_output(
+    pipe: Option<impl tokio::io::AsyncRead + Unpin>,
+    sender: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+) {
+    if let Some(mut pipe) = pipe {
+        let mut chunk = vec![0u8; 8192];
+        while let Ok(read @ 1..) = tokio::io::AsyncReadExt::read(&mut pipe, &mut chunk).await {
+            let _ = sender.send(chunk[..read].to_vec());
+        }
+    }
+}
+
+/// Kills a command and everything it started, as Node does: they share its process
+/// group, whose id is the command's own. With no way to signal a group without
+/// `unsafe`, the `kill` program sends the signal.
+async fn kill_process_group(child: &mut tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
+    // The command itself, whatever became of its group, and reaped.
+    let _ = child.kill().await;
+}
+
+/// Removes a container: `--rm` removes one whose command ends, not one whose engine
+/// process was killed.
+async fn remove_container(mut removal: Command) {
+    removal
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let _ = tokio::time::timeout(CONTAINER_REMOVE_TIMEOUT, removal.status()).await;
 }
 
 // ============================================================================
@@ -2795,12 +2872,8 @@ impl WorkspaceToolRuntime {
             .unwrap_or_default();
 
         let mut cmd = Command::new("git");
-        cmd.arg(sub)
-            .args(&extra)
-            .current_dir(self.guard.root())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let res = run_command_with_timeout(cmd, self.command_timeout, &self.redactor).await?;
+        cmd.arg(sub).args(&extra).current_dir(self.guard.root());
+        let res = run_command_with_timeout(cmd, self.command_timeout, &self.redactor, None).await?;
         Ok(res.output)
     }
 
