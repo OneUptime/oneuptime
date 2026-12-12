@@ -18,8 +18,8 @@ use crate::resources::{
 use crate::telemetry::{
     build_change_event, chunk_dsym_batches, discover_dsym_binaries, encode_apple_symbols,
     evaluate_server_health_verdict, generate_completion_script, normalize_log_severity,
-    parse_key_value_attributes, parse_retry_after_seconds, parse_since, trim_dbt_manifest,
-    trim_dbt_run_results, DSYM_UPLOAD_MAX_ATTEMPTS,
+    parse_key_value_attributes, parse_since, trim_dbt_manifest, trim_dbt_run_results,
+    DSYM_UPLOAD_MAX_ATTEMPTS,
 };
 use chrono::Utc;
 use clap::{Args, Parser, Subcommand};
@@ -28,6 +28,11 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
+
+/// Seconds to wait before sending a refused (429/503) dSYM upload again: what OneUptime's
+/// `Retry-After` asks for (#12289), and what `DsymCommands.ts` waits when none is given.
+const DSYM_UPLOAD_RETRY_WAIT_SECONDS: u32 = 10;
 
 /// Injectable runtime environment for deterministic unit & integration testing.
 #[derive(Debug, Clone)]
@@ -42,6 +47,8 @@ pub struct CliRuntime {
     pub stdin_data: Option<String>,
     /// CLI version string (defaults to workspace package version).
     pub cli_version: String,
+    /// How long one second of a retry wait lasts: one second, except in tests.
+    pub retry_wait_unit: Duration,
 }
 
 impl CliRuntime {
@@ -54,6 +61,7 @@ impl CliRuntime {
             stdout_is_tty,
             stdin_data: None,
             cli_version: env!("CARGO_PKG_VERSION").to_string(),
+            retry_wait_unit: Duration::from_secs(1),
         }
     }
 }
@@ -1593,11 +1601,13 @@ async fn cmd_dsym(
                     if matches!(err.resolved_status(), Some(429 | 503))
                         && attempt < DSYM_UPLOAD_MAX_ATTEMPTS =>
                 {
-                    let wait = parse_retry_after_seconds(None, Utc::now(), 1, 1, 60);
+                    // The refusal's own Retry-After does not reach here, so wait what
+                    // OneUptime asks of a busy upload.
+                    let wait = DSYM_UPLOAD_RETRY_WAIT_SECONDS;
                     stderr_lines.push(format!(
                         "Warning: dSYM upload rate-limited (attempt {attempt}/{DSYM_UPLOAD_MAX_ATTEMPTS}); retrying in {wait}s."
                     ));
-                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    tokio::time::sleep(runtime.retry_wait_unit * wait).await;
                 }
                 Err(err) => {
                     return Err(err.with_context(ErrorContext {
@@ -3187,6 +3197,7 @@ mod tests {
             stdout_is_tty: false,
             stdin_data: Some("live-api-key-123456\n".into()),
             cli_version: "18.7.0".into(),
+            retry_wait_unit: Duration::ZERO,
         };
 
         // Version, Info, Resources, Completion
@@ -3546,6 +3557,7 @@ mod tests {
             stdout_is_tty: true,
             stdin_data: Some("y\n".into()),
             cli_version: "18.6.0".into(), // intentional mismatch vs 18.7.0 server
+            retry_wait_unit: Duration::ZERO,
         };
 
         // Help & version display + invalid output format + clap parse error
@@ -4286,6 +4298,7 @@ mod tests {
             stdout_is_tty: false,
             stdin_data: None,
             cli_version: "18.7.0".into(),
+            retry_wait_unit: Duration::ZERO,
         };
 
         // Doctor shows reachability fail + authentication fail + server-health fail
@@ -4488,6 +4501,7 @@ mod tests {
         path: String,
         body: Value,
         token: Option<String>,
+        at: std::time::Instant,
     }
 
     /// Routes are matched on method and path; the nth call to a route gets its nth reply,
@@ -4507,6 +4521,17 @@ mod tests {
                 .iter()
                 .filter(|s| s.method == method && s.path == path)
                 .map(|s| s.body.clone())
+                .collect()
+        }
+
+        /// When the requests on `method path` arrived, in arrival order.
+        async fn arrivals(&self, method: Method, path: &str) -> Vec<std::time::Instant> {
+            self.seen
+                .lock()
+                .await
+                .iter()
+                .filter(|s| s.method == method && s.path == path)
+                .map(|s| s.at)
                 .collect()
         }
 
@@ -4542,6 +4567,7 @@ mod tests {
                 .get("x-oneuptime-token")
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string),
+            at: std::time::Instant::now(),
         });
         fake.routes
             .iter()
@@ -4577,7 +4603,7 @@ mod tests {
     }
 
     /// A non-interactive runtime whose environment points the CLI at `base_url` with
-    /// API key `test-key-123456` and ingestion key `ingest-key-1`.
+    /// API key `test-key-123456` and ingestion key `ingest-key-1`; retry waits take no time.
     fn env_runtime(
         home: &std::path::Path,
         base_url: &str,
@@ -4593,6 +4619,7 @@ mod tests {
             stdout_is_tty: false,
             stdin_data: None,
             cli_version: "18.7.0".to_string(),
+            retry_wait_unit: Duration::ZERO,
         })
     }
 
@@ -4623,6 +4650,7 @@ mod tests {
         assert!(rt.stdout_is_tty);
         assert_eq!(rt.stdin_data, None);
         assert_eq!(rt.cli_version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(rt.retry_wait_unit, Duration::from_secs(1));
         Ok(())
     }
 
@@ -5543,6 +5571,44 @@ mod tests {
         );
         // A 500 is not retried.
         assert_eq!(fake.bodies(Method::POST, "/dsyms/v1/upload").await.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dsym_upload_waits_as_long_as_it_says_before_sending_a_refused_upload_again(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![(
+            Method::POST,
+            "/dsyms/v1/upload",
+            vec![
+                Reply::status(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    json!({ "error": "Too many uploads" }),
+                ),
+                Reply::ok(json!({ "dsyms": [{ "debugId": "D1", "binaryName": "MyApp" }] })),
+            ],
+        )])
+        .await?;
+        let dir = tempdir()?;
+        let mut rt = env_runtime(dir.path(), &base_url)?;
+        rt.retry_wait_unit = Duration::from_millis(20);
+        let binary = dsym_binary(dir.path())?;
+
+        let out = run_cli(&args(&["oneuptime", "dsym", "upload", &binary]), &rt).await;
+        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+        assert_eq!(out.stdout, "Uploaded 1 dSYM(s).");
+        assert_eq!(
+            out.stderr,
+            "Warning: dSYM upload rate-limited (attempt 1/5); retrying in 10s."
+        );
+        // Ten seconds of 20 ms each passed between the refusal and the retry.
+        let arrivals = fake.arrivals(Method::POST, "/dsyms/v1/upload").await;
+        assert_eq!(arrivals.len(), 2);
+        assert!(
+            arrivals[1] - arrivals[0] >= Duration::from_millis(200),
+            "{:?}",
+            arrivals[1] - arrivals[0]
+        );
         Ok(())
     }
 
