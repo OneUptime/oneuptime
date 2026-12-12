@@ -283,6 +283,14 @@ impl IncidentSlaEngine {
     }
 
     /// Evaluates priority-ordered SLA rules and returns the first matching enabled rule.
+    ///
+    /// A rule is matched by its severities, monitors and incident labels only, as the legacy
+    /// part of Node's `IncidentSlaRuleService.doesIncidentMatchLegacyRule` matches them. The
+    /// rest of Node's rule is not ported, as its record here has no field for it: the labels
+    /// of the incident's monitors (`monitorLabels`), the title and description patterns
+    /// (`incidentTitlePattern`, `incidentDescriptionPattern`) and the `criteria` that
+    /// `RuleCriteriaMatcher.matchesWithLegacy` reads first. A rule using any of them matches
+    /// more incidents here than in Node until they are ported.
     pub fn find_matching_rule<'a>(
         rules: &'a [IncidentSlaRuleRecord],
         incident: &IncidentRecord,
