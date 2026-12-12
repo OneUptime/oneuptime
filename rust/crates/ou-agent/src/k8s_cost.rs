@@ -1226,6 +1226,7 @@ mod tests {
     use crate::config::{AgentRuntimeConfig, CollectorKind};
     use crate::health::HealthState;
     use crate::otlp::{OtlpExporter, OtlpExporterConfig};
+    use crate::test_support::joined;
     use axum::routing::{get, post};
     use axum::Router;
     use flate2::read::GzDecoder;
@@ -1369,7 +1370,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         tx.send(true)?;
-        handle.await??;
+        joined(handle).await??;
 
         let first = shipped.lock().first().cloned().ok_or("no shipment")?;
         let engine = first.cost_engine.ok_or("engine info")?;
@@ -1667,7 +1668,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let _ = tx.send(true);
-        handle.await??;
+        joined(handle).await??;
 
         assert!(tokens.lock().iter().all(|t| t == "cost-token"));
         let payloads = shipped.lock();

@@ -1864,7 +1864,7 @@ mod tests {
     use crate::config::{AgentRuntimeConfig, CollectorKind};
     use crate::health::HealthState;
     use crate::otlp::{OtlpExporter, OtlpExporterConfig};
-    use crate::test_support::LogCapture;
+    use crate::test_support::{joined, LogCapture};
     use axum::body::Bytes;
     use axum::extract::State;
     use axum::http::HeaderMap;
@@ -2203,7 +2203,7 @@ mod tests {
         let handle = tokio::spawn(async move { collector.run(ctx, rx).await });
         wait_until(|| !state.lock().reports.is_empty()).await?;
         tx.send(true)?;
-        handle.await??;
+        joined(handle).await??;
 
         let seen = state.lock();
         assert_eq!(seen.verify_versions, vec![Some(agent_version.clone())]);

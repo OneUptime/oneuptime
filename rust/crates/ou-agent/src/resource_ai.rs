@@ -2779,7 +2779,7 @@ mod tests {
     use super::*;
     use crate::config::AgentRuntimeConfig;
     use crate::health::HealthState;
-    use crate::test_support::LogCapture;
+    use crate::test_support::{joined, LogCapture};
     use axum::body::Bytes;
     use axum::extract::State;
     use axum::http::HeaderMap as AxumHeaderMap;
@@ -3502,7 +3502,7 @@ mod tests {
         let handle = tokio::spawn(async move { collector.run(ctx, rx).await });
         tokio::time::sleep(Duration::from_millis(250)).await;
         let _ = tx.send(true);
-        handle.await??;
+        joined(handle).await??;
 
         // Data observability round (normal + api_missing)
         let client = ResourceAiIngestClient::new(&base, "test-key", http);
@@ -4656,7 +4656,7 @@ mod tests {
         })
         .await?;
         tx.send(true)?;
-        run.await??;
+        joined(run).await??;
 
         let text = logs.text()?;
         for expected in [
@@ -4696,7 +4696,7 @@ mod tests {
         ));
         wait_until(|| state.lock().heartbeat_agent_ids.len() >= 3).await?;
         tx.send(true)?;
-        run.await??;
+        joined(run).await??;
         assert_eq!(state.lock().other_requests, Vec::<String>::new());
         Ok(())
     }
@@ -4720,7 +4720,7 @@ mod tests {
         let run = tokio::spawn(run_resource_ai_loop("resource-ai", cfg, ctx, rx));
         wait_until(|| !pve_state.lock().otlp_metrics.is_empty()).await?;
         tx.send(true)?;
-        run.await??;
+        joined(run).await??;
         let seen = pve_state.lock();
         // Without PROXMOX_CLUSTER_NAME the gauges carry the resource identifier.
         let cluster = &seen.otlp_metrics[0]["resourceMetrics"][0]["resource"]["attributes"][0];
@@ -4760,7 +4760,7 @@ mod tests {
         let run = tokio::spawn(async move { HostAiCollector::new().run(ctx, rx).await });
         wait_until(|| !state.lock().heartbeat_agent_ids.is_empty()).await?;
         tx.send(true)?;
-        run.await??;
+        joined(run).await??;
         let seen = state.lock();
         assert_eq!(seen.register_bodies[0]["resourceType"], "Host");
         assert_eq!(seen.register_bodies[0]["resourceIdentifier"], "box-1");

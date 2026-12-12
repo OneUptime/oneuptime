@@ -1370,6 +1370,7 @@ mod tests {
     use crate::framework::build_http_client;
     use crate::health::HealthState;
     use crate::otlp::{OtlpExporter, OtlpExporterConfig};
+    use crate::test_support::joined;
     use axum::routing::post;
     use axum::Router;
     use ou_config::EnvSource;
@@ -1684,7 +1685,7 @@ mod tests {
         assert_eq!(err.to_string(), "expected JSON array from /containers/json");
 
         stop.send(true)?;
-        server.await??;
+        joined(server).await??;
         Ok(())
     }
 
@@ -2017,11 +2018,11 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let _ = tx.send(true);
-        h1.await??;
-        h2.await??;
+        joined(h1).await??;
+        joined(h2).await??;
         assert!(*otlp_hits.lock() >= 2);
         stop.send(true)?;
-        server.await??;
+        joined(server).await??;
         Ok(())
     }
 
@@ -2072,7 +2073,7 @@ mod tests {
         let h = tokio::spawn(async move { podman.run(ctx, rx).await });
         tokio::time::sleep(Duration::from_millis(50)).await;
         let _ = tx.send(true);
-        h.await??;
+        joined(h).await??;
 
         // Exercise CRI log partial joining + dangling flush, malformed json/cri lines,
         // and Swarm global / global-job / manager reachability branches

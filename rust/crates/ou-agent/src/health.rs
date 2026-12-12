@@ -393,6 +393,7 @@ pub async fn start_health_server(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::joined;
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
@@ -486,7 +487,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
 
         let _ = tx.send(true);
-        handle.await?;
+        joined(handle).await?;
         Ok(())
     }
 

@@ -584,7 +584,7 @@ impl OtlpExporter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{scripted_otlp, LogCapture};
+    use crate::test_support::{joined, scripted_otlp, LogCapture};
     use axum::body::Bytes;
     use axum::http::HeaderMap;
     use axum::routing::post;
@@ -991,12 +991,12 @@ mod tests {
             let exporter = exporter.clone();
             async move { exporter.drain_wal().await }
         });
-        held.notified().await;
+        tokio::time::timeout(Duration::from_secs(10), held.notified()).await?;
         let second = json!({"n": 2});
         let export = exporter.export_logs(&second, 1);
         tokio::time::timeout(Duration::from_secs(10), export).await??;
         release.notify_one();
-        replay.await??;
+        joined(replay).await??;
         assert_eq!(*accepted.lock(), [json!({"n": 2}), json!({"n": 1})]);
         assert_eq!(exporter.wal_buffered_bytes(), 0);
         Ok(())

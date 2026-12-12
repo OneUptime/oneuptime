@@ -173,6 +173,17 @@ pub(crate) mod test_support {
         Ok((format!("http://{addr}"), accepted))
     }
 
+    /// How long a test waits for a task it spawned to end.
+    const TASK_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Waits for `task` (a collector run, a fake server) to end, failing the test after
+    /// [`TASK_LIMIT`] instead of hanging it when the task never does.
+    pub(crate) async fn joined<T>(
+        task: tokio::task::JoinHandle<T>,
+    ) -> Result<T, Box<dyn std::error::Error>> {
+        Ok(tokio::time::timeout(TASK_LIMIT, task).await??)
+    }
+
     /// Writes an executable `/bin/sh` script at `path`.
     ///
     /// A child process writes it, so this process never holds it open for writing:

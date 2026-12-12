@@ -1139,7 +1139,7 @@ mod tests {
     use crate::framework::build_http_client;
     use crate::health::HealthState;
     use crate::otlp::{OtlpExporter, OtlpExporterConfig};
-    use crate::test_support::{scripted_otlp, LogCapture};
+    use crate::test_support::{joined, scripted_otlp, LogCapture};
     use axum::routing::{get, post};
     use axum::Router;
     use flate2::read::GzDecoder;
@@ -1853,7 +1853,7 @@ mod tests {
         let first = tokio::time::timeout(wait, auth_rx.recv()).await?;
         let second = tokio::time::timeout(wait, auth_rx.recv()).await?;
         tx.send(true)?;
-        handle.await??;
+        joined(handle).await??;
         assert_eq!(first.as_deref(), Some("Bearer tok-1"));
         assert_eq!(second.as_deref(), Some("Bearer tok-2"));
         Ok(())
@@ -2016,7 +2016,7 @@ mod tests {
         let seen = tokio::time::timeout(Duration::from_secs(10), api).await???;
         // The poll finishes before the collector looks at the shutdown signal again.
         tx.send(true)?;
-        handle.await??;
+        joined(handle).await??;
         Ok((seen, health.snapshot().last_export_error))
     }
 
@@ -2130,10 +2130,10 @@ mod tests {
         let (mut conn, _) =
             tokio::time::timeout(Duration::from_secs(5), listener.accept()).await??;
         let mut first_byte = [0u8; 1];
-        conn.read_exact(&mut first_byte).await?;
+        tokio::time::timeout(Duration::from_secs(5), conn.read_exact(&mut first_byte)).await??;
         drop(conn);
         tx.send(true)?;
-        handle.await??;
+        joined(handle).await??;
         // 0x16 opens a TLS handshake record: the in-cluster URL is https://127.0.0.1:<port>.
         assert_eq!(first_byte[0], 0x16);
         let error = health.snapshot().last_export_error.ok_or("poll error")?;
@@ -2373,7 +2373,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let _ = tx.send(true);
-        handle.await??;
+        joined(handle).await??;
 
         let sent = exported.lock();
         assert!(!sent.is_empty());

@@ -612,6 +612,7 @@ mod tests {
     use crate::framework::build_http_client;
     use crate::health::HealthState;
     use crate::otlp::{OtlpExporter, OtlpExporterConfig};
+    use crate::test_support::joined;
     use axum::routing::{get, post};
     use axum::Router;
     use ou_config::EnvSource;
@@ -950,7 +951,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let _ = tx.send(true);
-        h.await??;
+        joined(h).await??;
 
         let first = exported.lock().first().cloned().ok_or("no OTLP export")?;
         let serialized = serde_json::from_str::<Value>(&first)?.to_string();

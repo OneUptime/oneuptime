@@ -1299,7 +1299,7 @@ mod tests {
     use crate::config::{AgentRuntimeConfig, CollectorKind};
     use crate::health::HealthState;
     use crate::otlp::{OtlpExporter, OtlpExporterConfig};
-    use crate::test_support::write_script;
+    use crate::test_support::{joined, write_script};
     use axum::http::HeaderMap;
     use axum::routing::post;
     use axum::Router;
@@ -1627,7 +1627,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         tx.send(true)?;
-        run.await??;
+        joined(run).await??;
 
         let register = registered.lock().first().cloned().ok_or("register body")?;
         assert_eq!(
@@ -1706,7 +1706,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         tx.send(true)?;
-        run.await??;
+        joined(run).await??;
         let first = claimed.lock().first().cloned();
         Ok(first.ok_or("the collector never claimed a job")?)
     }
@@ -2063,7 +2063,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let _ = tx.send(true);
-        h.await??;
+        joined(h).await??;
 
         let ev = events.lock();
         assert!(ev.contains(&"register".to_string()));
