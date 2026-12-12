@@ -13,8 +13,8 @@
 
 use crate::components::{
     default_dns_lookup, ApprovalRecord, ApprovalStatus, ApprovalStore, BaseModelStore,
-    ChildWorkflowInvoker, ComponentRegistry, ComponentRunContext, InMemoryBaseModelStore,
-    IntegrationBackend, RecordingIntegrationBackend,
+    ChildWorkflowInvoker, ComponentDescriptor, ComponentRegistry, ComponentRunContext,
+    InMemoryBaseModelStore, IntegrationBackend, RecordingIntegrationBackend,
 };
 use crate::redaction::{
     cap_workflow_logs_text, get_secret_values_for_redaction, get_secret_workflow_variable_values,
@@ -27,7 +27,7 @@ use crate::template::{
 };
 use crate::types::{
     ExecuteWorkflowRequest, ResumeState, UnhandledStepFailure, WorkflowDefinition, WorkflowError,
-    WorkflowLogRecord, WorkflowRunAs, WorkflowRunAsAuthority, WorkflowStatus,
+    WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowRunAsAuthority, WorkflowStatus,
     WorkflowStepTraceEntry, WorkflowVariable, DEFAULT_SCRIPT_TIMEOUT_MS,
     DEFAULT_WORKFLOW_TIMEOUT_MS, MAX_WORKFLOW_CALL_DEPTH, WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
@@ -38,7 +38,7 @@ use ou_sandbox::{DnsLookup, HttpBridge, SandboxRunner};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Debug;
 use std::future::Future;
 use std::pin::Pin;
@@ -740,7 +740,28 @@ impl WorkflowEngine {
         };
         self.store.save_log(log_record.clone()).await?;
 
-        if let Some(resume) = effective_resume {
+        // Every step with its component (Node's `makeRunStack`): a step whose
+        // component is unknown stops the run before any step runs.
+        let steps: HashMap<&str, (&WorkflowNode, &ComponentDescriptor)> = workflow
+            .graph
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let desc = self.registry.get(&node.component_id)?;
+                Some((node.id.as_str(), (node, desc)))
+            })
+            .collect();
+        let unknown_step = workflow
+            .graph
+            .nodes
+            .iter()
+            .find(|node| !steps.contains_key(node.id.as_str()));
+        let mut final_status = WorkflowStatus::Success;
+
+        if let Some(node) = unknown_step {
+            raw_logs.push(format!("Metadata not found for {}", node.component_id));
+            final_status = WorkflowStatus::Error;
+        } else if let Some(resume) = effective_resume {
             pending_stack = resume.pending_stack;
             executed_components = resume.executed_components.into_iter().collect();
             for (node_id, rv) in resume.component_return_values {
@@ -781,7 +802,6 @@ impl WorkflowEngine {
             queue: Arc::clone(&self.queue),
         });
 
-        let mut final_status = WorkflowStatus::Success;
         let mut suspended = false;
 
         // Main FIFO BFS DAG loop
@@ -803,14 +823,8 @@ impl WorkflowEngine {
                 break;
             }
 
-            let Some(node) = workflow.graph.find_node(&node_id) else {
+            let Some(&(node, desc)) = steps.get(node_id.as_str()) else {
                 raw_logs.push(format!("Component with ID {node_id} not found."));
-                final_status = WorkflowStatus::Error;
-                break;
-            };
-
-            let Some(desc) = self.registry.get(&node.component_id) else {
-                raw_logs.push(unknown_component_message(&node.component_id));
                 final_status = WorkflowStatus::Error;
                 break;
             };

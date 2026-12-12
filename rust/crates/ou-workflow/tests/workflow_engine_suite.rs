@@ -228,11 +228,18 @@ impl ChildWorkflowInvoker for NoChildren {
 #[tokio::test]
 async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
     let trigger = || node("t", "manual", json!({}));
-    let (engine, _) = engine_with(vec![
+    let (engine, store) = engine_with(vec![
+        // Node reads every step's component before the run starts, so a
+        // step it does not know stops the run before any step runs, even
+        // one the run would never reach.
         workflow(
             "unknown",
-            vec![trigger(), node("x", "no-such-step", json!({}))],
-            vec![edge("t", "out", "x")],
+            vec![
+                trigger(),
+                node("l", "log", json!({ "text": "ran" })),
+                node("x", "no-such-step", json!({})),
+            ],
+            vec![edge("t", "out", "l")],
         ),
         workflow("missing", vec![trigger()], vec![edge("t", "out", "ghost")]),
         workflow(
@@ -257,11 +264,40 @@ async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
             log.logs.lines().last().map(str::to_string),
         ));
     }
+    let unknown = engine.execute(request("unknown")).await?;
+    assert_eq!(
+        (unknown.logs.as_str(), steps(&unknown).len()),
+        ("Metadata not found for no-such-step", 0)
+    );
+    // A run waking up finds it the same way, and does not go on.
+    let mut waiting = log_record("waiting", "unknown", WorkflowStatus::Waiting);
+    waiting.resume_data = serde_json::to_value(ResumeState {
+        pending_stack: VecDeque::from(["l".to_string()]),
+        ..ResumeState::default()
+    })
+    .ok();
+    store.save_log(waiting).await?;
+    let mut resume = request("unknown");
+    resume.workflow_log_id = Some("waiting".to_string());
+    let woken = engine.execute(resume).await?;
+    assert_eq!(
+        (
+            woken.workflow_status,
+            woken.logs.as_str(),
+            steps(&woken).len()
+        ),
+        (
+            WorkflowStatus::Error,
+            "Metadata not found for no-such-step",
+            0
+        )
+    );
+    assert!(woken.resume_data.is_none() && woken.completed_at.is_some());
     let line = |text: &str| (WorkflowStatus::Error, Some(text.to_string()));
     assert_eq!(
         ended,
         [
-            line("Component no-such-step not found"),
+            line("Metadata not found for no-such-step"),
             line("Component with ID ghost not found."),
             line("Cyclic Workflow Detected. Cannot execute a when it has already been executed."),
         ]
