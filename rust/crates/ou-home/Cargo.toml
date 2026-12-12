@@ -23,6 +23,7 @@ ou-runtime.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 pulldown-cmark.workspace = true
+regex-automata.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

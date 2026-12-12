@@ -4,7 +4,12 @@
 use chrono::{Datelike, Utc};
 use minijinja::{AutoEscape, Environment, Error as JinjaError, ErrorKind, Output, State, Value};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use regex_automata::meta::Regex;
+use regex_automata::util::captures::Captures;
+use regex_automata::util::syntax;
+use regex_automata::Span;
 use serde_json::Value as JsonValue;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -341,21 +346,8 @@ fn register_helpers(
 
     env.add_function(
         "js_replace",
-        |s: Value, pattern: String, replacement: String| -> String {
-            let text = value_to_js_string(&s);
-            // `/body/flags` is a regex literal; anything else is replaced literally (first match).
-            if pattern.len() > 2 {
-                if let Some((body, flags)) = pattern
-                    .strip_prefix('/')
-                    .and_then(|rest| rest.rsplit_once('/'))
-                {
-                    if flags.contains('g') {
-                        return text.replace(body, &replacement);
-                    }
-                    return text.replacen(body, &replacement, 1);
-                }
-            }
-            text.replacen(&pattern, &replacement, 1)
+        |s: Value, pattern: String, replacement: String| -> Result<String, JinjaError> {
+            js_replace(&value_to_js_string(&s), &pattern, &replacement)
         },
     );
 
@@ -436,26 +428,13 @@ fn register_helpers(
         Value::from_object(map)
     });
 
-    env.add_function("js_regex_test", |pattern: String, target: Value| -> bool {
-        let text = value_to_js_string(&target);
-        if pattern.contains("<h2") {
-            let lower = text.to_ascii_lowercase();
-            return lower.contains("<h2>")
-                || lower.contains("<h2 ")
-                || lower.contains("<h2\t")
-                || lower.contains("<h2\n");
-        }
-        let body = pattern
-            .strip_prefix('/')
-            .and_then(|s| s.rsplit_once('/').map(|(b, _)| b))
-            .unwrap_or(&pattern);
-        if pattern.ends_with("/i") {
-            text.to_ascii_lowercase()
-                .contains(&body.to_ascii_lowercase())
-        } else {
-            text.contains(body)
-        }
-    });
+    env.add_function(
+        "js_regex_test",
+        |pattern: String, target: Value| -> Result<bool, JinjaError> {
+            let text = value_to_js_string(&target);
+            Ok(JsPattern::parse(&pattern)?.regex.is_match(text.as_str()))
+        },
+    );
 
     env.add_function("js_max", |a: Value, b: Value| -> Value {
         let ai = a.as_i64().unwrap_or(0);
@@ -648,6 +627,132 @@ fn register_helpers(
     });
 }
 
+/// A pattern argument as the EJS converter writes it: a JavaScript regex literal becomes the
+/// string `/body/flags`; any other string is matched as written.
+///
+/// The body runs on the `regex` dialect, which reads every pattern the templates use as
+/// JavaScript does. It differs on `\<` and `\>` (word boundaries here, plain `<` and `>` in
+/// JavaScript) and on `\d`, `\w` and `\b`, which here also count non-ASCII digits and letters.
+struct JsPattern {
+    regex: Regex,
+    /// The `g` flag: every match is replaced, not only the first.
+    global: bool,
+}
+
+impl JsPattern {
+    fn parse(pattern: &str) -> Result<Self, JinjaError> {
+        let (body, flags) = match regex_literal(pattern) {
+            Some((body, flags)) => (Cow::Borrowed(body), flags),
+            None => (Cow::Owned(escape_regex(pattern)), ""),
+        };
+        if flags.contains('y') {
+            let message = format!("{pattern}: the sticky flag is not supported");
+            return Err(JinjaError::new(ErrorKind::InvalidOperation, message));
+        }
+        // As in JavaScript, `.` matches neither `\r` nor `\n`, and `m` makes `^` and `$` match at both.
+        let syntax = syntax::Config::new()
+            .case_insensitive(flags.contains('i'))
+            .multi_line(flags.contains('m'))
+            .dot_matches_new_line(flags.contains('s'))
+            .crlf(true);
+        let regex = Regex::builder()
+            .syntax(syntax)
+            .build(&body)
+            .map_err(|err| {
+                JinjaError::new(ErrorKind::InvalidOperation, format!("{pattern}: {err}"))
+            })?;
+        Ok(Self {
+            regex,
+            global: flags.contains('g'),
+        })
+    }
+}
+
+/// Splits `/body/flags` into its body and flags; `None` for a string that is not a regex literal.
+fn regex_literal(pattern: &str) -> Option<(&str, &str)> {
+    let (body, flags) = pattern.strip_prefix('/')?.rsplit_once('/')?;
+    let flags_only = flags.chars().all(|flag| "dgimsuvy".contains(flag));
+    (!body.is_empty() && flags_only).then_some((body, flags))
+}
+
+/// Escapes the characters a regex reads as syntax, so the pattern matches the text as written.
+fn escape_regex(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(ch) {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+/// `String.prototype.replace`: the first match, or every match under the `g` flag, replaced by
+/// `template` with its `$` patterns expanded.
+fn js_replace(text: &str, pattern: &str, template: &str) -> Result<String, JinjaError> {
+    let pattern = JsPattern::parse(pattern)?;
+    let limit = if pattern.global { usize::MAX } else { 1 };
+    let matches = pattern
+        .regex
+        .captures_iter(text)
+        .filter_map(|caps| Some((caps.get_group(0)?, caps)));
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (found, caps) in matches.take(limit) {
+        out.push_str(&text[copied..found.start]);
+        push_substitution(&mut out, template, text, found, &caps);
+        copied = found.end;
+    }
+    out.push_str(&text[copied..]);
+    Ok(out)
+}
+
+/// Appends `template` with JavaScript's replacement patterns expanded (`GetSubstitution`):
+/// `$$`, `$&`, `` $` ``, `$'`, `$1` to `$99` and, when the regex names a group, `$<name>`.
+fn push_substitution(out: &mut String, template: &str, text: &str, found: Span, caps: &Captures) {
+    let groups = caps.group_len().saturating_sub(1);
+    let named = caps
+        .group_info()
+        .all_names()
+        .any(|(_, _, name)| name.is_some());
+    let group = |index: usize| caps.get_group(index).map_or("", |span| &text[span]);
+    let mut rest = template;
+    while let Some(dollar) = rest.find('$') {
+        out.push_str(&rest[..dollar]);
+        let after = &rest[dollar + 1..];
+        let (expanded, used) = match after.as_bytes().first() {
+            Some(b'$') => ("$", 1),
+            Some(b'&') => (&text[found], 1),
+            Some(b'`') => (&text[..found.start], 1),
+            Some(b'\'') => (&text[found.end..], 1),
+            Some(b'0'..=b'9') => {
+                // Two digits name a group when there are that many; otherwise the first digit alone.
+                let in_range =
+                    |digits: &str| digits.parse().ok().filter(|n| (1..=groups).contains(n));
+                match (after.get(..2).and_then(in_range), in_range(&after[..1])) {
+                    (Some(index), _) => (group(index), 2),
+                    (None, Some(index)) => (group(index), 1),
+                    (None, None) => ("$", 0),
+                }
+            }
+            Some(b'<') if named => match after.find('>') {
+                Some(close) => {
+                    let name = &after[1..close];
+                    (
+                        caps.get_group_by_name(name).map_or("", |span| &text[span]),
+                        close + 1,
+                    )
+                }
+                None => ("$", 0),
+            },
+            _ => ("$", 0),
+        };
+        out.push_str(expanded);
+        rest = &after[used..];
+    }
+    out.push_str(rest);
+}
+
 fn value_to_js_string(v: &Value) -> String {
     if v.is_undefined() || v.is_none() {
         String::new()
@@ -809,15 +914,129 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// Runs `js_replace` over `(text, pattern, replacement, what Node prints)` rows.
+    fn assert_replacements(rows: &[(&str, &str, &str, &str)]) -> Result<(), JinjaError> {
+        for (text, pattern, replacement, node) in rows {
+            let replaced = js_replace(text, pattern, replacement)?;
+            assert_eq!(
+                &replaced, node,
+                "{text:?}.replace({pattern}, {replacement:?})"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
-    fn js_replace_treats_only_slash_delimited_patterns_as_regex(
+    fn js_replace_runs_regex_literals_as_javascript_does() -> Result<(), JinjaError> {
+        // Expected values are what Node prints for the same `.replace` calls.
+        assert_replacements(&[
+            ("a.a", "/./g", "-", "---"),
+            ("https://example.com/", r"/\/$/", "", "https://example.com"),
+            (
+                "https://example.com//",
+                r"/\/$/",
+                "",
+                "https://example.com/",
+            ),
+            ("data & analytics", "/[^a-z0-9]+/g", "-", "data-analytics"),
+            ("caf\u{e9} \u{1f600} ok", "/[^a-z0-9]+/g", "-", "caf-ok"),
+            ("How we \"fixed\" it", r#"/\"/g"#, "", "How we fixed it"),
+            (
+                r#"{"a":"</script><b>"}"#,
+                "/</g",
+                r"\u003c",
+                r#"{"a":"\u003c/script>\u003cb>"}"#,
+            ),
+            ("a-b-a", "/a/", "x", "x-b-a"),
+            ("A-b-a", "/a/gi", "x", "x-b-x"),
+            ("abc", "/x*/g", "-", "-a-b-c-"),
+            ("line1\nline2", "/^l/gm", "L", "Line1\nLine2"),
+            ("a\rb", "/^b/m", "B", "a\rB"),
+            ("a\r\nb", "/^b/m", "B", "a\r\nB"),
+            ("a\nb", "/a.b/s", "X", "X"),
+            ("a\rb", "/a.b/", "X", "a\rb"),
+        ])
+    }
+
+    #[test]
+    fn js_replace_expands_javascript_replacement_patterns() -> Result<(), JinjaError> {
+        assert_replacements(&[
+            ("John Smith", r"/(\w+)\s(\w+)/", "$2, $1", "Smith, John"),
+            ("abc", "/b/", "[$&|$`|$'|$$]", "a[b|a|c|$]c"),
+            ("abc", "/(?<x>b)/", "<$<x>>", "a<b>c"),
+            ("Ab", "/(?<first>a)(b)/i", "$2$<first>", "bA"),
+            // `$2` names no group, `$10` is group 1 then `0`, `$01` is group 1; `$0` is text.
+            ("abc", "/(b)/", "$2|$10|$01|$0|$", "a$2|b0|b|$0|$c"),
+            ("abc", "/(?<x>b)/", "$<y>|$<x", "a|$<xc"),
+            ("abc", "/(b)/", "$<x>", "a$<x>c"),
+            ("abc", "/(x)?b/", "[$1]", "a[]c"),
+            // A string pattern has no groups: only `$$`, `$&`, `` $` `` and `$'` expand.
+            ("abc", "b", "$1$&$<x>", "a$1b$<x>c"),
+        ])
+    }
+
+    #[test]
+    fn js_replace_matches_any_other_pattern_once_as_written() -> Result<(), JinjaError> {
+        assert_replacements(&[
+            // `b` is not a regex flag, `/bb` has no closing slash and `//` has no body.
+            ("x/a/by", "/a/b", "Q", "xQy"),
+            ("a/bb-a/bb", "/bb", "X", "aX-a/bb"),
+            ("xx", "//", "y", "xx"),
+            ("a.b.c", ".", "!", "a!b.c"),
+            (
+                "1+1 (ok) [x] {y} ^$ #&-~ \\ z",
+                r"(ok) [x] {y} ^$ #&-~ \",
+                "Q",
+                "1+1 Q z",
+            ),
+            ("abc", "", "-", "-abc"),
+        ])
+    }
+
+    #[test]
+    fn js_replace_refuses_regexes_it_cannot_run_as_javascript_would() {
+        let unterminated = js_replace("abc", "/(/g", "-").map_err(|err| err.to_string());
+        assert!(matches!(&unterminated, Err(message) if message.contains("/(/g: ")));
+        let sticky = js_replace("abc", "/a/y", "-").map_err(|err| err.to_string());
+        assert!(
+            matches!(&sticky, Err(message) if message.contains("/a/y: the sticky flag is not supported"))
+        );
+    }
+
+    #[test]
+    fn templates_strip_quotes_trailing_slashes_and_build_slugs_as_node_does(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // The template call sites, each with the string the converter wrote for the regex.
+        let out = render_source(
+            r#"{{ js_replace(title, "/\\\"/g", "") }}|{{ js_replace(homeUrl, "/\\/$/", "") }}|{{ js_replace((category | lower), "/[^a-z0-9]+/g", "-") }}"#,
+            &serde_json::json!({
+                "title": "Why \"five nines\" is a lie",
+                "homeUrl": "https://example.com/",
+                "category": "Data & Analytics",
+            }),
+        )?;
+        assert_eq!(
+            out,
+            "Why five nines is a lie|https://example.com|data-analytics"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn js_regex_test_runs_regex_literals_as_javascript_does(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let out = render_source(
-            "{{ js_replace('a/bb-a/bb', '/bb', 'X') }}|{{ js_replace('xx', '//', 'y') }}|{{ js_replace('a.a', '/./g', '-') }}",
-            &serde_json::json!({}),
+            r#"{{ js_regex_test("/<h2[\\s>]/i", a) }}|{{ js_regex_test("/<h2[\\s>]/i", b) }}|{{ js_regex_test("/<h2[\\s>]/i", c) }}|{{ js_regex_test("/<h2[\\s>]/i", d) }}|{{ js_regex_test("a.c", "abc") }}|{{ js_regex_test("a.c", "xa.cx") }}"#,
+            &serde_json::json!({
+                "a": "<H2\r\nclass=\"x\">",
+                "b": "<h2x>",
+                "c": "<h2\u{c}>",
+                "d": "<h2\u{a0}>",
+            }),
         )?;
-        // `/bb` has no closing slash: replaced literally once. `//` is too short to be a regex.
-        assert_eq!(out, "aX-a/bb|xx|a-a");
+        assert_eq!(out, "True|False|True|True|False|True");
+        let broken = render_source("{{ js_regex_test('/[/', 'x') }}", &serde_json::json!({}));
+        assert!(broken.is_err());
         Ok(())
     }
 
@@ -992,7 +1211,7 @@ pub(crate) mod tests {
         );
         assert!(bad_compile.is_err());
         assert!(out.contains("add=4.0|a1|5|x;"));
-        assert!(out.contains("rep=x-b-x|x-b-a|a-b-a|z-b-a"));
+        assert!(out.contains("rep=x-b-x|x-b-a|x-b-a|z-b-a"));
         assert!(out.contains("ty=undefined|object|string|number|boolean|object"));
         assert!(out.contains("sum=10"));
         assert!(out.contains("ln=A|A, B and C"));
