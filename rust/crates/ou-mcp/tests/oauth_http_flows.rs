@@ -1991,3 +1991,78 @@ async fn the_token_endpoint_keeps_a_documents_own_failure() -> TestResult {
     );
     Ok(())
 }
+
+fn authorize_params(
+    client_id: &str,
+    redirect_uri: &str,
+    resource: Option<&str>,
+) -> AuthorizeParams {
+    AuthorizeParams {
+        response_type: "code".to_string(),
+        client_id: client_id.to_string(),
+        redirect_uri: redirect_uri.to_string(),
+        code_challenge: Pkce::compute_challenge(&"v".repeat(50)),
+        code_challenge_method: "S256".to_string(),
+        scope: Some("mcp:read".to_string()),
+        state: None,
+        resource: resource.map(str::to_string),
+    }
+}
+
+#[tokio::test]
+async fn the_resource_indicator_is_compared_as_a_url() -> TestResult {
+    let h = harness();
+    let client = register_public(&h.app).await?;
+    let authorize = |resource: &str| {
+        let oauth = Arc::clone(&h.state.oauth);
+        let params = authorize_params(&client, REDIRECT_URI, Some(resource));
+        async move { oauth.start_authorization(params, Utc::now()).await }
+    };
+    // Spellings of this server that point where it points (McpOAuthConfig.isThisResource).
+    for same in [
+        "https://mcp.oneuptime.test/mcp",
+        "https://mcp.oneuptime.test/mcp/",
+        "HTTPS://MCP.OneUptime.Test:443/mcp",
+    ] {
+        assert!(authorize(same).await.is_ok(), "{same}");
+    }
+    // Anywhere else, or anything a resource identifier may not carry.
+    for other in [
+        "https://mcp.oneuptime.test/mcp?tenant=1",
+        "https://mcp.oneuptime.test/mcp?",
+        "https://mcp.oneuptime.test/mcp#",
+        "https://user:pw@mcp.oneuptime.test/mcp",
+        "https://mcp.oneuptime.test/mcp/v2",
+        "https://mcp.oneuptime.test/MCP",
+        "https://mcp.oneuptime.test:8443/mcp",
+        "http://mcp.oneuptime.test/mcp",
+        "https://evil.example/mcp",
+        "mcp",
+    ] {
+        let err = authorize(other).await.err().ok_or(other)?;
+        assert_eq!(
+            (err.code, err.description.as_str()),
+            (
+                "invalid_target",
+                "The resource must be https://mcp.oneuptime.test/mcp."
+            ),
+            "{other}"
+        );
+    }
+
+    // The token endpoint reads it the same way.
+    let (code, verifier) = issue_code(&h, &client, "mcp:read").await?;
+    let (status, body) = token(
+        &h.app,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("client_id", &client),
+            ("resource", "https://MCP.oneuptime.test/mcp/"),
+        ],
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
+}

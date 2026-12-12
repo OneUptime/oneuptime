@@ -148,6 +148,29 @@ impl McpOAuthConfig {
         self.issuer()
     }
 
+    /// Whether a `resource` value names this MCP server (`McpOAuthConfig.isThisResource`).
+    ///
+    /// Compared as URLs, so what does not change where a URL points is tolerated: letter case
+    /// in the scheme and host, a default port spelled out, a trailing slash. Another host,
+    /// scheme, port or path is a token meant for somewhere else, and a query, a fragment or
+    /// credentials - none of which a resource identifier may carry (RFC 8707 section 2) - are
+    /// refused, checked on the raw string since the parser drops an empty `?` or `#`.
+    pub fn is_this_resource(&self, value: &str) -> bool {
+        if value.contains('?') || value.contains('#') {
+            return false;
+        }
+        let (Ok(candidate), Ok(expected)) = (Url::parse(value), Url::parse(&self.resource()))
+        else {
+            return false;
+        };
+        let without_trailing_slash =
+            |path: &str| path.strip_suffix('/').unwrap_or(path).to_string();
+        candidate.username().is_empty()
+            && candidate.password().is_none()
+            && candidate.origin() == expected.origin()
+            && without_trailing_slash(candidate.path()) == without_trailing_slash(expected.path())
+    }
+
     /// Canonical protected resource metadata URL referenced in `WWW-Authenticate`.
     pub fn protected_resource_metadata_url(&self) -> String {
         format!("{}{PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX}", self.issuer())
@@ -1913,13 +1936,9 @@ impl McpOAuthServer {
         }
 
         let canonical_resource = self.config.resource();
-        if let Some(ref res) = params.resource {
-            if res.trim() != canonical_resource {
-                return Err(OAuthError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_target",
-                    "resource parameter does not match this MCP server",
-                ));
+        if let Some(resource) = params.resource.as_deref() {
+            if !self.config.is_this_resource(resource) {
+                return Err(invalid_target(&canonical_resource));
             }
         }
 
@@ -2146,12 +2165,8 @@ impl McpOAuthServer {
         };
         // RFC 8707: a client may repeat the resource it wants the token for; it must be this one.
         if let Some(resource) = present(params.resource.as_deref()) {
-            if resource.trim() != self.config.resource() {
-                return Err(OAuthError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_target",
-                    format!("The resource must be {}.", self.config.resource()),
-                ));
+            if !self.config.is_this_resource(resource) {
+                return Err(invalid_target(&self.config.resource()));
             }
         }
         let client = self
@@ -2423,7 +2438,7 @@ impl McpOAuthServer {
                     "The access token is invalid, expired or has been revoked.",
                 ));
             };
-            if grant.revoked || grant.resource != self.config.resource() {
+            if grant.revoked || !self.config.is_this_resource(&grant.resource) {
                 return Err(BearerChallenge::unauthorized(
                     &self.config,
                     "The access token is invalid, expired or has been revoked.",
@@ -2713,6 +2728,14 @@ fn present(value: Option<&str>) -> Option<&str> {
 
 fn invalid_request(description: impl Into<String>) -> OAuthError {
     OAuthError::new(StatusCode::BAD_REQUEST, "invalid_request", description)
+}
+
+fn invalid_target(resource: &str) -> OAuthError {
+    OAuthError::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_target",
+        format!("The resource must be {resource}."),
+    )
 }
 
 fn invalid_grant(description: &str) -> OAuthError {
