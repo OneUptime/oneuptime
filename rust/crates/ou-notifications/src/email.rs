@@ -494,8 +494,11 @@ pub trait MailTransport: Send + Sync + std::fmt::Debug {
 }
 
 /// Prepares HTML/CID attachments within `MAX_EMAIL_BYTES`, sends through `transport`,
-/// and if the provider refuses inline images (`refused_inline_images == true`),
-/// strips all inline images (`EmailInlineImages::leave_out`) and retries ONCE.
+/// and if the provider refuses the inline images the email carried
+/// (`refused_inline_images == true`), strips them all (`EmailInlineImages::leave_out`)
+/// and retries ONCE. An email that carried no inline images is not sent again:
+/// leaving out images it never had would not change the answer (Node's
+/// `MailService.sendEvenWithoutImages`).
 pub async fn send_even_without_images(
     transport: &dyn MailTransport,
     raw_message: &EmailMessage,
@@ -517,19 +520,10 @@ pub async fn send_even_without_images(
             sent_without_images: false,
             warning: None,
         }),
-        Err(err) if err.refused_inline_images() => {
+        Err(err) if err.refused_inline_images() && !first.inline_images.is_empty() => {
             let reason = err.to_string();
-            let mut stripped_html = EmailInlineImages::leave_out(&raw_message.html);
-            let logo_uri = EmailLogo::data_url();
-            if !logo_uri.is_empty() && stripped_html.contains(logo_uri) {
-                stripped_html = EmailInlineImages::replace_image_sources(&stripped_html, |src| {
-                    if src == logo_uri {
-                        Some(String::new())
-                    } else {
-                        None
-                    }
-                });
-            }
+            // Every inline `data:` image, the logo included, becomes a short note.
+            let stripped_html = EmailInlineImages::leave_out(&raw_message.html);
             let plain = EmailPlainText::from_html(&stripped_html, None);
             let mut retry_msg = raw_message.clone();
             retry_msg.html = stripped_html;
