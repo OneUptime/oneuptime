@@ -793,9 +793,7 @@ impl Parser {
 
     fn parse_primary(&mut self) -> Result<Expr, SandboxError> {
         match self.bump() {
-            Token::Number(n) => Ok(Expr::Lit(
-                serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number),
-            )),
+            Token::Number(n) => Ok(Expr::Lit(js_number(n))),
             Token::Str(s) => Ok(Expr::Lit(Value::String(s))),
             Token::Ident(id) => match id.as_str() {
                 "true" => Ok(Expr::Lit(Value::Bool(true))),
@@ -1015,7 +1013,7 @@ impl EvalContext {
                         UnaryOp::Not => Ok(Value::Bool(!is_truthy(&v))),
                         UnaryOp::Neg => {
                             let n = v.as_f64().unwrap_or(0.0);
-                            Ok(serde_json::Number::from_f64(-n).map_or(Value::Null, Value::Number))
+                            Ok(js_number(-n))
                         }
                     }
                 }
@@ -1100,7 +1098,7 @@ impl EvalContext {
                         Some(Value::Bool(false)) => 0.0,
                         _ => 0.0,
                     };
-                    Ok(serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number))
+                    Ok(js_number(n))
                 }
                 "String" => Ok(Value::String(
                     args.first().map(format_js_value).unwrap_or_default(),
@@ -1221,9 +1219,7 @@ impl EvalContext {
                             "round" => n.round(),
                             _ => n.abs(),
                         };
-                        return Ok(
-                            serde_json::Number::from_f64(res).map_or(Value::Null, Value::Number)
-                        );
+                        return Ok(js_number(res));
                     }
                     _ => {}
                 }
@@ -1324,15 +1320,15 @@ fn eval_binary(
                 return Ok(Value::String(s));
             }
             let n = lhs.as_f64().unwrap_or(0.0) + rhs.as_f64().unwrap_or(0.0);
-            Ok(serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number))
+            Ok(js_number(n))
         }
         BinOp::Sub => {
             let n = lhs.as_f64().unwrap_or(0.0) - rhs.as_f64().unwrap_or(0.0);
-            Ok(serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number))
+            Ok(js_number(n))
         }
         BinOp::Mul => {
             let n = lhs.as_f64().unwrap_or(0.0) * rhs.as_f64().unwrap_or(0.0);
-            Ok(serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number))
+            Ok(js_number(n))
         }
         BinOp::Div => {
             let d = rhs.as_f64().unwrap_or(0.0);
@@ -1340,7 +1336,7 @@ fn eval_binary(
                 return Err(SandboxError::Runtime("division by zero".into()));
             }
             let n = lhs.as_f64().unwrap_or(0.0) / d;
-            Ok(serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number))
+            Ok(js_number(n))
         }
         BinOp::Rem => {
             let d = rhs.as_f64().unwrap_or(0.0);
@@ -1348,7 +1344,7 @@ fn eval_binary(
                 return Err(SandboxError::Runtime("modulo by zero".into()));
             }
             let n = lhs.as_f64().unwrap_or(0.0) % d;
-            Ok(serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number))
+            Ok(js_number(n))
         }
         BinOp::Eq => Ok(Value::Bool(values_equal(&lhs, &rhs))),
         BinOp::Neq => Ok(Value::Bool(!values_equal(&lhs, &rhs))),
@@ -1364,6 +1360,19 @@ fn eval_binary(
         BinOp::Gte => Ok(Value::Bool(
             lhs.as_f64().unwrap_or(0.0) >= rhs.as_f64().unwrap_or(0.0),
         )),
+    }
+}
+
+/// A script number as a JSON value. JavaScript has one number type, so a whole number is
+/// kept as an integer: serde_json writes a float as `5.0`, where `JSON.stringify`, a request
+/// body and the script's result have `5`. NaN and the infinities have no JSON form and are
+/// null, as `JSON.stringify` writes them.
+fn js_number(n: f64) -> Value {
+    // Whole numbers this far from zero convert to i64 exactly.
+    if n.fract() == 0.0 && n.abs() < 9.0e18 {
+        Value::from(n as i64)
+    } else {
+        serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number)
     }
 }
 
@@ -1542,6 +1551,8 @@ mod tests {
     use crate::test_support::serve;
     use axum::{routing::get, Json, Router};
     use ou_http_kit::AllowlistEntry;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
 
     async fn run(script: &str) -> CustomCodeMonitorResponse {
         execute_custom_code(&CustomCodeOptions {
@@ -1597,6 +1608,42 @@ mod tests {
         for (literal, expected) in cases {
             assert_eq!(js_number_to_string(literal.parse()?), expected, "{literal}");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn whole_numbers_leave_the_script_without_a_decimal_point(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let seen = bodies.clone();
+        let app = Router::new().route(
+            "/echo",
+            axum::routing::post(move |body: String| async move {
+                seen.lock().await.push(body);
+                Json(json!({}))
+            }),
+        );
+        let addr = serve(app).await?;
+        let script = format!(
+            r#"
+            const values = {{ a: 5, b: 2 + 3, c: 5 / 2, d: 0 * -1, e: Math.floor(4.7), f: -7 }};
+            await axios.post("http://{addr}/echo", values);
+            console.log(JSON.stringify(values));
+            return values;
+            "#
+        );
+        let res = execute_custom_code(&CustomCodeOptions {
+            script,
+            ssrf_policy: crate::test_support::loopback_ssrf_policy(),
+            ..CustomCodeOptions::default()
+        })
+        .await;
+        assert_eq!(res.script_error, None);
+        // What JSON.stringify writes for the same object in Node.
+        let node = r#"{"a":5,"b":5,"c":2.5,"d":0,"e":4,"f":-7}"#;
+        assert_eq!(res.log_messages, [node]);
+        assert_eq!(*bodies.lock().await, [node]);
+        assert_eq!(serde_json::to_string(&res.result)?, node);
         Ok(())
     }
 
@@ -1728,7 +1775,7 @@ mod tests {
         assert!(helpers_res.script_error.is_none());
         let h = helpers_res.result.ok_or("missing result")?;
         assert_eq!(h["caught"], json!("BOOM"));
-        assert_eq!(h["n"], json!(10.0));
+        assert_eq!(h["n"], json!(10));
         assert_eq!(h["has"], json!(true));
 
         // Comprehensive operators, control flow, string/Math/axios/fetch/syntax/runtime errors
@@ -1904,7 +1951,7 @@ mod tests {
         assert_eq!(only_semicolons.script_error, None);
         assert_eq!(only_semicolons.result, Some(Value::Null));
         let empty_block = run("if (true) { ; } return 1;").await;
-        assert_eq!(empty_block.result, Some(json!(1.0)));
+        assert_eq!(empty_block.result, Some(json!(1)));
     }
 
     #[tokio::test]
@@ -1933,7 +1980,7 @@ mod tests {
         let object = run("throw { code: 7 };").await;
         assert_eq!(
             object.script_error.as_deref(),
-            Some(r#"script threw: {"code":7.0}"#)
+            Some(r#"script threw: {"code":7}"#)
         );
         let number = run("throw 42;").await;
         assert_eq!(number.script_error.as_deref(), Some("script threw: 42"));
@@ -1944,7 +1991,7 @@ mod tests {
         let res = run("let i = 0; while (i < 3) { i = i + 1; } let r = 0; \
              try { r = i; } catch (e) { r = -1; } return r;")
         .await;
-        assert_eq!(res.result, Some(json!(3.0)));
+        assert_eq!(res.result, Some(json!(3)));
         let early = run(r#"try { return "early"; } catch (e) { return "caught"; }"#).await;
         assert_eq!(early.result, Some(json!("early")));
     }
@@ -1962,7 +2009,7 @@ mod tests {
              if (i < 250) { oneuptime.captureMetric('m', i); } i = i + 1; } return i;")
         .await;
         assert_eq!(res.script_error, None);
-        assert_eq!(res.result, Some(json!(600.0)));
+        assert_eq!(res.result, Some(json!(600)));
         assert_eq!(res.log_messages.len(), DEFAULT_MAX_LOG_MESSAGES);
         assert_eq!(res.log_messages.last().map(String::as_str), Some("499"));
         assert_eq!(res.captured_metrics.last().map(|m| m.value), Some(199.0));

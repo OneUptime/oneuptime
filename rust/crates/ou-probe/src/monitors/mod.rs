@@ -1616,7 +1616,7 @@ mod tests {
         let cc = ok
             .custom_code_monitor_response
             .ok_or("missing custom code response")?;
-        assert_eq!(cc.result, Some(json!({ "v": 42.0 })));
+        assert_eq!(cc.result, Some(json!({ "v": 42 })));
         assert_eq!(cc.log_messages, vec!["hi".to_string()]);
 
         let failed = run_step(
