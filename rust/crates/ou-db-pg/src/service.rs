@@ -153,12 +153,13 @@ pub struct Slug;
 
 impl Slug {
     /// `Slug.getSlug(name, maxLength)`: the name as `slugify` writes it, cut to `maxLength -
-    /// 11`, with `-` and 10 random digits after it, in lower case.
+    /// 11`, with `-` and 10 random digits after it, in lower case. Each digit is 1 to 9, as
+    /// `Faker.getRandomNumbers` picks them.
     pub fn get_slug(name: &str, max_len: Option<usize>) -> String {
         let mut rng = rand::thread_rng();
         let mut digits = String::with_capacity(10);
         for _ in 0..10 {
-            let d = rng.gen_range(0..10u8);
+            let d = rng.gen_range(1..10u8);
             digits.push(char::from(b'0' + d));
         }
         Self::get_slug_with_digits(name, max_len, &digits)
@@ -4583,6 +4584,19 @@ mod tests {
             Some("Second")
         );
         assert_eq!(table_name_from_detail("in table \"unclosed"), None);
+    }
+
+    /// Node's `Faker.getRandomNumbers(10)` picks each of a slug's digits from 1 to 9.
+    #[test]
+    fn a_slugs_digits_are_one_to_nine_as_nodes_are() -> Result<(), Box<dyn std::error::Error>> {
+        for _ in 0..100 {
+            let slug = Slug::get_slug("a", None);
+            let digits = slug.strip_prefix("a-").ok_or("no name")?;
+            let one_to_nine =
+                digits.len() == 10 && digits.chars().all(|c| ('1'..='9').contains(&c));
+            assert!(one_to_nine, "{slug}");
+        }
+        Ok(())
     }
 
     /// The vectors of Node's `Slug.getSlug` (slugify 1.6.6), with its digits given.
