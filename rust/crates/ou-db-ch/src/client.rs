@@ -48,6 +48,9 @@ pub enum ClickHouseError {
     /// Invalid query filter, operator, column, or parameter (HTTP 400).
     #[error("ClickHouse bad query: {0}")]
     BadQuery(String),
+    /// The ClickHouse schema cannot be brought to this release's.
+    #[error("ClickHouse schema: {0}")]
+    Schema(String),
 }
 
 impl ClickHouseError {
@@ -219,11 +222,22 @@ impl ClickHouseClient {
 
     /// Executes a raw DDL/DML statement against ClickHouse.
     pub async fn execute(&self, sql: &str) -> Result<String, ClickHouseError> {
+        self.post(
+            format!("{}/?database={}", self.config.url, self.config.database),
+            sql,
+        )
+        .await
+    }
+
+    /// Executes a statement outside the configured database: one that names
+    /// its database itself, or creates it.
+    pub async fn execute_on_server(&self, sql: &str) -> Result<String, ClickHouseError> {
+        self.post(format!("{}/", self.config.url), sql).await
+    }
+
+    async fn post(&self, url: String, sql: &str) -> Result<String, ClickHouseError> {
         let resp = self
-            .apply_auth(self.http.post(format!(
-                "{}/?database={}",
-                self.config.url, self.config.database
-            )))
+            .apply_auth(self.http.post(url))
             .body(sql.to_string())
             .send()
             .await?;

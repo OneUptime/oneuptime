@@ -1,0 +1,64 @@
+//! ClickHouse databases for tests, this crate's and those of the crates
+//! above it (enable the `testing` feature in `[dev-dependencies]`).
+//!
+//! `fresh_clickhouse` hands a test a database of its own on the cluster of
+//! `OU_TEST_CLICKHOUSE_URL`'s server, holding the baseline, as `oneuptime
+//! migrate` leaves a new installation's. It is dropped with the fixture.
+//! Without the variable the helper returns `None` and the test skips, unless
+//! `OU_TEST_REQUIRE_SERVICES=1`.
+
+use crate::schema::{apply_clickhouse_baseline, ClickHouseBaseline, ClusterTarget};
+use crate::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
+use ou_testkit::{TestClickHouseDatabase, TestkitError};
+
+/// The cluster every OneUptime ClickHouse runs (`Clickhouse/config.d/cluster.xml`).
+pub const TEST_CLUSTER: &str = "oneuptime";
+
+/// Why a fixture could not be set up.
+#[derive(Debug, thiserror::Error)]
+pub enum TestingError {
+    /// The test server could not be found or used.
+    #[error("test server: {0}")]
+    Testkit(#[from] TestkitError),
+    /// The baseline could not be applied.
+    #[error("clickhouse: {0}")]
+    ClickHouse(#[from] ClickHouseError),
+}
+
+/// A client of the database `db` on its server.
+pub fn client_for(db: &TestClickHouseDatabase) -> Result<ClickHouseClient, ClickHouseError> {
+    let mut config = ClickHouseConfig::new(db.server().base_url.clone());
+    config.database = db.database().to_string();
+    config.username = db.server().username.clone();
+    config.password = db.server().password.clone();
+    ClickHouseClient::new(config)
+}
+
+/// A database of the test's own holding the embedded baseline; `None` to skip.
+pub async fn fresh_clickhouse(
+) -> Result<Option<(TestClickHouseDatabase, ClickHouseClient)>, TestingError> {
+    let Some(db) = TestClickHouseDatabase::reserve()? else {
+        return Ok(None);
+    };
+    let client = client_for(&db)?;
+    let target = ClusterTarget::new(db.database(), TEST_CLUSTER, None)?;
+    apply_clickhouse_baseline(&client, ClickHouseBaseline::embedded()?, &target).await?;
+    Ok(Some((db, client)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixture_errors_say_where_they_come_from() {
+        assert_eq!(
+            TestingError::from(TestkitError::ClickHouse("x".into())).to_string(),
+            "test server: clickhouse: x"
+        );
+        assert_eq!(
+            TestingError::from(ClickHouseError::Schema("y".into())).to_string(),
+            "clickhouse: ClickHouse schema: y"
+        );
+    }
+}

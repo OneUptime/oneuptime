@@ -6,8 +6,11 @@
 pub mod client;
 pub mod query;
 pub mod rollup;
+pub mod schema;
 pub mod settings;
 pub mod statement;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod wal;
 
 pub use client::{
@@ -36,6 +39,10 @@ pub use rollup::{
     MinuteRollupSplit, RollupWindowPlan, SpanProjectionRouter, SpanProjectionTarget, SpanQueryPlan,
     METRIC_ROLLUP_STATE_COLUMNS, METRIC_ROLLUP_VALUE_EXPR, METRIC_ROW_HAS_RECORDED_VALUE_SQL,
     MIN_WINDOW_TO_SPLIT_MS,
+};
+pub use schema::{
+    apply_clickhouse_baseline, plan_clickhouse_baseline, BaselineObject, ClickHouseBaseline,
+    ClickHouseSchemaPlan, ClickHouseSchemaReport, ClusterTarget, ObjectKind,
 };
 pub use settings::{
     QueryGuardrailLimits, QueryGuardrailTier, QuerySettings, SettingValue, TimeoutOverflowMode,
