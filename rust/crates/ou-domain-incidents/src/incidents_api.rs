@@ -896,10 +896,19 @@ async fn collect_active_incidents(
     state: &IncidentsDomainState,
     props: &InteractionProps,
 ) -> Result<Vec<crate::state::IncidentRecord>, DomainError> {
+    // Read as get-list and count read (`BaseAPI` with `ActiveIncidentsQuery`): a caller
+    // needs credentials, one project is read only by a caller who may read its incidents,
+    // and across projects only those where the caller may read incidents are read.
+    assert_credentials_present(props)?;
     let project_ids: Vec<String> = if props.is_multi_tenant_request {
         get_openable_project_ids(props)
+            .into_iter()
+            .filter(|pid| INCIDENT_READ.is_held(props, pid))
+            .collect()
     } else {
-        vec![assert_tenant_scoped(props)?]
+        let project_id = assert_tenant_scoped(props)?;
+        INCIDENT_READ.assert_held(props, &project_id, "read")?;
+        vec![project_id]
     };
 
     let mut active = Vec::new();

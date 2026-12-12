@@ -14,6 +14,7 @@ use ou_domain_incidents::state::{
     IncidentsDomainState, IncidentsStore, MonitorSummary, NoteKind, NoteRecord, PrivacyScope,
     ProjectRecord, StatusPageSummary,
 };
+use ou_wire::HEADER_MULTI_TENANT;
 use serde_json::{json, Value};
 use std::error::Error;
 use std::sync::Arc;
@@ -215,6 +216,12 @@ impl Caller {
     fn with(mut self, name: &'static str, value: &str) -> Self {
         self.headers.push((name, value.to_string()));
         self
+    }
+
+    /// The same credentials, asking across every project the caller belongs to.
+    fn multi_tenant(self) -> Self {
+        self.without(HEADER_PROJECT_ID)
+            .with(HEADER_MULTI_TENANT, "true")
     }
 
     /// The same credentials, asking for another project.
@@ -815,5 +822,56 @@ async fn public_note_reach_names_the_event_as_event_id_for_note_writers() -> Tes
         body,
         json!({ "isVisibleOnStatusPage": true, "statusPageCount": 1, "notifiedSubscriberCount": 6 })
     );
+    Ok(())
+}
+
+// ============================================================================
+// `POST /incident/active/get-list`, `POST /incident/active/count`
+// ============================================================================
+
+/// The active incidents are read as get-list and count read (`IncidentAPI` with
+/// `ActiveIncidentsQuery`): credentials first (401), a project's incidents only for a
+/// caller who may read them (the database layer's refusal), and across projects only
+/// the projects where the caller may read incidents.
+#[tokio::test]
+async fn active_incidents_are_read_with_the_callers_permissions() -> TestResult {
+    let w = World::new().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    let mut elsewhere = incident(INC_2);
+    elsewhere.project_id = OTHER_PROJ.to_string();
+    w.store.upsert_incident(elsewhere).await?;
+
+    for uri in ["/incident/active/get-list", "/incident/active/count"] {
+        let answer = w
+            .post(uri, &Caller::anonymous().multi_tenant(), json!({}))
+            .await?;
+        assert_eq!(answer.0, StatusCode::UNAUTHORIZED, "{uri}");
+        let alert_viewer = w.sign_in(LIMITED, &["AlertViewer"])?;
+        let answer = w.post(uri, &alert_viewer, json!({})).await?;
+        assert_refused(
+            &answer,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            READ_INCIDENTS_REFUSAL,
+        );
+    }
+
+    w.sign_in_to(
+        MEMBER,
+        OTHER_PROJ,
+        allow(&["ProjectUser", "AlertViewer"]),
+        &[],
+    )?;
+    let across = w
+        .sign_in_to(MEMBER, PROJ, allow(&["ProjectUser", "IncidentViewer"]), &[])?
+        .multi_tenant();
+    let (status, body) = w
+        .post("/incident/active/get-list", &across, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["count"], 1);
+    assert_eq!(body["data"][0]["id"], INC_1);
+    let (status, body) = w.post("/incident/active/count", &across, json!({})).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["count"], 1);
     Ok(())
 }
