@@ -154,6 +154,14 @@ async fn security_playbook_two_person_rule_target_narrowing_cas_and_undo() -> Te
         .await
         .ok_or("run missing")?;
     assert_eq!(stored.status, PlaybookRunStatus::Queued);
+    // Nothing is undone while the engine has the run; it ran and stopped.
+    state
+        .store
+        .upsert_playbook_run(SecurityPlaybookRunRecord {
+            status: PlaybookRunStatus::Completed,
+            ..stored
+        })
+        .await;
 
     let undo_ok = send_json(
         &router,
@@ -176,6 +184,10 @@ async fn security_playbook_two_person_rule_target_narrowing_cas_and_undo() -> Te
     )
     .await?;
     assert_eq!(undo_again.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        undo_again.json()?["message"],
+        "203.0.113.1 was already released: undone."
+    );
 
     // 5. Reject run
     let rej = send_json(
@@ -1963,7 +1975,7 @@ async fn custom_domain_form_invalid_json_and_playbook_validation_edges() -> Test
         .status,
         StatusCode::BAD_REQUEST
     );
-    // Undo missing step & missing target -> 404
+    // Undo missing step & missing target -> 400, as undoTarget answers them
     assert_eq!(
         send_json(
             &router,
@@ -1974,7 +1986,7 @@ async fn custom_domain_form_invalid_json_and_playbook_validation_edges() -> Test
         )
         .await?
         .status,
-        StatusCode::NOT_FOUND
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         send_json(
@@ -1986,7 +1998,7 @@ async fn custom_domain_form_invalid_json_and_playbook_validation_edges() -> Test
         )
         .await?
         .status,
-        StatusCode::NOT_FOUND
+        StatusCode::BAD_REQUEST
     );
     // Reject then check approval readout -> "Rejected"
     assert_eq!(
@@ -2632,5 +2644,182 @@ async fn a_decision_that_loses_the_race_is_refused_in_nodes_words() -> TestResul
         .await
         .ok_or("run missing")?;
     assert_eq!(stored.status, PlaybookRunStatus::WaitingForApproval);
+    Ok(())
+}
+
+/// A run of one step that stopped, whose step contained "Host-A" and left
+/// "203.0.113.2" out.
+fn run_stopped(project_id: &str) -> SecurityPlaybookRunRecord {
+    let mut run = run_waiting(project_id);
+    run.status = PlaybookRunStatus::Completed;
+    run.step_results = vec![PlaybookStepResult {
+        step_id: "step-block".to_string(),
+        step_index: 0,
+        title: "Block".to_string(),
+        targets: vec![
+            contained_target("Host-A", "Contained"),
+            contained_target("203.0.113.2", "Skipped"),
+        ],
+        decision: Some("Approved".to_string()),
+        decided_by_user_id: Some("approver-bob".to_string()),
+        decision_comment: None,
+        kept_targets: vec!["Host-A".to_string()],
+    }];
+    run
+}
+
+async fn undo(
+    router: &axum::Router,
+    project_id: &str,
+    run_id: &str,
+    body: &Value,
+) -> TestResult<common::HttpResponse> {
+    send_json(
+        router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_id}/undo"),
+        &user_headers("approver-bob", project_id),
+        body,
+    )
+    .await
+}
+
+/// An undo is answered in the order and the words of undoTarget: the run
+/// first, then whether it stopped - a queued run has not - then the step,
+/// then the target, matched trimmed and in any case.
+#[tokio::test]
+async fn an_undo_is_answered_in_nodes_order_and_words() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let stopped = run_stopped(&project_id);
+    let stopped_id = stopped.id.clone();
+    let mut queued = run_stopped(&project_id);
+    queued.status = PlaybookRunStatus::Queued;
+    let queued_id = queued.id.clone();
+    state.store.upsert_playbook_run(stopped).await;
+    state.store.upsert_playbook_run(queued).await;
+    let router = build_router(Arc::clone(&state));
+
+    let refusals = [
+        (
+            Uuid::new_v4().to_string(),
+            json!({}),
+            StatusCode::NOT_FOUND,
+            "Playbook run not found.".to_string(),
+        ),
+        (
+            queued_id,
+            json!({ "stepId": "step-block", "value": "Host-A" }),
+            StatusCode::BAD_REQUEST,
+            "This run is still running. Undo a step once it has stopped.".to_string(),
+        ),
+        (
+            stopped_id.clone(),
+            json!({ "value": "Host-A" }),
+            StatusCode::BAD_REQUEST,
+            "That step is not part of this run.".to_string(),
+        ),
+        (
+            stopped_id.clone(),
+            json!({ "stepId": "step-block" }),
+            StatusCode::BAD_REQUEST,
+            "That user or host is not a target of this step.".to_string(),
+        ),
+        (
+            stopped_id.clone(),
+            json!({ "stepId": "step-block", "value": "198.51.100.9" }),
+            StatusCode::BAD_REQUEST,
+            "That user or host is not a target of this step.".to_string(),
+        ),
+        (
+            stopped_id.clone(),
+            json!({ "stepId": "step-block", "value": "203.0.113.2" }),
+            StatusCode::BAD_REQUEST,
+            "The step did not contain 203.0.113.2, so there is nothing of its to undo.".to_string(),
+        ),
+    ];
+    for (run_id, body, status, message) in refusals {
+        let refused = undo(&router, &project_id, &run_id, &body).await?;
+        assert_eq!(refused.status, status, "{body}");
+        assert_eq!(refused.json()?["message"], message.as_str(), "{body}");
+    }
+
+    let released = undo(
+        &router,
+        &project_id,
+        &stopped_id,
+        &json!({ "stepId": "step-block", "value": "  host-a " }),
+    )
+    .await?;
+    assert_eq!(released.status, StatusCode::OK);
+    assert_eq!(released.json()?["value"], "Host-A");
+    assert_eq!(released.json()?["state"], "Undone");
+    let stored = state
+        .store
+        .get_playbook_run(&project_id, &stopped_id)
+        .await
+        .ok_or("run missing")?;
+    let states: Vec<&str> = stored
+        .step_results
+        .iter()
+        .flat_map(|step| step.targets.iter().map(|t| t.state.as_str()))
+        .collect();
+    assert_eq!(states, vec!["Undone", "Skipped"]);
+    Ok(())
+}
+
+/// An undo whose write loses to another change is written again on a fresh
+/// read of the run, as writeUndone does; when the run is running again by
+/// then, or keeps changing for UNDO_WRITE_ATTEMPTS tries, it gives up in
+/// writeUndone's words.
+#[tokio::test]
+async fn an_undo_that_loses_the_race_is_written_again_or_given_up() -> TestResult {
+    let store = Arc::new(ScriptedRunReads::default());
+    let state = state_over(Arc::clone(&store));
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(Arc::clone(&state));
+    let body = json!({ "stepId": "step-block", "value": "Host-A" });
+    let gave_up = "Host-A was released in the product, but the run changed while it was: refresh to see the run, and check the product.";
+
+    // Out of date once, then written on the fresh read.
+    let run = run_stopped(&project_id);
+    let run_id = run.id.clone();
+    let mut stale = run.clone();
+    stale.version = 0;
+    state.store.upsert_playbook_run(run).await;
+    store.script([Some(stale.clone())]);
+    let retried = undo(&router, &project_id, &run_id, &body).await?;
+    assert_eq!(retried.status, StatusCode::OK);
+    assert_eq!(retried.json()?["state"], "Undone");
+
+    // Out of date, and running again on the fresh read.
+    let run = run_stopped(&project_id);
+    let run_id = run.id.clone();
+    let mut stale = run.clone();
+    stale.version = 0;
+    let mut running = run.clone();
+    running.status = PlaybookRunStatus::Running;
+    state.store.upsert_playbook_run(run).await;
+    store.script([Some(stale.clone()), Some(running)]);
+    let running_again = undo(&router, &project_id, &run_id, &body).await?;
+    assert_eq!(running_again.status, StatusCode::BAD_REQUEST);
+    assert_eq!(running_again.json()?["message"], gave_up);
+
+    // Out of date on every read.
+    store.script([Some(stale.clone()), Some(stale.clone()), Some(stale)]);
+    let kept_changing = undo(&router, &project_id, &run_id, &body).await?;
+    assert_eq!(kept_changing.status, StatusCode::BAD_REQUEST);
+    assert_eq!(kept_changing.json()?["message"], gave_up);
+    let stored = state
+        .store
+        .get_playbook_run(&project_id, &run_id)
+        .await
+        .ok_or("run missing")?;
+    let first = stored
+        .step_results
+        .first()
+        .and_then(|step| step.targets.first())
+        .ok_or("target missing")?;
+    assert_eq!(first.state, "Contained");
     Ok(())
 }

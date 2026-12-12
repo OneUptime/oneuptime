@@ -8,7 +8,7 @@
 
 use crate::state::{
     BlocklistFeedEntry, DataSourceQueryRequest, PlatformDomainState, PlaybookRunStatus,
-    SecurityBlocklistFeedRecord, SecurityPlaybookRunRecord,
+    PlaybookStepTarget, SecurityBlocklistFeedRecord, SecurityPlaybookRunRecord,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
@@ -1195,6 +1195,25 @@ async fn playbook_run_approval_readout(
     })))
 }
 
+/// How many times an undo is written before it gives up on a run that keeps
+/// changing, as SecurityPlaybookRunDecision's UNDO_WRITE_ATTEMPTS.
+const UNDO_WRITE_ATTEMPTS: usize = 3;
+
+/// A run the engine has queued or is running: nothing of it may be undone.
+fn is_in_flight(status: PlaybookRunStatus) -> bool {
+    matches!(
+        status,
+        PlaybookRunStatus::Queued | PlaybookRunStatus::Running
+    )
+}
+
+/// Marks one contained target of a run's step Undone, in the order and the
+/// words of SecurityPlaybookRunDecision.undoTarget: the run, then whether it
+/// has stopped, then the step, then the target - matched as
+/// securityEntityKey matches it, trimmed and lower-cased. What a step did is
+/// not taken back in any product here (no engine is ported), so there is
+/// no undo action to look up or run; the write is retried on a fresh read
+/// as writeUndone retries it.
 async fn playbook_run_undo(
     State(state): State<Arc<PlatformDomainState>>,
     headers: HeaderMap,
@@ -1204,69 +1223,85 @@ async fn playbook_run_undo(
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     assert_can_write(&principal)?;
 
-    let step_id = body
-        .get("stepId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("stepId is required.".to_string()))?;
-    let target_value = body
+    // As SecurityPlaybookRunAPI reads them: a field that is not a string is "".
+    let step_id = body.get("stepId").and_then(Value::as_str).unwrap_or("");
+    let wanted = body
         .get("value")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("value is required.".to_string()))?;
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let is_wanted = |target: &PlaybookStepTarget| target.value.trim().to_lowercase() == wanted;
 
-    let mut run = state
+    let run = state
         .store
         .get_playbook_run(&project_id, &run_id)
         .await
         .ok_or_else(|| PlatformError::NotFound("Playbook run not found.".to_string()))?;
-
-    if run.status == PlaybookRunStatus::Running {
+    if is_in_flight(run.status) {
         return Err(PlatformError::BadData(
-            "Wait until the playbook run finishes before undoing a contained target.".to_string(),
+            "This run is still running. Undo a step once it has stopped.".to_string(),
         ));
     }
-
-    let step = run
+    let (step_index, step) = run
         .step_results
-        .iter_mut()
-        .find(|s| s.step_id == step_id)
-        .ok_or_else(|| PlatformError::NotFound("Playbook step not found.".to_string()))?;
-
+        .iter()
+        .enumerate()
+        .find(|(_, step)| step.step_id == step_id)
+        .ok_or_else(|| PlatformError::BadData("That step is not part of this run.".to_string()))?;
     let target = step
         .targets
-        .iter_mut()
-        .find(|t| t.value == target_value)
-        .ok_or_else(|| PlatformError::NotFound("Target not found on playbook step.".to_string()))?;
-
+        .iter()
+        .find(|target| is_wanted(target))
+        .filter(|_| !wanted.is_empty())
+        .ok_or_else(|| {
+            PlatformError::BadData("That user or host is not a target of this step.".to_string())
+        })?;
+    if target.state == "Undone" {
+        return Err(PlatformError::BadData(format!(
+            "{} was already released: undone.",
+            target.value
+        )));
+    }
     if target.state != "Contained" {
         return Err(PlatformError::BadData(format!(
-            "Target \"{target_value}\" is not currently contained (state: {}).",
-            target.state
+            "The step did not contain {}, so there is nothing of its to undo.",
+            target.value
         )));
     }
 
-    target.state = "Undone".to_string();
-    let expected_version = run.version;
-    let expected_status = run.status;
-    let swapped = state
-        .store
-        .cas_playbook_run(expected_version, expected_status, run)
-        .await;
-    if !swapped {
-        return Err(PlatformError::Conflict(
-            "Playbook run changed concurrently during undo.".to_string(),
-        ));
+    let released = target.value.clone();
+    let mut read = Some(run);
+    for _ in 0..UNDO_WRITE_ATTEMPTS {
+        let Some(mut current) = read.filter(|run| !is_in_flight(run.status)) else {
+            break;
+        };
+        let (expected_version, expected_status) = (current.version, current.status);
+        let targets = current
+            .step_results
+            .get_mut(step_index)
+            .into_iter()
+            .flat_map(|step| step.targets.iter_mut());
+        for target in targets.filter(|target| is_wanted(target)) {
+            target.state = "Undone".to_string();
+        }
+        if state
+            .store
+            .cas_playbook_run(expected_version, expected_status, current)
+            .await
+        {
+            return Ok(Json(json!({
+                "runId": run_id,
+                "stepId": step_id,
+                "value": released,
+                "state": "Undone",
+            })));
+        }
+        read = state.store.get_playbook_run(&project_id, &run_id).await;
     }
-
-    Ok(Json(json!({
-        "runId": run_id,
-        "stepId": step_id,
-        "value": target_value,
-        "state": "Undone",
-    })))
+    Err(PlatformError::BadData(format!(
+        "{released} was released in the product, but the run changed while it was: refresh to see the run, and check the product."
+    )))
 }
 
 async fn playbook_run_block_address(
