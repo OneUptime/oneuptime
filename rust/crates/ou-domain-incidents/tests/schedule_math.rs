@@ -717,6 +717,71 @@ fn day(layers: &[LayerInput], overrides: &[UserOverrideRecord]) -> Result<Vec<St
 }
 
 #[test]
+fn a_cover_cuts_only_its_persons_turn_where_it_starts_and_ends() -> TestResult {
+    // splitEventByOverride: a cover cuts only the turns of the person it covers,
+    // only where it starts and ends, and leaves a stretch an earlier cover took.
+    let layers = [week_of_a()?];
+    // B is not on call on June 1: A's turn is not cut where B's cover runs.
+    assert_eq!(
+        day(&layers, &[away(B, Some(C), 10, 14, None)?])?,
+        vec!["A 08:00-18:00"]
+    );
+    // C's cover starts inside B's, which took 10 to 14 first: B's stretch is whole.
+    assert_eq!(
+        day(
+            &layers,
+            &[
+                away(A, Some(B), 10, 14, None)?,
+                away(A, Some(C), 12, 16, None)?,
+            ]
+        )?,
+        vec![
+            "A 08:00-10:00",
+            "B 10:00-14:00 covers A (2)",
+            "C 14:00-16:00 covers A (2)",
+            "A 16:00-18:00"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_cover_meets_a_turn_to_the_second_as_node_compares_them() -> TestResult {
+    // splitEventByOverride compares its bounds with the turn's by the second
+    // (OneUptimeDate.isAfter, isBefore, isOnOrAfter and isOnOrBefore).
+    let layers = [week_of_a()?];
+    let ms = Duration::milliseconds;
+    let cover = |from: DateTime<Utc>, until: DateTime<Utc>| UserOverrideRecord {
+        override_user_id: A.to_string(),
+        route_alerts_to_user_id: Some(B.to_string()),
+        on_call_duty_policy_id: None,
+        starts_at: from,
+        ends_at: until,
+    };
+    // Starting 400 ms into the second the turn starts in: it takes the turn from its start.
+    let late = day(&layers, &[cover(jun1(8, 0, 0)? + ms(400), jun1(10, 0, 0)?)])?;
+    assert_eq!(late, vec!["B 08:00-10:00 covers A (2)", "A 10:00-18:00"]);
+    let resolved = ScheduleResolution::resolve(
+        &layers,
+        &[cover(jun1(8, 0, 0)? + ms(400), jun1(10, 0, 0)?)],
+        Some(POLICY),
+        jun1(8, 0, 0)?,
+        jun1(18, 0, 0)?,
+        SimulationCaps::default(),
+    );
+    assert_eq!(
+        resolved.events.first().map(|event| event.starts_at),
+        Some(jun1(8, 0, 0)?)
+    );
+    // Ending 500 ms into that second: it does not reach the turn at all.
+    assert_eq!(
+        day(&layers, &[cover(jun1(7, 0, 0)?, jun1(8, 0, 0)? + ms(500))])?,
+        vec!["A 08:00-18:00"]
+    );
+    Ok(())
+}
+
+#[test]
 fn a_skip_splits_only_the_turn_it_hands_on_as_node_splits_it() -> TestResult {
     let layers = [week_of_a()?];
 

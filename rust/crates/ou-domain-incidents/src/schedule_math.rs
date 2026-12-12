@@ -1479,92 +1479,90 @@ impl UserOverrideUtil {
             .collect()
     }
 
-    /// Returns the winning override for `(user_id, instant)` among `applicable` overrides,
-    /// in the order [`Self::applicable_overrides`] gives them.
-    fn best_override_at<'a>(
-        applicable: &'a [UserOverrideRecord],
-        user_id: &str,
-        instant: DateTime<Utc>,
-    ) -> Option<&'a UserOverrideRecord> {
-        applicable.iter().find(|ov| {
-            ov.override_user_id.eq_ignore_ascii_case(user_id)
-                && ov.starts_at <= instant
-                && instant < ov.ends_at
-        })
-    }
-
-    /// Collects sorted split boundary points inside `(start, end)` from `overrides`.
-    fn split_points(
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
-        overrides: &[UserOverrideRecord],
-    ) -> Vec<DateTime<Utc>> {
-        let mut pts = vec![start, end];
-        for ov in overrides {
-            if ov.starts_at > start && ov.starts_at < end {
-                pts.push(ov.starts_at);
-            }
-            if ov.ends_at > start && ov.ends_at < end {
-                pts.push(ov.ends_at);
-            }
-        }
-        pts.sort();
-        pts.dedup();
-        pts
-    }
-
-    /// Step 4 of 4: Applies named cover overrides *after* priority merge.
-    ///
-    /// Who is on call at each moment is who Node's `applyOverridesToEvents` puts there: the
-    /// first cover, in the order [`Self::applicable_overrides`] gives them, to claim a
-    /// stretch of its person's turn keeps it, and a stretch an override already changed - a
-    /// turn handed on by a skip - is left whole (overrides are not transitive). The other
-    /// turns are cut differently: here each is cut where any cover starts or ends, where
-    /// Node cuts only the turns of the cover's person, and only where the cover that takes
-    /// them starts and ends. That is kept, for now, because
-    /// `tests/wave4_schedule_and_escalation.rs` pins the timeline it gives (a turn cut
-    /// where somebody else's cover ended); who is on call when is the same either way.
+    /// Step 4 of 4: Applies named cover overrides *after* priority merge, as Node's
+    /// `applyOverridesToEvents` does: each cover in turn, in the order
+    /// [`Self::applicable_overrides`] gives them, cuts the turns of the person it covers
+    /// (`splitEventByOverride`). The first cover to claim a stretch of a person's turn keeps
+    /// it, and a stretch an override already changed - a turn handed on by a skip, or taken
+    /// by an earlier cover - is left whole (overrides are not transitive).
     pub fn apply_overrides_to_events(
         events: Vec<ScheduleEvent>,
         overrides: &[UserOverrideRecord],
         policy_id: Option<&str>,
     ) -> Vec<ScheduleEvent> {
-        let mut applicable = Self::applicable_overrides(overrides, policy_id);
-        applicable.retain(|ov| !ov.is_skip());
-        if applicable.is_empty() {
-            return events;
+        let applicable = Self::applicable_overrides(overrides, policy_id);
+        // A skip names nobody to hand a turn to (`isSkip`): it was applied before the merge.
+        let covers = applicable.iter().filter_map(|ov| {
+            ov.route_alerts_to_user_id
+                .as_deref()
+                .filter(|cover_user| !cover_user.is_empty())
+                .map(|cover_user| (ov, cover_user))
+        });
+        let mut working = events;
+        for (ov, cover_user) in covers {
+            working = working
+                .into_iter()
+                .flat_map(|event| Self::split_event_by_override(event, ov, cover_user))
+                .collect();
         }
+        working
+    }
 
-        let mut out = Vec::with_capacity(events.len());
-        for ev in events {
-            if ev.override_meta.is_some() {
-                out.push(ev);
-                continue;
-            }
-            let pts = Self::split_points(ev.starts_at, ev.ends_at, &applicable);
-            for pair in pts.windows(2) {
-                let s = pair[0];
-                let e = pair[1];
-                let mut piece = ev.clone();
-                piece.starts_at = s;
-                piece.ends_at = e;
-                let cover = Self::best_override_at(&applicable, &ev.user_id, s);
-                if let Some((ov, cover_user)) = cover.and_then(|ov| {
-                    ov.route_alerts_to_user_id
-                        .as_ref()
-                        .map(|cover_user| (ov, cover_user))
-                }) {
-                    piece.override_meta = Some(OverrideMeta {
-                        original_user_id: ev.user_id.clone(),
-                        is_skip: false,
-                        precedence: ov.precedence(),
-                    });
-                    piece.user_id = cover_user.clone();
-                }
-                out.push(piece);
-            }
+    /// One turn cut by one cover, as Node's `splitEventByOverride` cuts it: a turn of
+    /// somebody else, or one an override already changed, is left whole; otherwise the
+    /// stretch the cover overlaps goes to `cover_user`, and the turn's person keeps what is
+    /// before and after it. The bounds are compared by the second, as `OneUptimeDate`'s
+    /// `isAfter`, `isBefore`, `isOnOrAfter` and `isOnOrBefore` compare them, so a cover
+    /// within the second a turn starts takes the turn from its start, and one that ends
+    /// within that second does not reach it.
+    fn split_event_by_override(
+        event: ScheduleEvent,
+        ov: &UserOverrideRecord,
+        cover_user: &str,
+    ) -> Vec<ScheduleEvent> {
+        let second = |at: DateTime<Utc>| at.timestamp();
+        if event.override_meta.is_some()
+            || !event.user_id.eq_ignore_ascii_case(&ov.override_user_id)
+            || second(ov.starts_at) >= second(event.ends_at)
+            || second(ov.ends_at) <= second(event.starts_at)
+        {
+            return vec![event];
         }
-        out
+        let cover_start = if second(ov.starts_at) > second(event.starts_at) {
+            ov.starts_at
+        } else {
+            event.starts_at
+        };
+        let cover_end = if second(ov.ends_at) < second(event.ends_at) {
+            ov.ends_at
+        } else {
+            event.ends_at
+        };
+        let mut pieces = Vec::with_capacity(3);
+        if second(event.starts_at) < second(cover_start) {
+            pieces.push(ScheduleEvent {
+                ends_at: cover_start,
+                ..event.clone()
+            });
+        }
+        pieces.push(ScheduleEvent {
+            user_id: cover_user.to_string(),
+            starts_at: cover_start,
+            ends_at: cover_end,
+            override_meta: Some(OverrideMeta {
+                original_user_id: event.user_id.clone(),
+                is_skip: false,
+                precedence: ov.precedence(),
+            }),
+            ..event.clone()
+        });
+        if second(event.ends_at) > second(cover_end) {
+            pieces.push(ScheduleEvent {
+                starts_at: cover_end,
+                ..event
+            });
+        }
+        pieces
     }
 }
 

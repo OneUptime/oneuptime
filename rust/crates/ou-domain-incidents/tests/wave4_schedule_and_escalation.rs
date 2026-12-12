@@ -1169,8 +1169,9 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    // Day 1 is split at 10:00 UTC by the ended override + Day 2 = 3 resolved slices.
-    assert_eq!(tl["events"].as_array().map(Vec::len), Some(3));
+    // Day 1 is A's turn and day 2 B's. The ended override was B's, for hours of day 1, so
+    // it cuts neither turn: a cover cuts only its own person's turns (splitEventByOverride).
+    assert_eq!(tl["events"].as_array().map(Vec::len), Some(2));
 
     // 8. Test Page + Fire Drill + DTMF & Web Timeline Ack/Pass-On.
     let (st, _) = send_json(
