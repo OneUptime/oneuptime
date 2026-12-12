@@ -38,3 +38,36 @@ fn a_fix_is_verified_by_a_failing_run_an_edit_and_a_passing_run_in_that_order() 
         )
     );
 }
+
+#[test]
+fn a_fix_that_weakens_its_test_is_not_verified() {
+    let mut repro = ReproductionStateMachine::new(true, None);
+    let test_file = "src/total.test.ts".to_string();
+    repro.record_command(
+        "npm test",
+        Some(1),
+        false,
+        BTreeMap::from([(
+            test_file.clone(),
+            Some("expect(total).toBe(3);\n".to_string()),
+        )]),
+    );
+    repro.record_source_edit();
+    // The test passes because it is gone.
+    repro.record_command(
+        "npm test",
+        Some(0),
+        false,
+        BTreeMap::from([(test_file.clone(), None)]),
+    );
+    let (status, findings, reason) = repro.finalize();
+    assert_eq!(status, FixReproductionStatus::NotReproduced);
+    assert_eq!(
+        findings.iter().map(|f| f.kind.as_str()).collect::<Vec<_>>(),
+        ["DeletedTestFile"]
+    );
+    assert_eq!(
+        reason.as_deref(),
+        Some("Reproduction test was weakened between Red and Green.")
+    );
+}

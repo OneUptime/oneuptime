@@ -1,6 +1,8 @@
 //! The code agent's loop detector against Node's (`packages/Common/Types/AI/AgentLoopDetector.ts`).
 
-use ou_runbook::{AgentLoopDetector, AgentLoopToolCall, AgentLoopVerdict};
+use ou_runbook::{
+    compact_messages, AgentLoopDetector, AgentLoopToolCall, AgentLoopVerdict, LlmMessage,
+};
 use serde_json::{json, Value};
 
 fn call(name: &str, arguments: Value, output: &str, is_error: bool) -> AgentLoopToolCall {
@@ -117,4 +119,38 @@ fn arguments_written_differently_are_one_call() {
         .map(|arguments| detector.record_round(&[call("search", arguments, "Error: no", true)]))
         .collect();
     assert_eq!(verdicts, [AgentLoopVerdict::Continue; 4]);
+}
+
+#[test]
+fn compaction_shortens_only_long_tool_answers_before_the_last_three_messages() {
+    let message = |role: &str, content: String| LlmMessage {
+        role: role.to_string(),
+        content,
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+    };
+    let long = "x".repeat(300);
+    let mut messages = vec![
+        message("system", long.clone()),
+        message("user", long.clone()),
+        message("tool", long.clone()),
+        message("tool", "short".to_string()),
+        message("assistant", long.clone()),
+        message("tool", long.clone()),
+        message("user", long.clone()),
+        message("tool", long.clone()),
+    ];
+    assert!(compact_messages(&mut messages, 1_000));
+    // Only the long tool answer among the third to the fourth-last message.
+    let compacted: Vec<bool> = messages
+        .iter()
+        .map(|m| {
+            m.content
+                .starts_with("[compacted tool output (300 chars): xxx")
+        })
+        .collect();
+    assert_eq!(
+        compacted,
+        [false, false, true, false, false, false, false, false]
+    );
 }
