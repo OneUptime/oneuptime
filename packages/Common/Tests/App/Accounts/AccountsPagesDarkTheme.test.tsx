@@ -937,7 +937,6 @@ describe("pages other apps send a person to", () => {
           expiresAt: new Date(now + 10 * day).toISOString(),
           graceEndsAt: new Date(now + 40 * day).toISOString(),
           isEvaluation: true,
-          canBeWhiteLabelled: false,
           userLimit: 100,
           userCount: 130,
           installations: [

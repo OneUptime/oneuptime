@@ -66,7 +66,6 @@ export const LICENSE_PAGE_LICENSE_SELECT: {
   licenseKey: true;
   expiresAt: true;
   isEvaluationLicense: true;
-  canBeWhiteLabelled: true;
   userLimit: true;
   currentUserCount: true;
   userCountUpdatedAt: true;
@@ -81,7 +80,6 @@ export const LICENSE_PAGE_LICENSE_SELECT: {
   licenseKey: true,
   expiresAt: true,
   isEvaluationLicense: true,
-  canBeWhiteLabelled: true,
   userLimit: true,
   currentUserCount: true,
   userCountUpdatedAt: true,

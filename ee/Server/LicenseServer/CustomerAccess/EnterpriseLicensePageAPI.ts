@@ -368,7 +368,6 @@ export default class EnterpriseLicensePageAPI {
           ENTERPRISE_LICENSE_GRACE_PERIOD_IN_DAYS * 24 * 60 * 60 * 1000,
       ).toISOString(),
       isEvaluation: Boolean(license.isEvaluationLicense),
-      canBeWhiteLabelled: Boolean(license.canBeWhiteLabelled),
       userLimit:
         typeof license.userLimit === "number" && license.userLimit > 0
           ? license.userLimit
