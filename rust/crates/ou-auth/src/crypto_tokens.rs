@@ -884,7 +884,15 @@ impl JsonWebToken {
 }
 
 fn to_claim_map<T: Serialize>(value: &T) -> Result<Map<String, Value>, AuthError> {
-    match serde_json::to_value(value) {
+    claim_map_of(serde_json::to_value(value))
+}
+
+/// The claims of a serialized claims struct: always an object for the
+/// structs signed here, refused otherwise.
+fn claim_map_of(
+    serialized: Result<Value, serde_json::Error>,
+) -> Result<Map<String, Value>, AuthError> {
+    match serialized {
         Ok(Value::Object(map)) => Ok(map),
         _ => Err(AuthError::Internal(
             "Failed to serialize JWT claims object.".to_string(),
@@ -1658,9 +1666,9 @@ pub fn generate_backup_codes(user_id: &str, encryption_secret: &str) -> Vec<(Str
             .iter()
             .map(|b| char::from(alphabet[usize::from(*b) % alphabet.len()]))
             .collect();
-        if !codes.contains(&code) {
-            codes.push(code);
-        }
+        // A set, as Node's: a code drawn twice is kept once.
+        let is_new = !codes.contains(&code);
+        codes.extend(is_new.then_some(code));
     }
     codes
         .into_iter()
@@ -2353,59 +2361,40 @@ mod tests {
         ])
         .is_err());
 
-        // MasterAdminTwoFactorRequirement (fail-closed!)
-        let regular_user = TwoFactorRequirementAccount {
-            is_master_admin: false,
-            enable_two_factor_auth: false,
-            is_password_generated: false,
-        };
-        assert!(!MasterAdminTwoFactorRequirement::is_required_of(
-            regular_user,
-            || { Err(AuthError::ServiceUnavailable("db down".to_string())) }
-        )?);
+        // Claims are signed only from an object.
+        assert!(claim_map_of(Ok(serde_json::json!({ "userId": "u" }))).is_ok());
+        assert!(matches!(
+            claim_map_of(Ok(Value::Null)),
+            Err(AuthError::Internal(_))
+        ));
 
-        let sso_admin = TwoFactorRequirementAccount {
-            is_master_admin: true,
-            enable_two_factor_auth: false,
-            is_password_generated: true,
+        // MasterAdminTwoFactorRequirement (fail-closed!): the server's switch is
+        // read only for a covered master admin, and an outage reading it refuses.
+        fn outage() -> Result<bool, AuthError> {
+            Err(AuthError::ServiceUnavailable(
+                "config unavailable".to_string(),
+            ))
+        }
+        let account = |is_master_admin, enable_two_factor_auth, is_password_generated| {
+            TwoFactorRequirementAccount {
+                is_master_admin,
+                enable_two_factor_auth,
+                is_password_generated,
+            }
         };
-        assert!(!MasterAdminTwoFactorRequirement::is_covered(sso_admin));
-        assert!(!MasterAdminTwoFactorRequirement::is_required_of(
-            sso_admin,
-            || { Err(AuthError::ServiceUnavailable("db down".to_string())) }
-        )?);
-
-        let own_2fa_user = TwoFactorRequirementAccount {
-            is_master_admin: false,
-            enable_two_factor_auth: true,
-            is_password_generated: false,
-        };
-        assert!(MasterAdminTwoFactorRequirement::is_required_of(
-            own_2fa_user,
-            || { Err(AuthError::ServiceUnavailable("db down".to_string())) }
-        )?);
-
-        let covered_admin = TwoFactorRequirementAccount {
-            is_master_admin: true,
-            enable_two_factor_auth: false,
-            is_password_generated: false,
-        };
-        assert!(MasterAdminTwoFactorRequirement::is_required_of(
-            covered_admin,
-            || Ok(true)
-        )?);
-        assert!(!MasterAdminTwoFactorRequirement::is_required_of(
-            covered_admin,
-            || Ok(false)
-        )?);
-        assert!(
-            MasterAdminTwoFactorRequirement::is_required_of(covered_admin, || {
-                Err(AuthError::ServiceUnavailable(
-                    "config unavailable".to_string(),
-                ))
-            })
-            .is_err()
-        );
+        let regular_user = account(false, false, false);
+        let sso_admin = account(true, false, true);
+        let own_2fa_user = account(false, true, false);
+        let covered_admin = account(true, false, false);
+        use MasterAdminTwoFactorRequirement as Requirement;
+        let with_outage = |a| Requirement::is_required_of(a, outage);
+        assert!(!Requirement::is_covered(sso_admin));
+        assert!(!with_outage(regular_user)?);
+        assert!(!with_outage(sso_admin)?);
+        assert!(with_outage(own_2fa_user)?);
+        assert!(with_outage(covered_admin).is_err());
+        assert!(Requirement::is_required_of(covered_admin, || Ok(true))?);
+        assert!(!Requirement::is_required_of(covered_admin, || Ok(false))?);
 
         // TOTP & Backup codes
         let secret = generate_totp_secret();
