@@ -131,3 +131,48 @@ async fn answer_raw_http_once(
     let _ = stream.read_to_end(&mut Vec::new()).await;
     Ok(request)
 }
+
+/// Every event emitted while a [`capture_logs`] guard is alive, rendered as
+/// `LEVEL field=value ...` lines.
+#[derive(Clone, Default)]
+pub(crate) struct CapturedLogs(Arc<Mutex<Vec<String>>>);
+
+impl CapturedLogs {
+    /// Number of captured lines containing `needle`.
+    pub(crate) fn count(&self, needle: &str) -> usize {
+        self.0
+            .lock()
+            .iter()
+            .filter(|line| line.contains(needle))
+            .count()
+    }
+}
+
+struct FieldsVisitor<'a>(&'a mut String);
+
+impl tracing::field::Visit for FieldsVisitor<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push_str(&format!(" {}={value:?}", field.name()));
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CapturedLogs {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut line = event.metadata().level().to_string();
+        event.record(&mut FieldsVisitor(&mut line));
+        self.0.lock().push(line);
+    }
+}
+
+/// Captures every `tracing` event (all levels) emitted on the current thread
+/// until the returned guard is dropped. Use with current-thread runtimes.
+pub(crate) fn capture_logs() -> (CapturedLogs, tracing::subscriber::DefaultGuard) {
+    use tracing_subscriber::layer::SubscriberExt;
+    let logs = CapturedLogs::default();
+    let subscriber = tracing_subscriber::registry().with(logs.clone());
+    (logs, tracing::subscriber::set_default(subscriber))
+}
