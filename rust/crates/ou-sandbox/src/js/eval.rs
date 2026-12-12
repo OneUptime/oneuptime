@@ -856,36 +856,18 @@ impl Evaluator {
         env: Arc<Mutex<EnvFrame>>,
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
-        // Short-circuiting operators
-        match op {
-            BinOp::And => {
-                let left = self.eval_expr(left_expr, Arc::clone(&env), depth).await?;
-                return if left.is_truthy() {
-                    self.eval_expr(right_expr, env, depth).await
-                } else {
-                    Ok(left)
-                };
-            }
-            BinOp::Or => {
-                let left = self.eval_expr(left_expr, Arc::clone(&env), depth).await?;
-                return if left.is_truthy() {
-                    Ok(left)
-                } else {
-                    self.eval_expr(right_expr, env, depth).await
-                };
-            }
-            BinOp::Nullish => {
-                let left = self.eval_expr(left_expr, Arc::clone(&env), depth).await?;
-                return if matches!(left, JsValue::Null | JsValue::Undefined) {
-                    self.eval_expr(right_expr, env, depth).await
-                } else {
-                    Ok(left)
-                };
-            }
-            _ => {}
-        }
-
         let left = self.eval_expr(left_expr, Arc::clone(&env), depth).await?;
+        // `&&`, `||` and `??` evaluate their right side only if the left
+        // does not decide the result.
+        let decided = match op {
+            BinOp::And => !left.is_truthy(),
+            BinOp::Or => left.is_truthy(),
+            BinOp::Nullish => !matches!(left, JsValue::Null | JsValue::Undefined),
+            _ => false,
+        };
+        if decided {
+            return Ok(left);
+        }
         let right = self.eval_expr(right_expr, env, depth).await?;
         self.apply_binary_op(op, &left, &right)
     }
@@ -898,7 +880,10 @@ impl Evaluator {
     ) -> Result<JsValue, SandboxError> {
         Ok(match op {
             BinOp::Add => match (left, right) {
-                (JsValue::String(_), _) | (_, JsValue::String(_)) => {
+                // An array or object is added as its string, as JavaScript's
+                // ToPrimitive makes it.
+                (JsValue::String(_) | JsValue::Array(_) | JsValue::Object(_), _)
+                | (_, JsValue::String(_) | JsValue::Array(_) | JsValue::Object(_)) => {
                     let a = left.to_js_string();
                     let b = right.to_js_string();
                     let total = a.len().saturating_add(b.len());
@@ -937,29 +922,30 @@ impl Evaluator {
             },
             BinOp::In => {
                 let key = left.to_js_string();
-                let found = match right {
+                JsValue::Bool(match right {
                     JsValue::Object(map) => map.contains_key(&key),
-                    JsValue::Array(arr) => key.parse::<usize>().is_ok_and(|i| i < arr.len()),
-                    _ => false,
-                };
-                JsValue::Bool(found)
+                    JsValue::Array(items) => {
+                        key == "length"
+                            || array_index(left).is_some_and(|index| index < items.len())
+                    }
+                    JsValue::Function(_) | JsValue::Native(_) | JsValue::Bytes(_) => false,
+                    primitive => {
+                        return Err(SandboxError::RuntimeError(format!(
+                            "TypeError: Cannot use 'in' operator to search for '{key}' in {}",
+                            primitive.to_js_string()
+                        )));
+                    }
+                })
             }
-            BinOp::BitAnd => {
-                JsValue::Number(((left.to_number() as i32) & (right.to_number() as i32)) as f64)
-            }
-            BinOp::BitOr => {
-                JsValue::Number(((left.to_number() as i32) | (right.to_number() as i32)) as f64)
-            }
-            BinOp::BitXor => {
-                JsValue::Number(((left.to_number() as i32) ^ (right.to_number() as i32)) as f64)
-            }
-            BinOp::Shl => JsValue::Number(
-                ((left.to_number() as i32) << ((right.to_number() as u32) & 31)) as f64,
-            ),
-            BinOp::Shr => JsValue::Number(
-                ((left.to_number() as i32) >> ((right.to_number() as u32) & 31)) as f64,
-            ),
-            BinOp::And | BinOp::Or | BinOp::Nullish => JsValue::Undefined,
+            BinOp::BitAnd => JsValue::Number(f64::from(to_int32(left) & to_int32(right))),
+            BinOp::BitOr => JsValue::Number(f64::from(to_int32(left) | to_int32(right))),
+            BinOp::BitXor => JsValue::Number(f64::from(to_int32(left) ^ to_int32(right))),
+            BinOp::Shl => JsValue::Number(f64::from(
+                to_int32(left).wrapping_shl(to_uint32(right) & 31),
+            )),
+            BinOp::Shr => JsValue::Number(f64::from(to_int32(left) >> (to_uint32(right) & 31))),
+            // The left side did not decide the result: the right side is it.
+            BinOp::And | BinOp::Or | BinOp::Nullish => right.clone(),
         })
     }
 
@@ -2561,6 +2547,21 @@ fn not_iterable(expr: &Expr) -> SandboxError {
         _ => format!("{} is not iterable", source_text(expr)),
     };
     SandboxError::RuntimeError(format!("TypeError: {message}"))
+}
+
+/// JavaScript's ToInt32: the number modulo 2^32, as a signed integer.
+fn to_int32(value: &JsValue) -> i32 {
+    to_uint32(value) as i32
+}
+
+/// JavaScript's ToUint32: the number modulo 2^32.
+fn to_uint32(value: &JsValue) -> u32 {
+    let number = value.to_number();
+    if number.is_finite() {
+        number.trunc().rem_euclid(4_294_967_296.0) as u32
+    } else {
+        0
+    }
 }
 
 /// One step from a variable to a place within it: `.name` or `[index]`.

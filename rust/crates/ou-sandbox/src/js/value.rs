@@ -151,6 +151,47 @@ pub fn check_nesting_at(value: &JsValue, depth: usize) -> Result<(), SandboxErro
     Ok(())
 }
 
+/// JavaScript's `Number(text)`: decimal, `0x`/`0o`/`0b` integers,
+/// `Infinity`, 0 for blank text, NaN for anything else.
+pub fn string_to_number(text: &str) -> f64 {
+    let text = text.trim();
+    if text.is_empty() {
+        return 0.0;
+    }
+    for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+        let Some(digits) = text
+            .strip_prefix(prefix)
+            .or_else(|| text.strip_prefix(&prefix.to_ascii_uppercase()))
+        else {
+            continue;
+        };
+        if digits.is_empty() {
+            return f64::NAN;
+        }
+        return digits
+            .chars()
+            .try_fold(0.0, |value: f64, digit| {
+                digit
+                    .to_digit(radix)
+                    .map(|digit| value * f64::from(radix) + f64::from(digit))
+            })
+            .unwrap_or(f64::NAN);
+    }
+    match text {
+        "Infinity" | "+Infinity" => return f64::INFINITY,
+        "-Infinity" => return f64::NEG_INFINITY,
+        _ => {}
+    }
+    // Rust also reads "inf" and "nan", which JavaScript does not.
+    if !text
+        .chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E'))
+    {
+        return f64::NAN;
+    }
+    text.parse::<f64>().unwrap_or(f64::NAN)
+}
+
 /// User-defined JavaScript function or closure.
 #[derive(Debug, Clone)]
 pub struct JsFunction {
@@ -311,14 +352,9 @@ impl JsValue {
                 }
             }
             Self::Number(n) => *n,
-            Self::String(s) => {
-                let t = s.trim();
-                if t.is_empty() {
-                    0.0
-                } else {
-                    t.parse::<f64>().unwrap_or(f64::NAN)
-                }
-            }
+            Self::String(s) => string_to_number(s),
+            // An array is the number its string is: `[]` is 0, `[5]` is 5.
+            Self::Array(_) => string_to_number(&self.to_js_string()),
             _ => f64::NAN,
         }
     }
