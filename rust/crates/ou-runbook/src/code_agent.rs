@@ -202,6 +202,35 @@ fn backend_failure<E: std::fmt::Display>(
     move |error| CodeAgentError::BackendError(format!("{context}: {error}"))
 }
 
+/// Why a request failed. One a redirect ended says why the redirect was not followed,
+/// in the redirect policy's words, as Node's error does (reqwest's own text names only
+/// the address the redirect came from); any other says what reqwest says.
+fn request_failure_text(error: reqwest::Error) -> String {
+    match std::error::Error::source(&error) {
+        Some(reason) if error.is_redirect() => reason.to_string(),
+        _ => error.to_string(),
+    }
+}
+
+/// Node's `RedirectOffServerError` message (Common/Utils/SameServerRedirect.ts): where
+/// the request was sent and where the redirect pointed, each by its origin alone, as a
+/// redirect's path or query can carry anything. A request is only ever sent to an
+/// http(s) address, whose origin can always be named.
+fn redirect_off_server_message(from: &Url, to: &Url) -> String {
+    let from = from.origin().ascii_serialization();
+    match to.origin() {
+        to @ url::Origin::Tuple(..) => {
+            let to = to.ascii_serialization();
+            format!(
+                "The request to {from} was redirected to {to}, another server, so it was not sent on: a request that carries a key follows redirects only on the server it was sent to. If the server is at {to}, set its address to that."
+            )
+        }
+        url::Origin::Opaque(_) => format!(
+            "The request to {from} was redirected to an address that could not be read, so it was not sent on: a request that carries a key follows redirects only on the server it was sent to."
+        ),
+    }
+}
+
 /// The most redirects a request to OneUptime follows: as many as Node's HTTP client
 /// (follow-redirects, under axios) follows by default.
 pub const MAX_FOLLOWED_REDIRECTS: usize = 21;
@@ -240,11 +269,12 @@ impl CodeFixBackendClient {
         let redirect_policy = RedirectPolicy::custom(move |attempt| {
             // `previous` holds the address first asked for and each one redirected to.
             if attempt.previous().len() > MAX_FOLLOWED_REDIRECTS {
-                attempt.error("too many redirects")
+                attempt.error("Maximum number of redirects exceeded")
             } else if is_same_server_redirect(&origin_for_redirect, attempt.url()) {
                 attempt.follow()
             } else {
-                attempt.error("refused cross-server redirect")
+                let refusal = redirect_off_server_message(&origin_for_redirect, attempt.url());
+                attempt.error(refusal)
             }
         });
         let http = reqwest::Client::builder()
@@ -302,6 +332,7 @@ impl CodeFixBackendClient {
             .json(&Value::Object(body))
             .send()
             .await
+            .map_err(request_failure_text)
             .map_err(backend_failure(format!("POST {route} failed")))?;
 
         let status = resp.status();

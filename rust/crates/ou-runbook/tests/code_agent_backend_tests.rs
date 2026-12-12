@@ -126,12 +126,11 @@ async fn redirects_on_the_server_are_followed_as_far_as_node_follows_them() -> T
 
     let addr = serve(redirect_chain(22)).await?;
     let client = CodeFixBackendClient::new(&format!("http://{addr}"), "agent-1", "key-1")?;
-    let error = client
-        .alive()
-        .await
-        .err()
-        .ok_or("a 22nd redirect was followed")?;
-    assert!(error.to_string().contains("/api/ai-agent/alive"), "{error}");
+    // follow-redirects' own words.
+    assert_eq!(
+        error_of(client.alive()).await?,
+        "backend API error: POST /api/ai-agent/alive failed: Maximum number of redirects exceeded"
+    );
     Ok(())
 }
 
@@ -308,6 +307,57 @@ async fn an_answer_cut_off_on_its_way_fails_the_call() -> TestResult {
     assert!(
         error.starts_with("backend API error: reading response from /api/ai-agent/alive: "),
         "{error}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_redirect_off_the_server_fails_the_call_and_says_where_it_pointed() -> TestResult {
+    let app = Router::new()
+        .route(
+            "/api/ai-agent/alive",
+            post(|| async { redirect_to("https://evil.example/steal?token=abc".to_string()) }),
+        )
+        .route(
+            "/api/ai-agent-task/get-pending-task",
+            post(|| async { redirect_to("ftp://evil.example:2121/steal".to_string()) }),
+        )
+        .route(
+            "/api/ai-agent-task/update-task-status",
+            post(|| async { redirect_to("custom://evil.example/steal".to_string()) }),
+        );
+    let addr = serve(app).await?;
+    let client = CodeFixBackendClient::new(&format!("http://{addr}"), "agent-1", "key-1")?;
+    // Node's RedirectOffServerError, naming where the redirect pointed by its origin
+    // alone: a redirect's path or query can carry anything.
+    let off_server = |route: &str, to: &str| {
+        format!(
+            "backend API error: POST {route} failed: The request to http://{addr} was \
+             redirected to {to}, another server, so it was not sent on: a request that carries \
+             a key follows redirects only on the server it was sent to. If the server is at \
+             {to}, set its address to that."
+        )
+    };
+    assert_eq!(
+        error_of(client.alive()).await?,
+        off_server("/api/ai-agent/alive", "https://evil.example")
+    );
+    assert_eq!(
+        error_of(client.get_pending_task()).await?,
+        off_server(
+            "/api/ai-agent-task/get-pending-task",
+            "ftp://evil.example:2121"
+        )
+    );
+    // An address with no origin to name.
+    assert_eq!(
+        error_of(client.update_task_status("t1", "InProgress", None)).await?,
+        format!(
+            "backend API error: POST /api/ai-agent-task/update-task-status failed: The request \
+             to http://{addr} was redirected to an address that could not be read, so it was not \
+             sent on: a request that carries a key follows redirects only on the server it was \
+             sent to."
+        )
     );
     Ok(())
 }
