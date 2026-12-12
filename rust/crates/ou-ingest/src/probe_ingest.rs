@@ -1146,6 +1146,10 @@ async fn probe_monitor_test_ingest(
     .await)
 }
 
+/// Node answers the number of this probe's monitors overdue by two minutes
+/// (ProbePendingWorkCount), which needs the monitor-probe tables and is not
+/// ported: this answers the job queue's backlog instead, and 503 when the
+/// queue cannot tell it.
 async fn probe_metrics_queue_size(
     State(state): State<ProbeIngestState>,
     headers: HeaderMap,

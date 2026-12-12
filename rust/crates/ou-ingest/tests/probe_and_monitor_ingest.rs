@@ -2223,3 +2223,54 @@ async fn inbound_email_recipients_are_read_as_node_reads_them() -> TestResult {
     );
     Ok(())
 }
+
+/// A queue that is down: it can neither take a job nor tell its backlog.
+#[derive(Debug)]
+struct DownQueue;
+
+#[async_trait::async_trait]
+impl ou_ingest::auth::JobEnqueuer for DownQueue {
+    async fn enqueue(
+        &self,
+        _job: &ou_jobs::EnqueueJob,
+    ) -> Result<Option<i64>, ou_ingest::auth::JobEnqueueError> {
+        Err(ou_ingest::auth::JobEnqueueError::Unavailable(
+            "down".to_string(),
+        ))
+    }
+    async fn backlog_size(&self) -> Result<u64, ou_ingest::auth::JobEnqueueError> {
+        Err(ou_ingest::auth::JobEnqueueError::Unavailable(
+            "down".to_string(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn probe_queue_size_is_the_queue_backlog_and_503_when_it_cannot_be_read() -> TestResult {
+    // The stand-in for Node's count of the probe's overdue monitors.
+    let (state, jobs, _buf) = ProbeIngestState::in_memory();
+    edge_probe(&state);
+    ou_ingest::auth::JobEnqueuer::enqueue(jobs.as_ref(), &ou_jobs::EnqueueJob::new("q", json!({})))
+        .await?;
+    let app = probe_ingest::router(state);
+    let (status, _, answer) = send(&app, probe_post("/metrics/queue-size", json!({}))?).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer)?,
+        json!({"queueSize": 1})
+    );
+
+    let state = ProbeIngestState::new(
+        Arc::new(DownQueue),
+        Arc::new(ou_ingest::auth::MemoryIngestBuffer::new()),
+    );
+    edge_probe(&state);
+    let app = probe_ingest::router(state);
+    let (status, headers, _) = send(&app, probe_post("/metrics/queue-size", json!({}))?).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        headers.get("retry-after").and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+    Ok(())
+}
