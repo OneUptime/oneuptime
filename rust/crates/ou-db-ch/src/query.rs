@@ -700,6 +700,142 @@ pub fn to_attribute_operator(value: &Value) -> Value {
     }
 }
 
+/// The refusal of an attribute filter value that is a list or a map where
+/// `AttributeFilterStatement.ts` (`requirePrimitive`) wants one value.
+fn invalid_attribute_value(attribute_key: &str) -> ClickHouseError {
+    ClickHouseError::BadQuery(format!(
+        "Invalid value in the attribute filter for \"{attribute_key}\""
+    ))
+}
+
+/// The text of an attribute filter's value as `AttributeFilterStatement.ts`
+/// reads it (`requirePrimitive`, then `String()`): nothing is '', and a list
+/// or a map, tagged scalars included, is refused.
+fn attribute_text(value: &Value, attribute_key: &str) -> Result<String, ClickHouseError> {
+    match value {
+        Value::Array(_) | Value::Object(_) => Err(invalid_attribute_value(attribute_key)),
+        other => wire_value_to_string(other),
+    }
+}
+
+/// The values of an "is any of" attribute filter, each read as
+/// `attribute_text` reads one; a value that is not a list holds none
+/// (`membershipValues`).
+fn attribute_values(value: &Value, attribute_key: &str) -> Result<Vec<String>, ClickHouseError> {
+    value.as_array().map_or(Ok(Vec::new()), |items| {
+        items
+            .iter()
+            .map(|item| attribute_text(item, attribute_key))
+            .collect()
+    })
+}
+
+/// The globs of a Wildcard attribute filter: each of its list, or its one
+/// value, read as `attribute_text` reads one, blanks left out (`globTexts`).
+fn attribute_globs(value: &Value, attribute_key: &str) -> Result<Vec<String>, ClickHouseError> {
+    let entries = value
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(value), Vec::as_slice);
+    let mut globs = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let glob = attribute_text(entry, attribute_key)?;
+        if !glob.is_empty() {
+            globs.push(glob);
+        }
+    }
+    Ok(globs)
+}
+
+/// The threshold of a numeric attribute filter as `numeric` reads it in
+/// `AttributeFilterStatement.ts`: `Number()` of the value, so `true` is 1, a
+/// text of white space 0 and `"0x1F"` 31; refused when nothing, blank or not
+/// a finite number.
+fn attribute_threshold(value: &Value, attribute_key: &str) -> Result<f64, ClickHouseError> {
+    let threshold = match value {
+        Value::Array(_) | Value::Object(_) => return Err(invalid_attribute_value(attribute_key)),
+        Value::Null => None,
+        Value::String(text) if text.is_empty() => None,
+        Value::String(text) => Some(js_number(text)),
+        Value::Number(number) => number.as_f64(),
+        Value::Bool(flag) => Some(if *flag { 1.0 } else { 0.0 }),
+    };
+    threshold.filter(|t| t.is_finite()).ok_or_else(|| {
+        ClickHouseError::BadQuery(format!(
+            "The attribute filter for \"{attribute_key}\" needs a numeric value"
+        ))
+    })
+}
+
+/// `Number(text)` in JavaScript: the white space around it is ignored, so a
+/// blank is 0; `0x`, `0o` and `0b` literals are integers and `Infinity` is
+/// infinite; any other text that is not a decimal literal is NaN.
+fn js_number(text: &str) -> f64 {
+    let text = text.trim_matches(is_js_white_space);
+    if text.is_empty() {
+        return 0.0;
+    }
+    let radix_literal = [
+        ("0x", 16),
+        ("0X", 16),
+        ("0o", 8),
+        ("0O", 8),
+        ("0b", 2),
+        ("0B", 2),
+    ]
+    .into_iter()
+    .find_map(|(prefix, radix)| text.strip_prefix(prefix).map(|digits| (digits, radix)));
+    if let Some((digits, radix)) = radix_literal {
+        return js_digits_in_radix(digits, radix);
+    }
+    let unsigned = text.strip_prefix(|c| c == '+' || c == '-').unwrap_or(text);
+    if unsigned == "Infinity" {
+        return if text.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    // Rust reads `inf` and `nan` too; JavaScript reads no letter but an exponent's.
+    if unsigned
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'))
+    {
+        text.parse().unwrap_or(f64::NAN)
+    } else {
+        f64::NAN
+    }
+}
+
+/// The integer `digits` write in `radix`, as `Number("0x…")` reads it; NaN
+/// for no digit or a digit the radix has not.
+fn js_digits_in_radix(digits: &str, radix: u32) -> f64 {
+    if digits.is_empty() {
+        return f64::NAN;
+    }
+    digits
+        .chars()
+        .try_fold(0.0_f64, |total, c| {
+            c.to_digit(radix)
+                .map(|d| total * f64::from(radix) + f64::from(d))
+        })
+        .unwrap_or(f64::NAN)
+}
+
+/// White space as JavaScript's `Number()` and `trim()` read it.
+fn is_js_white_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
 /// Compiles one serialized attribute filter operator into a case-insensitive
 /// `arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8({k}) AND ..., mapKeys(attributes), mapValues(attributes))`
 /// predicate with `idx_attribute_values` bloom prefilter (`AttributeFilterStatement.ts`).
@@ -710,7 +846,7 @@ pub fn append_attribute_operator_filter(
 ) -> Result<(), ClickHouseError> {
     let Some(op_obj) = operator.as_object() else {
         return Err(ClickHouseError::BadQuery(format!(
-            "Unsupported attribute filter for {attribute_key:?}"
+            "Unsupported attribute filter for \"{attribute_key}\""
         )));
     };
     let op_type = op_obj.get("_type").and_then(Value::as_str).unwrap_or("");
@@ -729,7 +865,7 @@ pub fn append_attribute_operator_filter(
 
     match op_type {
         "EqualTo" => {
-            let text = wire_value_to_string(raw_value)?;
+            let text = attribute_text(raw_value, attribute_key)?;
             if text.is_empty() {
                 statement.push_sql(" AND NOT ");
                 statement.append(&has_non_empty());
@@ -751,7 +887,7 @@ pub fn append_attribute_operator_filter(
             }
         }
         "NotEqual" => {
-            let text = wire_value_to_string(raw_value)?;
+            let text = attribute_text(raw_value, attribute_key)?;
             if text.is_empty() {
                 statement.push_sql(" AND ");
                 statement.append(&has_non_empty());
@@ -770,7 +906,7 @@ pub fn append_attribute_operator_filter(
             }
         }
         "Search" | "NotContains" | "StartsWith" | "EndsWith" => {
-            let text = wire_value_to_string(raw_value)?;
+            let text = attribute_text(raw_value, attribute_key)?;
             let escaped = escape_ilike_pattern(&text);
             let pattern = match op_type {
                 "StartsWith" => format!("{escaped}%"),
@@ -792,13 +928,13 @@ pub fn append_attribute_operator_filter(
             statement.append(&build_matches(pred));
         }
         "Wildcard" | "NotWildcard" => {
-            let globs = extract_glob_texts(raw_value)?;
+            let globs = attribute_globs(raw_value, attribute_key)?;
             if globs.is_empty() {
                 return Ok(());
             }
             if globs.len() > MAX_WILDCARD_PATTERNS {
                 return Err(ClickHouseError::BadQuery(format!(
-                    "The attribute filter for {attribute_key:?} has more than {MAX_WILDCARD_PATTERNS} patterns"
+                    "The attribute filter for \"{attribute_key}\" has more than {MAX_WILDCARD_PATTERNS} patterns"
                 )));
             }
             let keep = any_kept_out_of_plan(&globs);
@@ -831,7 +967,7 @@ pub fn append_attribute_operator_filter(
                 "LessThan" => "<",
                 _ => "<=",
             };
-            let threshold = wire_value_to_f64(raw_value, attribute_key)?;
+            let threshold = attribute_threshold(raw_value, attribute_key)?;
             let mut pred = Statement::from_sql(format!("toFloat64OrNull(v) {cmp} "));
             pred.push_param(ChParamType::Double, threshold.to_string());
             statement.push_sql(" AND ");
@@ -846,7 +982,7 @@ pub fn append_attribute_operator_filter(
             statement.append(&has_non_empty());
         }
         "Includes" | "IncludesNone" => {
-            let values = extract_string_list(raw_value)?;
+            let values = attribute_values(raw_value, attribute_key)?;
             if values.is_empty() {
                 return Ok(());
             }
@@ -867,7 +1003,7 @@ pub fn append_attribute_operator_filter(
         }
         _ => {
             return Err(ClickHouseError::BadQuery(format!(
-                "Unsupported attribute filter for {attribute_key:?}"
+                "Unsupported attribute filter for \"{attribute_key}\""
             )));
         }
     }
