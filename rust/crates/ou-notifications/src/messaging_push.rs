@@ -710,6 +710,13 @@ const CRITICAL_ALERT_SOUNDS: [(&str, &str, &str); 6] = [
     ("rising", "oneuptime_rising.wav", "oncall_critical_rising"),
 ];
 
+/// Whether a push's data value is an address it opens, which is never cut (Node
+/// `PushNotificationService.ts` `isAddress`): `http(s)://`, `//` or `/`.
+fn is_push_address(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://") || value.starts_with('/')
+}
+
 /// The Android channel every push that is not critical is sent on
 /// (`AndroidNotificationChannel.High`).
 const ANDROID_HIGH_CHANNEL: &str = "oncall_high";
@@ -721,13 +728,20 @@ const ANDROID_HIGH_CHANNEL: &str = "oncall_high";
 /// on the `oncall_high` channel. `channelId` names the app's Android channels, which
 /// iOS ignores.
 pub fn build_expo_message_json(target: &ExpoPushTarget) -> Value {
-    let mut fields = vec![target.title.clone(), target.body.clone()];
-    if let Some(u) = &target.url {
-        fields.push(u.clone());
-    }
-    let fitted = fit_push_texts(&fields, MAX_PUSH_TEXT_BYTES);
-    let data = match fitted.get(2) {
-        Some(url) => json!({ "url": url }),
+    // Node `fitMessage`: the title, the body and the data's texts are held to
+    // MAX_PUSH_TEXT_BYTES together, less what the rest of the data takes as JSON; an
+    // address the push opens is never cut.
+    let link_text = target.url.as_deref().filter(|url| !is_push_address(url));
+    let mut texts = vec![target.title.clone(), target.body.clone()];
+    texts.extend(link_text.map(str::to_owned));
+    let other_data = match target.url.as_deref() {
+        Some(url) => json!({ "url": if link_text.is_some() { "" } else { url } }),
+        None => json!({}),
+    };
+    let budget = MAX_PUSH_TEXT_BYTES.saturating_sub(other_data.to_string().len());
+    let fitted = fit_push_texts(&texts, budget);
+    let data = match target.url.as_deref() {
+        Some(url) => json!({ "url": fitted.get(2).map_or(url, String::as_str) }),
         None => json!({}),
     };
     // The volume as it reads (`0.3`), as Node's number is, not the `f32` nearest to it
