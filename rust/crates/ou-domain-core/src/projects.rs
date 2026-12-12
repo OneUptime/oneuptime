@@ -2,12 +2,14 @@
 //! `ProjectProductsAPI`, `ProjectSsoAPI`, `ProjectOidcAPI`, `MemberOnboardingAPI`),
 //! and `TeamMemberAPI`.
 
-use crate::state::{CoreDomainState, MemberOnboardingState, ProjectRecord, TeamMemberRecord};
+use crate::state::{
+    CoreDomainState, MemberOnboardingState, ProjectRecord, TeamMemberRecord, UserRecord,
+};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
-    assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
-    assert_master_admin, assert_permitted_in_project, assert_tenant_scoped, authenticate,
-    no_store_json, parse_json_object, parse_uuid, DomainError,
+    assert_authenticated_user, assert_credential_can_write, assert_master_admin,
+    assert_permitted_in_project, assert_tenant_scoped, authenticate, no_store_json,
+    parse_json_object, parse_uuid, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -30,6 +32,11 @@ pub const CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE: &str =
 /// Exact message returned when trying to remove or leave as the last accepted member of a required team.
 pub const LAST_TEAM_MEMBER_ERROR_MESSAGE: &str =
     "This team must have at least one accepted member. Add another member before removing the last one.";
+
+/// Exact message refusing a member search or invite suggestion of fewer than
+/// two letters (Node's `readProjectMemberSearchText`).
+pub const MEMBER_SEARCH_TOO_SHORT_MESSAGE: &str =
+    "Type at least 2 letters to search the project's members.";
 
 /// Mounts all Project, Project companion, Onboarding, and TeamMember routes.
 pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
@@ -192,9 +199,7 @@ pub(crate) async fn remove_user_memberships_in_project(
     enforce_team_minimum_member_invariant(state, project_id, &set).await?;
     let mut removed = 0usize;
     for id in to_remove {
-        if state.store.delete_team_member(&id).await? {
-            removed += 1;
-        }
+        removed += usize::from(state.store.delete_team_member(&id).await?);
     }
     Ok(removed)
 }
@@ -485,11 +490,14 @@ async fn get_telemetry_retention_limits(
     })))
 }
 
-async fn eligible_local_sign_in_member_ids(
+/// The project's people, other than the caller and master administrators,
+/// who saved a way to sign in of their own - as they were read, so the
+/// callers change exactly the accounts they counted.
+async fn eligible_local_sign_in_members(
     state: &CoreDomainState,
     project_id: &str,
     caller_user_id: &str,
-) -> Result<Vec<String>, DomainError> {
+) -> Result<Vec<UserRecord>, DomainError> {
     let members = state.store.list_team_members_in_project(project_id).await?;
     let mut seen = HashSet::new();
     let mut eligible = Vec::new();
@@ -505,11 +513,24 @@ async fn eligible_local_sign_in_member_ids(
                     || user.password_hash.is_some()
                     || user.enable_two_factor_auth)
             {
-                eligible.push(lower);
+                eligible.push(user);
             }
         }
     }
     Ok(eligible)
+}
+
+/// Forgets every way `user` saved to sign in of their own.
+fn clear_saved_sign_in(mut user: UserRecord) -> UserRecord {
+    user.password_hash = None;
+    user.password_salt = None;
+    user.has_local_sign_in = false;
+    user.enable_two_factor_auth = false;
+    user.totp_secret = None;
+    user.totp_verified = false;
+    user.backup_code_hashes.clear();
+    user.webauthn_credentials.clear();
+    user
 }
 
 async fn get_saved_sign_in_settings(
@@ -537,7 +558,7 @@ async fn get_saved_sign_in_settings(
     let project = require_project(&state, &project_id).await?;
     let managed = project.require_sso_for_login && project.manage_sign_in_with_sso;
     let eligible = if managed {
-        eligible_local_sign_in_member_ids(&state, &project_id, &caller_id).await?
+        eligible_local_sign_in_members(&state, &project_id, &caller_id).await?
     } else {
         Vec::new()
     };
@@ -578,21 +599,10 @@ async fn clear_saved_sign_in_settings(
         ));
     }
 
-    let eligible = eligible_local_sign_in_member_ids(&state, &project_id, &caller_id).await?;
-    let mut cleared = 0usize;
-    for uid in eligible {
-        if let Some(mut user) = state.store.get_user(&uid).await? {
-            user.password_hash = None;
-            user.password_salt = None;
-            user.has_local_sign_in = false;
-            user.enable_two_factor_auth = false;
-            user.totp_secret = None;
-            user.totp_verified = false;
-            user.backup_code_hashes.clear();
-            user.webauthn_credentials.clear();
-            state.store.upsert_user(user).await?;
-            cleared += 1;
-        }
+    let eligible = eligible_local_sign_in_members(&state, &project_id, &caller_id).await?;
+    let cleared = eligible.len();
+    for user in eligible {
+        state.store.upsert_user(clear_saved_sign_in(user)).await?;
     }
     Ok(Json(json!({
         "projectId": project_id,
@@ -635,21 +645,19 @@ async fn get_saved_sign_in_settings_people(
         })
         .unwrap_or_default();
 
-    let eligible = eligible_local_sign_in_member_ids(&state, &project_id, &caller_id).await?;
-    let mut people = Vec::new();
-    for uid in eligible {
-        if !requested.is_empty() && !requested.contains(&uid) {
-            continue;
-        }
-        if let Some(user) = state.store.get_user(&uid).await? {
-            people.push(json!({
+    let people: Vec<Value> = eligible_local_sign_in_members(&state, &project_id, &caller_id)
+        .await?
+        .into_iter()
+        .filter(|user| requested.is_empty() || requested.contains(&user.id.to_ascii_lowercase()))
+        .map(|user| {
+            json!({
                 "userId": user.id,
                 "hasPassword": user.password_hash.is_some() || user.has_local_sign_in,
                 "hasTwoFactorAuth": user.enable_two_factor_auth,
                 "passkeyCount": user.webauthn_credentials.len(),
-            }));
-        }
-    }
+            })
+        })
+        .collect();
     Ok(Json(json!({
         "projectId": project_id,
         "people": people,
@@ -686,23 +694,16 @@ async fn clear_person_saved_sign_in_settings(
             CLEAR_PROJECT_SIGN_IN_NEEDS_MANAGED_SSO_MESSAGE.to_string(),
         ));
     }
-    let eligible = eligible_local_sign_in_member_ids(&state, &project_id, &caller_id).await?;
-    if !eligible.iter().any(|u| u.eq_ignore_ascii_case(&target_uid)) {
-        return Err(DomainError::NotFound(
-            "No clearable saved sign-in settings found for this member.".to_string(),
-        ));
-    }
-    if let Some(mut user) = state.store.get_user(&target_uid).await? {
-        user.password_hash = None;
-        user.password_salt = None;
-        user.has_local_sign_in = false;
-        user.enable_two_factor_auth = false;
-        user.totp_secret = None;
-        user.totp_verified = false;
-        user.backup_code_hashes.clear();
-        user.webauthn_credentials.clear();
-        state.store.upsert_user(user).await?;
-    }
+    let user = eligible_local_sign_in_members(&state, &project_id, &caller_id)
+        .await?
+        .into_iter()
+        .find(|u| u.id.eq_ignore_ascii_case(&target_uid))
+        .ok_or_else(|| {
+            DomainError::NotFound(
+                "No clearable saved sign-in settings found for this member.".to_string(),
+            )
+        })?;
+    state.store.upsert_user(clear_saved_sign_in(user)).await?;
     Ok(Json(json!({
         "projectId": project_id,
         "userId": target_uid,
@@ -882,11 +883,10 @@ async fn list_project_sso(
     Path(project_id_raw): Path<String>,
 ) -> Result<Json<Value>, DomainError> {
     let project_id = parse_uuid(&project_id_raw, "Invalid project ID.")?;
-    let project = require_project(&state, &project_id).await?;
-    Ok(Json(json!({
-        "data": project.sso_providers,
-        "count": project.sso_providers.len(),
-    })))
+    let project = state.store.get_project(&project_id).await?;
+    Ok(Json(sign_in_provider_listing(
+        project.as_ref().map_or(&[], |p| p.sso_providers.as_slice()),
+    )))
 }
 
 async fn list_project_oidc(
@@ -894,11 +894,36 @@ async fn list_project_oidc(
     Path(project_id_raw): Path<String>,
 ) -> Result<Json<Value>, DomainError> {
     let project_id = parse_uuid(&project_id_raw, "Invalid project ID.")?;
-    let project = require_project(&state, &project_id).await?;
-    Ok(Json(json!({
-        "data": project.oidc_providers,
-        "count": project.oidc_providers.len(),
-    })))
+    let project = state.store.get_project(&project_id).await?;
+    Ok(Json(sign_in_provider_listing(
+        project
+            .as_ref()
+            .map_or(&[], |p| p.oidc_providers.as_slice()),
+    )))
+}
+
+/// What the sign-in page may know of a project's SSO or OIDC providers,
+/// asked before anyone has signed in: the enabled ones, each by its id, name
+/// and description only (Node's ProjectSsoAPI / ProjectOidcAPI select those
+/// three where `isEnabled`), never the rest of the configuration - an OIDC
+/// provider's client secret, say. A project that does not exist has none,
+/// as in Node, rather than telling an anonymous caller which ids are taken.
+fn sign_in_provider_listing(providers: &[Value]) -> Value {
+    let listed: Vec<Value> = providers
+        .iter()
+        .filter(|p| p.get("isEnabled").and_then(Value::as_bool) == Some(true))
+        .map(|p| {
+            json!({
+                "_id": p.get("_id").or_else(|| p.get("id")).cloned().unwrap_or(Value::Null),
+                "name": p.get("name").cloned().unwrap_or(Value::Null),
+                "description": p.get("description").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    json!({
+        "data": listed,
+        "count": listed.len(),
+    })
 }
 
 async fn get_member_onboarding(
@@ -1006,7 +1031,7 @@ async fn search_members(
         .unwrap_or("");
     if query.chars().count() < 2 {
         return Err(DomainError::BadData(
-            "Search query must be at least 2 characters.".to_string(),
+            MEMBER_SEARCH_TOO_SHORT_MESSAGE.to_string(),
         ));
     }
     let needle = query.to_ascii_lowercase();
@@ -1041,13 +1066,19 @@ async fn build_invite_suggestions(
     project_id: &str,
     query: &str,
 ) -> Result<Value, DomainError> {
-    let members = state.store.list_team_members_in_project(project_id).await?;
+    // Fewer than two letters are refused rather than answered with everyone
+    // (Node's readProjectMemberSearchText).
     let needle = query.trim().to_ascii_lowercase();
+    if needle.chars().count() < 2 {
+        return Err(DomainError::BadData(
+            MEMBER_SEARCH_TOO_SHORT_MESSAGE.to_string(),
+        ));
+    }
+    let members = state.store.list_team_members_in_project(project_id).await?;
     let mut seen = HashSet::new();
     let mut suggestions = Vec::new();
     for m in members {
-        if (needle.is_empty()
-            || m.email.to_ascii_lowercase().contains(&needle)
+        if (m.email.to_ascii_lowercase().contains(&needle)
             || m.name.to_ascii_lowercase().contains(&needle))
             && seen.insert(m.email.to_ascii_lowercase())
         {
@@ -1089,15 +1120,18 @@ async fn invite_suggestions_in_project(
 ) -> Result<Json<Value>, DomainError> {
     let project_id = parse_uuid(&id, "Invalid project ID.")?;
     let payload = parse_json_object(&body)?;
-    let props = authenticate(
-        &state,
-        &headers,
-        HashMap::from([("projectId".to_string(), project_id.clone())]),
-        qp,
-        Some(payload.clone()),
-    )
-    .await?;
-    assert_authenticated_project_member(&props, &project_id)?;
+    // The Admin Dashboard's invitation forms, which work in no project: the
+    // project is the one the path names and never the request's tenant (as
+    // a tenant, a project that is gone would answer 405), and the caller is
+    // a master administrator (Node's TeamMemberAPI).
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+    if state.store.get_project(&project_id).await?.is_none() {
+        return Err(DomainError::NotFound(
+            "This project does not exist. It may have been deleted: open another one from the Projects list."
+                .to_string(),
+        ));
+    }
     let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
     Ok(Json(
         build_invite_suggestions(&state, &project_id, q).await?,
@@ -1113,12 +1147,10 @@ async fn invitation_link(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        &["ProjectOwner", "ProjectAdmin", "CreateTeamMember"],
-        "You do not have permission to generate invitation links.",
-    )?;
+    // The link claims the account at the invited address, so it is a master
+    // administrator's to hand out and nobody else's - not even a project
+    // owner's (Node's TeamMemberAPI: MasterAdminAuthorization).
+    assert_master_admin(&props)?;
     let member_id = payload
         .get("teamMemberId")
         .and_then(Value::as_str)
@@ -1155,7 +1187,10 @@ async fn not_signed_up(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    // Whether an address has an account on this server is the server's to
+    // tell, not a project's: master administrators only, like the link
+    // itself (Node's TeamMemberAPI: MasterAdminAuthorization).
+    assert_master_admin(&props)?;
     let members = state
         .store
         .list_team_members_in_project(&project_id)
@@ -1202,7 +1237,9 @@ async fn invitation_emails_not_sent_in_projects(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    assert_credentials_present(&props)?;
+    // The Admin Dashboard's question, across every project: master
+    // administrators only (Node's TeamMemberAPI: MasterAdminAuthorization).
+    assert_master_admin(&props)?;
 
     let requested: HashSet<String> = payload
         .get("projectIds")
@@ -1223,9 +1260,6 @@ async fn invitation_emails_not_sent_in_projects(
         }
         let pid = m.project_id.to_ascii_lowercase();
         if !requested.is_empty() && !requested.contains(&pid) {
-            continue;
-        }
-        if !(props.is_root || props.is_master_admin || props.tenant_access(&pid).is_some()) {
             continue;
         }
         unsent.push(json!({

@@ -3,12 +3,13 @@
 
 use crate::state::{
     AuditLogEntry, CoreDomainState, MonitorRecord, MonitorStatusTimelineRow,
-    MonitorTemplateChangeRecord,
+    MonitorTemplateChangeRecord, ProbeRecord,
 };
 use crate::{
-    assert_authenticated_project_principal, assert_credential_can_write,
-    assert_credentials_present, assert_master_admin, assert_permitted_in_project,
-    assert_tenant_scoped, authenticate, parse_json_object, parse_uuid, DomainError,
+    assert_authenticated_project_member, assert_authenticated_project_principal,
+    assert_credential_can_write, assert_credentials_present, assert_master_admin,
+    assert_permitted_in_project, assert_tenant_scoped, authenticate, parse_json_object, parse_uuid,
+    DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -38,23 +39,114 @@ pub const PACKET_CAPTURE_FILE_GONE_MESSAGE: &str =
 /// Exact message returned when a packet capture is missing or belongs to another project.
 pub const PACKET_CAPTURE_NOT_FOUND_MESSAGE: &str = "Packet capture not found.";
 
-/// Permissions allowed to stop an active packet capture.
+/// Who may stop a running capture: whoever may start one - the
+/// PacketCapture model's create list, with the Network product's Admin
+/// level beside Project Admin (Node's `PACKET_CAPTURE_STOP_PERMISSIONS`,
+/// `Types/PacketCapture/PacketCapturePermissions.ts`).
 pub const PACKET_CAPTURE_STOP_PERMISSIONS: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
-    "ProjectMember",
-    "EditPacketCapture",
-    "ManagePacketCapture",
+    "CreatePacketCapture",
+    "NetworkAdmin",
 ];
 
-/// Permissions allowed to download a packet capture's `.pcap` file.
+/// Who may download a capture's `.pcap` file, a permission of its own
+/// because the file holds the traffic itself - passwords, tokens and
+/// personal data that crossed the wire (Node's
+/// `PACKET_CAPTURE_DOWNLOAD_PERMISSIONS`).
 pub const PACKET_CAPTURE_DOWNLOAD_PERMISSIONS: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
-    "ProjectMember",
-    "ReadPacketCapture",
     "DownloadPacketCapture",
+    "NetworkAdmin",
 ];
+
+/// Node's refusal to unlink a monitor from a template it is not linked to
+/// (`MONITOR_NOT_LINKED_REFUSAL`, `Utils/Monitor/MonitorTemplateLinkRefusal.ts`).
+pub const MONITOR_NOT_LINKED_MESSAGE: &str = "This monitor is not linked to this template.";
+
+/// Node's refusal to stop a capture its probe has not started
+/// (`NOT_STARTED_MESSAGE`, `Server/Services/PacketCaptureService.ts`).
+pub const PACKET_CAPTURE_NOT_STARTED_MESSAGE: &str =
+    "This capture has not started yet. Delete it instead.";
+
+/// Node's refusal to stop a capture that is no longer running
+/// (`ALREADY_FINISHED_MESSAGE`).
+pub const PACKET_CAPTURE_ALREADY_FINISHED_MESSAGE: &str = "This capture has already finished.";
+
+/// Node's `PACKET_CAPTURE_STOP_REFUSED_MESSAGE`.
+pub const PACKET_CAPTURE_STOP_REFUSED_MESSAGE: &str = "You do not have permission to stop packet captures. Ask a Project Admin for the Start Packet Capture permission.";
+
+/// Node's `PACKET_CAPTURE_DOWNLOAD_REFUSED_MESSAGE`.
+pub const PACKET_CAPTURE_DOWNLOAD_REFUSED_MESSAGE: &str = "You do not have permission to download packet captures. Ask a Project Admin for the Download Packet Capture permission.";
+
+/// Who reads a project's probes: the Probe model's read list, Node's
+/// `PROBE_PICKER_READERS` (`Models/DatabaseModels/Probe.ts`) - its readers,
+/// and whoever may pick a probe for a monitor, a network device, a
+/// discovery scan, a site or a vCenter. Probes are a table of no product,
+/// so no product level is added to it.
+pub const PROBE_READ_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "MonitorAdmin",
+    "MonitorMember",
+    "MonitorViewer",
+    "SettingsAdmin",
+    "SettingsMember",
+    "SettingsViewer",
+    "ReadProjectProbe",
+    "CreateProjectMonitor",
+    "EditProjectMonitor",
+    "ReadProjectMonitor",
+    "CreateAllOperationalResources",
+    "EditAllOperationalResources",
+    "ReadAllOperationalResources",
+    "CreateMonitorProbe",
+    "EditMonitorProbe",
+    "ReadMonitorProbe",
+    "CreateNetworkDevice",
+    "EditNetworkDevice",
+    "ReadNetworkDevice",
+    "CreateNetworkDeviceDiscoveryScan",
+    "EditNetworkDeviceDiscoveryScan",
+    "ReadNetworkDeviceDiscoveryScan",
+    "CreateNetworkSite",
+    "EditNetworkSite",
+    "ReadNetworkSite",
+    "CreateVMwareVCenter",
+    "EditVMwareVCenter",
+    "ReadVMwareVCenter",
+];
+
+/// Who reads a project's network devices: the NetworkDevice model's read
+/// list (`Models/DatabaseModels/NetworkDevice.ts`), with the Network
+/// product's levels beside the roles they follow.
+pub const NETWORK_DEVICE_READ_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "SettingsAdmin",
+    "SettingsMember",
+    "SettingsViewer",
+    "ReadNetworkDevice",
+    "NetworkAdmin",
+    "NetworkMember",
+    "NetworkViewer",
+];
+
+/// Node's refusal of a probe added to every project's monitors that is not
+/// a global probe (`Server/Utils/Probe/GlobalProbeAddToMonitors.ts`).
+pub const ONLY_A_GLOBAL_PROBE_IS_ADDED_MESSAGE: &str =
+    "Only a global probe can be added to the monitors of every project.";
+
+/// Node's refusal of a record that is not of the project the request names
+/// (`CommonAPI.assertResourceBelongsToProject`), whether it is another
+/// project's or does not exist.
+pub const NOT_THIS_PROJECTS_DATA_MESSAGE: &str =
+    "You are not authorized to access this project's data.";
 
 /// Mounts all Monitor, MonitorTemplate, MonitorGroup, Probe, and PacketCapture routes.
 pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
@@ -819,6 +911,15 @@ async fn template_unlink_monitor(
         .filter(|t| t.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Monitor template not found.".to_string()))?;
     let mut mon = require_project_monitor(&state, &project_id, &mid).await?;
+    // Unlinking from another template must not cut the monitor loose from
+    // its own (Node's `MonitorTemplateService.unlinkMonitor`).
+    if !mon
+        .monitor_template_id
+        .as_deref()
+        .is_some_and(|linked| linked.eq_ignore_ascii_case(&tid))
+    {
+        return Err(DomainError::BadData(MONITOR_NOT_LINKED_MESSAGE.to_string()));
+    }
     tpl.linked_monitor_ids
         .retain(|id| !id.eq_ignore_ascii_case(&mid));
     mon.monitor_template_id = None;
@@ -1103,23 +1204,37 @@ async fn monitor_group_switch_monitoring(
     let monitors = require_monitor_group_monitors(&state, &project_id, &gid).await?;
     let now_ms = state.now_ms();
     let mut switched = 0usize;
-    for m in monitors {
-        if m.is_monitoring_off != turn_off {
-            MonitorStatusTimelineEngine::record_status_change(
-                &state,
-                RecordMonitorStatusInput {
-                    project_id: project_id.clone(),
-                    monitor_id: m.id.clone(),
-                    monitor_status_id: m.current_monitor_status_id.clone(),
-                    is_operational: true,
-                    is_monitoring_off: turn_off,
-                    starts_at_ms: now_ms,
-                    state_change_log: None,
-                },
-            )
-            .await?;
-            switched += 1;
+    for mut m in monitors {
+        if m.is_monitoring_off == turn_off {
+            continue;
         }
+        // The switch is marked on the timeline with the monitor's latest
+        // status carried on, operational or not (Node's
+        // `MonitorStatusTimelineService.recordMonitoringSwitch`). A monitor
+        // with no status event yet, or whose latest event says so already,
+        // only has its switch turned.
+        match state.store.list_monitor_timeline(&m.id).await?.pop() {
+            Some(latest) if latest.is_monitoring_off != turn_off => {
+                MonitorStatusTimelineEngine::record_status_change(
+                    &state,
+                    RecordMonitorStatusInput {
+                        project_id: project_id.clone(),
+                        monitor_id: m.id.clone(),
+                        monitor_status_id: latest.monitor_status_id,
+                        is_operational: latest.is_operational,
+                        is_monitoring_off: turn_off,
+                        starts_at_ms: now_ms,
+                        state_change_log: None,
+                    },
+                )
+                .await?;
+            }
+            _ => {
+                m.is_monitoring_off = turn_off;
+                state.store.upsert_monitor(m).await?;
+            }
+        }
+        switched += 1;
     }
     Ok(Json(json!({
         "monitorGroupId": gid,
@@ -1250,31 +1365,39 @@ async fn probe_work_status(
     Ok(Json(json!({ "probes": items })))
 }
 
-async fn require_accessible_probe(
+/// What a project probe's own page reads it with (Node's ProbeAPI
+/// `/:id/device-poll-capacity`, `/:id/self-checks`, `/:id/key-refusal` and
+/// `/:id/recent-problems`): a signed-in member of the project the request
+/// names - an API key is refused - holding one of the permissions of each
+/// of `required`'s lists, and a probe of that project. Another project's
+/// probe, a global probe (no project's row) and one that does not exist are
+/// refused alike, so the route tells nobody which ids exist elsewhere; a
+/// master administrator is held to the project the request names too.
+async fn require_project_probe(
     state: &CoreDomainState,
     probe_id: &str,
     headers: &HeaderMap,
     qp: HashMap<String, String>,
-) -> Result<crate::state::ProbeRecord, DomainError> {
+    required: &[(&[&str], &str)],
+) -> Result<ProbeRecord, DomainError> {
     let pid = parse_uuid(probe_id, "Invalid probe ID.")?;
     let props = authenticate(state, headers, HashMap::new(), qp, None).await?;
-    assert_credentials_present(&props)?;
-    let probe = state
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_member(&props, &project_id)?;
+    for (permissions, refusal) in required {
+        assert_permitted_in_project(&props, &project_id, permissions, refusal)?;
+    }
+    state
         .store
         .get_probe(&pid)
         .await?
-        .ok_or_else(|| DomainError::NotFound("Probe not found.".to_string()))?;
-    if !(props.is_root || props.is_master_admin || probe.is_global_probe) {
-        let project_id = assert_tenant_scoped(&props)?;
-        if !probe
-            .project_id
-            .as_deref()
-            .is_some_and(|p| p.eq_ignore_ascii_case(&project_id))
-        {
-            return Err(DomainError::NotFound("Probe not found.".to_string()));
-        }
-    }
-    Ok(probe)
+        .filter(|probe| {
+            probe
+                .project_id
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(&project_id))
+        })
+        .ok_or_else(|| DomainError::NotAuthorized(NOT_THIS_PROJECTS_DATA_MESSAGE.to_string()))
 }
 
 async fn probe_device_poll_capacity(
@@ -1283,7 +1406,23 @@ async fn probe_device_poll_capacity(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let probe = require_accessible_probe(&state, &id, &headers, qp).await?;
+    let probe = require_project_probe(
+        &state,
+        &id,
+        &headers,
+        qp,
+        &[
+            (
+                PROBE_READ_PERMISSIONS,
+                "What a probe needs to keep up takes a role that can read probes.",
+            ),
+            (
+                NETWORK_DEVICE_READ_PERMISSIONS,
+                "What a probe needs to keep up takes a role that can read network devices.",
+            ),
+        ],
+    )
+    .await?;
     Ok(Json(json!({
         "probeId": probe.id,
         "capacity": probe.device_poll_capacity,
@@ -1298,7 +1437,17 @@ async fn probe_self_checks(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let probe = require_accessible_probe(&state, &id, &headers, qp).await?;
+    let probe = require_project_probe(
+        &state,
+        &id,
+        &headers,
+        qp,
+        &[(
+            PROBE_READ_PERMISSIONS,
+            "A probe's self-checks take a role that can read probes.",
+        )],
+    )
+    .await?;
     Ok(Json(json!({
         "probeId": probe.id,
         "selfChecks": probe.self_checks,
@@ -1311,7 +1460,17 @@ async fn probe_key_refusal(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let probe = require_accessible_probe(&state, &id, &headers, qp).await?;
+    let probe = require_project_probe(
+        &state,
+        &id,
+        &headers,
+        qp,
+        &[(
+            PROBE_READ_PERMISSIONS,
+            "Why a probe was refused takes a role that can read probes.",
+        )],
+    )
+    .await?;
     Ok(Json(json!({
         "probeId": probe.id,
         "keyRefusal": probe.key_refusal,
@@ -1324,7 +1483,18 @@ async fn probe_recent_problems(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let probe = require_accessible_probe(&state, &id, &headers, qp).await?;
+    // Its log lines can name what its monitors check: owners and admins only.
+    let probe = require_project_probe(
+        &state,
+        &id,
+        &headers,
+        qp,
+        &[(
+            &["ProjectOwner", "ProjectAdmin"],
+            "A probe's recent problems and startup settings take a Project Owner or Project Admin.",
+        )],
+    )
+    .await?;
     Ok(Json(json!({
         "probeId": probe.id,
         "recentProblems": probe.recent_problems,
@@ -1352,6 +1522,28 @@ async fn probe_global_recent_problems(
     })))
 }
 
+/// Refuses with `refusal` unless `probe_id` names a global probe: one
+/// flagged global and of no project, as Node's `findGlobalProbe` asks
+/// (`Server/Utils/Probe/GlobalProbeMonitorMove.ts`,
+/// `GlobalProbeAddToMonitors.ts`). A probe that does not exist is not one
+/// either. Moving and adding change the monitors of every project, so a
+/// project's own probe must never be put on them.
+async fn require_global_probe(
+    state: &CoreDomainState,
+    probe_id: &str,
+    refusal: &str,
+) -> Result<(), DomainError> {
+    let is_global = state
+        .store
+        .get_probe(probe_id)
+        .await?
+        .is_some_and(|probe| probe.is_global_probe && probe.project_id.is_none());
+    if is_global {
+        return Ok(());
+    }
+    Err(DomainError::BadData(refusal.to_string()))
+}
+
 async fn probe_move_monitors(
     State(state): State<Arc<CoreDomainState>>,
     Path(id): Path<String>,
@@ -1375,25 +1567,37 @@ async fn probe_move_monitors(
             "Destination probe must differ from source probe.".to_string(),
         ));
     }
+    require_global_probe(
+        &state,
+        &from_probe_id,
+        "The probe to move monitors from is not a global probe.",
+    )
+    .await?;
+    require_global_probe(
+        &state,
+        &to_probe_id,
+        "The probe to move monitors to is not a global probe.",
+    )
+    .await?;
     let monitors = state.store.list_all_monitors().await?;
     let mut moved = 0usize;
     for mut m in monitors {
-        if m.probe_ids
-            .iter()
-            .any(|p| p.eq_ignore_ascii_case(&from_probe_id))
-        {
-            m.probe_ids
-                .retain(|p| !p.eq_ignore_ascii_case(&from_probe_id));
-            if !m
-                .probe_ids
-                .iter()
-                .any(|p| p.eq_ignore_ascii_case(&to_probe_id))
-            {
-                m.probe_ids.push(to_probe_id.clone());
-            }
-            state.store.upsert_monitor(m).await?;
-            moved += 1;
+        let runs_on = |probe: &str| m.probe_ids.iter().any(|p| p.eq_ignore_ascii_case(probe));
+        // A monitor the destination already runs is left as it was, on both
+        // probes: Node moves only the others
+        // (`MOVE_GLOBAL_PROBE_MONITORS_STATEMENT`).
+        if !runs_on(&from_probe_id) || runs_on(&to_probe_id) {
+            continue;
         }
+        for p in m
+            .probe_ids
+            .iter_mut()
+            .filter(|p| p.eq_ignore_ascii_case(&from_probe_id))
+        {
+            p.clone_from(&to_probe_id);
+        }
+        state.store.upsert_monitor(m).await?;
+        moved += 1;
     }
     Ok(Json(json!({
         "fromProbeId": from_probe_id,
@@ -1411,6 +1615,7 @@ async fn probe_add_to_existing_monitors_preview(
     let probe_id = parse_uuid(&id, "Invalid probe ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
+    require_global_probe(&state, &probe_id, ONLY_A_GLOBAL_PROBE_IS_ADDED_MESSAGE).await?;
     let monitors = state.store.list_all_monitors().await?;
     let eligible = monitors
         .iter()
@@ -1435,6 +1640,7 @@ async fn probe_add_to_existing_monitors(
     let probe_id = parse_uuid(&id, "Invalid probe ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
+    require_global_probe(&state, &probe_id, ONLY_A_GLOBAL_PROBE_IS_ADDED_MESSAGE).await?;
     let monitors = state.store.list_all_monitors().await?;
     let mut added = 0usize;
     for mut m in monitors {
@@ -1473,7 +1679,7 @@ async fn packet_capture_stop(
         &props,
         &project_id,
         PACKET_CAPTURE_STOP_PERMISSIONS,
-        "You do not have permission to stop packet captures in this project.",
+        PACKET_CAPTURE_STOP_REFUSED_MESSAGE,
     )?;
 
     let mut capture = state
@@ -1481,6 +1687,24 @@ async fn packet_capture_stop(
         .get_packet_capture(&project_id, &cid)
         .await?
         .ok_or_else(|| DomainError::BadData(PACKET_CAPTURE_NOT_FOUND_MESSAGE.to_string()))?;
+    // Only a running capture is stopped (Node's
+    // `PacketCaptureService.requestStop`). "Stopping" is a running capture
+    // already asked to stop: Node keeps that first request and records no
+    // change, so asking again writes nothing.
+    match capture.status.as_str() {
+        "Running" => {}
+        "Stopping" => return Ok(Json(json!({ "result": "ok" }))),
+        "Pending" => {
+            return Err(DomainError::BadData(
+                PACKET_CAPTURE_NOT_STARTED_MESSAGE.to_string(),
+            ))
+        }
+        _ => {
+            return Err(DomainError::BadData(
+                PACKET_CAPTURE_ALREADY_FINISHED_MESSAGE.to_string(),
+            ))
+        }
+    }
 
     state
         .probe_notifier
@@ -1519,7 +1743,7 @@ async fn packet_capture_download(
         &props,
         &project_id,
         PACKET_CAPTURE_DOWNLOAD_PERMISSIONS,
-        "You do not have permission to download packet captures in this project.",
+        PACKET_CAPTURE_DOWNLOAD_REFUSED_MESSAGE,
     )?;
 
     let capture = state

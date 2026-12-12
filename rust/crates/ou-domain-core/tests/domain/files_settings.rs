@@ -1,0 +1,2819 @@
+//! The file, image and custom-field file routes, the global configuration
+//! routes, IP allow-listing, custom field definitions, notification credit,
+//! custom domains, domain verification, ACME challenges and GitHub.
+
+use crate::support::*;
+use axum::http::StatusCode;
+use ou_base_api::ProjectAuthState;
+use ou_db_pg::PlanType;
+use ou_domain_core::files_settings::{
+    CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE, CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE,
+    DOMAIN_NOT_CHANGEABLE_MESSAGE, SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
+};
+use ou_domain_core::{
+    AcmeChallengeRecord, CoreDomainConfig, CoreStore, CustomDomainKind, CustomDomainRecord,
+    CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount, CustomFieldRecordEntry,
+    DomainRecord, GlobalConfigState, InMemoryDomainVerifier, InMemorySslOrderer,
+    ServerAlertDestination, StoredFileRecord, UserRecord, UserWebAuthnCredential,
+};
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+const MASTER_ONLY: &str = "Unauthorized: Only master admins can perform this action.";
+const SIGN_IN_FIRST: &str = "Authentication required. Please sign in to access this resource.";
+
+/// The server's products as a fresh installation has them: every one on.
+fn every_product_on() -> Value {
+    json!({
+        "alerts": true,
+        "cloud": true,
+        "incidents": true,
+        "kubernetes": true,
+        "monitors": true,
+        "network": true,
+        "on-call": true,
+        "status-pages": true,
+    })
+}
+
+/// Node opens the server's products to a master admin and to the master API
+/// key, which the command line reads them with
+/// (`isAuthorizedMasterAdminOrMasterApiKeyMiddleware`), and to nobody else.
+#[tokio::test]
+async fn the_server_products_are_read_by_a_master_admin_or_the_master_api_key() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/global-config/server-products";
+    for call in [fx.get(uri).by_master(), fx.get(uri).with_master_api_key()] {
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, json!({ "products": every_product_on() }));
+    }
+
+    // No access token (Node's isAuthorizedMasterAdminMiddleware): 401.
+    for call in [fx.get(uri), fx.get(uri).with_api_key()] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_REQUIRED);
+    }
+    for call in [
+        fx.get(uri).by_owner(),
+        fx.get(uri).by_member(),
+        fx.get(uri).by_outsider(),
+        fx.get(uri).through_read_only_mcp(),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
+    }
+    Ok(())
+}
+
+/// What `/global-config/vars` holds on a fresh installation: Node's
+/// `GlobalConfigAPI.buildVarsResponse`.
+fn fresh_vars() -> Value {
+    json!({
+        "disableUserProjectCreation": false,
+        "disablePushNotifications": false,
+        "canSendEmail": true,
+        "canSendSmsOrCall": true,
+        "canProjectsChooseCallVoice": false,
+    })
+}
+
+/// Anybody reads the vars, signed in or not, so they hold only the switches
+/// the pages follow and whether the server can send (Node's
+/// `GlobalConfigAPI.buildVarsResponse`): never the version the server runs,
+/// which tells anybody which published security issues it still has, and
+/// which Node gives master admins alone.
+#[tokio::test]
+async fn the_vars_anybody_reads_never_tell_the_servers_version() -> TestResult {
+    let fx = Fixture::new()?;
+    for call in [
+        fx.get("/api/global-config/vars"),
+        fx.get("/api/global-config/vars").by_member(),
+        fx.get("/api/global-config/vars").by_master(),
+    ] {
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, fresh_vars());
+    }
+    Ok(())
+}
+
+/// Changes the server's global configuration as its settings pages would.
+async fn configure(fx: &Fixture, change: impl FnOnce(&mut GlobalConfigState)) -> TestResult {
+    let mut cfg = fx.store.get_global_config().await?;
+    change(&mut cfg);
+    fx.store.set_global_config(cfg).await?;
+    Ok(())
+}
+
+/// A fixture for a self-hosted server: billing off.
+fn self_hosted() -> Res<Fixture> {
+    Fixture::build(
+        CoreDomainConfig {
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )
+}
+
+/// The vars follow the master admins' switches, and say no for a channel
+/// whose settings are missing.
+#[tokio::test]
+async fn the_vars_follow_the_servers_switches_and_settings() -> TestResult {
+    let fx = Fixture::new()?;
+    configure(&fx, |cfg| {
+        cfg.disable_user_project_creation = true;
+        cfg.disable_push_notifications = true;
+        cfg.email_configured = false;
+        cfg.twilio_configured = false;
+    })
+    .await?;
+    let reply = fx.get("/api/global-config/vars").send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "disableUserProjectCreation": true,
+            "disablePushNotifications": true,
+            "canSendEmail": false,
+            "canSendSmsOrCall": false,
+            "canProjectsChooseCallVoice": false,
+        })
+    );
+    Ok(())
+}
+
+/// Projects choose the voice of their calls only on a self-hosted server
+/// whose master admin let them (`ProjectCallVoice.areOffered`): never on
+/// OneUptime Cloud, where billing is on.
+#[tokio::test]
+async fn projects_choose_a_call_voice_only_on_a_self_hosted_server_that_lets_them() -> TestResult {
+    let cloud = Fixture::new()?;
+    configure(&cloud, |cfg| cfg.let_projects_choose_call_voice = true).await?;
+    let reply = cloud.get("/api/global-config/vars").send().await?;
+    assert_eq!(reply.json["canProjectsChooseCallVoice"], json!(false));
+
+    let fx = self_hosted()?;
+    let reply = fx.get("/api/global-config/vars").send().await?;
+    assert_eq!(reply.json, fresh_vars());
+    configure(&fx, |cfg| cfg.let_projects_choose_call_voice = true).await?;
+    let reply = fx.get("/api/global-config/vars").send().await?;
+    assert_eq!(reply.json["canProjectsChooseCallVoice"], json!(true));
+    Ok(())
+}
+
+const FILE: &str = "f1000000-0000-4000-8000-000000000001";
+const OTHER_FILE: &str = "f1000000-0000-4000-8000-000000000002";
+const RECORD: &str = "1c000000-0000-4000-8000-000000000001";
+
+/// What every served file goes out with besides its type and disposition, so
+/// that it can never run as a page on OneUptime's origin (Node's
+/// `Response.setFileHeaders`).
+const SANDBOX: &str = "sandbox; script-src 'none'; object-src 'none'; frame-ancestors 'none'";
+
+/// A public file of `PROJECT` that `OWNER` uploaded, with an access token.
+fn public_file(id: &str, name: &str, mime_type: &str) -> StoredFileRecord {
+    StoredFileRecord {
+        id: id.to_string(),
+        project_id: Some(PROJECT.to_string()),
+        uploader_user_id: Some(OWNER.to_string()),
+        image_access_token: Some(format!("token-{id}")),
+        is_public: true,
+        is_icon: false,
+        name: name.to_string(),
+        mime_type: mime_type.to_string(),
+        bytes: format!("bytes of {name}").into_bytes(),
+        readable_record_project_ids: Vec::new(),
+    }
+}
+
+/// An incident of `PROJECT` whose file custom field holds `files`.
+fn incident_holding(files: &[&str]) -> CustomFieldRecordEntry {
+    CustomFieldRecordEntry {
+        project_id: PROJECT.to_string(),
+        record_kind: "incident".to_string(),
+        record_id: RECORD.to_string(),
+        allowed_reader_user_ids: None,
+        custom_fields_readable: true,
+        held_file_ids: files.iter().map(ToString::to_string).collect(),
+    }
+}
+
+fn custom_field_file(file: &str) -> String {
+    format!("/api/custom-field-file/{PROJECT}/incident/{RECORD}/{file}")
+}
+
+/// The type, disposition and protections a file was served with.
+fn served_as(reply: &Reply) -> [Option<&str>; 5] {
+    [
+        reply.header("content-type"),
+        reply.header("content-disposition"),
+        reply.header("x-content-type-options"),
+        reply.header("content-security-policy"),
+        reply.header("x-frame-options"),
+    ]
+}
+
+fn protected<'a>(content_type: &'a str, disposition: &'a str) -> [Option<&'a str>; 5] {
+    [
+        Some(content_type),
+        Some(disposition),
+        Some("nosniff"),
+        Some(SANDBOX),
+        Some("DENY"),
+    ]
+}
+
+/// A stored type is what its uploader said. Only a type Node knows is sent
+/// back (`Response.getSafeFileType`), anything else as opaque bytes; and
+/// only raster images and browser-playable videos, which carry no script,
+/// are shown in the page - an SVG, a PDF or an HTML page downloads instead
+/// (`Response.setFileHeaders`). Every file carries nosniff, a sandboxing
+/// policy and a refusal to be framed.
+#[tokio::test]
+async fn an_image_route_shows_only_raster_images_and_videos_in_the_page() -> TestResult {
+    let fx = Fixture::new()?;
+    for (name, stored_type, served_type, disposition) in [
+        ("logo.png", "image/png", "image/png", "inline"),
+        ("photo.jpg", " IMAGE/JPEG ", "image/jpeg", "inline"),
+        (
+            "favicon.ico",
+            "image/vnd.microsoft.icon",
+            "image/vnd.microsoft.icon",
+            "inline",
+        ),
+        ("demo.mp4", "video/mp4", "video/mp4", "inline"),
+        (
+            "diagram.svg",
+            "image/svg+xml",
+            "image/svg+xml",
+            "attachment",
+        ),
+        (
+            "report.pdf",
+            "application/pdf",
+            "application/pdf",
+            "attachment",
+        ),
+        (
+            "page.html",
+            "text/html",
+            "application/octet-stream",
+            "attachment",
+        ),
+        (
+            "tool.js",
+            "application/javascript",
+            "application/octet-stream",
+            "attachment",
+        ),
+        ("blank", "", "application/octet-stream", "attachment"),
+    ] {
+        fx.store.insert_file(public_file(FILE, name, stored_type));
+        for uri in [
+            format!("/api/file/image/{FILE}"),
+            format!("/api/file/image/access-token/token-{FILE}"),
+        ] {
+            let reply = fx.get(&uri).send().await?;
+            reply.assert_ok();
+            let header = format!("{disposition}; filename=\"{name}\"; filename*=UTF-8''{name}");
+            assert_eq!(served_as(&reply), protected(served_type, &header), "{name}");
+            assert_eq!(reply.bytes, format!("bytes of {name}").into_bytes());
+            assert_eq!(reply.header("cache-control"), Some("public, max-age=86400"));
+        }
+    }
+    Ok(())
+}
+
+/// A custom field's file always downloads, raster image or not, and is
+/// never cached (Node's `CustomFieldFileAPI.download`).
+#[tokio::test]
+async fn a_custom_fields_file_always_downloads() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store
+        .insert_custom_field_record(incident_holding(&[FILE, OTHER_FILE]));
+    fx.store
+        .insert_file(public_file(FILE, "screenshot.png", "image/png"));
+    fx.store
+        .insert_file(public_file(OTHER_FILE, "notes.html", "text/html"));
+
+    let reply = fx.get(&custom_field_file(FILE)).by_owner().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        served_as(&reply),
+        protected(
+            "image/png",
+            "attachment; filename=\"screenshot.png\"; filename*=UTF-8''screenshot.png"
+        )
+    );
+    assert_eq!(reply.bytes, b"bytes of screenshot.png".to_vec());
+    assert_eq!(
+        reply.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate")
+    );
+
+    let reply = fx
+        .get(&custom_field_file(OTHER_FILE))
+        .by_owner()
+        .send()
+        .await?;
+    assert_eq!(
+        served_as(&reply),
+        protected(
+            "application/octet-stream",
+            "attachment; filename=\"notes.html\"; filename*=UTF-8''notes.html"
+        )
+    );
+    Ok(())
+}
+
+/// A file's name goes out twice (RFC 6266, Node's
+/// `Response.getContentDisposition`): as ASCII, every other character an
+/// underscore, for old clients; and whole, percent-encoded, so a non-Latin
+/// name downloads under its own name. Neither can close the quoted string
+/// or split the header. A name is cut at 100 characters, and a file with
+/// none is "download".
+#[tokio::test]
+async fn a_files_name_is_sent_safely_and_whole() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store
+        .insert_custom_field_record(incident_holding(&[FILE]));
+    let long = format!("{}.png", "a".repeat(120));
+    let cut = "a".repeat(100);
+    for (name, header) in [
+        (
+            "Q3 \"final\" (v2)!.pdf".to_string(),
+            "attachment; filename=\"Q3__final___v2__.pdf\"; filename*=UTF-8''Q3%20%22final%22%20%28v2%29%21.pdf".to_string(),
+        ),
+        (
+            "月次レポート.pdf".to_string(),
+            "attachment; filename=\"______.pdf\"; filename*=UTF-8''%E6%9C%88%E6%AC%A1%E3%83%AC%E3%83%9D%E3%83%BC%E3%83%88.pdf".to_string(),
+        ),
+        (
+            "it's\r\nSet-Cookie: x=1.txt".to_string(),
+            "attachment; filename=\"it_s__Set-Cookie__x_1.txt\"; filename*=UTF-8''it%27s%0D%0ASet-Cookie%3A%20x%3D1.txt".to_string(),
+        ),
+        (
+            "😀 ~.txt".to_string(),
+            "attachment; filename=\"____.txt\"; filename*=UTF-8''%F0%9F%98%80%20~.txt".to_string(),
+        ),
+        (
+            "  ".to_string(),
+            "attachment; filename=\"download\"; filename*=UTF-8''download".to_string(),
+        ),
+        (
+            long,
+            format!("attachment; filename=\"{cut}\"; filename*=UTF-8''{cut}"),
+        ),
+    ] {
+        fx.store.insert_file(public_file(FILE, &name, "application/pdf"));
+        let reply = fx.get(&custom_field_file(FILE)).by_owner().send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.header("content-disposition"), Some(header.as_str()), "{name}");
+    }
+    Ok(())
+}
+
+const FILE_NOT_FOUND: &str = "File not found";
+
+/// A file is public only while it is marked public: Node's image routes read
+/// `isPublic: true` alone (`FileViewerAccess.findPublicFile` and
+/// `findReadableFile`), and an icon is made public when the record that
+/// shows it is saved (`FileService.makeRecordFilesPublic`). Being an icon
+/// opens a file to nobody.
+#[tokio::test]
+async fn an_icon_that_is_not_public_is_served_by_neither_image_route() -> TestResult {
+    let fx = Fixture::new()?;
+    let mut icon = public_file(FILE, "probe.png", "image/png");
+    icon.is_public = false;
+    icon.is_icon = true;
+    fx.store.insert_file(icon);
+    for uri in [
+        format!("/api/file/image/{FILE}"),
+        format!("/api/file/image/access-token/token-{FILE}"),
+    ] {
+        fx.get(&uri)
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    }
+    Ok(())
+}
+
+/// A private image of `PROJECT` that `OWNER` uploaded, which a record its
+/// members may read shows.
+fn private_image(id: &str) -> StoredFileRecord {
+    let mut image = public_file(id, "draft.png", "image/png");
+    image.is_public = false;
+    image.readable_record_project_ids = vec![PROJECT.to_string()];
+    image
+}
+
+fn image_by_token(id: &str) -> String {
+    format!("/api/file/image/access-token/token-{id}")
+}
+
+/// A private inline image is for the people who see it in their browser,
+/// and Node reads who is asking from their own session alone
+/// (`FileViewerAccess.getViewer`, `UserMiddleware.getSessionUser`): an API
+/// key, the master API key and an MCP client open no private image,
+/// whatever else they may read. A private file goes out for its viewer
+/// alone, cached by no one.
+#[tokio::test]
+async fn a_private_image_is_opened_only_through_a_signed_in_session() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store.insert_file(private_image(FILE));
+    let uri = image_by_token(FILE);
+    for call in [
+        fx.get(&uri).by_master(),
+        fx.get(&uri).by_owner(),
+        fx.get(&uri).by_member(),
+    ] {
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(
+            served_as(&reply),
+            protected(
+                "image/png",
+                "inline; filename=\"draft.png\"; filename*=UTF-8''draft.png"
+            )
+        );
+        assert_eq!(reply.header("cache-control"), Some("private, no-store"));
+        assert_eq!(reply.bytes, b"bytes of draft.png".to_vec());
+    }
+    for call in [
+        fx.get(&uri).with_master_api_key(),
+        fx.get(&uri).with_api_key(),
+        fx.get(&uri).through_read_only_mcp(),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    }
+    Ok(())
+}
+
+/// Of the people signed in, a private image opens for its uploader, a
+/// master admin, and a member of its project who may read a record that
+/// shows it; everybody else - and anybody whose session cannot be read - is
+/// answered as for an image that does not exist.
+#[tokio::test]
+async fn a_private_image_opens_for_its_uploader_and_the_readers_of_a_record_showing_it(
+) -> TestResult {
+    let fx = Fixture::new()?;
+    let mut unshown = private_image(FILE);
+    unshown.readable_record_project_ids.clear();
+    fx.store.insert_file(unshown);
+    let uri = image_by_token(FILE);
+
+    fx.get(&uri).by_owner().send().await?.assert_ok();
+    fx.get(&uri).bearer(&fx.owner).send().await?.assert_ok();
+    fx.get(&uri).by_master().send().await?.assert_ok();
+    for call in [
+        fx.get(&uri),
+        fx.get(&uri).by_member(),
+        fx.get(&uri).by_outsider(),
+        fx.get(&uri).bearer("not-a-session"),
+        fx.get(&uri).bearer(&fx.member).project(UNKNOWN_PROJECT),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    }
+
+    // Shown in a record of its project, it opens for that project's members,
+    // and only through that project.
+    fx.store.insert_file(private_image(FILE));
+    fx.get(&uri).by_member().send().await?.assert_ok();
+    for call in [
+        fx.get(&uri).bearer(&fx.member),
+        fx.get(&uri).bearer(&fx.member).project(OTHER_PROJECT),
+        fx.get(&uri).by_outsider(),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    }
+
+    // A record of another project showing it opens nothing.
+    let mut elsewhere = private_image(FILE);
+    elsewhere.readable_record_project_ids = vec![OTHER_PROJECT.to_string()];
+    fx.store.insert_file(elsewhere);
+    fx.get(&uri)
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    Ok(())
+}
+
+const DESTINATIONS: &str = "/api/global-config/server-alerts/destinations";
+const SLACK_HOOK: &str = "https://hooks.slack.com/services/T0/B0/XXXX";
+
+fn destination(id: &str, kind: &str, target: &str) -> ServerAlertDestination {
+    ServerAlertDestination {
+        id: id.to_string(),
+        kind: kind.to_string(),
+        target: target.to_string(),
+    }
+}
+
+async fn destinations(fx: &Fixture) -> Res<Vec<ServerAlertDestination>> {
+    Ok(fx
+        .store
+        .get_global_config()
+        .await?
+        .server_alert_destinations)
+}
+
+/// A destination's address is its credential - a Slack, Teams or Discord
+/// webhook carries its secret in its path, others a token in the query or a
+/// user and password - so Node never sends one back: a row shows its
+/// scheme, host and port, and "/•••" where the rest was left out
+/// (`ServerAlertDestinationsUtil.toRow`, `WebhookAddressMask.mask`). The
+/// address is kept whole, to send to.
+#[tokio::test]
+async fn an_alert_destinations_address_is_never_sent_back_whole() -> TestResult {
+    let fx = Fixture::new()?;
+    let reply = fx
+        .post(DESTINATIONS)
+        .by_master()
+        .json(json!({ "kind": "slack", "target": SLACK_HOOK }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    let id = reply.json["destination"]["id"]
+        .as_str()
+        .ok_or("no destination id")?
+        .to_string();
+    let row = json!({ "id": id, "kind": "slack", "target": "https://hooks.slack.com/•••" });
+    assert_eq!(reply.json, json!({ "destination": row }));
+    assert_eq!(
+        destinations(&fx).await?,
+        vec![destination(&id, "slack", SLACK_HOOK)]
+    );
+
+    let reply = fx.get(DESTINATIONS).by_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "destinations": [row] }));
+    Ok(())
+}
+
+/// What a row keeps of each address, as Node's `WebhookAddressMask` tests
+/// have it: an address with nothing past its port is kept whole, a default
+/// port and the case of the scheme and host as a browser reads them; one
+/// that is not a web address with a readable host is the mask alone; and
+/// nothing is nothing. PagerDuty and Opsgenie show the events address they
+/// are sent to, a project on this server its id
+/// (`ServerAlertDestinationsUtil.getTarget`).
+#[tokio::test]
+async fn a_destination_row_keeps_only_the_scheme_host_and_port_of_its_address() -> TestResult {
+    let fx = Fixture::new()?;
+    let cases = [
+        ("webhook", SLACK_HOOK, "https://hooks.slack.com/•••"),
+        (
+            "microsoftTeams",
+            "https://example.webhook.office.com/webhookb2/abc@def/IncomingWebhook/123/456",
+            "https://example.webhook.office.com/•••",
+        ),
+        (
+            "webhook",
+            "https://alerts.example.com/in?token=s3cr3t",
+            "https://alerts.example.com/•••",
+        ),
+        (
+            "webhook",
+            "https://alerts.example.com?token=s3cr3t",
+            "https://alerts.example.com/•••",
+        ),
+        (
+            "webhook",
+            "https://alerts.example.com/#s3cr3t",
+            "https://alerts.example.com/•••",
+        ),
+        (
+            "webhook",
+            "https://user:pass@alerts.example.com:8443/in",
+            "https://alerts.example.com:8443/•••",
+        ),
+        (
+            "webhook",
+            "https://user:pass@alerts.example.com",
+            "https://alerts.example.com/•••",
+        ),
+        (
+            "webhook",
+            "http://10.0.0.5:8080/hook",
+            "http://10.0.0.5:8080/•••",
+        ),
+        (
+            "webhook",
+            " https://alerts.example.com ",
+            "https://alerts.example.com",
+        ),
+        (
+            "webhook",
+            "https://alerts.example.com/?#",
+            "https://alerts.example.com",
+        ),
+        (
+            "webhook",
+            "HTTPS://Alerts.Example.COM:443/",
+            "https://alerts.example.com",
+        ),
+        (
+            "webhook",
+            "http://alerts.example.com:80",
+            "http://alerts.example.com",
+        ),
+        (
+            "webhook",
+            "https://alerts.example.com:",
+            "https://alerts.example.com",
+        ),
+        (
+            "webhook",
+            "https://hooks.slack.com/•••",
+            "https://hooks.slack.com/•••",
+        ),
+        ("webhook", "not an address s3cr3t", "•••"),
+        ("webhook", "javascript:alert(1)", "•••"),
+        ("email", "mailto:someone@example.com", "•••"),
+        ("webhook", "https://", "•••"),
+        ("webhook", "https://bad host/s3cr3t", "•••"),
+        ("webhook", "https://alerts.example.com:99999/s3cr3t", "•••"),
+        ("webhook", "https://alerts.example.com:+443/s3cr3t", "•••"),
+        ("webhook", "•••", "•••"),
+        ("webhook", "   ", ""),
+        (
+            "pagerDuty",
+            "R0UTINGKEY",
+            "https://events.pagerduty.com/•••",
+        ),
+        ("opsgenie", "0p5-k3y", "https://api.opsgenie.com/•••"),
+        ("projectOnThisServer", PROJECT, PROJECT),
+    ];
+    let seeded: Vec<ServerAlertDestination> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, (kind, target, _))| destination(&format!("d{i}"), kind, target))
+        .collect();
+    configure(&fx, |cfg| cfg.server_alert_destinations = seeded.clone()).await?;
+
+    let reply = fx.get(DESTINATIONS).by_master().send().await?;
+    reply.assert_ok();
+    let rows: Vec<Value> = cases
+        .iter()
+        .enumerate()
+        .map(
+            |(i, (kind, _, shown))| json!({ "id": format!("d{i}"), "kind": kind, "target": shown }),
+        )
+        .collect();
+    assert_eq!(reply.json, json!({ "destinations": rows }));
+    assert_eq!(destinations(&fx).await?, seeded);
+    Ok(())
+}
+
+const END_SESSIONS: &str = "/api/global-config/sessions-without-sso/end";
+const CLEAR_SIGN_IN: &str = "/api/global-config/saved-sign-in-settings/clear";
+
+/// Everybody the store holds, by id.
+async fn users_by_id(fx: &Fixture) -> Res<Vec<UserRecord>> {
+    let mut users = fx.store.list_users().await?;
+    users.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(users)
+}
+
+async fn user(fx: &Fixture, id: &str) -> Res<UserRecord> {
+    fx.store
+        .get_user(id)
+        .await?
+        .ok_or_else(|| "no such user".into())
+}
+
+/// Signing out everybody who signed in without SSO, or clearing the
+/// passwords and second steps people saved, is refused while the server
+/// does not require SSO: they would sign in again with them at once
+/// (Node's `GlobalConfigAPI` sessions-without-sso/end and
+/// `LocalSignInClearing.clearForEveryoneCoveredBySsoRequirement`). Nothing
+/// changes.
+#[tokio::test]
+async fn nobody_is_signed_out_or_cleared_while_sso_is_not_required() -> TestResult {
+    let fx = Fixture::new()?;
+    let before = serde_json::to_value(users_by_id(&fx).await?)?;
+    fx.post(END_SESSIONS)
+        .by_master()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
+        );
+    fx.post(CLEAR_SIGN_IN)
+        .by_master()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE,
+        );
+    assert_eq!(serde_json::to_value(users_by_id(&fx).await?)?, before);
+    Ok(())
+}
+
+/// Once the server requires SSO, a master admin signs out everybody but
+/// master admins who signed in without it, and clears what everybody but
+/// master admins saved to sign in with: password, authenticator app,
+/// backup codes and security keys. Somebody with nothing saved is left
+/// alone, and so is every master admin.
+#[tokio::test]
+async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_cleared() -> TestResult
+{
+    let fx = Fixture::new()?;
+    configure(&fx, |cfg| cfg.require_sso_for_login = true).await?;
+    let mut owner = user(&fx, OWNER).await?;
+    owner.password_hash = Some("scrypt-hash".to_string());
+    owner.password_salt = Some("salt".to_string());
+    owner.enable_two_factor_auth = true;
+    owner.totp_secret = Some("JBSWY3DPEHPK3PXP".to_string());
+    owner.backup_code_hashes = vec!["backup-code-hash".to_string()];
+    owner.webauthn_credentials = vec![UserWebAuthnCredential {
+        id: "credential-1".to_string(),
+        name: "Security key".to_string(),
+        created_at_ms: fx.now_ms(),
+    }];
+    owner.sessions_without_sso = 3;
+    fx.store.upsert_user(owner).await?;
+    let mut outsider = user(&fx, OUTSIDER).await?;
+    outsider.has_local_sign_in = false;
+    outsider.sessions_without_sso = 0;
+    fx.store.upsert_user(outsider.clone()).await?;
+    let mut master = user(&fx, MASTER).await?;
+    master.password_hash = Some("master-hash".to_string());
+    master.sessions_without_sso = 2;
+    fx.store.upsert_user(master.clone()).await?;
+
+    let reply = fx.post(END_SESSIONS).by_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "endedSessionCount": 4 }));
+    let sessions: Vec<(String, u32)> = users_by_id(&fx)
+        .await?
+        .into_iter()
+        .map(|u| (u.id, u.sessions_without_sso))
+        .collect();
+    assert_eq!(
+        sessions,
+        vec![
+            (MASTER.to_string(), 2),
+            (OWNER.to_string(), 0),
+            (MEMBER.to_string(), 0),
+            (OUTSIDER.to_string(), 0),
+        ]
+    );
+
+    let reply = fx.post(CLEAR_SIGN_IN).by_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "clearedUserCount": 2 }));
+    let owner = user(&fx, OWNER).await?;
+    assert_eq!(
+        (
+            owner.has_local_sign_in,
+            owner.password_hash,
+            owner.password_salt,
+            owner.enable_two_factor_auth,
+            owner.totp_secret,
+            owner.backup_code_hashes.len(),
+            owner.webauthn_credentials.len(),
+        ),
+        (false, None, None, false, None, 0, 0)
+    );
+    assert!(!user(&fx, MEMBER).await?.has_local_sign_in);
+    assert_eq!(
+        serde_json::to_value(user(&fx, MASTER).await?)?,
+        serde_json::to_value(master)?
+    );
+    assert_eq!(
+        serde_json::to_value(user(&fx, OUTSIDER).await?)?,
+        serde_json::to_value(outsider)?
+    );
+    Ok(())
+}
+
+/// An image route answers a token or an id that names no file, or that is
+/// no id at all, as it answers a file nobody may see; a private file is
+/// never served by its id, whoever asks.
+#[tokio::test]
+async fn an_image_route_answers_every_miss_as_a_file_that_does_not_exist() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store.insert_file(private_image(FILE));
+    for call in [
+        fx.get("/api/file/image/access-token/%20"),
+        fx.get("/api/file/image/access-token/no-such-token"),
+        fx.get("/api/file/image/not-an-id"),
+        fx.get(&format!("/api/file/image/{OTHER_FILE}")),
+        fx.get(&format!("/api/file/image/{FILE}")).by_master(),
+        fx.get(&format!("/api/file/image/{FILE}")).by_owner(),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    }
+    let reply = fx
+        .get(&format!("/api/file/image/access-token/%20token-{FILE}%20"))
+        .by_owner()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.bytes, b"bytes of draft.png".to_vec());
+    Ok(())
+}
+
+/// A custom field's file goes to whoever may read its record in its
+/// project - a member, a project API key, a master admin - read-only
+/// credentials included, since this is a read.
+#[tokio::test]
+async fn a_custom_fields_file_goes_to_whoever_may_read_its_record() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store
+        .insert_custom_field_record(incident_holding(&[FILE]));
+    let mut file = public_file(FILE, "contract.pdf", "application/pdf");
+    file.is_public = false;
+    fx.store.insert_file(file);
+    let uri = custom_field_file(FILE);
+    for call in [
+        fx.get(&uri).by_owner(),
+        fx.get(&uri).by_member(),
+        fx.get(&uri).bearer(&fx.member),
+        fx.get(&uri).by_master(),
+        fx.get(&uri).with_api_key(),
+        fx.get(&uri).with_read_only_api_key(),
+        fx.get(&uri).through_read_only_mcp(),
+        fx.get(&format!(
+            "/api/custom-field-file/{}/incident/{}/{}",
+            PROJECT.to_uppercase(),
+            RECORD.to_uppercase(),
+            FILE.to_uppercase()
+        ))
+        .by_owner(),
+    ] {
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.bytes, b"bytes of contract.pdf".to_vec());
+    }
+    Ok(())
+}
+
+/// Everything else is answered as a file that does not exist, so the route
+/// tells nobody which files are there (Node's `CustomFieldFileAPI`): a
+/// kind of record that has no custom fields, ids that are not ids, a caller
+/// who cannot open the project, a record that is not there or whose custom
+/// fields they may not read, a file of the project no file field of the
+/// record holds, a file it holds that is gone, and a file of another
+/// project - or of none - whatever the record says.
+#[tokio::test]
+async fn a_custom_fields_file_is_not_found_for_anybody_who_may_not_read_it() -> TestResult {
+    let fx = Fixture::new()?;
+    let orphan = "f1000000-0000-4000-8000-000000000003";
+    let gone = "f1000000-0000-4000-8000-000000000004";
+    let unheld = "f1000000-0000-4000-8000-000000000005";
+    let held = [FILE, OTHER_FILE, orphan, gone];
+    fx.store.insert_custom_field_record(incident_holding(&held));
+    fx.store
+        .insert_file(public_file(FILE, "contract.pdf", "application/pdf"));
+    fx.store
+        .insert_file(public_file(unheld, "unheld.pdf", "application/pdf"));
+    let mut elsewhere = public_file(OTHER_FILE, "other.pdf", "application/pdf");
+    elsewhere.project_id = Some(OTHER_PROJECT.to_string());
+    fx.store.insert_file(elsewhere);
+    let mut nowhere = public_file(orphan, "orphan.pdf", "application/pdf");
+    nowhere.project_id = None;
+    fx.store.insert_file(nowhere);
+    let held_elsewhere = format!("/api/custom-field-file/{OTHER_PROJECT}/incident/{RECORD}/{FILE}");
+    let missing_record = "1c000000-0000-4000-8000-000000000099";
+    for call in [
+        fx.get(&format!(
+            "/api/custom-field-file/{PROJECT}/ticket/{RECORD}/{FILE}"
+        ))
+        .by_owner(),
+        fx.get(&format!(
+            "/api/custom-field-file/not-a-project/incident/{RECORD}/{FILE}"
+        ))
+        .by_owner(),
+        fx.get(&format!(
+            "/api/custom-field-file/{PROJECT}/incident/not-a-record/{FILE}"
+        ))
+        .by_owner(),
+        fx.get(&format!(
+            "/api/custom-field-file/{PROJECT}/incident/{RECORD}/not-a-file"
+        ))
+        .by_owner(),
+        fx.get(&custom_field_file(FILE)),
+        fx.get(&custom_field_file(FILE)).bearer("not-a-session"),
+        fx.get(&custom_field_file(FILE)).by_outsider(),
+        fx.get(&held_elsewhere).by_member(),
+        fx.get(&format!(
+            "/api/custom-field-file/{UNKNOWN_PROJECT}/incident/{RECORD}/{FILE}"
+        ))
+        .by_owner(),
+        fx.get(&format!(
+            "/api/custom-field-file/{PROJECT}/alert/{RECORD}/{FILE}"
+        ))
+        .by_owner(),
+        fx.get(&format!(
+            "/api/custom-field-file/{PROJECT}/incident/{missing_record}/{FILE}"
+        ))
+        .by_owner(),
+        fx.get(&custom_field_file(unheld)).by_owner(),
+        fx.get(&custom_field_file(gone)).by_owner(),
+        fx.get(&custom_field_file(OTHER_FILE)).by_owner(),
+        fx.get(&custom_field_file(orphan)).by_owner(),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    }
+
+    // Held, but the record's custom fields are not the caller's to read.
+    let mut unreadable = incident_holding(&[FILE]);
+    unreadable.custom_fields_readable = false;
+    fx.store.insert_custom_field_record(unreadable);
+    fx.get(&custom_field_file(FILE))
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+
+    // A record its readers are named on opens for them and master admins.
+    let mut restricted = incident_holding(&[FILE]);
+    restricted.allowed_reader_user_ids = Some(vec![OWNER.to_uppercase()]);
+    fx.store.insert_custom_field_record(restricted);
+    fx.get(&custom_field_file(FILE))
+        .by_owner()
+        .send()
+        .await?
+        .assert_ok();
+    fx.get(&custom_field_file(FILE))
+        .by_master()
+        .send()
+        .await?
+        .assert_ok();
+    for call in [
+        fx.get(&custom_field_file(FILE)).by_member(),
+        fx.get(&custom_field_file(FILE)).with_api_key(),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    }
+    Ok(())
+}
+
+const ACCESS_TOKEN_REQUIRED: &str = "Unauthorized: Access token is required.";
+
+/// Every server setting a master admin reads or changes with their own
+/// session, never with the master API key.
+const MASTER_SESSION_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/api/global-config/sending-status"),
+    ("GET", "/api/global-config/messaging-channel-status"),
+    ("GET", "/api/global-config/email-log"),
+    ("GET", "/api/global-config/sessions-without-sso"),
+    ("POST", END_SESSIONS),
+    ("GET", "/api/global-config/saved-sign-in-settings"),
+    ("POST", CLEAR_SIGN_IN),
+    ("POST", "/api/global-config/setup-checklist/choice"),
+    ("POST", "/api/global-config/setup-checklist/hide"),
+    (
+        "GET",
+        "/api/global-config/resolved-record-retention/projects-reached",
+    ),
+    ("GET", "/api/global-config/twilio-environment"),
+    ("GET", "/api/global-config/email-environment"),
+    ("GET", "/api/global-config/update-status"),
+    ("GET", "/api/global-config/license"),
+    ("POST", "/api/global-config/call-and-sms-gateway/test"),
+    ("GET", "/api/global-config/server-alerts"),
+    ("POST", "/api/global-config/server-alerts/test"),
+    ("GET", DESTINATIONS),
+    ("POST", DESTINATIONS),
+    (
+        "POST",
+        "/api/global-config/server-alerts/destinations/remove",
+    ),
+    ("POST", "/api/global-config/server-alerts/destinations/test"),
+    ("POST", "/api/global-config/server-products"),
+    ("GET", "/api/global-config/master-api-key"),
+    ("POST", "/api/global-config/master-api-key"),
+];
+
+fn request<'a>(fx: &'a Fixture, method: &str, uri: &str) -> Call<'a> {
+    if method == "GET" {
+        fx.get(uri)
+    } else {
+        fx.post(uri).json(json!({}))
+    }
+}
+
+#[track_caller]
+fn assert_refused(reply: &Reply, status: StatusCode, message: &str, route: &str) {
+    assert_eq!(
+        (reply.status, reply.message()),
+        (status, message),
+        "{route}"
+    );
+}
+
+/// The server's settings are a master admin's, read and changed through
+/// their own session: anonymous callers are asked to sign in, the master
+/// API key is refused as a request without an access token (a static key
+/// must not change the server's settings), and everybody else is not a
+/// master admin. Nothing changes.
+#[tokio::test]
+async fn the_server_settings_take_a_master_admins_own_session() -> TestResult {
+    let fx = Fixture::new()?;
+    let before = serde_json::to_value(fx.store.get_global_config().await?)?;
+    for (method, uri) in MASTER_SESSION_ROUTES {
+        let route = format!("{method} {uri}");
+        for call in [
+            request(&fx, method, uri),
+            request(&fx, method, uri).with_master_api_key(),
+            request(&fx, method, uri).with_api_key(),
+        ] {
+            let reply = call.send().await?;
+            assert_refused(
+                &reply,
+                StatusCode::UNAUTHORIZED,
+                ACCESS_TOKEN_REQUIRED,
+                &route,
+            );
+        }
+        for call in [
+            request(&fx, method, uri).by_owner(),
+            request(&fx, method, uri).by_member(),
+            request(&fx, method, uri).by_outsider(),
+            request(&fx, method, uri).through_read_only_mcp(),
+        ] {
+            let reply = call.send().await?;
+            assert_refused(
+                &reply,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                MASTER_ONLY,
+                &route,
+            );
+        }
+    }
+    assert_eq!(
+        serde_json::to_value(fx.store.get_global_config().await?)?,
+        before
+    );
+    Ok(())
+}
+
+/// The setup checklist is read by a master admin, or by the master API key
+/// that `npm run doctor` asks with (Node's
+/// `isAuthorizedMasterAdminOrMasterApiKeyMiddleware`).
+#[tokio::test]
+async fn the_setup_checklist_is_read_by_a_master_admin_or_the_master_api_key() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/global-config/setup-checklist";
+    for call in [fx.get(uri).by_master(), fx.get(uri).with_master_api_key()] {
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, json!({ "hidden": false, "choices": {} }));
+    }
+    for call in [fx.get(uri), fx.get(uri).with_api_key()] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_REQUIRED);
+    }
+    fx.get(uri)
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
+    Ok(())
+}
+
+/// A master admin makes a choice for a step of the checklist, and hides
+/// it; both are kept, and the checklist reads them back.
+#[tokio::test]
+async fn a_master_admin_makes_setup_choices_and_hides_the_checklist() -> TestResult {
+    let fx = Fixture::new()?;
+    let choice = "/api/global-config/setup-checklist/choice";
+    let reply = fx
+        .post(choice)
+        .by_master()
+        .json(json!({ "step": "backups", "choice": "backed-up" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "choices": { "backups": "backed-up" } }));
+    let reply = fx
+        .post(choice)
+        .by_master()
+        .json(json!({ "step": "email", "choice": "email-and-push-only" }))
+        .send()
+        .await?;
+    let both = json!({ "backups": "backed-up", "email": "email-and-push-only" });
+    assert_eq!(reply.json, json!({ "choices": both }));
+    for (body, message) in [
+        (json!({ "choice": "backed-up" }), "step is required."),
+        (
+            json!({ "step": "  ", "choice": "backed-up" }),
+            "step is required.",
+        ),
+        (
+            json!({ "step": 7, "choice": "backed-up" }),
+            "step is required.",
+        ),
+        (json!({ "step": "backups" }), "choice is required."),
+        (
+            json!({ "step": "backups", "choice": null }),
+            "choice is required.",
+        ),
+    ] {
+        fx.post(choice)
+            .by_master()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, message);
+    }
+
+    let hide = "/api/global-config/setup-checklist/hide";
+    let reply = fx.post(hide).by_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "hidden": true }));
+    let cfg = fx.store.get_global_config().await?;
+    assert!(cfg.setup_checklist_hidden);
+    assert_eq!(serde_json::to_value(&cfg.setup_checklist_choices)?, both);
+    let reply = fx
+        .get("/api/global-config/setup-checklist")
+        .by_master()
+        .send()
+        .await?;
+    assert_eq!(reply.json, json!({ "hidden": true, "choices": both }));
+    let reply = fx
+        .post(hide)
+        .by_master()
+        .json(json!({ "hidden": false }))
+        .send()
+        .await?;
+    assert_eq!(reply.json, json!({ "hidden": false }));
+    assert!(!fx.store.get_global_config().await?.setup_checklist_hidden);
+    Ok(())
+}
+
+/// Whether the server's email and Twilio are set up, as the sending
+/// status, the channel status and the environment pages tell a master
+/// admin, and the email log as it is kept.
+#[tokio::test]
+async fn a_master_admin_reads_whether_email_and_twilio_are_set_up() -> TestResult {
+    let fx = Fixture::new()?;
+    let expect = |uri: &'static str, body: Value| (uri, body);
+    let set_up = [
+        expect(
+            "/api/global-config/sending-status",
+            json!({ "emailConfigured": true, "twilioConfigured": true }),
+        ),
+        expect(
+            "/api/global-config/messaging-channel-status",
+            json!({ "email": true, "sms": true, "call": true }),
+        ),
+        expect(
+            "/api/global-config/twilio-environment",
+            json!({ "configured": true }),
+        ),
+        expect(
+            "/api/global-config/email-environment",
+            json!({ "configured": true }),
+        ),
+        expect("/api/global-config/email-log", json!({ "logs": [] })),
+    ];
+    for (uri, body) in set_up {
+        let reply = fx.get(uri).by_master().send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, body, "{uri}");
+    }
+
+    let log = json!({ "to": "ops@acme.test", "status": "Sent" });
+    configure(&fx, |cfg| {
+        cfg.email_configured = false;
+        cfg.twilio_configured = false;
+        cfg.email_logs = vec![log.clone()];
+    })
+    .await?;
+    let not_set_up = [
+        expect(
+            "/api/global-config/sending-status",
+            json!({ "emailConfigured": false, "twilioConfigured": false }),
+        ),
+        expect(
+            "/api/global-config/messaging-channel-status",
+            json!({ "email": false, "sms": false, "call": false }),
+        ),
+        expect(
+            "/api/global-config/twilio-environment",
+            json!({ "configured": false }),
+        ),
+        expect(
+            "/api/global-config/email-environment",
+            json!({ "configured": false }),
+        ),
+        expect("/api/global-config/email-log", json!({ "logs": [log] })),
+    ];
+    for (uri, body) in not_set_up {
+        let reply = fx.get(uri).by_master().send().await?;
+        assert_eq!(reply.json, body, "{uri}");
+    }
+    Ok(())
+}
+
+/// What the Require SSO card counts: the sessions signed in without SSO,
+/// and the people other than master admins who still have a password or
+/// other local sign-in saved.
+#[tokio::test]
+async fn the_require_sso_card_counts_sessions_and_saved_sign_in_settings() -> TestResult {
+    let fx = Fixture::new()?;
+    let sessions = "/api/global-config/sessions-without-sso";
+    let saved = "/api/global-config/saved-sign-in-settings";
+    let reply = fx.get(sessions).by_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "sessionCount": 4 }));
+    let reply = fx.get(saved).by_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "clearableUserCount": 3 }));
+
+    let mut owner = user(&fx, OWNER).await?;
+    owner.has_local_sign_in = false;
+    owner.password_hash = Some("scrypt-hash".to_string());
+    owner.sessions_without_sso = 5;
+    fx.store.upsert_user(owner).await?;
+    let mut outsider = user(&fx, OUTSIDER).await?;
+    outsider.has_local_sign_in = false;
+    outsider.sessions_without_sso = 0;
+    fx.store.upsert_user(outsider).await?;
+    let reply = fx.get(sessions).by_master().send().await?;
+    assert_eq!(reply.json, json!({ "sessionCount": 7 }));
+    let reply = fx.get(saved).by_master().send().await?;
+    assert_eq!(reply.json, json!({ "clearableUserCount": 2 }));
+    Ok(())
+}
+
+/// How many projects keep resolved incidents or alerts a server maximum
+/// would clean up, out of all projects.
+#[tokio::test]
+async fn a_master_admin_counts_the_projects_a_retention_maximum_reaches() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/global-config/resolved-record-retention/projects-reached";
+    let reply = fx.get(uri).by_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "projectsReached": 0, "totalProjects": 2 })
+    );
+    let mut acme = fx.store.get_project(PROJECT).await?.ok_or("no project")?;
+    acme.retention.eligible_incidents = 3;
+    fx.store.upsert_project(acme).await?;
+    let reply = fx.get(uri).by_master().send().await?;
+    assert_eq!(
+        reply.json,
+        json!({ "projectsReached": 1, "totalProjects": 2 })
+    );
+    let mut other = fx
+        .store
+        .get_project(OTHER_PROJECT)
+        .await?
+        .ok_or("no project")?;
+    other.retention.eligible_alerts = 1;
+    fx.store.upsert_project(other).await?;
+    let reply = fx.get(uri).by_master().send().await?;
+    assert_eq!(
+        reply.json,
+        json!({ "projectsReached": 2, "totalProjects": 2 })
+    );
+    Ok(())
+}
+
+/// What a master admin is told of this installation's version and edition.
+#[tokio::test]
+async fn a_master_admin_reads_the_version_and_the_edition() -> TestResult {
+    let fx = Fixture::new()?;
+    let reply = fx
+        .get("/api/global-config/update-status")
+        .by_master()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "currentVersion": "18.7.0", "upToDate": true })
+    );
+    let license = "/api/global-config/license";
+    let reply = fx.get(license).by_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "edition": "Enterprise", "active": true })
+    );
+    fx.resolver.set_enterprise_edition(false);
+    let reply = fx.get(license).by_master().send().await?;
+    assert_eq!(
+        reply.json,
+        json!({ "edition": "Community", "active": true })
+    );
+    Ok(())
+}
+
+/// Trying the call and SMS gateway takes a number to try it on.
+#[tokio::test]
+async fn trying_the_call_and_sms_gateway_takes_a_number() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/global-config/call-and-sms-gateway/test";
+    let reply = fx
+        .post(uri)
+        .by_master()
+        .json(json!({ "to": "+15551230100" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "ok": true, "to": "+15551230100" }));
+    for body in [
+        json!({}),
+        json!({ "to": "  " }),
+        json!({ "to": 15551230100_u64 }),
+    ] {
+        fx.post(uri)
+            .by_master()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                "Destination phone number 'to' is required.",
+            );
+    }
+    Ok(())
+}
+
+/// The Outage Notifications card counts the destinations, and a test goes
+/// to each of them.
+#[tokio::test]
+async fn the_outage_notifications_card_counts_and_tests_the_destinations() -> TestResult {
+    let fx = Fixture::new()?;
+    let alerts = "/api/global-config/server-alerts";
+    let test = "/api/global-config/server-alerts/test";
+    let reply = fx.get(alerts).by_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "destinationCount": 0, "enabled": false })
+    );
+    let reply = fx.post(test).by_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "sent": true, "deliveredCount": 0 }));
+
+    configure(&fx, |cfg| {
+        cfg.server_alert_destinations = vec![
+            destination("d1", "slack", SLACK_HOOK),
+            destination("d2", "webhook", "https://alerts.example.com/in"),
+        ];
+    })
+    .await?;
+    let reply = fx.get(alerts).by_master().send().await?;
+    assert_eq!(
+        reply.json,
+        json!({ "destinationCount": 2, "enabled": true })
+    );
+    let reply = fx.post(test).by_master().send().await?;
+    assert_eq!(reply.json, json!({ "sent": true, "deliveredCount": 2 }));
+    Ok(())
+}
+
+/// A destination is added with its kind and where it goes, and removed or
+/// sent a test by its id.
+#[tokio::test]
+async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id() -> TestResult {
+    let fx = Fixture::new()?;
+    for (body, message) in [
+        (json!({ "target": SLACK_HOOK }), "kind is required."),
+        (
+            json!({ "kind": 3, "target": SLACK_HOOK }),
+            "kind is required.",
+        ),
+        (json!({ "kind": "slack" }), "target is required."),
+        (
+            json!({ "kind": "slack", "target": " " }),
+            "target is required.",
+        ),
+    ] {
+        fx.post(DESTINATIONS)
+            .by_master()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, message);
+    }
+    assert!(destinations(&fx).await?.is_empty());
+
+    configure(&fx, |cfg| {
+        cfg.server_alert_destinations = vec![
+            destination("d1", "slack", SLACK_HOOK),
+            destination("d2", "webhook", "https://alerts.example.com/in"),
+        ];
+    })
+    .await?;
+    let remove = "/api/global-config/server-alerts/destinations/remove";
+    let test = "/api/global-config/server-alerts/destinations/test";
+    for uri in [remove, test] {
+        for body in [json!({}), json!({ "id": 1 })] {
+            fx.post(uri)
+                .by_master()
+                .json(body)
+                .send()
+                .await?
+                .assert_error(StatusCode::BAD_REQUEST, "id is required.");
+        }
+    }
+    fx.post(test)
+        .by_master()
+        .json(json!({ "id": "d9" }))
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, "Server alert destination not found.");
+    let reply = fx
+        .post(test)
+        .by_master()
+        .json(json!({ "id": "d2" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "sent": true, "id": "d2" }));
+
+    let reply = fx
+        .post(remove)
+        .by_master()
+        .json(json!({ "id": "d9" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "removed": false, "id": "d9" }));
+    let reply = fx
+        .post(remove)
+        .by_master()
+        .json(json!({ "id": "d1" }))
+        .send()
+        .await?;
+    assert_eq!(reply.json, json!({ "removed": true, "id": "d1" }));
+    assert_eq!(
+        destinations(&fx).await?,
+        vec![destination(
+            "d2",
+            "webhook",
+            "https://alerts.example.com/in"
+        )]
+    );
+    Ok(())
+}
+
+/// A master admin turns the server's products on and off: only true or
+/// false is taken, and the products as they now stand are answered.
+#[tokio::test]
+async fn a_master_admin_switches_the_servers_products() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/global-config/server-products";
+    let reply = fx
+        .post(uri)
+        .by_master()
+        .json(json!({ "products": { "network": false, "kubernetes": "off", "ai": true } }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    let mut products = every_product_on();
+    products["network"] = json!(false);
+    products["ai"] = json!(true);
+    assert_eq!(reply.json, json!({ "products": products }));
+    assert_eq!(
+        serde_json::to_value(fx.store.get_global_config().await?.server_products)?,
+        products
+    );
+    let reply = fx.get(uri).by_master().send().await?;
+    assert_eq!(reply.json, json!({ "products": products }));
+
+    for body in [json!({}), json!({ "products": ["network"] })] {
+        fx.post(uri)
+            .by_master()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, "products object is required.");
+    }
+    Ok(())
+}
+
+/// The master API key is shown once, when it is made, and never again: the
+/// server keeps a hash of it and its last four characters, and no cache may
+/// keep the answer. Making another replaces it.
+#[tokio::test]
+async fn the_master_api_key_is_shown_once_and_kept_as_a_hash() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/global-config/master-api-key";
+    let reply = fx.get(uri).by_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "configured": false, "apiKeyHint": null })
+    );
+
+    let reply = fx.post(uri).by_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.header("cache-control"), Some("no-store"));
+    let key = reply.json["apiKey"].as_str().ok_or("no key")?.to_string();
+    uuid::Uuid::parse_str(&key)?;
+    let hint = key[key.len() - 4..].to_string();
+    assert_eq!(reply.json, json!({ "apiKey": key, "apiKeyHint": hint }));
+    let cfg = fx.store.get_global_config().await?;
+    let hash = cfg.master_api_key_hash.ok_or("no hash")?;
+    assert_eq!(hash.len(), 64);
+    assert!(!hash.contains(&key));
+    assert_eq!(cfg.master_api_key_hint.as_deref(), Some(hint.as_str()));
+    let reply = fx.get(uri).by_master().send().await?;
+    assert_eq!(
+        reply.json,
+        json!({ "configured": true, "apiKeyHint": hint })
+    );
+
+    let reply = fx.post(uri).by_master().send().await?;
+    let second = reply.json["apiKey"].as_str().ok_or("no key")?;
+    assert_ne!(second, key);
+    assert_ne!(
+        fx.store.get_global_config().await?.master_api_key_hash,
+        Some(hash)
+    );
+    Ok(())
+}
+
+/// The addresses a firewall lets OneUptime's probes and webhooks in from,
+/// for anybody to read, at the root and under `/api` (Node's
+/// `IPWhitelistAPI`): the configured list, without blanks.
+#[tokio::test]
+async fn the_ip_allow_list_is_read_by_anybody_at_the_root_and_under_the_api() -> TestResult {
+    let fx = Fixture::new()?;
+    for uri in ["/ip-whitelist", "/api/ip-whitelist"] {
+        let reply = fx.get(uri).send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, json!({ "ipWhitelist": [] }), "{uri}");
+    }
+    let config = CoreDomainConfig {
+        ip_whitelist_csv: " 203.0.113.7, ,198.51.100.0/24 ,".to_string(),
+        ..CoreDomainConfig::default()
+    };
+    let fx = Fixture::build(config, |_| {})?;
+    for uri in ["/ip-whitelist", "/api/ip-whitelist"] {
+        let reply = fx.get(uri).send().await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "ipWhitelist": ["203.0.113.7", "198.51.100.0/24"] }),
+            "{uri}"
+        );
+    }
+    Ok(())
+}
+
+/// The custom field tables whose fields tell how often each option is used.
+const OPTION_USAGE_TABLES: [&str; 11] = [
+    "/incident-custom-field",
+    "/alert-custom-field",
+    "/monitor-custom-field",
+    "/scheduled-maintenance-custom-field",
+    "/status-page-custom-field",
+    "/on-call-duty-policy-custom-field",
+    "/service-custom-field",
+    "/inventory-item-custom-field",
+    "/team-custom-field",
+    "/team-member-custom-field",
+    "/security-case-custom-field",
+];
+
+const FIELD: &str = "cf000000-0000-4000-8000-000000000001";
+
+fn definition(table_path: &str, project: &str) -> CustomFieldDefinitionEntry {
+    CustomFieldDefinitionEntry {
+        id: FIELD.to_string(),
+        project_id: project.to_string(),
+        table_path: table_path.to_string(),
+        values: vec![
+            CustomFieldOptionCount {
+                value: "High".to_string(),
+                count: 3,
+            },
+            CustomFieldOptionCount {
+                value: "Low".to_string(),
+                count: 0,
+            },
+        ],
+        copied_by: vec![CustomFieldCopier {
+            resource: "Alert".to_string(),
+            field_name: "Priority".to_string(),
+        }],
+    }
+}
+
+fn option_usage(table_path: &str, field: &str) -> String {
+    format!("/api{table_path}/{field}/option-usage")
+}
+
+/// How many records hold each option of a field, and which fields of other
+/// resources copy it, asked with GET or POST by whoever may open the
+/// field's project - read-only credentials too - and never cached (Node's
+/// `CustomFieldDefinitionAPI`).
+#[tokio::test]
+async fn a_fields_option_usage_is_read_by_whoever_may_open_its_project() -> TestResult {
+    let fx = Fixture::new()?;
+    let usage = json!({
+        "values": [{ "value": "High", "count": 3 }, { "value": "Low", "count": 0 }],
+        "copiedBy": [{ "resource": "Alert", "fieldName": "Priority" }],
+    });
+    for table_path in OPTION_USAGE_TABLES {
+        fx.store
+            .insert_custom_field_definition(definition(table_path, PROJECT));
+        let uri = option_usage(table_path, FIELD);
+        for call in [fx.get(&uri).by_owner(), fx.post(&uri).by_member()] {
+            let reply = call.send().await?;
+            reply.assert_ok();
+            assert_eq!(reply.json, usage, "{uri}");
+            // The three headers Node's Response.setNoCacheHeaders sends.
+            assert_eq!(
+                (
+                    reply.header("cache-control"),
+                    reply.header("pragma"),
+                    reply.header("expires")
+                ),
+                (
+                    Some("no-store, no-cache, must-revalidate"),
+                    Some("no-cache"),
+                    Some("0")
+                )
+            );
+        }
+    }
+    let uri = option_usage("/incident-custom-field", &FIELD.to_uppercase());
+    for call in [
+        fx.get(&uri).by_master(),
+        fx.get(&uri).with_master_api_key().project(PROJECT),
+        fx.get(&uri).with_api_key(),
+        fx.get(&uri).with_read_only_api_key(),
+        fx.get(&uri).through_read_only_mcp(),
+    ] {
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, usage);
+    }
+    Ok(())
+}
+
+/// A field's option usage takes a field id and a project, is refused to
+/// whoever may not open the project, and is not found for a field of
+/// another project or of another table.
+#[tokio::test]
+async fn a_fields_option_usage_is_kept_to_its_own_project_and_table() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store
+        .insert_custom_field_definition(definition("/incident-custom-field", PROJECT));
+    let uri = option_usage("/incident-custom-field", FIELD);
+    fx.get(&option_usage("/incident-custom-field", "not-a-field"))
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Invalid custom field definition ID.",
+        );
+    fx.get(&uri)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, SIGN_IN_FIRST);
+    fx.get(&uri).bearer(&fx.owner).send().await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+    );
+    fx.get(&uri).by_outsider().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "You are not authorized to access this project's data.",
+    );
+    let not_found = "Custom field definition not found.";
+    for call in [
+        fx.get(&option_usage("/alert-custom-field", FIELD))
+            .by_owner(),
+        fx.get(&option_usage(
+            "/incident-custom-field",
+            "cf000000-0000-4000-8000-000000000099",
+        ))
+        .by_owner(),
+        fx.get(&uri).bearer(&fx.master).project(OTHER_PROJECT),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, not_found);
+    }
+    Ok(())
+}
+
+const RECHARGE: &str = "/api/notification/recharge";
+const NO_RECHARGE_PERMISSION: &str = "User does not have permission to recharge. You need any one of these permissions - ProjectOwner, CanManageProjectBilling";
+
+async fn balance(fx: &Fixture, project: &str) -> Res<i64> {
+    Ok(fx
+        .store
+        .get_project(project)
+        .await?
+        .ok_or("no project")?
+        .sms_or_call_balance_cents)
+}
+
+/// The owner of a project, or somebody who manages its billing, adds
+/// between 20 and 1000 to its SMS and call balance, signed in themselves;
+/// a number or a numeric string is taken, for the project the request
+/// names or the one in its body.
+#[tokio::test]
+async fn a_projects_owner_recharges_its_sms_and_call_balance() -> TestResult {
+    let fx = Fixture::new()?;
+    let reply = fx
+        .post(RECHARGE)
+        .by_owner()
+        .json(json!({ "amount": 25 }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "recharged": true, "amount": 25.0, "balanceInCents": 7500 })
+    );
+    let reply = fx
+        .post(RECHARGE)
+        .bearer(&fx.owner)
+        .json(json!({ "amount": " 1000 ", "projectId": PROJECT }))
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({ "recharged": true, "amount": 1000.0, "balanceInCents": 107500 })
+    );
+    grant(&fx.resolver, MEMBER, PROJECT, &["ManageProjectBilling"]);
+    let reply = fx
+        .post(RECHARGE)
+        .by_member()
+        .json(json!({ "amount": 20.5 }))
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({ "recharged": true, "amount": 20.5, "balanceInCents": 109550 })
+    );
+    let reply = fx
+        .post(RECHARGE)
+        .by_master()
+        .json(json!({ "amount": 30, "projectId": OTHER_PROJECT }))
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({ "recharged": true, "amount": 30.0, "balanceInCents": 8000 })
+    );
+    assert_eq!(balance(&fx, PROJECT).await?, 109550);
+    Ok(())
+}
+
+/// A recharge is refused to anybody but a signed-in person who may manage
+/// the project's billing, for an amount that is not a number from 20 to
+/// 1000, and for a project that is not named or not there. The balance
+/// stays as it was.
+#[tokio::test]
+async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> TestResult {
+    let fx = Fixture::new()?;
+    let fifty = json!({ "amount": 50 });
+    for (call, status, message) in [
+        (
+            fx.post(RECHARGE).json(fifty.clone()),
+            StatusCode::UNAUTHORIZED,
+            SIGN_IN_FIRST,
+        ),
+        (
+            fx.post(RECHARGE).with_api_key().json(fifty.clone()),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "A logged-in user session is required.",
+        ),
+        (
+            fx.post(RECHARGE)
+                .through_read_only_mcp()
+                .json(fifty.clone()),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.",
+        ),
+        (
+            fx.post(RECHARGE).by_member().json(fifty.clone()),
+            StatusCode::BAD_REQUEST,
+            NO_RECHARGE_PERMISSION,
+        ),
+        (
+            fx.post(RECHARGE).by_outsider().json(fifty.clone()),
+            StatusCode::BAD_REQUEST,
+            NO_RECHARGE_PERMISSION,
+        ),
+        (
+            fx.post(RECHARGE)
+                .by_owner()
+                .json(json!({ "amount": 50, "projectId": OTHER_PROJECT })),
+            StatusCode::BAD_REQUEST,
+            NO_RECHARGE_PERMISSION,
+        ),
+        (
+            fx.post(RECHARGE).bearer(&fx.owner).json(fifty.clone()),
+            StatusCode::BAD_REQUEST,
+            "Invalid projectId",
+        ),
+        (
+            fx.post(RECHARGE)
+                .by_owner()
+                .json(json!({ "amount": 50, "projectId": "not-a-project" })),
+            StatusCode::BAD_REQUEST,
+            "Invalid projectId",
+        ),
+        (
+            fx.post(RECHARGE)
+                .by_master()
+                .json(json!({ "amount": 50, "projectId": UNKNOWN_PROJECT })),
+            StatusCode::NOT_FOUND,
+            "Project not found.",
+        ),
+        (
+            fx.post(RECHARGE).by_owner().raw(b"[50]"),
+            StatusCode::BAD_REQUEST,
+            "Request body must be a JSON object.",
+        ),
+    ] {
+        call.send().await?.assert_error(status, message);
+    }
+    for (amount, message) in [
+        (json!(null), "Invalid amount"),
+        (json!("fifty"), "Invalid amount"),
+        (json!(true), "Invalid amount"),
+        (json!(0), "Invalid amount"),
+        (json!(-25), "Invalid amount"),
+        (json!(1000.01), "Amount cannot be greater than 1000"),
+        (json!("19.99"), "Amount cannot be less than 20"),
+    ] {
+        fx.post(RECHARGE)
+            .by_owner()
+            .json(json!({ "amount": amount }))
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, message);
+    }
+    assert_eq!(balance(&fx, PROJECT).await?, 5000);
+    assert_eq!(balance(&fx, OTHER_PROJECT).await?, 5000);
+    Ok(())
+}
+
+/// What Auto Recharge of a project's SMS and call balance would do now -
+/// Off, Ready or Failed, anything else read as Off - for any signed-in
+/// member of the project.
+#[tokio::test]
+async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/notification/auto-recharge-state";
+    for call in [fx.get(uri).by_member(), fx.get(uri).by_master()] {
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, json!({ "state": "Ready" }));
+    }
+    for (stored, read) in [
+        ("Failed", "Failed"),
+        ("Off", "Off"),
+        ("Ready", "Ready"),
+        ("Charging", "Off"),
+    ] {
+        let mut project = fx.store.get_project(PROJECT).await?.ok_or("no project")?;
+        project.auto_recharge_state = stored.to_string();
+        fx.store.upsert_project(project).await?;
+        let reply = fx.get(uri).by_owner().send().await?;
+        assert_eq!(reply.json, json!({ "state": read }), "{stored}");
+    }
+
+    fx.resolver.add_project(ProjectAuthState {
+        project_id: UNKNOWN_PROJECT.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    for (call, status, message) in [
+        (fx.get(uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
+        (
+            fx.get(uri).bearer(&fx.member),
+            StatusCode::BAD_REQUEST,
+            "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+        ),
+        (
+            fx.get(uri).with_api_key(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "A logged-in user session is required.",
+        ),
+        (
+            fx.get(uri).by_outsider(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "You are not authorized to access this project's data.",
+        ),
+        (
+            fx.get(uri).bearer(&fx.master).project(UNKNOWN_PROJECT),
+            StatusCode::NOT_FOUND,
+            "Project not found.",
+        ),
+    ] {
+        call.send().await?.assert_error(status, message);
+    }
+    Ok(())
+}
+
+const KINDS: [CustomDomainKind; 3] = [
+    CustomDomainKind::StatusPage,
+    CustomDomainKind::Dashboard,
+    CustomDomainKind::Form,
+];
+const DOMAIN: &str = "d0000000-0000-4000-8000-000000000001";
+const OTHER_DOMAIN: &str = "d0000000-0000-4000-8000-000000000002";
+const PARENT: &str = "e0000000-0000-4000-8000-000000000001";
+
+/// Where each kind of custom domain's routes are, the host a domain of it
+/// has, and what its CNAME record must point to here.
+fn kind_of(kind: CustomDomainKind) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        CustomDomainKind::StatusPage => (
+            "/api/status-page-domain",
+            "status.acme.test",
+            "statuspage.oneuptime.test",
+        ),
+        CustomDomainKind::Dashboard => (
+            "/api/dashboard-domain",
+            "dash.acme.test",
+            "dashboard.oneuptime.test",
+        ),
+        CustomDomainKind::Form => ("/api/form-domain", "forms.acme.test", "form.oneuptime.test"),
+    }
+}
+
+fn custom_domain(kind: CustomDomainKind, id: &str, project: &str) -> CustomDomainRecord {
+    CustomDomainRecord {
+        id: id.to_string(),
+        kind,
+        project_id: project.to_string(),
+        parent_id: PARENT.to_string(),
+        full_domain: kind_of(kind).1.to_string(),
+        cname_verification_token: "cname-token".to_string(),
+        is_cname_verified: false,
+        is_ssl_provisioned: false,
+        is_custom_certificate: false,
+        label_ids: Vec::new(),
+        certificate_status: "Pending".to_string(),
+    }
+}
+
+async fn stored_domain(fx: &Fixture, kind: CustomDomainKind) -> Res<CustomDomainRecord> {
+    fx.store
+        .get_custom_domain(kind, DOMAIN)
+        .await?
+        .ok_or_else(|| "no domain".into())
+}
+
+/// A world whose DNS and certificate authority the test watches.
+fn watched() -> Res<(
+    Fixture,
+    Arc<InMemoryDomainVerifier>,
+    Arc<InMemorySslOrderer>,
+)> {
+    let verifier = Arc::new(InMemoryDomainVerifier::default());
+    let orderer = Arc::new(InMemorySslOrderer::default());
+    let (v, o) = (verifier.clone(), orderer.clone());
+    let fx = Fixture::build(CoreDomainConfig::default(), |state| {
+        state.domain_verifier = v;
+        state.ssl_orderer = o;
+    })?;
+    Ok((fx, verifier, orderer))
+}
+
+/// Once a domain's CNAME record points here, verifying it orders its
+/// certificate straight away; the certificate can be ordered again and
+/// reissued. The same for status page, dashboard and form domains.
+#[tokio::test]
+async fn a_verified_custom_domain_has_its_certificate_ordered_and_reissued() -> TestResult {
+    let (fx, _, orderer) = watched()?;
+    for kind in KINDS {
+        let (base, host, _) = kind_of(kind);
+        fx.store
+            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
+        let reply = fx
+            .get(&format!("{base}/verify-cname/{DOMAIN}"))
+            .by_owner()
+            .send()
+            .await?;
+        reply.assert_ok();
+        let ordered = json!({
+            "domainId": DOMAIN, "domain": host, "status": "ordered", "onDemand": true,
+        });
+        assert_eq!(
+            reply.json,
+            json!({ "verified": true, "domain": host, "certificate": ordered }),
+            "{base}"
+        );
+        let stored = stored_domain(&fx, kind).await?;
+        assert_eq!(
+            (
+                stored.is_cname_verified,
+                stored.is_ssl_provisioned,
+                stored.certificate_status.as_str()
+            ),
+            (true, true, "Active")
+        );
+
+        let reply = fx
+            .get(&format!("{base}/order-ssl/{DOMAIN}"))
+            .with_api_key()
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, ordered);
+
+        let reply = fx
+            .get(&format!("{base}/reissue-ssl/{}", DOMAIN.to_uppercase()))
+            .by_master()
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "domainId": DOMAIN, "domain": host, "status": "reissued" })
+        );
+        let stored = stored_domain(&fx, kind).await?;
+        assert_eq!(stored.certificate_status, "Reissued");
+    }
+    assert_eq!(*orderer.ordered_ids.read(), vec![DOMAIN.to_string(); 9]);
+    Ok(())
+}
+
+/// Besides owners and admins, a member changes a domain of a kind only
+/// with that kind's own permission.
+#[tokio::test]
+async fn each_kind_of_custom_domain_is_changed_with_its_own_permission() -> TestResult {
+    let fx = Fixture::new()?;
+    let refused = "You do not have permission to update this custom domain.";
+    for (kind, permission) in [
+        (CustomDomainKind::StatusPage, "EditStatusPageDomain"),
+        (CustomDomainKind::Dashboard, "EditDashboardDomain"),
+        (CustomDomainKind::Form, "EditFormDomain"),
+    ] {
+        let (base, _, _) = kind_of(kind);
+        fx.store
+            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
+        let uri = format!("{base}/verify-cname/{DOMAIN}");
+        grant(
+            &fx.resolver,
+            MEMBER,
+            PROJECT,
+            &["ProjectMember", "EditStatusPageDomain"],
+        );
+        if kind != CustomDomainKind::StatusPage {
+            fx.get(&uri)
+                .by_member()
+                .send()
+                .await?
+                .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refused);
+        }
+        grant(
+            &fx.resolver,
+            MEMBER,
+            PROJECT,
+            &["ProjectMember", permission],
+        );
+        fx.get(&uri).by_member().send().await?.assert_ok();
+        grant(&fx.resolver, MEMBER, PROJECT, &["ProjectAdmin"]);
+        fx.get(&uri).by_member().send().await?.assert_ok();
+    }
+    Ok(())
+}
+
+/// Changing a custom domain is refused, in Node's order: while custom
+/// domains of its kind are off, for an id that is no id, to anybody not
+/// signed in or holding a read-only credential, without a project, without
+/// the permission, and - all alike - for a domain that is not there or is
+/// another project's. Nothing is ordered.
+#[tokio::test]
+async fn changing_a_custom_domain_is_refused_to_anybody_who_may_not() -> TestResult {
+    let (fx, _, orderer) = watched()?;
+    let refused = "You do not have permission to update this custom domain.";
+    for kind in KINDS {
+        let (base, _, _) = kind_of(kind);
+        fx.store
+            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
+        fx.store
+            .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
+        for action in ["verify-cname", "order-ssl", "reissue-ssl"] {
+            let uri = format!("{base}/{action}/{DOMAIN}");
+            for (call, status, message) in [
+                (
+                    fx.get(&format!("{base}/{action}/not-a-domain")).by_owner(),
+                    StatusCode::BAD_REQUEST,
+                    "The domain ID is not valid.",
+                ),
+                (fx.get(&uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
+                (
+                    fx.get(&uri).with_read_only_api_key(),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "This credential is read-only and cannot perform write operations.",
+                ),
+                (
+                    fx.get(&uri).through_read_only_mcp(),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.",
+                ),
+                (
+                    fx.get(&uri).bearer(&fx.owner),
+                    StatusCode::BAD_REQUEST,
+                    "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+                ),
+                (
+                    fx.get(&uri).by_member(),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    refused,
+                ),
+                (
+                    fx.get(&uri).by_outsider(),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    refused,
+                ),
+                (
+                    fx.get(&format!("{base}/{action}/{OTHER_DOMAIN}"))
+                        .by_owner(),
+                    StatusCode::BAD_REQUEST,
+                    DOMAIN_NOT_CHANGEABLE_MESSAGE,
+                ),
+                (
+                    fx.get(&format!(
+                        "{base}/{action}/d0000000-0000-4000-8000-000000000099"
+                    ))
+                    .by_owner(),
+                    StatusCode::BAD_REQUEST,
+                    DOMAIN_NOT_CHANGEABLE_MESSAGE,
+                ),
+            ] {
+                call.send().await?.assert_error(status, message);
+            }
+        }
+    }
+
+    let config = CoreDomainConfig {
+        status_page_cname_record: " ".to_string(),
+        dashboard_cname_record: String::new(),
+        form_cname_record: String::new(),
+        ..CoreDomainConfig::default()
+    };
+    let off = Fixture::build(config, |_| {})?;
+    for kind in KINDS {
+        let (base, _, _) = kind_of(kind);
+        off.store
+            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
+        for action in ["verify-cname", "order-ssl", "reissue-ssl"] {
+            for call in [
+                off.get(&format!("{base}/{action}/{DOMAIN}")).by_owner(),
+                off.get(&format!("{base}/{action}/not-a-domain")),
+            ] {
+                call.send()
+                    .await?
+                    .assert_error(StatusCode::BAD_REQUEST, CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE);
+            }
+        }
+    }
+    assert!(orderer.ordered_ids.read().is_empty());
+    Ok(())
+}
+
+/// A domain whose CNAME record does not point here is not verified, with
+/// what the lookup found; until it is verified no certificate is ordered or
+/// reissued for it.
+#[tokio::test]
+async fn no_certificate_is_ordered_for_a_domain_whose_cname_is_not_verified() -> TestResult {
+    let (fx, verifier, orderer) = watched()?;
+    for kind in KINDS {
+        let (base, host, cname) = kind_of(kind);
+        fx.store
+            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
+        verifier.failing_domains.write().insert(host.to_string());
+        fx.get(&format!("{base}/verify-cname/{DOMAIN}"))
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                &format!("CNAME record for {host} does not point to {cname}."),
+            );
+        fx.get(&format!("{base}/order-ssl/{DOMAIN}"))
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                "Verify the domain's CNAME record before ordering an SSL certificate.",
+            );
+        fx.get(&format!("{base}/reissue-ssl/{DOMAIN}"))
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                "Verify the domain's CNAME record before reissuing its SSL certificate.",
+            );
+        let stored = stored_domain(&fx, kind).await?;
+        assert_eq!(
+            (
+                stored.is_cname_verified,
+                stored.is_ssl_provisioned,
+                stored.certificate_status.as_str()
+            ),
+            (false, false, "Pending")
+        );
+    }
+    assert!(orderer.ordered_ids.read().is_empty());
+    Ok(())
+}
+
+/// Checking a domain's DNS tells what the lookup found against what its
+/// CNAME record must point to; whoever may open the domain's project may
+/// check it, a read-only credential too.
+#[tokio::test]
+async fn whoever_may_open_a_project_checks_its_custom_domains_dns() -> TestResult {
+    let fx = Fixture::new()?;
+    for kind in KINDS {
+        let (base, host, cname) = kind_of(kind);
+        fx.store
+            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
+        fx.store
+            .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
+        let uri = format!("{base}/check-dns/{DOMAIN}");
+        for call in [
+            fx.get(&uri).by_member(),
+            fx.get(&uri).with_read_only_api_key(),
+            fx.get(&uri).by_master(),
+        ] {
+            let reply = call.send().await?;
+            reply.assert_ok();
+            assert_eq!(
+                reply.json,
+                json!({
+                    "domain": host, "expectedCname": cname, "found": true, "records": [cname],
+                })
+            );
+        }
+        for (call, status, message) in [
+            (
+                fx.get(&format!("{base}/check-dns/not-a-domain")).by_owner(),
+                StatusCode::BAD_REQUEST,
+                "The domain ID is not valid.",
+            ),
+            (fx.get(&uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
+            (
+                fx.get(&uri).bearer(&fx.owner),
+                StatusCode::BAD_REQUEST,
+                "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+            ),
+            (
+                fx.get(&uri).by_outsider(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "You are not authorized to access this project's data.",
+            ),
+            (
+                fx.get(&format!("{base}/check-dns/{OTHER_DOMAIN}"))
+                    .by_owner(),
+                StatusCode::BAD_REQUEST,
+                DOMAIN_NOT_CHANGEABLE_MESSAGE,
+            ),
+        ] {
+            call.send().await?.assert_error(status, message);
+        }
+    }
+    Ok(())
+}
+
+/// Whether this installation is ready for custom domains of a kind: the
+/// CNAME record they point to, and the setting and Helm value that set it,
+/// for anybody signed in.
+#[tokio::test]
+async fn anybody_signed_in_reads_whether_custom_domains_are_ready() -> TestResult {
+    let fx = Fixture::new()?;
+    let expected = [
+        (
+            CustomDomainKind::StatusPage,
+            "statuspage.oneuptime.test",
+            "STATUS_PAGE_CNAME_RECORD",
+            "statusPage.cnameRecord",
+        ),
+        (
+            CustomDomainKind::Dashboard,
+            "dashboard.oneuptime.test",
+            "DASHBOARD_CNAME_RECORD",
+            "dashboard.cnameRecord",
+        ),
+        (
+            CustomDomainKind::Form,
+            "form.oneuptime.test",
+            "STATUS_PAGE_CNAME_RECORD",
+            "statusPage.cnameRecord",
+        ),
+    ];
+    for (kind, cname, variable, helm) in expected {
+        let uri = format!("{}/server-readiness", kind_of(kind).0);
+        for call in [
+            fx.get(&uri).by_outsider(),
+            fx.get(&uri).with_read_only_api_key(),
+        ] {
+            let reply = call.send().await?;
+            reply.assert_ok();
+            assert_eq!(
+                reply.json,
+                json!({
+                    "ready": true, "cnameRecord": cname,
+                    "cnameRecordVariable": variable, "cnameRecordHelmValue": helm,
+                })
+            );
+        }
+        fx.get(&uri)
+            .send()
+            .await?
+            .assert_error(StatusCode::UNAUTHORIZED, SIGN_IN_FIRST);
+    }
+    let config = CoreDomainConfig {
+        dashboard_cname_record: String::new(),
+        ..CoreDomainConfig::default()
+    };
+    let off = Fixture::build(config, |_| {})?;
+    let reply = off
+        .get("/api/dashboard-domain/server-readiness")
+        .by_owner()
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({
+            "ready": false, "cnameRecord": "",
+            "cnameRecordVariable": "DASHBOARD_CNAME_RECORD",
+            "cnameRecordHelmValue": "dashboard.cnameRecord",
+        })
+    );
+    Ok(())
+}
+
+/// The certificates of a status page's, dashboard's or form's domains, in
+/// the caller's project, for whoever may open it.
+#[tokio::test]
+async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> TestResult {
+    let fx = Fixture::new()?;
+    for (kind, column) in [
+        (CustomDomainKind::StatusPage, "statusPageId"),
+        (CustomDomainKind::Dashboard, "dashboardId"),
+        (CustomDomainKind::Form, "formId"),
+    ] {
+        let (base, host, _) = kind_of(kind);
+        let mut domain = custom_domain(kind, DOMAIN, PROJECT);
+        domain.is_cname_verified = true;
+        domain.certificate_status = "Active".to_string();
+        fx.store.insert_custom_domain(domain);
+        fx.store
+            .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
+        let uri = format!("{base}/certificates/{PARENT}");
+        for call in [
+            fx.get(&uri).by_member(),
+            fx.get(&uri).with_read_only_api_key(),
+        ] {
+            let reply = call.send().await?;
+            reply.assert_ok();
+            assert_eq!(
+                reply.json,
+                json!({
+                    "parentColumn": column,
+                    "certificates": [{
+                        "domainId": DOMAIN, "fullDomain": host, "isCnameVerified": true,
+                        "isSslProvisioned": false, "status": "Active",
+                    }],
+                })
+            );
+        }
+        let reply = fx
+            .get(&format!(
+                "{base}/certificates/e0000000-0000-4000-8000-000000000099"
+            ))
+            .by_owner()
+            .send()
+            .await?;
+        assert_eq!(
+            reply.json,
+            json!({ "parentColumn": column, "certificates": [] })
+        );
+        for (call, status, message) in [
+            (
+                fx.get(&format!("{base}/certificates/not-a-parent"))
+                    .by_owner(),
+                StatusCode::BAD_REQUEST,
+                "Invalid parent ID.",
+            ),
+            (fx.get(&uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
+            (
+                fx.get(&uri).bearer(&fx.owner),
+                StatusCode::BAD_REQUEST,
+                "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+            ),
+            (
+                fx.get(&uri).by_outsider(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "You are not authorized to access this project's data.",
+            ),
+        ] {
+            call.send().await?.assert_error(status, message);
+        }
+    }
+    Ok(())
+}
+
+const APEX: &str = "a0000000-0000-4000-8000-000000000001";
+
+fn apex(id: &str, project: &str) -> DomainRecord {
+    DomainRecord {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        domain: "acme.test".to_string(),
+        verification_token: "oneuptime-verification-1234".to_string(),
+        is_verified: false,
+    }
+}
+
+/// A project's domain is verified once its TXT record carries the token,
+/// by its owners, admins or whoever may edit its domains.
+#[tokio::test]
+async fn a_projects_domain_is_verified_by_its_txt_record() -> TestResult {
+    let (fx, verifier, _) = watched()?;
+    fx.store.insert_domain(apex(APEX, PROJECT));
+    let uri = format!("/api/domain/check-txt/{APEX}");
+    verifier
+        .failing_domains
+        .write()
+        .insert("acme.test".to_string());
+    fx.get(&uri).by_owner().send().await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "TXT record for acme.test did not match.",
+    );
+    let unverified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
+    assert!(!unverified.is_verified);
+
+    verifier.failing_domains.write().clear();
+    grant(&fx.resolver, MEMBER, PROJECT, &["EditProjectDomain"]);
+    for call in [
+        fx.get(&uri).by_owner(),
+        fx.get(&uri).with_api_key(),
+        fx.get(&uri).by_master(),
+        fx.get(&uri).by_member(),
+    ] {
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "domain": "acme.test", "isVerified": true })
+        );
+    }
+    let verified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
+    assert!(verified.is_verified);
+    Ok(())
+}
+
+/// Verifying a domain is refused for an id that is no id, to anybody not
+/// signed in, without a project, with a read-only credential or without
+/// the permission, and alike for a domain that is not there or is another
+/// project's.
+#[tokio::test]
+async fn verifying_a_projects_domain_is_refused_to_anybody_who_may_not() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store.insert_domain(apex(APEX, PROJECT));
+    let other = "a0000000-0000-4000-8000-000000000002";
+    fx.store.insert_domain(apex(other, OTHER_PROJECT));
+    let uri = format!("/api/domain/check-txt/{APEX}");
+    let refused = "You do not have permission to verify this domain.";
+    for (call, status, message) in [
+        (
+            fx.get("/api/domain/check-txt/not-a-domain").by_owner(),
+            StatusCode::BAD_REQUEST,
+            "Invalid domain ID.",
+        ),
+        (fx.get(&uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
+        (
+            fx.get(&uri).bearer(&fx.owner),
+            StatusCode::BAD_REQUEST,
+            "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+        ),
+        (
+            fx.get(&uri).with_read_only_api_key(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This credential is read-only and cannot perform write operations.",
+        ),
+        (
+            fx.get(&uri).by_member(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            refused,
+        ),
+        (
+            fx.get(&uri).by_outsider(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            refused,
+        ),
+        (
+            fx.get(&format!("/api/domain/check-txt/{other}")).by_owner(),
+            StatusCode::BAD_REQUEST,
+            DOMAIN_NOT_CHANGEABLE_MESSAGE,
+        ),
+        (
+            fx.get("/api/domain/check-txt/a0000000-0000-4000-8000-000000000099")
+                .by_owner(),
+            StatusCode::BAD_REQUEST,
+            DOMAIN_NOT_CHANGEABLE_MESSAGE,
+        ),
+    ] {
+        call.send().await?.assert_error(status, message);
+    }
+    assert!(
+        !fx.store
+            .get_domain(APEX)
+            .await?
+            .ok_or("no domain")?
+            .is_verified
+    );
+    Ok(())
+}
+
+/// A certificate authority reads an HTTP-01 challenge's answer as plain
+/// text at either path, at the root or under `/api`, without signing in.
+#[tokio::test]
+async fn an_acme_challenge_is_answered_as_plain_text_to_anybody() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store.insert_acme_challenge(AcmeChallengeRecord {
+        token: "challenge-token".to_string(),
+        challenge: "challenge-token.key-authorization".to_string(),
+    });
+    for prefix in ["", "/api"] {
+        for path in [
+            "/.well-known/acme-challenge/challenge-token",
+            "/acme-challenge/.well-known/challenge-token",
+            "/.well-known/acme-challenge/%20challenge-token%20",
+        ] {
+            let reply = fx.get(&format!("{prefix}{path}")).send().await?;
+            reply.assert_ok();
+            assert_eq!(reply.bytes, b"challenge-token.key-authorization".to_vec());
+            assert_eq!(
+                reply.header("content-type"),
+                Some("text/plain; charset=utf-8")
+            );
+        }
+        for path in [
+            "/.well-known/acme-challenge/other-token",
+            "/acme-challenge/.well-known/other-token",
+        ] {
+            fx.get(&format!("{prefix}{path}"))
+                .send()
+                .await?
+                .assert_error(StatusCode::NOT_FOUND, "Challenge not found");
+        }
+    }
+    Ok(())
+}
+
+/// GitHub sends a person back here with the code of the app they installed,
+/// which is exchanged as it comes, with the state it carries.
+#[tokio::test]
+async fn githubs_sign_in_callback_exchanges_the_code_it_brings() -> TestResult {
+    let fx = Fixture::new()?;
+    let callback = "/api/github/auth/callback";
+    let reply = fx
+        .get(&format!("{callback}?code=gh-code&state=gh-state"))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "connected": true, "code": "gh-code", "state": "gh-state", "installationId": "10042",
+        })
+    );
+    let reply = fx.get(&format!("{callback}?code=gh-code")).send().await?;
+    assert_eq!(reply.json["state"], json!(""));
+    for uri in [
+        callback.to_string(),
+        format!("{callback}?code=%20&state=gh-state"),
+    ] {
+        fx.get(&uri)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, "OAuth code is required.");
+    }
+    Ok(())
+}
+
+/// The addresses that install the GitHub app for a project, or connect an
+/// installation it already has, go to a signed-in member of the project.
+#[tokio::test]
+async fn a_projects_members_get_the_addresses_that_connect_github() -> TestResult {
+    let fx = Fixture::new()?;
+    for (uri, mode) in [
+        ("/api/github/install-url", "install"),
+        ("/api/github/connect-existing-url", "connect-existing"),
+    ] {
+        for call in [fx.get(uri).by_member(), fx.get(uri).by_master()] {
+            let reply = call.send().await?;
+            reply.assert_ok();
+            assert_eq!(
+                reply.json,
+                json!({
+                    "url": format!(
+                        "https://github.com/apps/oneuptime/installations/new?state={PROJECT}:{mode}"
+                    ),
+                })
+            );
+        }
+        for (call, status, message) in [
+            (fx.get(uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
+            (
+                fx.get(uri).bearer(&fx.member),
+                StatusCode::BAD_REQUEST,
+                "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+            ),
+            (
+                fx.get(uri).with_api_key(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "A logged-in user session is required.",
+            ),
+            (
+                fx.get(uri).by_outsider(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "You are not authorized to access this project's data.",
+            ),
+        ] {
+            call.send().await?.assert_error(status, message);
+        }
+    }
+    Ok(())
+}
+
+/// The GitHub installations a signed-in person may connect.
+#[tokio::test]
+async fn a_signed_in_person_lists_the_github_installations_they_may_connect() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/github/installation-choices";
+    for (call, user) in [
+        (fx.get(uri).by_owner(), OWNER),
+        (fx.get(uri).bearer(&fx.outsider), OUTSIDER),
+    ] {
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({
+                "installations": [
+                    { "installationId": "10042", "accountLogin": "acme-org", "requestedBy": user },
+                ],
+            })
+        );
+    }
+    fx.get(uri)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, SIGN_IN_FIRST);
+    fx.get(uri).with_api_key().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "A logged-in user session is required.",
+    );
+    Ok(())
+}
+
+const GITHUB_WEBHOOK: &str = "/api/github/webhook";
+const WEBHOOK_SECRET: &str = "test-github-webhook-secret";
+
+/// A delivery GitHub signed with the webhook secret is kept with its event,
+/// "unknown" when GitHub does not name it.
+#[tokio::test]
+async fn a_signed_github_delivery_is_kept_with_its_event() -> TestResult {
+    let fx = Fixture::new()?;
+    let payload = br#"{"action":"opened","number":7}"#;
+    let signature = ou_http_kit::sign_oneuptime_webhook(WEBHOOK_SECRET, payload);
+    let reply = fx
+        .post(GITHUB_WEBHOOK)
+        .header("x-hub-signature-256", &signature)
+        .header("x-github-event", "pull_request")
+        .raw(payload)
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "received": true, "event": "pull_request" })
+    );
+    let reply = fx
+        .post(GITHUB_WEBHOOK)
+        .header("x-hub-signature-256", &signature)
+        .raw(payload)
+        .send()
+        .await?;
+    assert_eq!(reply.json, json!({ "received": true, "event": "unknown" }));
+    let delivery = json!({ "action": "opened", "number": 7 });
+    assert_eq!(
+        fx.store.github_webhooks(),
+        vec![
+            ("pull_request".to_string(), delivery.clone()),
+            ("unknown".to_string(), delivery),
+        ]
+    );
+    Ok(())
+}
+
+/// A delivery is refused without a signature, with one the secret did not
+/// make for its body, or with a body that is no JSON; and every delivery is
+/// refused while the server has no webhook secret. None is kept.
+#[tokio::test]
+async fn an_unsigned_or_forged_github_delivery_is_refused() -> TestResult {
+    let fx = Fixture::new()?;
+    let payload = br#"{"action":"opened"}"#;
+    let signed_other = ou_http_kit::sign_oneuptime_webhook(WEBHOOK_SECRET, b"{}");
+    let wrong_secret = ou_http_kit::sign_oneuptime_webhook("not-the-secret", payload);
+    let bare_hex =
+        ou_http_kit::sign_oneuptime_webhook(WEBHOOK_SECRET, payload).replace("sha256=", "");
+    let invalid = "Invalid GitHub webhook signature.";
+    for (call, status, message) in [
+        (
+            fx.post(GITHUB_WEBHOOK).raw(payload),
+            StatusCode::UNAUTHORIZED,
+            "Missing X-Hub-Signature-256 header.",
+        ),
+        (
+            fx.post(GITHUB_WEBHOOK)
+                .header("x-hub-signature-256", &signed_other)
+                .raw(payload),
+            StatusCode::UNAUTHORIZED,
+            invalid,
+        ),
+        (
+            fx.post(GITHUB_WEBHOOK)
+                .header("x-hub-signature-256", &wrong_secret)
+                .raw(payload),
+            StatusCode::UNAUTHORIZED,
+            invalid,
+        ),
+        (
+            fx.post(GITHUB_WEBHOOK)
+                .header("x-hub-signature-256", &bare_hex)
+                .raw(payload),
+            StatusCode::UNAUTHORIZED,
+            invalid,
+        ),
+        (
+            fx.post(GITHUB_WEBHOOK)
+                .header(
+                    "x-hub-signature-256",
+                    &ou_http_kit::sign_oneuptime_webhook(WEBHOOK_SECRET, b"not json"),
+                )
+                .raw(b"not json"),
+            StatusCode::BAD_REQUEST,
+            "Invalid GitHub webhook JSON payload.",
+        ),
+    ] {
+        call.send().await?.assert_error(status, message);
+    }
+    assert!(fx.store.github_webhooks().is_empty());
+
+    for secret in [None, Some(String::new())] {
+        let config = CoreDomainConfig {
+            github_webhook_secret: secret,
+            ..CoreDomainConfig::default()
+        };
+        let unset = Fixture::build(config, |_| {})?;
+        unset
+            .post(GITHUB_WEBHOOK)
+            .header(
+                "x-hub-signature-256",
+                &ou_http_kit::sign_oneuptime_webhook("", payload),
+            )
+            .raw(payload)
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "GitHub webhook secret is not configured.",
+            );
+        assert!(unset.store.github_webhooks().is_empty());
+    }
+    Ok(())
+}

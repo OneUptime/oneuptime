@@ -13,8 +13,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-/// Runtime configuration for `ou-domain-core`.
-#[derive(Debug, Clone)]
+/// Runtime configuration for `ou-domain-core`. Its `Debug` output leaves the
+/// secrets out, so a configuration (or the state holding one) written to a
+/// log by mistake never puts them there.
+#[derive(Clone)]
 pub struct CoreDomainConfig {
     /// Encryption secret used to derive keyed HMAC digests (verification codes, API keys, etc.).
     pub encryption_secret: String,
@@ -42,6 +44,39 @@ pub struct CoreDomainConfig {
     pub server_version: String,
     /// Master admin global 2FA requirement toggle.
     pub require_two_factor_for_master_admins: bool,
+}
+
+impl std::fmt::Debug for CoreDomainConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const REDACTED: &str = "<redacted>";
+        f.debug_struct("CoreDomainConfig")
+            .field("encryption_secret", &REDACTED)
+            .field(
+                "github_webhook_secret",
+                &self.github_webhook_secret.as_ref().map(|_| REDACTED),
+            )
+            .field("ip_whitelist_csv", &self.ip_whitelist_csv)
+            .field("status_page_cname_record", &self.status_page_cname_record)
+            .field("dashboard_cname_record", &self.dashboard_cname_record)
+            .field("form_cname_record", &self.form_cname_record)
+            .field(
+                "verification_code_expiry_minutes",
+                &self.verification_code_expiry_minutes,
+            )
+            .field("verification_max_attempts", &self.verification_max_attempts)
+            .field(
+                "verification_resend_cooldown_seconds",
+                &self.verification_resend_cooldown_seconds,
+            )
+            .field("active_monitor_limit", &self.active_monitor_limit)
+            .field("billing_enabled", &self.billing_enabled)
+            .field("server_version", &self.server_version)
+            .field(
+                "require_two_factor_for_master_admins",
+                &self.require_two_factor_for_master_admins,
+            )
+            .finish()
+    }
 }
 
 impl Default for CoreDomainConfig {
@@ -685,6 +720,17 @@ pub struct GlobalConfigState {
     pub master_api_key_hint: Option<String>,
     /// Recent email log entries.
     pub email_logs: Vec<Value>,
+    /// Whether people may not create projects (`disableUserProjectCreation`).
+    pub disable_user_project_creation: bool,
+    /// Whether push notifications are off for the whole server
+    /// (`disablePushNotifications`).
+    pub disable_push_notifications: bool,
+    /// Whether a master admin let projects choose the voice of their calls
+    /// (`letProjectsChooseCallVoice`).
+    pub let_projects_choose_call_voice: bool,
+    /// Whether everybody but master admins must sign in with SSO
+    /// (`requireSsoForLogin`).
+    pub require_sso_for_login: bool,
 }
 
 impl Default for GlobalConfigState {
@@ -712,6 +758,10 @@ impl Default for GlobalConfigState {
             master_api_key_hash: None,
             master_api_key_hint: None,
             email_logs: Vec::new(),
+            disable_user_project_creation: false,
+            disable_push_notifications: false,
+            let_projects_choose_call_voice: false,
+            require_sso_for_login: false,
         }
     }
 }
@@ -1079,6 +1129,9 @@ pub struct NetworkDiscoveryImportRecord {
     pub imported_count: u32,
     /// Retry counter.
     pub retry_count: u32,
+    /// When the import was started (epoch ms): a scan's latest import is
+    /// the one started last.
+    pub created_at_ms: i64,
 }
 
 /// Host record for `HostAPI`.
@@ -1521,9 +1574,13 @@ pub trait CloudConnectionClient: Send + Sync + std::fmt::Debug {
     async fn test_connection(&self, payload: &Value) -> Result<Value, DomainError>;
     /// Triggers immediate sync for a cloud connection.
     async fn read_now(&self, project_id: &str, connection_id: &str) -> Result<Value, DomainError>;
-    /// Runs read-only diagnostic test commands through a Resource AI Agent.
+    /// Runs read-only diagnostic test commands through the Resource AI Agent
+    /// of a resource of `project_id`. The client is told whose project the
+    /// request is in, as `read_now` is, so it never tests a resource of
+    /// another project for the caller.
     async fn run_ai_access_test(
         &self,
+        project_id: &str,
         resource_type: &str,
         resource_id: &str,
     ) -> Result<Vec<Value>, DomainError>;
@@ -1557,10 +1614,12 @@ impl CloudConnectionClient for InMemoryCloudConnectionClient {
 
     async fn run_ai_access_test(
         &self,
+        project_id: &str,
         resource_type: &str,
         resource_id: &str,
     ) -> Result<Vec<Value>, DomainError> {
         Ok(vec![json!({
+            "projectId": project_id,
             "resourceType": resource_type,
             "resourceId": resource_id,
             "command": "status-check",
@@ -1875,8 +1934,13 @@ pub trait CoreStore: Send + Sync + std::fmt::Debug {
         &self,
         project_id: &str,
     ) -> Result<Vec<NetworkSiteRecord>, DomainError>;
-    /// Deletes a network site by ID.
-    async fn delete_network_site(&self, site_id: &str) -> Result<bool, DomainError>;
+    /// Deletes a network site of a project by ID: `false` when the project
+    /// has no such site (another project's site is never deleted).
+    async fn delete_network_site(
+        &self,
+        project_id: &str,
+        site_id: &str,
+    ) -> Result<bool, DomainError>;
     /// Lists discovered devices in a project.
     async fn list_discovered_devices(
         &self,
@@ -3012,13 +3076,18 @@ impl CoreStore for InMemoryCoreStore {
             .collect())
     }
 
-    async fn delete_network_site(&self, site_id: &str) -> Result<bool, DomainError> {
-        Ok(self
-            .inner
-            .write()
+    async fn delete_network_site(
+        &self,
+        project_id: &str,
+        site_id: &str,
+    ) -> Result<bool, DomainError> {
+        let mut guard = self.inner.write();
+        let key = site_id.to_ascii_lowercase();
+        let is_in_project = guard
             .network_sites
-            .remove(&site_id.to_ascii_lowercase())
-            .is_some())
+            .get(&key)
+            .is_some_and(|s| s.project_id.eq_ignore_ascii_case(project_id));
+        Ok(is_in_project && guard.network_sites.remove(&key).is_some())
     }
 
     async fn list_discovered_devices(

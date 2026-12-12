@@ -8,7 +8,7 @@ use crate::state::{
     CoreDomainState, NetworkDeviceRecord, NetworkDiscoveryImportRecord, ResourceAiAgentRecord,
 };
 use crate::{
-    assert_authenticated_project_principal, assert_credential_can_write,
+    assert_authenticated_project_principal, assert_authenticated_user, assert_credential_can_write,
     assert_permitted_in_project, assert_tenant_scoped, authenticate, generate_random_secret_uuid,
     keyed_secret_hash, no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
 };
@@ -18,7 +18,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -689,10 +689,15 @@ async fn network_site_search(
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+    // Nothing to look for finds nothing, as Node's search box: an empty box
+    // is not a query for every site of the project.
+    if q.is_empty() {
+        return Ok(Json(json!({ "sites": [] })));
+    }
     let sites = state.store.list_network_sites(&project_id).await?;
     let hits: Vec<Value> = sites
         .into_iter()
-        .filter(|s| q.is_empty() || s.name.to_ascii_lowercase().contains(&q))
+        .filter(|s| s.name.to_ascii_lowercase().contains(&q))
         .map(|s| json!({ "id": s.id, "name": s.name }))
         .collect();
     Ok(Json(json!({ "sites": hits })))
@@ -789,7 +794,7 @@ async fn network_site_delete_empty_sites(
         .collect();
     let mut deleted = 0usize;
     for sid in site_ids {
-        if !occupied.contains(&sid) && state.store.delete_network_site(&sid).await? {
+        if !occupied.contains(&sid) && state.store.delete_network_site(&project_id, &sid).await? {
             deleted += 1;
         }
     }
@@ -831,6 +836,7 @@ async fn create_discovery_import(
         status: "Running".to_string(),
         imported_count: 0,
         retry_count: 0,
+        created_at_ms: state.now_ms(),
     };
     state.store.upsert_discovery_import(job.clone()).await?;
     Ok(Json(json!({ "source": source, "import": job })))
@@ -891,11 +897,16 @@ async fn discovery_import_scan_latest(
     let (project_id, _, _) =
         auth_project_request(&state, &headers, qp, &Bytes::new(), false).await?;
     let imports = state.store.list_discovery_imports(&project_id).await?;
-    let latest = imports.into_iter().rfind(|j| {
-        j.scan_id
-            .as_deref()
-            .is_some_and(|s| s.eq_ignore_ascii_case(&sid))
-    });
+    // The one started last, as Node reads them newest first; the store lists
+    // them in no order. Two started in the same millisecond go by id.
+    let latest = imports
+        .into_iter()
+        .filter(|j| {
+            j.scan_id
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&sid))
+        })
+        .max_by_key(|j| (j.created_at_ms, j.id.clone()));
     Ok(Json(json!({ "scanId": sid, "latest": latest })))
 }
 
@@ -936,6 +947,12 @@ async fn discovery_import_stop(
     Ok(Json(json!({ "import": job })))
 }
 
+/// Whether an import has not finished: queued or running, as Node's
+/// `isDiscoveryImportActive` (`Types/NetworkDevice/DiscoveryImport.ts`) has it.
+fn is_import_active(job: &NetworkDiscoveryImportRecord) -> bool {
+    matches!(job.status.as_str(), "Queued" | "Running")
+}
+
 async fn discovery_import_retry(
     State(state): State<Arc<CoreDomainState>>,
     Path(import_id): Path<String>,
@@ -951,6 +968,12 @@ async fn discovery_import_retry(
         .await?
         .filter(|j| j.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Discovery import not found.".to_string()))?;
+    if is_import_active(&job) {
+        return Err(DomainError::BadData(
+            "This import is still running. Its failed hosts can be tried again once it finishes."
+                .to_string(),
+        ));
+    }
     job.status = "Running".to_string();
     job.retry_count = job.retry_count.saturating_add(1);
     state.store.upsert_discovery_import(job.clone()).await?;
@@ -1213,10 +1236,17 @@ async fn traffic_find_address(
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
+    // Nothing typed is refused, as Node's find: it is not a request for every
+    // device of the project.
+    if addr.is_empty() {
+        return Err(DomainError::BadData(
+            "Type a name or an IP address to find.".to_string(),
+        ));
+    }
     let devices = state.store.list_network_devices(&project_id).await?;
     let matches: Vec<Value> = devices
         .into_iter()
-        .filter(|d| addr.is_empty() || d.ip_address.contains(addr))
+        .filter(|d| d.ip_address.contains(addr))
         .map(|d| json!({ "deviceId": d.id, "ipAddress": d.ip_address }))
         .collect();
     Ok(Json(json!({ "matches": matches })))
@@ -1279,6 +1309,11 @@ async fn traffic_link_appliance(
     )?;
     state
         .store
+        .get_network_device(&project_id, &device_id)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Network device not found".to_string()))?;
+    state
+        .store
         .set_linked_appliance(&project_id, appliance_id, Some(device_id.clone()))
         .await?;
     Ok(Json(json!({
@@ -1309,6 +1344,20 @@ async fn traffic_unlink_appliance(
     ))
 }
 
+/// A body flag read as Node's `readBooleanFlag` (`NetworkRuleRun.ts`) reads
+/// one: absent or `null` is `false`, a boolean is itself, and anything else
+/// is refused - a `"true"` string must never run for real what its caller
+/// asked to simulate.
+fn read_boolean_flag(payload: &Map<String, Value>, key: &str) -> Result<bool, DomainError> {
+    match payload.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(flag)) => Ok(*flag),
+        Some(_) => Err(DomainError::BadData(format!(
+            "{key} must be a boolean (true or false)."
+        ))),
+    }
+}
+
 async fn run_network_rule(
     state: Arc<CoreDomainState>,
     rule_kind: &str,
@@ -1319,10 +1368,16 @@ async fn run_network_rule(
 ) -> Result<Json<Value>, DomainError> {
     let rid = parse_uuid(&rule_id, "Invalid ruleId.")?;
     let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
-    let dry_run = payload
-        .get("dryRun")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    // Only an auto-import run can be a dry run in Node (`NetworkRuleRun.ts`),
+    // which reads the flag strictly; the other runs echo it as given.
+    let dry_run = if rule_kind == "auto-import" {
+        read_boolean_flag(&payload, "dryRun")?
+    } else {
+        payload
+            .get("dryRun")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
     let devices = state.store.list_network_devices(&project_id).await?;
     Ok(Json(json!({
         "ruleKind": rule_kind,
@@ -1644,7 +1699,7 @@ async fn k8s_ai_access_test(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (_project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
     let cluster_id = parse_uuid(
         payload
             .get("clusterId")
@@ -1654,7 +1709,7 @@ async fn k8s_ai_access_test(
     )?;
     let results = state
         .cloud_client
-        .run_ai_access_test("kubernetes-cluster", &cluster_id)
+        .run_ai_access_test(&project_id, "kubernetes-cluster", &cluster_id)
         .await?;
     Ok(Json(json!({ "clusterId": cluster_id, "results": results })))
 }
@@ -1667,6 +1722,8 @@ async fn k8s_ai_access_reset_agent(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
+    // A signed-in user only, as Node's `getLoggedInProps`: never an API key.
+    assert_authenticated_user(&props)?;
     assert_permitted_in_project(
         &props,
         &project_id,
@@ -1684,15 +1741,9 @@ async fn k8s_ai_access_reset_agent(
         .store
         .get_resource_ai_agent(&project_id, "kubernetes-cluster", &cluster_id)
         .await?
-        .unwrap_or(ResourceAiAgentRecord {
-            project_id: project_id.clone(),
-            resource_type: "kubernetes-cluster".to_string(),
-            resource_id: cluster_id.clone(),
-            connected: false,
-            agent_key_hash: None,
-            agent_key_hint: None,
-            reset_count: 0,
-        });
+        .ok_or_else(|| {
+            DomainError::BadData("This cluster has no Kubernetes AI agent to reset.".to_string())
+        })?;
     agent.connected = false;
     agent.agent_key_hash = None;
     agent.agent_key_hint = None;
@@ -2315,9 +2366,12 @@ async fn resource_ai_test(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
-    let results = state.cloud_client.run_ai_access_test(&rtype, &rid).await?;
+    let results = state
+        .cloud_client
+        .run_ai_access_test(&project_id, &rtype, &rid)
+        .await?;
     Ok(Json(json!({
         "resourceType": rtype,
         "resourceId": rid,
@@ -2333,6 +2387,8 @@ async fn resource_ai_reset_agent(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
+    // A signed-in user only, as Node's `getLoggedInProps`: never an API key.
+    assert_authenticated_user(&props)?;
     assert_permitted_in_project(
         &props,
         &project_id,
@@ -2374,6 +2430,8 @@ async fn resource_ai_agent_key(
 ) -> Result<Response, DomainError> {
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
+    // A signed-in user only, as Node's `getLoggedInProps`: never an API key.
+    assert_authenticated_user(&props)?;
     assert_permitted_in_project(
         &props,
         &project_id,
@@ -2438,6 +2496,8 @@ async fn resource_ai_organization_keys(
 ) -> Result<Response, DomainError> {
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
+    // A signed-in user only, as Node's `getLoggedInProps`: never an API key.
+    assert_authenticated_user(&props)?;
     assert_permitted_in_project(
         &props,
         &project_id,

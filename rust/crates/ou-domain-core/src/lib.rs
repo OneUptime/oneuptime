@@ -33,7 +33,7 @@ use axum::body::Bytes;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-use ou_base_api::{authenticate_request, AuthRequestInput};
+use ou_base_api::{authenticate_request, AuthRequestInput, MASTER_API_KEY_AUDIT_NAME};
 use ou_crypto::derive_purpose_key;
 use ou_db_pg::{DbError, InteractionProps, UserType};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
@@ -49,6 +49,16 @@ pub enum DomainError {
     /// HTTP 400 Bad Data.
     #[error("{0}")]
     BadData(String),
+    /// HTTP 400 Bad Data with fields beside the message (Node's
+    /// `BadDataExceptionWithDetails`): a refusal's code a client reads in
+    /// place of the sentence, and what goes with it.
+    #[error("{message}")]
+    Refused {
+        /// What the person is told.
+        message: String,
+        /// The fields sent beside it (`refusalCode`, ...).
+        details: Map<String, Value>,
+    },
     /// HTTP 401 Not Authenticated.
     #[error("{0}")]
     NotAuthenticated(String),
@@ -82,13 +92,17 @@ pub enum DomainError {
     /// HTTP 503 Service Unavailable.
     #[error("{0}")]
     ServiceUnavailable(String),
+    /// HTTP 504: the database stopped a read at its time limit
+    /// (`QueryTimeoutException`, never 503 or 408).
+    #[error("{0}")]
+    QueryTimeout(String),
 }
 
 impl DomainError {
     /// Returns the exact OneUptime `ExceptionCode`.
     pub const fn exception_code(&self) -> ExceptionCode {
         match self {
-            Self::BadData(_) => ExceptionCode::BadDataException,
+            Self::BadData(_) | Self::Refused { .. } => ExceptionCode::BadDataException,
             Self::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
             Self::PaymentRequired(_) => ExceptionCode::PaymentRequiredException,
             Self::Forbidden(_) => ExceptionCode::ForbiddenException,
@@ -100,6 +114,7 @@ impl DomainError {
             Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
             Self::Internal(_) => ExceptionCode::ServerException,
             Self::ServiceUnavailable(_) => ExceptionCode::ServiceUnavailableException,
+            Self::QueryTimeout(_) => ExceptionCode::QueryTimeoutException,
         }
     }
 
@@ -111,32 +126,63 @@ impl DomainError {
 }
 
 impl IntoResponse for DomainError {
+    /// `{"message": ...}` with the error's status, and a refusal's details
+    /// beside the message. No error here carries a retry delay, so no answer
+    /// has a `Retry-After` header.
     fn into_response(self) -> Response {
+        let details = match &self {
+            Self::Refused { details, .. } => Some(details),
+            _ => None,
+        };
         let wire = build_error_response(
             self.exception_code(),
             &self.to_string(),
             ErrorField::Message,
-            None,
+            details,
             None,
             None,
         );
         let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let mut response = (status, Json(Value::Object(wire.body))).into_response();
-        if let Some(retry_after) = wire.retry_after {
-            if let Ok(val) = HeaderValue::from_str(&retry_after) {
-                response.headers_mut().insert(header::RETRY_AFTER, val);
-            }
-        }
-        response
+        (status, Json(Value::Object(wire.body))).into_response()
     }
 }
 
+/// The field of a refusal's answer that carries its code (Node's
+/// `REFUSAL_CODE_FIELD`).
+pub const REFUSAL_CODE_FIELD: &str = "refusalCode";
+
 impl From<DbError> for DomainError {
+    /// A taken name or value keeps the code a program tells it by, as Node's
+    /// `PostgresErrorTranslator` answers a unique violation:
+    /// `NameTakenException` (`refusalCode: "name_taken"`) when the index
+    /// holds a name, else `ValueTakenException` (`"value_taken"`, with the
+    /// `field` when the index holds one beside the project).
     fn from(err: DbError) -> Self {
         match err {
-            DbError::BadData(m)
-            | DbError::NameTaken { message: m, .. }
-            | DbError::ValueTaken { message: m, .. } => Self::BadData(m),
+            DbError::NameTaken { message, .. } => Self::Refused {
+                message,
+                details: Map::from_iter([(
+                    REFUSAL_CODE_FIELD.to_string(),
+                    Value::from("name_taken"),
+                )]),
+            },
+            DbError::ValueTaken {
+                message,
+                key_columns,
+                ..
+            } => {
+                let mut details =
+                    Map::from_iter([(REFUSAL_CODE_FIELD.to_string(), Value::from("value_taken"))]);
+                let fields: Vec<String> = key_columns
+                    .into_iter()
+                    .filter(|column| column != "projectId")
+                    .collect();
+                if let [field] = fields.as_slice() {
+                    details.insert("field".to_string(), Value::from(field.as_str()));
+                }
+                Self::Refused { message, details }
+            }
+            DbError::BadData(m) => Self::BadData(m),
             DbError::NotAuthenticated(m) => Self::NotAuthenticated(m),
             DbError::PaymentRequired(m) => Self::PaymentRequired(m),
             DbError::Forbidden(m) => Self::Forbidden(m),
@@ -147,10 +193,17 @@ impl From<DbError> for DomainError {
             DbError::NotAuthorized(m) => Self::NotAuthorized(m),
             DbError::TooManyRequests(m) => Self::TooManyRequests(m),
             DbError::Database(m) => Self::Internal(m),
-            DbError::ServiceUnavailable(m) | DbError::QueryTimeout(m) => {
-                Self::ServiceUnavailable(m)
-            }
+            DbError::ServiceUnavailable(m) => Self::ServiceUnavailable(m),
+            DbError::QueryTimeout(m) => Self::QueryTimeout(m),
         }
+    }
+}
+
+/// A cryptographic primitive that failed on input the crate built itself (a
+/// password hash, say) is the server's fault, never the caller's.
+impl From<ou_crypto::CryptoError> for DomainError {
+    fn from(err: ou_crypto::CryptoError) -> Self {
+        Self::Internal(err.to_string())
     }
 }
 
@@ -200,11 +253,48 @@ pub(crate) async fn authenticate(
     Ok(authenticate_request(state.auth.as_ref(), &input).await?)
 }
 
+/// What an anonymous caller is told (Node's
+/// `DatabaseCommonInteractionPropsUtil.AUTHENTICATION_REQUIRED_MESSAGE`).
+pub const AUTHENTICATION_REQUIRED_MESSAGE: &str =
+    "Authentication required. Please sign in to access this resource.";
+
+/// What a caller with no project is told (Node's `CommonAPI.assertTenantScoped`).
+pub const PROJECT_ID_REQUIRED_MESSAGE: &str =
+    "Project ID is required. Please pass the project ID in the 'tenantid' header.";
+
+/// What a caller that is not a person is told by a route that acts as one
+/// (Node's `CommonAPI.assertAuthenticatedUser`).
+pub const USER_SESSION_REQUIRED_MESSAGE: &str = "A logged-in user session is required.";
+
+/// What a caller outside the project is told (Node's
+/// `CommonAPI.assertAuthenticatedProjectMember` and
+/// `assertAuthenticatedProjectPrincipal`).
+pub const NOT_AUTHORIZED_FOR_PROJECT_MESSAGE: &str =
+    "You are not authorized to access this project's data.";
+
+/// What a read-only MCP client is told when it writes (Node's
+/// `DatabaseCommonInteractionPropsUtil.READ_ONLY_CREDENTIAL_MESSAGE`).
+pub const READ_ONLY_CREDENTIAL_MESSAGE: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
+
+/// What a read-only project API key is told when it writes. Node has no
+/// read-only API keys (only an MCP grant can be read-only), so this one is
+/// the Rust server's own.
+pub const READ_ONLY_API_KEY_MESSAGE: &str =
+    "This credential is read-only and cannot perform write operations.";
+
+/// What a request with no session is told by a master admin's route
+/// (Node's `MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware`).
+pub const ACCESS_TOKEN_REQUIRED_MESSAGE: &str = "Unauthorized: Access token is required.";
+
+/// What a signed-in person who is not a master admin is told by one.
+pub const MASTER_ADMIN_ONLY_MESSAGE: &str =
+    "Unauthorized: Only master admins can perform this action.";
+
 /// Rejects anonymous callers with HTTP 401.
 pub(crate) fn assert_credentials_present(props: &InteractionProps) -> Result<(), DomainError> {
     if props.is_anonymous() {
         return Err(DomainError::NotAuthenticated(
-            "Authentication required.".to_string(),
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
         ));
     }
     Ok(())
@@ -215,25 +305,17 @@ pub(crate) fn assert_tenant_scoped(props: &InteractionProps) -> Result<String, D
     assert_credentials_present(props)?;
     props
         .normalized_tenant_id()
-        .ok_or_else(|| DomainError::BadData("Project ID is required.".to_string()))
+        .ok_or_else(|| DomainError::BadData(PROJECT_ID_REQUIRED_MESSAGE.to_string()))
 }
 
 /// Requires an interactive authenticated human user (rejects anonymous with 401 and API keys with 422).
 pub(crate) fn assert_authenticated_user(props: &InteractionProps) -> Result<String, DomainError> {
     assert_credentials_present(props)?;
-    if props.user_type == UserType::Api {
-        return Err(DomainError::NotAuthorized(
-            "This endpoint requires a signed-in user session and cannot be called with an API key."
-                .to_string(),
-        ));
-    }
     props
         .user_id
         .clone()
-        .filter(|u| !u.trim().is_empty())
-        .ok_or_else(|| {
-            DomainError::NotAuthorized("This endpoint requires a signed-in user.".to_string())
-        })
+        .filter(|u| props.user_type != UserType::Api && !u.trim().is_empty())
+        .ok_or_else(|| DomainError::NotAuthorized(USER_SESSION_REQUIRED_MESSAGE.to_string()))
 }
 
 /// Requires a signed-in human member of `project_id` (master admins/root allowed).
@@ -247,7 +329,7 @@ pub(crate) fn assert_authenticated_project_member(
     }
     if props.tenant_access(project_id).is_none() {
         return Err(DomainError::NotAuthorized(
-            "You are not a member of this project.".to_string(),
+            NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
         ));
     }
     Ok(uid)
@@ -264,29 +346,66 @@ pub(crate) fn assert_authenticated_project_principal(
     }
     if props.tenant_access(project_id).is_none() {
         return Err(DomainError::NotAuthorized(
-            "You do not have access to this project.".to_string(),
+            NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
         ));
     }
     Ok(())
 }
 
-/// Requires a master admin (or internal root). Anonymous gets 401; non-admin gets 422.
+/// Whether the request came with the instance's master API key.
+pub(crate) fn is_master_api_key(props: &InteractionProps) -> bool {
+    props.api_key_name.as_deref() == Some(MASTER_API_KEY_AUDIT_NAME)
+}
+
+/// Requires a master admin's own session (or internal root), as Node's
+/// `isAuthorizedMasterAdminMiddleware` does. It reads the access token
+/// alone: a request without one (anonymous, a project API key, the master
+/// API key) gets 401 "Unauthorized: Access token is required.", and a
+/// signed-in person who is not a master admin gets 422. The master API key is
+/// refused like any request without an access token: a static key that could
+/// set somebody's password or take them off a project would be a headless
+/// account takeover, so Node opens only a few reads to it (see
+/// [`assert_master_admin_or_master_api_key`]).
 pub(crate) fn assert_master_admin(props: &InteractionProps) -> Result<(), DomainError> {
-    assert_credentials_present(props)?;
+    if is_master_api_key(props) {
+        return Err(DomainError::NotAuthenticated(
+            ACCESS_TOKEN_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
+    assert_master_admin_or_master_api_key(props)
+}
+
+/// Requires a master admin or the instance's master API key (Node's
+/// `isAuthorizedMasterAdminOrMasterApiKeyMiddleware`), for the reads Node
+/// opens to the key. Anything else falls to the session check, with its
+/// words.
+pub(crate) fn assert_master_admin_or_master_api_key(
+    props: &InteractionProps,
+) -> Result<(), DomainError> {
     if props.is_root || props.is_master_admin {
         return Ok(());
     }
+    if props.user_id.is_none() || props.user_type == UserType::Api {
+        return Err(DomainError::NotAuthenticated(
+            ACCESS_TOKEN_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
     Err(DomainError::NotAuthorized(
-        "Master administrator access is required.".to_string(),
+        MASTER_ADMIN_ONLY_MESSAGE.to_string(),
     ))
 }
 
 /// Refuses write operations when the caller holds a read-only credential (e.g. read-only API key or MCP grant).
+/// Root writes are the server's own and are let through, as in Node's
+/// `DatabaseCommonInteractionPropsUtil.assertCredentialCanWrite`.
 pub(crate) fn assert_credential_can_write(props: &InteractionProps) -> Result<(), DomainError> {
-    if props.is_read_only_credential {
-        return Err(DomainError::NotAuthorized(
-            "This credential is read-only and cannot perform write operations.".to_string(),
-        ));
+    if props.is_read_only_credential && !props.is_root {
+        let message = if props.mcp_oauth_grant_id.is_some() {
+            READ_ONLY_CREDENTIAL_MESSAGE
+        } else {
+            READ_ONLY_API_KEY_MESSAGE
+        };
+        return Err(DomainError::NotAuthorized(message.to_string()));
     }
     Ok(())
 }
@@ -367,13 +486,17 @@ pub(crate) fn no_store_json(status: StatusCode, value: Value) -> Response {
     resp
 }
 
-/// Builds a JSON response with full no-cache headers.
+/// Builds a JSON response with full no-cache headers, the three Node's
+/// `Response.setNoCacheHeaders` sends.
 pub(crate) fn no_cache_json(value: Value) -> Response {
     let mut resp = (StatusCode::OK, Json(value)).into_response();
-    resp.headers_mut().insert(
+    let headers = resp.headers_mut();
+    headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store, no-cache, must-revalidate"),
     );
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(header::EXPIRES, HeaderValue::from_static("0"));
     resp
 }
 
@@ -387,14 +510,11 @@ pub(crate) fn keyed_secret_hash(
     hex::encode(derive_purpose_key(encryption_secret, &label))
 }
 
-/// Extracts the last 4 characters of a generated secret as its non-sensitive display hint.
+/// Extracts the last 4 characters of a generated secret as its non-sensitive display hint
+/// (the whole value when it is 4 characters or fewer).
 pub(crate) fn secret_hint(secret_value: &str) -> String {
     let chars: Vec<char> = secret_value.chars().collect();
-    if chars.len() <= 4 {
-        secret_value.to_string()
-    } else {
-        chars[chars.len() - 4..].iter().collect()
-    }
+    chars[chars.len().saturating_sub(4)..].iter().collect()
 }
 
 /// Generates a fresh random UUID string suitable for API keys or tokens.

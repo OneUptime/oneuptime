@@ -1,0 +1,2820 @@
+//! The monitor, monitor template and template change routes, the status
+//! timeline engine, monitor groups, probes and packet captures.
+
+use crate::support::*;
+use axum::http::StatusCode;
+use ou_domain_core::monitors_probes::{
+    MonitorStatusTimelineEngine, RecordMonitorStatusInput, TimelineDeleteResult, UptimeSummary,
+    MONITOR_CURRENT_STATUS_DELETE_PROTECTED_MESSAGE, MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE,
+};
+use ou_domain_core::monitors_probes::{
+    PACKET_CAPTURE_FILE_GONE_MESSAGE, PACKET_CAPTURE_NOT_FOUND_MESSAGE,
+};
+use ou_domain_core::{
+    AuditLogEntry, CoreDomainConfig, CoreStore, DomainError, InMemoryProbeNotifier,
+    MonitorGroupRecord, MonitorRecord, MonitorStatusTimelineRow, MonitorTemplateChangeRecord,
+    MonitorTemplateRecord, PacketCaptureRecord, ProbeRecord, StoredFileRecord,
+};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use uuid::Uuid;
+
+const NO_ACCESS: &str = "You are not authorized to access this project's data.";
+const READ_ONLY: &str = "This credential is read-only and cannot perform write operations.";
+/// Node's refusal of a write through a read-only MCP grant.
+const READ_ONLY_MCP: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
+const MASTER_ONLY: &str = "Unauthorized: Only master admins can perform this action.";
+const NOT_A_MEMBER: &str = "You are not authorized to access this project's data.";
+const NEEDS_SESSION: &str = "A logged-in user session is required.";
+/// Node's refusal of a record of another project, or of none.
+const NOT_THIS_PROJECTS: &str = "You are not authorized to access this project's data.";
+/// Node's refusals of the packet capture routes
+/// (`Types/PacketCapture/PacketCapturePermissions.ts`).
+const STOP_REFUSED: &str = "You do not have permission to stop packet captures. Ask a Project Admin for the Start Packet Capture permission.";
+const DOWNLOAD_REFUSED: &str = "You do not have permission to download packet captures. Ask a Project Admin for the Download Packet Capture permission.";
+
+const MONITOR: &str = "21000000-0000-4000-8000-000000000001";
+const SECOND_MONITOR: &str = "21000000-0000-4000-8000-000000000002";
+const KUBERNETES_MONITOR: &str = "21000000-0000-4000-8000-000000000003";
+const SERVER_MONITOR: &str = "21000000-0000-4000-8000-000000000004";
+const FOREIGN_MONITOR: &str = "21000000-0000-4000-8000-000000000009";
+const MISSING: &str = "99999999-9999-4999-8999-999999999999";
+
+const TEMPLATE: &str = "23000000-0000-4000-8000-000000000001";
+const OTHER_TEMPLATE: &str = "23000000-0000-4000-8000-000000000002";
+const FOREIGN_TEMPLATE: &str = "23000000-0000-4000-8000-000000000009";
+
+const CHANGE: &str = "24000000-0000-4000-8000-000000000001";
+const STOPPED_CHANGE: &str = "24000000-0000-4000-8000-000000000002";
+const OTHER_TEMPLATES_CHANGE: &str = "24000000-0000-4000-8000-000000000003";
+const FOREIGN_CHANGE: &str = "24000000-0000-4000-8000-000000000009";
+const RULE: &str = "25000000-0000-4000-8000-000000000001";
+
+const PROJECT_PROBE: &str = "31000000-0000-4000-8000-000000000001";
+const GLOBAL_PROBE: &str = "31000000-0000-4000-8000-000000000002";
+const OTHER_GLOBAL_PROBE: &str = "31000000-0000-4000-8000-000000000003";
+const FOREIGN_PROBE: &str = "31000000-0000-4000-8000-000000000009";
+/// Flagged global, yet a project's: not a global probe.
+const OWNED_GLOBAL_PROBE: &str = "31000000-0000-4000-8000-000000000004";
+
+const CAPTURE: &str = "32000000-0000-4000-8000-000000000001";
+const RUNNING_CAPTURE: &str = "32000000-0000-4000-8000-000000000002";
+const PENDING_CAPTURE: &str = "32000000-0000-4000-8000-000000000003";
+const FAILED_CAPTURE: &str = "32000000-0000-4000-8000-000000000008";
+const FOREIGN_CAPTURE: &str = "32000000-0000-4000-8000-000000000009";
+const PCAP_FILE: &str = "33000000-0000-4000-8000-000000000001";
+const FOREIGN_PCAP_FILE: &str = "33000000-0000-4000-8000-000000000009";
+/// The first bytes of a pcap file, little-endian.
+const PCAP_BYTES: [u8; 4] = [0xd4, 0xc3, 0xb2, 0xa1];
+
+const GROUP: &str = "22000000-0000-4000-8000-000000000001";
+const EMPTY_GROUP: &str = "22000000-0000-4000-8000-000000000002";
+const FOREIGN_GROUP: &str = "22000000-0000-4000-8000-000000000009";
+
+const OPERATIONAL: &str = "5a000000-0000-4000-8000-000000000001";
+const OFFLINE: &str = "5a000000-0000-4000-8000-000000000002";
+const DEGRADED: &str = "5a000000-0000-4000-8000-000000000003";
+
+const MINUTE: i64 = 60_000;
+const DAY: i64 = 86_400_000;
+
+#[derive(Clone, Copy)]
+enum Verb {
+    Get,
+    Post,
+}
+
+fn request<'a>(fx: &'a Fixture, verb: Verb, uri: &str) -> Call<'a> {
+    match verb {
+        Verb::Get => fx.get(uri),
+        Verb::Post => fx.post(uri),
+    }
+}
+
+/// The refusals of a route that takes any principal of the project - a
+/// member or one of its API keys: nobody signed in (401), no project named
+/// (400), and somebody outside the project (422).
+async fn assert_needs_a_project_principal(fx: &Fixture, verb: Verb, uri: &str) -> TestResult {
+    request(fx, verb, uri)
+        .project(PROJECT)
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNAUTHORIZED,
+            "Authentication required. Please sign in to access this resource.",
+        );
+    request(fx, verb, uri)
+        .bearer(&fx.owner)
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+        );
+    request(fx, verb, uri)
+        .by_outsider()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NO_ACCESS);
+    Ok(())
+}
+
+/// An active monitor of `kind` in `project`, up, with no template, device or
+/// probe.
+fn monitor(id: &str, project: &str, name: &str, kind: &str) -> MonitorRecord {
+    MonitorRecord {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        name: name.to_string(),
+        monitor_type: kind.to_string(),
+        current_monitor_status_id: OPERATIONAL.to_string(),
+        is_active: true,
+        is_monitoring_off: false,
+        monitor_template_id: None,
+        network_device_id: None,
+        probe_ids: Vec::new(),
+        suggested_cloud_resources: Vec::new(),
+    }
+}
+
+/// A status event of `MONITOR` in `PROJECT`.
+fn event(
+    id: &str,
+    status: &str,
+    is_operational: bool,
+    starts_at_ms: i64,
+    ends_at_ms: Option<i64>,
+) -> MonitorStatusTimelineRow {
+    MonitorStatusTimelineRow {
+        id: id.to_string(),
+        project_id: PROJECT.to_string(),
+        monitor_id: MONITOR.to_string(),
+        monitor_status_id: status.to_string(),
+        is_operational,
+        is_monitoring_off: false,
+        starts_at_ms,
+        ends_at_ms,
+        state_change_log: None,
+    }
+}
+
+/// A change of `MONITOR` in `PROJECT` to `status` at `starts_at_ms`.
+fn change(status: &str, is_operational: bool, starts_at_ms: i64) -> RecordMonitorStatusInput {
+    RecordMonitorStatusInput {
+        project_id: PROJECT.to_string(),
+        monitor_id: MONITOR.to_string(),
+        monitor_status_id: status.to_string(),
+        is_operational,
+        is_monitoring_off: false,
+        starts_at_ms,
+        state_change_log: None,
+    }
+}
+
+/// The message of a 400 refusal, or an error naming what came instead.
+fn bad_data<T: std::fmt::Debug>(result: Result<T, DomainError>) -> Res<String> {
+    match result {
+        Err(DomainError::BadData(message)) => Ok(message),
+        other => Err(format!("expected a 400 refusal, got {other:?}").into()),
+    }
+}
+
+/// `value` as JSON, with the random `id` of each object taken out after
+/// checking it is a UUID.
+fn without_ids(value: impl serde::Serialize) -> Res<Value> {
+    fn strip(value: &mut Value) -> Res<()> {
+        match value {
+            Value::Array(items) => items.iter_mut().try_for_each(strip),
+            Value::Object(map) => {
+                let id = map.remove("id").ok_or("no id")?;
+                Uuid::parse_str(id.as_str().ok_or("id is not a string")?)?;
+                Ok(())
+            }
+            _ => Err("neither an object nor a list".into()),
+        }
+    }
+    let mut value = serde_json::to_value(value)?;
+    strip(&mut value)?;
+    Ok(value)
+}
+
+/// `MONITOR`, an active API monitor, and `SECOND_MONITOR`, an inactive
+/// website monitor with monitoring off, in `PROJECT`; `FOREIGN_MONITOR` in
+/// `OTHER_PROJECT`.
+fn seed_monitors(fx: &Fixture) {
+    fx.store
+        .insert_monitor(monitor(MONITOR, PROJECT, "API", "API"));
+    fx.store.insert_monitor(MonitorRecord {
+        is_active: false,
+        is_monitoring_off: true,
+        ..monitor(SECOND_MONITOR, PROJECT, "Old site", "Website")
+    });
+    fx.store
+        .insert_monitor(monitor(FOREIGN_MONITOR, OTHER_PROJECT, "Theirs", "API"));
+}
+
+/// The refusals of a route that changes something for any principal of the
+/// project: those of [`assert_needs_a_project_principal`], and a read-only
+/// credential (422).
+async fn assert_needs_a_writing_project_principal(
+    fx: &Fixture,
+    verb: Verb,
+    uri: &str,
+) -> TestResult {
+    assert_needs_a_project_principal(fx, verb, uri).await?;
+    request(fx, verb, uri)
+        .with_read_only_api_key()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
+    request(fx, verb, uri)
+        .through_read_only_mcp()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY_MCP);
+    Ok(())
+}
+
+fn template(id: &str, project: &str, name: &str, linked: &[&str]) -> MonitorTemplateRecord {
+    MonitorTemplateRecord {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        name: name.to_string(),
+        linked_monitor_ids: linked.iter().map(|m| m.to_string()).collect(),
+        last_synced_at_ms: None,
+    }
+}
+
+/// [`seed_monitors`], with `MONITOR` linked to `TEMPLATE`; `OTHER_TEMPLATE`
+/// links nothing, and `FOREIGN_TEMPLATE` is `OTHER_PROJECT`'s.
+fn seed_templates(fx: &Fixture) {
+    seed_monitors(fx);
+    fx.store.insert_monitor(MonitorRecord {
+        monitor_template_id: Some(TEMPLATE.to_string()),
+        ..monitor(MONITOR, PROJECT, "API", "API")
+    });
+    fx.store
+        .insert_monitor_template(template(TEMPLATE, PROJECT, "HTTP", &[MONITOR]));
+    fx.store
+        .insert_monitor_template(template(OTHER_TEMPLATE, PROJECT, "Ping", &[]));
+    fx.store.insert_monitor_template(template(
+        FOREIGN_TEMPLATE,
+        OTHER_PROJECT,
+        "Theirs",
+        &[FOREIGN_MONITOR],
+    ));
+}
+
+async fn stored_template(fx: &Fixture, id: &str) -> Res<MonitorTemplateRecord> {
+    fx.store
+        .get_monitor_template(id)
+        .await?
+        .ok_or_else(|| "no such template".into())
+}
+
+fn template_change(
+    id: &str,
+    project: &str,
+    template_id: &str,
+    status: &str,
+) -> MonitorTemplateChangeRecord {
+    MonitorTemplateChangeRecord {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        monitor_template_id: template_id.to_string(),
+        status: status.to_string(),
+        target_monitor_ids: vec![MONITOR.to_string()],
+        retry_count: 0,
+    }
+}
+
+/// A running change of `TEMPLATE` (`CHANGE`) and a stopped one, a running
+/// change of `OTHER_TEMPLATE`, and a running change in `OTHER_PROJECT`.
+async fn seed_template_changes(fx: &Fixture) -> TestResult {
+    for change in [
+        template_change(CHANGE, PROJECT, TEMPLATE, "Running"),
+        template_change(STOPPED_CHANGE, PROJECT, TEMPLATE, "Stopped"),
+        template_change(OTHER_TEMPLATES_CHANGE, PROJECT, OTHER_TEMPLATE, "Running"),
+        template_change(FOREIGN_CHANGE, OTHER_PROJECT, TEMPLATE, "Running"),
+    ] {
+        fx.store.upsert_monitor_template_change(change).await?;
+    }
+    Ok(())
+}
+
+async fn stored_template_change(fx: &Fixture, id: &str) -> Res<MonitorTemplateChangeRecord> {
+    fx.store
+        .get_monitor_template_change(id)
+        .await?
+        .ok_or_else(|| "no such template change".into())
+}
+
+/// The `id`s of a list of objects, in order.
+fn ids_of(list: &Value) -> Res<Vec<String>> {
+    list.as_array()
+        .ok_or("not a list")?
+        .iter()
+        .map(|item| {
+            item["id"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "an item without an id".into())
+        })
+        .collect()
+}
+
+fn group(id: &str, project: &str, monitor_ids: &[&str]) -> MonitorGroupRecord {
+    MonitorGroupRecord {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        name: format!("Group {id}"),
+        monitor_ids: monitor_ids.iter().map(|m| m.to_string()).collect(),
+    }
+}
+
+/// [`seed_monitors`], and `GROUP`, which names `MONITOR`, `SECOND_MONITOR`,
+/// another project's monitor and one that does not exist; `EMPTY_GROUP`,
+/// which names none; `FOREIGN_GROUP` in `OTHER_PROJECT`.
+fn seed_groups(fx: &Fixture) {
+    seed_monitors(fx);
+    fx.store.insert_monitor_group(group(
+        GROUP,
+        PROJECT,
+        &[MONITOR, SECOND_MONITOR, FOREIGN_MONITOR, MISSING],
+    ));
+    fx.store
+        .insert_monitor_group(group(EMPTY_GROUP, PROJECT, &[]));
+    fx.store
+        .insert_monitor_group(group(FOREIGN_GROUP, OTHER_PROJECT, &[FOREIGN_MONITOR]));
+}
+
+/// The refusals of a route about one monitor group, besides its gates: an
+/// id that is not a UUID, and a group of another project or none.
+async fn assert_names_a_group_of_the_project(fx: &Fixture, verb: Verb, route: &str) -> TestResult {
+    request(fx, verb, &format!("/api/monitor-group/{route}/nope"))
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorGroupId.");
+    for id in [FOREIGN_GROUP, MISSING] {
+        request(fx, verb, &format!("/api/monitor-group/{route}/{id}"))
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Monitor group not found.");
+    }
+    Ok(())
+}
+
+/// The refusals of a route for a master administrator's session: a request
+/// with no access token (no credentials, the master API key, a project API
+/// key) gets 401, and anybody else signed in gets 422.
+async fn assert_needs_a_master_administrators_session(
+    fx: &Fixture,
+    verb: Verb,
+    uri: &str,
+) -> TestResult {
+    for caller in [
+        request(fx, verb, uri),
+        request(fx, verb, uri).with_master_api_key(),
+        request(fx, verb, uri).with_api_key(),
+    ] {
+        caller.send().await?.assert_error(
+            StatusCode::UNAUTHORIZED,
+            "Unauthorized: Access token is required.",
+        );
+    }
+    request(fx, verb, uri)
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
+    Ok(())
+}
+
+fn probe(id: &str, project: Option<&str>, name: &str, is_global: bool) -> ProbeRecord {
+    ProbeRecord {
+        id: id.to_string(),
+        project_id: project.map(str::to_string),
+        name: name.to_string(),
+        is_global_probe: is_global,
+        connection_status: "Connected".to_string(),
+        device_poll_capacity: 100,
+        active_device_polls: 12,
+        self_checks: vec![json!({ "check": "icmp", "ok": true })],
+        key_refusal: None,
+        recent_problems: vec![json!({ "level": "warn", "message": "slow DNS" })],
+    }
+}
+
+/// `PROJECT_PROBE`, `PROJECT`'s own; `FOREIGN_PROBE`, `OTHER_PROJECT`'s;
+/// and two global probes, `GLOBAL_PROBE` and `OTHER_GLOBAL_PROBE`, which
+/// has lost its connection.
+fn seed_probes(fx: &Fixture) {
+    fx.store.insert_probe(ProbeRecord {
+        key_refusal: Some(json!({ "at": "2026-01-01T00:00:00Z", "fromAddress": "10.0.0.9" })),
+        ..probe(PROJECT_PROBE, Some(PROJECT), "Office", false)
+    });
+    fx.store
+        .insert_probe(probe(FOREIGN_PROBE, Some(OTHER_PROJECT), "Theirs", false));
+    fx.store
+        .insert_probe(probe(GLOBAL_PROBE, None, "US East", true));
+    fx.store.insert_probe(ProbeRecord {
+        connection_status: "Disconnected".to_string(),
+        active_device_polls: 0,
+        ..probe(OTHER_GLOBAL_PROBE, None, "EU West", true)
+    });
+}
+
+fn pcap_file(id: &str, project: Option<&str>, name: &str) -> StoredFileRecord {
+    StoredFileRecord {
+        id: id.to_string(),
+        project_id: project.map(str::to_string),
+        uploader_user_id: None,
+        image_access_token: None,
+        is_public: false,
+        is_icon: false,
+        name: name.to_string(),
+        mime_type: "application/vnd.tcpdump.pcap".to_string(),
+        bytes: PCAP_BYTES.to_vec(),
+        readable_record_project_ids: Vec::new(),
+    }
+}
+
+fn capture(id: &str, project: &str, status: &str, file: Option<&str>) -> PacketCaptureRecord {
+    PacketCaptureRecord {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        name: "eth0 capture".to_string(),
+        interface_name: "eth0".to_string(),
+        bpf_filter: "tcp port 443".to_string(),
+        probe_id: PROJECT_PROBE.to_string(),
+        network_device_id: None,
+        status: status.to_string(),
+        packet_count: 150,
+        file_id: file.map(str::to_string),
+    }
+}
+
+/// `CAPTURE`, completed, with its file `PCAP_FILE`; a running and a
+/// pending capture; and `FOREIGN_CAPTURE`, completed, in `OTHER_PROJECT`.
+fn seed_captures(fx: &Fixture) {
+    fx.store
+        .insert_file(pcap_file(PCAP_FILE, Some(PROJECT), "capture.pcap"));
+    fx.store.insert_file(pcap_file(
+        FOREIGN_PCAP_FILE,
+        Some(OTHER_PROJECT),
+        "theirs.pcap",
+    ));
+    fx.store
+        .insert_packet_capture(capture(CAPTURE, PROJECT, "Completed", Some(PCAP_FILE)));
+    fx.store
+        .insert_packet_capture(capture(RUNNING_CAPTURE, PROJECT, "Running", None));
+    fx.store
+        .insert_packet_capture(capture(PENDING_CAPTURE, PROJECT, "Pending", None));
+    fx.store.insert_packet_capture(capture(
+        FOREIGN_CAPTURE,
+        OTHER_PROJECT,
+        "Completed",
+        Some(FOREIGN_PCAP_FILE),
+    ));
+}
+
+/// The probes each monitor runs on.
+async fn probes_of(fx: &Fixture, monitor_ids: &[&str]) -> Res<Vec<Vec<String>>> {
+    let mut out = Vec::new();
+    for id in monitor_ids {
+        out.push(stored_monitor(fx, id).await?.probe_ids);
+    }
+    Ok(out)
+}
+
+fn on_probes(record: MonitorRecord, probes: &[&str]) -> MonitorRecord {
+    MonitorRecord {
+        probe_ids: probes.iter().map(|p| p.to_string()).collect(),
+        ..record
+    }
+}
+
+async fn stored_capture(fx: &Fixture, id: &str) -> Res<PacketCaptureRecord> {
+    fx.store
+        .get_packet_capture(PROJECT, id)
+        .await?
+        .ok_or_else(|| "no such capture".into())
+}
+
+async fn stored_monitor(fx: &Fixture, id: &str) -> Res<MonitorRecord> {
+    fx.store
+        .get_monitor(id)
+        .await?
+        .ok_or_else(|| "no such monitor".into())
+}
+
+async fn timeline(fx: &Fixture, monitor_id: &str) -> Res<Vec<MonitorStatusTimelineRow>> {
+    Ok(fx.store.list_monitor_timeline(monitor_id).await?)
+}
+
+// ============================================================================
+// The status timeline engine
+// ============================================================================
+
+/// Each change ends the event before it where it starts, and moves the
+/// monitor's current status with it; ids are kept in lower case.
+#[tokio::test]
+async fn a_status_change_ends_the_previous_event_and_moves_the_monitors_status() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store
+        .insert_monitor(monitor(MONITOR, PROJECT, "API", "API"));
+    let t0 = fx.now_ms();
+
+    let first = MonitorStatusTimelineEngine::record_status_change(
+        &fx.state,
+        RecordMonitorStatusInput {
+            project_id: PROJECT.to_ascii_uppercase(),
+            monitor_id: MONITOR.to_ascii_uppercase(),
+            ..change(&OPERATIONAL.to_ascii_uppercase(), true, t0)
+        },
+    )
+    .await?;
+    assert_eq!(
+        without_ids(&first)?,
+        json!({
+            "projectId": PROJECT,
+            "monitorId": MONITOR,
+            "monitorStatusId": OPERATIONAL,
+            "isOperational": true,
+            "isMonitoringOff": false,
+            "startsAtMs": t0,
+            "endsAtMs": null,
+            "stateChangeLog": null,
+        })
+    );
+
+    let second = MonitorStatusTimelineEngine::record_status_change(
+        &fx.state,
+        RecordMonitorStatusInput {
+            state_change_log: Some(json!({ "reason": "timeout" })),
+            ..change(OFFLINE, false, t0 + MINUTE)
+        },
+    )
+    .await?;
+    let rows = timeline(&fx, MONITOR).await?;
+    assert_eq!(
+        (rows[0].id.as_str(), rows[1].id.as_str()),
+        (first.id.as_str(), second.id.as_str())
+    );
+    assert_eq!(
+        without_ids(&rows)?,
+        json!([
+            {
+                "projectId": PROJECT, "monitorId": MONITOR, "monitorStatusId": OPERATIONAL,
+                "isOperational": true, "isMonitoringOff": false,
+                "startsAtMs": t0, "endsAtMs": t0 + MINUTE, "stateChangeLog": null,
+            },
+            {
+                "projectId": PROJECT, "monitorId": MONITOR, "monitorStatusId": OFFLINE,
+                "isOperational": false, "isMonitoringOff": false,
+                "startsAtMs": t0 + MINUTE, "endsAtMs": null,
+                "stateChangeLog": { "reason": "timeout" },
+            },
+        ])
+    );
+    let saved = stored_monitor(&fx, MONITOR).await?;
+    assert_eq!(
+        (
+            saved.current_monitor_status_id.as_str(),
+            saved.is_monitoring_off
+        ),
+        (OFFLINE, false)
+    );
+    Ok(())
+}
+
+/// The same status twice is refused - the probe's ingest takes that answer
+/// as "nothing to do" - unless monitoring was turned off or on in between.
+#[tokio::test]
+async fn the_same_status_twice_is_refused_unless_monitoring_was_switched() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store
+        .insert_monitor(monitor(MONITOR, PROJECT, "API", "API"));
+    let t0 = fx.now_ms();
+    MonitorStatusTimelineEngine::record_status_change(&fx.state, change(OPERATIONAL, true, t0))
+        .await?;
+
+    let again = MonitorStatusTimelineEngine::record_status_change(
+        &fx.state,
+        change(&OPERATIONAL.to_ascii_uppercase(), true, t0 + MINUTE),
+    )
+    .await;
+    assert_eq!(
+        bad_data(again)?,
+        MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE
+    );
+    assert_eq!(timeline(&fx, MONITOR).await?.len(), 1);
+
+    let switched_off = MonitorStatusTimelineEngine::record_status_change(
+        &fx.state,
+        RecordMonitorStatusInput {
+            is_monitoring_off: true,
+            ..change(OPERATIONAL, true, t0 + MINUTE)
+        },
+    )
+    .await?;
+    assert!(switched_off.is_monitoring_off);
+    let saved = stored_monitor(&fx, MONITOR).await?;
+    assert_eq!(
+        (
+            saved.current_monitor_status_id.as_str(),
+            saved.is_monitoring_off
+        ),
+        (OPERATIONAL, true)
+    );
+    assert_eq!(
+        timeline(&fx, MONITOR).await?[0].ends_at_ms,
+        Some(t0 + MINUTE)
+    );
+    Ok(())
+}
+
+/// A monitor with no record behind it still gets its timeline; there is no
+/// monitor to move.
+#[tokio::test]
+async fn a_status_change_of_an_unknown_monitor_records_the_event_alone() -> TestResult {
+    let fx = Fixture::new()?;
+    let row = MonitorStatusTimelineEngine::record_status_change(
+        &fx.state,
+        change(DEGRADED, false, fx.now_ms()),
+    )
+    .await?;
+    assert_eq!(row.monitor_status_id, DEGRADED);
+    assert_eq!(timeline(&fx, MONITOR).await?.len(), 1);
+    assert!(fx.store.get_monitor(MONITOR).await?.is_none());
+    Ok(())
+}
+
+/// A synthetic monitor's screenshots are dropped from the log stored with
+/// the event, and the run says so; nothing else is touched.
+#[tokio::test]
+async fn a_status_change_stores_its_log_without_synthetic_screenshots() -> TestResult {
+    let fx = Fixture::new()?;
+    let row = MonitorStatusTimelineEngine::record_status_change(
+        &fx.state,
+        RecordMonitorStatusInput {
+            state_change_log: Some(json!({
+                "syntheticMonitorResponse": [
+                    { "screenshots": { "home": "aGVsbG8=" }, "logMessages": ["ok"] },
+                ],
+            })),
+            ..change(OPERATIONAL, true, fx.now_ms())
+        },
+    )
+    .await?;
+    let expected = json!({
+        "syntheticMonitorResponse": [
+            { "logMessages": ["ok"], "areScreenshotsOmitted": true },
+        ],
+    });
+    assert_eq!(row.state_change_log.as_ref(), Some(&expected));
+    assert_eq!(
+        timeline(&fx, MONITOR).await?[0].state_change_log.as_ref(),
+        Some(&expected)
+    );
+    Ok(())
+}
+
+/// Only a synthetic run's own `screenshots` object goes; an empty one goes
+/// without a mark, and anything that is not one stays.
+#[test]
+fn only_a_synthetic_runs_screenshots_are_stripped() {
+    let log = json!({
+        "syntheticMonitorResponse": [
+            { "screenshots": { "a": "x" }, "result": [{ "screenshots": { "b": "y" } }] },
+            { "screenshots": {}, "durationMs": 10 },
+            { "screenshots": "not-an-object" },
+            "a run that is not an object",
+            7,
+        ],
+        "customCodeMonitorResponse": { "screenshots": { "c": "z" } },
+        "nested": [{ "syntheticMonitorResponse": [{ "screenshots": { "d": "w" } }] }],
+        "notAList": { "syntheticMonitorResponse": { "screenshots": { "e": "v" } } },
+        "flag": true,
+        "count": 3,
+    });
+    assert_eq!(
+        MonitorStatusTimelineEngine::strip_synthetic_screenshots(&log),
+        json!({
+            "syntheticMonitorResponse": [
+                { "result": [{ "screenshots": { "b": "y" } }], "areScreenshotsOmitted": true },
+                { "durationMs": 10 },
+                { "screenshots": "not-an-object" },
+                "a run that is not an object",
+                7,
+            ],
+            "customCodeMonitorResponse": { "screenshots": { "c": "z" } },
+            "nested": [{ "syntheticMonitorResponse": [{ "areScreenshotsOmitted": true }] }],
+            "notAList": { "syntheticMonitorResponse": { "screenshots": { "e": "v" } } },
+            "flag": true,
+            "count": 3,
+        })
+    );
+}
+
+/// The walk goes twelve levels down and no further: a run deeper than that
+/// keeps its screenshots.
+#[test]
+fn screenshots_deeper_than_twelve_levels_are_left_alone() {
+    fn nest(value: Value, levels: usize) -> Value {
+        (0..levels).fold(value, |inner, _| json!({ "n": inner }))
+    }
+    let run = json!({ "syntheticMonitorResponse": [{ "screenshots": { "a": "x" } }] });
+    let stripped = json!({ "syntheticMonitorResponse": [{ "areScreenshotsOmitted": true }] });
+    assert_eq!(
+        MonitorStatusTimelineEngine::strip_synthetic_screenshots(&nest(run.clone(), 12)),
+        nest(stripped, 12)
+    );
+    assert_eq!(
+        MonitorStatusTimelineEngine::strip_synthetic_screenshots(&nest(run.clone(), 13)),
+        nest(run, 13)
+    );
+}
+
+/// Time with monitoring off is left out of uptime; an open event runs to
+/// the window's end, and what lies outside the window is cut off.
+#[test]
+fn uptime_leaves_out_the_time_monitoring_is_off() {
+    let t0 = START_MS as i64;
+    let rows = vec![
+        event(
+            "e0",
+            OFFLINE,
+            false,
+            t0 - 10 * MINUTE,
+            Some(t0 - 5 * MINUTE),
+        ),
+        event("e1", OPERATIONAL, true, t0 - MINUTE, Some(t0 + MINUTE)),
+        MonitorStatusTimelineRow {
+            is_monitoring_off: true,
+            ..event("e2", OFFLINE, false, t0 + MINUTE, Some(t0 + 2 * MINUTE))
+        },
+        event("e3", OFFLINE, false, t0 + 2 * MINUTE, None),
+    ];
+    assert_eq!(
+        MonitorStatusTimelineEngine::compute_uptime_summary(&rows, t0, t0 + 3 * MINUTE),
+        UptimeSummary {
+            monitored_ms: 2 * MINUTE,
+            operational_ms: MINUTE,
+            downtime_ms: MINUTE,
+            monitoring_off_ms: MINUTE,
+            uptime_percentage: 50.0,
+        }
+    );
+    assert_eq!(
+        MonitorStatusTimelineEngine::compute_uptime_summary(&rows, t0, t0 + 2 * MINUTE),
+        UptimeSummary {
+            monitored_ms: MINUTE,
+            operational_ms: MINUTE,
+            downtime_ms: 0,
+            monitoring_off_ms: MINUTE,
+            uptime_percentage: 100.0,
+        }
+    );
+}
+
+/// With nothing monitored in the window - no events, or monitoring off
+/// throughout - uptime is 100%.
+#[test]
+fn uptime_with_nothing_monitored_is_a_hundred_percent() {
+    let t0 = START_MS as i64;
+    let none = UptimeSummary {
+        monitored_ms: 0,
+        operational_ms: 0,
+        downtime_ms: 0,
+        monitoring_off_ms: 0,
+        uptime_percentage: 100.0,
+    };
+    assert_eq!(
+        MonitorStatusTimelineEngine::compute_uptime_summary(&[], t0, t0 + MINUTE),
+        none
+    );
+    let off = MonitorStatusTimelineRow {
+        is_monitoring_off: true,
+        ..event("e1", OFFLINE, false, t0, None)
+    };
+    assert_eq!(
+        MonitorStatusTimelineEngine::compute_uptime_summary(&[off], t0, t0 + MINUTE),
+        UptimeSummary {
+            monitoring_off_ms: MINUTE,
+            ..none
+        }
+    );
+}
+
+/// Deleting events keeps the monitor's current one - the open event - and
+/// deletes the rest asked for; ids match in any case.
+#[tokio::test]
+async fn deleting_status_events_keeps_the_current_one() -> TestResult {
+    let fx = Fixture::new()?;
+    let t0 = fx.now_ms();
+    let rows = vec![
+        event("a", OPERATIONAL, true, t0, Some(t0 + MINUTE)),
+        event("b", OFFLINE, false, t0 + MINUTE, Some(t0 + 2 * MINUTE)),
+        event("c", OPERATIONAL, true, t0 + 2 * MINUTE, None),
+    ];
+    fx.store.save_monitor_timeline(MONITOR, rows).await?;
+
+    let result = MonitorStatusTimelineEngine::delete_timeline_rows(
+        &fx.state,
+        MONITOR,
+        &["A".to_string(), "unknown".to_string()],
+    )
+    .await?;
+    assert_eq!(
+        result,
+        TimelineDeleteResult {
+            deleted_count: 1,
+            kept_current_row_ids: Vec::new(),
+        }
+    );
+    let ids = |rows: Vec<MonitorStatusTimelineRow>| -> Vec<String> {
+        rows.into_iter().map(|r| r.id).collect()
+    };
+    assert_eq!(ids(timeline(&fx, MONITOR).await?), ["b", "c"]);
+
+    let result = MonitorStatusTimelineEngine::delete_timeline_rows(
+        &fx.state,
+        MONITOR,
+        &["b".to_string(), "C".to_string()],
+    )
+    .await?;
+    assert_eq!(
+        result,
+        TimelineDeleteResult {
+            deleted_count: 1,
+            kept_current_row_ids: vec!["c".to_string()],
+        }
+    );
+    assert_eq!(ids(timeline(&fx, MONITOR).await?), ["c"]);
+    Ok(())
+}
+
+/// Asking to delete only the current event is refused, and nothing goes.
+/// With every event closed, the newest is the current one. Node lets the
+/// newest event go and makes the one before it current; this pins the
+/// port's rule until that is ported.
+#[tokio::test]
+async fn deleting_only_the_current_status_event_is_refused() -> TestResult {
+    let fx = Fixture::new()?;
+    let t0 = fx.now_ms();
+    fx.store
+        .save_monitor_timeline(
+            MONITOR,
+            vec![
+                event("a", OPERATIONAL, true, t0, Some(t0 + MINUTE)),
+                event("b", OFFLINE, false, t0 + MINUTE, Some(t0 + 2 * MINUTE)),
+            ],
+        )
+        .await?;
+    let refused = MonitorStatusTimelineEngine::delete_timeline_rows(
+        &fx.state,
+        MONITOR,
+        &["b".to_string(), "B".to_string()],
+    )
+    .await;
+    assert_eq!(
+        bad_data(refused)?,
+        MONITOR_CURRENT_STATUS_DELETE_PROTECTED_MESSAGE
+    );
+    assert_eq!(timeline(&fx, MONITOR).await?.len(), 2);
+
+    let nothing =
+        MonitorStatusTimelineEngine::delete_timeline_rows(&fx.state, "no-events", &["a".into()])
+            .await?;
+    assert_eq!(
+        nothing,
+        TimelineDeleteResult {
+            deleted_count: 0,
+            kept_current_row_ids: Vec::new(),
+        }
+    );
+    Ok(())
+}
+
+// ============================================================================
+// MonitorAPI
+// ============================================================================
+
+/// The query is handed to the AI converter with its format, `promql` when
+/// none is given.
+#[tokio::test]
+async fn a_project_principal_converts_a_query_with_ai() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/monitor/import/convert-query-with-ai";
+    let reply = fx
+        .post(uri)
+        .by_member()
+        .json(json!({ "query": "avg:system.cpu.user{*}", "sourceFormat": "datadog" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "projectId": PROJECT,
+            "sourceFormat": "datadog",
+            "convertedQuery": "oneuptime_metric(avg:system.cpu.user{*})",
+            "confidence": 0.95,
+        })
+    );
+    let reply = fx
+        .post(uri)
+        .with_api_key()
+        .json(json!({ "query": "up" }))
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({
+            "projectId": PROJECT,
+            "sourceFormat": "promql",
+            "convertedQuery": "oneuptime_metric(up)",
+            "confidence": 0.95,
+        })
+    );
+
+    for body in [json!({}), json!({ "query": "  " }), json!({ "query": 3 })] {
+        fx.post(uri)
+            .by_owner()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, "query is required.");
+    }
+    fx.post(uri)
+        .by_owner()
+        .raw(b"{not json")
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid JSON request body.");
+    fx.post(uri)
+        .by_owner()
+        .json(json!(["up"]))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Request body must be a JSON object.",
+        );
+    assert_needs_a_project_principal(&fx, Verb::Post, uri).await
+}
+
+/// Not ported from Node yet: a stand-in that counts the project's monitors
+/// and calls every active one covered.
+#[tokio::test]
+async fn recommendation_coverage_counts_the_projects_active_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    let uri = "/api/monitor/recommendation-coverage";
+    let reply = fx.post(uri).with_api_key().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "projectId": PROJECT,
+            "totalMonitors": 2,
+            "activeMonitors": 1,
+            "coveredRecommendations": 1,
+        })
+    );
+    assert_needs_a_project_principal(&fx, Verb::Post, uri).await
+}
+
+/// Not ported from Node yet: a stand-in that lists the project's
+/// Kubernetes monitors, whatever the cluster.
+#[tokio::test]
+async fn kubernetes_warning_event_monitors_are_the_projects_kubernetes_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    fx.store.insert_monitor(monitor(
+        KUBERNETES_MONITOR,
+        PROJECT,
+        "Cluster events",
+        "kubernetes",
+    ));
+    fx.store.insert_monitor(monitor(
+        FOREIGN_MONITOR,
+        OTHER_PROJECT,
+        "Their cluster",
+        "Kubernetes",
+    ));
+    let uri = "/api/monitor/kubernetes-warning-events-monitors";
+    let reply = fx
+        .post(uri)
+        .by_member()
+        .json(json!({ "clusterId": "prod-eu" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "clusterId": "prod-eu",
+            "monitors": [{ "id": KUBERNETES_MONITOR, "name": "Cluster events" }],
+        })
+    );
+    let reply = fx.post(uri).by_member().send().await?;
+    assert_eq!(reply.json["clusterId"], "default");
+    assert_needs_a_project_principal(&fx, Verb::Post, uri).await
+}
+
+/// Not ported from Node yet: a stand-in that lists the project's server
+/// monitors, whatever the host.
+#[tokio::test]
+async fn host_service_monitors_are_the_projects_server_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    fx.store
+        .insert_monitor(monitor(SERVER_MONITOR, PROJECT, "web-01", "Server"));
+    let uri = "/api/monitor/host-service-monitors";
+    let reply = fx
+        .post(uri)
+        .by_member()
+        .json(json!({ "hostId": "host-1" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "hostId": "host-1",
+            "monitors": [{ "id": SERVER_MONITOR, "name": "web-01" }],
+        })
+    );
+    let reply = fx.post(uri).by_member().send().await?;
+    assert_eq!(reply.json["hostId"], "");
+    assert_needs_a_project_principal(&fx, Verb::Post, uri).await
+}
+
+/// Not ported from Node yet: a stand-in that never finds an open incident
+/// or alert.
+#[tokio::test]
+async fn a_series_has_no_open_records() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/monitor/series-open-records";
+    let reply = fx
+        .post(uri)
+        .by_member()
+        .json(json!({ "monitorId": MONITOR }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "projectId": PROJECT,
+            "monitorId": MONITOR,
+            "openIncidents": [],
+            "openAlerts": [],
+        })
+    );
+    let reply = fx.post(uri).by_member().send().await?;
+    assert_eq!(reply.json["monitorId"], "");
+    assert_needs_a_project_principal(&fx, Verb::Post, uri).await
+}
+
+/// Not ported from Node yet: a stand-in that lists every monitor of the
+/// project with its switches.
+#[tokio::test]
+async fn listing_telemetry_lists_the_projects_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    let uri = "/api/monitor/list-telemetry";
+    let reply = fx.post(uri).by_member().send().await?;
+    reply.assert_ok();
+    let mut items = reply.json["items"].as_array().ok_or("no items")?.clone();
+    items.sort_by_key(|item| item["monitorId"].to_string());
+    assert_eq!(
+        items,
+        [
+            json!({ "monitorId": MONITOR, "name": "API", "isActive": true, "isMonitoringOff": false }),
+            json!({
+                "monitorId": SECOND_MONITOR,
+                "name": "Old site",
+                "isActive": false,
+                "isMonitoringOff": true,
+            }),
+        ]
+    );
+    assert_needs_a_project_principal(&fx, Verb::Post, uri).await
+}
+
+/// The project's active monitors against one configured limit. Node reads
+/// the limit of the project's plan (`ActiveMonitorLimit`), which is not
+/// ported yet.
+#[tokio::test]
+async fn the_active_monitor_limit_counts_the_projects_active_monitors() -> TestResult {
+    let uri = "/api/monitor/active-monitor-limit";
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    let reply = fx.get(uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "currentCount": 1, "limit": 100, "remaining": 99, "isLimitReached": false })
+    );
+    assert_needs_a_project_principal(&fx, Verb::Get, uri).await?;
+
+    let fx = Fixture::build(
+        CoreDomainConfig {
+            active_monitor_limit: 1,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    seed_monitors(&fx);
+    let reply = fx.get(uri).with_api_key().send().await?;
+    assert_eq!(
+        reply.json,
+        json!({ "currentCount": 1, "limit": 1, "remaining": 0, "isLimitReached": true })
+    );
+    Ok(())
+}
+
+/// A monitor of the caller's project is refreshed through its probes; any
+/// other id is not found.
+#[tokio::test]
+async fn a_monitor_of_the_project_is_refreshed() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    let uri = format!("/api/monitor/refresh-status/{MONITOR}");
+    let reply = fx.get(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "projectId": PROJECT, "monitorId": MONITOR, "refreshed": true })
+    );
+    for id in [FOREIGN_MONITOR, MISSING] {
+        fx.get(&format!("/api/monitor/refresh-status/{id}"))
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Monitor not found.");
+    }
+    fx.get("/api/monitor/refresh-status/nope")
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorId.");
+    assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
+}
+
+/// Uptime over the thirty days to now, or over `startMs`..`endMs`; values
+/// that are not numbers fall back to those defaults.
+#[tokio::test]
+async fn a_monitors_uptime_is_summed_over_a_window() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    let t = fx.now_ms();
+    fx.store
+        .save_monitor_timeline(
+            MONITOR,
+            vec![
+                event("e1", OPERATIONAL, true, t - 40 * DAY, Some(t - 15 * DAY)),
+                event("e2", OFFLINE, false, t - 15 * DAY, None),
+            ],
+        )
+        .await?;
+    let uri = format!("/api/monitor/uptime-summary/{MONITOR}");
+    let thirty_days = json!({
+        "monitorId": MONITOR,
+        "summary": {
+            "monitoredMs": 30 * DAY,
+            "operationalMs": 15 * DAY,
+            "downtimeMs": 15 * DAY,
+            "monitoringOffMs": 0,
+            "uptimePercentage": 50.0,
+        },
+    });
+    let reply = fx.get(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, thirty_days);
+    let reply = fx
+        .get(&format!("{uri}?startMs=never&endMs=soon"))
+        .by_member()
+        .send()
+        .await?;
+    assert_eq!(reply.json, thirty_days);
+
+    let reply = fx
+        .get(&format!(
+            "{uri}?startMs={}&endMs={}",
+            t - 18 * DAY,
+            t - 14 * DAY
+        ))
+        .with_api_key()
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({
+            "monitorId": MONITOR,
+            "summary": {
+                "monitoredMs": 4 * DAY,
+                "operationalMs": 3 * DAY,
+                "downtimeMs": DAY,
+                "monitoringOffMs": 0,
+                "uptimePercentage": 75.0,
+            },
+        })
+    );
+
+    fx.get(&format!("/api/monitor/uptime-summary/{FOREIGN_MONITOR}"))
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, "Monitor not found.");
+    fx.get("/api/monitor/uptime-summary/nope")
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorId.");
+    assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
+}
+
+/// Not ported from Node yet: a stand-in that returns the cloud resources
+/// stored on the monitor.
+#[tokio::test]
+async fn a_monitors_cloud_resource_suggestions_are_those_stored_on_it() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    fx.store.insert_monitor(MonitorRecord {
+        suggested_cloud_resources: vec!["arn:aws:ec2:us-east-1:1:instance/i-1".to_string()],
+        ..monitor(MONITOR, PROJECT, "API", "API")
+    });
+    let uri = format!("/api/monitor/cloud-resource-suggestions/{MONITOR}");
+    let reply = fx.get(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "monitorId": MONITOR,
+            "suggestions": ["arn:aws:ec2:us-east-1:1:instance/i-1"],
+        })
+    );
+    fx.get(&format!(
+        "/api/monitor/cloud-resource-suggestions/{FOREIGN_MONITOR}"
+    ))
+    .by_owner()
+    .send()
+    .await?
+    .assert_error(StatusCode::NOT_FOUND, "Monitor not found.");
+    fx.get("/api/monitor/cloud-resource-suggestions/nope")
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorId.");
+    assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
+}
+
+// ============================================================================
+// MonitorTemplateAPI
+// ============================================================================
+
+/// Not ported from Node yet: syncing stamps the template and counts its
+/// linked monitors, and writes nothing to them.
+#[tokio::test]
+async fn a_template_is_synced_to_its_linked_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    let uri = format!("/api/monitor-template/{TEMPLATE}/sync-to-linked-monitors");
+    let reply = fx.post(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "monitorTemplateId": TEMPLATE, "syncedCount": 1 })
+    );
+    assert_eq!(
+        stored_template(&fx, TEMPLATE).await?.last_synced_at_ms,
+        Some(fx.now_ms())
+    );
+    fx.advance_ms(5_000);
+    fx.post(&uri).with_api_key().send().await?.assert_ok();
+    assert_eq!(
+        stored_template(&fx, TEMPLATE).await?.last_synced_at_ms,
+        Some(fx.now_ms())
+    );
+
+    for id in [FOREIGN_TEMPLATE, MISSING] {
+        fx.post(&format!(
+            "/api/monitor-template/{id}/sync-to-linked-monitors"
+        ))
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, "Monitor template not found.");
+    }
+    fx.post("/api/monitor-template/nope/sync-to-linked-monitors")
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorTemplateId.");
+    assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await
+}
+
+/// Not ported from Node yet: syncing one monitor checks the template and
+/// the monitor are the project's, and writes nothing.
+#[tokio::test]
+async fn a_template_is_synced_to_one_monitor() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    let uri = format!("/api/monitor-template/{TEMPLATE}/sync-to-monitor/{MONITOR}");
+    let reply = fx.post(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "monitorTemplateId": TEMPLATE, "monitorId": MONITOR, "synced": true })
+    );
+
+    let cases = [
+        (
+            format!("/api/monitor-template/nope/sync-to-monitor/{MONITOR}"),
+            StatusCode::BAD_REQUEST,
+            "Invalid monitorTemplateId.",
+        ),
+        (
+            format!("/api/monitor-template/{TEMPLATE}/sync-to-monitor/nope"),
+            StatusCode::BAD_REQUEST,
+            "Invalid monitorId.",
+        ),
+        (
+            format!("/api/monitor-template/{FOREIGN_TEMPLATE}/sync-to-monitor/{MONITOR}"),
+            StatusCode::NOT_FOUND,
+            "Monitor template not found.",
+        ),
+        (
+            format!("/api/monitor-template/{TEMPLATE}/sync-to-monitor/{FOREIGN_MONITOR}"),
+            StatusCode::NOT_FOUND,
+            "Monitor not found.",
+        ),
+    ];
+    for (uri, status, message) in cases {
+        fx.post(&uri)
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(status, message);
+    }
+    assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await
+}
+
+/// Linking names the template on the monitor and the monitor on the
+/// template, once.
+#[tokio::test]
+async fn a_monitor_is_linked_to_a_template() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    let uri = format!("/api/monitor-template/{TEMPLATE}/link-monitor/{SECOND_MONITOR}");
+    let reply = fx.post(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "linked": true, "monitorTemplateId": TEMPLATE, "monitorId": SECOND_MONITOR })
+    );
+    assert_eq!(
+        stored_monitor(&fx, SECOND_MONITOR)
+            .await?
+            .monitor_template_id
+            .as_deref(),
+        Some(TEMPLATE)
+    );
+    assert_eq!(
+        stored_template(&fx, TEMPLATE).await?.linked_monitor_ids,
+        [MONITOR, SECOND_MONITOR]
+    );
+
+    let again = format!(
+        "/api/monitor-template/{TEMPLATE}/link-monitor/{}",
+        MONITOR.to_ascii_uppercase()
+    );
+    fx.post(&again).with_api_key().send().await?.assert_ok();
+    assert_eq!(
+        stored_template(&fx, TEMPLATE).await?.linked_monitor_ids,
+        [MONITOR, SECOND_MONITOR]
+    );
+
+    let cases = [
+        (
+            format!("/api/monitor-template/nope/link-monitor/{MONITOR}"),
+            StatusCode::BAD_REQUEST,
+            "Invalid monitorTemplateId.",
+        ),
+        (
+            format!("/api/monitor-template/{TEMPLATE}/link-monitor/nope"),
+            StatusCode::BAD_REQUEST,
+            "Invalid monitorId.",
+        ),
+        (
+            format!("/api/monitor-template/{FOREIGN_TEMPLATE}/link-monitor/{MONITOR}"),
+            StatusCode::NOT_FOUND,
+            "Monitor template not found.",
+        ),
+        (
+            format!("/api/monitor-template/{TEMPLATE}/link-monitor/{FOREIGN_MONITOR}"),
+            StatusCode::NOT_FOUND,
+            "Monitor not found.",
+        ),
+    ];
+    for (uri, status, message) in cases {
+        fx.post(&uri)
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(status, message);
+    }
+    assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await
+}
+
+/// Unlinking takes the template off the monitor and the monitor off the
+/// template.
+#[tokio::test]
+async fn a_monitor_is_unlinked_from_its_template() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    let uri = format!("/api/monitor-template/{TEMPLATE}/unlink-monitor/{MONITOR}");
+    let reply = fx.post(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "unlinked": true, "monitorTemplateId": TEMPLATE, "monitorId": MONITOR })
+    );
+    assert_eq!(
+        stored_monitor(&fx, MONITOR).await?.monitor_template_id,
+        None
+    );
+    assert!(stored_template(&fx, TEMPLATE)
+        .await?
+        .linked_monitor_ids
+        .is_empty());
+
+    let cases = [
+        (
+            format!("/api/monitor-template/nope/unlink-monitor/{MONITOR}"),
+            StatusCode::BAD_REQUEST,
+            "Invalid monitorTemplateId.",
+        ),
+        (
+            format!("/api/monitor-template/{TEMPLATE}/unlink-monitor/nope"),
+            StatusCode::BAD_REQUEST,
+            "Invalid monitorId.",
+        ),
+        (
+            format!("/api/monitor-template/{FOREIGN_TEMPLATE}/unlink-monitor/{MONITOR}"),
+            StatusCode::NOT_FOUND,
+            "Monitor template not found.",
+        ),
+        (
+            format!("/api/monitor-template/{TEMPLATE}/unlink-monitor/{FOREIGN_MONITOR}"),
+            StatusCode::NOT_FOUND,
+            "Monitor not found.",
+        ),
+    ];
+    for (uri, status, message) in cases {
+        fx.post(&uri)
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(status, message);
+    }
+    assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await
+}
+
+/// A monitor is unlinked only from the template it is linked to, as in
+/// Node: unlinking it from another template, or unlinking a monitor linked
+/// to none, is refused and leaves every link as it was.
+#[tokio::test]
+async fn a_monitor_is_unlinked_only_from_the_template_it_is_linked_to() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    for (template, monitor) in [(OTHER_TEMPLATE, MONITOR), (TEMPLATE, SECOND_MONITOR)] {
+        fx.post(&format!(
+            "/api/monitor-template/{template}/unlink-monitor/{monitor}"
+        ))
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "This monitor is not linked to this template.",
+        );
+    }
+    assert_eq!(
+        stored_monitor(&fx, MONITOR).await?.monitor_template_id,
+        Some(TEMPLATE.to_string())
+    );
+    assert_eq!(
+        stored_monitor(&fx, SECOND_MONITOR)
+            .await?
+            .monitor_template_id,
+        None
+    );
+    assert_eq!(
+        stored_template(&fx, TEMPLATE).await?.linked_monitor_ids,
+        [MONITOR]
+    );
+    Ok(())
+}
+
+// ============================================================================
+// MonitorTemplateChangeAPI
+// ============================================================================
+
+/// A change starts running over the template's linked monitors.
+#[tokio::test]
+async fn a_template_change_starts_over_the_linked_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    let uri = "/api/monitor-template-change/start";
+    let reply = fx
+        .post(uri)
+        .by_member()
+        .json(json!({ "monitorTemplateId": TEMPLATE.to_ascii_uppercase() }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    let id = reply.json["change"]["id"]
+        .as_str()
+        .ok_or("no change id")?
+        .to_string();
+    let expected = json!({
+        "projectId": PROJECT,
+        "monitorTemplateId": TEMPLATE,
+        "status": "Running",
+        "targetMonitorIds": [MONITOR],
+        "retryCount": 0,
+    });
+    assert_eq!(without_ids(&reply.json["change"])?, expected);
+    assert_eq!(
+        without_ids(stored_template_change(&fx, &id).await?)?,
+        expected
+    );
+
+    for (body, status, message) in [
+        (
+            json!({}),
+            StatusCode::BAD_REQUEST,
+            "monitorTemplateId is required.",
+        ),
+        (
+            json!({ "monitorTemplateId": 7 }),
+            StatusCode::BAD_REQUEST,
+            "monitorTemplateId is required.",
+        ),
+        (
+            json!({ "monitorTemplateId": "nope" }),
+            StatusCode::BAD_REQUEST,
+            "Invalid monitorTemplateId.",
+        ),
+        (
+            json!({ "monitorTemplateId": FOREIGN_TEMPLATE }),
+            StatusCode::NOT_FOUND,
+            "Monitor template not found.",
+        ),
+    ] {
+        fx.post(uri)
+            .by_owner()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(status, message);
+    }
+    fx.post(uri)
+        .by_owner()
+        .raw(b"[")
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid JSON request body.");
+    assert_needs_a_writing_project_principal(&fx, Verb::Post, uri).await
+}
+
+#[tokio::test]
+async fn a_template_change_of_the_project_is_read() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_template_changes(&fx).await?;
+    let uri = format!("/api/monitor-template-change/change/{CHANGE}");
+    let reply = fx.get(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "change": {
+            "id": CHANGE,
+            "projectId": PROJECT,
+            "monitorTemplateId": TEMPLATE,
+            "status": "Running",
+            "targetMonitorIds": [MONITOR],
+            "retryCount": 0,
+        } })
+    );
+    for id in [FOREIGN_CHANGE, MISSING] {
+        fx.get(&format!("/api/monitor-template-change/change/{id}"))
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Template change job not found.");
+    }
+    fx.get("/api/monitor-template-change/change/nope")
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid changeId.");
+    assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
+}
+
+/// The running changes of one template, or of the whole project.
+#[tokio::test]
+async fn the_running_template_changes_are_listed() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_template_changes(&fx).await?;
+    let uri = format!("/api/monitor-template-change/template/{TEMPLATE}/active");
+    let reply = fx.get(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(ids_of(&reply.json["changes"])?, [CHANGE]);
+    assert_eq!(reply.json["changes"][0]["status"], "Running");
+    fx.get("/api/monitor-template-change/template/nope/active")
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorTemplateId.");
+    assert_needs_a_project_principal(&fx, Verb::Get, &uri).await?;
+
+    let uri = "/api/monitor-template-change/project/active";
+    let reply = fx.get(uri).with_api_key().send().await?;
+    reply.assert_ok();
+    let mut ids = ids_of(&reply.json["changes"])?;
+    ids.sort();
+    assert_eq!(ids, [CHANGE, OTHER_TEMPLATES_CHANGE]);
+    assert_needs_a_project_principal(&fx, Verb::Get, uri).await
+}
+
+/// Not ported from Node yet: a stand-in that lists every monitor of the
+/// project, whatever the rule.
+#[tokio::test]
+async fn an_auto_import_rules_monitors_are_the_projects_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    let uri = format!("/api/monitor-template-change/auto-import-rule/{RULE}/monitors");
+    let reply = fx.get(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["ruleId"], RULE);
+    let mut monitors = reply.json["monitors"]
+        .as_array()
+        .ok_or("no monitors")?
+        .clone();
+    monitors.sort_by_key(|m| m["id"].to_string());
+    assert_eq!(
+        monitors,
+        [
+            json!({ "id": MONITOR, "name": "API" }),
+            json!({ "id": SECOND_MONITOR, "name": "Old site" }),
+        ]
+    );
+    fx.get("/api/monitor-template-change/auto-import-rule/nope/monitors")
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid ruleId.");
+    assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
+}
+
+/// Stopping marks a change stopped, and a retry runs it again and counts
+/// the retry.
+#[tokio::test]
+async fn a_template_change_is_stopped_and_retried() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_template_changes(&fx).await?;
+    let stop = format!("/api/monitor-template-change/change/{CHANGE}/stop");
+    let reply = fx.post(&stop).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["change"]["status"], "Stopped");
+    assert_eq!(stored_template_change(&fx, CHANGE).await?.status, "Stopped");
+
+    let retry = format!("/api/monitor-template-change/change/{CHANGE}/retry");
+    let reply = fx.post(&retry).with_api_key().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "change": {
+            "id": CHANGE,
+            "projectId": PROJECT,
+            "monitorTemplateId": TEMPLATE,
+            "status": "Running",
+            "targetMonitorIds": [MONITOR],
+            "retryCount": 1,
+        } })
+    );
+    let saved = stored_template_change(&fx, CHANGE).await?;
+    assert_eq!((saved.status.as_str(), saved.retry_count), ("Running", 1));
+
+    for action in ["stop", "retry"] {
+        for id in [FOREIGN_CHANGE, MISSING] {
+            fx.post(&format!(
+                "/api/monitor-template-change/change/{id}/{action}"
+            ))
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Template change job not found.");
+        }
+        fx.post(&format!(
+            "/api/monitor-template-change/change/nope/{action}"
+        ))
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid changeId.");
+    }
+    assert_needs_a_writing_project_principal(&fx, Verb::Post, &stop).await?;
+    assert_needs_a_writing_project_principal(&fx, Verb::Post, &retry).await
+}
+
+// ============================================================================
+// MonitorGroupAPI
+// ============================================================================
+
+/// The status of the group's first monitor of the project ("operational"
+/// for a group with none); Node answers the worst status of them all, which
+/// is not ported yet.
+#[tokio::test]
+async fn a_groups_current_status_is_its_first_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    fx.store.insert_monitor(MonitorRecord {
+        current_monitor_status_id: DEGRADED.to_string(),
+        ..monitor(MONITOR, PROJECT, "API", "API")
+    });
+    let uri = format!("/api/monitor-group/current-status/{GROUP}");
+    let reply = fx.post(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "monitorGroupId": GROUP, "currentStatusId": DEGRADED, "monitorCount": 2 })
+    );
+    let reply = fx
+        .post(&format!("/api/monitor-group/current-status/{EMPTY_GROUP}"))
+        .with_api_key()
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({ "monitorGroupId": EMPTY_GROUP, "currentStatusId": "operational", "monitorCount": 0 })
+    );
+    assert_names_a_group_of_the_project(&fx, Verb::Post, "current-status").await?;
+    assert_needs_a_project_principal(&fx, Verb::Post, &uri).await
+}
+
+/// Every status event of the group's monitors, oldest first.
+#[tokio::test]
+async fn a_groups_timeline_merges_its_monitors_events() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    let t0 = fx.now_ms();
+    fx.store
+        .save_monitor_timeline(
+            MONITOR,
+            vec![
+                event("m1", OPERATIONAL, true, t0, Some(t0 + 2 * MINUTE)),
+                event("m2", OFFLINE, false, t0 + 2 * MINUTE, None),
+            ],
+        )
+        .await?;
+    fx.store
+        .save_monitor_timeline(
+            SECOND_MONITOR,
+            vec![MonitorStatusTimelineRow {
+                monitor_id: SECOND_MONITOR.to_string(),
+                ..event("s1", DEGRADED, false, t0 + MINUTE, None)
+            }],
+        )
+        .await?;
+    fx.store
+        .save_monitor_timeline(FOREIGN_MONITOR, vec![event("f1", OFFLINE, false, t0, None)])
+        .await?;
+    let uri = format!("/api/monitor-group/timeline/{GROUP}");
+    let reply = fx.post(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["monitorGroupId"], GROUP);
+    assert_eq!(ids_of(&reply.json["timeline"])?, ["m1", "s1", "m2"]);
+    assert_eq!(
+        reply.json["timeline"][1],
+        json!({
+            "id": "s1",
+            "projectId": PROJECT,
+            "monitorId": SECOND_MONITOR,
+            "monitorStatusId": DEGRADED,
+            "isOperational": false,
+            "isMonitoringOff": false,
+            "startsAtMs": t0 + MINUTE,
+            "endsAtMs": null,
+            "stateChangeLog": null,
+        })
+    );
+    assert_names_a_group_of_the_project(&fx, Verb::Post, "timeline").await?;
+    assert_needs_a_project_principal(&fx, Verb::Post, &uri).await
+}
+
+/// How many of the group's monitors are checked, and how many are not.
+#[tokio::test]
+async fn a_groups_monitoring_summary_counts_monitors_on_and_off() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    let uri = format!("/api/monitor-group/monitoring-summary/{GROUP}");
+    let reply = fx.post(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "monitorGroupId": GROUP, "total": 2, "monitoringOn": 1, "monitoringOff": 1 })
+    );
+    assert_names_a_group_of_the_project(&fx, Verb::Post, "monitoring-summary").await?;
+    assert_needs_a_project_principal(&fx, Verb::Post, &uri).await
+}
+
+/// The group's uptime adds up its monitors' time over the thirty days to
+/// now, or over `startMs`..`endMs`; with nothing monitored it is 100%.
+#[tokio::test]
+async fn a_groups_uptime_adds_up_its_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    let t = fx.now_ms();
+    fx.store
+        .save_monitor_timeline(
+            MONITOR,
+            vec![
+                event("m1", OPERATIONAL, true, t - 40 * DAY, Some(t - 15 * DAY)),
+                event("m2", OFFLINE, false, t - 15 * DAY, None),
+            ],
+        )
+        .await?;
+    fx.store
+        .save_monitor_timeline(
+            SECOND_MONITOR,
+            vec![MonitorStatusTimelineRow {
+                monitor_id: SECOND_MONITOR.to_string(),
+                is_monitoring_off: true,
+                ..event("s1", OFFLINE, false, t - 40 * DAY, None)
+            }],
+        )
+        .await?;
+    let uri = format!("/api/monitor-group/uptime-summary/{GROUP}");
+    let reply = fx.get(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "monitorGroupId": GROUP,
+            "monitoredMs": 30 * DAY,
+            "operationalMs": 15 * DAY,
+            "monitoringOffMs": 30 * DAY,
+            "uptimePercentage": 50.0,
+        })
+    );
+    let reply = fx
+        .get(&format!(
+            "{uri}?startMs={}&endMs={}",
+            t - 16 * DAY,
+            t - 12 * DAY
+        ))
+        .with_api_key()
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({
+            "monitorGroupId": GROUP,
+            "monitoredMs": 4 * DAY,
+            "operationalMs": DAY,
+            "monitoringOffMs": 4 * DAY,
+            "uptimePercentage": 25.0,
+        })
+    );
+    let reply = fx
+        .get(&format!(
+            "/api/monitor-group/uptime-summary/{EMPTY_GROUP}?startMs=x&endMs=y"
+        ))
+        .by_member()
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({
+            "monitorGroupId": EMPTY_GROUP,
+            "monitoredMs": 0,
+            "operationalMs": 0,
+            "monitoringOffMs": 0,
+            "uptimePercentage": 100.0,
+        })
+    );
+    assert_names_a_group_of_the_project(&fx, Verb::Get, "uptime-summary").await?;
+    assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
+}
+
+/// Turning monitoring off marks it on the timeline of each of the group's
+/// monitors that was on, with the status it had; the others are left.
+#[tokio::test]
+async fn turning_a_groups_monitoring_off_marks_each_monitor_that_was_on() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    let t0 = fx.now_ms();
+    MonitorStatusTimelineEngine::record_status_change(&fx.state, change(OPERATIONAL, true, t0))
+        .await?;
+    fx.advance_ms(MINUTE as u64);
+
+    let uri = format!("/api/monitor-group/turn-monitoring-off/{GROUP}");
+    let reply = fx.post(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "monitorGroupId": GROUP, "isMonitoringOff": true, "switchedMonitors": 1 })
+    );
+    assert_eq!(
+        without_ids(timeline(&fx, MONITOR).await?)?,
+        json!([
+            {
+                "projectId": PROJECT, "monitorId": MONITOR, "monitorStatusId": OPERATIONAL,
+                "isOperational": true, "isMonitoringOff": false,
+                "startsAtMs": t0, "endsAtMs": t0 + MINUTE, "stateChangeLog": null,
+            },
+            {
+                "projectId": PROJECT, "monitorId": MONITOR, "monitorStatusId": OPERATIONAL,
+                "isOperational": true, "isMonitoringOff": true,
+                "startsAtMs": t0 + MINUTE, "endsAtMs": null, "stateChangeLog": null,
+            },
+        ])
+    );
+    assert!(stored_monitor(&fx, MONITOR).await?.is_monitoring_off);
+    assert!(timeline(&fx, SECOND_MONITOR).await?.is_empty());
+
+    let reply = fx.post(&uri).with_api_key().send().await?;
+    assert_eq!(reply.json["switchedMonitors"], 0);
+    assert_eq!(timeline(&fx, MONITOR).await?.len(), 2);
+
+    assert_names_a_group_of_the_project(&fx, Verb::Post, "turn-monitoring-off").await?;
+    assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await?;
+    assert_names_a_group_of_the_project(&fx, Verb::Post, "turn-monitoring-on").await?;
+    assert_needs_a_writing_project_principal(
+        &fx,
+        Verb::Post,
+        &format!("/api/monitor-group/turn-monitoring-on/{GROUP}"),
+    )
+    .await
+}
+
+/// Switching a group's monitoring carries each monitor's latest status on,
+/// as in Node: a monitor offline when its monitoring was turned off is
+/// offline still when it is turned back on. A monitor with no status event
+/// yet, or whose latest event says so already, only has its switch turned.
+#[tokio::test]
+async fn switching_a_groups_monitoring_carries_each_monitors_latest_status_on() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    fx.store.insert_monitor_group(group(
+        GROUP,
+        PROJECT,
+        &[MONITOR, SECOND_MONITOR, SERVER_MONITOR],
+    ));
+    let t0 = fx.now_ms();
+    MonitorStatusTimelineEngine::record_status_change(&fx.state, change(OFFLINE, false, t0))
+        .await?;
+    // Its switch says off; its latest event, that it is on.
+    fx.store
+        .insert_monitor(monitor(SERVER_MONITOR, PROJECT, "Host", "Server"));
+    MonitorStatusTimelineEngine::record_status_change(
+        &fx.state,
+        RecordMonitorStatusInput {
+            monitor_id: SERVER_MONITOR.to_string(),
+            ..change(OPERATIONAL, true, t0)
+        },
+    )
+    .await?;
+    fx.store.insert_monitor(MonitorRecord {
+        is_monitoring_off: true,
+        ..monitor(SERVER_MONITOR, PROJECT, "Host", "Server")
+    });
+
+    let switch = |on_or_off: &str| {
+        fx.post(&format!(
+            "/api/monitor-group/turn-monitoring-{on_or_off}/{GROUP}"
+        ))
+        .by_member()
+        .send()
+    };
+    fx.advance_ms(MINUTE as u64);
+    switch("off").await?.assert_ok();
+    fx.advance_ms(MINUTE as u64);
+    let reply = switch("on").await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "monitorGroupId": GROUP, "isMonitoringOff": false, "switchedMonitors": 3 })
+    );
+    let offline = |is_monitoring_off: bool, starts: i64, ends: Option<i64>| {
+        json!({
+            "projectId": PROJECT, "monitorId": MONITOR, "monitorStatusId": OFFLINE,
+            "isOperational": false, "isMonitoringOff": is_monitoring_off,
+            "startsAtMs": starts, "endsAtMs": ends, "stateChangeLog": null,
+        })
+    };
+    assert_eq!(
+        without_ids(timeline(&fx, MONITOR).await?)?,
+        json!([
+            offline(false, t0, Some(t0 + MINUTE)),
+            offline(true, t0 + MINUTE, Some(t0 + 2 * MINUTE)),
+            offline(false, t0 + 2 * MINUTE, None),
+        ])
+    );
+    let monitor_now = stored_monitor(&fx, MONITOR).await?;
+    assert_eq!(
+        (
+            monitor_now.current_monitor_status_id.as_str(),
+            monitor_now.is_monitoring_off
+        ),
+        (OFFLINE, false)
+    );
+    assert!(timeline(&fx, SECOND_MONITOR).await?.is_empty());
+    assert!(!stored_monitor(&fx, SECOND_MONITOR).await?.is_monitoring_off);
+    assert_eq!(timeline(&fx, SERVER_MONITOR).await?.len(), 1);
+    assert!(!stored_monitor(&fx, SERVER_MONITOR).await?.is_monitoring_off);
+
+    switch("off").await?.assert_ok();
+    assert!(timeline(&fx, SECOND_MONITOR).await?.is_empty());
+    assert!(stored_monitor(&fx, SECOND_MONITOR).await?.is_monitoring_off);
+    Ok(())
+}
+
+// ============================================================================
+// ProbeAPI
+// ============================================================================
+
+/// Not ported from Node yet: the global probes, with their name and
+/// connection, for anyone signed in (Node pages them and answers the
+/// fields the caller selects).
+#[tokio::test]
+async fn anyone_signed_in_lists_the_global_probes() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    let uri = "/api/probe/global-probes";
+    for caller in [
+        fx.post(uri).bearer(&fx.outsider),
+        fx.post(uri).with_api_key(),
+    ] {
+        let reply = caller.send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json["count"], 2);
+        let mut data = reply.json["data"].as_array().ok_or("no data")?.clone();
+        data.sort_by_key(|p| p["id"].to_string());
+        assert_eq!(
+            data,
+            [
+                json!({ "id": GLOBAL_PROBE, "name": "US East", "connectionStatus": "Connected" }),
+                json!({
+                    "id": OTHER_GLOBAL_PROBE,
+                    "name": "EU West",
+                    "connectionStatus": "Disconnected",
+                }),
+            ]
+        );
+    }
+    fx.post(uri).send().await?.assert_error(
+        StatusCode::UNAUTHORIZED,
+        "Authentication required. Please sign in to access this resource.",
+    );
+    Ok(())
+}
+
+/// Not ported from Node yet: a stand-in that lists the global probes and
+/// the project's own, with their device polls (Node answers whether
+/// OneUptime hands the probes their work).
+#[tokio::test]
+async fn work_status_lists_the_probes_the_project_can_use() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    let uri = "/api/probe/work-status";
+    let reply = fx.get(uri).by_member().send().await?;
+    reply.assert_ok();
+    let mut probes = reply.json["probes"].as_array().ok_or("no probes")?.clone();
+    probes.sort_by_key(|p| p["probeId"].to_string());
+    assert_eq!(
+        probes,
+        [
+            json!({
+                "probeId": PROJECT_PROBE, "name": "Office",
+                "connectionStatus": "Connected", "activeDevicePolls": 12,
+            }),
+            json!({
+                "probeId": GLOBAL_PROBE, "name": "US East",
+                "connectionStatus": "Connected", "activeDevicePolls": 12,
+            }),
+            json!({
+                "probeId": OTHER_GLOBAL_PROBE, "name": "EU West",
+                "connectionStatus": "Disconnected", "activeDevicePolls": 0,
+            }),
+        ]
+    );
+    assert_needs_a_project_principal(&fx, Verb::Get, uri).await
+}
+
+/// A global probe's recent problems are a master administrator's to read,
+/// with a session: its log lines can name any project's monitors.
+#[tokio::test]
+async fn a_master_administrator_reads_a_global_probes_recent_problems() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    let uri = format!("/api/probe/{GLOBAL_PROBE}/global-recent-problems");
+    let reply = fx.get(&uri).bearer(&fx.master).send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "probeId": GLOBAL_PROBE,
+            "recentProblems": [{ "level": "warn", "message": "slow DNS" }],
+        })
+    );
+    for id in [PROJECT_PROBE, MISSING] {
+        fx.get(&format!("/api/probe/{id}/global-recent-problems"))
+            .by_master()
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Global probe not found.");
+    }
+    fx.get("/api/probe/nope/global-recent-problems")
+        .by_master()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid probe ID.");
+    assert_needs_a_master_administrators_session(&fx, Verb::Get, &uri).await
+}
+
+/// The refusals of a project probe's own page: no credentials (401), no
+/// project (400), an API key (422), somebody outside the project (422) -
+/// even naming the project the probe belongs to - an id that is not a
+/// UUID, and a probe that is not the project's: another project's, a
+/// global probe, or none (422), for a master administrator as well.
+async fn assert_a_project_probes_page(fx: &Fixture, route: &str) -> TestResult {
+    let uri = format!("/api/probe/{PROJECT_PROBE}/{route}");
+    fx.get(&uri).project(PROJECT).send().await?.assert_error(
+        StatusCode::UNAUTHORIZED,
+        "Authentication required. Please sign in to access this resource.",
+    );
+    fx.get(&uri).bearer(&fx.owner).send().await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+    );
+    fx.get(&uri)
+        .with_api_key()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NEEDS_SESSION);
+    fx.get(&uri)
+        .by_outsider()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
+    fx.get(&format!("/api/probe/{FOREIGN_PROBE}/{route}"))
+        .bearer(&fx.outsider)
+        .project(OTHER_PROJECT)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
+    fx.get(&format!("/api/probe/nope/{route}"))
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid probe ID.");
+    for id in [FOREIGN_PROBE, GLOBAL_PROBE, MISSING] {
+        for caller in [
+            fx.get(&format!("/api/probe/{id}/{route}")).by_owner(),
+            fx.get(&format!("/api/probe/{id}/{route}")).by_master(),
+        ] {
+            caller
+                .send()
+                .await?
+                .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_THIS_PROJECTS);
+        }
+    }
+    Ok(())
+}
+
+/// What a probe needs to keep up with its network devices is for the
+/// members of its project who may read both probes and network devices.
+#[tokio::test]
+async fn a_probes_device_poll_capacity_is_for_its_projects_readers() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    let uri = format!("/api/probe/{PROJECT_PROBE}/device-poll-capacity");
+    let reply = fx.get(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "probeId": PROJECT_PROBE, "capacity": 100, "activePolls": 12, "remaining": 88 })
+    );
+    fx.get(&uri).by_master().send().await?.assert_ok();
+
+    grant(&fx.resolver, MEMBER, PROJECT, &["ReadProjectIncident"]);
+    fx.get(&uri).by_member().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "What a probe needs to keep up takes a role that can read probes.",
+    );
+    grant(&fx.resolver, MEMBER, PROJECT, &["ReadProjectProbe"]);
+    fx.get(&uri).by_member().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "What a probe needs to keep up takes a role that can read network devices.",
+    );
+    grant(
+        &fx.resolver,
+        MEMBER,
+        PROJECT,
+        &["ReadProjectProbe", "NetworkViewer"],
+    );
+    fx.get(&uri).by_member().send().await?.assert_ok();
+    grant(&fx.resolver, MEMBER, PROJECT, &["ReadNetworkDevice"]);
+    fx.get(&uri).by_member().send().await?.assert_ok();
+    assert_a_project_probes_page(&fx, "device-poll-capacity").await
+}
+
+/// A probe's self-checks, and why its key was last refused, are for the
+/// members of its project who may read probes.
+#[tokio::test]
+async fn a_probes_self_checks_and_key_refusal_are_for_its_projects_readers() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    let self_checks = format!("/api/probe/{PROJECT_PROBE}/self-checks");
+    let key_refusal = format!("/api/probe/{PROJECT_PROBE}/key-refusal");
+    let reply = fx.get(&self_checks).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "probeId": PROJECT_PROBE, "selfChecks": [{ "check": "icmp", "ok": true }] })
+    );
+    let reply = fx.get(&key_refusal).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "probeId": PROJECT_PROBE,
+            "keyRefusal": { "at": "2026-01-01T00:00:00Z", "fromAddress": "10.0.0.9" },
+        })
+    );
+
+    grant(&fx.resolver, MEMBER, PROJECT, &["ReadProjectIncident"]);
+    fx.get(&self_checks).by_member().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "A probe's self-checks take a role that can read probes.",
+    );
+    fx.get(&key_refusal).by_member().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Why a probe was refused takes a role that can read probes.",
+    );
+    for permission in ["MonitorViewer", "ReadMonitorProbe", "ReadVMwareVCenter"] {
+        grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
+        fx.get(&self_checks).by_member().send().await?.assert_ok();
+        fx.get(&key_refusal).by_member().send().await?.assert_ok();
+    }
+    assert_a_project_probes_page(&fx, "self-checks").await?;
+    assert_a_project_probes_page(&fx, "key-refusal").await
+}
+
+/// A probe's recent problems - its log lines can name what its monitors
+/// check - are for its project's owners and admins.
+#[tokio::test]
+async fn a_probes_recent_problems_take_a_project_owner_or_admin() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    let uri = format!("/api/probe/{PROJECT_PROBE}/recent-problems");
+    let reply = fx.get(&uri).by_owner().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "probeId": PROJECT_PROBE,
+            "recentProblems": [{ "level": "warn", "message": "slow DNS" }],
+        })
+    );
+    for permissions in [
+        &["ProjectMember"][..],
+        &["ReadProjectProbe", "SettingsAdmin"],
+    ] {
+        grant(&fx.resolver, MEMBER, PROJECT, permissions);
+        fx.get(&uri).by_member().send().await?.assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "A probe's recent problems and startup settings take a Project Owner or Project Admin.",
+        );
+    }
+    grant(&fx.resolver, MEMBER, PROJECT, &["ProjectAdmin"]);
+    fx.get(&uri).by_member().send().await?.assert_ok();
+    assert_a_project_probes_page(&fx, "recent-problems").await
+}
+
+/// Moving monitors takes two global probes, as in Node: a project's own
+/// probe - even one flagged global - is never moved to or from, and nothing
+/// is written then.
+#[tokio::test]
+async fn moving_monitors_takes_two_global_probes() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    fx.store
+        .insert_probe(probe(OWNED_GLOBAL_PROBE, Some(PROJECT), "Flagged", true));
+    fx.store.insert_monitor(on_probes(
+        monitor(MONITOR, PROJECT, "API", "API"),
+        &[PROJECT_PROBE, OWNED_GLOBAL_PROBE],
+    ));
+    fx.store.insert_monitor(on_probes(
+        monitor(SECOND_MONITOR, PROJECT, "Site", "Website"),
+        &[GLOBAL_PROBE],
+    ));
+    let move_monitors = |from: &str, to: &str| {
+        fx.post(&format!("/api/probe/{from}/move-monitors"))
+            .by_master()
+            .json(json!({ "toProbeId": to }))
+            .send()
+    };
+    for from in [PROJECT_PROBE, OWNED_GLOBAL_PROBE, FOREIGN_PROBE, MISSING] {
+        move_monitors(from, GLOBAL_PROBE).await?.assert_error(
+            StatusCode::BAD_REQUEST,
+            "The probe to move monitors from is not a global probe.",
+        );
+    }
+    for to in [PROJECT_PROBE, OWNED_GLOBAL_PROBE, FOREIGN_PROBE, MISSING] {
+        move_monitors(GLOBAL_PROBE, to).await?.assert_error(
+            StatusCode::BAD_REQUEST,
+            "The probe to move monitors to is not a global probe.",
+        );
+    }
+    assert_eq!(
+        probes_of(&fx, &[MONITOR, SECOND_MONITOR]).await?,
+        [vec![PROJECT_PROBE, OWNED_GLOBAL_PROBE], vec![GLOBAL_PROBE]]
+    );
+
+    let reply = move_monitors(GLOBAL_PROBE, OTHER_GLOBAL_PROBE).await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "fromProbeId": GLOBAL_PROBE, "toProbeId": OTHER_GLOBAL_PROBE, "movedMonitors": 1 })
+    );
+    assert_eq!(
+        probes_of(&fx, &[MONITOR, SECOND_MONITOR]).await?,
+        [
+            vec![PROJECT_PROBE, OWNED_GLOBAL_PROBE],
+            vec![OTHER_GLOBAL_PROBE]
+        ]
+    );
+    Ok(())
+}
+
+/// Moving monitors leaves a monitor the destination already runs as it
+/// was, on both probes, as in Node; every other monitor of the probe moved
+/// from, whatever its project, moves to the destination.
+#[tokio::test]
+async fn moving_monitors_keeps_those_already_on_both_probes() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    fx.store.insert_monitor(on_probes(
+        monitor(MONITOR, PROJECT, "API", "API"),
+        &[GLOBAL_PROBE, OTHER_GLOBAL_PROBE],
+    ));
+    fx.store.insert_monitor(on_probes(
+        monitor(SECOND_MONITOR, PROJECT, "Site", "Website"),
+        &[PROJECT_PROBE, GLOBAL_PROBE],
+    ));
+    fx.store.insert_monitor(on_probes(
+        monitor(FOREIGN_MONITOR, OTHER_PROJECT, "Theirs", "API"),
+        &[GLOBAL_PROBE],
+    ));
+    let reply = fx
+        .post(&format!("/api/probe/{GLOBAL_PROBE}/move-monitors"))
+        .by_master()
+        .json(json!({ "toProbeId": OTHER_GLOBAL_PROBE }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["movedMonitors"], 2);
+    assert_eq!(
+        probes_of(&fx, &[MONITOR, SECOND_MONITOR, FOREIGN_MONITOR]).await?,
+        [
+            vec![GLOBAL_PROBE, OTHER_GLOBAL_PROBE],
+            vec![PROJECT_PROBE, OTHER_GLOBAL_PROBE],
+            vec![OTHER_GLOBAL_PROBE],
+        ]
+    );
+    Ok(())
+}
+
+/// Only a global probe goes on the monitors of every project, as in Node:
+/// asking how many it would go on is refused for any other, as adding it
+/// is, and nothing is written then.
+#[tokio::test]
+async fn only_a_global_probe_is_added_to_every_projects_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    fx.store
+        .insert_probe(probe(OWNED_GLOBAL_PROBE, Some(PROJECT), "Flagged", true));
+    fx.store
+        .insert_monitor(monitor(MONITOR, PROJECT, "API", "API"));
+    for id in [PROJECT_PROBE, OWNED_GLOBAL_PROBE, FOREIGN_PROBE, MISSING] {
+        let uri = format!("/api/probe/{id}/add-to-existing-monitors");
+        for caller in [fx.get(&uri).by_master(), fx.post(&uri).by_master()] {
+            caller.send().await?.assert_error(
+                StatusCode::BAD_REQUEST,
+                "Only a global probe can be added to the monitors of every project.",
+            );
+        }
+    }
+    assert!(stored_monitor(&fx, MONITOR).await?.probe_ids.is_empty());
+    Ok(())
+}
+
+/// Moving a probe's monitors is a master administrator's, with a session,
+/// and names a destination: another probe than the one moved from, in any
+/// letter case.
+#[tokio::test]
+async fn moving_monitors_names_another_probe_to_move_them_to() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    let uri = format!("/api/probe/{GLOBAL_PROBE}/move-monitors");
+    let cases = [
+        (json!({}), "toProbeId is required."),
+        (json!({ "toProbeId": 7 }), "toProbeId is required."),
+        (json!({ "toProbeId": "nope" }), "Invalid toProbeId."),
+        (
+            json!({ "toProbeId": GLOBAL_PROBE.to_uppercase() }),
+            "Destination probe must differ from source probe.",
+        ),
+    ];
+    for (body, message) in cases {
+        fx.post(&uri)
+            .by_master()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, message);
+    }
+    fx.post(&uri)
+        .by_master()
+        .raw(b"{")
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid JSON request body.");
+    fx.post("/api/probe/nope/move-monitors")
+        .by_master()
+        .json(json!({ "toProbeId": OTHER_GLOBAL_PROBE }))
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid source probe ID.");
+    assert_needs_a_master_administrators_session(&fx, Verb::Post, &uri).await
+}
+
+/// Not ported from Node yet: a stand-in that adds a global probe to every
+/// monitor of every project it is not on, and counts them first (Node adds
+/// it only to the kinds of monitor a probe runs, in the projects that take
+/// global probes by default, and answers `monitorCount` and
+/// `addedMonitorCount`).
+#[tokio::test]
+async fn a_global_probe_is_added_to_every_monitor_it_is_not_on() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    fx.store.insert_monitor(on_probes(
+        monitor(MONITOR, PROJECT, "API", "API"),
+        &[GLOBAL_PROBE],
+    ));
+    fx.store.insert_monitor(on_probes(
+        monitor(SECOND_MONITOR, PROJECT, "Site", "Website"),
+        &[PROJECT_PROBE],
+    ));
+    fx.store
+        .insert_monitor(monitor(FOREIGN_MONITOR, OTHER_PROJECT, "Theirs", "API"));
+    let uri = format!("/api/probe/{GLOBAL_PROBE}/add-to-existing-monitors");
+    let reply = fx.get(&uri).by_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "probeId": GLOBAL_PROBE, "eligibleMonitors": 2 })
+    );
+    let reply = fx.post(&uri).bearer(&fx.master).send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "probeId": GLOBAL_PROBE, "addedMonitors": 2 })
+    );
+    assert_eq!(
+        probes_of(&fx, &[MONITOR, SECOND_MONITOR, FOREIGN_MONITOR]).await?,
+        [
+            vec![GLOBAL_PROBE],
+            vec![PROJECT_PROBE, GLOBAL_PROBE],
+            vec![GLOBAL_PROBE],
+        ]
+    );
+    for verb in [Verb::Get, Verb::Post] {
+        request(&fx, verb, "/api/probe/nope/add-to-existing-monitors")
+            .by_master()
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, "Invalid probe ID.");
+        assert_needs_a_master_administrators_session(&fx, verb, &uri).await?;
+    }
+    Ok(())
+}
+
+// ============================================================================
+// PacketCaptureAPI
+// ============================================================================
+
+/// The capture's file, as base64, once the download is written to the
+/// project's audit log with who took it.
+#[tokio::test]
+async fn a_completed_captures_file_is_downloaded_and_audited() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_captures(&fx);
+    let uri = format!("/api/packet-capture/{CAPTURE}/download");
+    let reply = fx.post(&uri).by_owner().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "fileName": "capture.pcap",
+            "fileType": "application/vnd.tcpdump.pcap",
+            "sizeInBytes": 4,
+            "base64": "1MOyoQ==",
+        })
+    );
+    fx.store
+        .insert_file(pcap_file(PCAP_FILE, Some(PROJECT), " "));
+    let reply = fx.post(&uri).with_read_only_api_key().send().await?;
+    assert_eq!(reply.json["fileName"], "packet-capture.pcap");
+    assert_eq!(
+        fx.store.list_audit_logs().await?,
+        [
+            AuditLogEntry {
+                sequence: 1,
+                project_id: PROJECT.to_string(),
+                action: "PacketCapture.Download".to_string(),
+                item_id: CAPTURE.to_string(),
+                actor_type: "User".to_string(),
+                actor_id: Some(OWNER.to_string()),
+                recorded_at_ms: fx.now_ms(),
+            },
+            AuditLogEntry {
+                sequence: 2,
+                project_id: PROJECT.to_string(),
+                action: "PacketCapture.Download".to_string(),
+                item_id: CAPTURE.to_string(),
+                actor_type: "APIKey".to_string(),
+                actor_id: Some("0a000000-0000-4000-8000-0000000000a2".to_string()),
+                recorded_at_ms: fx.now_ms(),
+            },
+        ]
+    );
+    Ok(())
+}
+
+/// A capture with no file of its own project to send is refused as having
+/// none, and nothing is audited; a capture of another project is not found.
+#[tokio::test]
+async fn a_capture_without_a_file_of_its_project_is_not_downloaded() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_captures(&fx);
+    fx.store.insert_packet_capture(capture(
+        "32000000-0000-4000-8000-000000000004",
+        PROJECT,
+        "Completed",
+        None,
+    ));
+    fx.store.insert_packet_capture(capture(
+        "32000000-0000-4000-8000-000000000005",
+        PROJECT,
+        "Completed",
+        Some(MISSING),
+    ));
+    fx.store.insert_packet_capture(capture(
+        "32000000-0000-4000-8000-000000000006",
+        PROJECT,
+        "Completed",
+        Some(FOREIGN_PCAP_FILE),
+    ));
+    fx.store.insert_file(pcap_file(
+        "33000000-0000-4000-8000-000000000007",
+        None,
+        "nobodys.pcap",
+    ));
+    fx.store.insert_packet_capture(capture(
+        "32000000-0000-4000-8000-000000000007",
+        PROJECT,
+        "Completed",
+        Some("33000000-0000-4000-8000-000000000007"),
+    ));
+    for id in [
+        RUNNING_CAPTURE,
+        PENDING_CAPTURE,
+        "32000000-0000-4000-8000-000000000004",
+        "32000000-0000-4000-8000-000000000005",
+        "32000000-0000-4000-8000-000000000006",
+        "32000000-0000-4000-8000-000000000007",
+    ] {
+        fx.post(&format!("/api/packet-capture/{id}/download"))
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, PACKET_CAPTURE_FILE_GONE_MESSAGE);
+    }
+    for id in [FOREIGN_CAPTURE, MISSING] {
+        fx.post(&format!("/api/packet-capture/{id}/download"))
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, PACKET_CAPTURE_NOT_FOUND_MESSAGE);
+    }
+    fx.post("/api/packet-capture/nope/download")
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid packetCaptureId.");
+    assert!(fx.store.list_audit_logs().await?.is_empty());
+
+    let uri = format!("/api/packet-capture/{CAPTURE}/download");
+    fx.post(&uri).project(PROJECT).send().await?.assert_error(
+        StatusCode::UNAUTHORIZED,
+        "Authentication required. Please sign in to access this resource.",
+    );
+    fx.post(&uri).bearer(&fx.owner).send().await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+    );
+    Ok(())
+}
+
+/// Downloading a capture's file takes Project Owner, Project Admin,
+/// Download Packet Capture or Network Admin, as in Node: the file holds the
+/// traffic itself, so being a member, reading captures or starting them is
+/// not enough.
+#[tokio::test]
+async fn downloading_a_capture_takes_the_download_packet_capture_permission() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_captures(&fx);
+    let uri = format!("/api/packet-capture/{CAPTURE}/download");
+    let refused: [&[&str]; 5] = [
+        &["ProjectMember"],
+        &["ReadPacketCapture"],
+        &["CreatePacketCapture"],
+        &["NetworkMember", "NetworkViewer"],
+        &["EditPacketCapture", "ManagePacketCapture"],
+    ];
+    for permissions in refused {
+        grant(&fx.resolver, MEMBER, PROJECT, permissions);
+        fx.post(&uri)
+            .by_member()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, DOWNLOAD_REFUSED);
+    }
+    fx.post(&uri)
+        .by_outsider()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, DOWNLOAD_REFUSED);
+    assert!(fx.store.list_audit_logs().await?.is_empty());
+
+    for permission in ["ProjectAdmin", "DownloadPacketCapture", "NetworkAdmin"] {
+        grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
+        fx.post(&uri).by_member().send().await?.assert_ok();
+    }
+    fx.post(&uri).by_master().send().await?.assert_ok();
+    assert_eq!(fx.store.list_audit_logs().await?.len(), 4);
+    Ok(())
+}
+
+/// Stopping a capture takes what starting one takes, as in Node: Project
+/// Owner, Project Admin, Create Packet Capture or Network Admin.
+#[tokio::test]
+async fn stopping_a_capture_takes_the_permission_to_start_one() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_captures(&fx);
+    let uri = format!("/api/packet-capture/{RUNNING_CAPTURE}/stop");
+    let refused: [&[&str]; 5] = [
+        &["ProjectMember"],
+        &["ReadPacketCapture"],
+        &["DownloadPacketCapture"],
+        &["NetworkMember", "NetworkViewer"],
+        &["EditPacketCapture", "ManagePacketCapture"],
+    ];
+    for permissions in refused {
+        grant(&fx.resolver, MEMBER, PROJECT, permissions);
+        fx.post(&uri)
+            .by_member()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, STOP_REFUSED);
+    }
+    fx.post(&uri)
+        .by_outsider()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, STOP_REFUSED);
+    assert_eq!(
+        stored_capture(&fx, RUNNING_CAPTURE).await?.status,
+        "Running"
+    );
+    assert!(fx.store.list_audit_logs().await?.is_empty());
+
+    for permission in ["CreatePacketCapture", "NetworkAdmin", "ProjectAdmin"] {
+        grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
+        fx.post(&uri).by_member().send().await?.assert_ok();
+    }
+    fx.post(&uri).by_master().send().await?.assert_ok();
+
+    fx.post(&uri).project(PROJECT).send().await?.assert_error(
+        StatusCode::UNAUTHORIZED,
+        "Authentication required. Please sign in to access this resource.",
+    );
+    fx.post(&uri).bearer(&fx.owner).send().await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+    );
+    for (caller, refusal) in [
+        (fx.post(&uri).with_read_only_api_key(), READ_ONLY),
+        (fx.post(&uri).through_read_only_mcp(), READ_ONLY_MCP),
+    ] {
+        caller
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refusal);
+    }
+    Ok(())
+}
+
+/// Only a running capture is stopped, as in Node: its probe is told and the
+/// stop audited once - asking again changes nothing - while a capture not
+/// started yet is to be deleted instead, and one that has finished is left
+/// as it was.
+#[tokio::test]
+async fn only_a_running_capture_is_stopped() -> TestResult {
+    let notifier = Arc::new(InMemoryProbeNotifier::default());
+    let probe_notifier = notifier.clone();
+    let fx = Fixture::build(CoreDomainConfig::default(), move |state| {
+        state.probe_notifier = probe_notifier;
+    })?;
+    seed_captures(&fx);
+    fx.store
+        .insert_packet_capture(capture(FAILED_CAPTURE, PROJECT, "Failed", None));
+    let stop = |id: &str| {
+        fx.post(&format!("/api/packet-capture/{id}/stop"))
+            .by_owner()
+            .send()
+    };
+    for _ in 0..2 {
+        let reply = stop(RUNNING_CAPTURE).await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, json!({ "result": "ok" }));
+    }
+    assert_eq!(
+        stored_capture(&fx, RUNNING_CAPTURE).await?.status,
+        "Stopping"
+    );
+    assert_eq!(*notifier.stopped_captures.read(), [RUNNING_CAPTURE]);
+    assert_eq!(
+        fx.store.list_audit_logs().await?,
+        [AuditLogEntry {
+            sequence: 1,
+            project_id: PROJECT.to_string(),
+            action: "PacketCapture.Stop".to_string(),
+            item_id: RUNNING_CAPTURE.to_string(),
+            actor_type: "User".to_string(),
+            actor_id: Some(OWNER.to_string()),
+            recorded_at_ms: fx.now_ms(),
+        }]
+    );
+
+    stop(PENDING_CAPTURE).await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "This capture has not started yet. Delete it instead.",
+    );
+    for id in [CAPTURE, FAILED_CAPTURE] {
+        stop(id).await?.assert_error(
+            StatusCode::BAD_REQUEST,
+            "This capture has already finished.",
+        );
+    }
+    for id in [FOREIGN_CAPTURE, MISSING] {
+        stop(id)
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, PACKET_CAPTURE_NOT_FOUND_MESSAGE);
+    }
+    fx.post("/api/packet-capture/nope/stop")
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid packetCaptureId.");
+    assert_eq!(
+        stored_capture(&fx, PENDING_CAPTURE).await?.status,
+        "Pending"
+    );
+    assert_eq!(stored_capture(&fx, CAPTURE).await?.status, "Completed");
+    assert_eq!(stored_capture(&fx, FAILED_CAPTURE).await?.status, "Failed");
+    assert_eq!(*notifier.stopped_captures.read(), [RUNNING_CAPTURE]);
+    assert_eq!(fx.store.list_audit_logs().await?.len(), 1);
+    Ok(())
+}

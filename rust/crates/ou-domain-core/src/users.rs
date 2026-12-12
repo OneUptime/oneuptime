@@ -11,8 +11,9 @@ use crate::state::{
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_master_admin,
-    assert_permitted_in_project, assert_tenant_scoped, authenticate, generate_random_secret_uuid,
-    keyed_secret_hash, no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
+    assert_master_admin_or_master_api_key, assert_permitted_in_project, assert_tenant_scoped,
+    authenticate, generate_random_secret_uuid, keyed_secret_hash, no_store_json, parse_json_object,
+    parse_uuid, secret_hint, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -270,11 +271,8 @@ pub async fn issue_channel_verification_code(
     state: &CoreDomainState,
     mut channel: NotificationChannelRecord,
 ) -> Result<(NotificationChannelRecord, String), DomainError> {
-    if channel.is_verified {
-        return Err(DomainError::BadData(
-            CHANNEL_ALREADY_VERIFIED_MESSAGE.to_string(),
-        ));
-    }
+    // Membership first: a row whose owner left the project is answered like a
+    // missing row, saying nothing about it - not even that it is verified.
     if !state
         .store
         .is_active_project_member(&channel.project_id, &channel.user_id)
@@ -282,20 +280,22 @@ pub async fn issue_channel_verification_code(
     {
         return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
     }
+    if channel.is_verified {
+        return Err(DomainError::BadData(
+            already_verified_on_resend(channel.kind).to_string(),
+        ));
+    }
 
     let now_ms = state.now_ms();
-    let cooldown_ms = state
-        .config
-        .verification_resend_cooldown_seconds
-        .saturating_mul(1_000);
-    if let Some(sent_at) = channel.verification_code_sent_at_ms {
-        let elapsed = now_ms.saturating_sub(sent_at);
-        if elapsed < cooldown_ms {
-            let remaining_secs = ((cooldown_ms - elapsed) + 999) / 1_000;
-            return Err(DomainError::TooManyRequests(format!(
-                "Please wait {remaining_secs} seconds before requesting a new verification code."
-            )));
-        }
+    let remaining_secs = resend_retry_after_seconds(
+        channel.verification_code_sent_at_ms,
+        now_ms,
+        state.config.verification_resend_cooldown_seconds,
+    );
+    if remaining_secs > 0 {
+        return Err(DomainError::TooManyRequests(format!(
+            "Please wait {remaining_secs} seconds before requesting another verification code."
+        )));
     }
 
     let code = generate_six_digit_code();
@@ -319,6 +319,44 @@ pub async fn issue_channel_verification_code(
         .upsert_notification_channel(channel.clone())
         .await?;
     Ok((channel, code))
+}
+
+/// What a resend for an already verified row says: each Node channel
+/// service's own words (`resendVerificationCode`), where verify answers every
+/// channel with `CHANNEL_ALREADY_VERIFIED_MESSAGE`.
+pub const fn already_verified_on_resend(kind: VerificationChannelKind) -> &'static str {
+    match kind {
+        VerificationChannelKind::Email => {
+            "This email address is already verified. You can close this dialog."
+        }
+        VerificationChannelKind::Sms | VerificationChannelKind::Call => {
+            "This phone number is already verified. You can close this dialog."
+        }
+        VerificationChannelKind::WhatsApp => "WhatsApp number already verified",
+        VerificationChannelKind::IncomingCallNumber => "Phone Number already verified",
+    }
+}
+
+/// Seconds before another code may be sent to a row last sent to at
+/// `sent_at_ms`, or 0 when a send is allowed now (Node's
+/// `getResendRetryAfterSeconds`): at least 1 while the cooldown runs, and the
+/// whole cooldown when the send time is in the future - a clock went
+/// backwards, which is no reason to send freely.
+fn resend_retry_after_seconds(sent_at_ms: Option<i64>, now_ms: i64, cooldown_seconds: i64) -> i64 {
+    let Some(sent_at_ms) = sent_at_ms else {
+        return 0;
+    };
+    let elapsed_ms = now_ms.saturating_sub(sent_at_ms);
+    if elapsed_ms < 0 {
+        return cooldown_seconds;
+    }
+    let remaining_ms = cooldown_seconds
+        .saturating_mul(1_000)
+        .saturating_sub(elapsed_ms);
+    if remaining_ms <= 0 {
+        return 0;
+    }
+    (remaining_ms + 999) / 1_000
 }
 
 async fn load_owned_member_channel(
@@ -362,12 +400,9 @@ async fn handle_channel_verify(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| DomainError::BadData(CHANNEL_NO_ITEM_MESSAGE.to_string()))?;
     let item_id = parse_uuid(item_id_raw, CHANNEL_NOT_FOUND_MESSAGE)?;
-    let code = payload
-        .get("code")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let code = submitted_code(&payload)
         .ok_or_else(|| DomainError::BadData(CHANNEL_NO_CODE_MESSAGE.to_string()))?;
+    let code = code.as_str();
 
     let mut channel = load_owned_member_channel(&state, kind, &item_id, &caller_id).await?;
     if channel.is_verified {
@@ -388,32 +423,26 @@ async fn handle_channel_verify(
     let Some(expires_at) = channel.verification_code_expires_at_ms else {
         return Err(DomainError::BadData(CHANNEL_EXPIRED_MESSAGE.to_string()));
     };
-    if now_ms > expires_at {
+    // The expiry instant itself is past it (`isCodeExpired`: expiresAt <= now).
+    if now_ms >= expires_at {
         return Err(DomainError::BadData(CHANNEL_EXPIRED_MESSAGE.to_string()));
     }
 
-    let Some(expected_digest) = channel.verification_code_digest.as_deref() else {
-        return Err(DomainError::BadData(
-            CHANNEL_TOO_MANY_ATTEMPTS_MESSAGE.to_string(),
-        ));
-    };
-
+    // Every guess takes its attempt slot before anybody learns whether it was
+    // right, so guesses that raced past the gate above together still hold
+    // distinct slots and only the first `max_attempts` of them are compared.
+    // The store burns the code on the slot that reaches the limit.
+    let slot = state
+        .store
+        .atomic_record_failed_verification_attempt(kind, &channel.id, max_attempts)
+        .await?;
     let candidate_digest =
         compute_verification_code_digest(&state.config.encryption_secret, kind, &channel.id, code);
-    if !timing_safe_equal(&candidate_digest, expected_digest) {
-        let outcome = state
-            .store
-            .atomic_record_failed_verification_attempt(kind, &channel.id, max_attempts)
-            .await?;
-        if outcome.challenge_burned {
-            return Err(DomainError::BadData(
-                CHANNEL_TOO_MANY_ATTEMPTS_MESSAGE.to_string(),
-            ));
-        }
-        return Err(DomainError::BadData(
-            CHANNEL_INCORRECT_CODE_MESSAGE.to_string(),
-        ));
-    }
+    let code_matches = channel
+        .verification_code_digest
+        .as_deref()
+        .is_some_and(|expected| timing_safe_equal(&candidate_digest, expected));
+    judge_attempt(slot.failed_attempts, max_attempts, code_matches)?;
 
     channel.is_verified = true;
     channel.verification_code_digest = None;
@@ -424,11 +453,37 @@ async fn handle_channel_verify(
         .upsert_notification_channel(channel.clone())
         .await?;
 
-    Ok(Json(json!({
-        "verified": true,
-        "itemId": channel.id,
-        "projectId": channel.project_id,
-    })))
+    Ok(Json(json!({})))
+}
+
+/// The submitted code as Node reads it (`req.body.code.toString()` after a
+/// truthiness check): a non-blank string, or a non-zero number written out,
+/// so a client that posts the code as a number is still heard.
+fn submitted_code(payload: &serde_json::Map<String, Value>) -> Option<String> {
+    match payload.get("code")? {
+        Value::String(code) => Some(code.trim().to_string()).filter(|c| !c.is_empty()),
+        Value::Number(code) if code.as_f64() != Some(0.0) => Some(code.to_string()),
+        _ => None,
+    }
+}
+
+/// The answer to a guess holding attempt slot `attempt` of a code's
+/// `max_attempts` (Node's `ChannelVerification.verifyCode`): a slot past the
+/// budget is refused whatever was guessed - only guesses that raced past the
+/// attempt gate together get one - and within the budget a wrong code is
+/// answered as wrong, the one that spent the last attempt included.
+fn judge_attempt(attempt: u32, max_attempts: u32, code_matches: bool) -> Result<(), DomainError> {
+    if attempt > max_attempts {
+        return Err(DomainError::BadData(
+            CHANNEL_TOO_MANY_ATTEMPTS_MESSAGE.to_string(),
+        ));
+    }
+    if !code_matches {
+        return Err(DomainError::BadData(
+            CHANNEL_INCORRECT_CODE_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
 }
 
 async fn handle_channel_resend(
@@ -453,12 +508,9 @@ async fn handle_channel_resend(
     let channel = load_owned_member_channel(&state, kind, &item_id, &caller_id).await?;
     let (updated, _code) = issue_channel_verification_code(&state, channel).await?;
 
-    Ok(Json(json!({
-        "sent": true,
-        "itemId": updated.id,
-        "expiresAtMs": updated.verification_code_expires_at_ms,
-        "resendCooldownSeconds": state.config.verification_resend_cooldown_seconds,
-    })))
+    // Where the new code stands, so the dialog shows its times and the next
+    // cooldown without asking again (Node's ChannelVerificationResendRoute).
+    Ok(Json(verification_status_json(&state, &updated)))
 }
 
 async fn handle_channel_status(
@@ -481,33 +533,58 @@ async fn handle_channel_status(
     let item_id = parse_uuid(item_id_raw, CHANNEL_NOT_FOUND_MESSAGE)?;
     let channel = load_owned_member_channel(&state, kind, &item_id, &caller_id).await?;
 
-    let now_ms = state.now_ms();
-    let state_label = if channel.is_verified {
-        "Verified"
-    } else if channel.last_send_error.is_some() {
-        "SendFailed"
-    } else if channel.verification_code_digest.is_none()
-        || channel.verification_failed_attempts >= state.config.verification_max_attempts
-    {
-        "NotSent"
-    } else if channel
-        .verification_code_expires_at_ms
-        .is_none_or(|exp| now_ms > exp)
-    {
-        "Expired"
-    } else {
-        "Sent"
-    };
+    Ok(Json(verification_status_json(&state, &channel)))
+}
 
-    Ok(Json(json!({
-        "itemId": channel.id,
-        "state": state_label,
-        "isVerified": channel.is_verified,
-        "failedAttempts": channel.verification_failed_attempts,
-        "maxAttempts": state.config.verification_max_attempts,
-        "sentAtMs": channel.verification_code_sent_at_ms,
-        "expiresAtMs": channel.verification_code_expires_at_ms,
-    })))
+/// Where a row's code stands, in the shape the dashboard's verify dialog
+/// reads (Node's `ChannelVerification.getStatus` written out by
+/// `VerificationCodeStatusJSON.toJSON`): whether a code is waiting and until
+/// when, and how long before another may be sent. A code whose attempts are
+/// spent is no code at all. `cannotSendReason` is always null: the project
+/// send settings it reads are not ported.
+fn verification_status_json(state: &CoreDomainState, channel: &NotificationChannelRecord) -> Value {
+    if channel.is_verified {
+        return json!({
+            "isVerified": true,
+            "codeState": "none",
+            "codeSentAt": null,
+            "codeExpiresAt": null,
+            "resendAvailableInSeconds": 0,
+            "cannotSendReason": null,
+        });
+    }
+    let now_ms = state.now_ms();
+    let code_state = match channel.verification_code_expires_at_ms {
+        Some(expires_at)
+            if channel.verification_failed_attempts < state.config.verification_max_attempts =>
+        {
+            if now_ms >= expires_at {
+                "expired"
+            } else {
+                "active"
+            }
+        }
+        _ => "none",
+    };
+    let has_code = code_state != "none";
+    json!({
+        "isVerified": false,
+        "codeState": code_state,
+        "codeSentAt": channel.verification_code_sent_at_ms.filter(|_| has_code).and_then(iso_millis),
+        "codeExpiresAt": channel.verification_code_expires_at_ms.filter(|_| has_code).and_then(iso_millis),
+        "resendAvailableInSeconds": resend_retry_after_seconds(
+            channel.verification_code_sent_at_ms,
+            now_ms,
+            state.config.verification_resend_cooldown_seconds,
+        ),
+        "cannotSendReason": null,
+    })
+}
+
+/// A millisecond timestamp as JavaScript's `Date.toISOString()` writes it.
+fn iso_millis(ms: i64) -> Option<String> {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
 // ============================================================================
@@ -744,7 +821,8 @@ async fn admin_user_projects(
 ) -> Result<Json<Value>, DomainError> {
     let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    assert_master_admin(&props)?;
+    // A read Node opens to the master API key as well (UserAPI).
+    assert_master_admin_or_master_api_key(&props)?;
     let memberships = state.store.list_team_members_for_user(&target_uid).await?;
     let mut project_ids = HashSet::new();
     for m in memberships {
@@ -828,8 +906,7 @@ async fn admin_set_password(
         })?;
     let mut user = require_user(&state, &target_uid).await?;
     let salt = generate_password_salt();
-    let hashed = hash_password(password, &salt, &state.config.encryption_secret)
-        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    let hashed = hash_password(password, &salt, &state.config.encryption_secret)?;
     user.password_salt = Some(salt);
     user.password_hash = Some(hashed);
     user.has_local_sign_in = true;
@@ -1115,14 +1192,80 @@ async fn admin_list_notification_methods(
         &["ProjectOwner", "ProjectAdmin"],
         "Only Project Owners or Admins can manage another user's notification methods.",
     )?;
-    let methods = state
+    let methods: Vec<Value> = state
         .store
         .list_notification_channels_for_user(&project_id, &target_uid)
-        .await?;
+        .await?
+        .iter()
+        .filter_map(admin_method_view)
+        .collect();
     Ok(Json(json!({
         "userId": target_uid,
         "methods": methods,
     })))
+}
+
+/// A notification method as an administrator sees it: masked, never the row
+/// (Node's `UserNotificationMethodAdminService`: "LIST returns masked
+/// identifiers only ... the raw column never enters a response body"). The
+/// incoming-call number is not a notification method and is not listed.
+fn admin_method_view(channel: &NotificationChannelRecord) -> Option<Value> {
+    let (method_type, is_email) = match channel.kind {
+        VerificationChannelKind::Email => ("Email", true),
+        VerificationChannelKind::Sms => ("SMS", false),
+        VerificationChannelKind::Call => ("Call", false),
+        VerificationChannelKind::WhatsApp => ("WhatsApp", false),
+        VerificationChannelKind::IncomingCallNumber => return None,
+    };
+    Some(json!({
+        "methodId": channel.id,
+        "methodType": method_type,
+        "maskedIdentifier": mask_identifier(&channel.address, is_email),
+        "isVerified": channel.is_verified,
+    }))
+}
+
+/// What stands in for the hidden part of an identifier (Node's `IDENTIFIER_MASK`).
+const IDENTIFIER_MASK: &str = "\u{2022}\u{2022}\u{2022}";
+
+/// Node's `maskIdentifier` for an email address (first character of the
+/// local part and the domain) or a phone number (country code and the last
+/// four digits); anything shorter or malformed shows less, never more.
+fn mask_identifier(value: &str, is_email: bool) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return IDENTIFIER_MASK.to_string();
+    }
+    if is_email {
+        return match trimmed.rfind('@') {
+            Some(at) if at > 0 => {
+                let first: String = trimmed.chars().take(1).collect();
+                format!("{first}{IDENTIFIER_MASK}@{}", &trimmed[at + 1..])
+            }
+            _ => mask_handle(trimmed),
+        };
+    }
+    let digits: String = trimmed.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() <= 4 {
+        return IDENTIFIER_MASK.to_string();
+    }
+    let last_four = &digits[digits.len() - 4..];
+    let prefix = if digits.len() > 10 {
+        format!("+{} ", &digits[..digits.len() - 10])
+    } else {
+        String::new()
+    };
+    format!("{prefix}{IDENTIFIER_MASK} {IDENTIFIER_MASK} {last_four}")
+}
+
+/// The first two characters of a handle, keeping a leading `@`.
+fn mask_handle(handle: &str) -> String {
+    let (at, body) = match handle.strip_prefix('@') {
+        Some(body) => ("@", body),
+        None => ("", handle),
+    };
+    let start: String = body.chars().take(2).collect();
+    format!("{at}{start}{IDENTIFIER_MASK}")
 }
 
 async fn admin_add_notification_method(
@@ -1282,13 +1425,19 @@ async fn admin_update_notification_method(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        // A new address has to be proved on its own: the code sent to the old
+        // one must not verify it, so the row gets a fresh code - sent to the
+        // new address, as Node's replace sends one - in place of the old.
         channel.address = addr.to_string();
         channel.is_verified = false;
+        channel.verification_code_sent_at_ms = None;
+        channel = issue_channel_verification_code(&state, channel).await?.0;
+    } else {
+        state
+            .store
+            .upsert_notification_channel(channel.clone())
+            .await?;
     }
-    state
-        .store
-        .upsert_notification_channel(channel.clone())
-        .await?;
     Ok(Json(json!({
         "id": channel.id,
         "address": channel.address,
@@ -1583,12 +1732,31 @@ async fn telegram_resend_verification_code(
         .await?
         .filter(|t| t.user_id.eq_ignore_ascii_case(&uid))
         .ok_or_else(|| DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()))?;
+    // Node's UserTelegramService asks this before membership.
+    if rec.is_verified {
+        return Err(DomainError::BadData(
+            CHANNEL_ALREADY_VERIFIED_MESSAGE.to_string(),
+        ));
+    }
     if !state
         .store
         .is_active_project_member(&rec.project_id, &rec.user_id)
         .await?
     {
         return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+    }
+    // The cooldown runs from the current token's issue; a token issued in the
+    // future has expired in Node's reading and may be replaced at once.
+    let now_ms = state.now_ms();
+    let retry_after = resend_retry_after_seconds(
+        rec.sent_at_ms.filter(|sent| *sent <= now_ms),
+        now_ms,
+        state.config.verification_resend_cooldown_seconds,
+    );
+    if retry_after > 0 {
+        return Err(DomainError::TooManyRequests(format!(
+            "Please wait {retry_after} seconds before rotating the Telegram verification code."
+        )));
     }
     rec.verification_token = generate_random_secret_uuid();
     rec.sent_at_ms = Some(state.now_ms());
@@ -1867,4 +2035,32 @@ async fn push_unverify(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     push_set_verified(st, id, headers, qp, false).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(result: Result<(), DomainError>) -> Result<(), String> {
+        result.map_err(|e| e.to_string())
+    }
+
+    /// Guesses that raced past the attempt gate together hold distinct slots;
+    /// one past the budget is refused even when it guessed right.
+    #[test]
+    fn a_slot_past_the_budget_is_refused_even_for_the_right_code() {
+        assert_eq!(
+            answer(judge_attempt(6, 5, true)),
+            Err(CHANNEL_TOO_MANY_ATTEMPTS_MESSAGE.to_string())
+        );
+    }
+
+    #[test]
+    fn the_last_slot_is_still_compared() {
+        assert_eq!(answer(judge_attempt(5, 5, true)), Ok(()));
+        assert_eq!(
+            answer(judge_attempt(5, 5, false)),
+            Err(CHANNEL_INCORRECT_CODE_MESSAGE.to_string())
+        );
+    }
 }

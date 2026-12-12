@@ -8,9 +8,10 @@ use crate::state::{
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
-    assert_master_admin, assert_permitted_in_project, assert_tenant_scoped, authenticate,
-    generate_random_secret_uuid, holds_any_project_permission, keyed_secret_hash, no_cache_json,
-    no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
+    assert_master_admin, assert_master_admin_or_master_api_key, assert_permitted_in_project,
+    assert_tenant_scoped, authenticate, generate_random_secret_uuid, holds_any_project_permission,
+    keyed_secret_hash, no_cache_json, no_store_json, parse_json_object, parse_uuid, secret_hint,
+    DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -18,6 +19,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use ou_db_pg::InteractionProps;
 use ou_http_kit::verify_sha256_signature;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -29,6 +31,15 @@ pub const FILE_NOT_FOUND_MESSAGE: &str = "File not found";
 
 /// Exact message returned when custom domains are disabled on the installation.
 pub const CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE: &str = "Custom Domains not enabled for this OneUptime installation. Please contact your server admin to enable this feature.";
+
+/// Why nobody is signed out for having signed in without SSO while the
+/// server does not require it (Node's
+/// `SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE`).
+pub const SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE: &str = "Single sign-on is not required, so people signed in with a password would sign in again with it at once. Turn on Require SSO to Sign In first.";
+
+/// Why nobody's saved sign-in settings are cleared while the server does not
+/// require SSO (Node's `CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE`).
+pub const CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE: &str = "Single sign-on is not required, so these passwords and second steps still sign people in. Turn on Require SSO to Sign In first.";
 
 /// Uniform message returned for missing, cross-project, or out-of-scope custom domains.
 pub const DOMAIN_NOT_CHANGEABLE_MESSAGE: &str =
@@ -309,41 +320,180 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
 // FileAPI & CustomFieldFileAPI
 // ============================================================================
 
-fn build_file_response(file: &StoredFileRecord, as_attachment: bool, is_public: bool) -> Response {
-    let mut resp = (StatusCode::OK, file.bytes.clone()).into_response();
-    if let Ok(ct) = HeaderValue::from_str(&file.mime_type) {
-        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
-    }
-    if as_attachment {
-        let safe_name: String = file
-            .name
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' '))
-            .collect();
-        let filename = if safe_name.is_empty() {
-            "download.bin".to_string()
-        } else {
-            safe_name
-        };
-        if let Ok(disp) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
-            resp.headers_mut().insert(header::CONTENT_DISPOSITION, disp);
+/// Raster images, which carry no script: sent back as their type and shown
+/// in the page (Node's `SAFE_IMAGE_MIME_TYPES`, `Utils/Response.ts`). Not
+/// SVG, which is a document, nor PDF, which runs scripts of its own.
+const SAFE_IMAGE_MIME_TYPES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/x-icon",
+    "image/bmp",
+    "image/tiff",
+    "image/avif",
+    "image/heic",
+    "image/jpg",
+    "image/pjpeg",
+    "image/vnd.microsoft.icon",
+    "image/x-ms-bmp",
+];
+
+/// Browser-playable videos, shown in the page as raster images are (Node's
+/// `SAFE_VIDEO_MIME_TYPES`).
+const SAFE_VIDEO_MIME_TYPES: &[&str] = &[
+    "video/mp4",
+    "video/webm",
+    "video/quicktime",
+    "video/ogg",
+    "video/x-m4v",
+];
+
+/// The other types Node knows (its `MimeType` enum): sent back as they are,
+/// but always downloaded.
+const DOWNLOADED_MIME_TYPES: &[&str] = &[
+    "audio/aac",
+    "image/svg+xml",
+    "application/pdf",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    "application/rtf",
+    "application/vnd.oasis.opendocument.text",
+    "application/json",
+    "application/zip",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.oasis.opendocument.spreadsheet",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.oasis.opendocument.presentation",
+    "application/vnd.tcpdump.pcap",
+];
+
+/// What a type Node does not know goes out as: opaque bytes, never a page.
+const FALLBACK_MIME_TYPE: &str = "application/octet-stream";
+
+/// What every served file carries so that, opened on its own, it has no
+/// origin, runs no script and cannot be framed (Node's `setFileHeaders`).
+const FILE_CONTENT_SECURITY_POLICY: &str =
+    "sandbox; script-src 'none'; object-src 'none'; frame-ancestors 'none'";
+
+/// Node cuts a file's name at 100 UTF-16 code units (`String.slice`).
+const MAX_FILE_NAME_UNITS: usize = 100;
+
+/// The type a stored file goes out as (Node's `Response.getSafeFileType`).
+/// The stored type is whatever its uploader said, and sending back
+/// "text/html" would run the file as a page on OneUptime's own origin, so
+/// only a type Node knows is sent back.
+fn safe_file_type(stored: &str) -> &'static str {
+    let normalized = stored.trim().to_ascii_lowercase();
+    SAFE_IMAGE_MIME_TYPES
+        .iter()
+        .chain(SAFE_VIDEO_MIME_TYPES)
+        .chain(DOWNLOADED_MIME_TYPES)
+        .find(|known| **known == normalized)
+        .copied()
+        .unwrap_or(FALLBACK_MIME_TYPE)
+}
+
+/// `disposition; filename="…"; filename*=UTF-8''…` (RFC 6266), as Node's
+/// `Response.getContentDisposition` writes it: the name trimmed and cut at
+/// 100 UTF-16 units (a character the cut would split is left out), or
+/// "download"; once as ASCII for old clients, every character but letters,
+/// digits, `.`, `_` and `-` an underscore for each of its UTF-16 units, as
+/// JavaScript's replace makes them; and once whole, percent-encoded as
+/// `encodeURIComponent` and Node's escape of `!'()*` leave it. Neither can
+/// close the quoted string or split the header.
+fn content_disposition(disposition: &str, name: &str) -> String {
+    let mut file_name = String::new();
+    let mut units = 0;
+    for c in name.trim().chars() {
+        units += c.len_utf16();
+        if units > MAX_FILE_NAME_UNITS {
+            break;
         }
-        resp.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("no-store, no-cache, must-revalidate"),
-        );
-    } else if is_public {
-        resp.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("public, max-age=86400"),
-        );
-    } else {
-        resp.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("private, no-store"),
-        );
+        file_name.push(c);
     }
-    resp
+    if file_name.is_empty() {
+        file_name.push_str("download");
+    }
+    let ascii: String = file_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c.to_string()
+            } else {
+                "_".repeat(c.len_utf16())
+            }
+        })
+        .collect();
+    let encoded: String = file_name
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    format!("{disposition}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+}
+
+/// A stored file as Node's `Response.sendFileResponse` sends it: its type
+/// made safe; nosniff, a sandboxing policy and no framing, so a crafted file
+/// never runs as a page on OneUptime's origin; shown in the page only when it
+/// is a raster image or a playable video and not asked for as an attachment,
+/// downloaded otherwise.
+fn build_file_response(file: &StoredFileRecord, as_attachment: bool, is_public: bool) -> Response {
+    let file_type = safe_file_type(&file.mime_type);
+    let shows_inline = !as_attachment
+        && (SAFE_IMAGE_MIME_TYPES.contains(&file_type)
+            || SAFE_VIDEO_MIME_TYPES.contains(&file_type));
+    let disposition = if shows_inline { "inline" } else { "attachment" };
+    let cache_control = if as_attachment {
+        "no-store, no-cache, must-revalidate"
+    } else if is_public {
+        "public, max-age=86400"
+    } else {
+        "private, no-store"
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, file_type.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                content_disposition(disposition, &file.name),
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                FILE_CONTENT_SECURITY_POLICY.to_string(),
+            ),
+            (header::X_FRAME_OPTIONS, "DENY".to_string()),
+            (header::CACHE_CONTROL, cache_control.to_string()),
+        ],
+        file.bytes.clone(),
+    )
+        .into_response()
+}
+
+/// The signed-in person an image request comes from, read as Node's
+/// `FileViewerAccess.getViewer` reads them: from their own session. An API
+/// key, the master API key and an MCP client are nobody's browser, and open
+/// no private image.
+fn session_viewer(props: &InteractionProps) -> Option<&str> {
+    if props.api_key_id.is_some()
+        || props.api_key_name.is_some()
+        || props.mcp_oauth_grant_id.is_some()
+    {
+        return None;
+    }
+    props.user_id.as_deref()
 }
 
 async fn get_image_by_token(
@@ -360,24 +510,25 @@ async fn get_image_by_token(
         return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
     };
 
-    if file.is_public || file.is_icon {
+    // Public only while marked public, as Node reads `isPublic: true` alone:
+    // an icon is made public when the record showing it is saved.
+    if file.is_public {
         return Ok(build_file_response(&file, false, true));
     }
 
-    // Private inline image: only uploader OR project member with read access to a referencing record.
+    // A private image: for its uploader, a master admin, or a member of its
+    // project who may read a record showing it - each by their own session.
     let Ok(props) = authenticate(&state, &headers, HashMap::new(), qp, None).await else {
         return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
     };
-    if props.is_anonymous() {
+    let Some(viewer) = session_viewer(&props) else {
         return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
-    }
-    let is_uploader = props
-        .user_id
+    };
+    let is_uploader = file
+        .uploader_user_id
         .as_deref()
-        .zip(file.uploader_user_id.as_deref())
-        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
-    let is_project_reader = props.is_root
-        || props.is_master_admin
+        .is_some_and(|uploader| uploader.eq_ignore_ascii_case(viewer));
+    let is_project_reader = props.is_master_admin
         || file.readable_record_project_ids.iter().any(|pid| {
             file.project_id
                 .as_deref()
@@ -402,8 +553,10 @@ async fn get_public_image_by_id(
     let Some(file) = state.store.get_file_by_id(&uuid.to_string()).await? else {
         return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
     };
-    // STRICTLY public files/icons only: private files are NEVER served by ID!
-    if !(file.is_public || file.is_icon) {
+    // Public files only, never a private one by its id (an id is no secret);
+    // public only while marked public, an icon included (Node's
+    // `FileViewerAccess.findPublicFile`).
+    if !file.is_public {
         return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
     }
     Ok(build_file_response(&file, false, true))
@@ -505,14 +658,26 @@ async fn download_custom_field_file(
 // GlobalConfigAPI
 // ============================================================================
 
+/// Anybody's, signed in or not (Node's `GlobalConfigAPI.buildVarsResponse`):
+/// the switches the pages follow, and whether the server can send email, or
+/// SMS and calls. Never the version the server runs: Node tells it to master
+/// admins alone, since it says which published security issues the server
+/// still has. The crate keeps no record of failed sends, so a channel that
+/// is set up counts as one that can send (Node also says no for one that has
+/// failed ever since it was set up). Projects choose their call voice only
+/// on a self-hosted server whose master admin let them
+/// (`ProjectCallVoice.areOffered`).
 async fn global_config_vars(
     State(state): State<Arc<CoreDomainState>>,
 ) -> Result<Json<Value>, DomainError> {
+    let cfg = state.store.get_global_config().await?;
     Ok(Json(json!({
-        "isBillingEnabled": state.config.billing_enabled,
-        "serverVersion": state.config.server_version,
-        "statusPageCnameConfigured": !state.config.status_page_cname_record.is_empty(),
-        "dashboardCnameConfigured": !state.config.dashboard_cname_record.is_empty(),
+        "disableUserProjectCreation": cfg.disable_user_project_creation,
+        "disablePushNotifications": cfg.disable_push_notifications,
+        "canSendEmail": cfg.email_configured,
+        "canSendSmsOrCall": cfg.twilio_configured,
+        "canProjectsChooseCallVoice":
+            !state.config.billing_enabled && cfg.let_projects_choose_call_voice,
     })))
 }
 
@@ -575,6 +740,13 @@ async fn global_config_end_sessions_without_sso(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
+    // Refused until the server requires SSO: they would sign in again with
+    // their password at once.
+    if !state.store.get_global_config().await?.require_sso_for_login {
+        return Err(DomainError::BadData(
+            SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
     let users = state.store.list_users().await?;
     let mut ended = 0u32;
     for mut u in users {
@@ -609,6 +781,13 @@ async fn global_config_clear_saved_sign_in_settings(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
+    // Refused until the server requires SSO: what they saved still signs
+    // them in.
+    if !state.store.get_global_config().await?.require_sso_for_login {
+        return Err(DomainError::BadData(
+            CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
     let users = state.store.list_users().await?;
     let mut cleared = 0usize;
     for mut u in users {
@@ -633,7 +812,7 @@ async fn global_config_setup_checklist(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    assert_master_admin(&props)?;
+    assert_master_admin_or_master_api_key(&props)?;
     let cfg = state.store.get_global_config().await?;
     Ok(Json(json!({
         "hidden": cfg.setup_checklist_hidden,
@@ -798,6 +977,91 @@ async fn global_config_test_server_alerts(
     })))
 }
 
+/// What stands for the part of an address a destination's row leaves out
+/// (Node's `WebhookAddressMask.MASK`).
+const ADDRESS_MASK: &str = "•••";
+
+/// A destination's address as Node's `WebhookAddressMask.mask` keeps it: its
+/// scheme, host and port, and "/•••" when anything else was left out - a
+/// user and password, a path, a query or a fragment, where a webhook's
+/// address carries its secret. An address that is not an http(s) address
+/// with a host read here (letters, digits and `-._~!$&'()*+,;=`; Node also
+/// reads an IPv6 literal or a name in another script) is the mask alone;
+/// nothing is nothing.
+fn mask_address(address: &str) -> String {
+    let text = address.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    let Some((scheme, rest)) = text.split_once(':') else {
+        return ADDRESS_MASK.to_string();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port: u16 = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return ADDRESS_MASK.to_string(),
+    };
+    // The authority follows any slashes, and ends where the path, the query
+    // or the fragment starts.
+    let rest = rest.trim_start_matches(['/', '\\']);
+    let (authority, tail) = rest.split_at(rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len()));
+    let (user_info, host_and_port) = authority.rsplit_once('@').unwrap_or(("", authority));
+    let (host, port) = host_and_port.split_once(':').unwrap_or((host_and_port, ""));
+    let port = if port.is_empty() {
+        Some(default_port)
+    } else if port.bytes().all(|b| b.is_ascii_digit()) {
+        port.parse::<u16>().ok()
+    } else {
+        None
+    };
+    let is_readable_host = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=".contains(&b));
+    let (true, Some(port)) = (is_readable_host, port) else {
+        return ADDRESS_MASK.to_string();
+    };
+    let host = host.to_ascii_lowercase();
+    let origin = if port == default_port {
+        format!("{scheme}://{host}")
+    } else {
+        format!("{scheme}://{host}:{port}")
+    };
+    let (path, after_path) = tail.split_at(tail.find(['?', '#']).unwrap_or(tail.len()));
+    let (before_fragment, fragment) = after_path.split_once('#').unwrap_or((after_path, ""));
+    let query = before_fragment.strip_prefix('?').unwrap_or(before_fragment);
+    let has_more = !user_info.is_empty()
+        || !matches!(path, "" | "/" | "\\")
+        || !query.is_empty()
+        || !fragment.is_empty();
+    if has_more {
+        format!("{origin}/{ADDRESS_MASK}")
+    } else {
+        origin
+    }
+}
+
+/// A destination as the Admin Dashboard is shown it (Node's
+/// `ServerAlertDestinationsUtil.toRow` and `getTarget`): never a secret, a
+/// key or more of an address than a log keeps. PagerDuty and Opsgenie show
+/// the events address they are sent to (the crate keeps no region, which
+/// Node then reads as the US one), a project on this server its id, and
+/// anything else its masked address.
+fn destination_row(destination: &ServerAlertDestination) -> Value {
+    let target = match destination.kind.as_str() {
+        "pagerDuty" => mask_address("https://events.pagerduty.com/v2/enqueue"),
+        "opsgenie" => mask_address("https://api.opsgenie.com/v2/alerts"),
+        "projectOnThisServer" => destination.target.clone(),
+        _ => mask_address(&destination.target),
+    };
+    json!({
+        "id": destination.id,
+        "kind": destination.kind,
+        "target": target,
+    })
+}
+
 async fn global_config_list_alert_destinations(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -806,9 +1070,12 @@ async fn global_config_list_alert_destinations(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
     let cfg = state.store.get_global_config().await?;
-    Ok(Json(json!({
-        "destinations": cfg.server_alert_destinations,
-    })))
+    let rows: Vec<Value> = cfg
+        .server_alert_destinations
+        .iter()
+        .map(destination_row)
+        .collect();
+    Ok(Json(json!({ "destinations": rows })))
 }
 
 async fn global_config_add_alert_destination(
@@ -837,7 +1104,7 @@ async fn global_config_add_alert_destination(
     let mut cfg = state.store.get_global_config().await?;
     cfg.server_alert_destinations.push(dest.clone());
     state.store.set_global_config(cfg).await?;
-    Ok(Json(json!({ "destination": dest })))
+    Ok(Json(json!({ "destination": destination_row(&dest) })))
 }
 
 async fn global_config_remove_alert_destination(
@@ -883,9 +1150,15 @@ async fn global_config_test_alert_destination(
     Ok(Json(json!({ "sent": true, "id": id })))
 }
 
+/// A master admin's, or the master API key's, as Node's
+/// `isAuthorizedMasterAdminOrMasterApiKeyMiddleware` has it.
 async fn global_config_get_server_products(
     State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin_or_master_api_key(&props)?;
     let cfg = state.store.get_global_config().await?;
     Ok(Json(json!({ "products": cfg.server_products })))
 }
