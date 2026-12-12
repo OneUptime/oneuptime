@@ -1124,14 +1124,15 @@ impl WorkflowEngine {
                         finished_at: Utc::now(),
                     });
 
-                    // Single-step mode stops immediately after executing the one target step.
-                    if req.run_only_component_id.is_some() {
-                        break;
-                    }
-
-                    let targets = workflow
-                        .graph
-                        .outgoing_targets(&node_id, &outcome.execute_port);
+                    // A test of one step runs nothing after it (Node takes its
+                    // ports away), so a failure there is not handled.
+                    let targets = if req.run_only_component_id.is_some() {
+                        Vec::new()
+                    } else {
+                        workflow
+                            .graph
+                            .outgoing_targets(&node_id, &outcome.execute_port)
+                    };
                     if outcome.execute_port == "error" && targets.is_empty() {
                         // Unhandled error port: record failure, continue draining unrelated pending branches!
                         unhandled_step_failures.push(UnhandledStepFailure {

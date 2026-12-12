@@ -969,3 +969,34 @@ async fn pinned_step_outputs_are_read_as_node_reads_them() -> TestResult {
     assert_eq!(logged, [expected.clone(), expected]);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_test_of_one_failing_step_fails_the_run_as_node_does() -> TestResult {
+    let (engine, _) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node("j", "text-to-json", json!({ "text": "{not json" })),
+            node("l", "log", json!({ "value": "handled" })),
+        ],
+        vec![edge("t", "out", "j"), edge("j", "error", "l")],
+    )]);
+    // The whole workflow handles the failure on the step's Error output.
+    let whole = engine.execute(request("wf")).await?;
+    // Tested alone, the step has nothing after it, so nothing handles it.
+    let mut one = request("wf");
+    one.run_only_component_id = Some("j".to_string());
+    let alone = engine.execute(one).await?;
+    assert_eq!(
+        [&whole, &alone].map(|log| (log.workflow_status, steps(log), log.logs.lines().last())),
+        [
+            (WorkflowStatus::Success, vec!["t", "j", "l"], Some("handled")),
+            (
+                WorkflowStatus::Error,
+                vec!["j"],
+                Some("The run failed: step j (Text to JSON) failed, and nothing is connected to its Error output. Its entry in Steps says why.")
+            ),
+        ]
+    );
+    Ok(())
+}
