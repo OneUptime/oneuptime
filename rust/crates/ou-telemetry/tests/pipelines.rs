@@ -2728,9 +2728,20 @@ fn filters_scrubs_processors_and_metric_rules_take_their_less_trodden_paths() ->
     rename.rename_to_key = Some("other".into());
     let mut remove = metric_rule(MetricPipelineRuleType::RemoveAttribute, 4);
     remove.add_attribute_key = Some("absent".into());
+    // Rules missing the key they act on change nothing either.
+    let mut rename_to_nothing = metric_rule(MetricPipelineRuleType::RenameAttribute, 5);
+    rename_to_nothing.rename_from_key = Some("stage".into());
+    let add_nothing = metric_rule(MetricPipelineRuleType::AddAttribute, 6);
     let out = MetricPipelineRuleService::apply_rules(
         make_metric("m", "svc-1", &[]),
-        &[first, second, rename, remove],
+        &[
+            first,
+            second,
+            rename,
+            remove,
+            rename_to_nothing,
+            add_nothing,
+        ],
         || 0.0,
     )
     .ok_or("dropped")?;
@@ -2738,6 +2749,7 @@ fn filters_scrubs_processors_and_metric_rules_take_their_less_trodden_paths() ->
         out.attributes.get("stage").map(String::as_str),
         Some("second")
     );
+    assert_eq!(out.attributes.len(), 1);
     assert!(!out.attributes.contains_key("other"));
 
     // Built-in prefixes: a size suffix or a tag is no later version.
@@ -2761,12 +2773,14 @@ fn filters_scrubs_processors_and_metric_rules_take_their_less_trodden_paths() ->
             ("gen_ai.usage.prompt_tokens", "lots"),
             ("llm.token_count.prompt", "120"),
             ("gen_ai.usage.cost", "NaN"),
-            ("gen_ai.usage.cost_usd", "0.5"),
+            ("gen_ai.usage.cost_usd", "free"),
+            ("gen_ai.usage.total_cost", "0.5"),
         ],
     );
     LlmModelPriceService::enrich_span(&mut llm, &[]);
     assert_eq!(llm.llm_request_model.as_deref(), Some("gpt-4o"));
     assert_eq!(llm.llm_input_tokens, 120);
+    assert!((llm.llm_cost - 0.5).abs() < 1e-9);
     Ok(())
 }
 
