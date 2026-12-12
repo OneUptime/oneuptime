@@ -229,3 +229,38 @@ fn a_kubernetes_agent_runner_has_no_code_fix_queue_to_ask_about() -> TestResult 
     assert!(ordinary.metrics().code_fix_client.is_some());
     Ok(())
 }
+
+#[test]
+fn the_kubernetes_agents_runner_is_known_by_the_variables_its_chart_sets() -> TestResult {
+    // Node's IS_KUBERNETES_AGENT_MODE: the chart gives its Runner the
+    // cluster's name and an ingestion key.
+    let agent = config(&[
+        ("ONEUPTIME_KUBERNETES_CLUSTER_NAME", "prod-eks"),
+        ("ONEUPTIME_INGESTION_KEY", "ingestion-key-for-a-test"),
+    ])?;
+    assert!(agent.is_kubernetes_agent_mode);
+    assert_eq!(agent.cluster_identifier.as_deref(), Some("prod-eks"));
+    // Its kubectl switches then refuse until the chart sets them.
+    assert!(!agent.kubectl_posture.allow_writes);
+    // A cluster's name alone, or a key alone, is no Kubernetes agent.
+    for vars in [
+        [
+            ("ONEUPTIME_KUBERNETES_CLUSTER_NAME", "prod-eks"),
+            ("OTHER", ""),
+        ],
+        [
+            ("ONEUPTIME_INGESTION_KEY", "ingestion-key-for-a-test"),
+            ("OTHER", ""),
+        ],
+    ] {
+        assert!(!config(&vars)?.is_kubernetes_agent_mode, "{vars:?}");
+    }
+    // The Rust-only switch turns the mode on, never off.
+    let switched_off = config(&[
+        ("ONEUPTIME_KUBERNETES_AGENT_MODE", "false"),
+        ("ONEUPTIME_KUBERNETES_CLUSTER_NAME", "prod-eks"),
+        ("ONEUPTIME_INGESTION_KEY", "ingestion-key-for-a-test"),
+    ])?;
+    assert!(switched_off.is_kubernetes_agent_mode);
+    Ok(())
+}

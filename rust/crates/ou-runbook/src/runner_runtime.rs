@@ -13,6 +13,12 @@ use crate::governance::{
     redact_secret_values, CommandPolicy, KubectlPosture, RunbookStepType, RunnerJobOrigin,
     RunnerJobResult,
 };
+use crate::kubectl_step::{
+    build_in_cluster_kubeconfig, build_kubeconfig, describe_api_server,
+    format_in_cluster_server_url, format_request_timeout, has_long_flag, in_cluster_api_server,
+    kubectl_environment, kubectl_request_timeout_ms, normalize_cluster_identifier,
+    payload_cluster_identifier, SERVICE_ACCOUNT_DIR,
+};
 use crate::server_api::RunnerCapabilitySet;
 use crate::ssh_step::{
     read_pinned_ssh_host_keys, unchecked_host_key_note, SshSignIn, SshTransport, SystemSshTransport,
@@ -30,8 +36,9 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::future::Future;
+use std::io::Write as _;
 use std::net::{IpAddr, SocketAddr};
-use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -159,7 +166,8 @@ pub struct RunnerConfig {
     pub is_global_runner: bool,
     /// Whether this Runner operates in in-cluster kubernetes-agent mode (disables code-fix loop).
     pub is_kubernetes_agent_mode: bool,
-    /// Cluster identifier in kubernetes-agent mode.
+    /// The cluster the Kubernetes agent's Runner was installed for
+    /// (`ONEUPTIME_KUBERNETES_CLUSTER_NAME`, as Node's).
     pub cluster_identifier: Option<String>,
     /// The version the Runner reports on its heartbeat (`APP_VERSION`, else
     /// `1.0.0`, as Node's `RUNNER_VERSION`).
@@ -212,8 +220,14 @@ impl RunnerConfig {
 
         let is_global_runner =
             parse_opt_bool_env(env, "ONEUPTIME_RUNNER_IS_GLOBAL").unwrap_or(false);
-        let is_kubernetes_agent_mode =
-            parse_opt_bool_env(env, "ONEUPTIME_KUBERNETES_AGENT_MODE").unwrap_or(false);
+        // Node's `IS_KUBERNETES_AGENT_MODE` (Runner/Config.ts): the chart
+        // gives its Runner its cluster's name and an ingestion key; the
+        // Rust-only switch can turn the mode on too, never off.
+        let cluster_identifier = env.get_non_empty("ONEUPTIME_KUBERNETES_CLUSTER_NAME");
+        let is_kubernetes_agent_mode = parse_opt_bool_env(env, "ONEUPTIME_KUBERNETES_AGENT_MODE")
+            == Some(true)
+            || (cluster_identifier.is_some()
+                && env.get_non_empty("ONEUPTIME_INGESTION_KEY").is_some());
 
         let sandbox_mode = match env.get_non_empty("ONEUPTIME_RUNNER_SANDBOX_MODE") {
             Some(raw) => SandboxRuntimeMode::parse(&raw).ok_or_else(|| {
@@ -293,7 +307,7 @@ impl RunnerConfig {
             },
             is_global_runner,
             is_kubernetes_agent_mode,
-            cluster_identifier: env.get_non_empty("KUBERNETES_CLUSTER_NAME"),
+            cluster_identifier,
             runner_version: env
                 .get("APP_VERSION")
                 .filter(|version| !version.is_empty())
@@ -1113,6 +1127,19 @@ impl PrivateDir {
     pub(crate) fn path(&self) -> &Path {
         &self.0
     }
+
+    /// Writes `text` to a new file `name` in it, with `mode` (only its
+    /// owner's, for a secret).
+    pub(crate) fn write_file(&self, name: &str, text: &str, mode: u32) -> std::io::Result<PathBuf> {
+        let path = self.0.join(name);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&path)?
+            .write_all(text.as_bytes())?;
+        Ok(path)
+    }
 }
 
 impl Drop for PrivateDir {
@@ -1347,13 +1374,35 @@ fn last_stderr_line(stderr: &str) -> String {
 }
 
 /// Why a kubectl step was killed, as Node's `describeKill`: with no output
-/// at all, the API server is most likely out of reach.
-fn describe_kubectl_kill(timeout_in_ms: u64, produced_output: bool) -> String {
+/// at all, the API server it was trying to reach (the credential's, named
+/// by `api_server`, or the in-cluster one) is most likely out of reach.
+fn describe_kubectl_kill(
+    timeout_in_ms: u64,
+    produced_output: bool,
+    api_server: Option<&str>,
+) -> String {
     let killed = format!("Killed (timeout {timeout_in_ms}ms)");
     if produced_output {
         return killed;
     }
-    format!("{killed}: kubectl produced no output at all, so the Kubernetes API server is probably unreachable from this Runner. Check the API server address, the network path from the Runner (firewall, egress policy, proxy settings) and the CA certificate.")
+    let target = match api_server {
+        Some(api_server) => format!("the Kubernetes API server at {api_server}"),
+        None => "the in-cluster Kubernetes API server".to_string(),
+    };
+    format!("{killed}: kubectl produced no output at all, so {target} is probably unreachable from this Runner. Check the API server address, the network path from the Runner (firewall, egress policy, proxy settings) and the CA certificate.")
+}
+
+/// A kubectl command's private directory (Node's `createKubeconfigDir`):
+/// its kubeconfig (`config`, readable by the Runner's user alone), an empty
+/// HOME and, beside it, the cache kubectl makes; removed with everything in
+/// it when the step is done.
+fn private_kubeconfig_dir(parent: &Path, kubeconfig: &str) -> std::io::Result<PrivateDir> {
+    let dir = PrivateDir::create_in(parent, "oneuptime-kubectl-job-")?;
+    dir.write_file("config", kubeconfig, 0o600)?;
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(dir.path().join("home"))?;
+    Ok(dir)
 }
 
 /// SIGKILLs every process of the group `group` leads, as Node's
@@ -1402,6 +1451,12 @@ pub struct RunnerStepExecutor {
     pub ssh_transport: Arc<dyn SshTransport>,
     /// Optional kubectl binary path override (defaults to `"kubectl"`).
     pub kubectl_binary: String,
+    /// Where the pod's ServiceAccount is mounted (defaults to
+    /// `SERVICE_ACCOUNT_DIR`), for the Kubernetes agent's in-cluster Runner.
+    pub service_account_dir: PathBuf,
+    /// Where a step's private directory is made (defaults to the system's
+    /// temporary directory, read when the step runs).
+    pub work_dir: Option<PathBuf>,
     /// Optional base environment override for Bash steps (defaults to process env).
     pub base_env_override: Option<BTreeMap<String, String>>,
     /// SSRF policy for HTTP/SSE `McpProxy` requests (allows private VPC by default, blocks loopback/metadata).
@@ -1421,6 +1476,8 @@ impl RunnerStepExecutor {
             js_evaluator: Arc::new(DefaultJsStepEvaluator),
             ssh_transport: Arc::new(SystemSshTransport::default()),
             kubectl_binary: "kubectl".to_string(),
+            service_account_dir: PathBuf::from(SERVICE_ACCOUNT_DIR),
+            work_dir: None,
             base_env_override: None,
             mcp_ssrf_policy: SsrfPolicy {
                 allow_private_networks: true,
@@ -1668,10 +1725,12 @@ impl RunnerStepExecutor {
 
     /// Node's kubectl run (`KubectlExecutor.execute` and `spawnKubectl`,
     /// Runner/Services/KubectlExecutor.ts): an argv of strings only, checked
-    /// before kubectl starts and never handed to a shell; kubectl killed at
-    /// the step's timeout (none for 0); its result in Node's words. Unlike
-    /// Node's, it runs with this host's kubeconfig: building one from the
-    /// step's credential is not ported.
+    /// before kubectl starts and never handed to a shell; the cluster the
+    /// job's credential names, or for the Kubernetes agent's in-cluster
+    /// Runner of that very cluster its pod's ServiceAccount, written out as
+    /// a kubeconfig of the step's own; nothing else of this host's (its
+    /// kubeconfig, HOME, kuberc or environment); kubectl killed at the
+    /// step's timeout (none for 0); its result in Node's words.
     async fn execute_kubectl(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
         let failure = |message: String| RunnerJobResult {
             success: false,
@@ -1696,17 +1755,67 @@ impl RunnerStepExecutor {
             return failure("Kubectl job arrived without an argv to run.".to_string());
         };
 
-        // Always validate argv via KubectlArgvGuard + KubectlPosture; NEVER invoke a shell.
-        if let Err(err) = evaluate_kubectl_argv(&args, job.origin, &self.config.kubectl_posture) {
+        let base_env = self.base_environment();
+        let credential = job
+            .credential
+            .as_ref()
+            .filter(|credential| !credential.is_null());
+        let field = |name: &str| js_text(credential.and_then(|credential| credential.get(name)));
+        let (api_server_url, token) = (field("apiServerUrl"), field("token"));
+        let uses_credential = !api_server_url.is_empty() && !token.is_empty();
+
+        if let Err(err) =
+            evaluate_kubectl_argv(&args, job.origin, &self.kubectl_posture(), uses_credential)
+        {
             return failure(err.to_string());
         }
+        let kubeconfig = if uses_credential {
+            let ca = field("caCertificate");
+            build_kubeconfig(&api_server_url, &token, Some(ca.as_str()))
+        } else if credential.is_some() {
+            return failure(
+                "The Kubernetes credential is missing an API server URL or token.".to_string(),
+            );
+        } else {
+            match self.own_service_account_kubeconfig(job, &base_env) {
+                Ok(kubeconfig) => kubeconfig,
+                Err(refusal) => return failure(refusal),
+            }
+        };
+        let parent = self.work_dir.clone().unwrap_or_else(std::env::temp_dir);
+        let dir = match private_kubeconfig_dir(&parent, &kubeconfig) {
+            Ok(dir) => dir,
+            Err(err) => {
+                return failure(format!(
+                    "{}: {err}",
+                    if uses_credential {
+                        "Could not prepare the Kubernetes credential"
+                    } else {
+                        "Could not prepare the in-cluster kubeconfig for kubectl"
+                    }
+                ));
+            }
+        };
 
-        let base_env = self.base_environment();
+        // Every API call is bounded well inside the step's time, so kubectl
+        // says what went wrong before it is killed.
+        let mut final_args = vec![
+            "--kubeconfig".to_string(),
+            dir.path().join("config").display().to_string(),
+        ];
+        if !has_long_flag(&args, "request-timeout") {
+            final_args.push(format!(
+                "--request-timeout={}",
+                format_request_timeout(kubectl_request_timeout_ms(job.timeout_in_ms))
+            ));
+        }
+        final_args.extend(args);
         let mut command = Command::new(&self.kubectl_binary);
         command
-            .args(&args)
+            .args(&final_args)
             .env_clear()
-            .envs(without_runner_own_environment(&base_env));
+            .envs(kubectl_environment(&base_env, dir.path(), uses_credential))
+            .current_dir(dir.path().join("home"));
 
         let (stdout, stderr, exit_code, killed) = match run_command(
             command,
@@ -1732,9 +1841,14 @@ impl RunnerStepExecutor {
         let output = format_kubectl_output(&stdout_text, &stderr_text, stderr.truncated);
         if killed {
             let produced_output = !stdout_text.trim().is_empty() || !stderr_text.trim().is_empty();
+            let api_server = uses_credential.then(|| describe_api_server(&api_server_url));
             return RunnerJobResult {
                 output,
-                ..failure(describe_kubectl_kill(job.timeout_in_ms, produced_output))
+                ..failure(describe_kubectl_kill(
+                    job.timeout_in_ms,
+                    produced_output,
+                    api_server.as_deref(),
+                ))
             };
         }
         if exit_code == Some(0) {
@@ -1756,6 +1870,77 @@ impl RunnerStepExecutor {
                 format!("{message}: {reason}")
             })
         }
+    }
+
+    /// The posture kubectl is judged by: the configured one, with the pod's
+    /// own namespace read from its ServiceAccount when the Runner was not
+    /// told it (Node's `KubernetesPosture.getOwnPodNamespace`).
+    fn kubectl_posture(&self) -> KubectlPosture {
+        let mut posture = self.config.kubectl_posture.clone();
+        if posture.runner_pod_namespace.is_none() {
+            posture.runner_pod_namespace =
+                std::fs::read_to_string(self.service_account_dir.join("namespace"))
+                    .ok()
+                    .map(|namespace| namespace.trim().to_string())
+                    .filter(|namespace| !namespace.is_empty());
+        }
+        posture
+    }
+
+    /// The kubeconfig of a kubectl job that carries no credential: its
+    /// pod's own ServiceAccount, which only the Kubernetes agent's
+    /// in-cluster Runner of the very cluster the job names may use; or why
+    /// not, in Node's words (`KubectlExecutor.execute`,
+    /// `getInClusterAccessRefusal`). Any other Runner in a pod would run the
+    /// command against whatever cluster that pod lives in.
+    fn own_service_account_kubeconfig(
+        &self,
+        job: &ClaimedRunnerJob,
+        base_env: &BTreeMap<String, String>,
+    ) -> Result<String, String> {
+        let api_server = in_cluster_api_server(base_env)
+            .filter(|_| self.service_account_dir.join("token").is_file())
+            .filter(|_| self.config.is_kubernetes_agent_mode);
+        let Some((host, port)) = api_server else {
+            return Err("This kubectl command has no Kubernetes credential, and only the in-cluster Runner installed by the Kubernetes agent chart may run kubectl with its pod's own ServiceAccount — this Runner is not that Runner (or is not running inside a cluster). Install the Kubernetes AI agent in that cluster (it ships with the Kubernetes agent chart: helm upgrade ... --reset-then-reuse-values --set aiAgent.enabled=true), or reach the cluster through a Runner with a Kubernetes credential.".to_string());
+        };
+        let job_cluster = payload_cluster_identifier(&job.payload);
+        let own_cluster = self
+            .config
+            .cluster_identifier
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default();
+        let same_cluster = !job_cluster.is_empty()
+            && !own_cluster.is_empty()
+            && normalize_cluster_identifier(&job_cluster)
+                == normalize_cluster_identifier(own_cluster);
+        if !same_cluster {
+            let named = |cluster: &str| {
+                if cluster.is_empty() {
+                    "(not specified)".to_string()
+                } else {
+                    cluster.to_string()
+                }
+            };
+            return Err(format!(
+                "Refused by the Runner: this kubectl command targets cluster \"{}\" but this Runner is the Kubernetes agent of cluster \"{}\" and only runs credential-less kubectl for its own cluster. Check that this Runner was installed in that cluster (its ONEUPTIME_KUBERNETES_CLUSTER_NAME must match the cluster's identifier), or upgrade the Kubernetes agent chart so the Kubernetes AI agent replaces it.",
+                named(&job_cluster),
+                named(&normalize_cluster_identifier(own_cluster)),
+            ));
+        }
+        let ca = self.service_account_dir.join("ca.crt");
+        if !ca.is_file() {
+            return Err(format!(
+                "Refused by the Runner: this kubectl command must run with the pod's own ServiceAccount, but {} is not mounted in this pod. Make sure the pod's ServiceAccount token is mounted (automountServiceAccountToken must not be false on the pod or its ServiceAccount).",
+                ca.display()
+            ));
+        }
+        Ok(build_in_cluster_kubeconfig(
+            &format_in_cluster_server_url(&host, &port),
+            &self.service_account_dir,
+            self.kubectl_posture().runner_pod_namespace.as_deref(),
+        ))
     }
 
     /// Node's `SSHExecutor.execute`: the machine, the user, the port, the

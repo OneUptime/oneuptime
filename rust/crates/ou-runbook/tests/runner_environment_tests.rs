@@ -30,7 +30,9 @@ fn job(step_type: RunbookStepType, script: &str, args: &[&str]) -> ClaimedRunner
         step_type,
         script: script.to_string(),
         payload: json!({ "args": args }),
-        credential: None,
+        credential: (step_type == RunbookStepType::Kubectl).then(|| {
+            json!({"apiServerUrl": "https://k8s.example", "token": format!("tok-{}", Uuid::new_v4().simple())})
+        }),
         inputs: json!({}),
         trigger: None,
         timeout_in_ms: 10_000,
@@ -55,7 +57,8 @@ async fn run_steps_with_the_process_environment() -> TestResult {
     assert!(bash.success, "{bash:?}");
     println!("bash-output:{}", bash.output.replace('\n', "|"));
 
-    // kubectl is handed the same environment: a stand-in prints it.
+    // kubectl runs with none of it (Node's closed list), and does not fail
+    // for it: a stand-in prints what it was handed.
     let dir = tempfile::tempdir()?;
     let kubectl = dir.path().join("kubectl");
     std::fs::write(
@@ -104,7 +107,11 @@ async fn steps_run_when_the_runner_environment_is_not_utf8() -> TestResult {
         "{stdout}"
     );
     assert!(
-        stdout.contains("kubectl-output:[stdout]\nvalue=fo\u{FFFD}o"),
+        stdout.contains("kubectl-output:[stdout]\nvalue="),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("kubectl-output:[stdout]\nvalue=fo"),
         "{stdout}"
     );
     Ok(())

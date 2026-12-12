@@ -57,6 +57,7 @@ fn a_write_without_a_namespace_lands_in_the_pods_own() -> TestResult {
         &argv(&["scale", "deployment/web", "--replicas=2"]),
         RunnerJobOrigin::AiRemediation,
         &posture,
+        false,
     ));
     assert!(reason.contains("oneuptime-agent"), "{reason}");
     // Naming another namespace is fine.
@@ -65,6 +66,7 @@ fn a_write_without_a_namespace_lands_in_the_pods_own() -> TestResult {
             &argv(&["scale", "deployment/web", "--replicas=2", "-n", "shop"]),
             RunnerJobOrigin::AiRemediation,
             &posture,
+            false,
         ),
         Ok(KubectlCommandTier::Write)
     );
@@ -79,6 +81,7 @@ fn a_write_without_a_namespace_lands_in_the_pods_own() -> TestResult {
         ]),
         RunnerJobOrigin::AiRemediation,
         &posture,
+        false,
     ));
     assert!(reason.contains("oneuptime-agent"), "{reason}");
     Ok(())
@@ -91,6 +94,7 @@ fn a_write_whose_namespace_cannot_be_told_is_refused() -> TestResult {
         &argv(&["scale", "deployment/web", "--replicas=2"]),
         RunnerJobOrigin::AiRemediation,
         &in_cluster(None, &[]),
+        false,
     ));
     assert!(reason.contains("names no namespace"), "{reason}");
     // `-n` as the last token names none either.
@@ -98,6 +102,7 @@ fn a_write_whose_namespace_cannot_be_told_is_refused() -> TestResult {
         &argv(&["scale", "deployment/web", "--replicas=2", "-n"]),
         RunnerJobOrigin::AiRemediation,
         &in_cluster(Some("oneuptime-agent"), &[]),
+        false,
     ));
     assert!(reason.contains("names no namespace"), "{reason}");
     // Nor does a blank one.
@@ -105,6 +110,7 @@ fn a_write_whose_namespace_cannot_be_told_is_refused() -> TestResult {
         &argv(&["scale", "deployment/web", "--replicas=2", "--namespace="]),
         RunnerJobOrigin::AiRemediation,
         &in_cluster(Some("oneuptime-agent"), &[]),
+        false,
     ));
     assert!(reason.contains("names no namespace"), "{reason}");
     Ok(())
@@ -118,6 +124,7 @@ fn write_namespaces_bound_where_a_write_may_land() -> TestResult {
             &argv(&["rollout", "restart", "deployment/web", "-n", "Payments"]),
             RunnerJobOrigin::AiRemediation,
             &posture,
+            false,
         ),
         Ok(KubectlCommandTier::Write)
     );
@@ -125,6 +132,7 @@ fn write_namespaces_bound_where_a_write_may_land() -> TestResult {
         &argv(&["rollout", "restart", "deployment/web", "-n", "default"]),
         RunnerJobOrigin::AiRemediation,
         &posture,
+        false,
     ));
     assert!(reason.contains("default"), "{reason}");
     Ok(())
@@ -236,6 +244,7 @@ fn a_namespace_set_twice_is_refused() -> TestResult {
         ]),
         RunnerJobOrigin::AiRemediation,
         &posture,
+        false,
     ));
     assert_eq!(
         reason,
@@ -245,6 +254,7 @@ fn a_namespace_set_twice_is_refused() -> TestResult {
         &argv(&["get", "pods", "-nshop", "--namespace=kube-system"]),
         RunnerJobOrigin::AiInvestigation,
         &posture,
+        false,
     ));
     assert!(
         reason.starts_with("the namespace is set more than once"),
@@ -256,6 +266,7 @@ fn a_namespace_set_twice_is_refused() -> TestResult {
             &argv(&["get", "pods", "-n", "shop", "--", "-n", "x"]),
             RunnerJobOrigin::AiInvestigation,
             &posture,
+            false,
         ),
         Ok(KubectlCommandTier::Read)
     );

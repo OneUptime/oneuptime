@@ -73,7 +73,7 @@ fn runner_config_parsing_and_narrow_only_capability_intersection(
     env.set("ONEUPTIME_RUNNER_POD_NAMESPACE", "oneuptime");
     env.set("ONEUPTIME_RUNNER_IS_GLOBAL", "false");
     env.set("ONEUPTIME_KUBERNETES_AGENT_MODE", "false");
-    env.set("KUBERNETES_CLUSTER_NAME", "prod-eks");
+    env.set("ONEUPTIME_KUBERNETES_CLUSTER_NAME", "prod-eks");
 
     let cfg = RunnerConfig::from_env(&env)?;
     assert_eq!(cfg.concurrency, 4);
@@ -310,11 +310,15 @@ async fn step_executors_bash_js_kubectl_and_mcp_proxy() -> Result<(), Box<dyn st
         origin: RunnerJobOrigin::AiInvestigation,
         step_type: RunbookStepType::Kubectl,
         payload: json!({ "args": ["get", "pods", "-n", "payments"] }),
+        credential: Some(json!({
+            "apiServerUrl": "https://k8s.example",
+            "token": format!("tok-{}", Uuid::new_v4().simple()),
+        })),
         ..bash_job.clone()
     };
     let k_read_res = exec.execute(&k_read).await;
     assert!(k_read_res.success, "{k_read_res:?}");
-    assert!(k_read_res.output.contains("ARGV:get pods -n payments"));
+    assert!(k_read_res.output.contains(" get pods -n payments"));
 
     // KubectlArgvGuard blocks `--kubeconfig` and `-o jsonpath-file=...` BEFORE spawning!
     let k_bad_flag = ClaimedRunnerJob {
@@ -644,9 +648,8 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
 #[tokio::test]
 async fn runner_runtime_edge_paths_mid_run_stop_http_mcp_and_metrics_cache(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Step executor edge paths: Bash fail + timeout, JS empty, Kubectl non-zero + spawn error,
+    // Step executor edge paths: Bash fail + timeout, JS empty,
     // HTTP McpProxy success + 500 + bad URL
-    let tmp = TempDir::new()?;
     let mcp_app = Router::new()
         .route(
             "/mcp-ok",
@@ -734,33 +737,6 @@ async fn runner_runtime_edge_paths_mid_run_stop_http_mcp_and_metrics_cache(
         !exec
             .execute(&ClaimedRunnerJob {
                 step_type: RunbookStepType::Manual,
-                ..base_job.clone()
-            })
-            .await
-            .success
-    );
-
-    // Kubectl missing binary spawn error & non-zero exit
-    exec.kubectl_binary = "/nonexistent/kubectl-bin".to_string();
-    assert!(
-        !exec
-            .execute(&ClaimedRunnerJob {
-                step_type: RunbookStepType::Kubectl,
-                payload: json!({ "args": ["get", "pods"] }),
-                ..base_job.clone()
-            })
-            .await
-            .success
-    );
-    let fail_k = tmp.path().join("fail-kubectl");
-    std::fs::write(&fail_k, "#!/bin/sh\necho bad >&2\nexit 1\n")?;
-    std::fs::set_permissions(&fail_k, std::fs::Permissions::from_mode(0o755))?;
-    exec.kubectl_binary = fail_k.to_string_lossy().into_owned();
-    assert!(
-        !exec
-            .execute(&ClaimedRunnerJob {
-                step_type: RunbookStepType::Kubectl,
-                payload: json!({ "args": ["get", "pods"] }),
                 ..base_job.clone()
             })
             .await

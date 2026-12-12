@@ -6,6 +6,7 @@
 pub mod code_agent;
 pub mod engine;
 pub mod governance;
+pub mod kubectl_step;
 pub mod runner_runtime;
 pub mod server_api;
 pub mod ssh_step;
@@ -46,6 +47,10 @@ pub use governance::{
     MAX_AI_INVESTIGATION_KUBECTL_PER_HOUR, MAX_AI_INVESTIGATION_RESOURCE_COMMAND_PER_HOUR,
     MAX_AI_REMEDIATION_PER_HOUR, MAX_AI_REMEDIATION_RESOURCE_COMMAND_PER_HOUR,
     REDACTED_SECRET_TEXT, RUNBOOK_INPUTS_MAX_BYTES, RUNBOOK_INPUTS_MAX_DEPTH,
+};
+pub use kubectl_step::{
+    build_in_cluster_kubeconfig, build_kubeconfig, format_in_cluster_server_url,
+    format_request_timeout, kubectl_request_timeout_ms, SERVICE_ACCOUNT_DIR,
 };
 pub use runner_runtime::{
     build_metrics_router, is_retryable_ingest_status, resolve_effective_capabilities,

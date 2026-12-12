@@ -12,8 +12,6 @@ use base64::Engine as _;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fmt;
-use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::process::Command;
@@ -239,11 +237,9 @@ impl SshFiles {
         let dir = PrivateDir::create_in(parent, "oneuptime-ssh-")?;
         let identity = match &sign_in.private_key {
             Some(key) => {
-                let path = dir.path().join("id");
                 // OpenSSH reads a key that ends with a line break, and no carriage returns.
                 let key = key.replace("\r\n", "\n");
-                write_private_file(&path, &format!("{}\n", key.trim_end()), 0o600)?;
-                Some(path)
+                Some(dir.write_file("id", &format!("{}\n", key.trim_end()), 0o600)?)
             }
             None => None,
         };
@@ -261,8 +257,7 @@ impl SshFiles {
             ("password", &sign_in.password, "*\"password: \""),
         ] {
             if let Some(secret) = secret {
-                let path = dir.path().join(name);
-                write_private_file(&path, secret, 0o600)?;
+                let path = dir.write_file(name, secret, 0o600)?;
                 let file = shell_quote(&path.to_string_lossy());
                 branches.push_str(&format!("{pattern}) exec cat -- {file} ;;\n"));
             }
@@ -270,10 +265,8 @@ impl SshFiles {
         let askpass = if branches.is_empty() {
             None
         } else {
-            let path = dir.path().join("askpass");
             let script = format!("#!/bin/sh\ncase \"$1\" in\n{branches}esac\nexit 1\n");
-            write_private_file(&path, &script, 0o700)?;
-            Some(path)
+            Some(dir.write_file("askpass", &script, 0o700)?)
         };
         Ok(Self {
             dir,
@@ -520,16 +513,6 @@ fn sign_in_failure(log: &str, sign_in: &SshSignIn) -> String {
         Some(reason) => reason.to_string(),
         None => "ssh did not sign in to the machine, and did not say why.".to_string(),
     }
-}
-
-/// Writes `text` to a new file only its owner may use, with `mode`.
-fn write_private_file(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(path)?
-        .write_all(text.as_bytes())
 }
 
 /// The key a known-hosts file of one step's own holds: the one the machine

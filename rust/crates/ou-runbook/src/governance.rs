@@ -1040,11 +1040,16 @@ pub enum KubectlCommandTier {
     NodeOperation,
 }
 
-/// Evaluates kubectl argv against `KubectlArgvGuard`, origin rules, and `KubectlPosture`.
+/// Evaluates kubectl argv against `KubectlArgvGuard`, origin rules, and
+/// `KubectlPosture`. `uses_credential`: the command reaches its cluster
+/// through the job's credential, whose kubeconfig names no namespace, so a
+/// write without `-n` lands in "default"; otherwise it runs with the pod's
+/// own ServiceAccount, and lands in the pod's own namespace.
 pub fn evaluate_kubectl_argv(
     args: &[String],
     origin: RunnerJobOrigin,
     posture: &KubectlPosture,
+    uses_credential: bool,
 ) -> Result<KubectlCommandTier, GovernanceError> {
     if let Some(reason) = KubectlArgvGuard::get_refusal_reason(args) {
         return Err(GovernanceError::KubectlRefused(reason));
@@ -1114,10 +1119,15 @@ pub fn evaluate_kubectl_argv(
                 .as_deref()
                 .map(normalize_kubectl_namespace)
                 .unwrap_or_default();
+            let default_ns = if uses_credential {
+                "default".to_string()
+            } else {
+                own_ns.clone()
+            };
             // `-n` as the last token, or a blank one, names none either.
             let target_ns = namespaces
                 .first()
-                .map_or_else(|| own_ns.clone(), |ns| normalize_kubectl_namespace(ns));
+                .map_or(default_ns, |ns| normalize_kubectl_namespace(ns));
             if target_ns.is_empty() {
                 return Err(GovernanceError::KubectlRefused(
                     "the command names no namespace and this Runner cannot tell which one it would change; name the namespace with -n <namespace>".to_string(),
