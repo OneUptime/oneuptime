@@ -1273,17 +1273,43 @@ async fn handle_server_test_send(
 // Workspace Handlers: Slack & Microsoft Teams / Bot Framework
 // ============================================================================
 
+/// Why a request to a Slack webhook is refused, as Node's `SlackAuthorization`
+/// refuses one (`400`): while no signing secret is set every request is, signed or
+/// not, and otherwise one whose signature or timestamp does not verify.
+fn slack_request_refusal(
+    state: &NotificationRouterState,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Option<Response> {
+    let Some(secret) = state
+        .slack_signing_secret
+        .as_deref()
+        .filter(|secret| !secret.is_empty())
+    else {
+        return Some(json_error(
+            StatusCode::BAD_REQUEST,
+            "slack signing secret not configured",
+        ));
+    };
+    let ts = header_str(headers, "x-slack-request-timestamp").unwrap_or("");
+    let sig = header_str(headers, "x-slack-signature").unwrap_or("");
+    if verify_slack_signature(secret, body, ts, sig, Utc::now().timestamp(), 300) {
+        None
+    } else {
+        Some(json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid slack signature",
+        ))
+    }
+}
+
 async fn handle_slack_events(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Some(secret) = state.slack_signing_secret.as_deref() {
-        let ts = header_str(&headers, "x-slack-request-timestamp").unwrap_or("");
-        let sig = header_str(&headers, "x-slack-signature").unwrap_or("");
-        if !verify_slack_signature(secret, &body, ts, sig, Utc::now().timestamp(), 300) {
-            return json_error(StatusCode::UNAUTHORIZED, "invalid slack signature");
-        }
+    if let Some(refusal) = slack_request_refusal(&state, &headers, &body) {
+        return refusal;
     }
     let parsed: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
@@ -1304,12 +1330,8 @@ async fn handle_slack_actions(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Some(secret) = state.slack_signing_secret.as_deref() {
-        let ts = header_str(&headers, "x-slack-request-timestamp").unwrap_or("");
-        let sig = header_str(&headers, "x-slack-signature").unwrap_or("");
-        if !verify_slack_signature(secret, &body, ts, sig, Utc::now().timestamp(), 300) {
-            return json_error(StatusCode::UNAUTHORIZED, "invalid slack signature");
-        }
+    if let Some(refusal) = slack_request_refusal(&state, &headers, &body) {
+        return refusal;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
