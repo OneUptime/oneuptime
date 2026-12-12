@@ -3895,3 +3895,61 @@ async fn video_calls_are_read_as_the_caller_reads_them() -> TestResult {
     );
     Ok(())
 }
+
+/// The related-record privacy filters (`applyIncidentRelatedRecordPrivacyFilter` and the
+/// alert's and episode's) keep a part to those whose parent is a live record the caller may
+/// see: a note or call whose parent is gone is not found, but by a caller who sees every
+/// private record (a Project Owner or Admin).
+#[tokio::test]
+async fn parts_of_a_record_that_is_gone_are_not_found() -> TestResult {
+    let w = World::new().await?;
+    w.store.upsert_file(file(FILE_1, PROJ)).await?;
+    let gone = "d9999999-9999-4999-8999-999999999999";
+    let member = w.sign_in(MEMBER, &["IncidentMember", "AlertMember"])?;
+    let owner = w.owner()?;
+
+    for (base, kind) in [
+        ("incident-public-note", NoteKind::IncidentPublicNote),
+        ("incident-internal-note", NoteKind::IncidentInternalNote),
+        (
+            "incident-episode-public-note",
+            NoteKind::IncidentEpisodePublicNote,
+        ),
+        ("alert-internal-note", NoteKind::AlertInternalNote),
+    ] {
+        let mut orphan = note(NOTE_1, kind, gone);
+        orphan.attachment_ids = vec![FILE_1.to_string()];
+        w.store.upsert_note(orphan).await?;
+        let uri = format!("/{base}/attachment/{PROJ}/{NOTE_1}/{FILE_1}");
+        let answer = w.get(&uri, &member).await?;
+        assert_refused(&answer, StatusCode::NOT_FOUND, "Attachment not found");
+        let (status, _, bytes) = w.send(Method::GET, &uri, &owner, None).await?;
+        assert_eq!(
+            (status, bytes.as_slice()),
+            (StatusCode::OK, b"%PDF-1.7 timeline".as_slice()),
+            "{base}"
+        );
+    }
+
+    w.store
+        .upsert_video_call(suggesting_call(CALL_1, gone))
+        .await?;
+    let uri = format!("/incident-video-call/{CALL_1}/root-cause-suggestion");
+    assert_refused(
+        &w.post(&uri, &member, json!({ "decision": "Dismissed" }))
+            .await?,
+        StatusCode::NOT_FOUND,
+        "Video call not found.",
+    );
+    let answer = w
+        .post(&uri, &owner, json!({ "decision": "Dismissed" }))
+        .await?;
+    assert_eq!(
+        answer,
+        (
+            StatusCode::OK,
+            json!({ "rootCauseSuggestionStatus": "Dismissed" })
+        )
+    );
+    Ok(())
+}

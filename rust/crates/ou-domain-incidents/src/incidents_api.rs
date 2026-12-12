@@ -12,7 +12,7 @@ use crate::state::{
     assert_authenticated_project_principal, assert_authenticated_user, assert_credential_can_write,
     assert_credentials_present, assert_tenant_scoped, authenticate_http, holds_any_permission,
     json_no_cache, parse_uuid, AiActivityLogEntry, CallSummaryStatus, DomainError, EpisodeKind,
-    EpisodeMemberRecord, IncidentsDomainState, NoteKind, PostmortemActionItemRecord,
+    EpisodeMemberRecord, IncidentsDomainState, NoteKind, PostmortemActionItemRecord, PrivacyScope,
     ProviderTranscriptResult, RootCauseSuggestionStatus, StateTimelineRecordKind,
 };
 use crate::state_timeline::can_access_related_record;
@@ -343,6 +343,23 @@ fn is_uuid_text(text: &str) -> bool {
             8 | 13 | 18 | 23 => c == '-',
             _ => c.is_ascii_hexdigit(),
         })
+}
+
+/// Whether the caller sees a part of `parent` (an incident's, an alert's or an episode's),
+/// as the related-record privacy filters read it: its rows are kept to those whose parent is a
+/// live record the caller may see, so one whose parent is gone (`None`) is seen only by a
+/// caller who sees every private record.
+fn reaches_child_of(
+    parent: Option<&PrivacyScope>,
+    project_id: &str,
+    props: &InteractionProps,
+    teams: &[String],
+) -> bool {
+    let gone = PrivacyScope {
+        is_private: true,
+        ..PrivacyScope::default()
+    };
+    can_access_related_record(parent.unwrap_or(&gone), project_id, props, teams)
 }
 
 /// `IncidentPostmortemActionItemAPI.readId`: an ID from the body, text that is an ID with
@@ -1827,14 +1844,21 @@ async fn generate_alert_note_from_ai(
 // Note Attachments & PublicNoteApprovalRoutes
 // ============================================================================
 
+/// The record a note is part of, which the note's service reads it through.
+#[derive(Debug, Clone, Copy)]
+enum NoteParent {
+    Incident,
+    Alert,
+    IncidentEpisode,
+}
+
 async fn get_note_attachment_common(
     state: Arc<IncidentsDomainState>,
     headers: HeaderMap,
-    project_id_raw: String,
-    note_id_raw: String,
-    file_id_raw: String,
+    (project_id_raw, note_id_raw, file_id_raw): (String, String, String),
     note_kind: NoteKind,
     note_read: &TableAccess,
+    parent_kind: NoteParent,
 ) -> Result<Response, DomainError> {
     let project_id = parse_uuid(&project_id_raw, "Attachment not found")
         .map_err(|_| DomainError::NotFound("Attachment not found".to_string()))?;
@@ -1865,24 +1889,30 @@ async fn get_note_attachment_common(
         .filter(|n| n.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Attachment not found".to_string()))?;
 
-    // Enforce parent incident / alert privacy filter.
+    // The note is read as its service reads it (`applyIncidentRelatedRecordPrivacyFilter`,
+    // `applyAlertRelatedRecordPrivacyFilter`, `applyIncidentEpisodeRelatedRecordPrivacyFilter`):
+    // a note of a parent the caller may not see, or of one that is gone, is not found. An
+    // episode keeps no privacy here, so one that exists is read as a public record.
     let teams = caller_teams(&state, &props, &project_id).await;
-    match note_kind {
-        NoteKind::IncidentPublicNote | NoteKind::IncidentInternalNote => {
-            if let Some(inc) = state.incidents_store.get_incident(&note.parent_id).await? {
-                if !can_access_related_record(&inc.privacy, &project_id, &props, &teams) {
-                    return Err(DomainError::NotFound("Attachment not found".to_string()));
-                }
-            }
-        }
-        NoteKind::AlertInternalNote => {
-            if let Some(alert) = state.incidents_store.get_alert(&note.parent_id).await? {
-                if !can_access_related_record(&alert.privacy, &project_id, &props, &teams) {
-                    return Err(DomainError::NotFound("Attachment not found".to_string()));
-                }
-            }
-        }
-        NoteKind::IncidentEpisodePublicNote | NoteKind::ScheduledMaintenancePublicNote => {}
+    let parent = match parent_kind {
+        NoteParent::Incident => state
+            .incidents_store
+            .get_incident(&note.parent_id)
+            .await?
+            .map(|inc| inc.privacy),
+        NoteParent::Alert => state
+            .incidents_store
+            .get_alert(&note.parent_id)
+            .await?
+            .map(|alert| alert.privacy),
+        NoteParent::IncidentEpisode => state
+            .incidents_store
+            .get_episode(EpisodeKind::Incident, &note.parent_id)
+            .await?
+            .map(|_| PrivacyScope::default()),
+    };
+    if !reaches_child_of(parent.as_ref(), &project_id, &props, &teams) {
+        return Err(DomainError::NotFound("Attachment not found".to_string()));
     }
 
     let file = find_project_attachment(
@@ -1903,11 +1933,10 @@ async fn get_incident_public_note_attachment(
     get_note_attachment_common(
         state,
         headers,
-        p,
-        n,
-        f,
+        (p, n, f),
         NoteKind::IncidentPublicNote,
         &INCIDENT_PUBLIC_NOTE_READ,
+        NoteParent::Incident,
     )
     .await
 }
@@ -1920,11 +1949,10 @@ async fn get_incident_internal_note_attachment(
     get_note_attachment_common(
         state,
         headers,
-        p,
-        n,
-        f,
+        (p, n, f),
         NoteKind::IncidentInternalNote,
         &INCIDENT_INTERNAL_NOTE_READ,
+        NoteParent::Incident,
     )
     .await
 }
@@ -1937,11 +1965,10 @@ async fn get_incident_episode_public_note_attachment(
     get_note_attachment_common(
         state,
         headers,
-        p,
-        n,
-        f,
+        (p, n, f),
         NoteKind::IncidentEpisodePublicNote,
         &INCIDENT_EPISODE_PUBLIC_NOTE_READ,
+        NoteParent::IncidentEpisode,
     )
     .await
 }
@@ -1954,11 +1981,10 @@ async fn get_alert_internal_note_attachment(
     get_note_attachment_common(
         state,
         headers,
-        p,
-        n,
-        f,
+        (p, n, f),
         NoteKind::AlertInternalNote,
         &ALERT_INTERNAL_NOTE_READ,
+        NoteParent::Alert,
     )
     .await
 }
@@ -2448,15 +2474,20 @@ async fn load_authorized_call(
         .filter(|c| c.project_id.eq_ignore_ascii_case(project_id))
         .ok_or_else(|| DomainError::NotFound("Video call not found.".to_string()))?;
 
+    // `IncidentVideoCallService` reads a call only of an incident the caller may see
+    // (`applyIncidentRelatedRecordPrivacyFilter`): one whose incident is gone is not found.
     let teams = caller_teams(state, props, project_id).await;
-    if let Some(inc) = state
+    let incident = state
         .incidents_store
         .get_incident(&call.incident_id)
-        .await?
-    {
-        if !can_access_related_record(&inc.privacy, project_id, props, &teams) {
-            return Err(DomainError::NotFound("Video call not found.".to_string()));
-        }
+        .await?;
+    if !reaches_child_of(
+        incident.map(|inc| inc.privacy).as_ref(),
+        project_id,
+        props,
+        &teams,
+    ) {
+        return Err(DomainError::NotFound("Video call not found.".to_string()));
     }
     Ok(call)
 }
