@@ -6,11 +6,13 @@
 use crate::support::*;
 use axum::http::StatusCode;
 use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, hash_backup_code};
+use ou_auth::HttpProtocol;
 use ou_base_api::UserSessionClaims;
-use ou_crypto::{generate_password_salt, hash_password, verify_password};
+use ou_crypto::{generate_password_salt, hash_password, legacy_hash_bare, verify_password};
 use ou_domain_core::users::{
     CLEAR_LOCAL_SIGN_IN_CONFIRMATION_NOT_BOOLEAN_MESSAGE,
-    MASTER_ADMIN_TWO_FACTOR_STAYS_REQUIRED_MESSAGE, SSO_MANAGED_SIGN_IN_MESSAGE,
+    MASTER_ADMIN_TWO_FACTOR_STAYS_REQUIRED_MESSAGE, SET_PASSWORD_LINK_HAS_PASSWORD_MESSAGE,
+    SSO_MANAGED_SIGN_IN_MESSAGE,
 };
 use ou_domain_core::{
     CoreDomainConfig, CoreStore, ProjectRecord, UserRecord, UserTotpAuthenticator,
@@ -505,19 +507,6 @@ async fn an_administrator_gets_a_reset_or_set_password_link_for_a_user() -> Test
         json!({ "userId": MEMBER, "email": "member@acme.test", "sent": true })
     );
 
-    let reply = fx
-        .post(&format!("/api/user/{MEMBER}/set-password-link"))
-        .by_master()
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(reply.header("cache-control"), Some("no-store"));
-    let link = reply.json["setPasswordLink"].as_str().unwrap_or_default();
-    let token = link
-        .strip_prefix("https://oneuptime.local/accounts/reset-password/")
-        .unwrap_or_default();
-    assert!(uuid::Uuid::parse_str(token).is_ok(), "{link}");
-
     for uri in [
         format!("/api/user/{NOBODY}/send-password-reset-link"),
         format!("/api/user/{NOBODY}/set-password-link"),
@@ -531,6 +520,59 @@ async fn an_administrator_gets_a_reset_or_set_password_link_for_a_user() -> Test
     Ok(())
 }
 
+/// The link a master admin copies for somebody with no password yet is on
+/// this server's own address, opens the page that sets a first password,
+/// and works for seven days; the server keeps only its token's hash (Node's
+/// `UserService.getSetPasswordLink`). An account with a password, or with
+/// no address, has none.
+#[tokio::test]
+async fn a_set_password_link_is_on_the_servers_own_address_and_kept_as_a_hash() -> TestResult {
+    let fx = Fixture::build(
+        CoreDomainConfig {
+            host: "status.acme.example:8443".to_string(),
+            http_protocol: HttpProtocol::Https,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    fx.confirm_master().await?;
+    let uri = format!("/api/user/{MEMBER}/set-password-link");
+    let reply = fx.post(&uri).by_master().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.header("cache-control"), Some("no-store"));
+    let link = reply.json["link"].as_str().ok_or("no link")?;
+    let token = link
+        .strip_prefix("https://status.acme.example:8443/accounts/set-password/")
+        .ok_or(link.to_string())?;
+    uuid::Uuid::parse_str(token)?;
+    assert_eq!(reply.json["email"], "member@acme.test");
+    let saved = user(&fx, MEMBER).await?;
+    assert_eq!(
+        saved.reset_password_token_hash,
+        Some(legacy_hash_bare(token, &fx.state.config.encryption_secret))
+    );
+    let week = 7 * 24 * 60 * 60 * 1000;
+    assert_eq!(
+        saved.reset_password_expires_at_ms,
+        Some(START_MS as i64 + week)
+    );
+
+    let mut with_password = saved;
+    with_password.password_hash = Some("a-hash".to_string());
+    fx.store.insert_user(with_password);
+    fx.post(&uri).by_master().send().await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        SET_PASSWORD_LINK_HAS_PASSWORD_MESSAGE,
+    );
+    fx.store
+        .insert_user(UserRecord::new(MEMBER, " ", "Milo Member"));
+    fx.post(&uri).by_master().send().await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "This user has no email address, so a password link cannot be made for them.",
+    );
+    Ok(())
+}
+
 /// A master admin's change to how somebody signs in waits until their own
 /// session confirmed it's them (Node's
 /// `MasterAdminAuthorization.assertSessionConfirmed`): setting a password,
@@ -541,8 +583,8 @@ async fn an_administrator_gets_a_reset_or_set_password_link_for_a_user() -> Test
 async fn a_master_admins_change_to_a_sign_in_waits_until_they_confirm_its_them() -> TestResult {
     let fx = Fixture::new()?;
     let changes = [
-        ("set-password", json!({ "password": PASSWORD })),
         ("set-password-link", json!({})),
+        ("set-password", json!({ "password": PASSWORD })),
         (
             "set-two-factor-auth-required",
             json!({ "isRequired": false }),
@@ -971,9 +1013,10 @@ async fn a_passkey_registers_only_against_the_challenge_issued_for_it() -> TestR
         .send()
         .await?;
     options.assert_ok();
+    // Made for this server's own address.
     assert_eq!(
         options.json["rp"],
-        json!({ "name": "OneUptime", "id": "oneuptime.local" })
+        json!({ "name": "OneUptime", "id": "localhost" })
     );
     assert_eq!(
         options.json["user"],

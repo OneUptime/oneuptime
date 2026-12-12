@@ -744,7 +744,7 @@ fn key_failure(err: AuthError) -> DomainError {
 
 /// The WebAuthn relying party the server is: `HOST` without its port, and
 /// the origin with it. A host that is no host is the server's fault.
-fn relying_party(state: &CoreDomainState) -> Result<RelyingPartyConfig, DomainError> {
+pub(crate) fn relying_party(state: &CoreDomainState) -> Result<RelyingPartyConfig, DomainError> {
     RelyingPartyConfig::from_host(state.config.http_protocol, &state.config.host)
         .map_err(misconfigured)
 }

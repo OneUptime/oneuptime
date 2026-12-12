@@ -1330,7 +1330,7 @@ async fn an_invitation_link_is_a_master_administrators_to_hand_out() -> TestResu
         json!({
             "teamMemberId": PENDING_MEMBERSHIP,
             "invitationLink": format!(
-                "https://oneuptime.local/accounts/register?invitationToken=invite-{PENDING_MEMBERSHIP}"
+                "http://localhost/accounts/register?invitationToken=invite-{PENDING_MEMBERSHIP}"
             ),
         })
     );

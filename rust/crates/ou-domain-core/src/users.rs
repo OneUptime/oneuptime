@@ -27,7 +27,7 @@ use ou_auth::crypto_tokens::{
     generate_backup_codes, verify_totp_code, MasterAdminTwoFactorRequirement,
     TwoFactorRequirementAccount,
 };
-use ou_crypto::{generate_password_salt, hash_password, timing_safe_equal};
+use ou_crypto::{generate_password_salt, hash_password, legacy_hash_bare, timing_safe_equal};
 use rand::Rng;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -72,6 +72,14 @@ pub const TWO_FACTOR_AUTH_NOT_FOUND_MESSAGE: &str = "Two factor auth not found";
 
 /// The code is not one the authenticator app shows now.
 pub const INVALID_TOTP_CODE_MESSAGE: &str = "Invalid code";
+
+/// How long a set-password link works, in days (Node's
+/// `SET_PASSWORD_LINK_EXPIRY_DAYS`).
+pub const SET_PASSWORD_LINK_EXPIRY_DAYS: i64 = 7;
+
+/// An account with a password has no set-password link to copy (Node's
+/// `SET_PASSWORD_LINK_HAS_PASSWORD_MESSAGE`).
+pub const SET_PASSWORD_LINK_HAS_PASSWORD_MESSAGE: &str = "This user already has a password, so there is no set-password link to copy. Send them a password reset link from their Authentication page instead.";
 
 /// A master admin may not stop requiring two-factor authentication of a
 /// master admin the server requires it of (Node's
@@ -942,15 +950,58 @@ async fn admin_set_password_link(
     assert_master_admin(&props)?;
     // The link signs its holder in to the account: theirs to confirm.
     reauthentication::assert_session_confirmed(&state, &props).await?;
-    let user = require_user(&state, &target_uid).await?;
-    let token = generate_random_secret_uuid();
+    let mut user = require_user(&state, &target_uid).await?;
+    if user
+        .password_hash
+        .as_deref()
+        .is_some_and(|hash| !hash.is_empty())
+    {
+        return Err(DomainError::BadData(
+            SET_PASSWORD_LINK_HAS_PASSWORD_MESSAGE.to_string(),
+        ));
+    }
+    if user.email.trim().is_empty() {
+        return Err(DomainError::BadData(
+            "This user has no email address, so a password link cannot be made for them."
+                .to_string(),
+        ));
+    }
+    let link = mint_password_link(&state, &mut user, PasswordLink::SetFirstPassword);
+    state.store.upsert_user(user.clone()).await?;
     Ok(no_store_json(
         StatusCode::OK,
-        json!({
-            "userId": user.id,
-            "setPasswordLink": format!("https://oneuptime.local/accounts/reset-password/{token}"),
-        }),
+        json!({ "link": link, "email": user.email }),
     ))
+}
+
+/// What a password link lets its holder do.
+#[derive(Debug, Clone, Copy)]
+enum PasswordLink {
+    /// Set the first password of an account with none (`/set-password`).
+    SetFirstPassword,
+}
+
+/// Mints the link a password link carries (Node's
+/// `UserService.mintPasswordLink`): a fresh random token, of which `user`
+/// keeps only the hash and when it stops working, on this server's own
+/// address - its configured protocol and host.
+fn mint_password_link(
+    state: &CoreDomainState,
+    user: &mut UserRecord,
+    kind: PasswordLink,
+) -> String {
+    let token = generate_random_secret_uuid();
+    let (route, days) = match kind {
+        PasswordLink::SetFirstPassword => ("set-password", SET_PASSWORD_LINK_EXPIRY_DAYS),
+    };
+    user.reset_password_token_hash =
+        Some(legacy_hash_bare(&token, &state.config.encryption_secret));
+    user.reset_password_expires_at_ms = Some(state.now_ms() + days * 24 * 60 * 60 * 1000);
+    format!(
+        "{}{}/accounts/{route}/{token}",
+        state.config.http_protocol.as_prefix(),
+        state.config.host
+    )
 }
 
 async fn admin_set_two_factor_auth_required(
@@ -1199,12 +1250,14 @@ async fn webauthn_generate_registration_options(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let uid = assert_authenticated_user(&props)?;
     let mut user = require_user(&state, &uid).await?;
+    // The key is made for this server's own address.
+    let relying_party = reauthentication::relying_party(&state)?;
     let challenge = generate_random_secret_uuid();
     user.pending_webauthn_challenge = Some(challenge.clone());
     state.store.upsert_user(user.clone()).await?;
     Ok(Json(json!({
         "challenge": challenge,
-        "rp": { "name": "OneUptime", "id": "oneuptime.local" },
+        "rp": { "name": relying_party.rp_name, "id": relying_party.rp_id },
         "user": { "id": user.id, "name": user.email, "displayName": user.name },
     })))
 }

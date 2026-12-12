@@ -1166,8 +1166,11 @@ async fn invitation_link(
             "This invitation has already been accepted.".to_string(),
         ));
     }
+    // On this server's own address: its configured protocol and host.
     let link = format!(
-        "https://oneuptime.local/accounts/register?invitationToken={}",
+        "{}{}/accounts/register?invitationToken={}",
+        state.config.http_protocol.as_prefix(),
+        state.config.host,
         member.invitation_token
     );
     Ok(no_store_json(

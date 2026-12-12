@@ -449,6 +449,12 @@ pub struct UserRecord {
     pub webauthn_credentials: Vec<UserWebAuthnCredential>,
     /// Pending WebAuthn registration challenge.
     pub pending_webauthn_challenge: Option<String>,
+    /// The hash of the token a password link carries (`resetPasswordToken`,
+    /// `HashedString.hashValue` of it under the encryption secret): never
+    /// the token itself.
+    pub reset_password_token_hash: Option<String>,
+    /// When that link stops working (`resetPasswordExpires`), epoch ms.
+    pub reset_password_expires_at_ms: Option<i64>,
     /// Profile picture raw bytes.
     pub profile_picture_bytes: Option<Vec<u8>>,
     /// Profile picture MIME type.
@@ -480,6 +486,8 @@ impl UserRecord {
             backup_codes_generated_at_ms: None,
             webauthn_credentials: Vec::new(),
             pending_webauthn_challenge: None,
+            reset_password_token_hash: None,
+            reset_password_expires_at_ms: None,
             profile_picture_bytes: None,
             profile_picture_mime: None,
             reduce_routine_emails: false,
