@@ -11,8 +11,9 @@ use ou_base_api::{
 };
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::escalation::{
-    ExecutionLogRecord, OnCallDutyPolicyStatus, StartExecutionRequest, TriggeredRecordKind,
-    UserNotificationExecutionStatus, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
+    ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnOutcome, PassOnOutcomeKind, PassOnRefusal,
+    StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
+    UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
 use ou_domain_incidents::schedule_math::{
     LayerConfig, RestrictionTimes, RotationInterval, RotationUnit, ScheduleLayersSaveUtil,
@@ -432,6 +433,16 @@ impl World {
             .into_iter()
             .filter(|m| m.execution_log_id == run_id && m.user_id == user_id)
             .collect())
+    }
+
+    /// Passes on `who`'s pages about INCIDENT.
+    async fn pass_on(&self, who: Who, body: Value) -> Answer {
+        self.post(
+            &format!("/on-call-page/pass-on/incident/{INCIDENT}"),
+            who,
+            body,
+        )
+        .await
     }
 
     /// Sends a test page to `user_id` as ADMIN, and answers its run and its one message.
@@ -980,5 +991,503 @@ async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
     let third = w.start("99999999-9999-4999-8999-999999999992").await?;
     let pages = w.pages(&third.id).await?;
     assert_eq!(serde_json::to_value(pages[0].status)?, "Error");
+    Ok(())
+}
+
+// ============================================================================
+// Passing a page on, and acknowledging it (OnCallPagePassOn.ts, OnCallPagePassOnAPI.ts)
+// ============================================================================
+
+const NOT_PAGED_SENTENCE: &str = "You are not being paged about this right now.";
+
+#[tokio::test]
+async fn a_page_is_passed_on_and_acknowledged_only_by_whom_it_pages() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    let run = w.start(INCIDENT).await?;
+
+    // Somebody the run never paged has nothing to pass on, and acknowledges nothing.
+    let (status, body) = w
+        .get(
+            &format!("/on-call-page/pass-on/incident/{INCIDENT}"),
+            Who::Responder,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "pages": [] }));
+    let (status, body) = w.pass_on(Who::Responder, json!({})).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "answers": [{ "passedOn": false, "refusal": "NotPaged", "sentence": NOT_PAGED_SENTENCE }] })
+    );
+    let (status, body) = w
+        .post(
+            &format!("/on-call-page/acknowledge/incident/{INCIDENT}"),
+            Who::Responder,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "acknowledged": 0 }));
+    let unchanged = w.run(&run.id).await?;
+    assert_eq!(unchanged.status, OnCallDutyPolicyStatus::Executing);
+    assert_eq!(
+        unchanged.last_executed_escalation_rule_id.as_deref(),
+        Some(RULE_1)
+    );
+    assert!(unchanged.acknowledged_at.is_none());
+    assert!(unchanged.passed_on_user_ids.is_empty());
+    assert_eq!(w.dispatcher.sent().len(), 1);
+
+    // MEMBER is paged: they see what passing on would do, then pass it on.
+    let (status, body) = w
+        .get(
+            &format!("/on-call-page/pass-on/incident/{INCIDENT}"),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "pages": [{
+            "executionLogId": run.id,
+            "preview": {
+                "outcome": "NextRulePaged",
+                "isPreview": true,
+                "levelChoices": [{ "escalationRuleId": RULE_2, "order": 2, "name": "Level 2" }],
+            },
+        }] })
+    );
+    let (status, body) = w.pass_on(Who::Member, json!({})).await?;
+    assert_eq!(status, StatusCode::OK);
+    let answer = &body["answers"][0];
+    assert_eq!(body["answers"].as_array().map(Vec::len), Some(1));
+    assert_eq!(answer["passedOn"], true);
+    assert_eq!(answer["executionLogId"], run.id);
+    assert_eq!(
+        answer["result"],
+        json!({ "outcome": "NextRulePaged", "isPreview": false })
+    );
+    assert_eq!(answer["advance"]["executedRuleId"], RULE_2);
+    assert_eq!(answer["advance"]["pagedUserIds"], json!([THIRD]));
+    let member_page = w
+        .pages(&run.id)
+        .await?
+        .into_iter()
+        .find(|p| p.user_id == MEMBER)
+        .ok_or("page")?;
+    assert_eq!(
+        member_page.status,
+        UserNotificationExecutionStatus::PassedOn
+    );
+
+    // THIRD acknowledges their own page: one page, and the run is taken.
+    let (status, body) = w
+        .post(
+            &format!("/on-call-page/acknowledge/incident/{INCIDENT}"),
+            Who::Third,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "acknowledged": 1 }));
+    let taken = w.run(&run.id).await?;
+    assert_eq!(taken.status, OnCallDutyPolicyStatus::ExecutionCompleted);
+    assert_eq!(taken.acknowledged_by_user_id.as_deref(), Some(THIRD));
+    Ok(())
+}
+
+/// The answer of one page passed on: its outcome.
+fn outcome_of(answer: &Value) -> &str {
+    answer["result"]["outcome"].as_str().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn passing_on_is_refused_as_node_refuses_it() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    let run = w.start(INCIDENT).await?;
+
+    // A level that is not one passing on may page is refused before anything changes.
+    let (status, body) = w
+        .pass_on(Who::Member, json!({ "targetEscalationRuleId": RULE_1 }))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "answers": [{
+            "executionLogId": run.id,
+            "passedOn": false,
+            "refusal": "LevelNotAvailable",
+            "sentence": "The policy's levels have changed, so nothing was escalated. Escalate again to pick a level.",
+        }] })
+    );
+    assert_eq!(
+        w.pages(&run.id).await?[0].status,
+        UserNotificationExecutionStatus::Executing
+    );
+    assert!(w.run(&run.id).await?.passed_on_user_ids.is_empty());
+    assert_eq!(
+        line_statuses(&w, &run.id, MEMBER).await?,
+        ["Notification Sent"]
+    );
+
+    // Picking the next level is no pick; then the page is theirs no more.
+    let (_, body) = w
+        .pass_on(Who::Member, json!({ "targetEscalationRuleId": RULE_2 }))
+        .await?;
+    assert_eq!(outcome_of(&body["answers"][0]), "NextRulePaged");
+    assert_eq!(body["answers"][0]["advance"]["skippedRuleIds"], json!([]));
+    assert_eq!(
+        line_statuses(&w, &run.id, MEMBER).await?,
+        ["Notification Sent", "Passed On"]
+    );
+    let (_, body) = w.pass_on(Who::Member, json!({})).await?;
+    assert_eq!(body["answers"][0]["refusal"], "AlreadyPassedOn");
+    assert_eq!(
+        body["answers"][0]["sentence"],
+        "You escalated it already, so you will not be paged again for it."
+    );
+    let (_, body) = w
+        .post(
+            &format!("/on-call-page/acknowledge/incident/{INCIDENT}"),
+            Who::Third,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(body, json!({ "acknowledged": 1 }));
+    // Taken: THIRD's page answered, the run with it - asked of the run by its id.
+    let taken = w
+        .state
+        .escalation_engine
+        .pass_on_execution(&run.id, THIRD, None)
+        .await?;
+    assert_eq!(taken.refusal, Some(PassOnRefusal::RecordAcknowledged));
+    assert_eq!(
+        taken.sentence.as_deref(),
+        Some("It is already acknowledged, so there is nothing to escalate.")
+    );
+
+    // A run that is not there pages nobody; a test page is never passed on.
+    let missing = w
+        .state
+        .escalation_engine
+        .pass_on_execution("00000000-0000-4000-8000-000000000000", MEMBER, None)
+        .await?;
+    assert_eq!(
+        missing,
+        PassOnOutcome::refused(
+            Some("00000000-0000-4000-8000-000000000000"),
+            PassOnRefusal::NotPaged
+        )
+    );
+    let (test_run, _) = w.test_page_to(MEMBER).await?;
+    let test = w
+        .state
+        .escalation_engine
+        .pass_on_execution(&test_run, MEMBER, None)
+        .await?;
+    assert_eq!(test.refusal, Some(PassOnRefusal::PageOver));
+    assert_eq!(
+        test.sentence.as_deref(),
+        Some("This page is over: the on-call policy has stopped paging.")
+    );
+    assert!(w
+        .state
+        .escalation_engine
+        .pass_on_preview(&test_run, MEMBER)
+        .await?
+        .is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_page_that_could_not_go_out_is_over() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    w.dispatcher.set_user_undeliverable(MEMBER, true);
+    w.start(INCIDENT).await?;
+    let (_, body) = w.pass_on(Who::Member, json!({})).await?;
+    assert_eq!(body["answers"][0]["refusal"], "PageOver");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_run_waits_for_whoever_else_is_on_the_level() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER, THIRD]).await?;
+    w.rule(RULE_2, 2, 10, &[ADMIN]).await?;
+    let run = w.start(INCIDENT).await?;
+
+    let (_, body) = w.pass_on(Who::Member, json!({})).await?;
+    let answer = &body["answers"][0];
+    assert_eq!(answer["passedOn"], true);
+    assert_eq!(outcome_of(answer), "OthersStillPaged");
+    assert!(answer.get("advance").is_none());
+    assert_eq!(
+        w.run(&run.id)
+            .await?
+            .last_executed_escalation_rule_id
+            .as_deref(),
+        Some(RULE_1)
+    );
+    assert_eq!(w.dispatcher.sent().len(), 2);
+
+    // The last of them passing on moves the run on.
+    let (_, body) = w.pass_on(Who::Third, json!({})).await?;
+    assert_eq!(outcome_of(&body["answers"][0]), "NextRulePaged");
+    assert_eq!(
+        body["answers"][0]["advance"]["pagedUserIds"],
+        json!([ADMIN])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_page_from_a_level_the_run_moved_past_moves_nothing() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    let run = w.start(INCIDENT).await?;
+    w.clock.advance(Duration::minutes(11));
+    w.state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+
+    let (_, body) = w.pass_on(Who::Member, json!({})).await?;
+    assert_eq!(outcome_of(&body["answers"][0]), "AlreadyEscalated");
+    assert!(body["answers"][0].get("advance").is_none());
+    assert_eq!(
+        w.run(&run.id)
+            .await?
+            .last_executed_escalation_rule_id
+            .as_deref(),
+        Some(RULE_2)
+    );
+    assert_eq!(w.dispatcher.sent().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn passing_on_the_last_level_starts_the_policy_again_or_stops_it() -> TestResult {
+    // With a repeat left, the policy starts again from its first level.
+    let w = world().await?;
+    w.policy(1).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    let run = w.start(INCIDENT).await?;
+    w.clock.advance(Duration::minutes(11));
+    w.state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    let (_, body) = w
+        .get(
+            &format!("/on-call-page/pass-on/incident/{INCIDENT}"),
+            Who::Third,
+        )
+        .await?;
+    assert_eq!(
+        body["pages"][0]["preview"],
+        json!({ "outcome": "PolicyStartedAgain", "isPreview": true })
+    );
+    let (_, body) = w.pass_on(Who::Third, json!({})).await?;
+    assert_eq!(outcome_of(&body["answers"][0]), "PolicyStartedAgain");
+    let again = w.run(&run.id).await?;
+    assert_eq!(again.executed_policy_repeats, 1);
+    assert_eq!(
+        again.last_executed_escalation_rule_id.as_deref(),
+        Some(RULE_1)
+    );
+
+    // Without one, the run ends.
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let run = w.start(INCIDENT).await?;
+    let (_, body) = w
+        .get(
+            &format!("/on-call-page/pass-on/incident/{INCIDENT}"),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(
+        body["pages"][0]["preview"],
+        json!({ "outcome": "PagingStopped", "isPreview": true })
+    );
+    let (_, body) = w.pass_on(Who::Member, json!({})).await?;
+    assert_eq!(outcome_of(&body["answers"][0]), "PagingStopped");
+    assert_eq!(
+        body["answers"][0]["advance"]["status"],
+        "Execution Completed"
+    );
+    assert_eq!(
+        w.run(&run.id).await?.status,
+        OnCallDutyPolicyStatus::ExecutionCompleted
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_passing_on_came_to_is_told_from_where_the_run_is() -> TestResult {
+    // The next level paged nobody, and the run ended there.
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[]).await?;
+    let run = w.start(INCIDENT).await?;
+    let (_, body) = w.pass_on(Who::Member, json!({})).await?;
+    assert_eq!(outcome_of(&body["answers"][0]), "PagingStopped");
+    assert_eq!(
+        body["answers"][0]["advance"]["skippedRuleIds"],
+        json!([RULE_2])
+    );
+    assert_eq!(
+        w.run(&run.id).await?.status,
+        OnCallDutyPolicyStatus::ExecutionCompleted
+    );
+
+    // A run that ended while the person's page still goes out: passed on, nothing moves.
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let run = w.start(INCIDENT).await?;
+    w.clock.advance(Duration::minutes(11));
+    w.state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    assert_eq!(
+        w.run(&run.id).await?.status,
+        OnCallDutyPolicyStatus::ExecutionCompleted
+    );
+    let (_, body) = w.pass_on(Who::Member, json!({})).await?;
+    assert_eq!(body["answers"][0]["passedOn"], true);
+    assert_eq!(outcome_of(&body["answers"][0]), "PagingStopped");
+    assert!(body["answers"][0].get("advance").is_none());
+
+    // A run somebody else is moving on: told as moved past the person's level.
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    let mut run = w.start(INCIDENT).await?;
+    run.status = OnCallDutyPolicyStatus::Started;
+    w.store.upsert_execution_log(run.clone()).await?;
+    let answer = w
+        .state
+        .escalation_engine
+        .pass_on_execution(&run.id, MEMBER, None)
+        .await?;
+    assert_eq!(
+        answer.result.map(|r| r.outcome),
+        Some(PassOnOutcomeKind::AlreadyEscalated)
+    );
+    assert_eq!(answer.advance.map(|a| a.claimed), Some(false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn passing_on_answers_for_each_run_of_the_record() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    w.rule(RULE_3, 3, 10, &[ADMIN]).await?;
+    // A second policy, without RULE_3, pages MEMBER about the same incident.
+    w.store
+        .upsert_policy(OnCallPolicyRecord {
+            id: FOREIGN_POLICY.to_string(),
+            project_id: PROJ.to_string(),
+            name: "Second".to_string(),
+            repeat_policy_if_no_one_acknowledges: false,
+            repeat_policy_if_no_one_acknowledges_no_of_times: 0,
+            working_hours: None,
+            working_hours_timezone: None,
+            working_hours_holiday_calendar_id: None,
+            owner_team_ids: Vec::new(),
+        })
+        .await?;
+    w.store
+        .upsert_escalation_rule(EscalationRuleRecord {
+            id: "55555555-5555-4555-8555-555555555559".to_string(),
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: FOREIGN_POLICY.to_string(),
+            name: "Only".to_string(),
+            order: 1,
+            escalate_after_in_minutes: 10,
+            user_ids: vec![MEMBER.to_string()],
+            team_ids: Vec::new(),
+            schedule_ids: Vec::new(),
+            next_in_rotation_schedule_ids: Vec::new(),
+        })
+        .await?;
+    w.store
+        .upsert_escalation_rule(EscalationRuleRecord {
+            id: "55555555-5555-4555-8555-55555555555a".to_string(),
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: FOREIGN_POLICY.to_string(),
+            name: "After".to_string(),
+            order: 2,
+            escalate_after_in_minutes: 10,
+            user_ids: vec![VIEWER.to_string()],
+            team_ids: Vec::new(),
+            schedule_ids: Vec::new(),
+            next_in_rotation_schedule_ids: Vec::new(),
+        })
+        .await?;
+    let first = w.start(INCIDENT).await?;
+    let (second, _) = w
+        .state
+        .escalation_engine
+        .start_execution(StartExecutionRequest {
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: FOREIGN_POLICY.to_string(),
+            record_kind: TriggeredRecordKind::Incident,
+            record_id: INCIDENT.to_string(),
+            trigger_title: "Checkout is down".to_string(),
+            is_test_page: false,
+        })
+        .await?;
+
+    // A run named in the body is the only one passed on; a malformed one is refused.
+    let (status, body) = w
+        .pass_on(Who::Member, json!({ "executionLogId": "not-an-id" }))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "Invalid execution log ID.");
+
+    // RULE_3 is a level of the first run only: it is paged there, and the second run's
+    // refusal is told beside it.
+    let (_, body) = w
+        .pass_on(Who::Member, json!({ "targetEscalationRuleId": RULE_3 }))
+        .await?;
+    let answers = body["answers"].as_array().ok_or("answers")?;
+    assert_eq!(answers.len(), 2);
+    assert_eq!(answers[0]["executionLogId"], first.id);
+    assert_eq!(answers[0]["advance"]["skippedRuleIds"], json!([RULE_2]));
+    assert_eq!(answers[0]["advance"]["executedRuleId"], RULE_3);
+    assert_eq!(answers[1]["executionLogId"], second.id);
+    assert_eq!(answers[1]["refusal"], "LevelNotAvailable");
+
+    // Then the second run alone, by its id: nothing passed on elsewhere, and the refusal of
+    // the first is not told.
+    let (_, body) = w
+        .pass_on(Who::Member, json!({ "executionLogId": second.id }))
+        .await?;
+    let answers = body["answers"].as_array().ok_or("answers")?;
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0]["executionLogId"], second.id);
+    assert_eq!(outcome_of(&answers[0]), "NextRulePaged");
     Ok(())
 }

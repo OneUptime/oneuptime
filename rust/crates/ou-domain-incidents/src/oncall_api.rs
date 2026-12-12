@@ -30,8 +30,9 @@
 //! - `HolidayCalendarAPI`: `POST /holiday-calendar/:id/read-now`
 
 use crate::escalation::{
-    ExecutionLogRecord, OnCallDutyPolicyStatus, StartExecutionRequest, TriggeredRecordKind,
-    UserNotificationExecutionStatus, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
+    ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnOutcome, PassOnRefusal,
+    StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
+    UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
 use crate::schedule_math::{
     ScheduleLayersSaveUtil, ScheduleResolution, SimulationCaps, UserOverrideRecord,
@@ -50,7 +51,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::InteractionProps;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -579,131 +580,176 @@ async fn override_end_now(
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct PassOnRequest {
+    /// The level to page instead of the next. Node's body maps each run to its level
+    /// (`escalateTo`); this names one level, for the run `executionLogId` names or for each.
     #[serde(default)]
     target_escalation_rule_id: Option<String>,
     #[serde(default)]
     execution_log_id: Option<String>,
 }
 
-async fn find_active_execution_for_record(
+/// The runs about a record that may still have a page of the caller's, newest first: the
+/// record's runs still paging, and the runs of the caller's own pages still going out
+/// (`OnCallPagePassOn.getRunIdsForRecord`).
+async fn runs_paging_caller(
     state: &IncidentsDomainState,
     project_id: &str,
     record_kind: TriggeredRecordKind,
     record_id: &str,
-    explicit_exec_id: Option<&str>,
-) -> Result<ExecutionLogRecord, DomainError> {
-    if let Some(eid) = explicit_exec_id {
-        let parsed = parse_uuid(eid, "Invalid execution log ID.")?;
-        return state
-            .oncall_store
-            .get_execution_log(&parsed)
-            .await?
-            .filter(|e| {
-                e.project_id.eq_ignore_ascii_case(project_id)
-                    && e.record_kind == record_kind
-                    && e.record_id.eq_ignore_ascii_case(record_id)
-            })
-            .ok_or_else(|| {
-                DomainError::NotFound("Active on-call execution not found.".to_string())
-            });
-    }
-    let logs = state.oncall_store.list_execution_logs(project_id).await?;
-    logs.into_iter()
-        .find(|e| {
-            e.record_kind == record_kind
-                && e.record_id.eq_ignore_ascii_case(record_id)
-                && !e.status.is_terminal()
+    user_id: &str,
+) -> Result<Vec<String>, DomainError> {
+    let mut run_ids: Vec<String> = state
+        .oncall_store
+        .list_execution_logs(project_id)
+        .await?
+        .into_iter()
+        .filter(|run| {
+            run.record_kind == record_kind
+                && run.record_id.eq_ignore_ascii_case(record_id)
+                && run.status.is_paging()
         })
-        .ok_or_else(|| DomainError::NotFound("Active on-call execution not found.".to_string()))
+        .map(|run| run.id)
+        .collect();
+    for page in state
+        .oncall_store
+        .list_user_on_call_logs(project_id)
+        .await?
+    {
+        if page.user_id.eq_ignore_ascii_case(user_id)
+            && page.record_kind == record_kind
+            && page.record_id.eq_ignore_ascii_case(record_id)
+            && page.status.is_sending()
+            && !run_ids.contains(&page.execution_log_id)
+        {
+            run_ids.push(page.execution_log_id);
+        }
+    }
+    Ok(run_ids)
 }
 
+/// The record a pass-on route names, read as `OnCallPagePassOnAPI.readRecord` reads it, and
+/// the signed-in member asking.
+async fn pass_on_caller(
+    state: &IncidentsDomainState,
+    headers: &HeaderMap,
+    record_type: &str,
+    record_id: &str,
+) -> Result<(String, String, TriggeredRecordKind, String), DomainError> {
+    let props = resolve_auth(state, headers).await?;
+    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    let kind = TriggeredRecordKind::from_route_slug(record_type)?;
+    let rid = parse_uuid(record_id, "Invalid record ID.")?;
+    Ok((project_id, user_id, kind, rid))
+}
+
+/// `GET /on-call-page/pass-on/:recordType/:recordId`: the caller's own pages about the
+/// record that they can pass on, each with what passing it on would do; none when they are
+/// not paged about it.
 async fn get_pass_on_options(
     State(state): State<Arc<IncidentsDomainState>>,
     Path((record_type, record_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
-    let props = resolve_auth(&state, &headers).await?;
-    let (project_id, _user_id) = assert_authenticated_project_member(&props)?;
-    let kind = TriggeredRecordKind::from_route_slug(&record_type)?;
-    let rid = parse_uuid(&record_id, "Invalid record ID.")?;
-
-    let exec = find_active_execution_for_record(&state, &project_id, kind, &rid, None).await?;
-    let rules = state
-        .oncall_store
-        .list_escalation_rules(&exec.on_call_duty_policy_id)
-        .await?;
-    let upcoming: Vec<Value> = rules
-        .into_iter()
-        .filter(|r| r.order > exec.last_executed_escalation_rule_order)
-        .map(|r| {
-            json!({
-                "id": r.id,
-                "name": r.name,
-                "order": r.order,
-            })
-        })
-        .collect();
-
-    Ok(json_no_cache(&json!({
-        "executionLogId": exec.id,
-        "recordType": kind.as_slug(),
-        "recordId": rid,
-        "currentRuleOrder": exec.last_executed_escalation_rule_order,
-        "availableLevels": upcoming,
-    })))
+    let (project_id, user_id, kind, rid) =
+        pass_on_caller(&state, &headers, &record_type, &record_id).await?;
+    let mut pages = Vec::new();
+    for run_id in runs_paging_caller(&state, &project_id, kind, &rid, &user_id).await? {
+        if let Some(preview) = state
+            .escalation_engine
+            .pass_on_preview(&run_id, &user_id)
+            .await?
+        {
+            pages.push(json!({ "executionLogId": run_id, "preview": preview }));
+        }
+    }
+    Ok(json_no_cache(&json!({ "pages": pages })))
 }
 
+/// `POST /on-call-page/pass-on/:recordType/:recordId`: passes on the caller's own pages about
+/// the record and says what came of each - none at all is one answer, not paged
+/// (`OnCallPagePassOn.passOnForRecord`).
 async fn post_pass_on(
     State(state): State<Arc<IncidentsDomainState>>,
     Path((record_type, record_id)): Path<(String, String)>,
     headers: HeaderMap,
     body: Option<Json<PassOnRequest>>,
 ) -> Result<Response, DomainError> {
-    let props = resolve_auth(&state, &headers).await?;
-    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
-    let kind = TriggeredRecordKind::from_route_slug(&record_type)?;
-    let rid = parse_uuid(&record_id, "Invalid record ID.")?;
+    let (project_id, user_id, kind, rid) =
+        pass_on_caller(&state, &headers, &record_type, &record_id).await?;
     let req = body.map(|b| b.0).unwrap_or_default();
+    let mut run_ids = runs_paging_caller(&state, &project_id, kind, &rid, &user_id).await?;
+    if let Some(raw) = req.execution_log_id.as_deref() {
+        let named = parse_uuid(raw, "Invalid execution log ID.")?;
+        run_ids.retain(|id| id.eq_ignore_ascii_case(&named));
+    }
 
-    let exec = find_active_execution_for_record(
-        &state,
-        &project_id,
-        kind,
-        &rid,
-        req.execution_log_id.as_deref(),
-    )
-    .await?;
-
-    let outcome = state
-        .escalation_engine
-        .pass_on_execution(&exec.id, &user_id, req.target_escalation_rule_id.as_deref())
-        .await?;
-    Ok(json_no_cache(&outcome))
+    let mut answers = Vec::new();
+    let mut refusals = Vec::new();
+    for run_id in run_ids {
+        let answer = state
+            .escalation_engine
+            .pass_on_execution(&run_id, &user_id, req.target_escalation_rule_id.as_deref())
+            .await?;
+        if answer.passed_on {
+            answers.push(answer);
+        } else if answer.refusal != Some(PassOnRefusal::NotPaged) {
+            refusals.push(answer);
+        }
+    }
+    // A level picked that was not there is told beside what was passed on; with nothing
+    // passed on, the most telling reason is told once.
+    let (not_available, others): (Vec<_>, Vec<_>) = refusals
+        .into_iter()
+        .partition(|answer| answer.refusal == Some(PassOnRefusal::LevelNotAvailable));
+    if answers.is_empty() {
+        answers.extend(
+            not_available
+                .into_iter()
+                .chain(others)
+                .next()
+                .or_else(|| Some(PassOnOutcome::refused(None, PassOnRefusal::NotPaged))),
+        );
+    } else {
+        answers.extend(not_available);
+    }
+    Ok(json_no_cache(&json!({ "answers": answers })))
 }
 
+/// `POST /on-call-page/acknowledge/:recordType/:recordId`: acknowledges the caller's own open
+/// pages about the record, and answers how many: `{acknowledged: N}`, 0 when there was none
+/// (`OnCallAcknowledgementTimeout.acknowledgePagesAgainForRecord`, whose pages again are the
+/// pages this port has: a page whose run has not been acknowledged is open until answered).
 async fn post_acknowledge_page(
     State(state): State<Arc<IncidentsDomainState>>,
     Path((record_type, record_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
-    let props = resolve_auth(&state, &headers).await?;
-    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
-    let kind = TriggeredRecordKind::from_route_slug(&record_type)?;
-    let rid = parse_uuid(&record_id, "Invalid record ID.")?;
-
-    let exec = find_active_execution_for_record(&state, &project_id, kind, &rid, None).await?;
-    let updated = state
-        .escalation_engine
-        .acknowledge_execution(&exec.id, &user_id)
-        .await?;
-
-    Ok(json_no_cache(&json!({
-        "acknowledged": true,
-        "executionLogId": updated.id,
-        "status": updated.status,
-        "acknowledgedByUserId": updated.acknowledged_by_user_id,
-        "acknowledgedAt": updated.acknowledged_at,
-    })))
+    let (project_id, user_id, kind, rid) =
+        pass_on_caller(&state, &headers, &record_type, &record_id).await?;
+    let open_pages: Vec<UserOnCallLogRecord> = state
+        .oncall_store
+        .list_user_on_call_logs(&project_id)
+        .await?
+        .into_iter()
+        .filter(|page| {
+            page.user_id.eq_ignore_ascii_case(&user_id)
+                && page.record_kind == kind
+                && page.record_id.eq_ignore_ascii_case(&rid)
+                && matches!(
+                    page.status,
+                    UserNotificationExecutionStatus::Scheduled
+                        | UserNotificationExecutionStatus::Started
+                        | UserNotificationExecutionStatus::Executing
+                )
+        })
+        .collect();
+    for page in &open_pages {
+        state
+            .escalation_engine
+            .acknowledge_execution(&page.execution_log_id, &user_id)
+            .await?;
+    }
+    Ok(json_no_cache(&json!({ "acknowledged": open_pages.len() })))
 }
 
 async fn get_seen_status(

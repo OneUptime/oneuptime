@@ -1047,7 +1047,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     assert_eq!(ended["endedAt"], json!(t0));
 
     // 5. On-Call Page Pass-On / Acknowledge / Seen.
-    let (exec, _) = state
+    let (_exec, _) = state
         .escalation_engine
         .start_execution(StartExecutionRequest {
             project_id: PROJ_ID.to_string(),
@@ -1067,7 +1067,12 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(opts["availableLevels"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        opts["pages"][0]["preview"]["levelChoices"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
 
     // Explicit jump pass-on to L3 skips L2!
     let (st, po) = send_json(
@@ -1079,8 +1084,11 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(po["advance"]["skippedRuleIds"], json!([RULE_2]));
-    assert_eq!(po["advance"]["executedRuleId"], RULE_3);
+    assert_eq!(
+        po["answers"][0]["advance"]["skippedRuleIds"],
+        json!([RULE_2])
+    );
+    assert_eq!(po["answers"][0]["advance"]["executedRuleId"], RULE_3);
 
     // Observer seen does NOT acknowledge.
     let (st, seen_resp) = send_json(
@@ -1113,8 +1121,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(ack_resp["acknowledged"], true);
-    assert_eq!(ack_resp["executionLogId"], exec.id);
+    assert_eq!(ack_resp, json!({ "acknowledged": 0 }));
 
     // 6. Readiness + setup reminder (second call within 1h -> 429).
     let (st, rp) = send_json(
