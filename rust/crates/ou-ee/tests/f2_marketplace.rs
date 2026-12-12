@@ -6,7 +6,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use ou_ee::marketplace::{
-    build_cloud_marketplace_api_router, sign_vercel_webhook_payload,
+    build_cloud_marketplace_api_router, constant_time_secret_eq, sign_vercel_webhook_payload,
     verify_vercel_webhook_signature, CloudMarketplaceKind, CloudMarketplaceState,
     PendingMarketplaceClaim, MARKETPLACE_CLAIM_COOKIE,
 };
@@ -313,4 +313,24 @@ async fn aws_events_are_taken_with_the_secret_eventbridge_is_told_to_send() -> T
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{presented:?}");
     }
     Ok(())
+}
+
+#[test]
+fn a_marketplace_secret_matches_only_itself() {
+    assert!(constant_time_secret_eq("s3cret-value", "s3cret-value"));
+    for presented in [
+        "s3cret-valu",
+        "s3cret-value!",
+        "S3cret-value",
+        " s3cret-value",
+        "",
+    ] {
+        assert!(
+            !constant_time_secret_eq(presented, "s3cret-value"),
+            "{presented:?}"
+        );
+    }
+    // With no secret configured nothing matches, not even nothing.
+    assert!(!constant_time_secret_eq("", ""));
+    assert!(!constant_time_secret_eq("anything", ""));
 }

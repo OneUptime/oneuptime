@@ -8,7 +8,7 @@ use crate::license::{
     GRACE_PERIOD_DAYS, LICENSE_SNAPSHOT_REUSE_MS,
 };
 use async_trait::async_trait;
-use aws_lc_rs::hmac;
+use aws_lc_rs::{digest, hmac};
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -184,14 +184,17 @@ pub trait MarketplaceAdapter: Send + Sync + fmt::Debug {
     ) -> Result<MarketplaceSubscriptionStatus, MarketplaceError>;
 }
 
-/// Constant-time shared-secret check (used by AWS Events & Vercel webhooks).
+/// Constant-time shared-secret check (AWS events secret, inbound bearer tokens). It
+/// compares the SHA-256 digests of both, which are always 32 bytes, so the time it
+/// takes does not even tell the secret's length (`isEventsSecretValid`). With no secret
+/// configured, or none presented, nothing matches.
 pub fn constant_time_secret_eq(presented: &str, expected: &str) -> bool {
-    if expected.is_empty() {
+    if expected.is_empty() || presented.is_empty() {
         return false;
     }
-    let a = presented.as_bytes();
-    let b = expected.as_bytes();
-    a.len() == b.len() && bool::from(a.ct_eq(b))
+    let presented = digest::digest(&digest::SHA256, presented.as_bytes());
+    let expected = digest::digest(&digest::SHA256, expected.as_bytes());
+    bool::from(presented.as_ref().ct_eq(expected.as_ref()))
 }
 
 /// Verifies Vercel's `x-vercel-signature` header, the HMAC-SHA1 of the raw body in hex
