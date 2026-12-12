@@ -341,7 +341,8 @@ async fn the_license_server_answers_only_on_the_cloud() -> TestResult {
 
 #[tokio::test]
 async fn operator_routes_need_a_master_admin_and_a_known_license() -> TestResult {
-    let (_, router) = server(vec![record("K", 0)]);
+    let (key, _) = signing_key()?;
+    let (_, router) = server_with(vec![record("K", 0)], true, Some(key));
     let routes = [
         (Method::GET, "active-usage", None),
         (
@@ -509,17 +510,6 @@ async fn an_offline_token_is_signed_for_one_instance() -> TestResult {
         Some(vec![format!("OfflineTokenIssued:instance={INSTANCE}")])
     );
 
-    // Without a signing key there is nothing to sign with.
-    let (_, unsigned) = server(vec![record("K", 0)]);
-    let (status, _) = send(
-        &unsigned,
-        Method::POST,
-        "/enterprise-license/id-K/offline-token",
-        &[ADMIN],
-        Some(json!({"instanceId": INSTANCE})),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     Ok(())
 }
 
@@ -854,5 +844,44 @@ async fn a_license_page_link_self_serves_at_most_ten_installations() -> TestResu
         .get("id-K")
         .map(|license| license.activity_log.len());
     assert_eq!(issued, Some(11));
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_a_signing_key_no_offline_token_is_issued() -> TestResult {
+    let mut license = record("K", 0);
+    license.portal_tokens = HashMap::from([(LicenseServerRateLimiter::hash_key("live"), false)]);
+    let (state, router) = server(vec![license]);
+    let unavailable = "Offline license tokens need EdDSA license signing, which is not configured on this server: ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY is not set. Set ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY to an Ed25519 key that this release trusts.";
+
+    // The operator is told so before any license is looked up...
+    for license in ["id-K", "id-nobody"] {
+        let (status, body) = send(
+            &router,
+            Method::POST,
+            &format!("/enterprise-license/{license}/offline-token"),
+            &[ADMIN],
+            Some(json!({"instanceId": INSTANCE})),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{license}");
+        assert_eq!(body["error"], unavailable);
+    }
+    // ...and so is the license page, which records no installation for it.
+    let (status, body) = post(
+        &router,
+        "/enterprise-license-page/offline-token",
+        &["198.51.100.95"],
+        json!({"token": "live", "instanceId": INSTANCE}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], unavailable);
+    let recorded = state
+        .licenses
+        .read()
+        .get("id-K")
+        .map(|license| license.activity_log.len());
+    assert_eq!(recorded, Some(0));
     Ok(())
 }

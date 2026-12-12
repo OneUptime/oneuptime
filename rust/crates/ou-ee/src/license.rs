@@ -2100,12 +2100,16 @@ async fn issue_offline_token_handler(
         )
             .into_response();
     };
+    let Some(kp) = state.signing_key.as_deref() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": OFFLINE_TOKEN_UNAVAILABLE_ERROR })),
+        )
+            .into_response();
+    };
     let mut guard = state.licenses.write();
     let Some(rec) = guard.get_mut(&id) else {
         return StatusCode::NOT_FOUND.into_response();
-    };
-    let Some(ref kp) = state.signing_key else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let now = Utc::now();
     if !is_license_live(rec.expires_at, now) {
@@ -2115,25 +2119,7 @@ async fn issue_offline_token_handler(
         )
             .into_response();
     }
-    let claims = LicenseTokenClaims {
-        iss: LICENSE_TOKEN_ISSUER.to_string(),
-        aud: LICENSE_TOKEN_AUDIENCE.to_string(),
-        sub: rec.id.clone(),
-        license_key: rec.license_key.clone(),
-        company_name: rec.company_name.clone(),
-        user_limit: rec.user_limit,
-        is_evaluation: rec.is_evaluation,
-        features: rec.features.clone(),
-        exp: rec.expires_at.timestamp(),
-        iat: Some(now.timestamp()),
-        instance_id: Some(instance_id.clone()),
-        environment: body.environment,
-        can_be_white_labelled: if rec.can_be_white_labelled {
-            Some(true)
-        } else {
-            None
-        },
-    };
+    let claims = record_claims(rec, Some(instance_id.clone()), body.environment, now);
     let (_kid, token) = sign_license_token(kp, claims);
     // Record OfflineTokenIssued activity without logging the raw token!
     rec.activity_log
@@ -2341,12 +2327,6 @@ async fn license_page_offline_token(
             serde_json::json!({"error": "Not found"}),
         );
     };
-    if !is_license_live(rec.expires_at, now) {
-        return no_store_json(
-            StatusCode::BAD_REQUEST,
-            serde_json::json!({ "error": OFFLINE_TOKEN_EXPIRED_ERROR }),
-        );
-    }
     // `assertMaySelfServeInstance`: the installations offline tokens were
     // issued for, by anyone, bound how many more the link can add.
     let installations: BTreeSet<&str> = rec
@@ -2364,16 +2344,21 @@ async fn license_page_offline_token(
             ) }),
         );
     }
-    let tok = sign_record_token(
-        state.signing_key.as_deref(),
-        rec,
-        Some(inst_id.clone()),
-        now,
-    );
-    if tok.is_some() {
-        rec.activity_log
-            .push(format!("{OFFLINE_TOKEN_ISSUED_ACTIVITY}{inst_id}"));
+    let Some(kp) = state.signing_key.as_deref() else {
+        return no_store_json(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "error": OFFLINE_TOKEN_UNAVAILABLE_ERROR }),
+        );
+    };
+    if !is_license_live(rec.expires_at, now) {
+        return no_store_json(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "error": OFFLINE_TOKEN_EXPIRED_ERROR }),
+        );
     }
+    let (_kid, tok) = sign_license_token(kp, record_claims(rec, Some(inst_id.clone()), None, now));
+    rec.activity_log
+        .push(format!("{OFFLINE_TOKEN_ISSUED_ACTIVITY}{inst_id}"));
     no_store_json(StatusCode::OK, serde_json::json!({ "licenseToken": tok }))
 }
 
@@ -2438,6 +2423,10 @@ fn is_license_live(expires_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
 const OFFLINE_TOKEN_EXPIRED_ERROR: &str =
     "This license has expired or has no expiry date. Renew it before issuing an offline license token.";
 
+/// What `LicenseSigner.getOfflineUnavailableMessage` answers when this server
+/// has no signing key: the legacy token cannot be verified offline.
+const OFFLINE_TOKEN_UNAVAILABLE_ERROR: &str = "Offline license tokens need EdDSA license signing, which is not configured on this server: ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY is not set. Set ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY to an Ed25519 key that this release trusts.";
+
 /// A token for `rec`, or none without a signing key or once the license is not live.
 fn sign_record_token(
     signing_key: Option<&Ed25519KeyPair>,
@@ -2446,7 +2435,17 @@ fn sign_record_token(
     now: DateTime<Utc>,
 ) -> Option<String> {
     let kp = signing_key.filter(|_| is_license_live(rec.expires_at, now))?;
-    let claims = LicenseTokenClaims {
+    Some(sign_license_token(kp, record_claims(rec, instance_id, None, now)).1)
+}
+
+/// The claims a token for `rec` carries (`LicenseSigner.buildClaims`).
+fn record_claims(
+    rec: &ManagedLicenseRecord,
+    instance_id: Option<String>,
+    environment: Option<LicenseEnvironment>,
+    now: DateTime<Utc>,
+) -> LicenseTokenClaims {
+    LicenseTokenClaims {
         iss: LICENSE_TOKEN_ISSUER.to_string(),
         aud: LICENSE_TOKEN_AUDIENCE.to_string(),
         sub: rec.id.clone(),
@@ -2458,12 +2457,11 @@ fn sign_record_token(
         exp: rec.expires_at.timestamp(),
         iat: Some(now.timestamp()),
         instance_id,
-        environment: None,
+        environment,
         can_be_white_labelled: if rec.can_be_white_labelled {
             Some(true)
         } else {
             None
         },
-    };
-    Some(sign_license_token(kp, claims).1)
+    }
 }
