@@ -1,0 +1,506 @@
+//! Async ClickHouse HTTP client supporting parameterized `Statement` execution,
+//! `SETTINGS` injection, timeout detection (`ClickHouseError::Timeout`),
+//! gzip-compressed `JSONEachRow` batch inserts, WAL flushing, lightweight/mutation
+//! row deletion, schema verification, and idempotent data migrations.
+
+use crate::settings::QuerySettings;
+use crate::statement::Statement;
+use crate::wal::LocalDiskWal;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use parking_lot::Mutex;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use thiserror::Error;
+
+/// Errors returned by ClickHouse client, query compiler, or local-disk WAL operations.
+#[derive(Debug, Error)]
+pub enum ClickHouseError {
+    /// Local-disk WAL exceeded its configured byte ceiling; callers must return 429 or 503.
+    #[error("WAL backpressure (HTTP {status_code}): disk usage {used_bytes} + {incoming_bytes} exceeds limit {max_bytes}")]
+    Backpressure {
+        /// Suggested HTTP status (`429` or `503`).
+        status_code: u16,
+        /// Current buffered bytes on disk.
+        used_bytes: u64,
+        /// Incoming record frame bytes.
+        incoming_bytes: u64,
+        /// Configured ceiling in bytes.
+        max_bytes: u64,
+    },
+    /// Disk I/O failure inside the WAL.
+    #[error("WAL I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    /// ClickHouse HTTP transport or server error.
+    #[error("ClickHouse HTTP error: {0}")]
+    Http(String),
+    /// Invalid JSON or schema verification mismatch.
+    #[error("ClickHouse protocol error: {0}")]
+    Protocol(String),
+    /// ClickHouse query execution timeout (`TIMEOUT_EXCEEDED`, HTTP 504).
+    #[error("ClickHouse query timeout: {0}")]
+    Timeout(String),
+    /// Invalid query filter, operator, column, or parameter (HTTP 400).
+    #[error("ClickHouse bad query: {0}")]
+    BadQuery(String),
+}
+
+impl ClickHouseError {
+    /// Returns `true` when this error represents a ClickHouse execution timeout.
+    pub const fn is_timeout(&self) -> bool {
+        matches!(self, Self::Timeout(_))
+    }
+}
+
+impl From<reqwest::Error> for ClickHouseError {
+    fn from(err: reqwest::Error) -> Self {
+        if err.is_timeout() {
+            Self::Timeout(err.to_string())
+        } else {
+            Self::Http(err.to_string())
+        }
+    }
+}
+
+/// Configuration for ClickHouse read/ingest/migration HTTP pools.
+#[derive(Debug, Clone)]
+pub struct ClickHouseConfig {
+    /// Base HTTP URL (e.g. `http://127.0.0.1:8123`).
+    pub url: String,
+    /// Target database name (default `"oneuptime"`).
+    pub database: String,
+    /// Optional username (default `"default"`).
+    pub username: String,
+    /// Optional password.
+    pub password: String,
+    /// Per-request timeout.
+    pub request_timeout: Duration,
+}
+
+impl ClickHouseConfig {
+    /// Creates a `ClickHouseConfig` with default `oneuptime` database and 58s timeout.
+    pub fn new(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into().trim_end_matches('/').to_string(),
+            database: "oneuptime".to_string(),
+            username: "default".to_string(),
+            password: String::new(),
+            request_timeout: Duration::from_secs(58),
+        }
+    }
+}
+
+/// Result of verifying a ClickHouse table's columns against expected Schema-IR columns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableCompatibilityReport {
+    /// Verified table name.
+    pub table_name: String,
+    /// Expected columns missing from ClickHouse `system.columns`.
+    pub missing_columns: Vec<String>,
+    /// Whether all expected columns exist.
+    pub compatible: bool,
+}
+
+/// How a row deletion was executed: lightweight `DELETE` or `ALTER TABLE ... DELETE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowDeletionKind {
+    /// Lightweight `DELETE FROM <local>` setting `_row_exists` mask.
+    Lightweight,
+    /// Part-rewriting `ALTER TABLE <local> DELETE WHERE ...` fallback.
+    Mutation,
+}
+
+/// The paired lightweight and mutation statements generated for deleting rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowDeletionStatements {
+    /// Qualified local storage table (`<db>.<tableLocal>`).
+    pub table: String,
+    /// Lightweight `DELETE FROM ... WHERE ...`.
+    pub lightweight: Statement,
+    /// Fallback `ALTER TABLE ... DELETE WHERE ...`.
+    pub mutation: Statement,
+}
+
+/// Duration to remember a table's refusal of lightweight DELETE (1 hour).
+const LIGHTWEIGHT_REFUSAL_MEMORY: Duration = Duration::from_secs(60 * 60);
+
+fn protocol_err<E: std::fmt::Display>(err: E) -> ClickHouseError {
+    ClickHouseError::Protocol(err.to_string())
+}
+
+/// Detects whether a ClickHouse HTTP status or body indicates a query timeout.
+pub fn is_clickhouse_timeout_response(status_code: u16, body: &str) -> bool {
+    if status_code == 504 || status_code == 408 {
+        return true;
+    }
+    let upper = body.to_ascii_uppercase();
+    upper.contains("TIMEOUT_EXCEEDED")
+        || upper.contains("CODE: 159")
+        || upper.contains("MAX_EXECUTION_TIME")
+        || upper.contains("TIMEOUT EXCEEDED")
+        || upper.contains("EXECUTION TIME EXCEEDED")
+}
+
+/// Detects whether a ClickHouse error indicates lightweight DELETE refusal.
+pub fn is_lightweight_delete_refusal(message: &str) -> bool {
+    message.contains("DELETE query is not allowed")
+        || message.contains("DELETE query is not supported")
+        || message.contains("(NOT_IMPLEMENTED)")
+        || message.contains("(SUPPORT_IS_DISABLED)")
+        || message.contains("(UNKNOWN_SETTING)")
+}
+
+/// Async ClickHouse HTTP client supporting parameterized `Statement` execution,
+/// gzip-compressed batch inserts, `JSONEachRow` queries, lightweight row deletion
+/// with mutation fallback, schema verification, and idempotent data migrations.
+#[derive(Clone)]
+pub struct ClickHouseClient {
+    config: ClickHouseConfig,
+    http: Client,
+    lightweight_delete_refused_until: Arc<Mutex<BTreeMap<String, Instant>>>,
+}
+
+impl std::fmt::Debug for ClickHouseClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClickHouseClient")
+            .field("url", &self.config.url)
+            .field("database", &self.config.database)
+            .finish()
+    }
+}
+
+impl ClickHouseClient {
+    /// Creates a new `ClickHouseClient`.
+    pub fn new(config: ClickHouseConfig) -> Result<Self, ClickHouseError> {
+        let http = Client::builder().timeout(config.request_timeout).build()?;
+        Ok(Self {
+            config,
+            http,
+            lightweight_delete_refused_until: Arc::new(Mutex::new(BTreeMap::new())),
+        })
+    }
+
+    /// Returns the configured target database name.
+    pub fn database(&self) -> &str {
+        &self.config.database
+    }
+
+    fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        let req = req.header("X-ClickHouse-User", &self.config.username);
+        if self.config.password.is_empty() {
+            req
+        } else {
+            req.header("X-ClickHouse-Key", &self.config.password)
+        }
+    }
+
+    /// Health ping (`GET /ping`).
+    pub async fn ping(&self) -> Result<(), ClickHouseError> {
+        let resp = self
+            .http
+            .get(format!("{}/ping", self.config.url))
+            .send()
+            .await?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            Err(ClickHouseError::Http(format!(
+                "ping failed with status {}",
+                resp.status()
+            )))
+        }
+    }
+
+    /// Executes a raw DDL/DML statement against ClickHouse.
+    pub async fn execute(&self, sql: &str) -> Result<String, ClickHouseError> {
+        let resp = self
+            .apply_auth(self.http.post(format!(
+                "{}/?database={}",
+                self.config.url, self.config.database
+            )))
+            .body(sql.to_string())
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if status.is_success() {
+            Ok(text)
+        } else if is_clickhouse_timeout_response(status.as_u16(), &text) {
+            Err(ClickHouseError::Timeout(format!("HTTP {status}: {text}")))
+        } else {
+            Err(ClickHouseError::Http(format!("HTTP {status}: {text}")))
+        }
+    }
+
+    /// Executes a parameterized `Statement` with `param_pN=...` query bindings
+    /// and a `SETTINGS` clause.
+    pub async fn execute_statement(
+        &self,
+        statement: &Statement,
+        settings: &QuerySettings,
+    ) -> Result<String, ClickHouseError> {
+        self.execute_statement_with_format(statement, settings, None, &[])
+            .await
+    }
+
+    /// Executes a parameterized `Statement` with `FORMAT JSONEachRow` and
+    /// deserializes every returned NDJSON row into `T`.
+    pub async fn query_statement_rows<T: for<'de> Deserialize<'de>>(
+        &self,
+        statement: &Statement,
+        settings: &QuerySettings,
+    ) -> Result<Vec<T>, ClickHouseError> {
+        let text = self
+            .execute_statement_with_format(statement, settings, Some("JSONEachRow"), &[])
+            .await?;
+        let mut rows = Vec::new();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let item: T = serde_json::from_str(line).map_err(protocol_err)?;
+            rows.push(item);
+        }
+        Ok(rows)
+    }
+
+    /// Executes a parameterized `Statement` with `FORMAT JSONEachRow` and
+    /// returns raw `serde_json::Value` rows.
+    pub async fn query_statement_json_values(
+        &self,
+        statement: &Statement,
+        settings: &QuerySettings,
+    ) -> Result<Vec<Value>, ClickHouseError> {
+        self.query_statement_rows::<Value>(statement, settings)
+            .await
+    }
+
+    /// Executes a row deletion trying lightweight `DELETE FROM ...Local` first
+    /// (with `lightweight_deletes_sync=0`) and falling back to `ALTER TABLE ... DELETE`.
+    pub async fn execute_row_deletion(
+        &self,
+        statements: &RowDeletionStatements,
+        settings: &QuerySettings,
+    ) -> Result<RowDeletionKind, ClickHouseError> {
+        let skip_lightweight = {
+            let guard = self.lightweight_delete_refused_until.lock();
+            guard
+                .get(&statements.table)
+                .is_some_and(|&until| Instant::now() < until)
+        };
+
+        if !skip_lightweight {
+            match self
+                .execute_statement_with_format(
+                    &statements.lightweight,
+                    settings,
+                    None,
+                    &[("lightweight_deletes_sync", "0")],
+                )
+                .await
+            {
+                Ok(_) => {
+                    self.lightweight_delete_refused_until
+                        .lock()
+                        .remove(&statements.table);
+                    return Ok(RowDeletionKind::Lightweight);
+                }
+                Err(err) => {
+                    if is_lightweight_delete_refusal(&err.to_string()) {
+                        self.lightweight_delete_refused_until.lock().insert(
+                            statements.table.clone(),
+                            Instant::now() + LIGHTWEIGHT_REFUSAL_MEMORY,
+                        );
+                    }
+                }
+            }
+        }
+
+        self.execute_statement(&statements.mutation, settings)
+            .await?;
+        Ok(RowDeletionKind::Mutation)
+    }
+
+    async fn execute_statement_with_format(
+        &self,
+        statement: &Statement,
+        settings: &QuerySettings,
+        format: Option<&str>,
+        extra_http_params: &[(&str, &str)],
+    ) -> Result<String, ClickHouseError> {
+        let mut sql = statement.sql.clone();
+        if !sql.to_ascii_uppercase().contains(" SETTINGS ") {
+            sql.push_str(&settings.to_sql_clause());
+        }
+        if let Some(fmt) = format {
+            sql.push_str(" FORMAT ");
+            sql.push_str(fmt);
+        }
+
+        let mut query_pairs: Vec<(String, String)> =
+            Vec::with_capacity(statement.params.len() + extra_http_params.len() + 1);
+        query_pairs.push(("database".to_string(), self.config.database.clone()));
+        for &(k, v) in extra_http_params {
+            query_pairs.push((k.to_string(), v.to_string()));
+        }
+        for (k, v) in &statement.params {
+            query_pairs.push((format!("param_{k}"), v.clone()));
+        }
+
+        let resp = self
+            .apply_auth(self.http.post(format!("{}/", self.config.url)))
+            .query(&query_pairs)
+            .body(sql)
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if status.is_success() {
+            Ok(text)
+        } else if is_clickhouse_timeout_response(status.as_u16(), &text) {
+            Err(ClickHouseError::Timeout(format!("HTTP {status}: {text}")))
+        } else {
+            Err(ClickHouseError::Http(format!("HTTP {status}: {text}")))
+        }
+    }
+
+    /// Executes a query with `FORMAT JSONEachRow` and deserializes each returned row.
+    pub async fn query_json_rows<T: for<'de> Deserialize<'de>>(
+        &self,
+        sql: &str,
+    ) -> Result<Vec<T>, ClickHouseError> {
+        let query = format!("{sql} FORMAT JSONEachRow");
+        let text = self.execute(&query).await?;
+        let mut rows = Vec::new();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let item: T = serde_json::from_str(line).map_err(protocol_err)?;
+            rows.push(item);
+        }
+        Ok(rows)
+    }
+
+    /// Inserts gzip-compressed `JSONEachRow` payload bytes into `table`.
+    pub async fn insert_json_each_row_bytes(
+        &self,
+        table: &str,
+        ndjson_bytes: &[u8],
+    ) -> Result<(), ClickHouseError> {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(ndjson_bytes)?;
+        let compressed = encoder.finish()?;
+
+        let query = format!("INSERT INTO {table} FORMAT JSONEachRow");
+        let resp = self
+            .apply_auth(self.http.post(format!("{}/", self.config.url)))
+            .query(&[
+                ("database", self.config.database.as_str()),
+                ("query", query.as_str()),
+            ])
+            .header("Content-Encoding", "gzip")
+            .body(compressed)
+            .send()
+            .await?;
+        let status = resp.status();
+        if status.is_success() {
+            Ok(())
+        } else {
+            let body = resp.text().await.unwrap_or_default();
+            if is_clickhouse_timeout_response(status.as_u16(), &body) {
+                Err(ClickHouseError::Timeout(format!(
+                    "insert HTTP {status}: {body}"
+                )))
+            } else {
+                Err(ClickHouseError::Http(format!(
+                    "insert HTTP {status}: {body}"
+                )))
+            }
+        }
+    }
+
+    /// Flushes all pending WAL segments to ClickHouse and compacts acknowledged segments.
+    pub async fn flush_wal(&self, wal: &LocalDiskWal) -> Result<usize, ClickHouseError> {
+        let entries = wal.read_all_sync()?;
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let mut max_seg = 0u64;
+        let count = entries.len();
+        for (seg_id, rec) in entries {
+            self.insert_json_each_row_bytes(&rec.table, &rec.payload)
+                .await?;
+            max_seg = max_seg.max(seg_id);
+        }
+        wal.compact_through(max_seg)?;
+        Ok(count)
+    }
+
+    /// Verifies that every column in `expected_columns` exists in ClickHouse `system.columns`.
+    pub async fn verify_table_columns(
+        &self,
+        table: &str,
+        expected_columns: &[&str],
+    ) -> Result<TableCompatibilityReport, ClickHouseError> {
+        #[derive(Deserialize)]
+        struct ColRow {
+            name: String,
+        }
+        let sql = format!(
+            "SELECT name FROM system.columns WHERE database = '{}' AND table = '{}'",
+            self.config.database.replace('\'', ""),
+            table.replace('\'', "")
+        );
+        let rows: Vec<ColRow> = self.query_json_rows(&sql).await?;
+        let existing: BTreeSet<String> = rows.into_iter().map(|r| r.name).collect();
+        let missing_columns: Vec<String> = expected_columns
+            .iter()
+            .filter(|&&c| !existing.contains(c))
+            .map(|&c| c.to_string())
+            .collect();
+        let compatible = missing_columns.is_empty();
+        Ok(TableCompatibilityReport {
+            table_name: table.to_string(),
+            missing_columns,
+            compatible,
+        })
+    }
+
+    /// Runs idempotent ClickHouse data migrations tracked in `ou_ch_data_migrations`.
+    pub async fn run_data_migrations(
+        &self,
+        migrations: &[(&str, &str)],
+    ) -> Result<Vec<String>, ClickHouseError> {
+        self.execute(
+            "CREATE TABLE IF NOT EXISTS ou_ch_data_migrations (name String, executed_at DateTime DEFAULT now()) ENGINE = MergeTree ORDER BY name",
+        )
+        .await?;
+        #[derive(Deserialize)]
+        struct MigRow {
+            name: String,
+        }
+        let existing: BTreeSet<String> = self
+            .query_json_rows::<MigRow>("SELECT name FROM ou_ch_data_migrations")
+            .await?
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+
+        let mut applied = Vec::new();
+        for &(name, sql) in migrations {
+            if existing.contains(name) {
+                continue;
+            }
+            self.execute(sql).await?;
+            let record = serde_json::json!({ "name": name }).to_string();
+            self.insert_json_each_row_bytes(
+                "ou_ch_data_migrations",
+                format!("{record}\n").as_bytes(),
+            )
+            .await?;
+            applied.push(name.to_string());
+        }
+        Ok(applied)
+    }
+}

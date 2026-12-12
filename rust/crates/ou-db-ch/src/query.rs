@@ -1,0 +1,3229 @@
+//! Complete Schema-IR-driven ClickHouse `StatementGenerator`, attribute filter
+//! compiler (`AttributeFilterStatement`, `AttributeKeyPrefilter`), aggregation
+//! intervals, IANA timezone bucketing, 2-phase `to_sort_key_page_bound` CTE,
+//! and single-pass Top-K window queries across all 35 ClickHouse tables.
+
+use crate::client::{ClickHouseError, RowDeletionStatements};
+use crate::settings::QuerySettings;
+use crate::statement::{
+    any_kept_out_of_plan, bare_identifier, escape_ilike_pattern, format_clickhouse_datetime,
+    format_clickhouse_datetime64, glob_to_like_pattern, is_kept_out_of_plan, parse_datetime_value,
+    to_int32_array_text, ChParamType, ParamOptions, Statement, MAX_WILDCARD_PATTERNS,
+};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_schema_ir::{ChColumnDescriptor, ChTableDescriptor};
+use ou_wire::flatten_object;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// Maximum recursion depth for detecting embedded TypeORM operators.
+const MAX_FILTER_DEPTH_SEARCHED: usize = 8;
+/// Maximum rows inspected by `exceptionScope` subquery.
+pub const EXCEPTION_SCOPE_MAX_OCCURRENCES: usize = 10_000;
+/// Time slack added around outer query bounds for `exceptionScope` (minutes).
+pub const EXCEPTION_SCOPE_TIME_SLACK_MINUTES: i64 = 5;
+/// Fallback lookback window for `exceptionScope` when outer query has no time filter.
+pub const EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS: i64 = 7;
+/// Maximum groups allowed in `topK.count` (`LIMIT_PER_PROJECT`).
+pub const MAX_TOP_K_GROUPS: u32 = 10_000;
+/// Maximum attribute keys allowed in `groupByAttributeKeys`.
+pub const MAX_GROUP_BY_ATTRIBUTE_KEYS: usize = 4;
+
+const SORT_KEY_PAGE_BOUND_ALIAS: &str = "__sort_key_page_bound";
+const SORT_KEY_PAGE_VALUES_ALIAS: &str = "__sort_key_page_values";
+
+/// Sort direction matching `SortOrder`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SortOrder {
+    /// Ascending (`ASC`).
+    #[serde(rename = "ASC", alias = "asc", alias = "Ascending")]
+    Asc,
+    /// Descending (`DESC`).
+    #[serde(rename = "DESC", alias = "desc", alias = "Descending")]
+    Desc,
+}
+
+impl SortOrder {
+    /// SQL keyword.
+    pub const fn as_sql(self) -> &'static str {
+        match self {
+            Self::Asc => "ASC",
+            Self::Desc => "DESC",
+        }
+    }
+}
+
+/// Supported analytics aggregation functions (`AggregationType.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AggregationType {
+    /// `max(col)`
+    Max,
+    /// `min(col)`
+    Min,
+    /// `sum(col)`
+    Sum,
+    /// `avg(col)`
+    Avg,
+    /// `count(col)`
+    Count,
+    /// `quantile(0.5)(col)`
+    P50,
+    /// `quantile(0.75)(col)`
+    P75,
+    /// `quantile(0.9)(col)`
+    P90,
+    /// `quantile(0.95)(col)`
+    P95,
+    /// `quantile(0.99)(col)`
+    P99,
+}
+
+impl AggregationType {
+    /// Returns the quantile level for percentile aggregations, or `None`.
+    pub const fn percentile_level(self) -> Option<f64> {
+        match self {
+            Self::P50 => Some(0.5),
+            Self::P75 => Some(0.75),
+            Self::P90 => Some(0.9),
+            Self::P95 => Some(0.95),
+            Self::P99 => Some(0.99),
+            Self::Max | Self::Min | Self::Sum | Self::Avg | Self::Count => None,
+        }
+    }
+
+    /// Compiles scalar aggregation SQL over `column`.
+    pub fn to_sql_expression(self, column: &str) -> String {
+        if let Some(level) = self.percentile_level() {
+            return format!("quantile({level})({column})");
+        }
+        let func = match self {
+            Self::Max => "max",
+            Self::Min => "min",
+            Self::Sum => "sum",
+            Self::Avg => "avg",
+            Self::Count => "count",
+            Self::P50 | Self::P75 | Self::P90 | Self::P95 | Self::P99 => "quantile",
+        };
+        format!("{func}({column})")
+    }
+}
+
+/// Time-bucketing intervals (`AggregationInterval.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AggregationInterval {
+    /// 1 minute
+    Minute,
+    /// 5 minutes
+    FiveMinutes,
+    /// 15 minutes
+    FifteenMinutes,
+    /// 30 minutes
+    ThirtyMinutes,
+    /// 1 hour
+    Hour,
+    /// 1 day
+    Day,
+    /// 1 week
+    Week,
+    /// 1 month
+    Month,
+    /// 1 year
+    Year,
+    /// Collapse the entire window into a single bucket per group (`min(ts)`).
+    Total,
+}
+
+impl AggregationInterval {
+    /// Selects the bucket interval for `[start, end]` matching `AggregationIntervalUtil`:
+    /// `<=3h`->1m, `<=12h`->5m, `<=24h`->15m, `<=3d`->30m, `<=7d`->1h,
+    /// `<=6w`->1d, `<=6mo`->1w, `<=6y`->1mo, `>6y`->1y.
+    pub fn for_window(
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        override_interval: Option<Self>,
+    ) -> Self {
+        if let Some(explicit) = override_interval {
+            return explicit;
+        }
+        let diff_ms = end
+            .timestamp_millis()
+            .saturating_sub(start.timestamp_millis());
+        const HOUR_MS: i64 = 3_600_000;
+        const DAY_MS: i64 = 24 * HOUR_MS;
+
+        if diff_ms <= 3 * HOUR_MS {
+            Self::Minute
+        } else if diff_ms <= 12 * HOUR_MS {
+            Self::FiveMinutes
+        } else if diff_ms <= 24 * HOUR_MS {
+            Self::FifteenMinutes
+        } else if diff_ms <= 3 * DAY_MS {
+            Self::ThirtyMinutes
+        } else if diff_ms <= 7 * DAY_MS {
+            Self::Hour
+        } else if diff_ms <= 7 * 6 * DAY_MS {
+            Self::Day
+        } else if diff_ms <= 30 * 6 * DAY_MS {
+            Self::Week
+        } else if diff_ms <= 365 * 6 * DAY_MS {
+            Self::Month
+        } else {
+            Self::Year
+        }
+    }
+
+    /// Returns `true` for calendar intervals (`Day`, `Week`, `Month`, `Year`)
+    /// whose bucket boundaries depend on the reader's timezone.
+    pub const fn is_calendar(self) -> bool {
+        matches!(self, Self::Day | Self::Week | Self::Month | Self::Year)
+    }
+
+    /// Returns `true` for `Total`.
+    pub const fn is_total(self) -> bool {
+        matches!(self, Self::Total)
+    }
+
+    /// Calendar SQL unit (`DAY`, `WEEK`, `MONTH`, `YEAR`), if applicable.
+    pub const fn calendar_sql_unit(self) -> Option<&'static str> {
+        match self {
+            Self::Day => Some("DAY"),
+            Self::Week => Some("WEEK"),
+            Self::Month => Some("MONTH"),
+            Self::Year => Some("YEAR"),
+            _ => None,
+        }
+    }
+
+    /// Builds the UTC ClickHouse bucket expression for `ts_expr`.
+    pub fn build_utc_bucket_expr(self, ts_expr: &str) -> String {
+        match self {
+            Self::FiveMinutes => format!("toStartOfInterval({ts_expr}, INTERVAL 5 MINUTE)"),
+            Self::FifteenMinutes => format!("toStartOfInterval({ts_expr}, INTERVAL 15 MINUTE)"),
+            Self::ThirtyMinutes => format!("toStartOfInterval({ts_expr}, INTERVAL 30 MINUTE)"),
+            Self::Minute => {
+                format!("date_trunc('minute', toStartOfInterval({ts_expr}, INTERVAL 1 minute))")
+            }
+            Self::Hour => {
+                format!("date_trunc('hour', toStartOfInterval({ts_expr}, INTERVAL 1 hour))")
+            }
+            Self::Day => format!("date_trunc('day', toStartOfInterval({ts_expr}, INTERVAL 1 day))"),
+            Self::Week => {
+                format!("date_trunc('week', toStartOfInterval({ts_expr}, INTERVAL 1 week))")
+            }
+            Self::Month => {
+                format!("date_trunc('month', toStartOfInterval({ts_expr}, INTERVAL 1 month))")
+            }
+            Self::Year => {
+                format!("date_trunc('year', toStartOfInterval({ts_expr}, INTERVAL 1 year))")
+            }
+            Self::Total => format!("min({ts_expr})"),
+        }
+    }
+}
+
+/// Validates and canonicalizes an IANA timezone name (supporting common legacy
+/// aliases like `US/Pacific-New` -> `America/Los_Angeles`, `Asia/Calcutta` ->
+/// `Asia/Kolkata`, `Etc/UTC` -> `UTC`), refusing malformed/SQL-like inputs.
+pub fn validate_and_canonicalize_timezone(raw: &str) -> Result<String, ClickHouseError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return Err(ClickHouseError::BadQuery(
+            "timezone must be a valid IANA time zone name, such as America/New_York.".to_string(),
+        ));
+    }
+
+    // Check legacy aliases first
+    let canonical = match trimmed {
+        "Etc/UTC" | "Etc/UCT" | "UCT" | "Universal" | "Zulu" | "UTC" => "UTC",
+        "Etc/GMT" | "GMT" | "GMT0" | "GMT+0" | "GMT-0" | "Greenwich" => "GMT",
+        "US/Eastern" => "America/New_York",
+        "US/Central" => "America/Chicago",
+        "US/Mountain" => "America/Denver",
+        "US/Pacific" | "US/Pacific-New" => "America/Los_Angeles",
+        "US/Alaska" => "America/Anchorage",
+        "US/Hawaii" => "Pacific/Honolulu",
+        "Asia/Calcutta" => "Asia/Kolkata",
+        "Asia/Saigon" => "Asia/Ho_Chi_Minh",
+        "Europe/Kiev" => "Europe/Kyiv",
+        "Singapore" => "Asia/Singapore",
+        "Japan" => "Asia/Tokyo",
+        "GB" | "GB-Eire" => "Europe/London",
+        other => other,
+    };
+
+    if matches!(canonical, "UTC" | "GMT") {
+        return Ok(canonical.to_string());
+    }
+
+    // Strict IANA `Area/Location[/Sublocation]` check: letters, digits, `_`, `-`, `+`, `/`
+    let segments: Vec<&str> = canonical.split('/').collect();
+    if segments.len() < 2 || segments.len() > 3 {
+        return Err(ClickHouseError::BadQuery(format!(
+            "Invalid timezone {raw:?}: timezone must be a valid IANA time zone name, such as America/New_York."
+        )));
+    }
+    const VALID_AREAS: &[&str] = &[
+        "Africa",
+        "America",
+        "Antarctica",
+        "Arctic",
+        "Asia",
+        "Atlantic",
+        "Australia",
+        "Etc",
+        "Europe",
+        "Indian",
+        "Pacific",
+    ];
+    if !VALID_AREAS.contains(&segments[0]) {
+        return Err(ClickHouseError::BadQuery(format!(
+            "Invalid timezone {raw:?}: unknown region prefix."
+        )));
+    }
+    for seg in &segments[1..] {
+        if seg.is_empty()
+            || !seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+'))
+        {
+            return Err(ClickHouseError::BadQuery(format!(
+                "Invalid timezone {raw:?}: illegal characters in location."
+            )));
+        }
+    }
+    Ok(canonical.to_string())
+}
+
+/// Appends the bucket timestamp `SELECT` expression (with optional IANA timezone
+/// via bound `toTimeZone(toDateTime(toStartOfInterval(..., {tz}), {tz}), 'UTC')`)
+/// aliased as `alias`.
+pub fn build_bucket_timestamp_select_statement(
+    interval: AggregationInterval,
+    ts_expr: &str,
+    alias: &str,
+    timezone: Option<&str>,
+) -> Result<Statement, ClickHouseError> {
+    let valid_alias = bare_identifier(alias)?;
+    let resolved_tz = match timezone {
+        Some(tz) => Some(validate_and_canonicalize_timezone(tz)?),
+        None => None,
+    };
+
+    let mut stmt = Statement::new();
+    if interval.is_total() {
+        stmt.push_sql(&format!("min({ts_expr}) as {valid_alias}"));
+        return Ok(stmt);
+    }
+
+    if let (Some(unit), Some(zone)) = (interval.calendar_sql_unit(), resolved_tz) {
+        if zone != "UTC" {
+            stmt.push_sql(&format!(
+                "toTimeZone(toDateTime(toStartOfInterval({ts_expr}, INTERVAL 1 {unit}, "
+            ));
+            stmt.push_param(ChParamType::String, zone.clone());
+            stmt.push_sql("), ");
+            stmt.push_param(ChParamType::String, zone);
+            stmt.push_sql(&format!("), 'UTC') as {valid_alias}"));
+            return Ok(stmt);
+        }
+    }
+
+    stmt.push_sql(&format!(
+        "{} as {valid_alias}",
+        interval.build_utc_bucket_expr(ts_expr)
+    ));
+    Ok(stmt)
+}
+
+/// Top-K ranking metric (`"max"` or `"avg"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TopKRankBy {
+    /// Rank groups by maximum value across the window.
+    Max,
+    /// Rank groups by average value across the window.
+    Avg,
+}
+
+impl TopKRankBy {
+    /// SQL function name (`max` or `avg`).
+    pub const fn as_sql(self) -> &'static str {
+        match self {
+            Self::Max => "max",
+            Self::Avg => "avg",
+        }
+    }
+}
+
+/// Top-K group limit specification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopKConfig {
+    /// Number of groups to keep (`1..=10_000`).
+    pub count: u32,
+    /// Ranking metric (`max` or `avg`).
+    pub rank_by: TopKRankBy,
+}
+
+/// Request specification for `to_find_statement`.
+#[derive(Debug, Clone, Default)]
+pub struct FindRequest {
+    /// Filter query map.
+    pub query: Map<String, Value>,
+    /// Selected column names (`true` entries).
+    pub select: Vec<String>,
+    /// Ordered sort terms `(column, direction)`.
+    pub sort: Vec<(String, SortOrder)>,
+    /// Optional GROUP BY columns (overrides select when non-empty).
+    pub group_by: Vec<String>,
+    /// Maximum rows to return.
+    pub limit: u32,
+    /// Row offset.
+    pub skip: u64,
+}
+
+/// Request specification for `to_count_statement`.
+#[derive(Debug, Clone, Default)]
+pub struct CountRequest {
+    /// Filter query map.
+    pub query: Map<String, Value>,
+    /// Optional GROUP BY columns (uses `count(DISTINCT first_col)`).
+    pub group_by: Vec<String>,
+    /// Whether an exact count is requested (`throw`, no projection).
+    pub exact: bool,
+}
+
+/// Request specification for `to_aggregate_statement`.
+#[derive(Debug, Clone)]
+pub struct AggregateRequest {
+    /// Filter query map.
+    pub query: Map<String, Value>,
+    /// Timestamp range start.
+    pub start_timestamp: DateTime<Utc>,
+    /// Timestamp range end.
+    pub end_timestamp: DateTime<Utc>,
+    /// Aggregation function (`Sum`, `Avg`, `Min`, `Max`, `Count`, `P50`..`P99`).
+    pub aggregation_type: AggregationType,
+    /// Column to aggregate (e.g. `value`, `durationUnixNano`).
+    pub aggregate_column_name: String,
+    /// Timestamp column to bucket by (e.g. `time`, `startTime`).
+    pub aggregation_timestamp_column_name: String,
+    /// Optional explicit bucket interval override.
+    pub aggregation_interval: Option<AggregationInterval>,
+    /// Optional IANA timezone for calendar bucketing.
+    pub timezone: Option<String>,
+    /// Optional model columns to group by.
+    pub group_by: Vec<String>,
+    /// Optional attribute map keys to group by (max 4, supported on `MetricItemV3`).
+    pub group_by_attribute_keys: Vec<String>,
+    /// Carry a full sample attributes map via `any(attributes)` when grouping by attributes.
+    pub include_sample_attributes: bool,
+    /// Optional single-pass Top-K ranking.
+    pub top_k: Option<TopKConfig>,
+    /// Sort terms (defaults to `aggregation_timestamp_column_name ASC`).
+    pub sort: Vec<(String, SortOrder)>,
+    /// Maximum rows returned (default 1000).
+    pub limit: u32,
+    /// Offset.
+    pub skip: u64,
+}
+
+/// Compiled statement plus the projected output column names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledQuery {
+    /// Parameterized ClickHouse SQL statement.
+    pub statement: Statement,
+    /// Projected column names in SELECT order.
+    pub columns: Vec<String>,
+    /// Recommended ClickHouse query settings for execution.
+    pub settings: QuerySettings,
+}
+
+/// Maps a Schema-IR `ChColumnDescriptor.column_type` string to `ChParamType`.
+pub fn column_type_to_param_type(col: &ChColumnDescriptor) -> ChParamType {
+    match col.column_type {
+        "Boolean" => ChParamType::Bool,
+        "Number" => ChParamType::Int32,
+        "Big Number" => ChParamType::Int64,
+        "Long Number" => ChParamType::Int128,
+        "UInt8" => ChParamType::UInt8,
+        "UInt64" => ChParamType::UInt64,
+        "Decimal" => ChParamType::Double,
+        "Date" => ChParamType::DateTime,
+        "DateTime64" => ChParamType::DateTime64,
+        "JSON" | "JSON Array" => ChParamType::Json,
+        "Array of Text" => ChParamType::ArrayString,
+        "Array of Numbers" => ChParamType::ArrayInt32,
+        "Array of Big Numbers" => ChParamType::ArrayInt64,
+        "Array of Decimals" => ChParamType::ArrayFloat64,
+        _ => ChParamType::String,
+    }
+}
+
+/// Returns `true` when `col` is a `Map(String, String)` column.
+pub fn is_map_column(col: &ChColumnDescriptor) -> bool {
+    col.column_type == "Map(String, String)"
+}
+
+/// Returns `true` when `col` is a `JSON` or `JSON Array` column.
+pub fn is_json_column(col: &ChColumnDescriptor) -> bool {
+    matches!(col.column_type, "JSON" | "JSON Array")
+}
+
+/// Returns `true` when `col` is an `Array of Text` (`Array(String)`) column.
+pub fn is_array_text_column(col: &ChColumnDescriptor) -> bool {
+    col.column_type == "Array of Text"
+}
+
+/// Returns `true` when `col` is a `Text` column.
+pub fn is_text_column(col: &ChColumnDescriptor) -> bool {
+    col.column_type == "Text"
+}
+
+/// Detects whether a wire JSON value is (or recursively contains) a Postgres
+/// TypeORM `FindOperator` / `EqualOperator` (`StatementGenerator.ts` #12542).
+pub fn holds_postgres_query_operator(value: &Value, depth: usize) -> bool {
+    if depth >= MAX_FILTER_DEPTH_SEARCHED {
+        return false;
+    }
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .any(|el| holds_postgres_query_operator(el, depth + 1)),
+        Value::Object(map) => {
+            if let Some(mark) = map.get("@instanceof").and_then(Value::as_str) {
+                if mark == "FindOperator" || mark == "EqualOperator" {
+                    return true;
+                }
+            }
+            if let Some(ty) = map.get("_type").and_then(Value::as_str) {
+                if matches!(ty, "FindOperator" | "EqualOperator") {
+                    return true;
+                }
+                if map.contains_key("_value")
+                    && matches!(
+                        ty,
+                        "in" | "raw"
+                            | "not"
+                            | "moreThan"
+                            | "moreThanOrEqual"
+                            | "lessThan"
+                            | "lessThanOrEqual"
+                            | "between"
+                            | "like"
+                            | "ilike"
+                            | "isNull"
+                            | "equal"
+                    )
+                {
+                    return true;
+                }
+            }
+            map.values()
+                .any(|v| holds_postgres_query_operator(v, depth + 1))
+        }
+        _ => false,
+    }
+}
+
+/// Unwraps a tagged scalar wire value (`{"_type": "ObjectID"|"DateTime"|..., "value": ...}`)
+/// to its underlying scalar representation.
+pub fn unwrap_wire_scalar(value: &Value) -> &Value {
+    if let Some(obj) = value.as_object() {
+        if let Some(ty) = obj.get("_type").and_then(Value::as_str) {
+            if matches!(
+                ty,
+                "ObjectID"
+                    | "DateTime"
+                    | "Name"
+                    | "Email"
+                    | "Phone"
+                    | "Color"
+                    | "Domain"
+                    | "Version"
+                    | "IP"
+                    | "Route"
+                    | "URL"
+                    | "Hostname"
+                    | "HashedString"
+                    | "Decimal"
+                    | "Permission"
+                    | "Port"
+                    | "PositiveNumber"
+            ) {
+                if let Some(inner) = obj.get("value") {
+                    return inner;
+                }
+            }
+        }
+    }
+    value
+}
+
+/// Extracts a plain string representation of a primitive or tagged scalar wire value.
+pub fn wire_value_to_string(value: &Value) -> Result<String, ClickHouseError> {
+    let unwrapped = unwrap_wire_scalar(value);
+    match unwrapped {
+        Value::String(s) => Ok(s.clone()),
+        Value::Number(n) => Ok(n.to_string()),
+        Value::Bool(b) => Ok(b.to_string()),
+        Value::Null => Ok(String::new()),
+        other => Err(ClickHouseError::BadQuery(format!(
+            "expected primitive value, got {other}"
+        ))),
+    }
+}
+
+/// Extracts a finite `f64` from a primitive wire value, rejecting null/blank/NaN.
+pub fn wire_value_to_f64(value: &Value, context: &str) -> Result<f64, ClickHouseError> {
+    let unwrapped = unwrap_wire_scalar(value);
+    let parsed = match unwrapped {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                trimmed.parse::<f64>().ok()
+            }
+        }
+        _ => None,
+    };
+    match parsed {
+        Some(v) if v.is_finite() => Ok(v),
+        _ => Err(ClickHouseError::BadQuery(format!(
+            "The filter for {context:?} needs a numeric value"
+        ))),
+    }
+}
+
+/// Returns `true` when `value` is a serialized query operator object (`{"_type": ...}`).
+fn is_query_operator(value: &Value) -> bool {
+    let Some(ty) = value
+        .as_object()
+        .and_then(|o| o.get("_type"))
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    matches!(
+        ty,
+        "EqualTo"
+            | "EqualToOrNull"
+            | "NotEqual"
+            | "NotEqualOrNull"
+            | "GreaterThan"
+            | "GreaterThanOrEqual"
+            | "GreaterThanOrNull"
+            | "LessThan"
+            | "LessThanOrEqual"
+            | "LessThanOrNull"
+            | "InBetween"
+            | "Includes"
+            | "IncludesAll"
+            | "IncludesNone"
+            | "IncludesNoneOrNull"
+            | "IsNull"
+            | "NotNull"
+            | "Search"
+            | "StartsWith"
+            | "EndsWith"
+            | "NotContains"
+            | "Wildcard"
+            | "NotWildcard"
+            | "MultiSearch"
+            | "OnWatchlist"
+            | "NotOnWatchlist"
+    )
+}
+
+// ============================================================================
+// AttributeKeyPrefilter & AttributeFilterStatement
+// ============================================================================
+
+/// `indexHint(hasAny(attributeKeys, [...]))` — prunes granules via
+/// `idx_attribute_keys` bloom filter without decompressing key arrays per row.
+pub fn granules_with_any_attribute_key(keys: &[String]) -> Statement {
+    let mut stmt = Statement::from_sql("indexHint(hasAny(attributeKeys, ");
+    stmt.push_text_array_param(keys, ParamOptions::plain());
+    stmt.push_sql("))");
+    stmt
+}
+
+/// `indexHint(hasAny(attributeKeys, [key])) AND mapContains(attributes, key)`.
+pub fn rows_with_attribute(key: &str) -> Statement {
+    let mut stmt = granules_with_any_attribute_key(&[key.to_string()]);
+    stmt.push_sql(" AND mapContains(attributes, ");
+    stmt.push_text_param(key, ParamOptions::plain());
+    stmt.push_sql(")");
+    stmt
+}
+
+/// `has(mapValues(attributes), v)` or `hasAny(mapValues(attributes), [...])` —
+/// bloom prefilter over `idx_attribute_values` before case-insensitive `arrayExists`.
+pub fn attribute_values_present(values: &[String]) -> Result<Statement, ClickHouseError> {
+    if values.is_empty() {
+        return Err(ClickHouseError::BadQuery(
+            "An attribute value filter needs at least one value".to_string(),
+        ));
+    }
+    let opts = if any_kept_out_of_plan(values) {
+        ParamOptions::read_by_index()
+    } else {
+        ParamOptions::plain()
+    };
+    let mut stmt = Statement::new();
+    if values.len() == 1 {
+        stmt.push_sql("has(mapValues(attributes), ");
+        stmt.push_text_param(&values[0], opts);
+        stmt.push_sql(")");
+    } else {
+        stmt.push_sql("hasAny(mapValues(attributes), ");
+        stmt.push_text_array_param(values, opts);
+        stmt.push_sql(")");
+    }
+    Ok(stmt)
+}
+
+/// Normalizes a raw attribute filter JSON value to a `{ "_type": ..., "value": ... }`
+/// operator matching `AttributeFilterStatement.toAttributeOperator`.
+pub fn to_attribute_operator(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => serde_json::json!({ "_type": "Includes", "value": items }),
+        Value::Object(_) => value.clone(),
+        Value::String(s) if s.is_empty() => serde_json::json!({ "_type": "IsNull" }),
+        other => serde_json::json!({ "_type": "EqualTo", "value": other }),
+    }
+}
+
+/// Compiles one serialized attribute filter operator into a case-insensitive
+/// `arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8({k}) AND ..., mapKeys(attributes), mapValues(attributes))`
+/// predicate with `idx_attribute_values` bloom prefilter (`AttributeFilterStatement.ts`).
+pub fn append_attribute_operator_filter(
+    statement: &mut Statement,
+    attribute_key: &str,
+    operator: &Value,
+) -> Result<(), ClickHouseError> {
+    let Some(op_obj) = operator.as_object() else {
+        return Err(ClickHouseError::BadQuery(format!(
+            "Unsupported attribute filter for {attribute_key:?}"
+        )));
+    };
+    let op_type = op_obj.get("_type").and_then(Value::as_str).unwrap_or("");
+    let raw_value = op_obj.get("value").unwrap_or(&Value::Null);
+
+    let build_matches = |predicate: Statement| -> Statement {
+        let mut s = Statement::from_sql("arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8(");
+        s.push_text_param(attribute_key, ParamOptions::plain());
+        s.push_sql(") AND ");
+        s.append(&predicate);
+        s.push_sql(", mapKeys(attributes), mapValues(attributes))");
+        s
+    };
+
+    let has_non_empty = || -> Statement { build_matches(Statement::from_sql("v != ''")) };
+
+    match op_type {
+        "EqualTo" => {
+            let text = wire_value_to_string(raw_value)?;
+            if text.is_empty() {
+                statement.push_sql(" AND NOT ");
+                statement.append(&has_non_empty());
+            } else {
+                let prefilter = attribute_values_present(std::slice::from_ref(&text))?;
+                let mut pred = Statement::from_sql("v = ");
+                pred.push_text_param(
+                    &text,
+                    if is_kept_out_of_plan(&text) {
+                        ParamOptions::keep_out_of_plan()
+                    } else {
+                        ParamOptions::plain()
+                    },
+                );
+                statement.push_sql(" AND ");
+                statement.append(&prefilter);
+                statement.push_sql(" AND ");
+                statement.append(&build_matches(pred));
+            }
+        }
+        "NotEqual" => {
+            let text = wire_value_to_string(raw_value)?;
+            if text.is_empty() {
+                statement.push_sql(" AND ");
+                statement.append(&has_non_empty());
+            } else {
+                let mut pred = Statement::from_sql("v = ");
+                pred.push_text_param(
+                    &text,
+                    if is_kept_out_of_plan(&text) {
+                        ParamOptions::keep_out_of_plan()
+                    } else {
+                        ParamOptions::plain()
+                    },
+                );
+                statement.push_sql(" AND NOT ");
+                statement.append(&build_matches(pred));
+            }
+        }
+        "Search" | "NotContains" | "StartsWith" | "EndsWith" => {
+            let text = wire_value_to_string(raw_value)?;
+            let escaped = escape_ilike_pattern(&text);
+            let pattern = match op_type {
+                "StartsWith" => format!("{escaped}%"),
+                "EndsWith" => format!("%{escaped}"),
+                _ => format!("%{escaped}%"),
+            };
+            let opts = if is_kept_out_of_plan(&text) || is_kept_out_of_plan(&pattern) {
+                ParamOptions::keep_out_of_plan()
+            } else {
+                ParamOptions::plain()
+            };
+            let mut pred = Statement::from_sql("v ILIKE ");
+            pred.push_text_param(&pattern, opts);
+            if op_type == "NotContains" {
+                statement.push_sql(" AND NOT ");
+            } else {
+                statement.push_sql(" AND ");
+            }
+            statement.append(&build_matches(pred));
+        }
+        "Wildcard" | "NotWildcard" => {
+            let globs = extract_glob_texts(raw_value)?;
+            if globs.is_empty() {
+                return Ok(());
+            }
+            if globs.len() > MAX_WILDCARD_PATTERNS {
+                return Err(ClickHouseError::BadQuery(format!(
+                    "The attribute filter for {attribute_key:?} has more than {MAX_WILDCARD_PATTERNS} patterns"
+                )));
+            }
+            let keep = any_kept_out_of_plan(&globs);
+            let patterns: Vec<String> = globs.iter().map(|g| glob_to_like_pattern(g)).collect();
+            let mut disj = Statement::from_sql("(");
+            for (idx, pat) in patterns.iter().enumerate() {
+                if idx > 0 {
+                    disj.push_sql(" OR ");
+                }
+                disj.push_sql("v ILIKE ");
+                let opts = if keep || is_kept_out_of_plan(pat) {
+                    ParamOptions::keep_out_of_plan()
+                } else {
+                    ParamOptions::plain()
+                };
+                disj.push_text_param(pat, opts);
+            }
+            disj.push_sql(")");
+            if op_type == "NotWildcard" {
+                statement.push_sql(" AND NOT ");
+            } else {
+                statement.push_sql(" AND ");
+            }
+            statement.append(&build_matches(disj));
+        }
+        "GreaterThan" | "GreaterThanOrEqual" | "LessThan" | "LessThanOrEqual" => {
+            let cmp = match op_type {
+                "GreaterThan" => ">",
+                "GreaterThanOrEqual" => ">=",
+                "LessThan" => "<",
+                _ => "<=",
+            };
+            let threshold = wire_value_to_f64(raw_value, attribute_key)?;
+            let mut pred = Statement::from_sql(format!("toFloat64OrNull(v) {cmp} "));
+            pred.push_param(ChParamType::Double, threshold.to_string());
+            statement.push_sql(" AND ");
+            statement.append(&build_matches(pred));
+        }
+        "IsNull" => {
+            statement.push_sql(" AND NOT ");
+            statement.append(&has_non_empty());
+        }
+        "NotNull" => {
+            statement.push_sql(" AND ");
+            statement.append(&has_non_empty());
+        }
+        "Includes" | "IncludesNone" => {
+            let values = extract_string_list(raw_value)?;
+            if values.is_empty() {
+                return Ok(());
+            }
+            let mut pred = Statement::from_sql("v IN (");
+            pred.push_text_in_list(&values, any_kept_out_of_plan(&values));
+            pred.push_sql(")");
+            let m = build_matches(pred);
+            if op_type == "IncludesNone" {
+                statement.push_sql(" AND NOT ");
+                statement.append(&m);
+            } else {
+                let prefilter = attribute_values_present(&values)?;
+                statement.push_sql(" AND ");
+                statement.append(&prefilter);
+                statement.push_sql(" AND ");
+                statement.append(&m);
+            }
+        }
+        _ => {
+            return Err(ClickHouseError::BadQuery(format!(
+                "Unsupported attribute filter for {attribute_key:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Compiles an entire map of request attribute filters into AND-ed predicates
+/// after validating every key with `validate_key`.
+pub fn append_attribute_filters<F>(
+    statement: &mut Statement,
+    attributes: &Map<String, Value>,
+    mut validate_key: F,
+) -> Result<(), ClickHouseError>
+where
+    F: FnMut(&str) -> Result<(), ClickHouseError>,
+{
+    for (key, value) in attributes {
+        validate_key(key)?;
+        let op = to_attribute_operator(value);
+        append_attribute_operator_filter(statement, key, &op)?;
+    }
+    Ok(())
+}
+
+fn extract_glob_texts(raw: &Value) -> Result<Vec<String>, ClickHouseError> {
+    let entries: Vec<&Value> = match raw {
+        Value::Array(arr) => arr.iter().collect(),
+        other => vec![other],
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let s = wire_value_to_string(entry)?;
+        if !s.is_empty() {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
+fn extract_string_list(raw: &Value) -> Result<Vec<String>, ClickHouseError> {
+    let Some(arr) = raw.as_array() else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        out.push(wire_value_to_string(entry)?);
+    }
+    Ok(out)
+}
+
+// ============================================================================
+// Schema-IR-Driven StatementGenerator
+// ============================================================================
+
+/// Complete Schema-IR-driven ClickHouse query compiler for all 35 ClickHouse tables.
+#[derive(Debug, Clone)]
+pub struct StatementGenerator<'a> {
+    table: &'a ChTableDescriptor,
+    database: String,
+    cluster_name: Option<String>,
+}
+
+impl<'a> StatementGenerator<'a> {
+    /// Creates a `StatementGenerator` targeting `table` in `database`.
+    pub fn new(table: &'a ChTableDescriptor, database: impl Into<String>) -> Self {
+        Self {
+            table,
+            database: database.into(),
+            cluster_name: None,
+        }
+    }
+
+    /// Configures an optional ClickHouse cluster name for `ON CLUSTER '<name>'`
+    /// mutations and deletes.
+    pub fn with_cluster(mut self, cluster_name: impl Into<String>) -> Self {
+        let name = cluster_name.into();
+        if !name.trim().is_empty() {
+            self.cluster_name = Some(name);
+        }
+        self
+    }
+
+    /// Returns the underlying Schema-IR table descriptor.
+    pub const fn table(&self) -> &'a ChTableDescriptor {
+        self.table
+    }
+
+    /// Returns the database name.
+    pub fn database(&self) -> &str {
+        &self.database
+    }
+
+    /// Returns the local storage table name (`<tableName>Local`).
+    pub fn local_table_name(&self) -> String {
+        format!("{}Local", self.table.table_name)
+    }
+
+    fn on_cluster_clause(&self) -> String {
+        match &self.cluster_name {
+            Some(c) => format!(" ON CLUSTER '{}'", c.replace('\'', "")),
+            None => String::new(),
+        }
+    }
+
+    /// Automatic read filter applied to every read:
+    /// - `AND retentionDate >= now()` for tables with a `retentionDate` column.
+    /// - `AND (isNotNull(value) OR isNotNull(count))` for `MetricItemV3`.
+    pub fn read_filter_sql(&self, table_alias: Option<&str>) -> String {
+        let mut sql = String::new();
+        if self.table.find_column("retentionDate").is_some() {
+            match table_alias {
+                Some(alias) => sql.push_str(&format!(" AND {alias}.retentionDate >= now()")),
+                None => sql.push_str(" AND retentionDate >= now()"),
+            }
+        }
+        if self.table.table_name == "MetricItemV3" {
+            match table_alias {
+                Some(alias) => sql.push_str(&format!(
+                    " AND (isNotNull({alias}.value) OR isNotNull({alias}.count))"
+                )),
+                None => sql.push_str(" AND (isNotNull(value) OR isNotNull(count))"),
+            }
+        }
+        sql
+    }
+
+    /// Compiles a wire query map into an `AND ...` SQL fragment to append after `WHERE TRUE`.
+    pub fn to_where_statement(
+        &self,
+        query: &Map<String, Value>,
+        table_alias: Option<&str>,
+    ) -> Result<Statement, ClickHouseError> {
+        let mut stmt = Statement::new();
+        for (key, value) in query {
+            if value.is_null() {
+                continue;
+            }
+            if holds_postgres_query_operator(value, 0) {
+                return Err(ClickHouseError::BadQuery(format!(
+                    "The filter on {key} uses a Postgres (TypeORM) query operator, which ClickHouse cannot read."
+                )));
+            }
+
+            // 1. MultiSearch synthetic operator
+            if value
+                .as_object()
+                .and_then(|o| o.get("_type"))
+                .and_then(Value::as_str)
+                == Some("MultiSearch")
+            {
+                self.append_multi_search(&mut stmt, value, table_alias)?;
+                continue;
+            }
+
+            // 2. Synthetic scope keys
+            match key.as_str() {
+                "entityScope" => {
+                    self.append_entity_scope(&mut stmt, value, table_alias)?;
+                    continue;
+                }
+                "resourceEntityScopes" => {
+                    self.append_resource_entity_scopes(&mut stmt, value, table_alias)?;
+                    continue;
+                }
+                "exceptionScope" => {
+                    self.append_exception_scope(&mut stmt, query, value, table_alias)?;
+                    continue;
+                }
+                "securityEventScope" => {
+                    self.append_security_event_scope(&mut stmt, value, table_alias)?;
+                    continue;
+                }
+                "securityEventArrival" => {
+                    self.append_security_event_arrival(&mut stmt, value, table_alias)?;
+                    continue;
+                }
+                _ => {}
+            }
+
+            // 3. Real table column lookup
+            let Some(col) = self.table.find_column(key) else {
+                return Err(ClickHouseError::BadQuery(format!("Unknown column: {key}")));
+            };
+
+            self.append_column_predicate(&mut stmt, col, value, table_alias)?;
+        }
+        Ok(stmt)
+    }
+
+    fn append_column_predicate(
+        &self,
+        stmt: &mut Statement,
+        col: &ChColumnDescriptor,
+        value: &Value,
+        table_alias: Option<&str>,
+    ) -> Result<(), ClickHouseError> {
+        // Array of query operators AND-ed onto one column
+        if let Some(arr) = value.as_array() {
+            if !arr.is_empty() && arr.iter().all(is_query_operator) {
+                for op in arr {
+                    self.append_column_predicate(stmt, col, op, table_alias)?;
+                }
+                return Ok(());
+            }
+        }
+
+        // Map(String, String) filtering
+        if is_map_column(col) {
+            if is_query_operator(value) {
+                let op_name = value
+                    .as_object()
+                    .and_then(|o| o.get("_type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Unknown");
+                return Err(ClickHouseError::BadQuery(format!(
+                    "Unsupported query operator {op_name} on column: {}",
+                    col.key
+                )));
+            }
+            if let Some(map_obj) = value.as_object() {
+                return self.append_map_column_filter(stmt, col, map_obj, table_alias);
+            }
+            return Err(ClickHouseError::BadQuery(format!(
+                "Map column {} requires an object filter",
+                col.key
+            )));
+        }
+
+        // JSON / JSON Array flattening
+        if is_json_column(col) {
+            if is_query_operator(value) {
+                let op_name = value
+                    .as_object()
+                    .and_then(|o| o.get("_type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Unknown");
+                return Err(ClickHouseError::BadQuery(format!(
+                    "Unsupported query operator {op_name} on column: {}",
+                    col.key
+                )));
+            }
+            if let Some(json_obj) = value.as_object() {
+                let flat = flatten_object(json_obj);
+                for (flat_key, flat_val) in flat {
+                    match flat_val {
+                        Value::String(s) if !s.is_empty() => {
+                            stmt.push_sql(" AND JSONExtractString(");
+                            stmt.push_column_ref(col.key, table_alias);
+                            stmt.push_sql(", ");
+                            stmt.push_text_param(&flat_key, ParamOptions::plain());
+                            stmt.push_sql(") = ");
+                            stmt.push_text_param(&s, ParamOptions::plain());
+                        }
+                        Value::Number(n) => {
+                            if let Some(i) = n.as_i64() {
+                                if i != 0 {
+                                    stmt.push_sql(" AND JSONExtractInt(");
+                                    stmt.push_column_ref(col.key, table_alias);
+                                    stmt.push_sql(", ");
+                                    stmt.push_text_param(&flat_key, ParamOptions::plain());
+                                    stmt.push_sql(") = ");
+                                    stmt.push_param(ChParamType::Int32, i.to_string());
+                                }
+                            }
+                        }
+                        Value::Bool(b) if b => {
+                            stmt.push_sql(" AND JSONExtractBool(");
+                            stmt.push_column_ref(col.key, table_alias);
+                            stmt.push_sql(", ");
+                            stmt.push_text_param(&flat_key, ParamOptions::plain());
+                            stmt.push_sql(") = ");
+                            stmt.push_param(ChParamType::Bool, "true");
+                        }
+                        _ => {}
+                    }
+                }
+                return Ok(());
+            }
+        }
+
+        // Tagged QueryOperator dispatch
+        if let Some(obj) = value.as_object() {
+            if let Some(op_type) = obj.get("_type").and_then(Value::as_str) {
+                if is_query_operator(value) {
+                    return self.append_operator_on_column(stmt, col, op_type, obj, table_alias);
+                }
+            }
+        }
+
+        // Bare scalar / ObjectID / DateTime equality
+        stmt.push_sql(" AND ");
+        self.append_equals_value(stmt, col, value, table_alias)
+    }
+
+    fn append_operator_on_column(
+        &self,
+        stmt: &mut Statement,
+        col: &ChColumnDescriptor,
+        op_type: &str,
+        obj: &Map<String, Value>,
+        table_alias: Option<&str>,
+    ) -> Result<(), ClickHouseError> {
+        let raw_val = obj.get("value").unwrap_or(&Value::Null);
+        let is_arr = is_array_text_column(col);
+        let is_txt = is_text_column(col);
+
+        match op_type {
+            "OnWatchlist" | "NotOnWatchlist" => Err(ClickHouseError::BadQuery(
+                "A watchlist is matched only in a search of security events.".to_string(),
+            )),
+            "EqualTo" => {
+                if !is_arr && raw_val.is_null() {
+                    stmt.push_sql(" AND ");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" IS NULL");
+                } else if is_arr {
+                    let s = wire_value_to_string(raw_val)?;
+                    stmt.push_sql(" AND has(");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(", ");
+                    stmt.push_text_param(
+                        &s,
+                        if is_kept_out_of_plan(&s) {
+                            ParamOptions::read_by_index()
+                        } else {
+                            ParamOptions::plain()
+                        },
+                    );
+                    stmt.push_sql(")");
+                } else {
+                    stmt.push_sql(" AND ");
+                    self.append_equals_value(stmt, col, raw_val, table_alias)?;
+                }
+                Ok(())
+            }
+            "EqualToOrNull" => {
+                if is_arr {
+                    return Err(ClickHouseError::BadQuery(format!(
+                        "Unsupported query operator EqualToOrNull on column: {}",
+                        col.key
+                    )));
+                }
+                stmt.push_sql(" AND (");
+                self.append_equals_value(stmt, col, raw_val, table_alias)?;
+                stmt.push_sql(" OR ");
+                stmt.push_column_ref(col.key, table_alias);
+                if is_txt {
+                    stmt.push_sql(" IS NULL OR ");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" = '')");
+                } else {
+                    stmt.push_sql(" IS NULL)");
+                }
+                Ok(())
+            }
+            "NotEqual" => {
+                if !is_arr && raw_val.is_null() {
+                    stmt.push_sql(" AND ");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" IS NOT NULL");
+                } else if is_arr {
+                    let s = wire_value_to_string(raw_val)?;
+                    stmt.push_sql(" AND NOT has(");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(", ");
+                    stmt.push_text_param(
+                        &s,
+                        if is_kept_out_of_plan(&s) {
+                            ParamOptions::keep_out_of_plan()
+                        } else {
+                            ParamOptions::plain()
+                        },
+                    );
+                    stmt.push_sql(")");
+                } else {
+                    stmt.push_sql(" AND ");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" != ");
+                    self.push_typed_value(stmt, col, raw_val, true)?;
+                }
+                Ok(())
+            }
+            "NotEqualOrNull" => {
+                if is_arr {
+                    let s = wire_value_to_string(raw_val)?;
+                    stmt.push_sql(" AND NOT has(");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(", ");
+                    stmt.push_text_param(
+                        &s,
+                        if is_kept_out_of_plan(&s) {
+                            ParamOptions::keep_out_of_plan()
+                        } else {
+                            ParamOptions::plain()
+                        },
+                    );
+                    stmt.push_sql(")");
+                } else {
+                    stmt.push_sql(" AND (");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" != ");
+                    self.push_typed_value(stmt, col, raw_val, true)?;
+                    stmt.push_sql(" OR ");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" IS NULL)");
+                }
+                Ok(())
+            }
+            "GreaterThan" | "GreaterThanOrEqual" | "LessThan" | "LessThanOrEqual" => {
+                let sym = match op_type {
+                    "GreaterThan" => ">",
+                    "GreaterThanOrEqual" => ">=",
+                    "LessThan" => "<",
+                    _ => "<=",
+                };
+                stmt.push_sql(" AND ");
+                stmt.push_column_ref(col.key, table_alias);
+                stmt.push_sql(&format!(" {sym} "));
+                self.push_typed_value(stmt, col, raw_val, false)
+            }
+            "GreaterThanOrNull" | "LessThanOrNull" => {
+                let sym = if op_type == "GreaterThanOrNull" {
+                    ">="
+                } else {
+                    "<="
+                };
+                stmt.push_sql(" AND (");
+                stmt.push_column_ref(col.key, table_alias);
+                stmt.push_sql(&format!(" {sym} "));
+                self.push_typed_value(stmt, col, raw_val, false)?;
+                stmt.push_sql(" OR ");
+                stmt.push_column_ref(col.key, table_alias);
+                stmt.push_sql(" IS NULL)");
+                Ok(())
+            }
+            "InBetween" => {
+                let start_v = obj.get("startValue").ok_or_else(|| {
+                    ClickHouseError::BadQuery(format!(
+                        "InBetween on {} missing startValue",
+                        col.key
+                    ))
+                })?;
+                let end_v = obj.get("endValue").ok_or_else(|| {
+                    ClickHouseError::BadQuery(format!("InBetween on {} missing endValue", col.key))
+                })?;
+                let includes_end = obj
+                    .get("includesEnd")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let end_op = if includes_end { "<=" } else { "<" };
+
+                stmt.push_sql(" AND ");
+                stmt.push_column_ref(col.key, table_alias);
+                stmt.push_sql(" >= ");
+                self.push_typed_value(stmt, col, start_v, false)?;
+                stmt.push_sql(" AND ");
+                stmt.push_column_ref(col.key, table_alias);
+                stmt.push_sql(&format!(" {end_op} "));
+                self.push_typed_value(stmt, col, end_v, false)
+            }
+            "Includes" => {
+                let Some(arr) = raw_val.as_array() else {
+                    return Ok(());
+                };
+                if arr.is_empty() {
+                    return Ok(());
+                }
+                if is_arr {
+                    let strs = extract_string_list(raw_val)?;
+                    let opts = if any_kept_out_of_plan(&strs) {
+                        ParamOptions::read_by_index()
+                    } else {
+                        ParamOptions::plain()
+                    };
+                    stmt.push_sql(" AND hasAny(");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(", ");
+                    stmt.push_text_array_param(&strs, opts);
+                    stmt.push_sql(")");
+                } else {
+                    stmt.push_sql(" AND ");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" IN ");
+                    self.push_includes_list(stmt, col, arr)?;
+                }
+                Ok(())
+            }
+            "IncludesAll" => {
+                if !is_arr {
+                    return Err(ClickHouseError::BadQuery(format!(
+                        "Unsupported query operator IncludesAll on column: {}",
+                        col.key
+                    )));
+                }
+                let strs = extract_string_list(raw_val)?;
+                if !strs.is_empty() {
+                    stmt.push_sql(" AND hasAll(");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(", ");
+                    stmt.push_text_array_param(&strs, ParamOptions::plain());
+                    stmt.push_sql(")");
+                }
+                Ok(())
+            }
+            "IncludesNone" => {
+                let Some(arr) = raw_val.as_array() else {
+                    return Ok(());
+                };
+                if arr.is_empty() {
+                    return Ok(());
+                }
+                if is_arr {
+                    let strs = extract_string_list(raw_val)?;
+                    let opts = if any_kept_out_of_plan(&strs) {
+                        ParamOptions::keep_out_of_plan()
+                    } else {
+                        ParamOptions::plain()
+                    };
+                    stmt.push_sql(" AND NOT hasAny(");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(", ");
+                    stmt.push_text_array_param(&strs, opts);
+                    stmt.push_sql(")");
+                } else {
+                    stmt.push_sql(" AND ");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" NOT IN ");
+                    self.push_includes_list(stmt, col, arr)?;
+                }
+                Ok(())
+            }
+            "IncludesNoneOrNull" => {
+                let Some(arr) = raw_val.as_array() else {
+                    return Ok(());
+                };
+                if arr.is_empty() {
+                    return Ok(());
+                }
+                if is_arr {
+                    let strs = extract_string_list(raw_val)?;
+                    let opts = if any_kept_out_of_plan(&strs) {
+                        ParamOptions::keep_out_of_plan()
+                    } else {
+                        ParamOptions::plain()
+                    };
+                    stmt.push_sql(" AND NOT hasAny(");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(", ");
+                    stmt.push_text_array_param(&strs, opts);
+                    stmt.push_sql(")");
+                } else {
+                    stmt.push_sql(" AND (");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" NOT IN ");
+                    self.push_includes_list(stmt, col, arr)?;
+                    stmt.push_sql(" OR ");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" IS NULL)");
+                }
+                Ok(())
+            }
+            "IsNull" => {
+                if is_arr {
+                    stmt.push_sql(" AND empty(");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(")");
+                } else if is_txt {
+                    stmt.push_sql(" AND (");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" IS NULL OR ");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" = '')");
+                } else {
+                    stmt.push_sql(" AND ");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" IS NULL");
+                }
+                Ok(())
+            }
+            "NotNull" => {
+                if is_arr {
+                    stmt.push_sql(" AND notEmpty(");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(")");
+                } else if is_txt {
+                    stmt.push_sql(" AND (");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" IS NOT NULL AND ");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" != '')");
+                } else {
+                    stmt.push_sql(" AND ");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" IS NOT NULL");
+                }
+                Ok(())
+            }
+            "Search" | "StartsWith" | "EndsWith" | "NotContains" => {
+                let raw_text = wire_value_to_string(raw_val)?;
+                let escaped = escape_ilike_pattern(&raw_text);
+                let pattern = match op_type {
+                    "StartsWith" => format!("{escaped}%"),
+                    "EndsWith" => format!("%{escaped}"),
+                    _ => format!("%{escaped}%"),
+                };
+                let opts = if is_kept_out_of_plan(&raw_text) {
+                    ParamOptions::keep_out_of_plan()
+                } else {
+                    ParamOptions::plain()
+                };
+                if is_arr {
+                    if op_type == "NotContains" {
+                        stmt.push_sql(" AND NOT arrayExists(x -> x ILIKE ");
+                    } else {
+                        stmt.push_sql(" AND arrayExists(x -> x ILIKE ");
+                    }
+                    stmt.push_text_param(&pattern, opts);
+                    stmt.push_sql(", ");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(")");
+                } else if op_type == "NotContains" {
+                    stmt.push_sql(" AND (NOT (");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" ILIKE ");
+                    stmt.push_text_param(&pattern, opts);
+                    stmt.push_sql(") OR ");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" IS NULL)");
+                } else {
+                    stmt.push_sql(" AND ");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(" ILIKE ");
+                    stmt.push_text_param(&pattern, opts);
+                }
+                Ok(())
+            }
+            "Wildcard" | "NotWildcard" => {
+                let globs = extract_glob_texts(raw_val)?;
+                if globs.is_empty() {
+                    return Ok(());
+                }
+                if globs.len() > MAX_WILDCARD_PATTERNS {
+                    return Err(ClickHouseError::BadQuery(format!(
+                        "A wildcard filter cannot carry more than {MAX_WILDCARD_PATTERNS} patterns"
+                    )));
+                }
+                let negated = op_type == "NotWildcard";
+                let keep = any_kept_out_of_plan(&globs);
+                let patterns: Vec<String> = globs.iter().map(|g| glob_to_like_pattern(g)).collect();
+
+                if is_arr {
+                    stmt.push_sql(if negated {
+                        " AND NOT arrayExists(x -> ("
+                    } else {
+                        " AND arrayExists(x -> ("
+                    });
+                    for (idx, pat) in patterns.iter().enumerate() {
+                        if idx > 0 {
+                            stmt.push_sql(" OR ");
+                        }
+                        stmt.push_sql("x ILIKE ");
+                        let opts = if keep || is_kept_out_of_plan(pat) {
+                            ParamOptions::keep_out_of_plan()
+                        } else {
+                            ParamOptions::plain()
+                        };
+                        stmt.push_text_param(pat, opts);
+                    }
+                    stmt.push_sql("), ");
+                    stmt.push_column_ref(col.key, table_alias);
+                    stmt.push_sql(")");
+                } else {
+                    stmt.push_sql(if negated { " AND (NOT (" } else { " AND (" });
+                    for (idx, pat) in patterns.iter().enumerate() {
+                        if idx > 0 {
+                            stmt.push_sql(" OR ");
+                        }
+                        stmt.push_column_ref(col.key, table_alias);
+                        stmt.push_sql(" ILIKE ");
+                        let opts = if keep || is_kept_out_of_plan(pat) {
+                            ParamOptions::keep_out_of_plan()
+                        } else {
+                            ParamOptions::plain()
+                        };
+                        stmt.push_text_param(pat, opts);
+                    }
+                    if negated {
+                        stmt.push_sql(") OR ");
+                        stmt.push_column_ref(col.key, table_alias);
+                        stmt.push_sql(" IS NULL)");
+                    } else {
+                        stmt.push_sql(")");
+                    }
+                }
+                Ok(())
+            }
+            other => Err(ClickHouseError::BadQuery(format!(
+                "Unsupported query operator {other} on column: {}",
+                col.key
+            ))),
+        }
+    }
+
+    fn append_map_column_filter(
+        &self,
+        stmt: &mut Statement,
+        col: &ChColumnDescriptor,
+        map_obj: &Map<String, Value>,
+        table_alias: Option<&str>,
+    ) -> Result<(), ClickHouseError> {
+        let has_attribute_keys =
+            col.key == "attributes" && self.table.find_column("attributeKeys").is_some();
+
+        for (map_key, map_entry) in map_obj {
+            if map_entry.is_null() {
+                continue;
+            }
+            self.append_single_map_entry(
+                stmt,
+                col,
+                map_key,
+                map_entry,
+                has_attribute_keys,
+                table_alias,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn append_single_map_entry(
+        &self,
+        stmt: &mut Statement,
+        col: &ChColumnDescriptor,
+        map_key: &str,
+        map_entry: &Value,
+        has_attribute_keys: bool,
+        table_alias: Option<&str>,
+    ) -> Result<(), ClickHouseError> {
+        // Array of operators AND-ed onto one attribute key
+        if let Some(arr) = map_entry.as_array() {
+            if !arr.is_empty() && arr.iter().all(is_query_operator) {
+                for op in arr {
+                    self.append_single_map_entry(
+                        stmt,
+                        col,
+                        map_key,
+                        op,
+                        has_attribute_keys,
+                        table_alias,
+                    )?;
+                }
+                return Ok(());
+            }
+        }
+
+        let append_key_prefilter = |s: &mut Statement, skip: bool| {
+            if !skip && has_attribute_keys {
+                s.push_sql(" AND (empty(");
+                s.push_column_ref("attributeKeys", table_alias);
+                s.push_sql(") OR hasAny(");
+                s.push_column_ref("attributeKeys", table_alias);
+                s.push_sql(", ");
+                s.push_text_array_param(&[map_key.to_string()], ParamOptions::plain());
+                s.push_sql("))");
+            }
+        };
+
+        let append_subscript = |s: &mut Statement| {
+            s.push_column_ref(col.key, table_alias);
+            s.push_sql("[");
+            s.push_text_param(map_key, ParamOptions::plain());
+            s.push_sql("]");
+        };
+
+        if let Some(obj) = map_entry.as_object() {
+            if let Some(op_type) = obj.get("_type").and_then(Value::as_str) {
+                if is_query_operator(map_entry) {
+                    let raw_val = obj.get("value").unwrap_or(&Value::Null);
+                    match op_type {
+                        "OnWatchlist" | "NotOnWatchlist" => {
+                            return Err(ClickHouseError::BadQuery(
+                                "A watchlist is matched only in a search of security events."
+                                    .to_string(),
+                            ));
+                        }
+                        "IsNull" => {
+                            stmt.push_sql(" AND ((NOT mapContains(");
+                            stmt.push_column_ref(col.key, table_alias);
+                            stmt.push_sql(", ");
+                            stmt.push_text_param(map_key, ParamOptions::plain());
+                            stmt.push_sql(")) OR ");
+                            append_subscript(stmt);
+                            stmt.push_sql(" = '')");
+                            return Ok(());
+                        }
+                        "NotNull" => {
+                            append_key_prefilter(stmt, false);
+                            stmt.push_sql(" AND mapContains(");
+                            stmt.push_column_ref(col.key, table_alias);
+                            stmt.push_sql(", ");
+                            stmt.push_text_param(map_key, ParamOptions::plain());
+                            stmt.push_sql(") AND ");
+                            append_subscript(stmt);
+                            stmt.push_sql(" != ''");
+                            return Ok(());
+                        }
+                        "Search" | "StartsWith" | "EndsWith" | "NotContains" => {
+                            let raw_text = wire_value_to_string(raw_val)?;
+                            let escaped = escape_ilike_pattern(&raw_text);
+                            let pattern = match op_type {
+                                "StartsWith" => format!("{escaped}%"),
+                                "EndsWith" => format!("%{escaped}"),
+                                _ => format!("%{escaped}%"),
+                            };
+                            let opts = if is_kept_out_of_plan(&raw_text) {
+                                ParamOptions::keep_out_of_plan()
+                            } else {
+                                ParamOptions::plain()
+                            };
+                            stmt.push_sql(if op_type == "NotContains" {
+                                " AND NOT arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8("
+                            } else {
+                                " AND arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8("
+                            });
+                            stmt.push_text_param(map_key, ParamOptions::plain());
+                            stmt.push_sql(") AND v ILIKE ");
+                            stmt.push_text_param(&pattern, opts);
+                            stmt.push_sql(", mapKeys(");
+                            stmt.push_column_ref(col.key, table_alias);
+                            stmt.push_sql("), mapValues(");
+                            stmt.push_column_ref(col.key, table_alias);
+                            stmt.push_sql("))");
+                            return Ok(());
+                        }
+                        "Wildcard" | "NotWildcard" => {
+                            let globs = extract_glob_texts(raw_val)?;
+                            if globs.is_empty() {
+                                return Ok(());
+                            }
+                            if globs.len() > MAX_WILDCARD_PATTERNS {
+                                return Err(ClickHouseError::BadQuery(format!(
+                                    "A wildcard filter cannot carry more than {MAX_WILDCARD_PATTERNS} patterns"
+                                )));
+                            }
+                            let keep = any_kept_out_of_plan(&globs);
+                            let patterns: Vec<String> =
+                                globs.iter().map(|g| glob_to_like_pattern(g)).collect();
+                            stmt.push_sql(if op_type == "NotWildcard" {
+                                " AND NOT arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8("
+                            } else {
+                                " AND arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8("
+                            });
+                            stmt.push_text_param(map_key, ParamOptions::plain());
+                            stmt.push_sql(") AND (");
+                            for (idx, pat) in patterns.iter().enumerate() {
+                                if idx > 0 {
+                                    stmt.push_sql(" OR ");
+                                }
+                                stmt.push_sql("v ILIKE ");
+                                let opts = if keep || is_kept_out_of_plan(pat) {
+                                    ParamOptions::keep_out_of_plan()
+                                } else {
+                                    ParamOptions::plain()
+                                };
+                                stmt.push_text_param(pat, opts);
+                            }
+                            stmt.push_sql("), mapKeys(");
+                            stmt.push_column_ref(col.key, table_alias);
+                            stmt.push_sql("), mapValues(");
+                            stmt.push_column_ref(col.key, table_alias);
+                            stmt.push_sql("))");
+                            return Ok(());
+                        }
+                        "EqualTo" => {
+                            let eq_val = wire_value_to_string(raw_val)?;
+                            append_key_prefilter(stmt, eq_val.is_empty());
+                            stmt.push_sql(" AND ");
+                            append_subscript(stmt);
+                            if is_kept_out_of_plan(&eq_val) {
+                                stmt.push_sql(" IN ");
+                                stmt.push_hex_set_param(&[eq_val]);
+                            } else {
+                                stmt.push_sql(" = ");
+                                stmt.push_text_param(&eq_val, ParamOptions::plain());
+                            }
+                            return Ok(());
+                        }
+                        "NotEqual" => {
+                            let ne_val = wire_value_to_string(raw_val)?;
+                            stmt.push_sql(" AND ");
+                            append_subscript(stmt);
+                            stmt.push_sql(" != ");
+                            stmt.push_text_param(
+                                &ne_val,
+                                if is_kept_out_of_plan(&ne_val) {
+                                    ParamOptions::keep_out_of_plan()
+                                } else {
+                                    ParamOptions::plain()
+                                },
+                            );
+                            return Ok(());
+                        }
+                        "GreaterThan" | "GreaterThanOrEqual" | "LessThan" | "LessThanOrEqual" => {
+                            let sym = match op_type {
+                                "GreaterThan" => ">",
+                                "GreaterThanOrEqual" => ">=",
+                                "LessThan" => "<",
+                                _ => "<=",
+                            };
+                            let num = wire_value_to_f64(raw_val, map_key)?;
+                            append_key_prefilter(stmt, false);
+                            stmt.push_sql(" AND toFloat64OrNull(");
+                            append_subscript(stmt);
+                            stmt.push_sql(&format!(") {sym} "));
+                            stmt.push_param(ChParamType::Double, num.to_string());
+                            return Ok(());
+                        }
+                        "InBetween" => {
+                            let start_v = obj.get("startValue").unwrap_or(&Value::Null);
+                            let end_v = obj.get("endValue").unwrap_or(&Value::Null);
+                            let includes_end = obj
+                                .get("includesEnd")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true);
+                            let end_op = if includes_end { "<=" } else { "<" };
+                            let start_num = wire_value_to_f64(start_v, map_key)?;
+                            let end_num = wire_value_to_f64(end_v, map_key)?;
+                            append_key_prefilter(stmt, false);
+                            stmt.push_sql(" AND toFloat64OrNull(");
+                            append_subscript(stmt);
+                            stmt.push_sql(") >= ");
+                            stmt.push_param(ChParamType::Double, start_num.to_string());
+                            stmt.push_sql(" AND toFloat64OrNull(");
+                            append_subscript(stmt);
+                            stmt.push_sql(&format!(") {end_op} "));
+                            stmt.push_param(ChParamType::Double, end_num.to_string());
+                            return Ok(());
+                        }
+                        "EqualToOrNull" => {
+                            let eq_val = wire_value_to_string(raw_val)?;
+                            stmt.push_sql(" AND (NOT mapContains(");
+                            stmt.push_column_ref(col.key, table_alias);
+                            stmt.push_sql(", ");
+                            stmt.push_text_param(map_key, ParamOptions::plain());
+                            stmt.push_sql(") OR ");
+                            append_subscript(stmt);
+                            stmt.push_sql(" = ");
+                            stmt.push_text_param(&eq_val, ParamOptions::plain());
+                            stmt.push_sql(")");
+                            return Ok(());
+                        }
+                        "NotEqualOrNull" => {
+                            let ne_val = wire_value_to_string(raw_val)?;
+                            stmt.push_sql(" AND (NOT mapContains(");
+                            stmt.push_column_ref(col.key, table_alias);
+                            stmt.push_sql(", ");
+                            stmt.push_text_param(map_key, ParamOptions::plain());
+                            stmt.push_sql(") OR ");
+                            append_subscript(stmt);
+                            stmt.push_sql(" != ");
+                            stmt.push_text_param(&ne_val, ParamOptions::plain());
+                            stmt.push_sql(")");
+                            return Ok(());
+                        }
+                        "IncludesNone" | "IncludesNoneOrNull" => {
+                            let vals = extract_string_list(raw_val)?;
+                            if vals.is_empty() {
+                                return Ok(());
+                            }
+                            let allow_null = op_type == "IncludesNoneOrNull";
+                            if allow_null {
+                                stmt.push_sql(" AND (NOT mapContains(");
+                                stmt.push_column_ref(col.key, table_alias);
+                                stmt.push_sql(", ");
+                                stmt.push_text_param(map_key, ParamOptions::plain());
+                                stmt.push_sql(") OR ");
+                            } else {
+                                append_key_prefilter(stmt, false);
+                                stmt.push_sql(" AND mapContains(");
+                                stmt.push_column_ref(col.key, table_alias);
+                                stmt.push_sql(", ");
+                                stmt.push_text_param(map_key, ParamOptions::plain());
+                                stmt.push_sql(") AND ");
+                            }
+                            append_subscript(stmt);
+                            stmt.push_sql(" NOT IN ");
+                            stmt.push_text_in_list(&vals, false);
+                            if allow_null {
+                                stmt.push_sql(")");
+                            }
+                            return Ok(());
+                        }
+                        "Includes" => {
+                            let vals = extract_string_list(raw_val)?;
+                            if vals.is_empty() {
+                                return Ok(());
+                            }
+                            append_key_prefilter(stmt, vals.iter().any(String::is_empty));
+                            stmt.push_sql(" AND ");
+                            append_subscript(stmt);
+                            stmt.push_sql(" IN ");
+                            stmt.push_text_in_list(&vals, any_kept_out_of_plan(&vals));
+                            return Ok(());
+                        }
+                        other => {
+                            return Err(ClickHouseError::BadQuery(format!(
+                                "Unsupported query operator {other} on map key: {map_key}"
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bare map value equality
+        let eq_val = wire_value_to_string(map_entry)?;
+        append_key_prefilter(stmt, eq_val.is_empty());
+        stmt.push_sql(" AND ");
+        append_subscript(stmt);
+        if is_kept_out_of_plan(&eq_val) {
+            stmt.push_sql(" IN ");
+            stmt.push_hex_set_param(&[eq_val]);
+        } else {
+            stmt.push_sql(" = ");
+            stmt.push_text_param(&eq_val, ParamOptions::plain());
+        }
+        Ok(())
+    }
+
+    fn append_multi_search(
+        &self,
+        stmt: &mut Statement,
+        value: &Value,
+        table_alias: Option<&str>,
+    ) -> Result<(), ClickHouseError> {
+        let Some(obj) = value.as_object() else {
+            return Ok(());
+        };
+        let term = obj.get("value").and_then(Value::as_str).unwrap_or("");
+        let Some(fields) = obj.get("fields").and_then(Value::as_array) else {
+            return Ok(());
+        };
+        if term.is_empty() || fields.is_empty() {
+            return Ok(());
+        }
+        let resolved: Vec<&ChColumnDescriptor> = fields
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|f| self.table.find_column(f))
+            .collect();
+        if resolved.is_empty() {
+            return Ok(());
+        }
+        let pattern = format!("%{}%", escape_ilike_pattern(term));
+        let opts = if is_kept_out_of_plan(term) {
+            ParamOptions::keep_out_of_plan()
+        } else {
+            ParamOptions::plain()
+        };
+        stmt.push_sql(" AND (");
+        for (idx, col) in resolved.iter().enumerate() {
+            if idx > 0 {
+                stmt.push_sql(" OR ");
+            }
+            stmt.push_column_ref(col.key, table_alias);
+            stmt.push_sql(" ILIKE ");
+            stmt.push_text_param(&pattern, opts);
+        }
+        stmt.push_sql(")");
+        Ok(())
+    }
+
+    fn append_entity_scope(
+        &self,
+        stmt: &mut Statement,
+        value: &Value,
+        table_alias: Option<&str>,
+    ) -> Result<(), ClickHouseError> {
+        let Some(entity_keys_col) = self.table.find_column("entityKeys") else {
+            return Ok(());
+        };
+        if !is_array_text_column(entity_keys_col) {
+            return Ok(());
+        }
+        let Some(obj) = value.as_object() else {
+            return Ok(());
+        };
+        let keys: Vec<String> = obj
+            .get("entityKeys")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let attr_key = obj
+            .get("attributeKey")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let attr_val = obj
+            .get("attributeValue")
+            .map(wire_value_to_string)
+            .transpose()?
+            .unwrap_or_default();
+        let attrs_col = self
+            .table
+            .find_column("attributes")
+            .filter(|c| is_map_column(c));
+        let has_attr = !attr_key.is_empty() && attrs_col.is_some();
+
+        if keys.is_empty() && !has_attr {
+            return Ok(());
+        }
+        if !keys.is_empty() && has_attr {
+            stmt.push_sql(" AND (hasAny(");
+            stmt.push_column_ref("entityKeys", table_alias);
+            stmt.push_sql(", ");
+            stmt.push_text_array_param(&keys, ParamOptions::plain());
+            stmt.push_sql(") OR ");
+            stmt.push_column_ref("attributes", table_alias);
+            stmt.push_sql("[");
+            stmt.push_text_param(attr_key, ParamOptions::plain());
+            stmt.push_sql("] = ");
+            stmt.push_text_param(&attr_val, ParamOptions::plain());
+            stmt.push_sql(")");
+        } else if !keys.is_empty() {
+            stmt.push_sql(" AND hasAny(");
+            stmt.push_column_ref("entityKeys", table_alias);
+            stmt.push_sql(", ");
+            stmt.push_text_array_param(&keys, ParamOptions::plain());
+            stmt.push_sql(")");
+        } else {
+            stmt.push_sql(" AND ");
+            stmt.push_column_ref("attributes", table_alias);
+            stmt.push_sql("[");
+            stmt.push_text_param(attr_key, ParamOptions::plain());
+            stmt.push_sql("] = ");
+            stmt.push_text_param(&attr_val, ParamOptions::plain());
+        }
+        Ok(())
+    }
+
+    fn append_resource_entity_scopes(
+        &self,
+        stmt: &mut Statement,
+        value: &Value,
+        table_alias: Option<&str>,
+    ) -> Result<(), ClickHouseError> {
+        let Some(scopes) = value.as_array() else {
+            return Ok(());
+        };
+        let has_primary = self.table.find_column("primaryEntityId").is_some();
+        let has_entity_keys = self
+            .table
+            .find_column("entityKeys")
+            .is_some_and(is_array_text_column);
+        let has_attrs = self
+            .table
+            .find_column("attributes")
+            .is_some_and(is_map_column);
+
+        for scope_val in scopes {
+            let Some(scope) = scope_val.as_object() else {
+                continue;
+            };
+            let entity_ids: Vec<String> = scope
+                .get("entityIds")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let entity_keys: Vec<String> = scope
+                .get("entityKeys")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let attr_key = scope
+                .get("attributeKey")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let attr_values: Vec<String> = scope
+                .get("attributeValues")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let is_excluded = scope
+                .get("isExcluded")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            let mut branches: Vec<Statement> = Vec::new();
+            if !entity_ids.is_empty() && has_primary {
+                let mut b = Statement::new();
+                b.push_column_ref("primaryEntityId", table_alias);
+                b.push_sql(" IN ");
+                b.push_text_array_param(&entity_ids, ParamOptions::plain());
+                branches.push(b);
+            }
+            if !entity_keys.is_empty() && has_entity_keys {
+                let mut b = Statement::from_sql("hasAny(");
+                b.push_column_ref("entityKeys", table_alias);
+                b.push_sql(", ");
+                b.push_text_array_param(&entity_keys, ParamOptions::plain());
+                b.push_sql(")");
+                branches.push(b);
+            }
+            if !attr_values.is_empty() && !attr_key.is_empty() && has_attrs {
+                let mut b = Statement::new();
+                b.push_column_ref("attributes", table_alias);
+                b.push_sql("[");
+                b.push_text_param(attr_key, ParamOptions::plain());
+                b.push_sql("] IN ");
+                b.push_text_array_param(&attr_values, ParamOptions::plain());
+                branches.push(b);
+            }
+            if branches.is_empty() {
+                continue;
+            }
+            stmt.push_sql(if is_excluded { " AND NOT (" } else { " AND (" });
+            for (idx, b) in branches.iter().enumerate() {
+                if idx > 0 {
+                    stmt.push_sql(" OR ");
+                }
+                stmt.append(b);
+            }
+            stmt.push_sql(")");
+        }
+        Ok(())
+    }
+
+    fn append_exception_scope(
+        &self,
+        stmt: &mut Statement,
+        outer_query: &Map<String, Value>,
+        value: &Value,
+        table_alias: Option<&str>,
+    ) -> Result<(), ClickHouseError> {
+        if self.table.find_column("traceId").is_none() || self.table.find_column("spanId").is_none()
+        {
+            return Ok(());
+        }
+        let project_id = outer_query
+            .get("projectId")
+            .and_then(|v| wire_value_to_string(v).ok())
+            .unwrap_or_default();
+
+        let Some(scope) = value.as_object() else {
+            stmt.push_sql(" AND 0");
+            return Ok(());
+        };
+        let fingerprint = scope
+            .get("fingerprint")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if fingerprint.is_empty() || project_id.is_empty() {
+            stmt.push_sql(" AND 0");
+            return Ok(());
+        }
+
+        let mut fingerprints = vec![fingerprint.to_string()];
+        if let Some(merged) = scope.get("mergedFingerprints").and_then(Value::as_array) {
+            for fp in merged.iter().filter_map(Value::as_str) {
+                if !fp.is_empty() && !fingerprints.iter().any(|x| x == fp) {
+                    fingerprints.push(fp.to_string());
+                }
+            }
+        }
+        let primary_entity_id = scope
+            .get("primaryEntityId")
+            .and_then(|v| wire_value_to_string(v).ok())
+            .filter(|s| !s.is_empty());
+
+        let (lower, upper) = resolve_exception_scope_time_bounds(outer_query);
+
+        stmt.push_sql(" AND (");
+        stmt.push_column_ref("traceId", table_alias);
+        stmt.push_sql(", ");
+        stmt.push_column_ref("spanId", table_alias);
+        stmt.push_sql(
+            ") GLOBAL IN (SELECT traceId, spanId FROM ExceptionItemV3 WHERE projectId = ",
+        );
+        stmt.push_param(ChParamType::String, project_id);
+
+        if fingerprints.len() > 1 {
+            stmt.push_sql(" AND fingerprint IN (");
+            stmt.push_text_array_param(&fingerprints, ParamOptions::plain());
+            stmt.push_sql(")");
+        } else {
+            stmt.push_sql(" AND fingerprint = ");
+            stmt.push_text_param(fingerprint, ParamOptions::plain());
+        }
+
+        if let Some(peid) = primary_entity_id {
+            stmt.push_sql(" AND primaryEntityId = ");
+            stmt.push_param(ChParamType::String, peid);
+        }
+
+        stmt.push_sql(" AND time >= ");
+        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(lower));
+        stmt.push_sql(" AND time <= ");
+        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(upper));
+        stmt.push_sql(&format!(
+            " AND retentionDate >= now() ORDER BY time DESC LIMIT {EXCEPTION_SCOPE_MAX_OCCURRENCES})"
+        ));
+        Ok(())
+    }
+
+    fn append_security_event_scope(
+        &self,
+        stmt: &mut Statement,
+        value: &Value,
+        table_alias: Option<&str>,
+    ) -> Result<(), ClickHouseError> {
+        let Some(obs_col) = self.table.find_column("observables") else {
+            stmt.push_sql(" AND 0");
+            return Ok(());
+        };
+        if !is_array_text_column(obs_col) {
+            stmt.push_sql(" AND 0");
+            return Ok(());
+        }
+        let Some(scope) = value.as_object() else {
+            stmt.push_sql(" AND 0");
+            return Ok(());
+        };
+
+        let mut branches: Vec<Statement> = Vec::new();
+        let observables: Vec<String> = scope
+            .get("observables")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !observables.is_empty() {
+            let mut b = Statement::from_sql("hasAny(");
+            b.push_column_ref("observables", table_alias);
+            b.push_sql(", ");
+            b.push_text_array_param(&observables, ParamOptions::plain());
+            b.push_sql(")");
+            branches.push(b);
+        }
+
+        let attr_key = scope
+            .get("attributeKey")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let attr_values: Vec<String> = scope
+            .get("attributeValues")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !attr_key.is_empty()
+            && !attr_values.is_empty()
+            && self
+                .table
+                .find_column("attributes")
+                .is_some_and(is_map_column)
+        {
+            let mut b = Statement::from_sql("(");
+            if self.table.find_column("attributeKeys").is_some() {
+                b.push_sql("has(");
+                b.push_column_ref("attributeKeys", table_alias);
+                b.push_sql(", ");
+                b.push_text_param(attr_key, ParamOptions::plain());
+                b.push_sql(") AND ");
+            }
+            b.push_column_ref("attributes", table_alias);
+            b.push_sql("[");
+            b.push_text_param(attr_key, ParamOptions::plain());
+            if attr_values.len() == 1 {
+                b.push_sql("] = ");
+                b.push_text_param(&attr_values[0], ParamOptions::plain());
+            } else {
+                b.push_sql("] IN ");
+                b.push_text_array_param(&attr_values, ParamOptions::plain());
+            }
+            b.push_sql(")");
+            branches.push(b);
+        }
+
+        if branches.is_empty() {
+            stmt.push_sql(" AND 0");
+            return Ok(());
+        }
+        stmt.push_sql(" AND (");
+        for (idx, b) in branches.iter().enumerate() {
+            if idx > 0 {
+                stmt.push_sql(" OR ");
+            }
+            stmt.append(b);
+        }
+        stmt.push_sql(")");
+        Ok(())
+    }
+
+    fn append_security_event_arrival(
+        &self,
+        stmt: &mut Statement,
+        value: &Value,
+        table_alias: Option<&str>,
+    ) -> Result<(), ClickHouseError> {
+        if self.table.find_column("createdAt").is_none() || self.table.find_column("time").is_none()
+        {
+            stmt.push_sql(" AND 0");
+            return Ok(());
+        }
+        let Some(obj) = value.as_object() else {
+            stmt.push_sql(" AND 0");
+            return Ok(());
+        };
+        let (Some(after_v), Some(until_v)) = (obj.get("arrivedAfter"), obj.get("arrivedUntil"))
+        else {
+            stmt.push_sql(" AND 0");
+            return Ok(());
+        };
+        let (Ok(after), Ok(until)) = (parse_datetime_value(after_v), parse_datetime_value(until_v))
+        else {
+            stmt.push_sql(" AND 0");
+            return Ok(());
+        };
+        if until <= after {
+            stmt.push_sql(" AND 0");
+            return Ok(());
+        }
+        let happened_after = after - ChronoDuration::hours(24);
+        stmt.push_sql(" AND (");
+        stmt.push_column_ref("createdAt", table_alias);
+        stmt.push_sql(" > ");
+        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(after));
+        stmt.push_sql(" AND ");
+        stmt.push_column_ref("createdAt", table_alias);
+        stmt.push_sql(" <= ");
+        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(until));
+        stmt.push_sql(" AND ");
+        stmt.push_column_ref("time", table_alias);
+        stmt.push_sql(" >= ");
+        stmt.push_column_ref("createdAt", table_alias);
+        stmt.push_sql(" - toIntervalSecond(86400) AND ");
+        stmt.push_column_ref("time", table_alias);
+        stmt.push_sql(" >= ");
+        stmt.push_param(
+            ChParamType::DateTime,
+            format_clickhouse_datetime(happened_after),
+        );
+        stmt.push_sql(" AND ");
+        stmt.push_column_ref("time", table_alias);
+        stmt.push_sql(" <= ");
+        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(until));
+        stmt.push_sql(")");
+        Ok(())
+    }
+
+    fn append_equals_value(
+        &self,
+        stmt: &mut Statement,
+        col: &ChColumnDescriptor,
+        value: &Value,
+        table_alias: Option<&str>,
+    ) -> Result<(), ClickHouseError> {
+        let param_ty = column_type_to_param_type(col);
+        if is_text_column(col) {
+            let text = wire_value_to_string(value)?;
+            if is_kept_out_of_plan(&text) {
+                stmt.push_column_ref(col.key, table_alias);
+                stmt.push_sql(" IN ");
+                stmt.push_hex_set_param(&[text]);
+                return Ok(());
+            }
+        }
+        stmt.push_column_ref(col.key, table_alias);
+        stmt.push_sql(" = ");
+        if param_ty == ChParamType::String {
+            let text = wire_value_to_string(value)?;
+            stmt.push_text_param(&text, ParamOptions::plain());
+            Ok(())
+        } else {
+            self.push_typed_value(stmt, col, value, false)
+        }
+    }
+
+    fn push_typed_value(
+        &self,
+        stmt: &mut Statement,
+        col: &ChColumnDescriptor,
+        value: &Value,
+        keep_if_sensitive: bool,
+    ) -> Result<(), ClickHouseError> {
+        let param_ty = column_type_to_param_type(col);
+        match param_ty {
+            ChParamType::DateTime => {
+                let dt = parse_datetime_value(value)?;
+                stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(dt));
+            }
+            ChParamType::DateTime64 => {
+                let dt = parse_datetime_value(value)?;
+                stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(dt));
+            }
+            ChParamType::String => {
+                let s = wire_value_to_string(value)?;
+                let opts = if keep_if_sensitive && is_kept_out_of_plan(&s) {
+                    ParamOptions::keep_out_of_plan()
+                } else {
+                    ParamOptions::plain()
+                };
+                stmt.push_text_param(&s, opts);
+            }
+            ChParamType::Bool => {
+                let b = match unwrap_wire_scalar(value) {
+                    Value::Bool(b) => *b,
+                    Value::String(s) if s.eq_ignore_ascii_case("true") || s == "1" => true,
+                    Value::String(s) if s.eq_ignore_ascii_case("false") || s == "0" => false,
+                    Value::Number(n) if n.as_i64() == Some(1) => true,
+                    Value::Number(n) if n.as_i64() == Some(0) => false,
+                    other => {
+                        return Err(ClickHouseError::BadQuery(format!(
+                            "expected boolean for column {}, got {other}",
+                            col.key
+                        )));
+                    }
+                };
+                stmt.push_param(ChParamType::Bool, if b { "true" } else { "false" });
+            }
+            ChParamType::Int32
+            | ChParamType::Int64
+            | ChParamType::Int128
+            | ChParamType::UInt8
+            | ChParamType::UInt64
+            | ChParamType::Double => {
+                let num = wire_value_to_f64(value, col.key)?;
+                let formatted = if param_ty == ChParamType::Double {
+                    num.to_string()
+                } else {
+                    (num as i128).to_string()
+                };
+                stmt.push_param(param_ty, formatted);
+            }
+            other => {
+                let s = wire_value_to_string(value)?;
+                stmt.push_param(other, s);
+            }
+        }
+        Ok(())
+    }
+
+    fn push_includes_list(
+        &self,
+        stmt: &mut Statement,
+        col: &ChColumnDescriptor,
+        arr: &[Value],
+    ) -> Result<(), ClickHouseError> {
+        let all_ints = arr.iter().all(|v| unwrap_wire_scalar(v).is_i64());
+        if all_ints && matches!(column_type_to_param_type(col), ChParamType::Int32) {
+            let nums: Vec<i32> = arr
+                .iter()
+                .filter_map(|v| unwrap_wire_scalar(v).as_i64())
+                .filter_map(|n| i32::try_from(n).ok())
+                .collect();
+            stmt.push_param(ChParamType::ArrayInt32, to_int32_array_text(&nums));
+            return Ok(());
+        }
+        let mut strs = Vec::with_capacity(arr.len());
+        for elem in arr {
+            strs.push(wire_value_to_string(elem)?);
+        }
+        stmt.push_text_in_list(&strs, any_kept_out_of_plan(&strs));
+        Ok(())
+    }
+
+    // ========================================================================
+    // High-Level Statement Builders (Find, Count, Aggregate, Exists, Update, Delete)
+    // ========================================================================
+
+    /// Builds a `SELECT ...` statement with auto-`_id`, default sort, pagination-stable
+    /// `_id` tiebreaker, and 2-phase `to_sort_key_page_bound` CTE when applicable.
+    pub fn to_find_statement(&self, req: &FindRequest) -> Result<CompiledQuery, ClickHouseError> {
+        let has_group_by = !req.group_by.is_empty();
+        let has_id_column = self.table.find_column("_id").is_some();
+
+        // Columns to select
+        let mut selected_cols: Vec<String> = if has_group_by {
+            req.group_by.clone()
+        } else if req.select.is_empty() {
+            self.table
+                .columns()
+                .iter()
+                .map(|c| c.key.to_string())
+                .collect()
+        } else {
+            req.select.clone()
+        };
+
+        if !has_group_by && has_id_column && !selected_cols.iter().any(|c| c == "_id") {
+            selected_cols.push("_id".to_string());
+        }
+
+        for col_name in &selected_cols {
+            if self.table.find_column(col_name).is_none() {
+                return Err(ClickHouseError::BadQuery(format!(
+                    "Unknown column: {col_name}"
+                )));
+            }
+        }
+
+        // Default sort + pagination-stable `_id` tiebreaker
+        let base_sort: Vec<(String, SortOrder)> = if req.sort.is_empty() {
+            vec![(self.table.default_sort_column.to_string(), SortOrder::Desc)]
+        } else {
+            req.sort.clone()
+        };
+        for (col_name, _) in &base_sort {
+            if self.table.find_column(col_name).is_none() {
+                return Err(ClickHouseError::BadQuery(format!(
+                    "{} have no column {col_name:?} to sort by.",
+                    self.table.plural_name
+                )));
+            }
+        }
+        let mut stable_sort = base_sort.clone();
+        if !has_group_by && has_id_column && !stable_sort.iter().any(|(c, _)| c == "_id") {
+            let tie_dir = stable_sort
+                .last()
+                .map(|(_, d)| *d)
+                .unwrap_or(SortOrder::Desc);
+            stable_sort.push(("_id".to_string(), tie_dir));
+        }
+
+        let where_stmt = self.to_where_statement(&req.query, None)?;
+        let read_filter = self.read_filter_sql(None);
+        let page_bound = self.to_sort_key_page_bound(req, &base_sort, has_group_by)?;
+
+        let mut stmt = Statement::new();
+        if let Some((ref with_clause, _, _)) = page_bound {
+            stmt.append(with_clause);
+        }
+
+        stmt.push_sql("SELECT ");
+        for (idx, col_name) in selected_cols.iter().enumerate() {
+            if idx > 0 {
+                stmt.push_sql(", ");
+            }
+            stmt.push_identifier(col_name);
+        }
+        stmt.push_sql(" FROM ");
+        stmt.push_identifier(&self.database);
+        stmt.push_sql(".");
+        stmt.push_identifier(self.table.table_name);
+        stmt.push_sql(" WHERE TRUE");
+        stmt.append(&where_stmt);
+        stmt.push_sql(&read_filter);
+
+        if let Some((_, ref bound_where, _)) = page_bound {
+            stmt.append(bound_where);
+        }
+
+        if has_group_by {
+            stmt.push_sql(" GROUP BY ");
+            for (idx, col_name) in req.group_by.iter().enumerate() {
+                if idx > 0 {
+                    stmt.push_sql(", ");
+                }
+                stmt.push_identifier(col_name);
+            }
+        }
+
+        stmt.push_sql(" ORDER BY ");
+        for (idx, (col_name, dir)) in stable_sort.iter().enumerate() {
+            if idx > 0 {
+                stmt.push_sql(", ");
+            }
+            stmt.push_identifier(col_name);
+            stmt.push_sql(" ");
+            stmt.push_sql(dir.as_sql());
+        }
+
+        let effective_limit = if req.limit == 0 { 10 } else { req.limit };
+        stmt.push_sql(" LIMIT ");
+        stmt.push_param(ChParamType::Int32, effective_limit.to_string());
+        stmt.push_sql(" OFFSET ");
+        if let Some((_, _, ref offset_expr)) = page_bound {
+            stmt.append(offset_expr);
+        } else {
+            stmt.push_param(ChParamType::Int64, req.skip.to_string());
+        }
+
+        let settings = QuerySettings::for_find();
+        stmt.push_sql(&settings.to_sql_clause());
+
+        Ok(CompiledQuery {
+            statement: stmt,
+            columns: selected_cols,
+            settings,
+        })
+    }
+
+    /// 2-phase `to_sort_key_page_bound` CTE (`AnalyticsDatabaseService.ts` #4710):
+    /// active when no GROUP BY, table has `_id`, leading sort key is non-nullable
+    /// and in `table.sort_keys()`, query has no `_id`, and `limit >= 1`.
+    fn to_sort_key_page_bound(
+        &self,
+        req: &FindRequest,
+        base_sort: &[(String, SortOrder)],
+        has_group_by: bool,
+    ) -> Result<Option<(Statement, Statement, Statement)>, ClickHouseError> {
+        if has_group_by || req.limit == 0 || req.query.contains_key("_id") {
+            return Ok(None);
+        }
+        if self.table.find_column("_id").is_none() {
+            return Ok(None);
+        }
+        let Some((leading_key, leading_dir)) = base_sort.first() else {
+            return Ok(None);
+        };
+        if !self.table.sort_keys().contains(&leading_key.as_str()) {
+            return Ok(None);
+        }
+        let Some(col) = self.table.find_column(leading_key) else {
+            return Ok(None);
+        };
+        if !col.required {
+            return Ok(None);
+        }
+
+        let is_desc = *leading_dir != SortOrder::Asc;
+        let narrow_where = self.to_where_statement(&req.query, None)?;
+        let read_filter = self.read_filter_sql(None);
+        let skip_plus_one = req.skip.saturating_add(1);
+        let skip_plus_limit = req.skip.saturating_add(u64::from(req.limit));
+
+        let mut with_clause = Statement::from_sql(format!(
+            "WITH (SELECT (arraySlice({SORT_KEY_PAGE_VALUES_ALIAS}, "
+        ));
+        with_clause.push_param(ChParamType::Int64, skip_plus_one.to_string());
+        with_clause.push_sql(&format!(
+            "), countEqual(arraySlice({SORT_KEY_PAGE_VALUES_ALIAS}, 1, "
+        ));
+        with_clause.push_param(ChParamType::Int64, req.skip.to_string());
+        with_clause.push_sql(&format!("), {SORT_KEY_PAGE_VALUES_ALIAS}["));
+        with_clause.push_param(ChParamType::Int64, skip_plus_one.to_string());
+        with_clause.push_sql("])) FROM (SELECT ");
+        with_clause.push_sql(if is_desc {
+            "arrayReverseSort"
+        } else {
+            "arraySort"
+        });
+        with_clause.push_sql("(groupArray(");
+        with_clause.push_identifier(leading_key);
+        with_clause.push_sql(&format!(")) AS {SORT_KEY_PAGE_VALUES_ALIAS} FROM (SELECT "));
+        with_clause.push_identifier(leading_key);
+        with_clause.push_sql(" FROM ");
+        with_clause.push_identifier(&self.database);
+        with_clause.push_sql(".");
+        with_clause.push_identifier(self.table.table_name);
+        with_clause.push_sql(" WHERE TRUE");
+        with_clause.append(&narrow_where);
+        with_clause.push_sql(&read_filter);
+        with_clause.push_sql(" ORDER BY ");
+        with_clause.push_identifier(leading_key);
+        with_clause.push_sql(if is_desc {
+            " DESC LIMIT "
+        } else {
+            " ASC LIMIT "
+        });
+        with_clause.push_param(ChParamType::Int64, skip_plus_limit.to_string());
+        with_clause.push_sql(&format!("))) AS {SORT_KEY_PAGE_BOUND_ALIAS} "));
+
+        let mut bound_where = Statement::from_sql(" AND ");
+        bound_where.push_identifier(leading_key);
+        bound_where.push_sql(&format!(
+            " GLOBAL IN (SELECT arrayJoin(tupleElement({SORT_KEY_PAGE_BOUND_ALIAS}, 1)))"
+        ));
+
+        let offset_expr = Statement::from_sql(format!(
+            "ifNull(tupleElement({SORT_KEY_PAGE_BOUND_ALIAS}, 2), 0)"
+        ));
+
+        Ok(Some((with_clause, bound_where, offset_expr)))
+    }
+
+    /// Builds a `SELECT count() AS count` statement (`exact: true` -> `throw` +
+    /// no projection; default -> `break` + projections allowed).
+    pub fn to_count_statement(&self, req: &CountRequest) -> Result<CompiledQuery, ClickHouseError> {
+        let where_stmt = self.to_where_statement(&req.query, None)?;
+        let read_filter = self.read_filter_sql(None);
+
+        let mut stmt = Statement::new();
+        if let Some(first_group) = req.group_by.first() {
+            if self.table.find_column(first_group).is_none() {
+                return Err(ClickHouseError::BadQuery(format!(
+                    "Unknown column: {first_group}"
+                )));
+            }
+            stmt.push_sql("SELECT count(DISTINCT ");
+            stmt.push_identifier(first_group);
+            stmt.push_sql(") AS count");
+        } else {
+            stmt.push_sql("SELECT count() AS count");
+        }
+
+        stmt.push_sql(" FROM ");
+        stmt.push_identifier(&self.database);
+        stmt.push_sql(".");
+        stmt.push_identifier(self.table.table_name);
+        stmt.push_sql(" WHERE TRUE");
+        stmt.append(&where_stmt);
+        stmt.push_sql(&read_filter);
+
+        let settings = QuerySettings::for_count(req.exact);
+        stmt.push_sql(&settings.to_sql_clause());
+
+        Ok(CompiledQuery {
+            statement: stmt,
+            columns: vec!["count".to_string()],
+            settings,
+        })
+    }
+
+    /// Builds a time-bucketed or `Total` aggregate statement with UTC/IANA timezone
+    /// support, `groupByAttributeKeys` + `includeSampleAttributes`, and single-pass
+    /// `topK` window ranking with `__total_groups`.
+    pub fn to_aggregate_statement(
+        &self,
+        req: &AggregateRequest,
+    ) -> Result<CompiledQuery, ClickHouseError> {
+        let agg_col = bare_identifier(&req.aggregate_column_name)?;
+        let ts_col = bare_identifier(&req.aggregation_timestamp_column_name)?;
+        if self.table.find_column(agg_col).is_none() {
+            return Err(ClickHouseError::BadQuery(format!(
+                "Unknown aggregate column: {agg_col}"
+            )));
+        }
+        if self.table.find_column(ts_col).is_none() {
+            return Err(ClickHouseError::BadQuery(format!(
+                "Unknown timestamp column: {ts_col}"
+            )));
+        }
+
+        for g in &req.group_by {
+            if self.table.find_column(g).is_none() {
+                return Err(ClickHouseError::BadQuery(format!("Unknown column: {g}")));
+            }
+        }
+
+        let has_attr_keys = !req.group_by_attribute_keys.is_empty();
+        if has_attr_keys {
+            if self
+                .table
+                .find_column("attributes")
+                .is_none_or(|c| !is_map_column(c))
+            {
+                return Err(ClickHouseError::BadQuery(format!(
+                    "groupByAttributeKeys is not supported for {}.",
+                    self.table.table_name
+                )));
+            }
+            if req.group_by_attribute_keys.len() > MAX_GROUP_BY_ATTRIBUTE_KEYS {
+                return Err(ClickHouseError::BadQuery(format!(
+                    "groupByAttributeKeys supports at most {MAX_GROUP_BY_ATTRIBUTE_KEYS} keys."
+                )));
+            }
+        }
+
+        if let Some(tk) = req.top_k {
+            if tk.count == 0 || tk.count > MAX_TOP_K_GROUPS {
+                return Err(ClickHouseError::BadQuery(format!(
+                    "A top series read keeps 1 to {MAX_TOP_K_GROUPS} series."
+                )));
+            }
+        }
+
+        let interval = AggregationInterval::for_window(
+            req.start_timestamp,
+            req.end_timestamp,
+            req.aggregation_interval,
+        );
+        let bucket_by_time = !interval.is_total();
+        let agg_expr = req.aggregation_type.to_sql_expression(agg_col);
+
+        let sort_terms: Vec<(String, SortOrder)> = if req.sort.is_empty() {
+            vec![(ts_col.to_string(), SortOrder::Asc)]
+        } else {
+            for (c, _) in &req.sort {
+                if self.table.find_column(c).is_none() {
+                    return Err(ClickHouseError::BadQuery(format!(
+                        "Unknown sort column: {c}"
+                    )));
+                }
+            }
+            req.sort.clone()
+        };
+
+        let mut output_columns = vec![agg_col.to_string(), ts_col.to_string()];
+        output_columns.extend(req.group_by.iter().cloned());
+        if has_attr_keys && !output_columns.iter().any(|c| c == "attributes") {
+            output_columns.push("attributes".to_string());
+        }
+
+        let where_stmt = self.to_where_statement(&req.query, Some(self.table.table_name))?;
+        let read_filter = self.read_filter_sql(Some(self.table.table_name));
+        let limit = if req.limit == 0 { 1000 } else { req.limit };
+        let settings = QuerySettings::for_aggregate();
+
+        // Single-pass Top-K grouped query
+        if let Some(top_k) = req.top_k {
+            if !req.group_by.is_empty() || has_attr_keys {
+                let stmt = self.build_single_pass_top_k_statement(
+                    req,
+                    interval,
+                    bucket_by_time,
+                    &agg_expr,
+                    &where_stmt,
+                    &read_filter,
+                    &sort_terms,
+                    top_k,
+                    limit,
+                    &settings,
+                )?;
+                return Ok(CompiledQuery {
+                    statement: stmt,
+                    columns: output_columns,
+                    settings,
+                });
+            }
+        }
+
+        // Standard aggregate statement
+        let bucket_select = build_bucket_timestamp_select_statement(
+            interval,
+            ts_col,
+            ts_col,
+            req.timezone.as_deref(),
+        )?;
+
+        let mut stmt = Statement::from_sql(format!("SELECT {agg_expr} as {agg_col}, "));
+        stmt.append(&bucket_select);
+
+        for g in &req.group_by {
+            stmt.push_sql(", ");
+            stmt.push_identifier(g);
+        }
+
+        if has_attr_keys {
+            self.append_attribute_group_map_select(
+                &mut stmt,
+                &req.group_by_attribute_keys,
+                req.include_sample_attributes,
+            );
+        }
+
+        stmt.push_sql(" FROM ");
+        stmt.push_identifier(&self.database);
+        stmt.push_sql(".");
+        stmt.push_identifier(self.table.table_name);
+        stmt.push_sql(" WHERE TRUE");
+        stmt.append(&where_stmt);
+        stmt.push_sql(&read_filter);
+
+        let has_groups = !req.group_by.is_empty() || has_attr_keys;
+        if bucket_by_time || has_groups {
+            stmt.push_sql(" GROUP BY ");
+            let mut first = true;
+            if bucket_by_time {
+                stmt.push_sql(ts_col);
+                first = false;
+            }
+            for g in &req.group_by {
+                if !first {
+                    stmt.push_sql(", ");
+                }
+                stmt.push_identifier(g);
+                first = false;
+            }
+            for k in &req.group_by_attribute_keys {
+                if !first {
+                    stmt.push_sql(", ");
+                }
+                stmt.push_sql("attributes[");
+                stmt.push_text_param(k, ParamOptions::plain());
+                stmt.push_sql("]");
+                first = false;
+            }
+        } else {
+            stmt.push_sql(" HAVING count() > 0");
+        }
+
+        stmt.push_sql(" ORDER BY ");
+        for (idx, (c, dir)) in sort_terms.iter().enumerate() {
+            if idx > 0 {
+                stmt.push_sql(", ");
+            }
+            stmt.push_identifier(c);
+            stmt.push_sql(" ");
+            stmt.push_sql(dir.as_sql());
+        }
+
+        stmt.push_sql(" LIMIT ");
+        stmt.push_param(ChParamType::Int32, limit.to_string());
+        stmt.push_sql(" OFFSET ");
+        stmt.push_param(ChParamType::Int64, req.skip.to_string());
+        stmt.push_sql(&settings.to_sql_clause());
+
+        Ok(CompiledQuery {
+            statement: stmt,
+            columns: output_columns,
+            settings,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_single_pass_top_k_statement(
+        &self,
+        req: &AggregateRequest,
+        interval: AggregationInterval,
+        bucket_by_time: bool,
+        agg_expr: &str,
+        where_stmt: &Statement,
+        read_filter: &str,
+        sort_terms: &[(String, SortOrder)],
+        top_k: TopKConfig,
+        limit: u32,
+        settings: &QuerySettings,
+    ) -> Result<Statement, ClickHouseError> {
+        let agg_col = req.aggregate_column_name.as_str();
+        let ts_col = req.aggregation_timestamp_column_name.as_str();
+        let has_attr_keys = !req.group_by_attribute_keys.is_empty();
+
+        let attr_aliases: Vec<String> = (0..req.group_by_attribute_keys.len())
+            .map(|i| format!("__attr_grp_{i}"))
+            .collect();
+        let mut group_terms: Vec<String> = req.group_by.clone();
+        group_terms.extend(attr_aliases.iter().cloned());
+        let group_list_sql = group_terms.join(", ");
+        let tie_breaker_sql: String = group_terms
+            .iter()
+            .map(|t| format!("{t} ASC NULLS LAST"))
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        let mut pass_cols: Vec<String> = req.group_by.clone();
+        if has_attr_keys {
+            pass_cols.push("attributes".to_string());
+        }
+        let pass_clause = if pass_cols.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", pass_cols.join(", "))
+        };
+
+        let mut stmt = Statement::new();
+        if !bucket_by_time {
+            // Whole-window Total Top-K
+            stmt.push_sql(&format!(
+                "SELECT __agg_value AS {agg_col}, __agg_time AS {ts_col}{pass_clause}, __total_groups FROM (SELECT {agg_expr} AS __agg_value, min({ts_col}) AS __agg_time"
+            ));
+            for g in &req.group_by {
+                stmt.push_sql(&format!(", {g}"));
+            }
+            for (idx, k) in req.group_by_attribute_keys.iter().enumerate() {
+                stmt.push_sql(", attributes[");
+                stmt.push_text_param(k, ParamOptions::plain());
+                stmt.push_sql(&format!("] AS __attr_grp_{idx}"));
+            }
+            if has_attr_keys {
+                self.append_attribute_group_map_select(
+                    &mut stmt,
+                    &req.group_by_attribute_keys,
+                    req.include_sample_attributes,
+                );
+            }
+            stmt.push_sql(&format!(
+                ", {}({agg_col}) AS __group_score, count() OVER () AS __total_groups FROM ",
+                top_k.rank_by.as_sql()
+            ));
+            stmt.push_identifier(&self.database);
+            stmt.push_sql(".");
+            stmt.push_identifier(self.table.table_name);
+            stmt.push_sql(" WHERE TRUE");
+            stmt.append(where_stmt);
+            stmt.push_sql(read_filter);
+            stmt.push_sql(&format!(
+                " GROUP BY {group_list_sql} ORDER BY __group_score DESC NULLS LAST, {tie_breaker_sql} LIMIT "
+            ));
+            stmt.push_param(ChParamType::Int32, top_k.count.to_string());
+            stmt.push_sql(") ORDER BY ");
+        } else {
+            // Bucketed Top-K via dense_rank() + max(__group_rank) OVER ()
+            let bucket_select = build_bucket_timestamp_select_statement(
+                interval,
+                ts_col,
+                "__agg_time",
+                req.timezone.as_deref(),
+            )?;
+            let mut carry_cols = req.group_by.clone();
+            carry_cols.extend(attr_aliases.iter().cloned());
+            if has_attr_keys {
+                carry_cols.push("attributes".to_string());
+            }
+            let carry_clause = format!(", {}", carry_cols.join(", "));
+
+            stmt.push_sql(&format!(
+                "SELECT __agg_value AS {agg_col}, __agg_time AS {ts_col}{pass_clause}, __total_groups FROM ("
+            ));
+            stmt.push_sql(&format!(
+                "SELECT __agg_value, __agg_time{carry_clause}, __group_rank, max(__group_rank) OVER () AS __total_groups FROM ("
+            ));
+            stmt.push_sql(&format!(
+                "SELECT __agg_value, __agg_time{carry_clause}, dense_rank() OVER (ORDER BY __group_score DESC NULLS LAST, {tie_breaker_sql}) AS __group_rank FROM ("
+            ));
+            stmt.push_sql(&format!(
+                "SELECT __agg_value, __agg_time{carry_clause}, {}(__agg_value) OVER (PARTITION BY {group_list_sql}) AS __group_score FROM (SELECT {agg_expr} AS __agg_value, ",
+                top_k.rank_by.as_sql()
+            ));
+            stmt.append(&bucket_select);
+            for g in &req.group_by {
+                stmt.push_sql(&format!(", {g}"));
+            }
+            for (idx, k) in req.group_by_attribute_keys.iter().enumerate() {
+                stmt.push_sql(", attributes[");
+                stmt.push_text_param(k, ParamOptions::plain());
+                stmt.push_sql(&format!("] AS __attr_grp_{idx}"));
+            }
+            if has_attr_keys {
+                self.append_attribute_group_map_select(
+                    &mut stmt,
+                    &req.group_by_attribute_keys,
+                    req.include_sample_attributes,
+                );
+            }
+            stmt.push_sql(" FROM ");
+            stmt.push_identifier(&self.database);
+            stmt.push_sql(".");
+            stmt.push_identifier(self.table.table_name);
+            stmt.push_sql(" WHERE TRUE");
+            stmt.append(where_stmt);
+            stmt.push_sql(read_filter);
+            stmt.push_sql(&format!(
+                " GROUP BY __agg_time, {group_list_sql}))) WHERE __group_rank <= "
+            ));
+            stmt.push_param(ChParamType::Int32, top_k.count.to_string());
+            stmt.push_sql(") ORDER BY ");
+        }
+
+        for (idx, (c, dir)) in sort_terms.iter().enumerate() {
+            if idx > 0 {
+                stmt.push_sql(", ");
+            }
+            stmt.push_identifier(c);
+            stmt.push_sql(" ");
+            stmt.push_sql(dir.as_sql());
+        }
+        stmt.push_sql(" LIMIT ");
+        stmt.push_param(ChParamType::Int32, limit.to_string());
+        stmt.push_sql(" OFFSET ");
+        stmt.push_param(ChParamType::Int64, req.skip.to_string());
+        stmt.push_sql(&settings.to_sql_clause());
+        Ok(stmt)
+    }
+
+    fn append_attribute_group_map_select(
+        &self,
+        stmt: &mut Statement,
+        keys: &[String],
+        include_sample: bool,
+    ) {
+        if include_sample {
+            stmt.push_sql(", any(attributes) AS attributes");
+            return;
+        }
+        stmt.push_sql(", map(");
+        for (idx, k) in keys.iter().enumerate() {
+            if idx > 0 {
+                stmt.push_sql(", ");
+            }
+            stmt.push_text_param(k, ParamOptions::plain());
+            stmt.push_sql(", attributes[");
+            stmt.push_text_param(k, ParamOptions::plain());
+            stmt.push_sql("]");
+        }
+        stmt.push_sql(") AS attributes");
+    }
+
+    /// Builds a `SELECT 1 as existsFlag ... LIMIT 1` statement.
+    pub fn to_exists_statement(
+        &self,
+        query: &Map<String, Value>,
+    ) -> Result<CompiledQuery, ClickHouseError> {
+        let where_stmt = self.to_where_statement(query, None)?;
+        let read_filter = self.read_filter_sql(None);
+
+        let mut stmt = Statement::from_sql("SELECT 1 as existsFlag FROM ");
+        stmt.push_identifier(&self.database);
+        stmt.push_sql(".");
+        stmt.push_identifier(self.table.table_name);
+        stmt.push_sql(" WHERE TRUE");
+        stmt.append(&where_stmt);
+        stmt.push_sql(&read_filter);
+        stmt.push_sql(" LIMIT 1");
+
+        let settings = QuerySettings::for_exists();
+        stmt.push_sql(&settings.to_sql_clause());
+
+        Ok(CompiledQuery {
+            statement: stmt,
+            columns: vec!["existsFlag".to_string()],
+            settings,
+        })
+    }
+
+    /// Builds an `ALTER TABLE <db>.<localTable> [ON CLUSTER ...] UPDATE ... WHERE TRUE ...`
+    /// statement (`StatementGenerator.toUpdateStatement`).
+    pub fn to_update_statement(
+        &self,
+        query: &Map<String, Value>,
+        data: &Map<String, Value>,
+    ) -> Result<Statement, ClickHouseError> {
+        if data.is_empty() {
+            return Err(ClickHouseError::BadQuery(
+                "Update payload must specify at least one column.".to_string(),
+            ));
+        }
+
+        let mut set_stmt = Statement::new();
+        let mut first = true;
+        for (key, value) in data {
+            let Some(col) = self.table.find_column(key) else {
+                return Err(ClickHouseError::BadQuery(format!("Unknown column: {key}")));
+            };
+            let valid_col = bare_identifier(col.key)?;
+            if !first {
+                set_stmt.push_sql(", ");
+            }
+            first = false;
+            set_stmt.push_sql(valid_col);
+            set_stmt.push_sql(" = ");
+            self.push_typed_value(&mut set_stmt, col, value, false)?;
+        }
+
+        let where_stmt = self.to_where_statement(query, None)?;
+        let local_table = self.local_table_name();
+        let on_cluster = self.on_cluster_clause();
+
+        let mut stmt = Statement::from_sql("ALTER TABLE ");
+        stmt.push_identifier(&self.database);
+        stmt.push_sql(".");
+        stmt.push_identifier(&local_table);
+        stmt.push_sql(&on_cluster);
+        stmt.push_sql(" UPDATE ");
+        stmt.append(&set_stmt);
+        stmt.push_sql(" WHERE TRUE");
+        stmt.append(&where_stmt);
+        Ok(stmt)
+    }
+
+    /// Builds paired lightweight (`DELETE FROM <db>.<localTable>`) and mutation
+    /// (`ALTER TABLE <db>.<localTable> DELETE`) statements (`RowDeletion.toStatements`).
+    pub fn to_delete_statements(
+        &self,
+        query: &Map<String, Value>,
+    ) -> Result<RowDeletionStatements, ClickHouseError> {
+        let where_stmt = self.to_where_statement(query, None)?;
+        let local_table = self.local_table_name();
+        let on_cluster = self.on_cluster_clause();
+        let qualified_table = format!("{}.{local_table}", self.database);
+
+        let mut lightweight = Statement::from_sql("DELETE FROM ");
+        lightweight.push_identifier(&self.database);
+        lightweight.push_sql(".");
+        lightweight.push_identifier(&local_table);
+        lightweight.push_sql(&on_cluster);
+        lightweight.push_sql(" WHERE TRUE");
+        lightweight.append(&where_stmt);
+
+        let mut mutation = Statement::from_sql("ALTER TABLE ");
+        mutation.push_identifier(&self.database);
+        mutation.push_sql(".");
+        mutation.push_identifier(&local_table);
+        mutation.push_sql(&on_cluster);
+        mutation.push_sql(" DELETE WHERE TRUE");
+        mutation.append(&where_stmt);
+
+        Ok(RowDeletionStatements {
+            table: qualified_table,
+            lightweight,
+            mutation,
+        })
+    }
+}
+
+fn resolve_exception_scope_time_bounds(
+    query: &Map<String, Value>,
+) -> (DateTime<Utc>, DateTime<Utc>) {
+    let raw_time = query.get("startTime").or_else(|| query.get("time"));
+    let mut lower: Option<DateTime<Utc>> = None;
+    let mut upper: Option<DateTime<Utc>> = None;
+
+    if let Some(val) = raw_time {
+        if let Some(obj) = val.as_object() {
+            match obj.get("_type").and_then(Value::as_str) {
+                Some("InBetween") => {
+                    lower = obj
+                        .get("startValue")
+                        .and_then(|v| parse_datetime_value(v).ok());
+                    upper = obj
+                        .get("endValue")
+                        .and_then(|v| parse_datetime_value(v).ok());
+                }
+                Some("GreaterThan" | "GreaterThanOrEqual") => {
+                    lower = obj.get("value").and_then(|v| parse_datetime_value(v).ok());
+                }
+                Some("LessThan" | "LessThanOrEqual") => {
+                    upper = obj.get("value").and_then(|v| parse_datetime_value(v).ok());
+                }
+                _ => {
+                    if let Ok(pt) = parse_datetime_value(val) {
+                        lower = Some(pt);
+                        upper = Some(pt);
+                    }
+                }
+            }
+        } else if let Ok(pt) = parse_datetime_value(val) {
+            lower = Some(pt);
+            upper = Some(pt);
+        }
+    }
+
+    let now = Utc::now();
+    let slack = ChronoDuration::minutes(EXCEPTION_SCOPE_TIME_SLACK_MINUTES);
+    let upper_bound = upper.unwrap_or(now) + slack;
+    let lower_bound = match lower {
+        Some(l) => l - slack,
+        None => upper.unwrap_or(now) - ChronoDuration::days(EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS),
+    };
+    (lower_bound, upper_bound)
+}

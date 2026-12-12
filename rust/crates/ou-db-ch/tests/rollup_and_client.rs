@@ -1,0 +1,1564 @@
+use chrono::{Duration, TimeZone, Utc};
+use ou_db_ch::{
+    classic_histogram_fanout_expression, compute_entity_key,
+    distribution_aware_aggregation_expression, is_classic_histogram_bucket_name,
+    is_clickhouse_timeout_response, is_distribution_point_type, is_lightweight_delete_refusal,
+    key_for_container, key_for_host, key_for_k8s_cluster, key_for_service,
+    percentile_sample_fanout_expression, rollup_aggregation_expression, AggregateRequest,
+    AggregationType, ChParamType, ClickHouseClient, ClickHouseConfig, ClickHouseError,
+    CountRequest, IngestBuffer, LocalDiskWal, LogProjectionRouter, LogProjectionTarget,
+    MetricRollupRouter, MetricRouteTarget, MetricRoutingHints, MinuteRollupRange, QuerySettings,
+    RollupWindowPlan, RowDeletionKind, RowDeletionStatements, SortOrder, SpanProjectionRouter,
+    SpanProjectionTarget, Statement, WalConfig, WalRecord,
+};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+use tempfile::tempdir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+fn as_map(v: Value) -> Result<Map<String, Value>, Box<dyn std::error::Error>> {
+    v.as_object()
+        .cloned()
+        .ok_or_else(|| "expected JSON object".into())
+}
+
+#[test]
+fn entity_keys_minute_rollup_range_and_distribution_expressions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let pid = "11111111-1111-1111-1111-111111111111";
+
+    // Entity key determinism, trimming, lowercasing, and separator escaping
+    let h1 = key_for_host(pid, "Web-01.Prod ");
+    let h2 = key_for_host(pid, "web-01.prod");
+    assert_eq!(h1, h2);
+    assert_eq!(h1.len(), 16);
+
+    let k1 = key_for_k8s_cluster(pid, "prod|us=east\\1");
+    assert_eq!(k1.len(), 16);
+    assert_eq!(key_for_container(pid, "ctr-abc").len(), 16);
+    let s1 = key_for_service(pid, "checkout", None);
+    let s2 = key_for_service(pid, "checkout", Some("payments"));
+    let s3 = key_for_service(pid, "checkout", Some("  "));
+    assert_eq!(s1, s3);
+    assert_ne!(s1, s2);
+    let mut custom = BTreeMap::new();
+    custom.insert("a=b", "c|d\\e");
+    assert_eq!(compute_entity_key(pid, "custom", &custom).len(), 16);
+
+    // MinuteRollupRange exactness plans
+    let m0 = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 0, 0)
+        .single()
+        .ok_or("m0")?;
+    let m60 = Utc
+        .with_ymd_and_hms(2026, 5, 1, 11, 0, 0)
+        .single()
+        .ok_or("m60")?;
+    let m0_sec = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 0, 17)
+        .single()
+        .ok_or("m0s")?;
+    let m15_sec = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 15, 25)
+        .single()
+        .ok_or("m15s")?;
+    let m60_sec = Utc
+        .with_ymd_and_hms(2026, 5, 1, 11, 0, 42)
+        .single()
+        .ok_or("m60s")?;
+
+    assert!(MinuteRollupRange::is_whole_minute(m0));
+    assert!(!MinuteRollupRange::is_whole_minute(m0_sec));
+    assert_eq!(MinuteRollupRange::end_operator(true), "<=");
+    assert_eq!(MinuteRollupRange::end_operator(false), "<");
+
+    // Inclusive -> Direct with <=
+    assert_eq!(
+        MinuteRollupRange::plan(m0_sec, m15_sec, true),
+        RollupWindowPlan::Direct { end_op: "<=" }
+    );
+    // Half-open aligned -> Direct with <
+    assert_eq!(
+        MinuteRollupRange::plan(m0, m60, false),
+        RollupWindowPlan::Direct { end_op: "<" }
+    );
+    // Half-open non-aligned < 30m -> RawOnly
+    assert_eq!(
+        MinuteRollupRange::plan(m0_sec, m15_sec, false),
+        RollupWindowPlan::RawOnly
+    );
+    // Half-open non-aligned >= 30m -> SplitUnion with 2 edges
+    match MinuteRollupRange::plan(m0_sec, m60_sec, false) {
+        RollupWindowPlan::SplitUnion { split, edges } => {
+            assert_eq!(
+                split.whole_from,
+                Utc.with_ymd_and_hms(2026, 5, 1, 10, 1, 0)
+                    .single()
+                    .ok_or("wf")?
+            );
+            assert_eq!(split.whole_to, m60);
+            assert_eq!(edges.len(), 2);
+        }
+        other => return Err(format!("expected SplitUnion, got {other:?}").into()),
+    }
+    // Half-open aligned start, non-aligned end >= 30m -> SplitUnion with 1 edge
+    match MinuteRollupRange::plan(m0, m60_sec, false) {
+        RollupWindowPlan::SplitUnion { edges, .. } => assert_eq!(edges.len(), 1),
+        other => return Err(format!("expected SplitUnion, got {other:?}").into()),
+    }
+
+    // Distribution helpers
+    assert!(is_distribution_point_type(Some("Histogram")));
+    assert!(is_distribution_point_type(Some("ExponentialHistogram")));
+    assert!(is_distribution_point_type(Some("Summary")));
+    assert!(!is_distribution_point_type(Some("Gauge")));
+    assert!(!is_distribution_point_type(None));
+
+    assert!(is_classic_histogram_bucket_name(
+        "http_request_duration_seconds_bucket"
+    ));
+    assert!(!is_classic_histogram_bucket_name("_bucket"));
+    assert!(!is_classic_histogram_bucket_name("cpu_usage"));
+
+    for agg in [
+        AggregationType::Sum,
+        AggregationType::Count,
+        AggregationType::Min,
+        AggregationType::Max,
+        AggregationType::Avg,
+        AggregationType::P95,
+    ] {
+        let r = rollup_aggregation_expression(agg);
+        assert!(r.contains("Merge("));
+        let d = distribution_aware_aggregation_expression(agg, "value");
+        assert!(!d.is_empty());
+    }
+    assert!(percentile_sample_fanout_expression(0.95).contains("ExponentialHistogram"));
+    assert!(classic_histogram_fanout_expression().contains("__classic_buckets"));
+
+    Ok(())
+}
+
+#[test]
+fn metric_rollup_router_all_targets_and_fallbacks() -> Result<(), Box<dyn std::error::Error>> {
+    let router = MetricRollupRouter::new("oneuptime");
+    let pid = "11111111-1111-1111-1111-111111111111";
+    let start = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 0, 0)
+        .single()
+        .ok_or("s")?;
+    let end = Utc
+        .with_ymd_and_hms(2026, 5, 1, 12, 0, 0)
+        .single()
+        .ok_or("e")?;
+    let start_unaligned = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 0, 15)
+        .single()
+        .ok_or("su")?;
+    let end_unaligned = Utc
+        .with_ymd_and_hms(2026, 5, 1, 12, 0, 35)
+        .single()
+        .ok_or("eu")?;
+
+    // 1. MutableMetricItem (argMax)
+    let mut_plan = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({"projectId": pid, "name": "k8s.pod.phase"}))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Avg,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: vec![],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![],
+            limit: 100,
+            skip: 0,
+        },
+        &MetricRoutingHints {
+            is_mutable_metric: true,
+            ..MetricRoutingHints::default()
+        },
+    )?;
+    assert_eq!(mut_plan.target, MetricRouteTarget::MutableMetric);
+    assert!(mut_plan
+        .compiled
+        .statement
+        .sql
+        .contains("MutableMetricItem"));
+    assert!(mut_plan
+        .compiled
+        .statement
+        .sql
+        .contains("argMax(value, time)"));
+
+    // 2. All 4 Entity 1m MVs (Host, K8sCluster, Container, Service via hints)
+    let host_plan = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": "system.cpu.utilization",
+                "attributes": { "resource.host.name": "web-01" },
+                "time": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Avg,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: vec![],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![],
+            limit: 100,
+            skip: 0,
+        },
+        &MetricRoutingHints::default(),
+    )?;
+    assert_eq!(
+        host_plan.target,
+        MetricRouteTarget::EntityMv {
+            table_name: "MetricItemAggMV1mByHostV2",
+            key_column: "hostEntityKey",
+            split_union: false,
+        }
+    );
+    assert!(host_plan
+        .compiled
+        .statement
+        .params
+        .values()
+        .any(|v| v == "MetricItemAggMV1mByHostV2"));
+
+    // K8sCluster with "All" filter (NotEqual "") + non-aligned SplitUnion
+    let k8s_split = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": "k8s.cpu",
+                "attributes": { "resource.k8s.cluster.name": {"_type": "NotEqual", "value": ""} },
+                "time": {"_type": "InBetween", "startValue": start_unaligned, "endValue": end_unaligned, "includesEnd": false}
+            }))?,
+            start_timestamp: start_unaligned,
+            end_timestamp: end_unaligned,
+            aggregation_type: AggregationType::Sum,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: vec![],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![],
+            limit: 100,
+            skip: 0,
+        },
+        &MetricRoutingHints::default(),
+    )?;
+    assert_eq!(
+        k8s_split.target,
+        MetricRouteTarget::EntityMv {
+            table_name: "MetricItemAggMV1mByK8sCluster",
+            key_column: "k8sClusterEntityKey",
+            split_union: true,
+        }
+    );
+    assert!(k8s_split.compiled.statement.sql.contains("UNION ALL"));
+
+    // Container MV via Includes
+    let ctr_plan = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": "container.memory",
+                "attributes": { "resource.container.id": {"_type": "Includes", "value": ["c1", "c2"]} },
+                "time": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Max,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: vec![],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![],
+            limit: 100,
+            skip: 0,
+        },
+        &MetricRoutingHints::default(),
+    )?;
+    assert_eq!(
+        ctr_plan.target,
+        MetricRouteTarget::EntityMv {
+            table_name: "MetricItemAggMV1mByContainer",
+            key_column: "containerEntityKey",
+            split_union: false,
+        }
+    );
+
+    // Service MV via hints.service_entity_keys
+    let svc_plan = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": "http.requests",
+                "attributes": { "resource.service.name": "api" },
+                "time": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Count,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: vec![],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![],
+            limit: 100,
+            skip: 0,
+        },
+        &MetricRoutingHints {
+            service_entity_keys: vec!["deadbeef01234567".into()],
+            ..MetricRoutingHints::default()
+        },
+    )?;
+    assert_eq!(
+        svc_plan.target,
+        MetricRouteTarget::EntityMv {
+            table_name: "MetricItemAggMV1mByService",
+            key_column: "serviceEntityKey",
+            split_union: false,
+        }
+    );
+
+    // 3. Global 1m MV (Direct & SplitUnion)
+    let global_direct = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": "system.load",
+                "time": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Min,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: vec![],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![],
+            limit: 100,
+            skip: 0,
+        },
+        &MetricRoutingHints::default(),
+    )?;
+    assert_eq!(
+        global_direct.target,
+        MetricRouteTarget::GlobalMv { split_union: false }
+    );
+    assert!(global_direct
+        .compiled
+        .statement
+        .params
+        .values()
+        .any(|v| v == "MetricItemAggMV1m"));
+
+    let global_split = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": "system.load",
+                "time": {"_type": "InBetween", "startValue": start_unaligned, "endValue": end_unaligned, "includesEnd": false}
+            }))?,
+            start_timestamp: start_unaligned,
+            end_timestamp: end_unaligned,
+            aggregation_type: AggregationType::Avg,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: vec![],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![],
+            limit: 100,
+            skip: 0,
+        },
+        &MetricRoutingHints::default(),
+    )?;
+    assert_eq!(
+        global_split.target,
+        MetricRouteTarget::GlobalMv { split_union: true }
+    );
+    assert!(global_split.compiled.statement.sql.contains("UNION ALL"));
+
+    // 4. Raw distribution-aware scalar (with lossless entity key pre-prune)
+    let raw_dist = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": "http.server.duration",
+                "attributes": { "resource.host.name": "web-01", "http.method": "GET" }
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Avg,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: vec![],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![],
+            limit: 100,
+            skip: 0,
+        },
+        &MetricRoutingHints {
+            point_type: Some("Histogram".into()),
+            ..MetricRoutingHints::default()
+        },
+    )?;
+    assert_eq!(
+        raw_dist.target,
+        MetricRouteTarget::Raw {
+            entity_key_pruned: true,
+            weighted_quantile: false,
+        }
+    );
+    assert!(raw_dist
+        .compiled
+        .statement
+        .params
+        .values()
+        .any(|v| v == "hostEntityKey"));
+
+    // 5. Raw OTel weighted-quantile fanout (P95 on Histogram)
+    let raw_p95 = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": "http.server.duration"
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::P95,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: vec![],
+            group_by_attribute_keys: vec!["http.route".into()],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![],
+            limit: 100,
+            skip: 0,
+        },
+        &MetricRoutingHints {
+            point_type: Some("Histogram".into()),
+            ..MetricRoutingHints::default()
+        },
+    )?;
+    assert_eq!(
+        raw_p95.target,
+        MetricRouteTarget::Raw {
+            entity_key_pruned: false,
+            weighted_quantile: true,
+        }
+    );
+    assert!(raw_p95
+        .compiled
+        .statement
+        .sql
+        .contains("quantileExactWeighted(0.95)"));
+
+    // 6. Prometheus classic `_bucket` histogram weighted-quantile fanout
+    let raw_classic = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": "http_request_duration_seconds_bucket"
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::P99,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: vec![],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![],
+            limit: 100,
+            skip: 0,
+        },
+        &MetricRoutingHints::default(),
+    )?;
+    assert_eq!(
+        raw_classic.target,
+        MetricRouteTarget::Raw {
+            entity_key_pruned: false,
+            weighted_quantile: true,
+        }
+    );
+    assert!(raw_classic
+        .compiled
+        .statement
+        .sql
+        .contains("__classic_buckets"));
+
+    // Lossless raw entity key pre-prune directly
+    let (pruned_map, did_prune) = MetricRollupRouter::with_raw_entity_key_prune(&as_map(json!({
+        "projectId": pid,
+        "attributes": { "resource.k8s.cluster.name": "prod" }
+    }))?);
+    assert!(did_prune);
+    assert!(pruned_map.contains_key("k8sClusterEntityKey"));
+
+    Ok(())
+}
+
+#[test]
+fn span_and_log_projection_routers() -> Result<(), Box<dyn std::error::Error>> {
+    let pid = "11111111-1111-1111-1111-111111111111";
+    let start = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 0, 0)
+        .single()
+        .ok_or("s")?;
+    let end = Utc
+        .with_ymd_and_hms(2026, 5, 1, 12, 0, 0)
+        .single()
+        .ok_or("e")?;
+    let start_u = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 0, 12)
+        .single()
+        .ok_or("su")?;
+    let end_u = Utc
+        .with_ymd_and_hms(2026, 5, 1, 12, 0, 44)
+        .single()
+        .ok_or("eu")?;
+
+    // SpanProjectionRouter
+    let span_router = SpanProjectionRouter::new("oneuptime");
+
+    // Direct count -> proj_hist_by_minute_v2
+    let sc1 = span_router.route_count(&CountRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "primaryEntityId": "svc-1",
+            "statusCode": 2,
+            "startTime": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+        }))?,
+        group_by: vec![],
+        exact: false,
+    })?;
+    assert_eq!(
+        sc1.target,
+        SpanProjectionTarget::ProjHistByMinuteV2 { split_union: false }
+    );
+    assert!(sc1
+        .compiled
+        .statement
+        .sql
+        .contains("optimize_use_projections = 1"));
+
+    // SplitUnion count -> proj_hist_by_minute_v2 with UNION ALL
+    let sc2 = span_router.route_count(&CountRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "startTime": {"_type": "InBetween", "startValue": start_u, "endValue": end_u, "includesEnd": false}
+        }))?,
+        group_by: vec![],
+        exact: false,
+    })?;
+    assert_eq!(
+        sc2.target,
+        SpanProjectionTarget::ProjHistByMinuteV2 { split_union: true }
+    );
+    assert!(sc2.compiled.statement.sql.contains("UNION ALL"));
+
+    // Exact count bypasses projection -> Raw
+    let sc_exact = span_router.route_count(&CountRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "startTime": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+        }))?,
+        group_by: vec![],
+        exact: true,
+    })?;
+    assert_eq!(sc_exact.target, SpanProjectionTarget::Raw);
+
+    // Span aggregate -> proj_agg_by_service
+    let sa1 = span_router.route_aggregate(&AggregateRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "primaryEntityId": "svc-1",
+            "startTime": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+        }))?,
+        start_timestamp: start,
+        end_timestamp: end,
+        aggregation_type: AggregationType::Avg,
+        aggregate_column_name: "durationUnixNano".into(),
+        aggregation_timestamp_column_name: "startTime".into(),
+        aggregation_interval: None,
+        timezone: None,
+        group_by: vec![],
+        group_by_attribute_keys: vec![],
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![("startTime".into(), SortOrder::Asc)],
+        limit: 100,
+        skip: 0,
+    })?;
+    assert_eq!(sa1.target, SpanProjectionTarget::ProjAggByService);
+    assert!(sa1
+        .compiled
+        .statement
+        .sql
+        .contains("optimize_use_projections = 1"));
+
+    // Span aggregate with unsupported column falls back to Raw
+    let sa_raw = span_router.route_aggregate(&AggregateRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "name": "GET /users"
+        }))?,
+        start_timestamp: start,
+        end_timestamp: end,
+        aggregation_type: AggregationType::P95,
+        aggregate_column_name: "durationUnixNano".into(),
+        aggregation_timestamp_column_name: "startTime".into(),
+        aggregation_interval: None,
+        timezone: None,
+        group_by: vec![],
+        group_by_attribute_keys: vec![],
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![],
+        limit: 100,
+        skip: 0,
+    })?;
+    assert_eq!(sa_raw.target, SpanProjectionTarget::Raw);
+
+    // LogProjectionRouter
+    let log_router = LogProjectionRouter::new("oneuptime");
+
+    // Direct count -> proj_severity_histogram_v2
+    let lc1 = log_router.route_count(&CountRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "severityText": "ERROR",
+            "time": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+        }))?,
+        group_by: vec![],
+        exact: false,
+    })?;
+    assert_eq!(
+        lc1.target,
+        LogProjectionTarget::ProjSeverityHistogramV2 { split_union: false }
+    );
+
+    // SplitUnion count -> proj_severity_histogram_v2
+    let lc2 = log_router.route_count(&CountRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "time": {"_type": "InBetween", "startValue": start_u, "endValue": end_u, "includesEnd": false}
+        }))?,
+        group_by: vec![],
+        exact: false,
+    })?;
+    assert_eq!(
+        lc2.target,
+        LogProjectionTarget::ProjSeverityHistogramV2 { split_union: true }
+    );
+    assert!(lc2.compiled.statement.sql.contains("UNION ALL"));
+
+    // Log aggregate -> proj_severity_histogram_v2
+    let la1 = log_router.route_aggregate(&AggregateRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "time": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+        }))?,
+        start_timestamp: start,
+        end_timestamp: end,
+        aggregation_type: AggregationType::Count,
+        aggregate_column_name: "severityNumber".into(),
+        aggregation_timestamp_column_name: "time".into(),
+        aggregation_interval: None,
+        timezone: None,
+        group_by: vec!["severityText".into()],
+        group_by_attribute_keys: vec![],
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![],
+        limit: 100,
+        skip: 0,
+    })?;
+    assert_eq!(
+        la1.target,
+        LogProjectionTarget::ProjSeverityHistogramV2 { split_union: false }
+    );
+
+    // Log aggregate with body filter falls back to Raw
+    let la_raw = log_router.route_aggregate(&AggregateRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "body": {"_type": "Search", "value": "timeout"}
+        }))?,
+        start_timestamp: start,
+        end_timestamp: end,
+        aggregation_type: AggregationType::Count,
+        aggregate_column_name: "severityNumber".into(),
+        aggregation_timestamp_column_name: "time".into(),
+        aggregation_interval: None,
+        timezone: None,
+        group_by: vec![],
+        group_by_attribute_keys: vec![],
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![],
+        limit: 100,
+        skip: 0,
+    })?;
+    assert_eq!(la_raw.target, LogProjectionTarget::Raw);
+
+    // Unused Duration import check
+    assert!(start + Duration::hours(2) == end);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn clickhouse_client_parameterized_queries_timeout_deletes_wal_and_migrations(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Error detectors
+    assert!(is_clickhouse_timeout_response(504, ""));
+    assert!(is_clickhouse_timeout_response(408, ""));
+    assert!(is_clickhouse_timeout_response(
+        500,
+        "Code: 159. TIMEOUT_EXCEEDED"
+    ));
+    assert!(is_clickhouse_timeout_response(
+        500,
+        "Query execution time exceeded"
+    ));
+    assert!(!is_clickhouse_timeout_response(500, "Syntax error"));
+
+    assert!(is_lightweight_delete_refusal(
+        "DELETE query is not allowed for this table"
+    ));
+    assert!(is_lightweight_delete_refusal(
+        "Code: 48. DELETE query is not supported"
+    ));
+    assert!(is_lightweight_delete_refusal("Code: 48. (NOT_IMPLEMENTED)"));
+    assert!(!is_lightweight_delete_refusal("Connection refused"));
+
+    assert!(ClickHouseError::Timeout("x".into()).is_timeout());
+    assert!(!ClickHouseError::Http("x".into()).is_timeout());
+
+    // Local mock ClickHouse HTTP server returning canned responses per request
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let request_count = Arc::new(AtomicUsize::new(0));
+    let captured_requests = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+
+    let rc = Arc::clone(&request_count);
+    let cap = Arc::clone(&captured_requests);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 16_384];
+            let Ok(n) = sock.read(&mut buf).await else {
+                continue;
+            };
+            let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+            cap.lock().push(raw.clone());
+            let idx = rc.fetch_add(1, Ordering::SeqCst);
+
+            let (status, body) = if raw.contains("TIMEOUT_ME") {
+                ("504 Gateway Timeout", "Code: 159. TIMEOUT_EXCEEDED")
+            } else if raw.contains("ERR_500") {
+                ("500 Internal Server Error", "some server failure")
+            } else if raw.contains("BAD_JSON_ROW") {
+                ("200 OK", "not-valid-json\n")
+            } else if raw.contains("REFUSE_LW_DELETE") {
+                ("500 Internal Server Error", "DELETE query is not supported")
+            } else if raw.contains("FAIL_LW_OTHER") {
+                ("500 Internal Server Error", "unexpected delete failure")
+            } else if raw.contains("system.columns") {
+                ("200 OK", "{\"name\":\"_id\"}\n{\"name\":\"body\"}\n")
+            } else if raw.contains("SELECT name FROM ou_ch_data_migrations") {
+                ("200 OK", "{\"name\":\"mig_already\"}\n")
+            } else if raw.contains("FORMAT JSONEachRow") {
+                (
+                    "200 OK",
+                    "{\"_id\":\"row-1\",\"cnt\":7}\n{\"_id\":\"row-2\",\"cnt\":9}\n",
+                )
+            } else {
+                ("200 OK", "Ok.\n")
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            if idx > 40 {
+                break;
+            }
+        }
+    });
+
+    let mut cfg = ClickHouseConfig::new(format!("http://{addr}"));
+    cfg.password = "secret-pw".to_string();
+    let client = ClickHouseClient::new(cfg)?;
+    let _ = format!("{client:?}");
+    assert_eq!(client.database(), "oneuptime");
+
+    // 1. ping & execute
+    client.ping().await?;
+    client.execute("SELECT 1").await?;
+
+    // 2. execute_statement with params + SETTINGS
+    let mut stmt = Statement::from_sql("SELECT _id FROM LogItemV3 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, "proj-1");
+    client
+        .execute_statement(&stmt, &QuerySettings::interactive())
+        .await?;
+
+    // 3. query_statement_rows & query_statement_json_values
+    let rows = client
+        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .await?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["_id"], "row-1");
+
+    // Verify param_p0 was sent on the query string and SETTINGS appended
+    let saw_param_and_settings = captured_requests
+        .lock()
+        .iter()
+        .any(|r| r.contains("param_p0=proj-1") && r.contains("SETTINGS"));
+    assert!(saw_param_and_settings);
+
+    // 4. Timeout -> ClickHouseError::Timeout
+    let timeout_stmt = Statement::from_sql("SELECT TIMEOUT_ME");
+    let err = client
+        .query_statement_json_values(&timeout_stmt, &QuerySettings::interactive())
+        .await
+        .err()
+        .ok_or("expected timeout error")?;
+    assert!(err.is_timeout());
+
+    // 5. Generic 500 -> ClickHouseError::Http, invalid JSON -> ClickHouseError::Protocol
+    assert!(matches!(
+        client.execute("SELECT ERR_500").await,
+        Err(ClickHouseError::Http(_))
+    ));
+    assert!(matches!(
+        client
+            .query_statement_json_values(
+                &Statement::from_sql("SELECT BAD_JSON_ROW"),
+                &QuerySettings::default()
+            )
+            .await,
+        Err(ClickHouseError::Protocol(_))
+    ));
+
+    // 6. execute_row_deletion: lightweight success, refusal + cached fallback, non-refusal fallback
+    let ok_del = RowDeletionStatements {
+        table: "oneuptime.OkTableLocal".into(),
+        lightweight: Statement::from_sql("DELETE FROM oneuptime.OkTableLocal WHERE _id = '1'"),
+        mutation: Statement::from_sql("ALTER TABLE oneuptime.OkTableLocal DELETE WHERE _id = '1'"),
+    };
+    assert_eq!(
+        client
+            .execute_row_deletion(&ok_del, &QuerySettings::default())
+            .await?,
+        RowDeletionKind::Lightweight
+    );
+
+    let refuse_del = RowDeletionStatements {
+        table: "oneuptime.RefuseTableLocal".into(),
+        lightweight: Statement::from_sql("DELETE FROM REFUSE_LW_DELETE WHERE _id = '1'"),
+        mutation: Statement::from_sql(
+            "ALTER TABLE oneuptime.RefuseTableLocal DELETE WHERE _id = '1'",
+        ),
+    };
+    assert_eq!(
+        client
+            .execute_row_deletion(&refuse_del, &QuerySettings::default())
+            .await?,
+        RowDeletionKind::Mutation
+    );
+    // Second call uses cached refusal directly without retrying lightweight DELETE!
+    assert_eq!(
+        client
+            .execute_row_deletion(&refuse_del, &QuerySettings::default())
+            .await?,
+        RowDeletionKind::Mutation
+    );
+
+    let other_del = RowDeletionStatements {
+        table: "oneuptime.OtherFailLocal".into(),
+        lightweight: Statement::from_sql("DELETE FROM FAIL_LW_OTHER WHERE _id = '1'"),
+        mutation: Statement::from_sql(
+            "ALTER TABLE oneuptime.OtherFailLocal DELETE WHERE _id = '1'",
+        ),
+    };
+    assert_eq!(
+        client
+            .execute_row_deletion(&other_del, &QuerySettings::default())
+            .await?,
+        RowDeletionKind::Mutation
+    );
+
+    // 7. insert_json_each_row_bytes (empty no-op + gzip payload) & flush_wal
+    client.insert_json_each_row_bytes("LogItemV3", b"").await?;
+    let dir = tempdir()?;
+    let wal = LocalDiskWal::open(WalConfig::new(dir.path().join("wal")))?;
+    assert_eq!(client.flush_wal(&wal).await?, 0);
+    wal.append(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"body\":\"hello\"}\n".to_vec(),
+    })
+    .await?;
+    assert_eq!(client.flush_wal(&wal).await?, 1);
+    assert_eq!(wal.total_bytes(), 0);
+
+    // 8. verify_table_columns (compatible & incompatible)
+    let compat = client
+        .verify_table_columns("LogItemV3", &["_id", "body"])
+        .await?;
+    assert!(compat.compatible);
+    let incompat = client
+        .verify_table_columns("LogItemV3", &["_id", "missing_col"])
+        .await?;
+    assert!(!incompat.compatible);
+    assert_eq!(incompat.missing_columns, vec!["missing_col"]);
+
+    // 9. run_data_migrations (skips mig_already, applies mig_new)
+    let applied = client
+        .run_data_migrations(&[("mig_already", "SELECT 1"), ("mig_new", "SELECT 2")])
+        .await?;
+    assert_eq!(applied, vec!["mig_new"]);
+
+    // 10. Error paths on ping, insert_json_each_row_bytes, and unreachable host
+    assert!(client
+        .insert_json_each_row_bytes("ERR_500", b"{\"a\":1}\n")
+        .await
+        .is_err());
+    let unreachable = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    assert!(unreachable.ping().await.is_err());
+
+    server.abort();
+    Ok(())
+}
+
+#[test]
+fn rollup_deep_routing_and_edge_cases() -> Result<(), Box<dyn std::error::Error>> {
+    use ou_db_ch::AggregationInterval;
+
+    let router = MetricRollupRouter::new("oneuptime");
+    let pid = "11111111-1111-1111-1111-111111111111";
+    let start = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 0, 0)
+        .single()
+        .ok_or("s")?;
+    let end = Utc
+        .with_ymd_and_hms(2026, 5, 1, 12, 0, 0)
+        .single()
+        .ok_or("e")?;
+    let short_start = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 0, 10)
+        .single()
+        .ok_or("ss")?;
+    let short_end = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 10, 20)
+        .single()
+        .ok_or("se")?;
+
+    // 1. entityScope-only routing onto Entity MV (host)
+    let host_key = key_for_host(pid, "web-01");
+    let es_only = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": {"_type": "Includes", "value": ["cpu.user", "cpu.sys"]},
+                "entityScope": {
+                    "attributeKey": "resource.host.name",
+                    "attributeValue": "web-01",
+                    "entityKeys": [host_key]
+                },
+                "time": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Sum,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: Some(AggregationInterval::Total),
+            timezone: None,
+            group_by: vec!["name".into()],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![("value".into(), SortOrder::Desc)],
+            limit: 50,
+            skip: 0,
+        },
+        &MetricRoutingHints::default(),
+    )?;
+    assert_eq!(
+        es_only.target,
+        MetricRouteTarget::EntityMv {
+            table_name: "MetricItemAggMV1mByHostV2",
+            key_column: "hostEntityKey",
+            split_union: false,
+        }
+    );
+
+    // Global MV with primaryEntityId Includes filter
+    let global_with_ids = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": {"_type": "Includes", "value": ["cpu.user", "cpu.sys"]},
+                "primaryEntityId": {"_type": "Includes", "value": ["svc-1", "svc-2"]},
+                "time": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Sum,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: Some(AggregationInterval::Total),
+            timezone: None,
+            group_by: vec!["name".into()],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![("value".into(), SortOrder::Desc)],
+            limit: 50,
+            skip: 0,
+        },
+        &MetricRoutingHints::default(),
+    )?;
+    assert_eq!(
+        global_with_ids.target,
+        MetricRouteTarget::GlobalMv { split_union: false }
+    );
+
+    // 2. attributes + matching entityScope routes to Entity MV; mismatched entityScope falls back to Raw
+    let matching_es = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": {"_type": "EqualTo", "value": "cpu.user"},
+                "attributes": {"resource.host.name": {"_type": "EqualTo", "value": "web-01"}},
+                "entityScope": {
+                    "attributeKey": "resource.host.name",
+                    "attributeValue": "web-01",
+                    "entityKeys": [key_for_host(pid, "web-01")]
+                },
+                "time": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Avg,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: vec!["name".into()],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![("time".into(), SortOrder::Desc)],
+            limit: 50,
+            skip: 0,
+        },
+        &MetricRoutingHints::default(),
+    )?;
+    assert!(matches!(
+        matching_es.target,
+        MetricRouteTarget::EntityMv { .. }
+    ));
+
+    let mismatched_es = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": "cpu.user",
+                "attributes": {"resource.host.name": "web-01"},
+                "entityScope": {
+                    "attributeKey": "resource.host.name",
+                    "attributeValue": "other-host",
+                    "entityKeys": ["deadbeef00000000"]
+                },
+                "time": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Avg,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: vec![],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![],
+            limit: 50,
+            skip: 0,
+        },
+        &MetricRoutingHints::default(),
+    )?;
+    assert!(matches!(
+        mismatched_es.target,
+        MetricRouteTarget::Raw { .. }
+    ));
+
+    // 3. MutableMetricItem with group_by + Total + sort
+    let mut_gb = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({"projectId": pid, "name": "k8s.pod.status"}))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Max,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: Some(AggregationInterval::Total),
+            timezone: None,
+            group_by: vec!["name".into()],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![("value".into(), SortOrder::Desc)],
+            limit: 20,
+            skip: 0,
+        },
+        &MetricRoutingHints {
+            is_mutable_metric: true,
+            ..MetricRoutingHints::default()
+        },
+    )?;
+    assert_eq!(mut_gb.target, MetricRouteTarget::MutableMetric);
+
+    // 4. Raw distribution & weighted quantile with group_by + Total + sort
+    let raw_dist_gb = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": "http.dur",
+                "attributes": {"resource.container.id": "c1", "env": "prod"}
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Sum,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: Some(AggregationInterval::Total),
+            timezone: None,
+            group_by: vec!["name".into()],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![("value".into(), SortOrder::Desc)],
+            limit: 20,
+            skip: 0,
+        },
+        &MetricRoutingHints {
+            point_type: Some("Summary".into()),
+            ..MetricRoutingHints::default()
+        },
+    )?;
+    assert!(matches!(
+        raw_dist_gb.target,
+        MetricRouteTarget::Raw {
+            entity_key_pruned: true,
+            ..
+        }
+    ));
+
+    let raw_wq_total = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({"projectId": pid, "name": "http.dur"}))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::P50,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: Some(AggregationInterval::Total),
+            timezone: None,
+            group_by: vec!["name".into()],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![("value".into(), SortOrder::Desc)],
+            limit: 20,
+            skip: 0,
+        },
+        &MetricRoutingHints {
+            point_type: Some("ExponentialHistogram".into()),
+            ..MetricRoutingHints::default()
+        },
+    )?;
+    assert!(matches!(
+        raw_wq_total.target,
+        MetricRouteTarget::Raw {
+            weighted_quantile: true,
+            ..
+        }
+    ));
+
+    // 5. SpanProjectionRouter: Count, P99, RawOnly (<30m), missing startTime, unsupported keys
+    let span_router = SpanProjectionRouter::new("oneuptime");
+    let sc_short = span_router.route_count(&CountRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "startTime": {"_type": "InBetween", "startValue": short_start, "endValue": short_end, "includesEnd": false}
+        }))?,
+        group_by: vec![],
+        exact: false,
+    })?;
+    assert_eq!(sc_short.target, SpanProjectionTarget::Raw);
+
+    let sc_no_time = span_router.route_count(&CountRequest {
+        query: as_map(json!({"projectId": pid}))?,
+        group_by: vec![],
+        exact: false,
+    })?;
+    assert_eq!(sc_no_time.target, SpanProjectionTarget::Raw);
+
+    let sa_count = span_router.route_aggregate(&AggregateRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "statusCode": 2,
+            "startTime": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+        }))?,
+        start_timestamp: start,
+        end_timestamp: end,
+        aggregation_type: AggregationType::Count,
+        aggregate_column_name: "durationUnixNano".into(),
+        aggregation_timestamp_column_name: "startTime".into(),
+        aggregation_interval: None,
+        timezone: None,
+        group_by: vec![],
+        group_by_attribute_keys: vec![],
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![],
+        limit: 50,
+        skip: 0,
+    })?;
+    assert_eq!(
+        sa_count.target,
+        SpanProjectionTarget::ProjHistByMinuteV2 { split_union: false }
+    );
+
+    let sa_p99 = span_router.route_aggregate(&AggregateRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "startTime": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+        }))?,
+        start_timestamp: start,
+        end_timestamp: end,
+        aggregation_type: AggregationType::P99,
+        aggregate_column_name: "durationUnixNano".into(),
+        aggregation_timestamp_column_name: "startTime".into(),
+        aggregation_interval: None,
+        timezone: None,
+        group_by: vec![],
+        group_by_attribute_keys: vec![],
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![],
+        limit: 50,
+        skip: 0,
+    })?;
+    assert_eq!(sa_p99.target, SpanProjectionTarget::ProjAggByService);
+
+    let sa_unaligned = span_router.route_aggregate(&AggregateRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "startTime": {"_type": "InBetween", "startValue": short_start, "endValue": short_end, "includesEnd": false}
+        }))?,
+        start_timestamp: short_start,
+        end_timestamp: short_end,
+        aggregation_type: AggregationType::Avg,
+        aggregate_column_name: "durationUnixNano".into(),
+        aggregation_timestamp_column_name: "startTime".into(),
+        aggregation_interval: None,
+        timezone: None,
+        group_by: vec![],
+        group_by_attribute_keys: vec![],
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![],
+        limit: 50,
+        skip: 0,
+    })?;
+    assert_eq!(sa_unaligned.target, SpanProjectionTarget::Raw);
+
+    // 6. LogProjectionRouter: exact count, RawOnly short window, Total interval aggregate (HAVING count() > 0)
+    let log_router = LogProjectionRouter::new("oneuptime");
+    let lc_exact = log_router.route_count(&CountRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "time": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+        }))?,
+        group_by: vec![],
+        exact: true,
+    })?;
+    assert_eq!(lc_exact.target, LogProjectionTarget::Raw);
+
+    let lc_short = log_router.route_count(&CountRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "time": {"_type": "InBetween", "startValue": short_start, "endValue": short_end, "includesEnd": false}
+        }))?,
+        group_by: vec![],
+        exact: false,
+    })?;
+    assert_eq!(lc_short.target, LogProjectionTarget::Raw);
+
+    let la_total = log_router.route_aggregate(&AggregateRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "time": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+        }))?,
+        start_timestamp: start,
+        end_timestamp: end,
+        aggregation_type: AggregationType::Count,
+        aggregate_column_name: "severityNumber".into(),
+        aggregation_timestamp_column_name: "time".into(),
+        aggregation_interval: Some(AggregationInterval::Total),
+        timezone: None,
+        group_by: vec![],
+        group_by_attribute_keys: vec![],
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![],
+        limit: 50,
+        skip: 0,
+    })?;
+    assert_eq!(
+        la_total.target,
+        LogProjectionTarget::ProjSeverityHistogramV2 { split_union: false }
+    );
+    assert!(la_total
+        .compiled
+        .statement
+        .sql
+        .contains("HAVING count() > 0"));
+
+    // with_raw_entity_key_prune without projectId -> false; plus EqualTo & Includes on host/container/k8s
+    let (_, pruned_no_pid) = MetricRollupRouter::with_raw_entity_key_prune(&Map::new());
+    assert!(!pruned_no_pid);
+    for attr_filter in [
+        json!({"resource.host.name": {"_type": "EqualTo", "value": "web-01"}}),
+        json!({"resource.container.id": {"_type": "Includes", "value": ["c1", "c2"]}}),
+        json!({"resource.k8s.cluster.name": {"_type": "EqualTo", "value": "prod"}}),
+        json!({"resource.host.name": ""}),
+    ] {
+        let mut q = Map::new();
+        q.insert("projectId".into(), json!(pid));
+        q.insert("attributes".into(), attr_filter);
+        let _ = MetricRollupRouter::with_raw_entity_key_prune(&q);
+    }
+
+    // SplitUnion with group_by + Total on Global MV & Entity MV
+    let unaligned_s = Utc
+        .with_ymd_and_hms(2026, 5, 1, 10, 0, 20)
+        .single()
+        .ok_or("us")?;
+    let unaligned_e = Utc
+        .with_ymd_and_hms(2026, 5, 1, 12, 0, 40)
+        .single()
+        .ok_or("ue")?;
+    let split_gb = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": "cpu",
+                "time": {"_type": "InBetween", "startValue": unaligned_s, "endValue": unaligned_e, "includesEnd": false}
+            }))?,
+            start_timestamp: unaligned_s,
+            end_timestamp: unaligned_e,
+            aggregation_type: AggregationType::Avg,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: Some(AggregationInterval::Total),
+            timezone: None,
+            group_by: vec!["name".into()],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![("value".into(), SortOrder::Desc)],
+            limit: 50,
+            skip: 0,
+        },
+        &MetricRoutingHints::default(),
+    )?;
+    assert_eq!(
+        split_gb.target,
+        MetricRouteTarget::GlobalMv { split_union: true }
+    );
+
+    // Service MV without hints falls back to Raw
+    let svc_no_hints = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": "http.reqs",
+                "attributes": {"resource.service.name": "api"},
+                "time": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Sum,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: vec![],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![],
+            limit: 50,
+            skip: 0,
+        },
+        &MetricRoutingHints::default(),
+    )?;
+    assert!(matches!(svc_no_hints.target, MetricRouteTarget::Raw { .. }));
+
+    // Service MV with NotNull ("All") routes to MetricItemAggMV1mByService!
+    let svc_all = router.route_aggregate(
+        &AggregateRequest {
+            query: as_map(json!({
+                "projectId": pid,
+                "name": "http.reqs",
+                "attributes": {"resource.service.name": {"_type": "NotNull"}},
+                "time": {"_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": true}
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Sum,
+            aggregate_column_name: "value".into(),
+            aggregation_timestamp_column_name: "time".into(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: vec![],
+            group_by_attribute_keys: vec![],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![],
+            limit: 50,
+            skip: 0,
+        },
+        &MetricRoutingHints::default(),
+    )?;
+    assert_eq!(
+        svc_all.target,
+        MetricRouteTarget::EntityMv {
+            table_name: "MetricItemAggMV1mByService",
+            key_column: "serviceEntityKey",
+            split_union: false,
+        }
+    );
+
+    // SpanProjectionRouter & LogProjectionRouter fallback branches (no startTime, wrong column, group_by, non-aligned)
+    let sa_notime = span_router.route_aggregate(&AggregateRequest {
+        query: as_map(json!({"projectId": pid}))?,
+        start_timestamp: start,
+        end_timestamp: end,
+        aggregation_type: AggregationType::Avg,
+        aggregate_column_name: "durationUnixNano".into(),
+        aggregation_timestamp_column_name: "startTime".into(),
+        aggregation_interval: None,
+        timezone: None,
+        group_by: vec![],
+        group_by_attribute_keys: vec![],
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![],
+        limit: 50,
+        skip: 0,
+    })?;
+    assert_eq!(sa_notime.target, SpanProjectionTarget::Raw);
+
+    let la_notime = log_router.route_aggregate(&AggregateRequest {
+        query: as_map(json!({"projectId": pid}))?,
+        start_timestamp: start,
+        end_timestamp: end,
+        aggregation_type: AggregationType::Count,
+        aggregate_column_name: "severityNumber".into(),
+        aggregation_timestamp_column_name: "time".into(),
+        aggregation_interval: None,
+        timezone: None,
+        group_by: vec![],
+        group_by_attribute_keys: vec![],
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![],
+        limit: 50,
+        skip: 0,
+    })?;
+    assert_eq!(la_notime.target, LogProjectionTarget::Raw);
+
+    let la_unaligned = log_router.route_aggregate(&AggregateRequest {
+        query: as_map(json!({
+            "projectId": pid,
+            "time": {"_type": "InBetween", "startValue": short_start, "endValue": short_end, "includesEnd": false}
+        }))?,
+        start_timestamp: short_start,
+        end_timestamp: short_end,
+        aggregation_type: AggregationType::Count,
+        aggregate_column_name: "severityNumber".into(),
+        aggregation_timestamp_column_name: "time".into(),
+        aggregation_interval: None,
+        timezone: None,
+        group_by: vec![],
+        group_by_attribute_keys: vec![],
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![],
+        limit: 50,
+        skip: 0,
+    })?;
+    assert_eq!(la_unaligned.target, LogProjectionTarget::Raw);
+
+    Ok(())
+}
