@@ -149,6 +149,16 @@ fn diff_minutes_floored(a: DateTime<Utc>, b: DateTime<Utc>) -> i64 {
     secs / 60
 }
 
+/// How much of the time from `start` to `deadline` has passed at `now`, in percent, as
+/// `IncidentSlaDue.getBreachCheck` reckons it: whole minutes over whole minutes, with no
+/// guard for a deadline less than a minute from the start, which gives infinity (at risk
+/// at any threshold) or, at its very start, NaN (never at risk), as JavaScript's division.
+fn percentage_elapsed(start: DateTime<Utc>, deadline: DateTime<Utc>, now: DateTime<Utc>) -> f64 {
+    let total = diff_minutes_floored(deadline, start) as f64;
+    let elapsed = diff_minutes_floored(now, start) as f64;
+    (elapsed / total) * 100.0
+}
+
 /// `OneUptimeDate.isBefore`: moment's `isBefore(other, "seconds")`, which compares whole
 /// seconds, so half a second past a deadline is still within its second.
 fn is_before(a: DateTime<Utc>, b: DateTime<Utc>) -> bool {
@@ -395,12 +405,10 @@ impl IncidentSlaEngine {
                 if is_after(now, resp_deadline) {
                     new_status = Some(IncidentSlaStatus::ResponseBreached);
                     breach_type = Some(IncidentSlaBreachType::Response);
-                } else if sla.status == IncidentSlaStatus::OnTrack {
-                    let total = diff_minutes_floored(resp_deadline, sla.sla_started_at);
-                    let elapsed = diff_minutes_floored(now, sla.sla_started_at);
-                    if total > 0 && (elapsed as f64 / total as f64) * 100.0 >= threshold {
-                        new_status = Some(IncidentSlaStatus::AtRisk);
-                    }
+                } else if sla.status == IncidentSlaStatus::OnTrack
+                    && percentage_elapsed(sla.sla_started_at, resp_deadline, now) >= threshold
+                {
+                    new_status = Some(IncidentSlaStatus::AtRisk);
                 }
             }
         }
@@ -415,15 +423,10 @@ impl IncidentSlaEngine {
                     sla.status,
                     IncidentSlaStatus::OnTrack | IncidentSlaStatus::AtRisk
                 ) && new_status != Some(IncidentSlaStatus::ResponseBreached)
+                    && percentage_elapsed(sla.sla_started_at, res_deadline, now) >= threshold
+                    && sla.status == IncidentSlaStatus::OnTrack
                 {
-                    let total = diff_minutes_floored(res_deadline, sla.sla_started_at);
-                    let elapsed = diff_minutes_floored(now, sla.sla_started_at);
-                    if total > 0
-                        && (elapsed as f64 / total as f64) * 100.0 >= threshold
-                        && sla.status == IncidentSlaStatus::OnTrack
-                    {
-                        new_status = Some(IncidentSlaStatus::AtRisk);
-                    }
+                    new_status = Some(IncidentSlaStatus::AtRisk);
                 }
             }
         }

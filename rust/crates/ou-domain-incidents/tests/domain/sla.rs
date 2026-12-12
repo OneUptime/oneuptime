@@ -553,6 +553,30 @@ fn deadlines_are_kept_or_missed_by_the_second() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_deadline_less_than_a_minute_from_the_start_is_divided_by_as_javascript_divides() -> TestResult
+{
+    // getBreachCheck divides the minutes passed by the minutes to the deadline with no
+    // guard: 0 whole minutes to the deadline puts an SLA a minute or more in at risk
+    // (Infinity), and leaves one at its start on track (NaN).
+    let t0 = at(2026, 4, 1, 9, 0)?;
+    let mut record = sla("5a000001-0000-4000-8000-000000000001", t0);
+    record.response_deadline = Some(t0 - Duration::seconds(30));
+    assert_eq!(
+        check(&record, Some(1000), t0 - Duration::minutes(2)),
+        Some((Status::AtRisk, None))
+    );
+    assert_eq!(check(&record, None, t0 - Duration::seconds(40)), None);
+    let mut answered = sla("5a000002-0000-4000-8000-000000000002", t0);
+    answered.resolution_deadline = Some(t0 - Duration::seconds(30));
+    answered.responded_at = Some(t0);
+    assert_eq!(
+        check(&answered, None, t0 - Duration::minutes(2)),
+        Some((Status::AtRisk, None))
+    );
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // IncidentSlaDue.getBreachCheckStatement: which SLAs a breach check reads
 // ---------------------------------------------------------------------------
