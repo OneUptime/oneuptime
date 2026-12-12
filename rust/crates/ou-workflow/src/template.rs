@@ -247,6 +247,45 @@ fn write_pretty_json(value: &Value, depth: usize, out: &mut String) {
     out.push(close);
 }
 
+/// Whether the text holds both `{{` and `}}`, without which
+/// `replaceValueInPlace` leaves it as it is.
+fn has_placeholder_braces(text: &str) -> bool {
+    text.contains("{{") && text.contains("}}")
+}
+
+/// The template rendered in one walk (`replaceValueInPlace` past its
+/// single-placeholder case): its `{{#each}}` blocks expanded and its other
+/// placeholders filled from `storage`, values written for where they stand
+/// in it when it is a JSON document.
+fn render_template(
+    storage: &Map<String, Value>,
+    template: &str,
+    is_json_document: bool,
+    mut empty_values: Option<&mut EmptyValueOptions>,
+) -> String {
+    let empty_as_blank = empty_values.is_some();
+    let mut slots = is_json_document.then(|| JsonValueSlots::new(empty_as_blank));
+    let scope = EachLoopScope {
+        lookup_chain: vec![storage.clone()],
+        each_path_scope: storage.clone(),
+        this_element: None,
+    };
+    let mut budget = MAX_EACH_BLOCKS_PER_EXPANSION;
+    let rendered = render_each_loops(
+        template,
+        &scope,
+        &mut slots,
+        empty_as_blank,
+        &mut empty_values,
+        &mut budget,
+        true,
+    );
+    match slots {
+        Some(slots) => slots.fill(&rendered),
+        None => rendered,
+    }
+}
+
 #[derive(Debug, Clone)]
 struct EachLoopScope {
     lookup_chain: Vec<Map<String, Value>>,
@@ -259,129 +298,110 @@ struct EachLoopScope {
 pub struct TemplateEngine;
 
 impl TemplateEngine {
-    /// Interpolates placeholders and `{{#each}}` blocks in `template` against `storage`.
+    /// `VMUtil.replaceValueInPlace`: `value` with every placeholder and
+    /// `{{#each}}` block in it filled from `storage`, in one pass that never
+    /// reads what it wrote again.
     ///
-    /// Guarantees single-pass non-recursive substitution: interpolated data containing
-    /// `{{global.variables.secret}}` or `{{#each ...}}` is NEVER rescanned.
+    /// - Text that is a single placeholder (white space around it aside)
+    ///   that names a value is that value: a number, true or false or null
+    ///   as it is, an object or a list as indented JSON text.
+    /// - Other text is rendered as text, or as a JSON document with
+    ///   `is_json`, where each value is written for where it stands in it.
+    /// - An object or a list is rendered as the JSON document
+    ///   `JSON.stringify` makes of it, then read back (the rendered text
+    ///   when it no longer reads as JSON).
+    /// - A number, true or false, or null is given back as it is.
+    ///
+    /// With `empty_values`, a path that runs into nothing (a null on its
+    /// way, an index past the end of a list) or that the options name as
+    /// empty is a value with nothing in it, written as nothing in text, and
+    /// is recorded.
+    pub fn replace_value_in_place(
+        storage: &Map<String, Value>,
+        value: &Value,
+        is_json: bool,
+        empty_values: Option<&mut EmptyValueOptions>,
+    ) -> Value {
+        match value {
+            Value::String(template) => {
+                Self::replace_in_text(storage, template, is_json, empty_values)
+            }
+            Value::Array(_) | Value::Object(_) => {
+                let template = js::json_stringify(value);
+                if !has_placeholder_braces(&template) {
+                    return value.clone();
+                }
+                let rendered = render_template(storage, &template, true, empty_values);
+                serde_json::from_str(&rendered).unwrap_or(Value::String(rendered))
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// `replaceValueInPlace` of a text template, as text (`String(result)`):
+    /// a single placeholder naming a number or null is that number's text or
+    /// `null`.
     pub fn render_string(
         storage: &Map<String, Value>,
         template: &str,
         is_json: bool,
-        mut empty_values: Option<&mut EmptyValueOptions>,
+        empty_values: Option<&mut EmptyValueOptions>,
     ) -> String {
-        if !template.contains("{{") || !template.contains("}}") {
-            return template.to_string();
-        }
-
-        // Fast path: whole template is a single `{{path}}` placeholder.
-        let trimmed = template.trim();
-        if let Some(first) = find_first_placeholder(trimmed) {
-            if first.start == 0
-                && first.end == trimmed.len()
-                && !first.inner.trim().starts_with("#each ")
-                && first.inner.trim() != "/each"
-            {
-                let path = first.inner.trim();
-                if let Some(raw) = find_value(
-                    std::slice::from_ref(storage),
-                    path,
-                    empty_values.as_deref_mut(),
-                ) {
-                    if is_json {
-                        return write_value_as_bare_json(&raw);
-                    }
-                    return write_value_as_text(&raw, empty_values.is_some());
-                }
-            }
-        }
-
-        let empty_as_blank = empty_values.is_some();
-        let mut slots = if is_json {
-            Some(JsonValueSlots::new(empty_as_blank))
-        } else {
-            None
-        };
-        let scope = EachLoopScope {
-            lookup_chain: vec![storage.clone()],
-            each_path_scope: storage.clone(),
-            this_element: None,
-        };
-        let mut budget = MAX_EACH_BLOCKS_PER_EXPANSION;
-        let rendered = render_each_loops(
+        js::value_to_string(&Self::replace_in_text(
+            storage,
             template,
-            &scope,
-            &mut slots,
-            empty_as_blank,
-            &mut empty_values,
-            &mut budget,
-            true,
-        );
-        match slots {
-            Some(s) => s.fill(&rendered),
-            None => rendered,
-        }
+            is_json,
+            empty_values,
+        ))
     }
 
-    /// Interpolates a JSON `Value` (string, object, or array) against `storage`.
+    /// A step's argument as `getComponentArguments` resolves it:
+    /// [`TemplateEngine::replace_value_in_place`], then, for a JSON, Query or
+    /// Select argument (`is_json_arg`) that came out as text, that text read
+    /// as JSON.
     ///
-    /// - If `value` is a string and `is_json_arg` is `true` (`JSON`, `Query`, `Select`),
-    ///   renders using `JSONValueSlots` and parses the resulting JSON document if valid.
-    /// - If `value` is a single whole placeholder string (e.g. `"{{local.variables.count}}"`),
-    ///   preserves the raw JSON type (number, bool, array, object, null) when `preserve_type` is set.
+    /// Where that text does not read as JSON, Node fails the run ("Invalid
+    /// JSON provided for argument ..."); the engine has no such error yet,
+    /// so the text is given as it is.
     pub fn render_value(
         storage: &Map<String, Value>,
         value: &Value,
         is_json_arg: bool,
+        empty_values: Option<&mut EmptyValueOptions>,
+    ) -> Value {
+        match Self::replace_value_in_place(storage, value, is_json_arg, empty_values) {
+            Value::String(text) if is_json_arg => {
+                serde_json::from_str(&text).unwrap_or(Value::String(text))
+            }
+            other => other,
+        }
+    }
+
+    fn replace_in_text(
+        storage: &Map<String, Value>,
+        template: &str,
+        is_json: bool,
         mut empty_values: Option<&mut EmptyValueOptions>,
     ) -> Value {
-        match value {
-            Value::String(s) => {
-                let trimmed = s.trim();
-                if let Some(first) = find_first_placeholder(trimmed) {
-                    if first.start == 0
-                        && first.end == trimmed.len()
-                        && !first.inner.trim().starts_with("#each ")
-                        && first.inner.trim() != "/each"
-                    {
-                        if let Some(raw) = find_value(
-                            std::slice::from_ref(storage),
-                            first.inner.trim(),
-                            empty_values.as_deref_mut(),
-                        ) {
-                            if raw.is_null() && !is_json_arg && empty_values.is_some() {
-                                return Value::String(String::new());
-                            }
-                            return raw;
-                        }
-                    }
-                }
-                let rendered = Self::render_string(storage, s, is_json_arg, empty_values);
-                if is_json_arg {
-                    serde_json::from_str::<Value>(&rendered).unwrap_or(Value::String(rendered))
-                } else {
-                    Value::String(rendered)
-                }
+        if !has_placeholder_braces(template) {
+            return Value::String(template.to_string());
+        }
+        // Asked of the template as written, before any loop is expanded.
+        let whole = find_first_placeholder(template)
+            .filter(|first| first.text == js::js_trim(template))
+            .and_then(|first| {
+                find_value(
+                    std::slice::from_ref(storage),
+                    js::js_trim(first.inner),
+                    empty_values.as_deref_mut(),
+                )
+            });
+        match whole {
+            Some(found @ (Value::Array(_) | Value::Object(_))) => {
+                Value::String(json_stringify_pretty(&found))
             }
-            Value::Array(arr) => Value::Array(
-                arr.iter()
-                    .map(|item| {
-                        Self::render_value(storage, item, is_json_arg, empty_values.as_deref_mut())
-                    })
-                    .collect(),
-            ),
-            Value::Object(map) => {
-                // Render serialized JSON object with `JSONValueSlots` so string quotes/newlines
-                // inside substituted values are properly escaped before reparsing.
-                let mut out = Map::new();
-                for (k, v) in map {
-                    let rk = Self::render_string(storage, k, false, empty_values.as_deref_mut());
-                    let rv =
-                        Self::render_value(storage, v, is_json_arg, empty_values.as_deref_mut());
-                    out.insert(rk, rv);
-                }
-                Value::Object(out)
-            }
-            other => other.clone(),
+            Some(found) => found,
+            None => Value::String(render_template(storage, template, is_json, empty_values)),
         }
     }
 
@@ -1269,6 +1289,49 @@ mod tests {
                 format!("x {pretty}"),
                 format!("{{\"n\": 5, \"s\": \"5\", \"o\": {pretty}}}"),
             ]
+        );
+    }
+
+    #[test]
+    fn arguments_resolve_as_nodes_replace_value_in_place_does() {
+        let data = data();
+        let mut empty = EmptyValueOptions::default();
+        let object = json!({
+            "a": "{{a.b}}", "l": "{{list[0].tags}}", "n": "{{a.c}}", "k": 7,
+            "{{a.b}}": "key", "q": "{{a.s}} \"{{a.d[5].e}}\"",
+        });
+        let broken = json!({ "a": ["{{#each list}}"], "b": "{{/each}}" });
+        let resolved = [
+            // An object or a list is rendered as the JSON document
+            // JSON.stringify makes of it, each value written as text inside
+            // its string, and read back.
+            TemplateEngine::render_value(&data, &object, false, None),
+            TemplateEngine::render_value(&data, &json!(["{{a.b}}", 7, null]), false, None),
+            // One that no longer reads as JSON is the text it came to.
+            TemplateEngine::render_value(&data, &broken, false, None),
+            // A single placeholder is the value it names: null as null, a
+            // list as indented JSON text.
+            TemplateEngine::render_value(&data, &json!("{{a.c}}"), false, Some(&mut empty)),
+            TemplateEngine::render_value(&data, &json!(" {{list[0].tags}} "), false, None),
+        ];
+        assert_eq!(
+            resolved,
+            [
+                json!({
+                    "5": "key", "a": "5", "l": "[\n  \"p1\",\n  \"web\"\n]", "n": "null",
+                    "k": 7, "q": "hé😀x \"x\"",
+                }),
+                json!(["5", 7, null]),
+                json!("{\"a\":[\"\"],\"b\":\"\"],\"b\":\"\"],\"b\":\"\"}"),
+                Value::Null,
+                json!("[\n  \"p1\",\n  \"web\"\n]"),
+            ]
+        );
+        assert_eq!(empty.recorded_empty_paths, ["a.c"]);
+        // In a JSON document too: text is the text, not a JSON string.
+        assert_eq!(
+            TemplateEngine::render_string(&data, "{{a.s}}", true, None),
+            "hé😀x"
         );
     }
 

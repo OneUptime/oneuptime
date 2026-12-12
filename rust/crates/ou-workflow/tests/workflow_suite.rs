@@ -1423,7 +1423,9 @@ async fn component_registry_static_builtins_schema_ir_models_and_execution(
                 "javascript-check",
                 false,
                 json!({
-                    "arguments": { "v": "{{local.components.api-get.returnValues.response-body.ok}}" },
+                    // A placeholder on its own in a JSON document is the
+                    // value (42); inside a string it would be text ("42").
+                    "arguments": "{ \"v\": {{local.components.api-get.returnValues.response-body.ok}} }",
                     "code": "return args.v === 42;"
                 }),
             ),
