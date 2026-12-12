@@ -1684,6 +1684,9 @@ impl RunbookExecutionEngine {
                 } else if j.runner_id != Some(runner_id) {
                     return false;
                 }
+                // Not yet Node's: a kubectl job with no cluster goes to any
+                // Runner that asks, and one of another cluster is left for
+                // the next; Node fails both at claim (RunnerIngress).
                 if j.step_type == RunbookStepType::Kubectl {
                     if let Some(job_cluster) = j.cluster_identifier.as_deref() {
                         if cluster_identifier != Some(job_cluster) {
@@ -1814,6 +1817,10 @@ impl RunbookExecutionEngine {
             };
         }
 
+        // Not yet Node's (RunbookJobVariables): its variables are written
+        // `{{global.variables.X}}` / `{{local.variables.X}}`, and a step that
+        // names one it may not have is failed at claim, not handed over
+        // with the placeholder left in.
         let secrets_map = self.project_secrets.read();
         let mut resolved_pairs: Vec<(String, String)> = Vec::new();
         for name in &job.secret_variable_names {
