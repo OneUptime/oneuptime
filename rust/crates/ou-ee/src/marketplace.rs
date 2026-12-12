@@ -49,6 +49,9 @@ pub const SELF_HOSTED_USAGE_LOCK_TTL: Duration = Duration::from_secs(600);
 /// HttpOnly cookie carrying the buyer marketplace claim token (never placed in URL!).
 pub const MARKETPLACE_CLAIM_COOKIE: &str = "MarketplaceClaimToken";
 
+/// How long a buyer's claim on a purchase answers (`MARKETPLACE_PURCHASE_TTL_IN_HOURS`).
+pub const MARKETPLACE_PURCHASE_TTL_HOURS: i64 = 24;
+
 /// The header the EventBridge API destination sends the AWS events secret in
 /// (`AWS_EVENTS_SECRET_HEADER`; the operator configures it by this name).
 pub const AWS_EVENTS_SECRET_HEADER: &str = "x-oneuptime-marketplace-secret";
@@ -746,10 +749,66 @@ pub struct VercelResourceRecord {
 pub struct PendingMarketplaceClaim {
     /// Marketplace source.
     pub marketplace: CloudMarketplaceKind,
-    /// External customer/subscription reference.
+    /// The marketplace's id for the purchase, as it resolved the buyer's token
+    /// (`externalSubscriptionId`): AWS's license ARN, Azure's SaaS subscription id,
+    /// Google's account id.
     pub external_id: String,
     /// Whether claimed or dismissed.
     pub completed: bool,
+    /// When the claim stops answering (`claimTokenExpiresAt`).
+    pub expires_at: DateTime<Utc>,
+}
+
+/// A purchase as the marketplace that sold it resolved a buyer's token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedMarketplacePurchase {
+    /// The marketplace's id for the purchase (`externalSubscriptionId`): AWS's
+    /// license ARN, Azure's SaaS subscription id, Google's account id.
+    pub external_subscription_id: String,
+}
+
+/// Why a marketplace did not resolve a buyer's token to a purchase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarketplaceTokenRefusal {
+    /// The token is not live: expired, forged or not this marketplace's (AWS's
+    /// `ExpiredToken` or `InvalidToken`, a Google token that does not verify).
+    NotLive,
+    /// The marketplace named a purchase OneUptime cannot take, in words for the
+    /// buyer (`AwsInboundError`).
+    Refused(&'static str),
+    /// The marketplace could not be asked, or its answer was not understood.
+    Failed,
+}
+
+/// Resolves a buyer's token with the marketplace that issued it, before anything
+/// is stored for it: AWS's `ResolveCustomer`, Azure's SaaS Fulfillment `resolve`,
+/// Google's signed sign-up token (`AwsMarketplaceInbound.registerBuyer`,
+/// `AzureMarketplaceInbound.resolveLandingToken`,
+/// `GoogleCloudMarketplaceInbound.verifySignupToken`).
+#[async_trait]
+pub trait MarketplacePurchaseResolver: Send + Sync + fmt::Debug {
+    /// The purchase `token` is for, as `marketplace` says.
+    async fn resolve(
+        &self,
+        marketplace: CloudMarketplaceKind,
+        token: &str,
+    ) -> Result<ResolvedMarketplacePurchase, MarketplaceTokenRefusal>;
+}
+
+/// The resolver for a server whose marketplace clients are not ported yet: it
+/// resolves no token, real or not, so no buyer's arrival leaves anything behind.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UnportedMarketplaceResolver;
+
+#[async_trait]
+impl MarketplacePurchaseResolver for UnportedMarketplaceResolver {
+    async fn resolve(
+        &self,
+        _marketplace: CloudMarketplaceKind,
+        _token: &str,
+    ) -> Result<ResolvedMarketplacePurchase, MarketplaceTokenRefusal> {
+        Err(MarketplaceTokenRefusal::Failed)
+    }
 }
 
 /// Shared state for Cloud Marketplace API + Vercel Provider API + Vercel SSO.
@@ -774,7 +833,10 @@ pub struct CloudMarketplaceState {
     pub vercel_webhook_secret: String,
     /// Whether master admins are globally required to complete 2FA (`MasterAdminTwoFactorRequirement`).
     pub require_two_factor_for_master_admins: bool,
-    /// Pending claim records keyed by claim token.
+    /// Resolves a buyer's marketplace token before anything is stored for it.
+    pub purchase_resolver: Arc<dyn MarketplacePurchaseResolver>,
+    /// Pending claims keyed by their claim token's [`marketplace_claim_key`]
+    /// (`claimTokenHash`): at most one per purchase a marketplace resolved.
     pub claims: RwLock<HashMap<String, PendingMarketplaceClaim>>,
     /// Project usage summaries (`project_id -> JSON`).
     pub project_usage: RwLock<HashMap<String, serde_json::Value>>,
@@ -927,6 +989,72 @@ fn extract_claim_cookie(headers: &HeaderMap) -> Option<String> {
     None
 }
 
+/// The key a claim token's claim is stored under: its SHA-256, in hex, as Node
+/// stores `claimTokenHash` (`MarketplaceClaimToken.hash`). `None` for a value that
+/// is no claim token (`MarketplaceClaimToken.isToken`: 64 lowercase hex digits).
+pub fn marketplace_claim_key(token: &str) -> Option<String> {
+    let is_token = token.len() == 64
+        && token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    is_token.then(|| hex::encode(digest::digest(&digest::SHA256, token.as_bytes())))
+}
+
+/// The key of the claim the request's cookie holds, if it holds a claim token.
+fn claim_key(headers: &HeaderMap) -> Option<String> {
+    marketplace_claim_key(&extract_claim_cookie(headers)?)
+}
+
+/// Records a claim on the purchase a marketplace resolved, and answers its token
+/// (`MarketplacePurchases.issueClaimToken`). A purchase keeps one claim, the
+/// latest, so the store holds at most one per resolved purchase; claims past
+/// their [`MARKETPLACE_PURCHASE_TTL_HOURS`] are dropped as it is written.
+///
+/// The token is 64 lowercase hex digits, as Node's 32 random bytes are written;
+/// two v4 UUIDs give it 244 random bits.
+fn issue_claim(
+    state: &CloudMarketplaceState,
+    marketplace: CloudMarketplaceKind,
+    purchase: ResolvedMarketplacePurchase,
+) -> String {
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let key = hex::encode(digest::digest(&digest::SHA256, token.as_bytes()));
+    let now = Utc::now();
+    let mut claims = state.claims.write();
+    claims.retain(|_, claim| {
+        claim.expires_at > now
+            && (claim.marketplace, claim.external_id.as_str())
+                != (marketplace, purchase.external_subscription_id.as_str())
+    });
+    claims.insert(
+        key,
+        PendingMarketplaceClaim {
+            marketplace,
+            external_id: purchase.external_subscription_id,
+            completed: false,
+            expires_at: now + ChronoDuration::hours(MARKETPLACE_PURCHASE_TTL_HOURS),
+        },
+    );
+    token
+}
+
+/// Node's message page (`MarketplaceAPI.renderMessage`) for a buyer whose token a
+/// marketplace did not resolve: `400`, with a way back to OneUptime.
+fn refused_arrival(title: &str, message: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        format!(
+            "<html><body><h1>{title}</h1><p>{message}</p><p><a href=\"/\">Go to OneUptime</a></p></body></html>"
+        ),
+    )
+        .into_response()
+}
+
 /// Sends the buyer's browser on to `location`, holding the claim's cookie.
 fn redirect_with_claim_cookie(claim_id: &str, location: &str) -> Response {
     (
@@ -998,16 +1126,22 @@ async fn aws_register_post(
     let Some(token) = posted_token(&headers, &body, "x-amzn-marketplace-token") else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let claim_id = format!("aws-claim-{}", uuid::Uuid::new_v4());
-    state.claims.write().insert(
-        claim_id.clone(),
-        PendingMarketplaceClaim {
-            marketplace: CloudMarketplaceKind::Aws,
-            external_id: token,
-            completed: false,
-        },
-    );
-    redirect_with_claim_cookie(&claim_id, "/accounts/marketplace")
+    let marketplace = CloudMarketplaceKind::Aws;
+    let purchase = match state.purchase_resolver.resolve(marketplace, &token).await {
+        Ok(purchase) => purchase,
+        Err(refusal) => {
+            return refused_arrival(
+                "We could not set up your AWS Marketplace subscription",
+                match refusal {
+                    MarketplaceTokenRefusal::Refused(words) => words,
+                    MarketplaceTokenRefusal::NotLive => "This link from AWS Marketplace has expired. Open the subscription in AWS Marketplace and choose Set up your account again.",
+                    MarketplaceTokenRefusal::Failed => "Something went wrong while we were reading your subscription from AWS. Please open the subscription in AWS Marketplace and choose Set up your account again.",
+                },
+            )
+        }
+    };
+    let claim_token = issue_claim(&state, marketplace, purchase);
+    redirect_with_claim_cookie(&claim_token, "/accounts/marketplace")
 }
 
 async fn aws_events_handler(
@@ -1047,22 +1181,21 @@ async fn azure_landing_handler(
     let Some(token) = q.token.filter(|t| !t.trim().is_empty()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let claim_id = format!("azure-claim-{}", uuid::Uuid::new_v4());
-    state.claims.write().insert(
-        claim_id.clone(),
-        PendingMarketplaceClaim {
-            marketplace: CloudMarketplaceKind::Azure,
-            external_id: token,
-            completed: false,
-        },
-    );
+    let marketplace = CloudMarketplaceKind::Azure;
+    let Ok(purchase) = state.purchase_resolver.resolve(marketplace, &token).await else {
+        return refused_arrival(
+            "We couldn't identify this purchase",
+            "Reopen this SaaS subscription in the Azure portal or in Microsoft 365 Admin Center and select Configure Account or Manage Account again.",
+        );
+    };
+    let claim_token = issue_claim(&state, marketplace, purchase);
     let is_signed_in = headers.contains_key("x-user-id");
     let target = if !is_signed_in && state.microsoft_sign_in_configured {
         "/identity/microsoft/sign-in"
     } else {
         "/accounts/marketplace"
     };
-    redirect_with_claim_cookie(&claim_id, target)
+    redirect_with_claim_cookie(&claim_token, target)
 }
 
 async fn azure_webhook_handler(
@@ -1133,16 +1266,22 @@ async fn gcp_signup_post(
     let Some(token) = posted_token(&headers, &body, "x-gcp-marketplace-token") else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let claim_id = format!("gcp-claim-{}", uuid::Uuid::new_v4());
-    state.claims.write().insert(
-        claim_id.clone(),
-        PendingMarketplaceClaim {
-            marketplace: CloudMarketplaceKind::GoogleCloud,
-            external_id: token,
-            completed: false,
-        },
-    );
-    redirect_with_claim_cookie(&claim_id, "/accounts/marketplace")
+    let marketplace = CloudMarketplaceKind::GoogleCloud;
+    let purchase = match state.purchase_resolver.resolve(marketplace, &token).await {
+        Ok(purchase) => purchase,
+        Err(refusal) => {
+            return refused_arrival(
+                "We could not set up your Google Cloud Marketplace purchase",
+                if refusal == MarketplaceTokenRefusal::NotLive {
+                    "This link from Google Cloud Marketplace has expired. Open the product in Google Cloud Marketplace and choose Sign up with OneUptime again."
+                } else {
+                    "Something went wrong while we were reading your purchase from Google Cloud. Open the product in Google Cloud Marketplace and choose Sign up with OneUptime again."
+                },
+            )
+        }
+    };
+    let claim_token = issue_claim(&state, marketplace, purchase);
+    redirect_with_claim_cookie(&claim_token, "/accounts/marketplace")
 }
 
 async fn gcp_events_handler(
@@ -1184,10 +1323,17 @@ async fn purchase_details_handler(
     if !headers.contains_key("x-user-id") {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Some(token) = extract_claim_cookie(&headers) else {
+    let Some(key) = claim_key(&headers) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(claim) = state.claims.read().get(&token).cloned() else {
+    let now = Utc::now();
+    let Some(claim) = state
+        .claims
+        .read()
+        .get(&key)
+        .filter(|claim| claim.expires_at > now)
+        .cloned()
+    else {
         return StatusCode::NOT_FOUND.into_response();
     };
     (StatusCode::OK, Json(claim)).into_response()
@@ -1206,11 +1352,12 @@ async fn purchase_complete_handler(
     if !headers.contains_key("x-user-id") {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let Some(token) = extract_claim_cookie(&headers) else {
+    let Some(key) = claim_key(&headers) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let now = Utc::now();
     let mut guard = state.claims.write();
-    let Some(claim) = guard.get_mut(&token) else {
+    let Some(claim) = guard.get_mut(&key).filter(|claim| claim.expires_at > now) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     claim.completed = true;
@@ -1234,8 +1381,8 @@ async fn purchase_dismiss_handler(
     if !headers.contains_key("x-user-id") {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if let Some(token) = extract_claim_cookie(&headers) {
-        state.claims.write().remove(&token);
+    if let Some(key) = claim_key(&headers) {
+        state.claims.write().remove(&key);
     }
     (
         StatusCode::OK,

@@ -11,11 +11,13 @@ use ou_ee::license::{LicenseStatus, LicenseVerification, GRACE_PERIOD_DAYS};
 use ou_ee::marketplace::{
     build_cloud_marketplace_api_router, build_cloud_marketplace_identity_router,
     classify_marketplace_license, constant_time_secret_eq, is_two_factor_required_for_sign_in,
-    run_self_hosted_usage_job, sign_vercel_webhook_payload, verify_vercel_webhook_signature,
-    CloudMarketplaceKind, CloudMarketplaceState, MarketplaceAdapter, MarketplaceError,
-    MarketplaceSubscriptionStatus, PendingMarketplaceClaim, SelfHostedMarketplaceConfig,
-    SelfHostedReportOutcome, SelfHostedUsageState, SelfHostedUsageStore, SelfHostedUsageTransport,
-    MARKETPLACE_CLAIM_COOKIE, MARKETPLACE_LICENSE_RENEWAL_HOURS,
+    marketplace_claim_key, run_self_hosted_usage_job, sign_vercel_webhook_payload,
+    verify_vercel_webhook_signature, CloudMarketplaceKind, CloudMarketplaceState,
+    MarketplaceAdapter, MarketplaceError, MarketplacePurchaseResolver,
+    MarketplaceSubscriptionStatus, MarketplaceTokenRefusal, PendingMarketplaceClaim,
+    ResolvedMarketplacePurchase, SelfHostedMarketplaceConfig, SelfHostedReportOutcome,
+    SelfHostedUsageState, SelfHostedUsageStore, SelfHostedUsageTransport, MARKETPLACE_CLAIM_COOKIE,
+    MARKETPLACE_LICENSE_RENEWAL_HOURS,
 };
 use parking_lot::RwLock;
 use serde_json::{json, Value};
@@ -24,6 +26,26 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// A claim token as the arrival routes issue one: 64 lowercase hex digits.
+const CLAIM_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// A marketplace that knows every token: each names the purchase of that id.
+#[derive(Debug)]
+struct EveryTokenResolves;
+
+#[async_trait::async_trait]
+impl MarketplacePurchaseResolver for EveryTokenResolves {
+    async fn resolve(
+        &self,
+        _marketplace: CloudMarketplaceKind,
+        token: &str,
+    ) -> Result<ResolvedMarketplacePurchase, MarketplaceTokenRefusal> {
+        Ok(ResolvedMarketplacePurchase {
+            external_subscription_id: token.to_string(),
+        })
+    }
+}
 
 fn marketplace_state(billing_enabled: bool, vercel_configured: bool) -> Arc<CloudMarketplaceState> {
     Arc::new(CloudMarketplaceState {
@@ -37,6 +59,7 @@ fn marketplace_state(billing_enabled: bool, vercel_configured: bool) -> Arc<Clou
         vercel_oidc_token: "vercel-oidc".to_string(),
         vercel_webhook_secret: "vercel-client-secret".to_string(),
         require_two_factor_for_master_admins: true,
+        purchase_resolver: Arc::new(EveryTokenResolves),
         claims: RwLock::new(HashMap::new()),
         project_usage: RwLock::new(HashMap::from([(
             "proj-1".to_string(),
@@ -182,15 +205,20 @@ async fn a_webhook_vercel_signed_is_received() -> TestResult {
     Ok(())
 }
 
-fn with_claim(state: &CloudMarketplaceState, token: &str) {
+/// Stores a live claim on AWS purchase `aws-customer-1` for [`CLAIM_TOKEN`], and
+/// answers the key it is stored under.
+fn with_claim(state: &CloudMarketplaceState) -> Result<String, Box<dyn std::error::Error>> {
+    let key = marketplace_claim_key(CLAIM_TOKEN).ok_or("a claim token")?;
     state.claims.write().insert(
-        token.to_string(),
+        key.clone(),
         PendingMarketplaceClaim {
             marketplace: CloudMarketplaceKind::Aws,
             external_id: "aws-customer-1".to_string(),
             completed: false,
+            expires_at: Utc::now() + ChronoDuration::hours(1),
         },
     );
+    Ok(key)
 }
 
 /// Asks for the claim's details as signed-in user u1 holding the claim cookie,
@@ -199,7 +227,7 @@ async fn purchase_details_status(
     app: &Router,
     browser_headers: &[(&str, &str)],
 ) -> Result<StatusCode, Box<dyn std::error::Error>> {
-    let cookie = format!("{MARKETPLACE_CLAIM_COOKIE}=claim-1");
+    let cookie = format!("{MARKETPLACE_CLAIM_COOKIE}={CLAIM_TOKEN}");
     let mut headers = vec![("x-user-id", "u1"), ("cookie", cookie.as_str())];
     headers.extend_from_slice(browser_headers);
     let (status, _) = send(
@@ -215,7 +243,7 @@ async fn purchase_routes_refuse_pages_that_are_not_oneuptimes_own() -> TestResul
     // SameOriginRequest.isForeignPageRequest, with the instance's origin
     // https://oneuptime.example.
     let state = marketplace_state(true, false);
-    with_claim(&state, "claim-1");
+    with_claim(&state)?;
     let app = build_cloud_marketplace_api_router(Arc::clone(&state));
     let ours = "https://oneuptime.example";
     let allowed: &[&[(&str, &str)]] = &[
@@ -278,7 +306,7 @@ async fn without_an_origin_of_its_own_the_instance_refuses_every_origin() -> Tes
     if let Some(state) = Arc::get_mut(&mut unconfigured) {
         state.public_origin = String::new();
     }
-    with_claim(&unconfigured, "claim-1");
+    with_claim(&unconfigured)?;
     let app = build_cloud_marketplace_api_router(unconfigured);
     assert_eq!(
         purchase_details_status(&app, &[("origin", "https://oneuptime.example")]).await?,
@@ -967,9 +995,10 @@ async fn a_buyer_arrives_holding_a_claim_cookie_for_the_purchase() -> TestResult
     ];
     for (arrival, location, marketplace, external_id) in arrivals {
         let resp = app.clone().oneshot(arrival).await?;
-        let claim_id = claim_redirect(&resp, location)?;
+        let claim_token = claim_redirect(&resp, location)?;
+        let key = marketplace_claim_key(&claim_token).ok_or("a claim token")?;
         let claims = state.claims.read();
-        let claim = claims.get(&claim_id).ok_or("claim recorded")?;
+        let claim = claims.get(&key).ok_or("claim recorded")?;
         assert_eq!(claim.marketplace, marketplace);
         assert_eq!(claim.external_id, external_id);
         assert!(!claim.completed);
@@ -1021,10 +1050,11 @@ async fn aws_and_google_buyers_land_with_the_form_their_browser_posts() -> TestR
             .clone()
             .oneshot(form_post(uri, body, content_type)?)
             .await?;
-        let claim_id = claim_redirect(&resp, "/accounts/marketplace")?;
+        let claim_token = claim_redirect(&resp, "/accounts/marketplace")?;
+        let key = marketplace_claim_key(&claim_token).ok_or("a claim token")?;
         let claims = state.claims.read();
         assert_eq!(
-            claims.get(&claim_id).ok_or("claim")?.external_id,
+            claims.get(&key).ok_or("claim")?.external_id,
             external_id,
             "{uri}"
         );
@@ -1440,9 +1470,10 @@ async fn purchase(
 #[tokio::test]
 async fn purchase_routes_act_for_a_signed_in_buyer_holding_the_claim() -> TestResult {
     let state = marketplace_state(true, false);
-    with_claim(&state, "claim-1");
+    let key = with_claim(&state)?;
     let app = build_cloud_marketplace_api_router(Arc::clone(&state));
-    let claim_cookie = format!("theme=dark; junk; {MARKETPLACE_CLAIM_COOKIE}=claim-1; other=2");
+    let claim_cookie =
+        format!("theme=dark; junk; {MARKETPLACE_CLAIM_COOKIE}={CLAIM_TOKEN}; other=2");
     let empty_cookie = format!("theme=dark; {MARKETPLACE_CLAIM_COOKIE}= ; other=2");
     let unknown_cookie = format!("{MARKETPLACE_CLAIM_COOKIE}=claim-unknown");
     for uri in [
@@ -1470,7 +1501,7 @@ async fn purchase_routes_act_for_a_signed_in_buyer_holding_the_claim() -> TestRe
     let (status, completed) = purchase(&app, "/marketplace/purchase/complete", &signed_in).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(completed, json!({"completed": true, "marketplace": "aws"}));
-    assert!(state.claims.read().get("claim-1").ok_or("claim")?.completed);
+    assert!(state.claims.read().get(&key).ok_or("claim")?.completed);
 
     let (status, _) = purchase(
         &app,
@@ -1486,11 +1517,11 @@ async fn purchase_routes_act_for_a_signed_in_buyer_holding_the_claim() -> TestRe
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
-    assert!(state.claims.read().contains_key("claim-1"));
+    assert!(state.claims.read().contains_key(&key));
     let (status, body) = purchase(&app, "/marketplace/purchase/dismiss", &signed_in).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({"dismissed": true}));
-    assert!(!state.claims.read().contains_key("claim-1"));
+    assert!(!state.claims.read().contains_key(&key));
     // Another page's request is refused before anything else is looked at.
     for uri in [
         "/marketplace/purchase/details",

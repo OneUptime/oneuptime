@@ -81,6 +81,7 @@ fn cloud_module() -> Result<DefaultEnterpriseServerModule, Box<dyn std::error::E
         vercel_oidc_token: "vercel".to_string(),
         vercel_webhook_secret: "vercel-hook".to_string(),
         require_two_factor_for_master_admins: false,
+        purchase_resolver: Arc::new(ou_ee::marketplace::UnportedMarketplaceResolver),
         claims: RwLock::new(HashMap::new()),
         project_usage: RwLock::new(HashMap::new()),
         vercel_installations: RwLock::new(HashMap::new()),

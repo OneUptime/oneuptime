@@ -26,6 +26,7 @@ fn marketplace() -> Router {
         vercel_oidc_token: "vercel-oidc".to_string(),
         vercel_webhook_secret: "vercel-client-secret".to_string(),
         require_two_factor_for_master_admins: true,
+        purchase_resolver: Arc::new(ou_ee::marketplace::UnportedMarketplaceResolver),
         claims: RwLock::new(HashMap::new()),
         project_usage: RwLock::new(HashMap::new()),
         vercel_installations: RwLock::new(HashMap::new()),

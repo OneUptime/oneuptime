@@ -55,6 +55,26 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+/// A marketplace that knows every token: each names the purchase of that id.
+#[derive(Debug)]
+struct EveryTokenResolves;
+
+#[async_trait::async_trait]
+impl ou_ee::marketplace::MarketplacePurchaseResolver for EveryTokenResolves {
+    async fn resolve(
+        &self,
+        _marketplace: ou_ee::marketplace::CloudMarketplaceKind,
+        token: &str,
+    ) -> Result<
+        ou_ee::marketplace::ResolvedMarketplacePurchase,
+        ou_ee::marketplace::MarketplaceTokenRefusal,
+    > {
+        Ok(ou_ee::marketplace::ResolvedMarketplacePurchase {
+            external_subscription_id: token.to_string(),
+        })
+    }
+}
+
 #[derive(Debug)]
 struct RecordingUsageStore {
     state: RwLock<SelfHostedUsageState>,
@@ -335,6 +355,7 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
         vercel_oidc_token: "vc-oidc".to_string(),
         vercel_webhook_secret: "vc-wh-sec".to_string(),
         require_two_factor_for_master_admins: true,
+        purchase_resolver: Arc::new(EveryTokenResolves),
         claims: RwLock::new(HashMap::new()),
         project_usage: RwLock::new(HashMap::new()),
         vercel_installations: RwLock::new(HashMap::new()),
