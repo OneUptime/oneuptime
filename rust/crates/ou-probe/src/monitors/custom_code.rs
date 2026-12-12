@@ -1388,11 +1388,48 @@ fn format_js_value(v: &Value) -> String {
     match v {
         Value::Null => "null".to_string(),
         Value::Bool(b) => b.to_string(),
-        // Script numbers are doubles; like JavaScript, print `42`, not `42.0`.
-        Value::Number(n) => n.as_f64().unwrap_or_default().to_string(),
+        // Script numbers are doubles, printed as JavaScript's `String(n)` prints them.
+        Value::Number(n) => js_number_to_string(n.as_f64().unwrap_or_default()),
         Value::String(s) => s.clone(),
         other => other.to_string(),
     }
+}
+
+/// Formats `x` as ECMAScript's Number::toString does: the shortest digits that read back
+/// as `x`, written out in full from 1e-6 up to 1e21 and in exponent form (`1e+21`,
+/// `1.5e-7`) beyond; `-0` prints as `0`.
+fn js_number_to_string(x: f64) -> String {
+    if x.is_nan() {
+        return "NaN".to_string();
+    }
+    if x == 0.0 {
+        return "0".to_string();
+    }
+    let sign = if x < 0.0 { "-" } else { "" };
+    if x.is_infinite() {
+        return format!("{sign}Infinity");
+    }
+    // Rust's `{:e}` prints the same shortest round-trip digits as `d.ddde<exponent>`.
+    let scientific = format!("{:e}", x.abs());
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let digits = mantissa.replace('.', "");
+    // The spec's k (digit count) and n (the decimal point's position).
+    let k = digits.len() as i32;
+    let n = exponent.parse::<i32>().unwrap_or_default() + 1;
+    let body = if k <= n && n <= 21 {
+        format!("{digits}{}", "0".repeat((n - k) as usize))
+    } else if 0 < n && n <= 21 {
+        let (whole, fraction) = digits.split_at(n as usize);
+        format!("{whole}.{fraction}")
+    } else if -6 < n && n <= 0 {
+        format!("0.{}{digits}", "0".repeat(n.unsigned_abs() as usize))
+    } else {
+        let (first, rest) = digits.split_at(1);
+        let point = if rest.is_empty() { "" } else { "." };
+        let exponent_sign = if n > 0 { "+" } else { "-" };
+        format!("{first}{point}{rest}e{exponent_sign}{}", (n - 1).abs())
+    };
+    format!("{sign}{body}")
 }
 
 fn approx_value_bytes(v: &Value) -> usize {
@@ -1512,6 +1549,68 @@ mod tests {
             ..CustomCodeOptions::default()
         })
         .await
+    }
+
+    #[test]
+    fn numbers_print_as_javascript_prints_them() -> Result<(), Box<dyn std::error::Error>> {
+        // Each literal, and what `String(Number(literal))` returns for it in Node v26.
+        let cases = [
+            ("0", "0"),
+            ("-0", "0"),
+            ("1", "1"),
+            ("-1", "-1"),
+            ("42", "42"),
+            ("1.5", "1.5"),
+            ("-1.5", "-1.5"),
+            ("0.1", "0.1"),
+            ("0.30000000000000004", "0.30000000000000004"),
+            ("0.3333333333333333", "0.3333333333333333"),
+            ("100", "100"),
+            ("123.456", "123.456"),
+            ("-123.456", "-123.456"),
+            ("1e20", "100000000000000000000"),
+            ("123456789012345680000", "123456789012345680000"),
+            ("9.999999999999999e20", "999999999999999900000"),
+            ("1e21", "1e+21"),
+            ("-1e21", "-1e+21"),
+            ("1.5e21", "1.5e+21"),
+            ("1.2345e25", "1.2345e+25"),
+            ("9007199254740992", "9007199254740992"),
+            ("18446744073709551616", "18446744073709552000"),
+            ("1e-6", "0.000001"),
+            ("0.0000015", "0.0000015"),
+            ("1e-7", "1e-7"),
+            ("1.5e-7", "1.5e-7"),
+            ("-1.5e-7", "-1.5e-7"),
+            ("1.23e-18", "1.23e-18"),
+            ("5e-324", "5e-324"),
+            ("1.7976931348623157e308", "1.7976931348623157e+308"),
+            ("2.2250738585072014e-308", "2.2250738585072014e-308"),
+            ("1e100", "1e+100"),
+            ("0.5", "0.5"),
+            ("0.05", "0.05"),
+            ("4.35", "4.35"),
+            ("NaN", "NaN"),
+            ("Infinity", "Infinity"),
+            ("-Infinity", "-Infinity"),
+        ];
+        for (literal, expected) in cases {
+            assert_eq!(js_number_to_string(literal.parse()?), expected, "{literal}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn scripts_print_numbers_as_javascript_does() {
+        let res = run(r#"
+            const big = 1000000 * 1000000 * 1000000 * 1000;
+            console.log(0.00000015, big, -big, 0 * -1, 0.000001, 100);
+            return "" + 0.00000015 + " " + big;
+        "#)
+        .await;
+        assert_eq!(res.script_error, None);
+        assert_eq!(res.log_messages, ["1.5e-7 1e+21 -1e+21 0 0.000001 100"]);
+        assert_eq!(res.result, Some(json!("1.5e-7 1e+21")));
     }
 
     #[tokio::test]
