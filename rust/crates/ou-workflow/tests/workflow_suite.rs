@@ -25,7 +25,7 @@ use ou_workflow::{
     WORKFLOW_QUEUE_NAME,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -701,9 +701,37 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
         )]),
         ..ResumeState::default()
     };
-    assert!(huge_resume
-        .to_bounded_json(WORKFLOW_MAX_RESUME_DATA_BYTES)
-        .is_err());
+    // Node's assertResumeDataWithinLimit: the JSON's size in bytes, and
+    // what to do about it.
+    let empty = r#"{"componentReturnValues":{"big":""},"executedComponents":[],"pendingStack":[],"reenterNodeId":null,"unhandledStepFailures":[]}"#;
+    let size = WORKFLOW_MAX_RESUME_DATA_BYTES + 100 + empty.len();
+    let too_large = format!(
+        "Workflow resume state is too large to suspend ({size} bytes exceeds limit of {WORKFLOW_MAX_RESUME_DATA_BYTES} bytes). Reduce large outputs stored before the Sleep step."
+    );
+    assert_eq!(
+        huge_resume
+            .to_bounded_json(WORKFLOW_MAX_RESUME_DATA_BYTES)
+            .map_err(|err| err.to_string()),
+        Err(too_large)
+    );
+    let small = ResumeState {
+        pending_stack: VecDeque::from(["next".to_string()]),
+        reenter_node_id: Some("appr".to_string()),
+        ..ResumeState::default()
+    };
+    let expected = json!({
+        "pendingStack": ["next"],
+        "executedComponents": [],
+        "componentReturnValues": {},
+        "unhandledStepFailures": [],
+        "reenterNodeId": "appr",
+    });
+    let fits = expected.to_string().len();
+    assert_eq!(
+        small.to_bounded_json(fits).map_err(|err| err.to_string()),
+        Ok(expected)
+    );
+    assert!(small.to_bounded_json(fits - 1).is_err());
 
     // 2. RequestApproval: multi-approver (2), Separation of Duties, interactive Slack/Teams cards, re-enter on resume!
     let approval_wf = make_workflow(

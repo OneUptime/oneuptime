@@ -423,19 +423,18 @@ pub struct ResumeState {
 }
 
 impl ResumeState {
-    /// Serializes this `ResumeState` and enforces the hard `1 MiB` (`WORKFLOW_MAX_RESUME_DATA_BYTES`) cap.
+    /// Serializes this `ResumeState` and enforces the hard `1 MiB` (`WORKFLOW_MAX_RESUME_DATA_BYTES`) cap
+    /// on its JSON's size in bytes (`assertResumeDataWithinLimit`).
     pub fn to_bounded_json(&self, max_bytes: usize) -> Result<Value, WorkflowError> {
-        let serialized = serde_json::to_vec(self)
-            .map_err(|e| WorkflowError::Internal(format!("Failed to serialize resumeData: {e}")))?;
-        if serialized.len() > max_bytes {
+        // Text and JSON values only, so it always serializes.
+        let value = serde_json::to_value(self).unwrap_or_default();
+        let byte_length = value.to_string().len();
+        if byte_length > max_bytes {
             return Err(WorkflowError::BadData(format!(
-                "Workflow resume state is too large to suspend ({} bytes exceeds limit of {} bytes).",
-                serialized.len(),
-                max_bytes
+                "Workflow resume state is too large to suspend ({byte_length} bytes exceeds limit of {max_bytes} bytes). Reduce large outputs stored before the Sleep step."
             )));
         }
-        serde_json::from_slice(&serialized)
-            .map_err(|e| WorkflowError::Internal(format!("Failed to build resumeData JSON: {e}")))
+        Ok(value)
     }
 }
 
