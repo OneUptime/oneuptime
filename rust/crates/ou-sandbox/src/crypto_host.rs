@@ -170,17 +170,41 @@ pub fn random_uuid() -> String {
     Uuid::new_v4().to_string()
 }
 
+/// An integer as Node's ERR_OUT_OF_RANGE quotes the value it received:
+/// beyond 2^32 either way, with `_` between groups of three digits.
+fn node_received(value: i128) -> String {
+    let digits = value.unsigned_abs().to_string();
+    if value.unsigned_abs() <= 1 << 32 {
+        return value.to_string();
+    }
+    let mut grouped = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            grouped.push('_');
+        }
+        grouped.push(digit);
+    }
+    if value < 0 {
+        grouped.insert(0, '-');
+    }
+    grouped
+}
+
 /// Generates a cryptographically strong uniform integer in `[min, max)`.
 pub fn random_int(min: i64, max: i64) -> Result<i64, SandboxError> {
+    // Node's messages (ERR_OUT_OF_RANGE). VMRunner always passes both bounds,
+    // so the range is always called "max - min".
     if min >= max {
-        return Err(SandboxError::RuntimeError(
-            "crypto.randomInt requires min < max".to_string(),
-        ));
+        return Err(SandboxError::RuntimeError(format!(
+            "The value of \"max\" is out of range. It must be greater than the value of \"min\" ({min}). Received {}",
+            node_received(i128::from(max))
+        )));
     }
     let span = max.abs_diff(min);
     if span > MAX_RANDOM_INT_RANGE {
         return Err(SandboxError::RuntimeError(format!(
-            "crypto.randomInt range must be in 1..={MAX_RANDOM_INT_RANGE}"
+            "The value of \"max - min\" is out of range. It must be <= {MAX_RANDOM_INT_RANGE}. Received {}",
+            node_received(i128::from(span))
         )));
     }
 
