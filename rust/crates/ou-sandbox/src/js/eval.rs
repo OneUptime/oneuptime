@@ -1463,35 +1463,13 @@ impl Evaluator {
             )),
             Builtin::Boolean => Ok(JsValue::Bool(args.first().is_some_and(JsValue::is_truthy))),
             Builtin::Error(name) => Ok(new_error(name, args.first())),
-            Builtin::ParseInt => {
-                let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                let radix = args
-                    .get(1)
-                    .map(JsValue::to_number)
-                    .filter(|n| n.is_finite() && *n >= 2.0 && *n <= 36.0)
-                    .map(|n| n as u32)
-                    .unwrap_or(10);
-                let trimmed = raw.trim();
-                let cleaned = trimmed
-                    .strip_prefix("0x")
-                    .or_else(|| trimmed.strip_prefix("0X"));
-                let (digits, effective_radix) =
-                    if radix == 16 || (args.get(1).is_none() && cleaned.is_some()) {
-                        (cleaned.unwrap_or(trimmed), 16)
-                    } else {
-                        (trimmed, radix)
-                    };
-                let parsed = i64::from_str_radix(digits, effective_radix)
-                    .map(|v| v as f64)
-                    .unwrap_or(f64::NAN);
-                Ok(JsValue::Number(parsed))
-            }
-            Builtin::ParseFloat => {
-                let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                Ok(JsValue::Number(
-                    raw.trim().parse::<f64>().unwrap_or(f64::NAN),
-                ))
-            }
+            Builtin::ParseInt => Ok(JsValue::Number(parse_int(
+                &args.first().map(JsValue::to_js_string).unwrap_or_default(),
+                args.get(1),
+            ))),
+            Builtin::ParseFloat => Ok(JsValue::Number(parse_float(
+                &args.first().map(JsValue::to_js_string).unwrap_or_default(),
+            ))),
             Builtin::IsNaN => Ok(JsValue::Bool(
                 args.first().map(JsValue::to_number).is_none_or(f64::is_nan),
             )),
@@ -1508,10 +1486,17 @@ impl Evaluator {
             }
             Builtin::DecodeUriComponent => {
                 let s = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                let decoded = percent_decode_str(&s).decode_utf8().map_err(|_| {
-                    SandboxError::RuntimeError("URIError: URI malformed".to_string())
-                })?;
-                Ok(JsValue::string(decoded.into_owned()))
+                // Every `%` starts an escape of two hex digits, and the
+                // bytes they make are UTF-8, or the URI is malformed.
+                let escapes_whole = s.split('%').skip(1).all(|after| {
+                    after.len() >= 2 && after.as_bytes()[..2].iter().all(u8::is_ascii_hexdigit)
+                });
+                match percent_decode_str(&s).decode_utf8() {
+                    Ok(decoded) if escapes_whole => Ok(JsValue::string(decoded.into_owned())),
+                    _ => Err(SandboxError::RuntimeError(
+                        "URIError: URI malformed".to_string(),
+                    )),
+                }
             }
         }
     }
@@ -2556,6 +2541,81 @@ fn not_iterable(expr: &Expr) -> SandboxError {
         _ => format!("{} is not iterable", source_text(expr)),
     };
     SandboxError::RuntimeError(format!("TypeError: {message}"))
+}
+
+/// JavaScript's `parseInt(text, radix)`: the integer the longest run of
+/// digits after any sign reads as.
+fn parse_int(text: &str, radix: Option<&JsValue>) -> f64 {
+    let text = text.trim_start();
+    let (sign, text) = match text.strip_prefix('-') {
+        Some(rest) => (-1.0, rest),
+        None => (1.0, text.strip_prefix('+').unwrap_or(text)),
+    };
+    // No radix (or 0) means 10, or 16 after a `0x`, which only base 16
+    // otherwise takes.
+    let hex = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"));
+    let (radix, text) = match (radix.map_or(0, to_int32), hex) {
+        (0 | 16, Some(rest)) => (16, rest),
+        (0, None) => (10, text),
+        (radix @ 2..=36, _) => (radix.unsigned_abs(), text),
+        _ => return f64::NAN,
+    };
+    let digits = text
+        .char_indices()
+        .find(|(_, digit)| !digit.is_digit(radix))
+        .map_or(text, |(end, _)| &text[..end]);
+    if digits.is_empty() {
+        return f64::NAN;
+    }
+    let value = if radix == 10 {
+        // Rust reads decimals rounded correctly, as JavaScript does.
+        digits.parse::<f64>().unwrap_or(f64::NAN)
+    } else {
+        digits.chars().fold(0.0, |value, digit| {
+            value * f64::from(radix) + f64::from(digit.to_digit(radix).unwrap_or(0))
+        })
+    };
+    sign * value
+}
+
+/// JavaScript's `parseFloat(text)`: the number the longest decimal literal
+/// (or `Infinity`) after any sign reads as.
+fn parse_float(text: &str) -> f64 {
+    let text = text.trim_start();
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if unsigned.starts_with("Infinity") {
+        return if text.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    let bytes = text.as_bytes();
+    let digits_from = |start: usize| {
+        bytes[start..]
+            .iter()
+            .position(|byte| !byte.is_ascii_digit())
+            .map_or(bytes.len(), |offset| start + offset)
+    };
+    let sign = text.len() - unsigned.len();
+    let mut end = digits_from(sign);
+    let mut has_digits = end > sign;
+    if bytes.get(end) == Some(&b'.') {
+        let fraction_end = digits_from(end + 1);
+        has_digits |= fraction_end > end + 1;
+        end = fraction_end;
+    }
+    if !has_digits {
+        return f64::NAN;
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let exponent = end + 1 + usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+        let exponent_end = digits_from(exponent);
+        if exponent_end > exponent {
+            end = exponent_end;
+        }
+    }
+    text[..end].parse::<f64>().unwrap_or(f64::NAN)
 }
 
 /// JavaScript's ToInt32: the number modulo 2^32, as a signed integer.
