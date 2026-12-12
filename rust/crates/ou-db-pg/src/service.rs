@@ -4,16 +4,17 @@
 //! async `PgHooks`, and Audit / Workflow / Realtime emitters.
 
 use crate::metadata::{
-    find_column, find_link_table_relation, find_relation, join_table_columns, list_order_spec,
-    list_relation_columns, target_table_of, OwnerTableRegistry,
+    find_column, find_link_table_relation, find_relation, find_table, join_table_columns,
+    list_order_spec, list_relation_columns, table_name_to_join_fk, target_table_of,
+    OwnerTableRegistry,
 };
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{
     compile_capped_count, compile_count_by_group, compile_delete, compile_insert,
     compile_m2m_batch_read, compile_paged_find, compile_update, extract_uuid, glob_to_like_pattern,
     quote_ident, sanitize_retired_query, unwrap_typed_wire_scalar, validate_uuid, CompiledSql,
-    FindStrategy, ParamBinder, ScopePredicate, ScopedQueryBranch, SelectPlan, SortDirection,
-    SortItem, SqlParam, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
+    FindStrategy, PagedFindPlan, ParamBinder, ScopePredicate, ScopedQueryBranch, SelectPlan,
+    SelectedRelation, SortDirection, SortItem, SqlParam, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
 };
 use crate::rbac::{ColumnWithholdingPlan, RbacEngine};
 use async_trait::async_trait;
@@ -31,6 +32,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -2435,34 +2438,6 @@ impl PgExecutor for InMemoryPgExecutor {
                     out.insert(col.clone(), Value::Null);
                 }
             }
-            // Hydrate M2O selected relations
-            for rel in &req.select_plan.m2o_relations {
-                if let Some(fk) = rel.join_column {
-                    if let Some(fk_id) = row.get(fk).and_then(|v| extract_uuid(v).ok()) {
-                        let fk_s = fk_id.to_string();
-                        if let Some(target_row) =
-                            state.tables.get(rel.target_table).and_then(|trows| {
-                                trows.iter().find(|tr| {
-                                    tr.get("_id")
-                                        .and_then(Value::as_str)
-                                        .map(str::to_ascii_lowercase)
-                                        .as_deref()
-                                        == Some(fk_s.as_str())
-                                })
-                            })
-                        {
-                            let mut sub = Map::new();
-                            for tc in &rel.target_columns {
-                                sub.insert(
-                                    tc.clone(),
-                                    target_row.get(tc).cloned().unwrap_or(Value::Null),
-                                );
-                            }
-                            out.insert(rel.property_name.to_string(), Value::Object(sub));
-                        }
-                    }
-                }
-            }
             projected.push(out);
         }
         Ok(projected)
@@ -2901,6 +2876,11 @@ pub struct RecordOwnershipInfo {
     pub team_ids: Vec<String>,
 }
 
+/// The related rows a read fills in, by id: a boxed future, as the read of them is itself a
+/// read that may fill in related rows of its own.
+type RelatedRows<'a> =
+    Pin<Box<dyn Future<Output = Result<HashMap<Uuid, PgRow>, DbError>> + Send + 'a>>;
+
 /// Generic PostgreSQL CRUD service supporting all 707 OneUptime models with zero monomorphization.
 pub struct PgService {
     executor: Arc<dyn PgExecutor>,
@@ -3159,84 +3139,30 @@ impl PgService {
             None,
         )?;
 
-        let plan = compile_paged_find(
-            table,
-            &rbac_res.branches,
-            raw_select,
-            raw_sort,
-            skip,
-            limit,
-            props,
-            include_deleted,
-        )?;
-
         let use_replica = self
             .should_use_replica(props, table.table_name, false)
             .await;
-
-        let mut rows = self
-            .executor
-            .find(&FindExecRequest {
+        let (mut rows, plan) = self
+            .read_rows(
                 table,
-                compiled: plan.primary_sql,
-                branches: rbac_res.branches,
-                select_plan: plan.select_plan.clone(),
-                sort_items: plan.sort_items,
-                skip,
-                limit,
-                props: props.clone(),
+                rbac_res.branches,
+                raw_select,
+                raw_sort,
+                (skip, limit),
+                props,
                 include_deleted,
-                use_read_replica: use_replica,
-            })
+                use_replica,
+            )
             .await?;
 
-        // Step 2 (TwoStepToManyPaging / ReadApartMultiToMany): batch-hydrate each M2M relation independently!
+        // Per-record column withholding (labels / owners / @OwnerOnlyColumn)
         let row_ids: Vec<Uuid> = rows
             .iter()
             .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
             .collect();
-
-        if !plan.select_plan.m2m_relations.is_empty() && !row_ids.is_empty() {
-            for rel in &plan.select_plan.m2m_relations {
-                if let (Some(jt), Some(rel_desc)) =
-                    (rel.join_table, find_relation(table, rel.property_name))
-                {
-                    let (src_col, dst_col) = join_table_columns(table, rel_desc);
-                    let pairs = self
-                        .executor
-                        .read_m2m_pairs(jt, &src_col, &dst_col, &row_ids)
-                        .await?;
-                    let mut grouped: HashMap<Uuid, Vec<Value>> = HashMap::new();
-                    for (src, dst) in pairs {
-                        grouped
-                            .entry(src)
-                            .or_default()
-                            .push(json!({ "_id": dst.to_string() }));
-                    }
-                    for row in &mut rows {
-                        let list = row
-                            .get("_id")
-                            .and_then(|v| extract_uuid(v).ok())
-                            .and_then(|id| grouped.remove(&id))
-                            .unwrap_or_default();
-                        row.insert(rel.property_name.to_string(), Value::Array(list));
-                    }
-                }
-            }
-        }
-
-        // Per-record column withholding (labels / owners / @OwnerOnlyColumn)
         if !rbac_res.withholding.is_empty() && !row_ids.is_empty() {
             self.apply_withholding(table, &mut rows, &row_ids, &rbac_res.withholding)
                 .await?;
-        }
-
-        // Decrypt encrypted columns & backfill retired columns as null
-        for row in &mut rows {
-            self.decrypt_row(table, row);
-            for retired_col in &plan.select_plan.retired_columns {
-                row.insert(retired_col.clone(), Value::Null);
-            }
         }
 
         if !props.ignore_hooks {
@@ -3249,6 +3175,178 @@ impl PgService {
             rows,
             strategy: plan.strategy,
             retired_columns: plan.select_plan.retired_columns,
+        })
+    }
+
+    /// The rows `branches` reach, a page of them, with the related records `raw_select`
+    /// selects, decrypted, and with retired columns backfilled as `null`.
+    #[allow(clippy::too_many_arguments)]
+    async fn read_rows(
+        &self,
+        table: &'static PgTableDescriptor,
+        branches: Vec<ScopedQueryBranch>,
+        raw_select: Option<&Map<String, Value>>,
+        raw_sort: Option<&Map<String, Value>>,
+        (skip, limit): (u64, u32),
+        props: &InteractionProps,
+        include_deleted: bool,
+        use_read_replica: bool,
+    ) -> Result<(Vec<PgRow>, PagedFindPlan), DbError> {
+        let plan = compile_paged_find(
+            table,
+            &branches,
+            raw_select,
+            raw_sort,
+            skip,
+            limit,
+            props,
+            include_deleted,
+        )?;
+        let mut rows = self
+            .executor
+            .find(&FindExecRequest {
+                table,
+                compiled: plan.primary_sql.clone(),
+                branches,
+                select_plan: plan.select_plan.clone(),
+                sort_items: plan.sort_items.clone(),
+                skip,
+                limit,
+                props: props.clone(),
+                include_deleted,
+                use_read_replica,
+            })
+            .await?;
+        self.load_relations(table, &mut rows, &plan.select_plan)
+            .await?;
+        for row in &mut rows {
+            self.decrypt_row(table, row);
+            for retired_col in &plan.select_plan.retired_columns {
+                row.insert(retired_col.clone(), Value::Null);
+            }
+        }
+        Ok((rows, plan))
+    }
+
+    /// Fills in the related records a read selects, each with the columns it selects of
+    /// them: a many-to-one relation as its row (`null` when there is none), a many-to-many
+    /// one as the list of its rows, in the order the join table gives them (Node: TypeORM's
+    /// relations, loaded with the read). A related row that is deleted is left out, as
+    /// TypeORM's join leaves it out, and the column holding a related row's id is only kept
+    /// when the read selects it as well.
+    async fn load_relations(
+        &self,
+        table: &PgTableDescriptor,
+        rows: &mut [PgRow],
+        plan: &SelectPlan,
+    ) -> Result<(), DbError> {
+        let many_to_one = plan
+            .m2o_relations
+            .iter()
+            .filter_map(|rel| Some((rel, rel.join_column?, find_table(rel.target_table)?)));
+        for (rel, fk, target) in many_to_one {
+            let fk_of = |row: &PgRow| row.get(fk).and_then(|v| extract_uuid(v).ok());
+            let ids = rows.iter().filter_map(fk_of).collect();
+            let related = self.read_related(target, plan, rel, ids).await?;
+            let keep_fk = plan.select_map.contains_key(fk);
+            for row in rows.iter_mut() {
+                let found = fk_of(row).and_then(|id| related.get(&id)).cloned();
+                row.insert(
+                    rel.property_name.to_string(),
+                    found.map_or(Value::Null, Value::Object),
+                );
+                if !keep_fk {
+                    row.remove(fk);
+                }
+            }
+        }
+
+        let row_ids: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
+            .collect();
+        let many_to_many = plan
+            .m2m_relations
+            .iter()
+            .filter_map(|rel| Some((rel, rel.join_table?, find_table(rel.target_table)?)));
+        for (rel, join_table, target) in many_to_many {
+            let src_col = table_name_to_join_fk(table.table_name);
+            let dst_col = table_name_to_join_fk(rel.target_table);
+            let pairs = self
+                .executor
+                .read_m2m_pairs(join_table, &src_col, &dst_col, &row_ids)
+                .await?;
+            let ids = pairs.iter().map(|(_, dst)| *dst).collect();
+            let related = self.read_related(target, plan, rel, ids).await?;
+            let mut lists: HashMap<Uuid, Vec<Value>> = HashMap::new();
+            for (src, dst) in pairs {
+                if let Some(found) = related.get(&dst) {
+                    lists
+                        .entry(src)
+                        .or_default()
+                        .push(Value::Object(found.clone()));
+                }
+            }
+            for row in rows.iter_mut() {
+                let list = row
+                    .get("_id")
+                    .and_then(|v| extract_uuid(v).ok())
+                    .and_then(|id| lists.remove(&id))
+                    .unwrap_or_default();
+                row.insert(rel.property_name.to_string(), Value::Array(list));
+            }
+        }
+        Ok(())
+    }
+
+    /// The rows of `target` with the ids `ids` that are not deleted, read as root with the
+    /// columns (and their own related records) `plan` selects of `rel`, by id.
+    fn read_related<'a>(
+        &'a self,
+        target: &'static PgTableDescriptor,
+        plan: &'a SelectPlan,
+        rel: &'a SelectedRelation,
+        mut ids: Vec<Uuid>,
+    ) -> RelatedRows<'a> {
+        Box::pin(async move {
+            if ids.is_empty() {
+                return Ok(HashMap::new());
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            let wanted: Vec<String> = ids.iter().map(ToString::to_string).collect();
+            let mut query = Map::new();
+            query.insert(
+                "_id".to_string(),
+                json!({ "_type": "Includes", "value": wanted }),
+            );
+            let branch = ScopedQueryBranch {
+                query,
+                scope_predicates: Vec::new(),
+            };
+            let mut root = InteractionProps::root();
+            root.ignore_hooks = true;
+            let select = plan
+                .select_map
+                .get(rel.property_name)
+                .and_then(Value::as_object);
+            let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+            let (rows, _) = self
+                .read_rows(
+                    target,
+                    vec![branch],
+                    select,
+                    None,
+                    (0, limit),
+                    &root,
+                    false,
+                    false,
+                )
+                .await?;
+            Ok(rows
+                .into_iter()
+                .filter_map(|row| Some((row.get("_id").and_then(|v| extract_uuid(v).ok())?, row)))
+                .collect())
         })
     }
 
@@ -4719,6 +4817,11 @@ mod tests {
         let site_rule = find_pg_table("NetworkSiteAssignmentRule").ok_or("SiteRule")?;
 
         let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+        // The labels the records link to: a read returns a link only with its label.
+        for label in [L1, L2] {
+            let row = json!({"_id": label, "projectId": P1, "name": label});
+            exec.seed_row("Label", row.as_object().cloned().ok_or("obj")?);
+        }
 
         // 1. Client-supplied _id rejected on non-root create -> invokes on_create_error
         let bad_id_err = service

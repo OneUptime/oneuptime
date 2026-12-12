@@ -128,8 +128,12 @@ async fn a_record_is_written_and_read_back_as_node_writes_and_reads_it() -> Test
     );
     assert_eq!(linked_labels(&pool, id).await?, vec![BLUE.to_string()]);
 
-    // A read of the row.
-    let select = object(json!({"name": true, "slug": true}))?;
+    // A read of the row with its project and its labels: the related records come with
+    // the columns asked for and their ids, as TypeORM loads them, and the column holding
+    // the project's id only when it is asked for too.
+    let select = object(
+        json!({"name": true, "slug": true, "project": {"name": true}, "labels": {"name": true}}),
+    )?;
     let found = service
         .find_by(
             services,
@@ -143,10 +147,33 @@ async fn a_record_is_written_and_read_back_as_node_writes_and_reads_it() -> Test
         )
         .await?;
     assert_eq!(found.rows.len(), 1);
-    let row = &found.rows[0];
     assert_eq!(
-        Value::Object(row.clone()),
-        json!({"_id": id.to_string(), "name": "Checkout API", "slug": slug})
+        Value::Object(found.rows[0].clone()),
+        json!({
+            "_id": id.to_string(),
+            "name": "Checkout API",
+            "slug": slug,
+            "project": {"_id": PROJECT, "name": "Acme"},
+            "labels": [{"_id": BLUE, "name": "Blue"}],
+        })
+    );
+    let deeper = object(json!({
+        "projectId": true,
+        "defaultOnCallDutyPolicy": {"name": true},
+        "labels": {"name": true, "project": {"name": true}},
+    }))?;
+    let nested = service
+        .find_one_by_id(services, id, Some(&deeper), &root)
+        .await?
+        .ok_or("the service is gone")?;
+    assert_eq!(
+        Value::Object(nested),
+        json!({
+            "_id": id.to_string(),
+            "projectId": PROJECT,
+            "defaultOnCallDutyPolicy": null,
+            "labels": [{"_id": BLUE, "name": "Blue", "project": {"_id": PROJECT, "name": "Acme"}}],
+        })
     );
 
     // A second service; counts, capped and grouped.
@@ -235,6 +262,33 @@ async fn a_record_is_written_and_read_back_as_node_writes_and_reads_it() -> Test
         .await?
         .ok_or("the service is gone")?;
     assert_eq!(reread.get("name"), Some(&json!("Checkout")));
+    assert_eq!(
+        reread.get("labels"),
+        Some(&json!([{"_id": BLUE, "name": "Blue"}]))
+    );
+
+    // A label deleted while still linked is not read with the service.
+    service
+        .update_one_by_id(
+            services,
+            id,
+            Map::new(),
+            Some(list_change(&[RED], &[])?),
+            &root,
+        )
+        .await?;
+    sqlx::query("UPDATE \"Label\" SET \"deletedAt\" = now() WHERE _id = $1")
+        .bind(Uuid::parse_str(RED)?)
+        .execute(&pool)
+        .await?;
+    let without_deleted = service
+        .find_one_by_id(services, id, Some(&select), &root)
+        .await?
+        .ok_or("the service is gone")?;
+    assert_eq!(
+        without_deleted.get("labels"),
+        Some(&json!([{"_id": BLUE, "name": "Blue"}]))
+    );
 
     // Owners of the record, as the caller sees them.
     sqlx::query("INSERT INTO \"ServiceOwnerUser\" (_id, version, \"projectId\", \"userId\", \"serviceId\") VALUES ($1, 1, $2, $3, $4)")
