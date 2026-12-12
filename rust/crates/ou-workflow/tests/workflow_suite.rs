@@ -1428,13 +1428,13 @@ async fn component_registry_static_builtins_schema_ir_models_and_execution(
                 "inc-create",
                 "incident-create-one",
                 false,
-                json!({ "data": { "title": "Created by workflow" } }),
+                json!({ "json": { "title": "Created by workflow" } }),
             ),
             make_node(
                 "inc-find",
                 "incident-find-many",
                 false,
-                json!({ "query": {} }),
+                json!({ "query": {}, "select": { "title": true } }),
             ),
             make_node(
                 "inc-upd",
@@ -1532,11 +1532,11 @@ async fn component_registry_static_builtins_schema_ir_models_and_execution(
     assert_eq!(found_models.len(), 1);
     assert_eq!(found_models[0]["title"], json!("Created by workflow"));
     assert_eq!(
-        trace_by_id["inc-upd"].return_values["model"]["title"],
-        json!("Updated title")
+        trace_by_id["inc-upd"].return_values["items-updated"],
+        json!(1)
     );
     assert_eq!(
-        trace_by_id["inc-del"].return_values["deletedCount"],
+        trace_by_id["inc-del"].return_values["items-deleted"],
         json!(1)
     );
     // Slack sensitive webhook-url argument was redacted in trace!
