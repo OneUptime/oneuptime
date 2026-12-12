@@ -1,6 +1,7 @@
 //! The on-call escalation engine (`escalation.rs`) and the on-call HTTP routes
 //! (`oncall_api.rs`), pinned record by record to what the Node services they port do.
 
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -10,11 +11,13 @@ use ou_base_api::{
     HEADER_MCP_DELEGATION, HEADER_PROJECT_ID,
 };
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_domain_incidents::escalation::{EscalationEngine, ExecutionLogTimelineRecord};
 use ou_domain_incidents::escalation::{
     ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnOutcome, PassOnOutcomeKind, PassOnRefusal,
     StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
     UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
+use ou_domain_incidents::schedule_math::ScheduleLayersState;
 use ou_domain_incidents::schedule_math::{
     DailyRestriction, HolidayDates, LayerConfig, RestrictionTimes, RestrictionType,
     RotationInterval, RotationUnit, ScheduleLayersSaveUtil, UserOverrideRecord, WallClockTime,
@@ -23,11 +26,13 @@ use ou_domain_incidents::state::{
     schedule_layers_state_of, EscalationRuleRecord, HolidayCalendarRecord, InMemoryOnCallStore,
     IncidentsDomainState, ManualClock, OnCallPolicyRecord, OnCallScheduleRecord, OnCallStore,
     OnCallTimeLogRecord, ReadinessMethodRecord, RecordingNotificationDispatcher,
-    StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, UserReadinessProfile,
-    READ_ONLY_CREDENTIAL_MESSAGE,
+    StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
+    UserReadinessProfile, READ_ONLY_CREDENTIAL_MESSAGE,
 };
+use ou_domain_incidents::state::{DomainError, FireDrillRecord, PagingLadderStep};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -2562,5 +2567,764 @@ async fn a_holiday_calendar_is_read_now_as_the_refresher_reads_it() -> TestResul
         .await?
         .ok_or("no calendar")?;
     assert_eq!(stored.holidays.len(), 1);
+    Ok(())
+}
+
+// ============================================================================
+// Who a level pages, and when (EscalationEngine.resolve_rule_targets)
+// ============================================================================
+
+#[tokio::test]
+async fn every_record_kind_names_itself_by_its_route_slug() -> TestResult {
+    for slug in ["incident", "alert", "incident-episode", "alert-episode"] {
+        assert_eq!(TriggeredRecordKind::from_route_slug(slug)?.as_slug(), slug);
+    }
+    // A test page has a kind of its own, which no page route names.
+    assert_eq!(TriggeredRecordKind::TestPage.as_slug(), "test-page");
+    assert!(TriggeredRecordKind::from_route_slug("test-page").is_err());
+    Ok(())
+}
+
+/// A schedule of `users` that `covers_only_active_hours`, on call from `from` to `to` o'clock
+/// UTC each day.
+async fn active_hours_schedule(
+    w: &World,
+    id: &str,
+    users: &[&str],
+    from: u32,
+    to: u32,
+) -> Result<OnCallScheduleRecord, Box<dyn std::error::Error>> {
+    let mut schedule = w.schedule(users).await?;
+    schedule.id = id.to_string();
+    schedule.covers_only_active_hours = true;
+    for layer in &mut schedule.layers {
+        layer.config.restriction_times = RestrictionTimes {
+            restriction_type: RestrictionType::Daily,
+            day_restriction_times: Some(DailyRestriction {
+                start_time: WallClockTime::new(from, 0, 0),
+                end_time: WallClockTime::new(to, 0, 0),
+            }),
+            weekly_restriction_times: Vec::new(),
+        };
+    }
+    w.store.upsert_schedule(schedule.clone()).await?;
+    Ok(schedule)
+}
+
+/// A level of POLICY paging through schedules, teams and next-in-rotation schedules.
+async fn level_of(
+    w: &World,
+    id: &str,
+    order: i32,
+    users: &[&str],
+    team_ids: &[&str],
+    schedule_ids: &[&str],
+    next_in_rotation_schedule_ids: &[&str],
+) -> TestResult {
+    let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    w.store
+        .upsert_escalation_rule(EscalationRuleRecord {
+            id: id.to_string(),
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: POLICY.to_string(),
+            name: format!("Level {order}"),
+            order,
+            escalate_after_in_minutes: 10,
+            user_ids: ids(users),
+            team_ids: ids(team_ids),
+            schedule_ids: ids(schedule_ids),
+            next_in_rotation_schedule_ids: ids(next_in_rotation_schedule_ids),
+        })
+        .await?;
+    Ok(())
+}
+
+const TEAM: &str = "66666666-6666-4666-8666-666666666661";
+const MISSING: &str = "00000000-0000-4000-8000-000000000000";
+
+#[tokio::test]
+async fn a_level_pages_its_people_its_teams_and_who_is_next_in_rotation() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    // THIRD is away: a skip override, covered by nobody.
+    w.store
+        .upsert_override(StoredUserOverride {
+            id: "45454545-4545-4545-8545-454545454501".to_string(),
+            project_id: PROJ.to_string(),
+            record: UserOverrideRecord {
+                override_user_id: THIRD.to_string(),
+                route_alerts_to_user_id: None,
+                on_call_duty_policy_id: Some(POLICY.to_string()),
+                starts_at: t0() - Duration::hours(1),
+                ends_at: t0() + Duration::hours(1),
+            },
+        })
+        .await?;
+    w.store
+        .upsert_team(TeamRecord {
+            id: TEAM.to_string(),
+            project_id: PROJ.to_string(),
+            name: "Payments".to_string(),
+            member_user_ids: vec![VIEWER.to_string(), THIRD.to_string()],
+            created_at: t0(),
+        })
+        .await?;
+    // ADMIN is on call now and MEMBER next.
+    w.schedule(&[ADMIN, MEMBER]).await?;
+    level_of(
+        &w,
+        RULE_1,
+        1,
+        &[THIRD, EDITOR],
+        &[TEAM, MISSING],
+        &[MISSING],
+        &[SCHEDULE, MISSING],
+    )
+    .await?;
+    let run = w.start(INCIDENT).await?;
+    let mut paged: Vec<String> = w
+        .pages(&run.id)
+        .await?
+        .into_iter()
+        .map(|p| p.user_id)
+        .collect();
+    paged.sort();
+    assert_eq!(paged, [MEMBER, VIEWER, EDITOR]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_waits_for_the_first_schedule_to_begin_its_hours() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    // At 10:00 nobody is on call: one schedule begins at 13:00, one at 12:00, one never.
+    let late = "33333333-3333-4333-8333-333333333301";
+    let early = "33333333-3333-4333-8333-333333333302";
+    let empty = "33333333-3333-4333-8333-333333333303";
+    let later_still = "33333333-3333-4333-8333-333333333304";
+    active_hours_schedule(&w, late, &[MEMBER], 13, 17).await?;
+    active_hours_schedule(&w, early, &[THIRD], 12, 17).await?;
+    active_hours_schedule(&w, empty, &[], 9, 17).await?;
+    active_hours_schedule(&w, later_still, &[ADMIN], 15, 17).await?;
+    level_of(&w, RULE_1, 1, &[], &[], &[late, early, empty, MISSING], &[]).await?;
+    level_of(&w, RULE_2, 2, &[], &[], &[later_still], &[]).await?;
+
+    let run = w.start(INCIDENT).await?;
+    assert_eq!(run.status, OnCallDutyPolicyStatus::Waiting);
+    assert_eq!(run.wait_until, Some(t0() + Duration::hours(2)));
+    assert!(w.pages(&run.id).await?.is_empty());
+
+    // It wakes when they begin, and pages whoever is on call then.
+    let early_wake = w
+        .state
+        .escalation_engine
+        .wake_waiting_execution(&run.id)
+        .await?;
+    assert!(!early_wake.claimed);
+    assert_eq!(early_wake.status, OnCallDutyPolicyStatus::Waiting);
+    w.clock.advance(Duration::hours(2));
+    let woken = w
+        .state
+        .escalation_engine
+        .wake_waiting_execution(&run.id)
+        .await?;
+    assert!(woken.claimed);
+    assert_eq!(woken.status, OnCallDutyPolicyStatus::Executing);
+    assert_eq!(woken.paged_user_ids, [THIRD]);
+    let again = w
+        .state
+        .escalation_engine
+        .wake_waiting_execution(&run.id)
+        .await?;
+    assert!(!again.claimed);
+    assert_eq!(again.status, OnCallDutyPolicyStatus::Executing);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone() -> TestResult {
+    let w = world().await?;
+    w.calendar(None).await?;
+    let mut calendar = w
+        .store
+        .get_holiday_calendar(CALENDAR)
+        .await?
+        .ok_or("no calendar")?;
+    calendar.holidays = vec![HolidayDates {
+        name: Some("Afternoon off".to_string()),
+        starts_at: t0() + Duration::hours(5),
+        ends_at: t0() + Duration::hours(7),
+    }];
+    w.store.upsert_holiday_calendar(calendar).await?;
+    let mut schedule = w.schedule(&[MEMBER]).await?;
+    schedule.timezone = Some("America/New_York".to_string());
+    for layer in &mut schedule.layers {
+        // The layer names no zone of its own: its 09:00 to 17:00 is New York's.
+        layer.config.timezone = None;
+        layer.config.restriction_times = RestrictionTimes {
+            restriction_type: RestrictionType::Daily,
+            day_restriction_times: Some(DailyRestriction {
+                start_time: WallClockTime::new(9, 0, 0),
+                end_time: WallClockTime::new(17, 0, 0),
+            }),
+            weekly_restriction_times: Vec::new(),
+        };
+        layer.holiday_calendar_id = Some(CALENDAR.to_string());
+    }
+    w.store.upsert_schedule(schedule).await?;
+
+    let (status, body) = w
+        .get(
+            &format!(
+                "/on-call-schedule-timeline?scheduleId={SCHEDULE}&startsAt={}&endsAt={}",
+                (t0()).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                (t0() + Duration::hours(24)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            ),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let shifts: Vec<(String, Value, Value)> = body["events"]
+        .as_array()
+        .ok_or("no events")?
+        .iter()
+        .map(|e| {
+            (
+                e["userId"].as_str().unwrap_or_default().to_string(),
+                e["startsAt"].clone(),
+                e["endsAt"].clone(),
+            )
+        })
+        .collect();
+    // 13:00 to 21:00 UTC, but for the holiday from 15:00 to 17:00.
+    assert_eq!(
+        shifts,
+        [
+            (
+                MEMBER.to_string(),
+                json!(t0() + Duration::hours(3)),
+                json!(t0() + Duration::hours(5))
+            ),
+            (
+                MEMBER.to_string(),
+                json!(t0() + Duration::hours(7)),
+                json!(t0() + Duration::hours(11))
+            ),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_schedule_reads_refuse_a_range_or_schedule_they_cannot_read() -> TestResult {
+    let w = world().await?;
+    w.schedule(&[MEMBER]).await?;
+    let at = |hours: i64| {
+        (t0() + Duration::hours(hours)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    let (status, body) = w
+        .get(
+            &format!(
+                "/on-call-schedule-timeline?scheduleId={SCHEDULE}&startsAt={}&endsAt={}",
+                at(1),
+                at(1)
+            ),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "endsAt must be after startsAt.");
+    let (status, body) = w
+        .get(
+            &format!(
+                "/on-call-schedule-timeline?scheduleId={MISSING}&startsAt={}&endsAt={}",
+                at(0),
+                at(1)
+            ),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(message_of(&body), "On-call schedule not found.");
+    let (status, body) = w
+        .get(
+            &format!("/on-call-duty-policy-schedule/{MISSING}/layers"),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(message_of(&body), "On-call schedule not found.");
+    Ok(())
+}
+
+// ============================================================================
+// What the engine answers about what it cannot find, or what moved under it
+// ============================================================================
+
+#[tokio::test]
+async fn the_engine_answers_a_run_policy_or_page_it_cannot_find() -> TestResult {
+    let w = world().await?;
+    let engine = &w.state.escalation_engine;
+    let not_found = |result: Result<(), ou_domain_incidents::state::DomainError>| match result {
+        Err(ou_domain_incidents::state::DomainError::NotFound(message)) => message,
+        other => format!("{other:?}"),
+    };
+    let start = engine
+        .start_execution(StartExecutionRequest {
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: MISSING.to_string(),
+            record_kind: TriggeredRecordKind::Incident,
+            record_id: INCIDENT.to_string(),
+            trigger_title: "Checkout is down".to_string(),
+            is_test_page: false,
+        })
+        .await;
+    assert_eq!(
+        not_found(start.map(|_| ())),
+        "On-call duty policy not found."
+    );
+    for result in [
+        engine
+            .advance_execution(MISSING, None, false)
+            .await
+            .map(|_| ()),
+        engine.wake_waiting_execution(MISSING).await.map(|_| ()),
+        engine
+            .report_level_undelivered(MISSING, RULE_1)
+            .await
+            .map(|_| ()),
+        engine
+            .acknowledge_execution(MISSING, MEMBER)
+            .await
+            .map(|_| ()),
+    ] {
+        assert_eq!(not_found(result), "Execution log not found.");
+    }
+    assert_eq!(
+        not_found(
+            engine
+                .complete_primary_page_unacknowledged(PROJ, MISSING)
+                .await
+                .map(|_| ())
+        ),
+        "User on-call log not found."
+    );
+
+    // A run whose policy is gone is not moved.
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let mut run = w.start(INCIDENT).await?;
+    run.on_call_duty_policy_id = MISSING.to_string();
+    w.store.upsert_execution_log(run.clone()).await?;
+    w.clock.advance(Duration::minutes(11));
+    assert_eq!(
+        not_found(
+            engine
+                .advance_execution(&run.id, None, false)
+                .await
+                .map(|_| ())
+        ),
+        "On-call duty policy not found."
+    );
+    assert_eq!(
+        w.run(&run.id).await?.last_escalation_rule_executed_at,
+        run.last_escalation_rule_executed_at
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pass_on_already_under_way_records_its_person_once() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER, THIRD]).await?;
+    let mut run = w.start(INCIDENT).await?;
+    // Another request of MEMBER's has recorded them, and not yet closed their page.
+    run.passed_on_user_ids.push(MEMBER.to_string());
+    w.store.upsert_execution_log(run.clone()).await?;
+    let (status, body) = w.pass_on(Who::Member, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answers"][0]["passedOn"], true);
+    assert_eq!(w.run(&run.id).await?.passed_on_user_ids, [MEMBER]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_page_over_with_nothing_still_going_out_is_not_escalated() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let run = w.start(INCIDENT).await?;
+    w.clock.advance(Duration::minutes(11));
+    let ended = w
+        .state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    assert_eq!(ended.status, OnCallDutyPolicyStatus::ExecutionCompleted);
+    // MEMBER's page went through its notifications unanswered.
+    let page = w.pages(&run.id).await?.remove(0);
+    w.state
+        .escalation_engine
+        .complete_primary_page_unacknowledged(PROJ, &page.id)
+        .await?;
+    // The record's screen no longer offers it; its message's link is told it is over.
+    let (status, body) = w.pass_on(Who::Member, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answers"][0]["refusal"], "NotPaged");
+    let item = w
+        .messages(&run.id, MEMBER)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("no message")?;
+    let (status, body) = w
+        .post(
+            &format!("/user-notification-log-timeline/pass-on/{}", item.id),
+            Who::Anonymous,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "executionLogId": run.id,
+            "passedOn": false,
+            "refusal": "PageOver",
+            "sentence": "This page is over: the on-call policy has stopped paging.",
+        })
+    );
+    Ok(())
+}
+
+// ============================================================================
+// A store whose next claim another worker wins
+// ============================================================================
+
+/// The in-memory store, but another worker claims a run's next move just before this one.
+#[derive(Debug, Default)]
+struct RacedStore {
+    inner: InMemoryOnCallStore,
+    race_next_claim: AtomicBool,
+}
+
+#[async_trait]
+impl OnCallStore for RacedStore {
+    async fn get_policy(&self, policy_id: &str) -> Result<Option<OnCallPolicyRecord>, DomainError> {
+        self.inner.get_policy(policy_id).await
+    }
+    async fn list_policies(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<OnCallPolicyRecord>, DomainError> {
+        self.inner.list_policies(project_id).await
+    }
+    async fn upsert_policy(&self, policy: OnCallPolicyRecord) -> Result<(), DomainError> {
+        self.inner.upsert_policy(policy).await
+    }
+    async fn list_escalation_rules(
+        &self,
+        policy_id: &str,
+    ) -> Result<Vec<EscalationRuleRecord>, DomainError> {
+        self.inner.list_escalation_rules(policy_id).await
+    }
+    async fn upsert_escalation_rule(&self, rule: EscalationRuleRecord) -> Result<(), DomainError> {
+        self.inner.upsert_escalation_rule(rule).await
+    }
+    async fn delete_escalation_rule(
+        &self,
+        policy_id: &str,
+        rule_id: &str,
+    ) -> Result<bool, DomainError> {
+        self.inner.delete_escalation_rule(policy_id, rule_id).await
+    }
+    async fn get_schedule(
+        &self,
+        schedule_id: &str,
+    ) -> Result<Option<OnCallScheduleRecord>, DomainError> {
+        self.inner.get_schedule(schedule_id).await
+    }
+    async fn list_schedules(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<OnCallScheduleRecord>, DomainError> {
+        self.inner.list_schedules(project_id).await
+    }
+    async fn upsert_schedule(&self, schedule: OnCallScheduleRecord) -> Result<(), DomainError> {
+        self.inner.upsert_schedule(schedule).await
+    }
+    async fn compare_and_save_schedule_layers(
+        &self,
+        schedule_id: &str,
+        expected_version: &str,
+        new_layers: Vec<StoredScheduleLayer>,
+    ) -> Result<ScheduleLayersState, DomainError> {
+        self.inner
+            .compare_and_save_schedule_layers(schedule_id, expected_version, new_layers)
+            .await
+    }
+    async fn list_overrides(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<StoredUserOverride>, DomainError> {
+        self.inner.list_overrides(project_id).await
+    }
+    async fn get_override(
+        &self,
+        override_id: &str,
+    ) -> Result<Option<StoredUserOverride>, DomainError> {
+        self.inner.get_override(override_id).await
+    }
+    async fn upsert_override(&self, ov: StoredUserOverride) -> Result<(), DomainError> {
+        self.inner.upsert_override(ov).await
+    }
+    async fn list_time_logs(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<OnCallTimeLogRecord>, DomainError> {
+        self.inner.list_time_logs(project_id).await
+    }
+    async fn upsert_time_log(&self, log: OnCallTimeLogRecord) -> Result<(), DomainError> {
+        self.inner.upsert_time_log(log).await
+    }
+    async fn get_team(&self, team_id: &str) -> Result<Option<TeamRecord>, DomainError> {
+        self.inner.get_team(team_id).await
+    }
+    async fn list_teams(&self, project_id: &str) -> Result<Vec<TeamRecord>, DomainError> {
+        self.inner.list_teams(project_id).await
+    }
+    async fn upsert_team(&self, team: TeamRecord) -> Result<(), DomainError> {
+        self.inner.upsert_team(team).await
+    }
+    async fn get_user_readiness(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<Option<UserReadinessProfile>, DomainError> {
+        self.inner.get_user_readiness(project_id, user_id).await
+    }
+    async fn list_user_readiness(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<UserReadinessProfile>, DomainError> {
+        self.inner.list_user_readiness(project_id).await
+    }
+    async fn upsert_user_readiness(
+        &self,
+        profile: UserReadinessProfile,
+    ) -> Result<(), DomainError> {
+        self.inner.upsert_user_readiness(profile).await
+    }
+    async fn get_default_paging_ladder(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<PagingLadderStep>, DomainError> {
+        self.inner.get_default_paging_ladder(project_id).await
+    }
+    async fn set_default_paging_ladder(
+        &self,
+        project_id: &str,
+        steps: Vec<PagingLadderStep>,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .set_default_paging_ladder(project_id, steps)
+            .await
+    }
+    async fn get_user_paging_ladder(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<PagingLadderStep>, DomainError> {
+        self.inner.get_user_paging_ladder(project_id, user_id).await
+    }
+    async fn set_user_paging_ladder(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        steps: Vec<PagingLadderStep>,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .set_user_paging_ladder(project_id, user_id, steps)
+            .await
+    }
+    async fn get_holiday_calendar(
+        &self,
+        calendar_id: &str,
+    ) -> Result<Option<HolidayCalendarRecord>, DomainError> {
+        self.inner.get_holiday_calendar(calendar_id).await
+    }
+    async fn upsert_holiday_calendar(
+        &self,
+        calendar: HolidayCalendarRecord,
+    ) -> Result<(), DomainError> {
+        self.inner.upsert_holiday_calendar(calendar).await
+    }
+    async fn get_last_fire_drill(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+    ) -> Result<Option<FireDrillRecord>, DomainError> {
+        self.inner.get_last_fire_drill(project_id, monitor_id).await
+    }
+    async fn add_fire_drill(&self, drill: FireDrillRecord) -> Result<(), DomainError> {
+        self.inner.add_fire_drill(drill).await
+    }
+    async fn get_execution_log(
+        &self,
+        execution_log_id: &str,
+    ) -> Result<Option<ExecutionLogRecord>, DomainError> {
+        self.inner.get_execution_log(execution_log_id).await
+    }
+    async fn list_execution_logs(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<ExecutionLogRecord>, DomainError> {
+        self.inner.list_execution_logs(project_id).await
+    }
+    async fn upsert_execution_log(&self, log: ExecutionLogRecord) -> Result<(), DomainError> {
+        self.inner.upsert_execution_log(log).await
+    }
+    async fn claim_escalation_advance(
+        &self,
+        execution_log_id: &str,
+        expected_last_executed_at: Option<DateTime<Utc>>,
+        new_last_executed_at: DateTime<Utc>,
+    ) -> Result<bool, DomainError> {
+        // Another worker moves the run on first, from the place this one read.
+        if self.race_next_claim.swap(false, Ordering::SeqCst) {
+            self.inner
+                .claim_escalation_advance(
+                    execution_log_id,
+                    expected_last_executed_at,
+                    new_last_executed_at + Duration::milliseconds(1),
+                )
+                .await?;
+        }
+        self.inner
+            .claim_escalation_advance(
+                execution_log_id,
+                expected_last_executed_at,
+                new_last_executed_at,
+            )
+            .await
+    }
+    async fn give_back_escalation_advance(
+        &self,
+        execution_log_id: &str,
+        claimed_at: DateTime<Utc>,
+        previous_last_executed_at: Option<DateTime<Utc>>,
+    ) -> Result<bool, DomainError> {
+        self.inner
+            .give_back_escalation_advance(execution_log_id, claimed_at, previous_last_executed_at)
+            .await
+    }
+    async fn add_execution_log_timeline(
+        &self,
+        row: ExecutionLogTimelineRecord,
+    ) -> Result<(), DomainError> {
+        self.inner.add_execution_log_timeline(row).await
+    }
+    async fn list_execution_log_timelines(
+        &self,
+        execution_log_id: &str,
+    ) -> Result<Vec<ExecutionLogTimelineRecord>, DomainError> {
+        self.inner
+            .list_execution_log_timelines(execution_log_id)
+            .await
+    }
+    async fn get_user_on_call_log(
+        &self,
+        id: &str,
+    ) -> Result<Option<UserOnCallLogRecord>, DomainError> {
+        self.inner.get_user_on_call_log(id).await
+    }
+    async fn list_user_on_call_logs(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<UserOnCallLogRecord>, DomainError> {
+        self.inner.list_user_on_call_logs(project_id).await
+    }
+    async fn upsert_user_on_call_log(&self, log: UserOnCallLogRecord) -> Result<(), DomainError> {
+        self.inner.upsert_user_on_call_log(log).await
+    }
+    async fn get_user_on_call_log_timeline(
+        &self,
+        id: &str,
+    ) -> Result<Option<UserOnCallLogTimelineRecord>, DomainError> {
+        self.inner.get_user_on_call_log_timeline(id).await
+    }
+    async fn list_user_on_call_log_timelines(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<UserOnCallLogTimelineRecord>, DomainError> {
+        self.inner.list_user_on_call_log_timelines(project_id).await
+    }
+    async fn upsert_user_on_call_log_timeline(
+        &self,
+        row: UserOnCallLogTimelineRecord,
+    ) -> Result<(), DomainError> {
+        self.inner.upsert_user_on_call_log_timeline(row).await
+    }
+}
+
+#[tokio::test]
+async fn a_run_another_worker_moved_on_is_left_to_it() -> TestResult {
+    let w = world().await?;
+    let store = Arc::new(RacedStore::default());
+    let engine = EscalationEngine::new(store.clone(), w.dispatcher.clone(), w.clock.clone());
+    store
+        .upsert_policy(OnCallPolicyRecord {
+            id: POLICY.to_string(),
+            project_id: PROJ.to_string(),
+            name: "Checkout".to_string(),
+            repeat_policy_if_no_one_acknowledges: false,
+            repeat_policy_if_no_one_acknowledges_no_of_times: 0,
+            working_hours: None,
+            working_hours_timezone: None,
+            working_hours_holiday_calendar_id: None,
+            owner_team_ids: Vec::new(),
+        })
+        .await?;
+    for (id, order, user) in [(RULE_1, 1, MEMBER), (RULE_2, 2, THIRD)] {
+        store
+            .upsert_escalation_rule(EscalationRuleRecord {
+                id: id.to_string(),
+                project_id: PROJ.to_string(),
+                on_call_duty_policy_id: POLICY.to_string(),
+                name: format!("Level {order}"),
+                order,
+                escalate_after_in_minutes: 10,
+                user_ids: vec![user.to_string()],
+                team_ids: Vec::new(),
+                schedule_ids: Vec::new(),
+                next_in_rotation_schedule_ids: Vec::new(),
+            })
+            .await?;
+    }
+    let (run, _) = engine
+        .start_execution(StartExecutionRequest {
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: POLICY.to_string(),
+            record_kind: TriggeredRecordKind::Incident,
+            record_id: INCIDENT.to_string(),
+            trigger_title: "Checkout is down".to_string(),
+            is_test_page: false,
+        })
+        .await?;
+    w.clock.advance(Duration::minutes(11));
+
+    // Another worker claims the move first: this one leaves the run to it.
+    store.race_next_claim.store(true, Ordering::SeqCst);
+    let lost = engine.advance_execution(&run.id, None, false).await?;
+    assert!(!lost.claimed);
+    assert!(lost.paged_user_ids.is_empty());
+    assert_eq!(lost.executed_rule_id.as_deref(), Some(RULE_1));
+    let stored = store.get_execution_log(&run.id).await?.ok_or("no run")?;
+    assert_eq!(
+        stored.last_escalation_rule_executed_at,
+        Some(t0() + Duration::minutes(11) + Duration::milliseconds(1))
+    );
+    assert_eq!(w.dispatcher.sent().len(), 1);
     Ok(())
 }
