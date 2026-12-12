@@ -904,8 +904,7 @@ async fn admin_set_password(
         })?;
     let mut user = require_user(&state, &target_uid).await?;
     let salt = generate_password_salt();
-    let hashed = hash_password(password, &salt, &state.config.encryption_secret)
-        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    let hashed = hash_password(password, &salt, &state.config.encryption_secret)?;
     user.password_salt = Some(salt);
     user.password_hash = Some(hashed);
     user.has_local_sign_in = true;

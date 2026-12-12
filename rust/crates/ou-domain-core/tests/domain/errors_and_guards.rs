@@ -131,6 +131,18 @@ fn database_and_auth_errors_keep_their_status_and_their_words() {
     }
 }
 
+#[test]
+fn a_cryptographic_failure_is_a_server_error() {
+    let error = DomainError::from(ou_crypto::CryptoError::InvalidPasswordInput(
+        "salt is required".to_string(),
+    ));
+    assert_eq!(error.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        error.to_string(),
+        "invalid password hash input: salt is required"
+    );
+}
+
 #[tokio::test]
 async fn an_error_is_answered_with_its_status_and_a_message_body() -> TestResult {
     let response = DomainError::Conflict("Somebody changed it first.".to_string()).into_response();

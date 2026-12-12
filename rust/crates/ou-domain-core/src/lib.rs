@@ -154,6 +154,14 @@ impl From<DbError> for DomainError {
     }
 }
 
+/// A cryptographic primitive that failed on input the crate built itself (a
+/// password hash, say) is the server's fault, never the caller's.
+impl From<ou_crypto::CryptoError> for DomainError {
+    fn from(err: ou_crypto::CryptoError) -> Self {
+        Self::Internal(err.to_string())
+    }
+}
+
 /// Builds the `/api`-relative router containing all Wave 1 & Wave 2 custom HTTP routes.
 pub fn build_api_router(state: Arc<CoreDomainState>) -> Router {
     build_api_subrouter().with_state(state)
