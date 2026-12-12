@@ -238,7 +238,8 @@ impl Evaluator {
             }
         }
 
-        self.drain_timers(0).await?;
+        // As in VMRunner, the result does not wait for timers still pending:
+        // they never fire (the caller cancels them).
         Ok(last_value)
     }
 
@@ -264,41 +265,6 @@ impl Evaluator {
             }
         }
         Ok(())
-    }
-
-    async fn drain_timers(&self, depth: usize) -> Result<(), SandboxError> {
-        loop {
-            let next_timer = {
-                let mut list = self.pending_timers.lock();
-                list.retain(|t| self.host.timers.is_active(t.id));
-                if list.is_empty() {
-                    return Ok(());
-                }
-                list.sort_by_key(|t| t.fire_at);
-                list.remove(0)
-            };
-
-            let now = Instant::now();
-            if next_timer.fire_at > now {
-                let wait = next_timer.fire_at.saturating_duration_since(now);
-                let remaining = self.host.remaining_duration();
-                if wait > remaining {
-                    self.cancel_all_timers();
-                    return Err(SandboxError::Timeout {
-                        timeout_ms: self.host.timeout_ms,
-                    });
-                }
-                tokio::time::sleep(wait).await;
-            }
-            self.host.check_budget(1)?;
-            if !self.host.timers.is_active(next_timer.id) {
-                continue;
-            }
-            self.host.timers.finish(next_timer.id);
-            let _ = self
-                .call_user_fn(&next_timer.callback, Vec::new(), depth + 1)
-                .await?;
-        }
     }
 
     async fn fire_due_timers(&self, depth: usize) -> Result<(), SandboxError> {

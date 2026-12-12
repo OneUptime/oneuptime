@@ -884,8 +884,9 @@ async fn sandbox_timers_cap_100_clear_timeout_deadline_cancel_and_custom_driver(
         .as_deref()
         .is_some_and(|e| e.contains("Too many concurrent timers")));
 
-    // Pending setTimeout past deadline is cancelled & returns Timeout
-    let timer_timeout = runner
+    // A setTimeout still pending when the script returns never fires, and
+    // the result does not wait for it (as in VMRunner).
+    let timer_pending = runner
         .run_code(
             "setTimeout(() => { console.log('never'); }, 500); return 'started';",
             SandboxOptions {
@@ -894,11 +895,9 @@ async fn sandbox_timers_cap_100_clear_timeout_deadline_cancel_and_custom_driver(
             },
         )
         .await;
-    assert!(timer_timeout
-        .script_error
-        .as_deref()
-        .is_some_and(|e| e.contains("timed out")));
-    assert!(timer_timeout.log_messages.is_empty());
+    assert_eq!(timer_pending.script_error, None);
+    assert_eq!(timer_pending.return_value, json!("started"));
+    assert!(timer_pending.log_messages.is_empty());
 
     // Custom ScriptEngineDriver pluggability (ADR-004 QuickJS/WASM driver interface)
     let wasm_runner = SandboxRunner::with_driver(Arc::new(FakeWasmDriver));
