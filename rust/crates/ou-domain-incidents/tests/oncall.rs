@@ -2069,3 +2069,41 @@ async fn a_page_merges_only_into_another_run_s_open_page_and_never_a_test_s() ->
     assert_eq!(w.dispatcher.sent().len(), 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_level_waits_as_long_as_it_did_when_it_started() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 30, &[THIRD]).await?;
+    let run = w.start(INCIDENT).await?;
+    assert_eq!(
+        w.run(&run.id)
+            .await?
+            .execute_next_escalation_rule_in_minutes,
+        10
+    );
+    // The level's wait is made longer while it pages: this wait stays as it started.
+    w.rule(RULE_1, 1, 60, &[MEMBER]).await?;
+    w.clock.advance(Duration::minutes(11));
+    let moved = w
+        .state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    assert_eq!(moved.executed_rule_id.as_deref(), Some(RULE_2));
+    assert_eq!(
+        w.run(&run.id)
+            .await?
+            .execute_next_escalation_rule_in_minutes,
+        30
+    );
+    w.clock.advance(Duration::minutes(29));
+    let early = w
+        .state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    assert!(!early.claimed);
+    Ok(())
+}

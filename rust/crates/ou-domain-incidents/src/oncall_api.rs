@@ -1268,6 +1268,7 @@ async fn test_page_person(
         last_executed_escalation_rule_order: 1,
         last_executed_escalation_rule_id: None,
         last_escalation_rule_executed_at: Some(now),
+        execute_next_escalation_rule_in_minutes: 0,
         executed_policy_repeats: 0,
         user_notification_event_count: 1,
         wait_until: None,

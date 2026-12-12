@@ -196,6 +196,11 @@ pub struct ExecutionLogRecord {
     pub last_executed_escalation_rule_id: Option<String>,
     /// Timestamp of the last executed escalation rule (CAS token for `claim_escalation_advance`).
     pub last_escalation_rule_executed_at: Option<DateTime<Utc>>,
+    /// The wait of the level the run is on, copied onto the run as the level started
+    /// (`executeNextEscalationRuleInMinutes`): editing the rule later changes the next wait,
+    /// not this one.
+    #[serde(default)]
+    pub execute_next_escalation_rule_in_minutes: i64,
     /// Number of full repeat passes already executed (0 = initial pass).
     pub executed_policy_repeats: u32,
     /// Number of distinct notifications sent in this run.
@@ -664,6 +669,7 @@ impl EscalationEngine {
                     last_executed_escalation_rule_order: 0,
                     last_executed_escalation_rule_id: None,
                     last_escalation_rule_executed_at: None,
+                    execute_next_escalation_rule_in_minutes: 0,
                     executed_policy_repeats: 0,
                     user_notification_event_count: 0,
                     wait_until: hold_until,
@@ -702,6 +708,7 @@ impl EscalationEngine {
             last_executed_escalation_rule_order: 0,
             last_executed_escalation_rule_id: None,
             last_escalation_rule_executed_at: None,
+            execute_next_escalation_rule_in_minutes: 0,
             executed_policy_repeats: 0,
             user_notification_event_count: 0,
             wait_until: None,
@@ -782,7 +789,8 @@ impl EscalationEngine {
     /// and otherwise to its end.
     ///
     /// - Claimed with `claim_escalation_advance`, so concurrent callers move it at most once.
-    /// - Unless `immediate`, the wait of the level it is on must have run out.
+    /// - Unless `immediate`, the wait of the level it is on - copied onto the run as the level
+    ///   started - must have run out.
     /// - A level pages nobody when nobody is on call, everybody is away or passed the page
     ///   on, or no page of it could go out; it gets its line and is passed at once.
     /// - A pass that reached nobody is not repeated: the run waits for the first of its
@@ -804,6 +812,14 @@ impl EscalationEngine {
         if log.status != OnCallDutyPolicyStatus::Executing {
             return Ok(unclaimed(log));
         }
+        if !immediate {
+            if let Some(last_at) = log.last_escalation_rule_executed_at {
+                let wait = Duration::minutes(log.execute_next_escalation_rule_in_minutes.max(0));
+                if now < last_at + wait {
+                    return Ok(unclaimed(log));
+                }
+            }
+        }
 
         let policy = self
             .oncall_store
@@ -811,20 +827,6 @@ impl EscalationEngine {
             .await?
             .ok_or_else(|| DomainError::NotFound("On-call duty policy not found.".to_string()))?;
         let rules = self.oncall_store.list_escalation_rules(&policy.id).await?;
-
-        if !immediate {
-            if let Some(last_at) = log.last_escalation_rule_executed_at {
-                let wait_mins = log
-                    .last_executed_escalation_rule_id
-                    .as_deref()
-                    .and_then(|rid| rules.iter().find(|r| r.id.eq_ignore_ascii_case(rid)))
-                    .map(|r| r.escalate_after_in_minutes.max(0))
-                    .unwrap_or(0);
-                if now < last_at + Duration::minutes(wait_mins) {
-                    return Ok(unclaimed(log));
-                }
-            }
-        }
 
         // Atomic CAS claim on `last_escalation_rule_executed_at`.
         let prev_at = log.last_escalation_rule_executed_at;
@@ -910,6 +912,7 @@ impl EscalationEngine {
                     continue;
                 }
 
+                cur_log.execute_next_escalation_rule_in_minutes = rule.escalate_after_in_minutes;
                 cur_log.status_message = format!("Executed level '{}'.", rule.name);
                 self.oncall_store
                     .upsert_execution_log(cur_log.clone())
