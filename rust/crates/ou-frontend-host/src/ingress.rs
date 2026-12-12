@@ -1090,9 +1090,9 @@ struct PendingFetch {
 /// http_504` names failures: it could not be reached, or answered one of those four. Any other
 /// answer - a 501 - is passed on.
 fn app_failed(answer: &UpstreamFetchResult) -> bool {
-    answer
-        .as_ref()
-        .map_or(true, |(status, _, _)| matches!(status.as_u16(), 500 | 502 | 503 | 504))
+    answer.as_ref().map_or(true, |(status, _, _)| {
+        matches!(status.as_u16(), 500 | 502 | 503 | 504)
+    })
 }
 
 fn build_cached_response(
