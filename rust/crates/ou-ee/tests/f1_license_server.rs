@@ -1,6 +1,8 @@
 //! The license server's routes and their request limits, pinned against
 //! `ee/Server/LicenseServer/EnterpriseLicenseAPI.ts` and `LicenseServerRateLimit.ts`.
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
@@ -8,9 +10,10 @@ use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use ou_cache::LocalCacheBackend;
 use ou_ee::license::{
-    build_license_server_router, InMemoryLicenseInputsLoader, LicenseApiState, LicenseInputs,
-    LicenseProvider, LicenseServerRateLimiter, ManagedLicenseRecord, StoredInstanceEntry,
-    TrustedLicenseKeyRing, MAX_INSTANCES_PER_LICENSE,
+    build_license_client_router, build_license_server_router, compute_ed25519_jwk_thumbprint,
+    encode_ed25519_spki_pem, verify_license_token, InMemoryLicenseInputsLoader, LicenseApiState,
+    LicenseInputs, LicenseProvider, LicenseServerRateLimiter, ManagedLicenseRecord,
+    StoredInstanceEntry, TrustedLicenseKeyRing, MAX_INSTANCES_PER_LICENSE,
 };
 use parking_lot::RwLock;
 use serde_json::{json, Value};
@@ -53,11 +56,19 @@ fn record(license_key: &str, instances: usize) -> ManagedLicenseRecord {
 }
 
 fn server(records: Vec<ManagedLicenseRecord>) -> (Arc<LicenseApiState>, Router) {
+    server_with(records, true, None)
+}
+
+fn server_with(
+    records: Vec<ManagedLicenseRecord>,
+    is_billing_enabled: bool,
+    signing_key: Option<Arc<Ed25519KeyPair>>,
+) -> (Arc<LicenseApiState>, Router) {
     let loader = Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs::default()));
     let state = Arc::new(LicenseApiState {
-        is_billing_enabled: true,
+        is_billing_enabled,
         provider: Arc::new(LicenseProvider::new(loader, TrustedLicenseKeyRing::empty())),
-        signing_key: None,
+        signing_key,
         rate_limiter: Arc::new(LicenseServerRateLimiter::new(
             Arc::new(LocalCacheBackend::new(10_000)),
             WINDOW_SECS,
@@ -213,5 +224,460 @@ async fn a_usage_report_registers_no_instance_past_the_cap() -> TestResult {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["aggregatedUserCount"], 102);
     assert_eq!(count(&state), Some(MAX_INSTANCES_PER_LICENSE));
+    Ok(())
+}
+
+const ADMIN: (&str, &str) = ("x-master-admin", "true");
+const INSTANCE: &str = "6f1c2b9e-0c55-4e0e-9a3d-3f6f8a1b2c4d";
+
+async fn send(
+    router: &Router,
+    method: Method,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let mut request = Request::builder().method(method).uri(path);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let body = match body {
+        Some(json) => {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+            Body::from(json.to_string())
+        }
+        None => Body::empty(),
+    };
+    let response = router.clone().oneshot(request.body(body)?).await?;
+    let status = response.status();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
+}
+
+/// A signing key and the key ring that trusts it.
+fn signing_key() -> Result<(Arc<Ed25519KeyPair>, TrustedLicenseKeyRing), Box<dyn std::error::Error>>
+{
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| "pkcs8")?;
+    let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|_| "key pair")?;
+    let raw: [u8; 32] = key_pair.public_key().as_ref().try_into()?;
+    let mut ring = TrustedLicenseKeyRing::empty();
+    ring.insert_verified_pem(
+        &compute_ed25519_jwk_thumbprint(&raw),
+        &encode_ed25519_spki_pem(&raw),
+    )?;
+    Ok((Arc::new(key_pair), ring))
+}
+
+fn instance(user_count: u64, emails: &[&str], counted: bool) -> StoredInstanceEntry {
+    StoredInstanceEntry {
+        instance_id: String::new(),
+        user_count,
+        user_email_hashes: emails.iter().map(ToString::to_string).collect(),
+        last_seen_at: Utc::now(),
+        is_counted_towards_usage: counted,
+    }
+}
+
+#[tokio::test]
+async fn the_license_server_answers_only_on_the_cloud() -> TestResult {
+    let (_, router) = server_with(vec![record("K", 0)], false, None);
+    let routes = [
+        (Method::GET, "/enterprise-license/id-K/active-usage", None),
+        (
+            Method::POST,
+            "/enterprise-license/validate",
+            Some(json!({"licenseKey": "K", "instanceId": INSTANCE})),
+        ),
+        (
+            Method::POST,
+            "/enterprise-license/report-user-count",
+            Some(json!({"licenseKey": "K", "instanceId": INSTANCE, "userCount": 1})),
+        ),
+        (
+            Method::POST,
+            "/enterprise-license/id-K/offline-token",
+            Some(json!({"instanceId": INSTANCE})),
+        ),
+        (
+            Method::POST,
+            "/enterprise-license/id-K/send-license-email",
+            None,
+        ),
+        (
+            Method::POST,
+            "/enterprise-license/id-K/revoke-page-links",
+            None,
+        ),
+        (
+            Method::POST,
+            "/enterprise-license-page/details",
+            Some(json!({"token": "T"})),
+        ),
+        (
+            Method::POST,
+            "/enterprise-license-page/license-key",
+            Some(json!({"token": "T"})),
+        ),
+        (
+            Method::POST,
+            "/enterprise-license-page/offline-token",
+            Some(json!({"token": "T", "instanceId": INSTANCE})),
+        ),
+        (
+            Method::POST,
+            "/enterprise-license-page/request-link",
+            Some(json!({"email": "a@example.com"})),
+        ),
+    ];
+    for (method, path, body) in routes {
+        let (status, _) = send(&router, method, path, &[ADMIN], body).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn operator_routes_need_a_master_admin_and_a_known_license() -> TestResult {
+    let (_, router) = server(vec![record("K", 0)]);
+    let routes = [
+        (Method::GET, "active-usage", None),
+        (
+            Method::POST,
+            "offline-token",
+            Some(json!({"instanceId": INSTANCE})),
+        ),
+        (Method::POST, "send-license-email", None),
+        (Method::POST, "revoke-page-links", None),
+    ];
+    for (method, action, body) in routes {
+        let known = format!("/enterprise-license/id-K/{action}");
+        let (status, _) = send(&router, method.clone(), &known, &[], body.clone()).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{action}");
+        let unknown = format!("/enterprise-license/id-nobody/{action}");
+        let (status, _) = send(&router, method, &unknown, &[ADMIN], body).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{action}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn active_usage_counts_each_user_once_across_counted_instances() -> TestResult {
+    let mut license = record("K", 0);
+    license
+        .instances
+        .insert("a".to_string(), instance(3, &[], true));
+    license
+        .instances
+        .insert("b".to_string(), instance(5, &[], false));
+    let (state, router) = server(vec![license]);
+    let usage = || {
+        send(
+            &router,
+            Method::GET,
+            "/enterprise-license/id-K/active-usage",
+            &[ADMIN],
+            None,
+        )
+    };
+
+    // Without user hashes, the counted instances' own counts add up.
+    let (status, body) = usage().await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["aggregatedUserCount"], 3);
+    assert_eq!(body["instances"].as_array().map(Vec::len), Some(2));
+
+    // With them, each counted user once; the hashes never leave the server.
+    if let Some(license) = state.licenses.write().get_mut("id-K") {
+        license
+            .instances
+            .insert("a".to_string(), instance(3, &["h1", "h2"], true));
+        license
+            .instances
+            .insert("c".to_string(), instance(2, &["h2"], true));
+        license
+            .instances
+            .insert("b".to_string(), instance(5, &["h3"], false));
+    }
+    let (_, body) = usage().await?;
+    assert_eq!(body["aggregatedUserCount"], 2);
+    assert!(!body.to_string().contains("h1"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn validation_registers_no_instance_past_the_cap() -> TestResult {
+    let (_, router) = server(vec![record("FULL", MAX_INSTANCES_PER_LICENSE)]);
+    let validate = |instance: &str| json!({"licenseKey": "FULL", "instanceId": instance});
+    let (status, body) = post(
+        &router,
+        "/enterprise-license/validate",
+        &["198.51.100.30"],
+        validate("one-too-many"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "Maximum instances per license reached");
+    let (status, body) = post(
+        &router,
+        "/enterprise-license/validate",
+        &["198.51.100.30"],
+        validate("instance-3"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["licenseToken"], Value::Null);
+    Ok(())
+}
+
+#[tokio::test]
+async fn usage_reports_name_a_license_and_earn_no_token_once_it_expired() -> TestResult {
+    let (key, _) = signing_key()?;
+    let mut expired = record("OLD", 0);
+    expired.expires_at = Utc::now() - ChronoDuration::days(1);
+    let (_, router) = server_with(vec![expired], true, Some(key));
+    let report =
+        |license: &str| json!({"licenseKey": license, "instanceId": "i-1", "userCount": 2});
+
+    let (status, body) = post(
+        &router,
+        "/enterprise-license/report-user-count",
+        &["198.51.100.40"],
+        report("OLD"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["aggregatedUserCount"], 2);
+    assert_eq!(body["licenseToken"], Value::Null);
+
+    // An unknown key is not found, 150 times per key and address.
+    for _ in 0..150 {
+        let (status, _) = post(
+            &router,
+            "/enterprise-license/report-user-count",
+            &["198.51.100.41"],
+            report("NOPE"),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let (status, _) = post(
+        &router,
+        "/enterprise-license/report-user-count",
+        &["198.51.100.41"],
+        report("NOPE"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_offline_token_is_signed_for_one_instance() -> TestResult {
+    let (key, ring) = signing_key()?;
+    let mut branded = record("W", 0);
+    branded.can_be_white_labelled = true;
+    let (state, router) = server_with(vec![record("K", 0), branded], true, Some(key));
+    let issue = |license: &str, instance_id: &str| {
+        let path = format!("/enterprise-license/id-{license}/offline-token");
+        let body = json!({"instanceId": instance_id});
+        let router = router.clone();
+        async move { send(&router, Method::POST, &path, &[ADMIN], Some(body)).await }
+    };
+
+    let (status, body) = issue("K", "not-a-uuid").await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "instanceId must be a valid UUID");
+
+    for (license, white_label) in [("K", None), ("W", Some(true))] {
+        let (status, body) = issue(license, INSTANCE).await?;
+        assert_eq!(status, StatusCode::OK);
+        let token = body["licenseToken"].as_str().ok_or("no token")?;
+        let (_, claims) = verify_license_token(token, &ring, Some(INSTANCE))?;
+        assert_eq!(claims.instance_id.as_deref(), Some(INSTANCE));
+        assert_eq!(claims.can_be_white_labelled, white_label);
+    }
+    let logged = state
+        .licenses
+        .read()
+        .get("id-K")
+        .map(|license| license.activity_log.clone());
+    assert_eq!(
+        logged,
+        Some(vec![format!("OfflineTokenIssued:instance={INSTANCE}")])
+    );
+
+    // Without a signing key there is nothing to sign with.
+    let (_, unsigned) = server(vec![record("K", 0)]);
+    let (status, _) = send(
+        &unsigned,
+        Method::POST,
+        "/enterprise-license/id-K/offline-token",
+        &[ADMIN],
+        Some(json!({"instanceId": INSTANCE})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    Ok(())
+}
+
+#[tokio::test]
+async fn license_emails_are_logged_and_page_links_revoked_once() -> TestResult {
+    let mut license = record("K", 0);
+    license.portal_tokens = HashMap::from([
+        (LicenseServerRateLimiter::hash_key("live"), false),
+        (LicenseServerRateLimiter::hash_key("dead"), true),
+    ]);
+    let (state, router) = server(vec![license]);
+
+    let (status, body) = send(
+        &router,
+        Method::POST,
+        "/enterprise-license/id-K/send-license-email",
+        &[ADMIN],
+        None,
+    )
+    .await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({"sent": true})));
+    let (status, body) = send(
+        &router,
+        Method::POST,
+        "/enterprise-license/id-K/revoke-page-links",
+        &[ADMIN],
+        None,
+    )
+    .await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({"revokedCount": 1})));
+
+    let guard = state.licenses.read();
+    let license = guard.get("id-K").ok_or("license")?;
+    assert_eq!(license.activity_log, vec!["LicenseEmailSent".to_string()]);
+    assert!(license.portal_tokens.values().all(|revoked| *revoked));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_license_page_opens_only_with_a_live_link() -> TestResult {
+    let (key, ring) = signing_key()?;
+    let mut license = record("K", 0);
+    license.portal_tokens = HashMap::from([
+        (LicenseServerRateLimiter::hash_key("live"), false),
+        (LicenseServerRateLimiter::hash_key("dead"), true),
+    ]);
+    let (_, router) = server_with(vec![license], true, Some(key));
+    let page = |action: &str, body: Value| {
+        let path = format!("/enterprise-license-page/{action}");
+        let router = router.clone();
+        async move { post(&router, &path, &["198.51.100.50"], body).await }
+    };
+
+    for token in ["dead", "unknown"] {
+        for action in ["details", "license-key"] {
+            let (status, body) = page(action, json!({"token": token})).await?;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{action}");
+            assert_eq!(body["error"], "Not found");
+        }
+        let (status, _) = page(
+            "offline-token",
+            json!({"token": token, "instanceId": INSTANCE}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    let (status, body) = page("details", json!({"token": "live"})).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["companyName"], "Acme");
+    let (_, body) = page("license-key", json!({"token": "live"})).await?;
+    assert_eq!(body["licenseKey"], "K");
+
+    let (status, body) = page("offline-token", json!({"token": "live"})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "instanceId is required");
+    let (status, body) = page(
+        "offline-token",
+        json!({"token": "live", "instanceId": "nope"}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "instanceId must be a valid UUID");
+    let (status, body) = page(
+        "offline-token",
+        json!({"token": "live", "instanceId": INSTANCE}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let token = body["licenseToken"].as_str().ok_or("no token")?;
+    assert!(verify_license_token(token, &ring, Some(INSTANCE)).is_ok());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_license_page_shares_one_budget_per_link_and_address() -> TestResult {
+    let (_, router) = server(Vec::new());
+    let page = |action: &str, body: Value| {
+        let path = format!("/enterprise-license-page/{action}");
+        let router = router.clone();
+        async move { post(&router, &path, &["198.51.100.60"], body).await }
+    };
+    for _ in 0..60 {
+        let (status, _) = page("details", json!({"token": "guess"})).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    for (action, body) in [
+        ("details", json!({"token": "guess"})),
+        ("license-key", json!({"token": "guess"})),
+        (
+            "offline-token",
+            json!({"token": "guess", "instanceId": INSTANCE}),
+        ),
+    ] {
+        let (status, _) = page(action, body).await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{action}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_license_client_is_self_hosted_and_for_master_admins() -> TestResult {
+    let (cloud, _) = server(Vec::new());
+    let cloud_client = build_license_client_router(cloud);
+    for path in ["/global-config/license", "/global-config/license/refresh"] {
+        let (status, _) = send(
+            &cloud_client,
+            Method::POST,
+            path,
+            &[ADMIN],
+            Some(json!({"licenseKey": "K"})),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+
+    let (state, _) = server_with(Vec::new(), false, None);
+    let client = build_license_client_router(Arc::clone(&state));
+    let (status, body) = send(
+        &client,
+        Method::POST,
+        "/global-config/license/refresh",
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "MasterAdmin access required");
+    let (status, body) = send(
+        &client,
+        Method::POST,
+        "/global-config/license",
+        &[ADMIN],
+        Some(json!({"licenseToken": "a.b.c"})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["license"]["status"], "missing");
+    assert_eq!(state.client_stored_token.read().as_deref(), Some("a.b.c"));
     Ok(())
 }

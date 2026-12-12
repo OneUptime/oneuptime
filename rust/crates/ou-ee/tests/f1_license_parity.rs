@@ -7,10 +7,11 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_ee::license::{
-    classify_license, compute_ed25519_jwk_thumbprint, encode_ed25519_spki_pem, pick_better_license,
-    verify_license_token, EnterpriseFeature, LicenseError, LicenseInputs, LicenseSnapshot,
-    LicenseStatus, LicenseTokenSource, LicenseVerification, TrustedLicenseKeyRing,
-    LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
+    classify_license, compute_ed25519_jwk_thumbprint, encode_ed25519_spki_pem,
+    parse_ed25519_spki_pem, pick_better_license, verify_license_token, EnterpriseFeature,
+    LicenseEnvironment, LicenseError, LicenseInputs, LicenseSnapshot, LicenseStatus,
+    LicenseTokenSource, LicenseVerification, TrustedLicenseKeyRing, LICENSE_TOKEN_AUDIENCE,
+    LICENSE_TOKEN_ISSUER,
 };
 use serde_json::{json, Value};
 
@@ -655,6 +656,79 @@ fn invalid_snapshot_of(s: &Signer, now: DateTime<Utc>) -> LicenseSnapshot {
 }
 
 #[test]
+fn every_claim_is_checked_as_node_checks_it() -> TestResult {
+    let s = signer()?;
+    let header = json!({"alg": "EdDSA", "kid": s.kid});
+    let exp = (Utc::now() + ChronoDuration::days(1)).timestamp();
+    let verify = |edit: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+        let mut payload = claims(exp, None);
+        if let Some(object) = payload.as_object_mut() {
+            edit(object);
+        }
+        verify_license_token(&signed(&s.key_pair, &header, &payload), &s.ring, None)
+    };
+    let refusals = [
+        (
+            "iss",
+            json!("https://example.com"),
+            "unexpected iss https://example.com",
+        ),
+        (
+            "aud",
+            json!("another-product"),
+            "unexpected aud another-product",
+        ),
+        ("aud", json!([LICENSE_TOKEN_AUDIENCE]), "missing aud"),
+        ("companyName", json!(7), "missing companyName"),
+        ("isEvaluation", json!("no"), "missing boolean isEvaluation"),
+        ("features", json!("scim"), "missing features array"),
+        ("features", json!(["scim", 7]), "feature must be string"),
+        ("exp", json!("tomorrow"), "missing integer exp"),
+    ];
+    for (claim, value, message) in refusals {
+        assert_eq!(
+            verify(&|c| {
+                c.insert(claim.to_string(), value.clone());
+            }),
+            Err(LicenseError::InvalidClaims(message.to_string())),
+            "{claim}"
+        );
+    }
+
+    // The environment is read leniently: anything unknown is no environment.
+    for (written, read) in [
+        (
+            json!("non-production"),
+            Some(LicenseEnvironment::NonProduction),
+        ),
+        (json!("production"), Some(LicenseEnvironment::Production)),
+        (json!("staging"), None),
+    ] {
+        let (_, claims) = verify(&|c| {
+            c.insert("environment".to_string(), written.clone());
+        })?;
+        assert_eq!(claims.environment, read);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_trusted_key_must_be_an_ed25519_public_key() {
+    let pem = |body: &str| format!("-----BEGIN PUBLIC KEY-----\n{body}\n-----END PUBLIC KEY-----");
+    assert!(matches!(
+        parse_ed25519_spki_pem(&pem("not*base64")),
+        Err(LicenseError::InvalidTrustedKey(message)) if message.starts_with("invalid PEM base64")
+    ));
+    // Well-formed, but three bytes of nothing are no Ed25519 key.
+    assert_eq!(
+        parse_ed25519_spki_pem(&pem("AAAA")),
+        Err(LicenseError::InvalidTrustedKey(
+            "DER is not a valid Ed25519 SubjectPublicKeyInfo".to_string()
+        ))
+    );
+}
+
+#[test]
 fn a_segment_with_stray_trailing_bits_is_malformed() -> TestResult {
     let s = signer()?;
     let header = segment(&json!({"alg": "EdDSA", "kid": s.kid}));
@@ -683,5 +757,69 @@ fn a_segment_with_stray_trailing_bits_is_malformed() -> TestResult {
         matches!(&outcome, Err(LicenseError::MalformedToken(m)) if m.starts_with("base64url decode header")),
         "{outcome:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_blank_token_source_is_no_source() -> TestResult {
+    let s = signer()?;
+    let now = Utc::now();
+    let blank_file = tempfile::NamedTempFile::new()?;
+    std::fs::write(blank_file.path(), " \n\t\u{feff} ")?;
+    let path = blank_file.path().to_str().ok_or("path")?.to_string();
+
+    // A declared file holding nothing is a broken declaration, not no license.
+    let empty_file = classify_license(
+        &LicenseInputs {
+            token_file_path: Some(path),
+            env_token: Some("ignored".to_string()),
+            ..Default::default()
+        },
+        &s.ring,
+        now,
+    );
+    assert!(invalid_because(&empty_file, "declarative-read-error"));
+    assert_eq!(empty_file.source, LicenseTokenSource::File);
+
+    // A blank path, a blank variable and a blank stored token each defer to
+    // the next source, down to none at all.
+    let token = signed(
+        &s.key_pair,
+        &json!({"alg": "EdDSA", "kid": s.kid}),
+        &claims((now + ChronoDuration::days(1)).timestamp(), Some("i-1")),
+    );
+    let from_env = classify_license(
+        &LicenseInputs {
+            token_file_path: Some(" \t".to_string()),
+            env_token: Some(token.clone()),
+            instance_id: Some("i-1".to_string()),
+            ..Default::default()
+        },
+        &s.ring,
+        now,
+    );
+    assert_eq!(from_env.source, LicenseTokenSource::Env);
+    assert_eq!(from_env.status, LicenseStatus::Valid);
+    let from_db = classify_license(
+        &LicenseInputs {
+            env_token: Some("\n ".to_string()),
+            db_token: Some(token),
+            instance_id: Some("i-1".to_string()),
+            ..Default::default()
+        },
+        &s.ring,
+        now,
+    );
+    assert_eq!(from_db.source, LicenseTokenSource::Database);
+    let from_nowhere = classify_license(
+        &LicenseInputs {
+            db_token: Some(" \u{3000}".to_string()),
+            ..Default::default()
+        },
+        &s.ring,
+        now,
+    );
+    assert_eq!(from_nowhere.source, LicenseTokenSource::None);
+    assert_eq!(from_nowhere.status, LicenseStatus::Missing);
     Ok(())
 }

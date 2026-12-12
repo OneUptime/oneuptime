@@ -1,0 +1,271 @@
+//! The cached license provider, seat arithmetic and the license server's
+//! request limiter, pinned against `ee/Server/License/LicenseProvider.ts`,
+//! `EnterpriseLicenseSeats.ts` and `LicenseServerRateLimit.ts`.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
+use ou_ee::license::{
+    evaluate_seat_limit, EnterpriseFeature, InMemoryLicenseInputsLoader, LicenseApiState,
+    LicenseInputs, LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter, LicenseSnapshot,
+    LicenseStatus, LicenseTokenSource, LicenseVerification, ReportedInstanceUsage,
+    TrustedLicenseKeyRing,
+};
+use parking_lot::RwLock;
+use std::collections::{BTreeSet, HashMap};
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Notify;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn trial_inputs(now: DateTime<Utc>) -> LicenseInputs {
+    LicenseInputs {
+        enterprise_edition_first_seen_at: Some(now),
+        ..Default::default()
+    }
+}
+
+fn snapshot(status: LicenseStatus, user_limit: Option<u64>) -> LicenseSnapshot {
+    LicenseSnapshot {
+        status,
+        verification: LicenseVerification::Verified,
+        source: LicenseTokenSource::Database,
+        reason: None,
+        company_name: None,
+        user_limit,
+        is_evaluation: false,
+        features: BTreeSet::from([EnterpriseFeature::All]),
+        expires_at: None,
+        grace_ends_at: None,
+        can_be_white_labelled: true,
+        valid_until_ms: 0,
+    }
+}
+
+/// A loader that holds every load until the test lets it finish.
+#[derive(Debug)]
+struct HeldLoader {
+    started: Notify,
+    finish: Notify,
+    inputs: LicenseInputs,
+}
+
+#[async_trait]
+impl LicenseInputsLoader for HeldLoader {
+    async fn load_inputs(&self) -> Result<LicenseInputs, String> {
+        self.started.notify_one();
+        self.finish.notified().await;
+        Ok(self.inputs.clone())
+    }
+}
+
+#[tokio::test]
+async fn a_provider_that_cannot_load_its_inputs_says_so() -> TestResult {
+    let now = Utc::now();
+    let loader = Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs::default()));
+    loader.set_result(Err("database down".to_string()));
+    let provider = LicenseProvider::new(loader, TrustedLicenseKeyRing::empty());
+    let snapshot = provider.get_snapshot(now).await;
+    assert_eq!(snapshot.status, LicenseStatus::Missing);
+    assert_eq!(snapshot.reason.as_deref(), Some("inputs-unavailable"));
+    assert_eq!(
+        format!("{provider:?}"),
+        "LicenseProvider { has_marketplace_override: false }"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn inputs_loaded_across_an_invalidation_are_not_kept() -> TestResult {
+    let now = Utc::now();
+    let loader = Arc::new(HeldLoader {
+        started: Notify::new(),
+        finish: Notify::new(),
+        inputs: trial_inputs(now),
+    });
+    let provider = Arc::new(LicenseProvider::new(
+        Arc::clone(&loader) as Arc<dyn LicenseInputsLoader>,
+        TrustedLicenseKeyRing::empty(),
+    ));
+
+    // The license changes while a read is loading: what that read loaded is
+    // already stale, so it neither becomes the inputs nor the cached answer.
+    let reader = tokio::spawn({
+        let provider = Arc::clone(&provider);
+        async move { provider.get_snapshot(now).await }
+    });
+    loader.started.notified().await;
+    provider.invalidate();
+    loader.finish.notify_one();
+    let stale = reader.await?;
+    assert_eq!(stale.reason.as_deref(), Some("inputs-unavailable"));
+
+    // The next read loads afresh.
+    loader.finish.notify_one();
+    let fresh = provider.get_snapshot(now).await;
+    assert_eq!(fresh.status, LicenseStatus::Trial);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_snapshot_is_reclassified_from_cached_inputs_once_it_lapses() -> TestResult {
+    let now = Utc::now();
+    let loader = Arc::new(InMemoryLicenseInputsLoader::new(trial_inputs(now)));
+    let provider = LicenseProvider::new(
+        Arc::clone(&loader) as Arc<dyn LicenseInputsLoader>,
+        TrustedLicenseKeyRing::empty(),
+    );
+    assert_eq!(
+        provider.get_snapshot(now).await.status,
+        LicenseStatus::Trial
+    );
+
+    // Past the snapshot's second but within the inputs' minute, the cached
+    // inputs are classified again without another load.
+    loader.set_result(Err("database down".to_string()));
+    let later = provider
+        .get_snapshot(now + ChronoDuration::seconds(2))
+        .await;
+    assert_eq!(later.status, LicenseStatus::Trial);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_marketplace_license_takes_over_when_it_ranks_higher() -> TestResult {
+    let now = Utc::now();
+    let loader = Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs::default()));
+    let provider = LicenseProvider::new(loader, TrustedLicenseKeyRing::empty());
+    assert!(
+        !provider
+            .can_configure_feature(EnterpriseFeature::Scim, now)
+            .await
+    );
+
+    provider.set_marketplace_snapshot(Some(snapshot(LicenseStatus::Valid, None)));
+    assert_eq!(
+        format!("{provider:?}"),
+        "LicenseProvider { has_marketplace_override: true }"
+    );
+    assert_eq!(
+        provider.get_snapshot(now).await.status,
+        LicenseStatus::Valid
+    );
+    assert!(
+        provider
+            .is_feature_active(EnterpriseFeature::Scim, now)
+            .await
+    );
+    assert!(
+        provider
+            .can_configure_feature(EnterpriseFeature::Scim, now)
+            .await
+    );
+    assert!(provider.is_white_label_allowed(false, now).await);
+
+    provider.set_marketplace_snapshot(None);
+    assert_eq!(
+        provider.get_snapshot(now).await.status,
+        LicenseStatus::Missing
+    );
+    Ok(())
+}
+
+#[test]
+fn seats_held_elsewhere_count_only_when_this_instance_is_known() {
+    let licensed = snapshot(LicenseStatus::Valid, Some(10));
+    let usage =
+        |instance_id: &str, user_count: Option<u64>, counted: Option<bool>| ReportedInstanceUsage {
+            instance_id: instance_id.to_string(),
+            user_count,
+            is_counted_towards_usage: counted,
+        };
+
+    // This instance's own report is known: the others hold the rest.
+    let known = evaluate_seat_limit(
+        false,
+        &licensed,
+        "here",
+        4,
+        Some(9),
+        &[usage("here", Some(3), None), usage("there", Some(6), None)],
+    );
+    assert_eq!(known.other_instance_seats, Some(6));
+    assert_eq!(known.seats_in_use, 10);
+    assert!(!known.has_seat_for_new_user);
+
+    // Not reported yet, or not counted towards usage: the larger of the two
+    // counts stands in, never their sum.
+    for instances in [
+        vec![usage("there", Some(6), None)],
+        vec![usage("here", Some(3), Some(false))],
+        vec![usage("here", None, Some(true))],
+    ] {
+        let unknown = evaluate_seat_limit(false, &licensed, "here", 4, Some(9), &instances);
+        assert_eq!(unknown.other_instance_seats, None);
+        assert_eq!(unknown.seats_in_use, 9);
+        assert!(unknown.has_seat_for_new_user);
+    }
+    let alone = evaluate_seat_limit(false, &licensed, "here", 4, None, &[]);
+    assert_eq!(alone.seats_in_use, 4);
+}
+
+/// A cache that is down.
+struct DownCache;
+
+#[async_trait]
+impl CacheBackend for DownCache {
+    async fn get(&self, _key: &str) -> Result<Option<String>, CacheError> {
+        Err(CacheError::Backend("down".to_string()))
+    }
+    async fn set(&self, _key: &str, _value: String, _ttl: Duration) -> Result<(), CacheError> {
+        Err(CacheError::Backend("down".to_string()))
+    }
+    async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+        Err(CacheError::Backend("down".to_string()))
+    }
+}
+
+#[tokio::test]
+async fn the_limiter_counts_each_address_and_fails_open() -> TestResult {
+    let ip: IpAddr = "203.0.113.9".parse()?;
+    let limiter = LicenseServerRateLimiter::new(Arc::new(LocalCacheBackend::new(64)), 900);
+    assert_eq!(
+        format!("{limiter:?}"),
+        "LicenseServerRateLimiter { window_secs: 900 }"
+    );
+    // One request per address, whichever key it names.
+    assert!(limiter.check("validate", Some("A"), 30, ip, 1, 0).await);
+    assert!(!limiter.check("validate", Some("B"), 30, ip, 1, 0).await);
+
+    // With the cache down every request is let through, as Node lets it.
+    let open = LicenseServerRateLimiter::new(Arc::new(DownCache), 900);
+    for _ in 0..3 {
+        assert!(open.check("validate", Some("A"), 1, ip, 1, 0).await);
+    }
+    Ok(())
+}
+
+#[test]
+fn license_api_state_debug_shows_no_secrets() {
+    let state = LicenseApiState {
+        is_billing_enabled: true,
+        provider: Arc::new(LicenseProvider::new(
+            Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs::default())),
+            TrustedLicenseKeyRing::empty(),
+        )),
+        signing_key: None,
+        rate_limiter: Arc::new(LicenseServerRateLimiter::new(
+            Arc::new(LocalCacheBackend::new(8)),
+            900,
+        )),
+        licenses: RwLock::new(HashMap::new()),
+        client_stored_key: RwLock::new(Some("KEY".to_string())),
+        client_stored_token: RwLock::new(None),
+    };
+    assert_eq!(
+        format!("{state:?}"),
+        "LicenseApiState { is_billing_enabled: true, has_signing_key: false }"
+    );
+}
