@@ -1975,8 +1975,7 @@ impl DocsLanguageSearchIndex {
                 if alts.is_empty() {
                     continue;
                 }
-                let mut best_for_word = 0.0_f64;
-                let mut best_term: Option<&str> = None;
+                let mut best: Option<(f64, &str)> = None;
                 for (term, mw) in alts {
                     let mut field_score = 0.0;
                     if page.title_tokens.contains(term) {
@@ -1995,17 +1994,14 @@ impl DocsLanguageSearchIndex {
                         field_score += PAGE_TEXT_W;
                     }
                     let total = field_score * mw;
-                    if total > best_for_word {
-                        best_for_word = total;
-                        best_term = Some(term.as_str());
+                    if total > best.map_or(0.0, |(score, _)| score) {
+                        best = Some((total, term.as_str()));
                     }
                 }
-                if best_for_word > 0.0 {
-                    page_score += best_for_word;
+                if let Some((score, term)) = best {
+                    page_score += score;
                     page_matched += 1;
-                    if let Some(t) = best_term {
-                        page_terms.push(t.to_string());
-                    }
+                    page_terms.push(term.to_string());
                 }
             }
             if page_score > 0.0 {
@@ -2036,8 +2032,7 @@ impl DocsLanguageSearchIndex {
                     if alts.is_empty() {
                         continue;
                     }
-                    let mut best_for_word = 0.0_f64;
-                    let mut best_term: Option<&str> = None;
+                    let mut best: Option<(f64, &str)> = None;
                     for (term, mw) in alts {
                         let mut field_score = 0.0;
                         if sec.heading_tokens.contains(term) {
@@ -2050,17 +2045,14 @@ impl DocsLanguageSearchIndex {
                             field_score += PAGE_TITLE_FOR_SECTION_W;
                         }
                         let total = field_score * mw;
-                        if total > best_for_word {
-                            best_for_word = total;
-                            best_term = Some(term.as_str());
+                        if total > best.map_or(0.0, |(score, _)| score) {
+                            best = Some((total, term.as_str()));
                         }
                     }
-                    if best_for_word > 0.0 {
-                        sec_score += best_for_word;
+                    if let Some((score, term)) = best {
+                        sec_score += score;
                         sec_matched += 1;
-                        if let Some(t) = best_term {
-                            sec_terms.push(t.to_string());
-                        }
+                        sec_terms.push(term.to_string());
                     }
                 }
                 if sec_score > 0.0 {
@@ -2797,10 +2789,12 @@ fn with_query(target: &str, uri: &Uri) -> String {
 }
 
 fn redirect_response(status: StatusCode, location: &str, extra_noindex: bool) -> Response {
-    let mut headers = HeaderMap::new();
-    if let Ok(val) = HeaderValue::from_str(location) {
-        headers.insert(header::LOCATION, val);
-    }
+    // The addresses are the request's own path and query or names of the nav: a Location
+    // that is no header value is left out.
+    let mut headers: HeaderMap = HeaderValue::from_str(location)
+        .into_iter()
+        .map(|value| (header::LOCATION, value))
+        .collect();
     if extra_noindex {
         headers.insert(
             HeaderName::from_static("x-robots-tag"),
@@ -2812,12 +2806,15 @@ fn redirect_response(status: StatusCode, location: &str, extra_noindex: bool) ->
 
 async fn docs_root_redirect(headers: HeaderMap) -> Response {
     let lang = pick_docs_language(None, accept_language_of(&headers).as_deref());
-    let mut resp_headers = HeaderMap::new();
-    resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Language"));
-    if let Ok(loc) = HeaderValue::from_str(&format!("/docs/{lang}/introduction/getting-started")) {
-        resp_headers.insert(header::LOCATION, loc);
-    }
-    (StatusCode::FOUND, resp_headers).into_response()
+    let mut response = redirect_response(
+        StatusCode::FOUND,
+        &format!("/docs/{lang}/introduction/getting-started"),
+        false,
+    );
+    response
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("Accept-Language"));
+    response
 }
 
 async fn docs_sitemap(State(engine): State<Arc<DocsEngine>>) -> Response {
@@ -3010,10 +3007,23 @@ fn json_response(
     cache_control: Option<&'static str>,
     value: &impl Serialize,
 ) -> Response {
+    json_text_response(
+        status,
+        cache_control,
+        serde_json::to_string(value).unwrap_or_default(),
+    )
+}
+
+/// [`json_response`] for a body already written: one copy for every answer.
+fn json_text_response(
+    status: StatusCode,
+    cache_control: Option<&'static str>,
+    body: String,
+) -> Response {
     let mut response = (
         status,
         [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-        serde_json::to_string(value).unwrap_or_default(),
+        body,
     )
         .into_response();
     if let Some(cache) = cache_control {
