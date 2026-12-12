@@ -15,6 +15,9 @@ use ou_db_pg::{
     DbError, InteractionProps, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission, UserType,
 };
+use ou_domain_incidents::escalation::{
+    ExecutionLogRecord, OnCallDutyPolicyStatus, TriggeredRecordKind,
+};
 use ou_domain_incidents::schedule_math::UserOverrideRecord;
 use ou_domain_incidents::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
@@ -666,7 +669,7 @@ async fn a_transcript_is_read_from_the_provider_once_it_has_one() -> TestResult 
 #[tokio::test]
 async fn the_recording_dispatcher_can_fail_pages_and_reminders_per_person() -> TestResult {
     let dispatcher = RecordingNotificationDispatcher::default();
-    dispatcher.set_user_undeliverable(USER_A.to_uppercase(), true);
+    dispatcher.set_user_undeliverable(USER_A.to_uppercase().as_str(), true);
     assert!(
         !dispatcher
             .dispatch_page(PROJ, "log-1", USER_A, "Paged")
@@ -679,7 +682,7 @@ async fn the_recording_dispatcher_can_fail_pages_and_reminders_per_person() -> T
             .await?
     );
 
-    dispatcher.set_reminder_failure(USER_B.to_uppercase(), true);
+    dispatcher.set_reminder_failure(USER_B.to_uppercase().as_str(), true);
     assert_eq!(
         dispatcher.dispatch_setup_reminder(PROJ, USER_B).await,
         Err(DomainError::ServiceUnavailable(
@@ -792,6 +795,29 @@ async fn timeline_rows_are_read_by_start_then_end_with_open_rows_last_then_id() 
             "0000000a-0000-4000-8000-00000000000c",
             "0000000a-0000-4000-8000-00000000000d",
             "0000000a-0000-4000-8000-00000000000e",
+        ]
+    );
+    // Two open rows that start together are told apart by id.
+    let other = "d2222222-2222-4222-8222-222222222222";
+    for id in [
+        "0000000b-0000-4000-8000-000000000002",
+        "0000000b-0000-4000-8000-000000000001",
+    ] {
+        let mut open = row(id, t0, None);
+        open.record_id = other.to_string();
+        store.save_timeline_row(open).await?;
+    }
+    let ids: Vec<String> = store
+        .list_timeline_rows(Kind::Incident, other)
+        .await?
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "0000000b-0000-4000-8000-000000000001",
+            "0000000b-0000-4000-8000-000000000002",
         ]
     );
     // Deleting a row of a record with no timeline deletes nothing.
@@ -1049,6 +1075,81 @@ async fn policies_and_schedules_are_listed_by_name_then_id() -> TestResult {
             "On-call schedule not found.".to_string()
         ))
     );
+    Ok(())
+}
+
+fn execution_log(id: &str, created_at: chrono::DateTime<Utc>) -> ExecutionLogRecord {
+    ExecutionLogRecord {
+        id: id.to_uppercase(),
+        project_id: PROJ.to_uppercase(),
+        on_call_duty_policy_id: "e0000001-0000-4000-8000-000000000001".to_string(),
+        record_kind: TriggeredRecordKind::Incident,
+        record_id: "d1111111-1111-4111-8111-111111111111".to_string(),
+        trigger_title: "Checkout down".to_string(),
+        status: OnCallDutyPolicyStatus::Executing,
+        status_message: String::new(),
+        last_executed_escalation_rule_order: 1,
+        last_executed_escalation_rule_id: None,
+        last_escalation_rule_executed_at: None,
+        executed_policy_repeats: 0,
+        user_notification_event_count: 0,
+        wait_until: None,
+        acknowledged_by_user_id: None,
+        acknowledged_at: None,
+        created_at,
+        passed_on_user_ids: Vec::new(),
+        is_test_page: false,
+    }
+}
+
+#[tokio::test]
+async fn an_escalation_step_is_claimed_once_and_given_back_only_by_its_claim() -> TestResult {
+    let (_, _, oncall, ..) = in_memory();
+    let t0 = at(2026, 5, 1, 0, 0)?;
+    let (a, b, c) = (
+        "e2000002-0000-4000-8000-000000000002",
+        "e2000001-0000-4000-8000-000000000001",
+        "e2000003-0000-4000-8000-000000000003",
+    );
+    oncall.upsert_execution_log(execution_log(a, t0)).await?;
+    oncall.upsert_execution_log(execution_log(b, t0)).await?;
+    oncall
+        .upsert_execution_log(execution_log(c, t0 + Duration::hours(1)))
+        .await?;
+    // Newest first, then by id; stored lower-cased.
+    let ids: Vec<String> = oncall
+        .list_execution_logs(PROJ)
+        .await?
+        .into_iter()
+        .map(|l| l.id)
+        .collect();
+    assert_eq!(ids, vec![c.to_string(), b.to_string(), a.to_string()]);
+
+    let missing = "e2000009-0000-4000-8000-000000000009";
+    let (t1, t2) = (t0 + Duration::minutes(5), t0 + Duration::minutes(6));
+    assert!(!oncall.claim_escalation_advance(missing, None, t1).await?);
+    assert!(
+        oncall
+            .claim_escalation_advance(&a.to_uppercase(), None, t1)
+            .await?
+    );
+    // A second claim from the same step finds it taken.
+    assert!(!oncall.claim_escalation_advance(a, None, t2).await?);
+    // Given back only by the claim that took it.
+    assert!(
+        !oncall
+            .give_back_escalation_advance(missing, t1, None)
+            .await?
+    );
+    assert!(!oncall.give_back_escalation_advance(a, t2, None).await?);
+    assert!(oncall.give_back_escalation_advance(a, t1, None).await?);
+    let log = oncall.get_execution_log(a).await?.ok_or("log")?;
+    assert_eq!(log.last_escalation_rule_executed_at, None);
+    // A run that is over is never claimed.
+    let mut done = execution_log(b, t0);
+    done.status = OnCallDutyPolicyStatus::ExecutionCompleted;
+    oncall.upsert_execution_log(done).await?;
+    assert!(!oncall.claim_escalation_advance(b, None, t1).await?);
     Ok(())
 }
 
