@@ -241,6 +241,8 @@ async fn seed_private_user(
         require_sign_in: true,
         allow_password_sign_in: true,
         public_url: "https://private.example.com".to_string(),
+        name: "Private Page".to_string(),
+        allow_magic_link_sign_in: true,
     });
     let salt = PasswordHash::generate_salt();
     app.store
@@ -252,7 +254,9 @@ async fn seed_private_user(
             password_hash: PasswordHash::hash(password, &salt, SECRET)?,
             password_salt: Some(salt),
             reset_password_token: None,
+            reset_password_expires_at: None,
             magic_link_token: None,
+            magic_link_expires_at: None,
         })
         .await?;
     Ok(())
@@ -281,13 +285,11 @@ async fn a_status_page_reads_what_its_sign_in_pages_send() -> TestResult {
     let forgot = json!({ "data": { "statusPageId": page, "email": ADA }, "miscDataProps": {} });
     let (status, _, answer) = app.post("/status-page/forgot-password", forgot).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    let kept = app
-        .store
-        .find_private_user_by_email(kind, STATUS_PAGE, ADA)
-        .await?;
-    let token = kept
-        .and_then(|u| u.reset_password_token)
-        .ok_or("no token")?;
+    let sent = app.outbox().await?;
+    let link = sent.last().and_then(|mail| mail.link.as_deref());
+    let token = link
+        .and_then(|link| link.strip_prefix("https://private.example.com/reset-password/"))
+        .ok_or("no reset link")?;
 
     // Its reset page, as Node writes it.
     let new_password = format!("{password}-2");
@@ -308,11 +310,9 @@ async fn a_status_page_reads_what_its_sign_in_pages_send() -> TestResult {
         json!({ "data": { "statusPageId": page, "email": { "_type": "Email", "value": ADA } } });
     let (status, _, answer) = app.post("/status-page/send-magic-link", magic).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    let kept = app
-        .store
-        .find_private_user_by_email(kind, STATUS_PAGE, ADA)
-        .await?;
-    assert!(kept.and_then(|u| u.magic_link_token).is_some());
+    let sent = app.outbox().await?;
+    let link = sent.last().and_then(|mail| mail.link.as_deref());
+    assert!(link.is_some_and(|link| link.contains("/magic-link-login/")));
     Ok(())
 }
 

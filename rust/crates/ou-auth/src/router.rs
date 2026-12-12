@@ -14,7 +14,9 @@ use crate::account_links::{
     EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE, INCOMPLETE_RESET_LINK_MESSAGE,
     INCOMPLETE_VERIFICATION_LINK_MESSAGE, MAGIC_LINK_EXPIRY_MINUTES, MAGIC_LINK_INVALID_MESSAGE,
     REGISTRATION_LINK_EXPIRY_DAYS, RESET_LINK_EXPIRED_MESSAGE, RESET_LINK_INVALID_MESSAGE,
-    RESET_PASSWORD_LINK_EXPIRY_DAYS, SET_PASSWORD_LINK_EXPIRY_DAYS, UNVERIFIED_SIGN_IN_MESSAGE,
+    RESET_PASSWORD_LINK_EXPIRY_DAYS, SET_PASSWORD_LINK_EXPIRY_DAYS,
+    STATUS_PAGE_MAGIC_LINK_NOT_AVAILABLE_MESSAGE, STATUS_PAGE_MAGIC_LINK_SSO_REQUIRED_MESSAGE,
+    STATUS_PAGE_MAGIC_LINK_TURNED_OFF_MESSAGE, UNVERIFIED_SIGN_IN_MESSAGE,
     VERIFICATION_EMAIL_RESEND_INVALID_MESSAGE, VERIFICATION_LINK_EXPIRED_MESSAGE,
     VERIFICATION_LINK_INVALID_MESSAGE, VERIFY_EMAIL_LINK_EXPIRY_DAYS,
 };
@@ -76,16 +78,16 @@ use crate::saml::{
 };
 use crate::{AuthConfig, AuthError};
 use axum::extract::rejection::FormRejection;
-use axum::extract::{Path, Query, RawQuery, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use axum::middleware::from_fn_with_state;
+use axum::extract::{Path, Query, RawQuery, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post, MethodRouter};
 use axum::{Form, Json, Router};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_security::IdentityRateLimitBucket;
+use ou_security::{IdentityRateLimitBucket, SameOriginRequest};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -183,6 +185,93 @@ pub fn build_identity_router(state: Arc<IdentityAppState>) -> Router {
 }
 
 type IdentityRoute = MethodRouter<Arc<IdentityAppState>>;
+
+/// What every dashboard and form sign-in route refuses before anything else.
+#[derive(Debug, Clone, Copy)]
+struct SignInGuard {
+    /// The refusal of a request another site's page had a browser send.
+    foreign_page_message: &'static str,
+    /// Whether the route takes a body, and so takes only JSON.
+    takes_body: bool,
+}
+
+impl SignInGuard {
+    /// A dashboard's sign-in route.
+    const fn dashboard(takes_body: bool) -> Self {
+        let foreign_page_message = "This dashboard can only be signed in to from its own page.";
+        Self {
+            foreign_page_message,
+            takes_body,
+        }
+    }
+
+    /// A form's sign-in route.
+    const fn form(takes_body: bool) -> Self {
+        let foreign_page_message = "This form can only be signed in to from its own page.";
+        Self {
+            foreign_page_message,
+            takes_body,
+        }
+    }
+}
+
+/// `route`, refusing first a request a browser sent from a page that is not
+/// the host's own (Node's `refuseForeignPageRequests`: the page is served on
+/// the host the request goes to), and then, for a route that takes a body,
+/// one that is not JSON (`requireJsonBody`): the one kind no page of another
+/// site can have a browser send without a preflight.
+fn guarded(route: IdentityRoute, guard: SignInGuard) -> IdentityRoute {
+    route.route_layer(from_fn_with_state(guard, refuse_what_the_page_did_not_send))
+}
+
+async fn refuse_what_the_page_did_not_send(
+    State(guard): State<SignInGuard>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let headers = request.headers();
+    let host = request_hostname(headers, request.uri());
+    if SameOriginRequest::is_foreign_page_request_to_host(headers, host.as_deref()) {
+        let refusal = AuthError::Forbidden(guard.foreign_page_message.to_string());
+        return never_cached(refusal.into_response());
+    }
+    if guard.takes_body && !SameOriginRequest::is_json_content_type(headers) {
+        let refusal = AuthError::BadData("The request must be a JSON object.".to_string());
+        return never_cached(refusal.into_response());
+    }
+    next.run(request).await
+}
+
+/// The host a request was sent to, as Node's `getRequestHost` reads it: the
+/// `Host` header's hostname, lower-cased and without a trailing dot, or
+/// `None` when it names no host. An HTTP/2 request names it in its
+/// `:authority` instead.
+fn request_hostname(headers: &HeaderMap, uri: &Uri) -> Option<String> {
+    let authority = match headers.get(http::header::HOST) {
+        Some(host) => host.to_str().ok()?.trim().to_string(),
+        None => uri.authority()?.to_string(),
+    };
+    let is_refused = |c: char| c.is_whitespace() || "@,/?#".contains(c);
+    if authority.is_empty() || authority.contains(is_refused) {
+        return None;
+    }
+    let url = url::Url::parse(&format!("http://{authority}")).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    Some(host.strip_suffix('.').unwrap_or(&host).to_string()).filter(|host| !host.is_empty())
+}
+
+/// `response`, with the headers that keep it out of every cache
+/// (`Response.setNoCacheHeaders`).
+fn never_cached(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(
+        http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    headers.insert(http::header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(http::header::EXPIRES, HeaderValue::from_static("0"));
+    response
+}
 
 /// `route`, counting each attempt against `bucket` before anything else
 /// (Node's `IdentityRateLimit.getMiddleware(bucket)`, the route's first
@@ -465,24 +554,29 @@ fn status_page_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppStat
 
 fn dashboard_private_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppState>> {
     let bucket = IdentityRateLimitBucket::DashboardPrivateUserLogin;
+    let (body, no_body) = (SignInGuard::dashboard(true), SignInGuard::dashboard(false));
+    let login = limited(post(handle_dash_login), limits, bucket);
     Router::new()
+        .route("/login/{dashboardId}", guarded(login, body))
         .route(
-            "/login/{dashboardId}",
-            limited(post(handle_dash_login), limits, bucket),
+            "/logout/{dashboardId}",
+            guarded(post(handle_dash_logout), no_body),
         )
-        .route("/logout/{dashboardId}", post(handle_dash_logout))
-        .route("/refresh-token/{dashboardId}", post(handle_dash_refresh))
+        .route(
+            "/refresh-token/{dashboardId}",
+            guarded(post(handle_dash_refresh), no_body),
+        )
         .route(
             "/forgot-password/{dashboardId}",
-            post(handle_dash_forgot_password),
+            guarded(post(handle_dash_forgot_password), body),
         )
         .route(
             "/reset-password/{dashboardId}",
-            post(handle_dash_reset_password),
+            guarded(post(handle_dash_reset_password), body),
         )
         .route(
             "/exchange-login-code/{dashboardId}",
-            post(handle_dash_exchange_code),
+            guarded(post(handle_dash_exchange_code), body),
         )
         .route(
             "/sign-in-methods/{dashboardId}",
@@ -492,21 +586,29 @@ fn dashboard_private_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityA
 
 fn form_private_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppState>> {
     let bucket = IdentityRateLimitBucket::FormPrivateUserLogin;
+    let (body, no_body) = (SignInGuard::form(true), SignInGuard::form(false));
+    let login = limited(post(handle_form_login), limits, bucket);
     Router::new()
+        .route("/login/{formId}", guarded(login, body))
         .route(
-            "/login/{formId}",
-            limited(post(handle_form_login), limits, bucket),
+            "/logout/{formId}",
+            guarded(post(handle_form_logout), no_body),
         )
-        .route("/logout/{formId}", post(handle_form_logout))
-        .route("/refresh-token/{formId}", post(handle_form_refresh))
+        .route(
+            "/refresh-token/{formId}",
+            guarded(post(handle_form_refresh), no_body),
+        )
         .route(
             "/forgot-password/{formId}",
-            post(handle_form_forgot_password),
+            guarded(post(handle_form_forgot_password), body),
         )
-        .route("/reset-password/{formId}", post(handle_form_reset_password))
+        .route(
+            "/reset-password/{formId}",
+            guarded(post(handle_form_reset_password), body),
+        )
         .route(
             "/exchange-login-code/{formId}",
-            post(handle_form_exchange_code),
+            guarded(post(handle_form_exchange_code), body),
         )
         .route(
             "/sign-in-methods/{formId}",
@@ -1329,15 +1431,7 @@ async fn handle_invitation_sso_sign_in(
     let text = |name: &str| field_str(&body, name).unwrap_or_default();
     invitation_sso_sign_in::confirm(&state, text("token"), text("signature"), text("projectId"))
         .await;
-    let mut response = empty_success();
-    let headers = response.headers_mut();
-    headers.insert(
-        http::header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
-    );
-    headers.insert(http::header::PRAGMA, HeaderValue::from_static("no-cache"));
-    headers.insert(http::header::EXPIRES, HeaderValue::from_static("0"));
-    response
+    never_cached(empty_success())
 }
 
 /// Node's `/forgot-password`: an account with a password is emailed a link
@@ -4283,7 +4377,9 @@ async fn issue_private_sso_login_code_redirect(
                     password_hash: String::new(),
                     password_salt: None,
                     reset_password_token: None,
+                    reset_password_expires_at: None,
                     magic_link_token: None,
+                    magic_link_expires_at: None,
                 })
                 .await?
         }
@@ -4331,12 +4427,12 @@ fn status_page_id(data: &Value) -> Result<&str, AuthError> {
     )
 }
 
-async fn private_login_common(
+/// `kind`'s `resource_id`, when its visitors sign in with a password.
+async fn password_resource(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     resource_id: &str,
-    data: &Value,
-) -> Result<Response, AuthError> {
+) -> Result<PrivateResourceConfig, AuthError> {
     let res = state
         .store
         .find_private_resource(kind, resource_id)
@@ -4352,6 +4448,16 @@ async fn private_login_common(
             "This resource signs its visitors in with single sign-on only.".to_string(),
         ));
     }
+    Ok(res)
+}
+
+async fn private_login_common(
+    state: &IdentityAppState,
+    kind: PrivateResourceKind,
+    resource_id: &str,
+    data: &Value,
+) -> Result<Response, AuthError> {
+    password_resource(state, kind, resource_id).await?;
     let email = CredentialGuard::assert_present(
         private_field(kind, data, "email", TextType::Email),
         "Email",
@@ -4625,6 +4731,10 @@ async fn private_logout_common(
     Ok((StatusCode::OK, Json(json!({ "loggedOut": true }))).into_response())
 }
 
+/// A reset link for the private user of `kind`'s `resource_id` at the
+/// address `data` names, if there is one (the forgot-password routes): its
+/// token goes into the email alone, and is kept only as Node keeps it - its
+/// hash, working for a day. Every address is answered alike.
 async fn private_forgot_password_common(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
@@ -4636,26 +4746,64 @@ async fn private_forgot_password_common(
         "Email",
         None,
     )?;
-    if let Some(mut user) = state
+    let resource = password_resource(state, kind, resource_id).await?;
+    let user = state
         .store
         .find_private_user_by_email(kind, resource_id, email)
-        .await?
-    {
-        user.reset_password_token = Some(generate_opaque_token());
-        let _ = state.store.upsert_private_user(user).await?;
+        .await?;
+    if let Some(mut user) = user {
+        let token = Uuid::new_v4().to_string();
+        let lifetime = ChronoDuration::days(RESET_PASSWORD_LINK_EXPIRY_DAYS);
+        user.reset_password_token = Some(hash_link_token(&token, &state.config.encryption_secret));
+        user.reset_password_expires_at = Some(Utc::now() + lifetime);
+        let user = state.store.upsert_private_user(user).await?;
+        let base = resource.public_url.trim_end_matches('/');
+        let (mail_kind, link) = match kind {
+            PrivateResourceKind::StatusPage => (
+                AccountMailKind::StatusPageForgotPassword,
+                format!("{base}/reset-password/{token}"),
+            ),
+            PrivateResourceKind::Dashboard => (
+                AccountMailKind::PrivateUserForgotPassword,
+                format!("{base}/reset-password/{token}"),
+            ),
+            PrivateResourceKind::Form => {
+                let separator = if resource.public_url.contains('?') {
+                    '&'
+                } else {
+                    '?'
+                };
+                let url = &resource.public_url;
+                let token = encode_uri_component(&token);
+                let link = format!("{url}{separator}resetPasswordToken={token}");
+                (AccountMailKind::PrivateUserForgotPassword, link)
+            }
+        };
+        state
+            .mailer
+            .send(AccountMail {
+                kind: mail_kind,
+                to: user.email,
+                subject: format!("Password Reset Request for {}", resource.name),
+                link: Some(link),
+            })
+            .await;
     }
     Ok(empty_success())
 }
 
+/// A new password from a reset link of `kind`'s `resource_id`, while the
+/// link works: it works once (`findByResetPasswordToken`).
 async fn private_reset_password_common(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
+    resource_id: &str,
     data: &Value,
 ) -> Result<Response, AuthError> {
     let token = CredentialGuard::assert_present(
-        field_str(data, "resetPasswordToken").or_else(|| field_str(data, "token")),
-        "Reset Password Token",
-        None,
+        field_str(data, "resetPasswordToken"),
+        "Reset password token",
+        Some(INCOMPLETE_RESET_LINK_MESSAGE),
     )?;
     let password = present_password(private_field(
         kind,
@@ -4663,17 +4811,24 @@ async fn private_reset_password_common(
         "password",
         TextType::HashedString,
     ))?;
+    password_resource(state, kind, resource_id).await?;
+    let token_hash = hash_link_token(token, &state.config.encryption_secret);
     let mut user = state
         .store
-        .find_private_user_by_reset_token(kind, token)
+        .find_private_user_by_reset_token(kind, resource_id, &token_hash)
         .await?
-        .ok_or_else(|| AuthError::BadData("Invalid reset password token.".to_string()))?;
+        .ok_or_else(|| AuthError::BadData(RESET_LINK_INVALID_MESSAGE.to_string()))?;
+    let expires_at = user.reset_password_expires_at;
+    if expires_at.is_none_or(|at| has_expired(at, Utc::now())) {
+        return Err(AuthError::BadData(RESET_LINK_EXPIRED_MESSAGE.to_string()));
+    }
     let salt = PasswordHash::generate_salt();
     user.password_hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
     user.password_salt = Some(salt);
     user.reset_password_token = None;
+    user.reset_password_expires_at = None;
     let _ = state.store.upsert_private_user(user).await?;
-    Ok((StatusCode::OK, Json(json!({ "status": "ok" }))).into_response())
+    Ok(empty_success())
 }
 
 async fn private_exchange_code_common(
@@ -4772,10 +4927,38 @@ async fn handle_sp_reset_password(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    private_reset_password_common(&state, PrivateResourceKind::StatusPage, payload_data(&body))
-        .await
+    let data = payload_data(&body);
+    let sp_id = status_page_id(data)?;
+    private_reset_password_common(&state, PrivateResourceKind::StatusPage, sp_id, data).await
 }
 
+/// The status page `sp_id`, when it offers sign-in links
+/// (`getMagicLinkRefusalFor`).
+async fn magic_link_status_page(
+    state: &IdentityAppState,
+    sp_id: &str,
+) -> Result<PrivateResourceConfig, AuthError> {
+    let refused = |message: &str| AuthError::BadData(message.to_string());
+    let page = state
+        .store
+        .find_private_resource(PrivateResourceKind::StatusPage, sp_id)
+        .await?
+        .ok_or_else(|| refused("Status Page not found"))?;
+    if !page.require_sign_in {
+        return Err(refused(STATUS_PAGE_MAGIC_LINK_NOT_AVAILABLE_MESSAGE));
+    }
+    if !page.allow_password_sign_in {
+        return Err(refused(STATUS_PAGE_MAGIC_LINK_SSO_REQUIRED_MESSAGE));
+    }
+    if !page.allow_magic_link_sign_in {
+        return Err(refused(STATUS_PAGE_MAGIC_LINK_TURNED_OFF_MESSAGE));
+    }
+    Ok(page)
+}
+
+/// A sign-in link for the status page's private user at the address `data`
+/// names, if there is one: its token goes into the email alone, and is kept
+/// only as its hash, working for fifteen minutes. Only the newest works.
 async fn handle_sp_send_magic_link(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
@@ -4783,32 +4966,56 @@ async fn handle_sp_send_magic_link(
     let data = payload_data(&body);
     let sp_id = status_page_id(data)?;
     let email = request_fields::email(data, "email")?;
-    if let Some(mut user) = state
+    let page = magic_link_status_page(&state, sp_id).await?;
+    let user = state
         .store
         .find_private_user_by_email(PrivateResourceKind::StatusPage, sp_id, email)
-        .await?
-    {
-        user.magic_link_token = Some(generate_opaque_token());
-        let _ = state.store.upsert_private_user(user).await?;
+        .await?;
+    if let Some(mut user) = user {
+        let token = Uuid::new_v4().to_string();
+        let lifetime = ChronoDuration::minutes(MAGIC_LINK_EXPIRY_MINUTES);
+        user.magic_link_token = Some(hash_link_token(&token, &state.config.encryption_secret));
+        user.magic_link_expires_at = Some(Utc::now() + lifetime);
+        let user = state.store.upsert_private_user(user).await?;
+        let base = page.public_url.trim_end_matches('/');
+        state
+            .mailer
+            .send(AccountMail {
+                kind: AccountMailKind::StatusPageMagicLink,
+                to: user.email,
+                subject: format!("Sign in to {}", page.name),
+                link: Some(format!("{base}/magic-link-login/{token}")),
+            })
+            .await;
     }
     Ok(empty_success())
 }
 
+/// Signs in the status page's private user whose live sign-in link `token`
+/// is, spending it (`consumeMagicLinkToken`).
 async fn handle_sp_login_magic_link(
     State(state): State<Arc<IdentityAppState>>,
     Path(sp_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    let data = payload_data(&body);
-    let tok = CredentialGuard::assert_present(field_str(data, "token"), "Token", None)?;
-    let mut user = state
+    if !is_hyphenated_uuid(&sp_id) {
+        return Err(AuthError::BadData(
+            "A valid Status Page ID is required.".to_string(),
+        ));
+    }
+    let invalid = || AuthError::BadData(MAGIC_LINK_INVALID_MESSAGE.to_string());
+    let token = field_str(payload_data(&body), "token")
+        .filter(|token| is_hyphenated_uuid(token))
+        .ok_or_else(invalid)?;
+    magic_link_status_page(&state, &sp_id).await?;
+    let token_hash = hash_link_token(token, &state.config.encryption_secret);
+    let kind = PrivateResourceKind::StatusPage;
+    let user = state
         .store
-        .find_private_user_by_magic_link(PrivateResourceKind::StatusPage, &sp_id, tok)
+        .consume_private_user_magic_link(kind, &sp_id, &token_hash, Utc::now())
         .await?
-        .ok_or_else(|| AuthError::BadData("Invalid magic link token.".to_string()))?;
-    user.magic_link_token = None;
-    user = state.store.upsert_private_user(user).await?;
-    issue_private_session_response(&state, PrivateResourceKind::StatusPage, &sp_id, &user).await
+        .ok_or_else(invalid)?;
+    issue_private_session_response(&state, kind, &sp_id, &user).await
 }
 
 async fn handle_sp_exchange_code(
@@ -4880,10 +5087,11 @@ async fn handle_dash_forgot_password(
 
 async fn handle_dash_reset_password(
     State(state): State<Arc<IdentityAppState>>,
-    Path(_dash_id): Path<String>,
+    Path(dash_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    private_reset_password_common(&state, PrivateResourceKind::Dashboard, payload_data(&body)).await
+    let data = payload_data(&body);
+    private_reset_password_common(&state, PrivateResourceKind::Dashboard, &dash_id, data).await
 }
 
 async fn handle_dash_exchange_code(
@@ -4962,10 +5170,11 @@ async fn handle_form_forgot_password(
 
 async fn handle_form_reset_password(
     State(state): State<Arc<IdentityAppState>>,
-    Path(_form_id): Path<String>,
+    Path(form_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    private_reset_password_common(&state, PrivateResourceKind::Form, payload_data(&body)).await
+    let data = payload_data(&body);
+    private_reset_password_common(&state, PrivateResourceKind::Form, &form_id, data).await
 }
 
 async fn handle_form_exchange_code(

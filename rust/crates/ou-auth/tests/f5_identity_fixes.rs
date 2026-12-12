@@ -12,7 +12,7 @@ use ou_auth::invitation_sso_sign_in::{
 };
 use ou_auth::router::{
     EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InvitationRecord,
-    OidcProviderConfig, PrivateResourceKind,
+    OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind,
 };
 use ou_auth::{AuthConfig, HttpProtocol};
 use serde_json::json;
@@ -49,6 +49,15 @@ async fn reset_sign_in_link_and_verification_tokens_reach_only_the_inbox() -> Te
     assert!(victim.magic_link_token.is_some());
 
     let sp_id = "5e0d4c2a-7a51-4d77-9d8e-2f8f9a3b1c01";
+    app.store.seed_private_resource(PrivateResourceConfig {
+        kind: PrivateResourceKind::StatusPage,
+        resource_id: sp_id.to_string(),
+        require_sign_in: true,
+        allow_password_sign_in: true,
+        public_url: "https://status.example.com".to_string(),
+        name: "Status".to_string(),
+        allow_magic_link_sign_in: true,
+    });
     app.store
         .upsert_private_user(private_user(
             PrivateResourceKind::StatusPage,

@@ -61,6 +61,8 @@ async fn an_assertion_from_another_issuer_is_refused_in_every_scope() -> TestRes
             require_sign_in: true,
             allow_password_sign_in: false,
             public_url: format!("https://{path}.example.com/"),
+            name: "Private Page".to_string(),
+            allow_magic_link_sign_in: true,
         });
         let mut private_provider = saml_provider(&provider, &idp, &[]);
         private_provider.owner_id = Some(resource.clone());

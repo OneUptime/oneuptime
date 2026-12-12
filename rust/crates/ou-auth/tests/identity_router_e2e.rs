@@ -66,6 +66,25 @@ fn emailed_token(
     Ok(link.rsplit('/').next().unwrap_or_default().to_string())
 }
 
+/// The token of the newest reset link emailed for a private user: the last
+/// part of a status page's or a dashboard's link, a form's in its query.
+fn emailed_private_reset_token(
+    mailer: &InMemoryAccountMailer,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let link = mailer
+        .sent()
+        .into_iter()
+        .rev()
+        .find(|mail| mail.subject.starts_with("Password Reset Request for "))
+        .and_then(|mail| mail.link)
+        .ok_or("no reset email")?;
+    let token = match link.split_once("resetPasswordToken=") {
+        Some((_, token)) => token,
+        None => link.rsplit('/').next().unwrap_or_default(),
+    };
+    Ok(token.to_string())
+}
+
 // ============================================================================
 // Test Harness Helpers
 // ============================================================================
@@ -1051,6 +1070,8 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
             require_sign_in: true,
             allow_password_sign_in: true,
             public_url: pub_url.to_string(),
+            name: "Private Page".to_string(),
+            allow_magic_link_sign_in: true,
         });
         app.store.seed_saml_provider(SamlProviderConfig {
             id: sso_id.clone(),
@@ -1505,6 +1526,8 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             require_sign_in: true,
             allow_password_sign_in: true,
             public_url: url.to_string(),
+            name: "Private Page".to_string(),
+            allow_magic_link_sign_in: true,
         });
     }
 
@@ -1727,7 +1750,9 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
                 password_hash: pw_hash.clone(),
                 password_salt: Some(salt.clone()),
                 reset_password_token: None,
+                reset_password_expires_at: None,
                 magic_link_token: None,
+                magic_link_expires_at: None,
             })
             .await?;
     }
@@ -1768,20 +1793,11 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(sp_fp, json!({}));
-    let sp_reset_tok = app
-        .store
-        .find_private_user_by_email(
-            PrivateResourceKind::StatusPage,
-            &sp_id,
-            "priv-sp@example.com",
-        )
-        .await?
-        .and_then(|u| u.reset_password_token)
-        .ok_or("sp reset tok")?;
+    let sp_reset_tok = emailed_private_reset_token(&app.mailer)?;
     let (st, _, _) = app
         .post_json(
             "/status-page/reset-password",
-            json!({"resetPasswordToken": sp_reset_tok, "password": "NewPrivate2!"}),
+            json!({"statusPageId": sp_id, "resetPasswordToken": sp_reset_tok, "password": "NewPrivate2!"}),
             &[],
         )
         .await?;
@@ -1795,16 +1811,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(sp_ml, json!({}));
-    let sp_ml_tok = app
-        .store
-        .find_private_user_by_email(
-            PrivateResourceKind::StatusPage,
-            &sp_id,
-            "priv-sp@example.com",
-        )
-        .await?
-        .and_then(|u| u.magic_link_token)
-        .ok_or("sp magic link tok")?;
+    let sp_ml_tok = emailed_token(&app.mailer, "/magic-link-login/")?;
     let (st, _, _) = app
         .post_json(
             &format!("/status-page/login-with-magic-link/{sp_id}"),
@@ -1874,12 +1881,10 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             .await?;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(fp, json!({}));
-        let reset_tok = app
-            .store
-            .find_private_user_by_email(kind, res_id, email)
-            .await?
-            .and_then(|u| u.reset_password_token)
-            .ok_or("private reset tok")?;
+        let reset_tok = emailed_private_reset_token(&app.mailer)?;
+        let kept = app.store.find_private_user_by_email(kind, res_id, email);
+        let kept = kept.await?.and_then(|u| u.reset_password_token);
+        assert!(kept.is_some_and(|kept| kept != reset_tok));
         let (st, _, _) = app
             .post_json(
                 &format!("{prefix}/reset-password/{res_id}"),
@@ -2139,6 +2144,8 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         require_sign_in: false,
         allow_password_sign_in: true,
         public_url: "https://d.example.com".to_string(),
+        name: "Private Page".to_string(),
+        allow_magic_link_sign_in: true,
     });
     app.store.seed_private_resource(PrivateResourceConfig {
         kind: PrivateResourceKind::Dashboard,
@@ -2146,6 +2153,8 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         require_sign_in: true,
         allow_password_sign_in: false,
         public_url: "https://d.example.com".to_string(),
+        name: "Private Page".to_string(),
+        allow_magic_link_sign_in: true,
     });
     let (st, _, _) = app
         .post_json(
@@ -3568,6 +3577,8 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         require_sign_in: true,
         allow_password_sign_in: true,
         public_url: "https://sp-priv.example.com".into(),
+        name: "Private Page".to_string(),
+        allow_magic_link_sign_in: true,
     });
     let p_salt = PasswordHash::generate_salt();
     let p_hash = PasswordHash::hash("Secret1!", &p_salt, &app.secret)?;
@@ -3580,7 +3591,9 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             password_hash: p_hash,
             password_salt: Some(p_salt),
             reset_password_token: None,
+            reset_password_expires_at: None,
             magic_link_token: None,
+            magic_link_expires_at: None,
         })
         .await?;
     // Unknown user & wrong password

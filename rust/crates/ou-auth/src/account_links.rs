@@ -29,6 +29,20 @@ pub const RESET_LINK_EXPIRED_MESSAGE: &str =
 pub const MAGIC_LINK_INVALID_MESSAGE: &str =
     "This sign-in link has expired or has already been used. Please ask for a new one.";
 
+/// What a status page's sign-in link request is told when the page signs
+/// nobody in (`STATUS_PAGE_MAGIC_LINK_NOT_AVAILABLE_MESSAGE`).
+pub const STATUS_PAGE_MAGIC_LINK_NOT_AVAILABLE_MESSAGE: &str =
+    "Sign-in links are not available for this status page.";
+
+/// What it is told when the page signs its visitors in with single sign-on
+/// only (`STATUS_PAGE_MAGIC_LINK_SSO_REQUIRED_MESSAGE`).
+pub const STATUS_PAGE_MAGIC_LINK_SSO_REQUIRED_MESSAGE: &str =
+    "Status Page supports authentication by SSO. You cannot use a sign-in link for authentication.";
+
+/// What it is told when the page has sign-in links turned off
+/// (`STATUS_PAGE_MAGIC_LINK_TURNED_OFF_MESSAGE`).
+pub const STATUS_PAGE_MAGIC_LINK_TURNED_OFF_MESSAGE: &str = "Sign-in links are turned off for this status page. Please sign in with your email and password.";
+
 /// How long a new account's link to verify its address works
 /// (`OneUptimeDate.getOneDayAfter`).
 pub const VERIFY_EMAIL_LINK_EXPIRY_DAYS: i64 = 1;

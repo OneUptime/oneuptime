@@ -165,7 +165,9 @@ pub fn private_user(
         password_hash: PasswordHash::hash(password, &salt, SECRET)?,
         password_salt: Some(salt),
         reset_password_token: None,
+        reset_password_expires_at: None,
         magic_link_token: None,
+        magic_link_expires_at: None,
     })
 }
 

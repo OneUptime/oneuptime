@@ -35,6 +35,15 @@ pub enum AccountMailKind {
     CompleteRegistration,
     /// `EmailVerified`: the account's address is verified.
     EmailVerified,
+    /// `StatusPageForgotPassword`: a link for a status page's private user
+    /// to choose a new password, for a day.
+    StatusPageForgotPassword,
+    /// `StatusPageMagicLink`: a link that signs a status page's private user
+    /// in, for fifteen minutes.
+    StatusPageMagicLink,
+    /// `PrivateUserForgotPassword`: a link for a dashboard's or a form's
+    /// private user to choose a new password, for a day.
+    PrivateUserForgotPassword,
 }
 
 /// One email, as the route hands it over.

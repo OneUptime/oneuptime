@@ -139,7 +139,9 @@ fn nothing_secret_is_printed() {
                 password_hash: secret(),
                 password_salt: Some(secret()),
                 reset_password_token: Some(secret()),
+                reset_password_expires_at: None,
                 magic_link_token: Some(secret()),
+                magic_link_expires_at: None,
             }
         ),
         format!(

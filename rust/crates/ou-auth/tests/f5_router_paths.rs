@@ -254,6 +254,8 @@ async fn sign_in_methods_list_the_providers_of_their_scope() -> TestResult {
         require_sign_in: true,
         allow_password_sign_in: true,
         public_url: "https://dashboards.example.com/d".to_string(),
+        name: "Private Page".to_string(),
+        allow_magic_link_sign_in: true,
     });
 
     let names = |body: &Value, list: &str| -> Vec<String> {
