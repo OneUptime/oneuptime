@@ -473,8 +473,13 @@ async fn authenticate_api_key(
     validated_tenant: Option<String>,
     multi_tenant: bool,
 ) -> Result<InteractionProps, DbError> {
-    let key_uuid = Uuid::parse_str(raw_key.trim())
-        .map_err(|_| DbError::BadData("Invalid API Key".to_string()))?;
+    // Every API key is a UUID in its hyphenated form (`ObjectID.isValidUUID`); any other form,
+    // even of a key's UUID, is no key.
+    let raw_key = raw_key.trim();
+    let key_uuid = Uuid::try_parse(raw_key)
+        .ok()
+        .filter(|_| raw_key.len() == 36)
+        .ok_or_else(|| DbError::BadData("Invalid API Key".to_string()))?;
     let Some(resolved) = resolver.resolve_api_key(key_uuid).await? else {
         return Err(DbError::BadData("Invalid API Key".to_string()));
     };
@@ -1157,7 +1162,15 @@ mod tests {
         );
 
         // 3. API Key: empty/non-UUID/unknown -> 400 "Invalid API Key"; Project Key pins project; Master Key -> MasterAdmin
-        for bad_val in ["", "not-a-uuid", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] {
+        for bad_val in [
+            "",
+            "not-a-uuid",
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            // K1, but not in the hyphenated form Node takes.
+            "44444444444444444444444444444444",
+            "{44444444-4444-4444-8444-444444444444}",
+            "urn:uuid:44444444-4444-4444-8444-444444444444",
+        ] {
             let mut bad_key = AuthRequestInput::default();
             bad_key
                 .headers
