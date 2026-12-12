@@ -2,6 +2,7 @@
 //! plus JS/EJS parity helpers (`#13771`).
 
 use chrono::{Datelike, Utc};
+use minijinja::value::ValueKind;
 use minijinja::{AutoEscape, Environment, Error as JinjaError, ErrorKind, Output, State, Value};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use regex_automata::meta::Regex;
@@ -378,12 +379,10 @@ fn register_helpers(
 
     env.add_function("js_concat", |a: Value, b: Value| -> Value {
         let mut items: Vec<Value> = a.try_iter().map(Iterator::collect).unwrap_or_default();
-        // `Array.prototype.concat` spreads an array but appends a string or number whole.
-        // Minijinja iterates a string by character, and `none`/undefined as empty (appending nothing).
-        if b.as_str().is_some() {
-            items.push(b);
-        } else if let Ok(iter) = b.try_iter() {
-            items.extend(iter);
+        // `Array.prototype.concat` spreads an array and appends anything else whole: a string,
+        // a number, an object, `null` and `undefined` alike.
+        if matches!(b.kind(), ValueKind::Seq | ValueKind::Iterable) {
+            items.extend(b.try_iter().into_iter().flatten());
         } else {
             items.push(b);
         }
@@ -1041,13 +1040,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn js_concat_spreads_arrays_but_appends_strings_and_numbers_whole(
+    fn js_concat_spreads_arrays_but_appends_anything_else_whole(
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // Node: [1].concat('ab') has 2 items, [1].concat([2, 3]) 3, [1].concat(4) 2,
+        // [1].concat(undefined) 2, [1].concat({a: 1}) 2 and [1].concat() 1.
         let out = render_source(
-            "{{ js_concat([1], 'ab') | length }}|{{ js_concat([1], 'ab')[1] }}|{{ js_concat([1], [2, 3]) | length }}|{{ js_concat([1], 4)[1] }}|{{ js_concat([1], none) | length }}",
+            "{{ js_concat([1], 'ab') | length }}|{{ js_concat([1], 'ab')[1] }}|{{ js_concat([1], [2, 3]) | length }}|{{ js_concat([1], 4)[1] }}|{{ js_concat([1], none) | length }}|{{ js_concat([1], {'a': 1}) | length }}|{{ js_concat([1], {'a': 1})[1].a }}|{{ js_concat([1], []) | length }}|{{ js_concat([1], range(2)) | length }}",
             &serde_json::json!({}),
         )?;
-        assert_eq!(out, "2|ab|3|4|1");
+        assert_eq!(out, "2|ab|3|4|2|2|1|1|3");
         Ok(())
     }
 
