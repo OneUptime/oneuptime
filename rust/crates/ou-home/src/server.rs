@@ -2672,6 +2672,29 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn the_home_page_names_who_air_gapped_installs_are_built_for(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let (_, _, html) = get_text(&open_app(state.clone()), "/").await?;
+        // home-air-gapped.ejs: the audiences' titles in lower case, as a list in a sentence.
+        let names: Vec<String> = state.catalog.air_gapped.hub["audiences"]
+            .as_array()
+            .ok_or("no audiences")?
+            .iter()
+            .filter_map(|audience| audience["title"].as_str())
+            .map(str::to_lowercase)
+            .collect();
+        let (last, rest) = names.split_last().ok_or("no audiences")?;
+        let sentence = format!("Built for {} and {last}.", rest.join(", "));
+        assert_eq!(
+            sentence,
+            "Built for government and defense, critical infrastructure and regulated industries."
+        );
+        assert!(html.contains(&sentence));
+        Ok(())
+    }
+
     /// The counts product-compare.ejs works out from a comparison page's locals, as the page
     /// shows them.
     fn node_compare_snippets(locals: &Value) -> Vec<String> {
