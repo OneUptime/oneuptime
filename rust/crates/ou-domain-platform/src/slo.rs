@@ -1839,7 +1839,7 @@ async fn monthly_report_handler(
         .map(|mid| {
             json!({
                 "monitorId": mid,
-                "name": slo.monitor_names.get(mid).cloned().unwrap_or_else(|| mid.clone()),
+                "name": slo.monitor_names.get(mid).map(String::as_str).unwrap_or(""),
             })
         })
         .collect();

@@ -1616,3 +1616,35 @@ async fn a_monthly_report_reads_its_period_zone_and_months_as_node_does() -> Tes
     assert_eq!(padded["timezone"], "America/New_York");
     Ok(())
 }
+
+/// A monitor whose name the report cannot read is listed with an empty
+/// name, as SloMonthlyReportMeasurement's `names.get(id) || ""` lists it.
+#[tokio::test]
+async fn a_monthly_report_lists_a_monitor_it_cannot_name_with_no_name() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let mut slo = report_slo(&project_id, None);
+    slo.monitor_ids = vec!["monitor-named".to_string(), "monitor-unnamed".to_string()];
+    slo.monitor_names
+        .insert("monitor-named".to_string(), "Homepage".to_string());
+    let slo_id = slo.id.clone();
+    state.store.upsert_slo(slo).await;
+    let router = build_router(state);
+    let report = send(
+        &router,
+        Method::GET,
+        &format!("/api/service-level-objective/{slo_id}/monthly-report?months=1"),
+        &user_headers("slo-reader", &project_id),
+        None,
+    )
+    .await?
+    .json()?;
+    assert_eq!(
+        report["monitors"],
+        json!([
+            { "monitorId": "monitor-named", "name": "Homepage" },
+            { "monitorId": "monitor-unnamed", "name": "" }
+        ])
+    );
+    Ok(())
+}
