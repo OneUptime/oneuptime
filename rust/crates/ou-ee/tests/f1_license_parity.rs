@@ -8,9 +8,9 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_ee::license::{
     classify_license, compute_ed25519_jwk_thumbprint, encode_ed25519_spki_pem,
-    verify_license_token, LicenseError, LicenseInputs, LicenseSnapshot, LicenseStatus,
-    LicenseTokenSource, LicenseVerification, TrustedLicenseKeyRing, LICENSE_TOKEN_AUDIENCE,
-    LICENSE_TOKEN_ISSUER,
+    verify_license_token, EnterpriseFeature, LicenseError, LicenseInputs, LicenseSnapshot,
+    LicenseStatus, LicenseTokenSource, LicenseVerification, TrustedLicenseKeyRing,
+    LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
 };
 use serde_json::{json, Value};
 
@@ -245,5 +245,60 @@ fn a_trusted_token_that_fails_names_why() -> TestResult {
     assert_eq!(elsewhere.verification, LicenseVerification::Verified);
 
     assert_eq!(judge(good, Some("instance-a")).status, LicenseStatus::Valid);
+    Ok(())
+}
+
+#[test]
+fn an_accepted_unverified_license_grants_every_feature() -> TestResult {
+    let s = signer()?;
+    let now = Utc::now();
+    let inputs = LicenseInputs {
+        db_legacy_is_evaluation: true,
+        ..stored(legacy_hs256_token(), true, now)
+    };
+
+    // Nothing unverified can name features: Node grants them all.
+    let accepted = classify_license(&inputs, &s.ring, now);
+    assert_eq!(accepted.status, LicenseStatus::Valid);
+    assert!(accepted.features.contains(&EnterpriseFeature::All));
+    assert!(accepted.can_configure_feature(EnterpriseFeature::AuditLogs));
+    assert!(accepted.is_evaluation);
+    assert!(!accepted.is_white_label_allowed(false));
+
+    // No stored expiry: the unlicensed trial, still the installed license's
+    // name and evaluation notice, never its seat limit.
+    let no_expiry = LicenseInputs {
+        db_legacy_expires_at: None,
+        enterprise_edition_first_seen_at: Some(now - ChronoDuration::days(1)),
+        ..inputs.clone()
+    };
+    let in_trial = classify_license(&no_expiry, &s.ring, now);
+    assert_eq!(in_trial.status, LicenseStatus::Trial);
+    assert_eq!(in_trial.verification, LicenseVerification::UnverifiedLegacy);
+    assert_eq!(in_trial.source, LicenseTokenSource::Database);
+    assert_eq!(
+        in_trial.reason.as_deref(),
+        Some("unverified-without-expiry-unlicensed")
+    );
+    assert_eq!(in_trial.company_name.as_deref(), Some("Legacy Co"));
+    assert!(in_trial.is_evaluation);
+    assert_eq!(in_trial.user_limit, None);
+    assert!(in_trial.can_configure_feature(EnterpriseFeature::Scim));
+
+    let lapsed = classify_license(&no_expiry, &s.ring, now + ChronoDuration::days(30));
+    assert_eq!(lapsed.status, LicenseStatus::Missing);
+    assert!(lapsed.grace_ends_at.is_some());
+    assert!(!lapsed.is_feature_active(EnterpriseFeature::Scim));
+
+    // With no first-run stamp the trial's start is unknown: runtime checks fail open.
+    let unknown_start = LicenseInputs {
+        enterprise_edition_first_seen_at: None,
+        ..no_expiry
+    };
+    let unknown = classify_license(&unknown_start, &s.ring, now);
+    assert_eq!(unknown.status, LicenseStatus::Missing);
+    assert_eq!(unknown.grace_ends_at, None);
+    assert!(unknown.is_feature_active(EnterpriseFeature::Scim));
+    assert!(!unknown.can_configure_feature(EnterpriseFeature::Scim));
     Ok(())
 }

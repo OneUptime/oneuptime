@@ -298,7 +298,6 @@ async fn license_token_crypto_boundaries_declarative_seats_and_rate_limit() -> T
         )),
         accept_unverified_legacy: true,
         db_legacy_expires_at: Some(now + ChronoDuration::days(5)),
-        db_legacy_features: vec!["scim".to_string()],
         ..Default::default()
     };
     let s_legacy = classify_license(&legacy_inputs, &ring, now);

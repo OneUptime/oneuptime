@@ -754,8 +754,8 @@ pub struct LicenseInputs {
     pub db_legacy_company_name: Option<String>,
     /// Stored legacy DB user limit.
     pub db_legacy_user_limit: Option<u64>,
-    /// Stored legacy DB features.
-    pub db_legacy_features: Vec<String>,
+    /// Stored legacy DB evaluation flag (`GlobalConfig.enterpriseLicenseIsEvaluation`).
+    pub db_legacy_is_evaluation: bool,
     /// Timestamp when Enterprise Edition was first observed (for 14d trial).
     pub enterprise_edition_first_seen_at: Option<DateTime<Utc>>,
     /// Whether `ACCEPT_UNVERIFIED_LEGACY_LICENSES=true` (ignored for declarative env/file!).
@@ -1020,11 +1020,21 @@ fn classify_unverified(
         );
     }
     let Some(legacy_exp) = inputs.db_legacy_expires_at else {
-        return classify_trial_or_missing(
-            inputs,
-            now,
-            Some("unverified-without-expiry-unlicensed".to_string()),
-        );
+        // No stored expiry is this product's bookkeeping failing, not an
+        // entitlement ending: the unlicensed trial and lapse, still describing
+        // the license that is installed, but never enforcing its seat limit
+        // (`classifyUnverifiedWithoutExpiry`).
+        return LicenseSnapshot {
+            verification: LicenseVerification::UnverifiedLegacy,
+            source,
+            company_name: inputs.db_legacy_company_name.clone(),
+            is_evaluation: inputs.db_legacy_is_evaluation,
+            ..classify_trial_or_missing(
+                inputs,
+                now,
+                Some("unverified-without-expiry-unlicensed".to_string()),
+            )
+        };
     };
     let grace_ends_at = legacy_exp + ChronoDuration::days(GRACE_PERIOD_DAYS);
     let status = if now <= legacy_exp {
@@ -1034,11 +1044,6 @@ fn classify_unverified(
     } else {
         LicenseStatus::Expired
     };
-    let features: BTreeSet<EnterpriseFeature> = inputs
-        .db_legacy_features
-        .iter()
-        .filter_map(|s| EnterpriseFeature::parse(s))
-        .collect();
     let valid_until_ms =
         compute_snapshot_valid_until_ms(now, Some(legacy_exp), Some(grace_ends_at));
     LicenseSnapshot {
@@ -1048,8 +1053,10 @@ fn classify_unverified(
         reason: Some("unverified".to_string()),
         company_name: inputs.db_legacy_company_name.clone(),
         user_limit: inputs.db_legacy_user_limit,
-        is_evaluation: false,
-        features,
+        is_evaluation: inputs.db_legacy_is_evaluation,
+        // Nothing unverified can name features, so a license accepted
+        // unverified grants them all, as Node's does.
+        features: BTreeSet::from([EnterpriseFeature::All]),
         expires_at: Some(legacy_exp),
         grace_ends_at: Some(grace_ends_at),
         can_be_white_labelled: false,
