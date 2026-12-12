@@ -7,6 +7,7 @@ pub mod network;
 pub mod snmp;
 pub mod ssl;
 pub mod status_page;
+pub(crate) mod step_limits;
 pub mod synthetic;
 pub mod totp;
 pub mod website_api;
@@ -28,6 +29,10 @@ use crate::monitors::network::{
 use crate::monitors::snmp::{poll_snmp_get, SnmpVersion};
 use crate::monitors::ssl::check_ssl;
 use crate::monitors::status_page::{check_external_status_page, ExternalStatusPageConfig};
+use crate::monitors::step_limits::{
+    resolve_retry_count, resolve_timeout, DEFAULT_REQUEST_TIMEOUT_MS, LOOKUP_REQUEST_TIMEOUT_MS,
+    SHORT_REQUEST_TIMEOUT_MS,
+};
 use crate::monitors::synthetic::{BrowserRunnerClient, BrowserRunnerEndpoint};
 use crate::monitors::totp::{TotpAlgorithm, TotpSecretSpec};
 use crate::monitors::website_api::{
@@ -61,7 +66,6 @@ const RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
 #[derive(Debug, Clone)]
 pub struct MonitorExecutor {
     ssrf_policy: SsrfPolicy,
-    default_timeout: Duration,
     custom_code_timeout: Duration,
     synthetic_timeout: Duration,
     retry_limit: u32,
@@ -86,7 +90,6 @@ impl MonitorExecutor {
             .and_then(|raw| BrowserRunnerEndpoint::parse(raw).ok());
         Self {
             ssrf_policy,
-            default_timeout: Duration::from_millis(config.monitor_check_timeout_ms),
             custom_code_timeout: Duration::from_millis(config.custom_code_script_timeout_ms),
             synthetic_timeout: Duration::from_millis(config.synthetic_script_timeout_ms),
             retry_limit: config.monitor_retry_limit,
@@ -183,6 +186,10 @@ impl MonitorExecutor {
         let mut resp = ProbeMonitorResponse::new(project_id, monitor_id, step_id, probe_id);
         resp.monitored_at = Utc::now();
         let totp_secrets = parse_totp_secrets(step.get("totpSecrets"));
+        // Monitor.ts: what the step sets for an attempt's time and the retries after a
+        // failed one, else 60 seconds and the probe's PROBE_MONITOR_RETRY_LIMIT.
+        let request_timeout = resolve_timeout(step, None, DEFAULT_REQUEST_TIMEOUT_MS);
+        let retries = resolve_retry_count(step, None, self.retry_limit, self.retry_limit);
 
         match monitor_type {
             "Website" => {
@@ -194,8 +201,8 @@ impl MonitorExecutor {
                 resp.monitor_destination = Some(TaggedDestination::Url(dest.clone()));
                 let mut cfg =
                     HttpMonitorRequestConfig::website(dest, use_head, self.ssrf_policy.clone());
-                cfg.timeout = self.default_timeout;
-                cfg.retries = self.retry_limit;
+                cfg.timeout = request_timeout;
+                cfg.retries = retries;
                 cfg.totp_secrets = totp_secrets;
                 let out = execute_http_monitor(&cfg).await;
                 apply_http_outcome(&mut resp, out);
@@ -222,8 +229,8 @@ impl MonitorExecutor {
                     body,
                     self.ssrf_policy.clone(),
                 );
-                cfg.timeout = self.default_timeout;
-                cfg.retries = self.retry_limit;
+                cfg.timeout = request_timeout;
+                cfg.retries = retries;
                 cfg.totp_secrets = totp_secrets;
                 let out = execute_http_monitor(&cfg).await;
                 apply_http_outcome(&mut resp, out);
@@ -233,7 +240,7 @@ impl MonitorExecutor {
                 let port = extract_port(step.get("monitorDestinationPort")).unwrap_or(80);
                 resp.monitor_destination = Some(destination_for_host(&host));
                 resp.monitor_destination_port = Some(TaggedPort(port));
-                let out = check_port(&host, port, self.default_timeout, self.retry_limit).await;
+                let out = check_port(&host, port, request_timeout, retries).await;
                 resp.is_online = Some(out.is_online);
                 resp.is_timeout = Some(out.is_timeout);
                 resp.response_time_in_ms = out.response_time_in_ms;
@@ -253,8 +260,9 @@ impl MonitorExecutor {
             "Ping" | "IP" => {
                 let host = extract_wrapped_str(step.get("monitorDestination")).unwrap_or_default();
                 resp.monitor_destination = Some(destination_for_host(&host));
-                let out =
-                    check_ping(&host, 3, self.default_timeout, true, PING_FALLBACK_PORT).await;
+                // Ping and IP wait 5 seconds for a reply unless the step sets otherwise.
+                let ping_timeout = resolve_timeout(step, None, SHORT_REQUEST_TIMEOUT_MS);
+                let out = check_ping(&host, 3, ping_timeout, true, PING_FALLBACK_PORT).await;
                 resp.is_online = Some(out.is_online);
                 resp.is_timeout = Some(out.is_timeout);
                 resp.response_time_in_ms = out.response_time_in_ms;
@@ -267,7 +275,7 @@ impl MonitorExecutor {
                 let dest = extract_wrapped_str(step.get("monitorDestination")).unwrap_or_default();
                 let (host, port) = parse_host_port(&dest, 443);
                 resp.monitor_destination = Some(TaggedDestination::Url(dest));
-                match check_ssl(&host, port, self.default_timeout, &[]).await {
+                match check_ssl(&host, port, request_timeout, &[]).await {
                     Ok(ssl_res) => {
                         resp.is_online = Some(true);
                         resp.response_time_in_ms = ssl_res.response_time_in_ms;
@@ -298,6 +306,8 @@ impl MonitorExecutor {
                     .unwrap_or_default()
                     .trim();
                 let port = cfg.get("port").and_then(Value::as_u64).unwrap_or(53) as u16;
+                let dns_timeout =
+                    resolve_timeout(step, cfg.get("timeout"), SHORT_REQUEST_TIMEOUT_MS);
                 // Without a server the TS probe's `dns.Resolver` keeps the system's
                 // nameservers (and their ports): the dashboard saves a blank `hostname`.
                 // A server named by host name differs on purpose: the TS probe handed it to
@@ -308,12 +318,11 @@ impl MonitorExecutor {
                 let server = if resolver_str.is_empty() {
                     Ok(system_dns_server(&self.resolv_conf_path).await)
                 } else {
-                    self.resolve_server_addr(resolver_str, port).await
+                    self.resolve_server_addr(resolver_str, port, dns_timeout)
+                        .await
                 };
                 let dns_res = match server {
-                    Ok(addr) => {
-                        check_dns(addr, query_name, record_type, self.default_timeout).await
-                    }
+                    Ok(addr) => check_dns(addr, query_name, record_type, dns_timeout).await,
                     Err(failure) => DnsMonitorResponse {
                         failure_cause: failure.cause("DNS server", resolver_str),
                         is_timeout: Some(failure.is_timeout()),
@@ -331,8 +340,10 @@ impl MonitorExecutor {
                     .get("domainName")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let sec_res = match self.resolve_dnssec_resolvers(cfg).await {
-                    Ok(resolvers) => check_dnssec(domain, &resolvers, self.default_timeout).await,
+                let dnssec_timeout =
+                    resolve_timeout(step, cfg.get("timeout"), LOOKUP_REQUEST_TIMEOUT_MS);
+                let sec_res = match self.resolve_dnssec_resolvers(cfg, dnssec_timeout).await {
+                    Ok(resolvers) => check_dnssec(domain, &resolvers, dnssec_timeout).await,
                     Err((failure_cause, is_timeout)) => DnssecMonitorResponse {
                         failure_cause,
                         domain_name: domain.to_string(),
@@ -376,7 +387,9 @@ impl MonitorExecutor {
                     resp.domain_response = Some(dom_res);
                 } else {
                     let rdap_url = format!("{}{domain}", self.rdap_base_url);
-                    match query_rdap_url(&domain, &rdap_url, self.default_timeout).await {
+                    let domain_timeout =
+                        resolve_timeout(step, cfg.get("timeout"), LOOKUP_REQUEST_TIMEOUT_MS);
+                    match query_rdap_url(&domain, &rdap_url, domain_timeout).await {
                         Ok(dom_res) => {
                             resp.is_online = Some(dom_res.is_online);
                             resp.response_time_in_ms = Some(dom_res.response_time_in_ms);
@@ -405,7 +418,8 @@ impl MonitorExecutor {
                 );
                 resp.monitor_destination = Some(destination_for_host(&destination));
                 resp.monitor_destination_port = Some(TaggedPort(port));
-                let ntp_res = check_ntp(&host, port, self.default_timeout).await;
+                let ntp_timeout = resolve_timeout(step, None, SHORT_REQUEST_TIMEOUT_MS);
+                let ntp_res = check_ntp(&host, port, ntp_timeout).await;
                 resp.is_online = Some(ntp_res.is_online);
                 resp.response_time_in_ms = Some(ntp_res.response_time_in_ms);
                 resp.failure_cause = ntp_res.failure_cause.clone();
@@ -442,7 +456,7 @@ impl MonitorExecutor {
                         .and_then(Value::as_str)
                         .map(ToString::to_string),
                     component_names,
-                    timeout: self.default_timeout,
+                    timeout: resolve_timeout(step, cfg.get("timeout"), LOOKUP_REQUEST_TIMEOUT_MS),
                     ssrf_policy: self.ssrf_policy.clone(),
                 })
                 .await;
@@ -473,7 +487,7 @@ impl MonitorExecutor {
                             .to_string(),
                         max_rows: cfg.get("maxRows").and_then(Value::as_u64).unwrap_or(100)
                             as usize,
-                        timeout: self.default_timeout,
+                        timeout: request_timeout,
                         enforce_read_only: true,
                     },
                     &DefaultSqlExecutor,
@@ -500,7 +514,7 @@ impl MonitorExecutor {
                     engine,
                     conn_str,
                     &groups,
-                    self.default_timeout,
+                    request_timeout,
                     &DefaultSqlExecutor,
                 )
                 .await;
@@ -521,6 +535,8 @@ impl MonitorExecutor {
                     return resp;
                 };
                 let port = cfg.get("port").and_then(Value::as_u64).unwrap_or(161) as u16;
+                let snmp_timeout =
+                    resolve_timeout(step, cfg.get("timeout"), SHORT_REQUEST_TIMEOUT_MS);
                 let community = cfg
                     .get("community")
                     .and_then(Value::as_str)
@@ -541,18 +557,12 @@ impl MonitorExecutor {
                 // net-snmp's default udp4 transport, which the TS probe keeps for names,
                 // resolves A records only; an IPv6 literal goes over udp6.
                 let snmp_res = match self
-                    .resolve_server_addr_where(host, port, SocketAddr::is_ipv4)
+                    .resolve_server_addr_where(host, port, snmp_timeout, SocketAddr::is_ipv4)
                     .await
                 {
                     Ok(target) => {
-                        poll_snmp_get(
-                            target,
-                            SnmpVersion::V2c,
-                            community,
-                            &oids,
-                            self.default_timeout,
-                        )
-                        .await
+                        poll_snmp_get(target, SnmpVersion::V2c, community, &oids, snmp_timeout)
+                            .await
                     }
                     Err(failure) => SnmpMonitorResponse {
                         failure_cause: failure.cause("SNMP host", host),
@@ -663,14 +673,16 @@ impl ServerLookupFailure {
 type ResolverFailure = (String, Option<bool>);
 
 impl MonitorExecutor {
-    /// Resolves a configured server (an IP address, or a hostname looked up within the
-    /// check timeout) to the first socket address to query.
+    /// Resolves a configured server (an IP address, or a hostname looked up within
+    /// `timeout`, the check's) to the first socket address to query.
     async fn resolve_server_addr(
         &self,
         host: &str,
         port: u16,
+        timeout: Duration,
     ) -> Result<SocketAddr, ServerLookupFailure> {
-        self.resolve_server_addr_where(host, port, |_| true).await
+        self.resolve_server_addr_where(host, port, timeout, |_| true)
+            .await
     }
 
     /// [`Self::resolve_server_addr`], taking a name's first address that is `usable`.
@@ -678,13 +690,14 @@ impl MonitorExecutor {
         &self,
         host: &str,
         port: u16,
+        timeout: Duration,
         usable: fn(&SocketAddr) -> bool,
     ) -> Result<SocketAddr, ServerLookupFailure> {
         if let Ok(ip) = host.parse::<IpAddr>() {
             return Ok(SocketAddr::new(ip, port));
         }
         let lookup = self.host_resolver.lookup(host, port);
-        let addrs = tokio::time::timeout(self.default_timeout, lookup)
+        let addrs = tokio::time::timeout(timeout, lookup)
             .await
             .map_err(|_| ServerLookupFailure::TimedOut)?;
         addrs
@@ -698,13 +711,14 @@ impl MonitorExecutor {
     async fn resolve_dnssec_resolvers(
         &self,
         cfg: &Value,
+        timeout: Duration,
     ) -> Result<Vec<SocketAddr>, ResolverFailure> {
         let mut resolvers = Vec::new();
         for entry in dnssec_resolver_entries(cfg) {
             let addr = match entry.parse::<SocketAddr>() {
                 Ok(addr) => addr,
                 Err(_) if is_resolver_host(entry) => self
-                    .resolve_server_addr(entry, DNS_PORT)
+                    .resolve_server_addr(entry, DNS_PORT, timeout)
                     .await
                     .map_err(|failure| {
                         let cause = failure.cause("DNSSEC resolver", entry);
@@ -1181,6 +1195,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_step_sets_its_own_attempt_time_and_retries() -> TestResult {
+        // A server that takes connections and never answers them.
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let silent = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        let started = std::time::Instant::now();
+        let res = run_step(
+            &executor()?,
+            "Website",
+            json!({
+                "monitorDestination": format!("http://{addr}/"),
+                "requestTimeoutInMs": 200,
+                "retryCount": 1,
+            }),
+        )
+        .await;
+        silent.abort();
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(true));
+        assert_eq!(res.total_attempts, Some(2));
+        // Two attempts of 200 ms, not of the 60 s a step without a timeout waits.
+        assert!(started.elapsed() < Duration::from_secs(10));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn api_step_sends_the_configured_method_headers_and_json_body() -> TestResult {
         let addr = start_http_target().await?;
         let res = run_step(
@@ -1517,7 +1562,8 @@ mod tests {
             executor()?.with_host_resolver(FakeResolver::answering(&[[192, 0, 2, 53].into()]));
         let cfg = json!({ "resolvers": ["9.9.9.9", "[::1]:5353", "::1", "dns.example"] });
         assert_eq!(
-            exec.resolve_dnssec_resolvers(&cfg).await,
+            exec.resolve_dnssec_resolvers(&cfg, Duration::from_secs(5))
+                .await,
             Ok(vec![
                 "9.9.9.9:53".parse::<SocketAddr>()?,
                 "[::1]:5353".parse()?,

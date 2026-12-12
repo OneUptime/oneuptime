@@ -10,6 +10,16 @@ pub const SHIPPED_SECRET_FALLBACK: &str = "secret";
 /// Substring marking unreplaced `config.example.env` placeholder secrets.
 pub const SHIPPED_SECRET_PLACEHOLDER_MARK: &str = "please-change-this-to-random-value";
 
+/// The shortest default whole-check deadline (`MONITOR_CHECK_TIMEOUT_BASELINE_IN_MS`).
+pub const MONITOR_CHECK_TIMEOUT_BASELINE_MS: u64 = 15 * 60 * 1000;
+
+/// The time a synthetic check's browser worker is allowed to start in
+/// (`SYNTHETIC_MONITOR_WORKER_STARTUP_ALLOWANCE_IN_MS`).
+pub const SYNTHETIC_WORKER_STARTUP_ALLOWANCE_MS: u64 = 120_000;
+
+/// The longest deadline the TS probe's timers could hold (`MAX_NODE_TIMER_DELAY_IN_MS`).
+pub const MAX_TIMER_DELAY_MS: u64 = 2_147_483_647;
+
 /// Returns `true` if `value` is empty or matches a secret value shipped in the
 /// OneUptime repository (`"secret"` or containing `"please-change-this-to-random-value"`).
 pub fn is_shipped_secret_value(value: Option<&str>) -> bool {
@@ -71,13 +81,19 @@ pub struct ProbeConfig {
     pub custom_code_script_timeout_ms: u64,
     /// Control-plane HTTP timeout in ms (`PROBE_API_REQUEST_TIMEOUT_IN_MS`, default `45_000`).
     pub api_request_timeout_ms: u64,
-    /// Per-monitor check timeout in ms (`PROBE_MONITOR_CHECK_TIMEOUT_IN_MS`, default `60_000`).
+    /// The longest a monitor's whole check may run before the probe abandons it
+    /// (`PROBE_MONITOR_CHECK_TIMEOUT_IN_MS`, 1 s to [`MAX_TIMER_DELAY_MS`]). The default is 15
+    /// minutes, or the synthetic script timeout plus [`SYNTHETIC_WORKER_STARTUP_ALLOWANCE_MS`]
+    /// plus the API request timeout when that is longer, as in the TS probe's `Config.ts`.
     pub monitor_check_timeout_ms: u64,
     /// Default monitor check retry limit (`PROBE_MONITOR_RETRY_LIMIT`, default `3`).
     pub monitor_retry_limit: u32,
     /// Whether HTTP/CustomCode/Synthetic monitors may reach RFC 1918/private IPs
     /// (`PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`, default `false`; forced `false` on multi-tenant global probes).
     pub allow_private_network_monitors: bool,
+    /// Whether the probe runs on OneUptime's cloud (`BILLING_ENABLED`): there a failed check
+    /// first asks well-known sites whether the probe itself is online.
+    pub billing_enabled: bool,
     /// Maximum concurrent traceroute executions (`PROBE_MAX_CONCURRENT_TRACEROUTES`, default `4`).
     pub max_concurrent_traceroutes: usize,
     /// Timeout for forwarding incoming requests (`PROBE_INGRESS_FORWARD_TIMEOUT_MS`, default `10_000`).
@@ -270,14 +286,18 @@ impl ProbeConfig {
         ))
         .unwrap_or(45_000);
 
+        let default_check_timeout_ms = (synthetic_script_timeout_ms
+            + SYNTHETIC_WORKER_STARTUP_ALLOWANCE_MS)
+            .saturating_add(api_request_timeout_ms)
+            .clamp(MONITOR_CHECK_TIMEOUT_BASELINE_MS, MAX_TIMER_DELAY_MS);
         let monitor_check_timeout_ms = u64::try_from(env.parse_int(
             "PROBE_MONITOR_CHECK_TIMEOUT_IN_MS",
-            60_000,
+            i64::try_from(default_check_timeout_ms).unwrap_or(i64::MAX),
             Some(1_000),
-            None,
+            Some(i64::try_from(MAX_TIMER_DELAY_MS).unwrap_or(i64::MAX)),
             &mut warnings,
         ))
-        .unwrap_or(60_000);
+        .unwrap_or(default_check_timeout_ms);
 
         let monitor_retry_limit = u32::try_from(env.parse_int(
             "PROBE_MONITOR_RETRY_LIMIT",
@@ -431,6 +451,7 @@ impl ProbeConfig {
             monitor_check_timeout_ms,
             monitor_retry_limit,
             allow_private_network_monitors,
+            billing_enabled,
             max_concurrent_traceroutes,
             ingress_forward_timeout_ms,
             ingress_forward_retry_limit,
@@ -576,6 +597,40 @@ mod tests {
         assert_eq!(cfg.netflow_listening_ports(), vec![2055, 4739, 6343]);
         assert_eq!(cfg.max_concurrent_monitor_checks(), 500);
         assert!(cfg.inverted_monitor_batching_warning().is_none());
+        assert_eq!(cfg.monitor_check_timeout_ms, 900_000);
+        assert_eq!(cfg.monitor_retry_limit, 3);
+        assert!(!cfg.billing_enabled);
+        Ok(())
+    }
+
+    #[test]
+    fn the_check_deadline_outlasts_the_longest_synthetic_check(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let base = [
+            ("ONEUPTIME_URL", "https://oneuptime.example.com/"),
+            ("PROBE_ID", "11111111-2222-3333-4444-555555555555"),
+            ("PROBE_KEY", "a-long-random-production-probe-key-12345"),
+        ];
+        let with = |extra: &[(&'static str, &'static str)]| {
+            let mut pairs = base.to_vec();
+            pairs.extend_from_slice(extra);
+            ProbeConfig::from_env(&EnvSource::from_pairs(pairs), None)
+        };
+        // The script's 300 s, the worker's 120 s to start and the API's 600 s to answer.
+        let long = with(&[
+            ("PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS", "300000"),
+            ("PROBE_API_REQUEST_TIMEOUT_IN_MS", "600000"),
+            ("BILLING_ENABLED", "true"),
+        ])?;
+        assert_eq!(long.monitor_check_timeout_ms, 1_020_000);
+        assert!(long.billing_enabled);
+        // An API timeout past what a timer holds leaves the deadline at the most it can be.
+        let huge = with(&[("PROBE_API_REQUEST_TIMEOUT_IN_MS", "9000000000")])?;
+        assert_eq!(huge.monitor_check_timeout_ms, MAX_TIMER_DELAY_MS);
+        let set = with(&[("PROBE_MONITOR_CHECK_TIMEOUT_IN_MS", "1000")])?;
+        assert_eq!(set.monitor_check_timeout_ms, 1_000);
+        let too_long = with(&[("PROBE_MONITOR_CHECK_TIMEOUT_IN_MS", "2147483648")])?;
+        assert_eq!(too_long.monitor_check_timeout_ms, 900_000);
         Ok(())
     }
 

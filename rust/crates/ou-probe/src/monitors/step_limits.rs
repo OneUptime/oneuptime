@@ -1,0 +1,131 @@
+//! How long a step's check waits and how often it retries, worked out per step as the TS
+//! probe's `MonitorUtil.resolveTimeoutInMs` and `resolveRetryCount` do (`Monitor.ts`), from
+//! the clamps of `MonitorStep.ts`.
+
+use serde_json::Value;
+use std::time::Duration;
+
+/// The longest a step's `requestTimeoutInMs` may ask for (`MAX_MONITOR_REQUEST_TIMEOUT_IN_MS`).
+pub(crate) const MAX_REQUEST_TIMEOUT_MS: u64 = 60_000;
+/// A check's request timeout when nothing sets one (`DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS`).
+pub(crate) const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 60_000;
+/// A Ping or DNS check's request timeout when nothing sets one
+/// (`DEFAULT_PING_REQUEST_TIMEOUT_IN_MS`, and the DNS step's literal 5000).
+pub(crate) const SHORT_REQUEST_TIMEOUT_MS: u64 = 5_000;
+/// A Domain, DNSSEC or External Status Page check's request timeout when nothing sets one.
+pub(crate) const LOOKUP_REQUEST_TIMEOUT_MS: u64 = 10_000;
+/// The most retries a step's `retryCount` may ask for (`MAX_MONITOR_RETRY_COUNT`), and what
+/// one that is not a usable count means (`DEFAULT_MONITOR_RETRY_COUNT`).
+pub(crate) const MAX_RETRY_COUNT: u32 = 3;
+
+/// The retries after a check's first attempt: the step's `retryCount` (clamped to 0..=3),
+/// else the monitor type's own setting (`config_retries`, a negative one meaning the type's
+/// `default_when_unset`), else the probe's `PROBE_MONITOR_RETRY_LIMIT`.
+pub(crate) fn resolve_retry_count(
+    step: &Value,
+    config_retries: Option<&Value>,
+    probe_retry_limit: u32,
+    default_when_unset: u32,
+) -> u32 {
+    match step.get("retryCount").filter(|value| !value.is_null()) {
+        // clampMonitorRetryCount: NaN, negative or not a number is the default; more is 3.
+        Some(value) => value
+            .as_f64()
+            .filter(|count| *count >= 0.0)
+            .map_or(MAX_RETRY_COUNT, |count| {
+                count.min(f64::from(MAX_RETRY_COUNT)) as u32
+            }),
+        None => match config_retries.filter(|value| !value.is_null()) {
+            // MonitorRetry.resolveRetries: a negative or non-finite count is the type's
+            // default, any other is floored.
+            Some(value) => value
+                .as_f64()
+                .filter(|count| count.is_finite() && *count >= 0.0)
+                .map_or(default_when_unset, |count| {
+                    count.min(f64::from(u32::MAX)) as u32
+                }),
+            None => probe_retry_limit,
+        },
+    }
+}
+
+/// The time a check's attempt may take: the step's `requestTimeoutInMs` (60 s at most, a
+/// non-positive one meaning 60 s), else the monitor type's own setting (`config_timeout`,
+/// when set and not zero), else `default_ms`.
+pub(crate) fn resolve_timeout(
+    step: &Value,
+    config_timeout: Option<&Value>,
+    default_ms: u64,
+) -> Duration {
+    // MonitorStep.fromJSON reads `requestTimeoutInMs || undefined`: 0 is unset.
+    let step_ms = step
+        .get("requestTimeoutInMs")
+        .and_then(Value::as_f64)
+        .filter(|ms| *ms != 0.0);
+    let ms = match step_ms {
+        Some(ms) if ms < 0.0 => DEFAULT_REQUEST_TIMEOUT_MS as f64,
+        Some(ms) => ms.min(MAX_REQUEST_TIMEOUT_MS as f64),
+        None => config_timeout
+            .and_then(Value::as_f64)
+            .filter(|ms| *ms > 0.0)
+            .unwrap_or(default_ms as f64),
+    };
+    Duration::from_secs_f64(ms / 1000.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_step_retry_count_wins_and_is_clamped() {
+        let config = json!(5);
+        for (step, retries) in [
+            (json!({ "retryCount": 2 }), 2),
+            (json!({ "retryCount": 0 }), 0),
+            (json!({ "retryCount": 2.7 }), 2),
+            (json!({ "retryCount": 9 }), 3),
+            (json!({ "retryCount": -1 }), 3),
+            (json!({ "retryCount": "two" }), 3),
+        ] {
+            assert_eq!(resolve_retry_count(&step, Some(&config), 1, 2), retries);
+        }
+    }
+
+    #[test]
+    fn without_a_step_retry_count_the_type_setting_then_the_probe_limit_apply() {
+        let step = json!({ "retryCount": null });
+        assert_eq!(resolve_retry_count(&step, Some(&json!(7)), 1, 2), 7);
+        assert_eq!(resolve_retry_count(&step, Some(&json!(1.9)), 1, 2), 1);
+        assert_eq!(resolve_retry_count(&step, Some(&json!(-1)), 1, 2), 2);
+        assert_eq!(resolve_retry_count(&step, Some(&Value::Null), 1, 2), 1);
+        assert_eq!(resolve_retry_count(&json!({}), None, 4, 2), 4);
+    }
+
+    #[test]
+    fn a_step_timeout_wins_and_is_capped_at_a_minute() {
+        let config = json!(120_000);
+        for (step, ms) in [
+            (json!({ "requestTimeoutInMs": 2500 }), 2500),
+            (json!({ "requestTimeoutInMs": 90_000 }), 60_000),
+            (json!({ "requestTimeoutInMs": -5 }), 60_000),
+            (json!({ "requestTimeoutInMs": 0 }), 120_000),
+            (json!({ "requestTimeoutInMs": null }), 120_000),
+            (json!({}), 120_000),
+        ] {
+            assert_eq!(
+                resolve_timeout(&step, Some(&config), 5_000),
+                Duration::from_millis(ms)
+            );
+        }
+        assert_eq!(
+            resolve_timeout(&json!({}), Some(&json!(0)), 5_000),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
+            resolve_timeout(&json!({}), None, DEFAULT_REQUEST_TIMEOUT_MS),
+            Duration::from_secs(60)
+        );
+    }
+}
