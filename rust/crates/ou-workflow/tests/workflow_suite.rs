@@ -1584,3 +1584,51 @@ async fn component_registry_static_builtins_schema_ir_models_and_execution(
     srv.abort();
     Ok(())
 }
+
+/// The built-in steps' arguments read as JSON documents are the ones Node's
+/// metadata types JSON, Query or Select (`getComponentArguments`), each
+/// sensitive where Node's is: Switch / Case's cases, For Each's items and
+/// the like are written into as text and read by their step, and Send Email
+/// has no attachments argument at all.
+#[test]
+fn the_arguments_read_as_json_are_nodes() {
+    let read_as_json: Vec<(String, Vec<String>)> = static_builtin_descriptors()
+        .into_iter()
+        .filter(|desc| !desc.json_argument_ids.is_empty())
+        .map(|desc| {
+            let ids = desc
+                .json_argument_ids
+                .iter()
+                .map(|id| match desc.sensitive_argument_ids.contains(id) {
+                    true => format!("{id}(sensitive)"),
+                    false => id.clone(),
+                })
+                .collect();
+            (desc.id, ids)
+        })
+        .collect();
+    let nodes: BTreeMap<&str, Vec<&str>> = BTreeMap::from([
+        ("incident-from-another-tool", vec!["custom-fields"]),
+        ("alert-from-another-tool", vec!["custom-fields"]),
+        (
+            "ai-generate-text",
+            vec!["context(sensitive)", "output-schema"],
+        ),
+        ("api-get", vec!["request-body"]),
+        ("api-post", vec!["request-body"]),
+        ("api-put", vec!["request-body"]),
+        ("api-patch", vec!["request-body"]),
+        ("api-delete", vec!["request-body"]),
+        ("javascript-check", vec!["arguments"]),
+        ("json-to-text", vec!["json"]),
+        ("merge-json", vec!["json1", "json2"]),
+        ("javascript", vec!["arguments"]),
+        ("workflow-run", vec!["arguments"]),
+        ("runbook-run", vec!["inputs"]),
+    ]);
+    let read_as_json: BTreeMap<&str, Vec<&str>> = read_as_json
+        .iter()
+        .map(|(id, ids)| (id.as_str(), ids.iter().map(String::as_str).collect()))
+        .collect();
+    assert_eq!(read_as_json, nodes);
+}
