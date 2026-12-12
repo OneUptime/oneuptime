@@ -312,6 +312,7 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
     let auth_hdrs = [
         ("x-user-id", uid_str.as_str()),
         ("x-project-id", pid_str.as_str()),
+        ("x-permissions", "runbook:execute,runbook:manage-webhook"),
     ];
     let (st_sec, hdrs_sec, body_sec) = send_req(
         &app,
@@ -474,6 +475,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     let op_hdrs = [
         ("x-user-id", uid_s.as_str()),
         ("x-project-id", pid_s.as_str()),
+        ("x-permissions", "runbook:execute,runbook:manage-webhook"),
         ("content-type", "application/json"),
     ];
     let (st_foreign, _, _) = send_req(
@@ -1782,7 +1784,11 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             &app,
             Method::POST,
             "/runbook/run/not-a-uuid",
-            &[("x-user-id", &uid_s), ("x-project-id", &pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             Vec::new()
         )
         .await?
@@ -1794,7 +1800,11 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             &app,
             Method::POST,
             &format!("/runbook/run/{rb_cont}"),
-            &[("x-user-id", &uid_s), ("x-project-id", &pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             vec![b'x'; RUNBOOK_INPUTS_MAX_BYTES + 1]
         )
         .await?
@@ -1806,7 +1816,11 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             &app,
             Method::POST,
             &format!("/runbook/run/{rb_cont}"),
-            &[("x-user-id", &uid_s), ("x-project-id", &pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             b"{bad json".to_vec()
         )
         .await?
@@ -1837,7 +1851,11 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             &app,
             Method::POST,
             &format!("/runbook/execution/{}/cancel", cancel_start.id),
-            &[("x-user-id", &uid_s), ("x-project-id", &pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             Vec::new()
         )
         .await?
@@ -1849,7 +1867,11 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             &app,
             Method::POST,
             &format!("/runbook/execution/{}/cancel", cancel_start.id),
-            &[("x-user-id", &uid_s), ("x-project-id", &pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             Vec::new()
         )
         .await?
@@ -1861,7 +1883,11 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             &app,
             Method::POST,
             "/runbook/execution/bad-uuid/cancel",
-            &[("x-user-id", &uid_s), ("x-project-id", &pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             Vec::new()
         )
         .await?
@@ -1875,7 +1901,11 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             &app,
             Method::POST,
             &format!("/runbook/webhook-secret/{rb_cont}"),
-            &[("x-user-id", &uid_s), ("x-project-id", &other_pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &other_pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             Vec::new()
         )
         .await?
@@ -1887,7 +1917,11 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             &app,
             Method::POST,
             &format!("/runbook/webhook-secret/{}", Uuid::new_v4()),
-            &[("x-user-id", &uid_s), ("x-project-id", &pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             Vec::new()
         )
         .await?
@@ -1899,7 +1933,11 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             &app,
             Method::POST,
             "/runbook/webhook-secret/bad/reset",
-            &[("x-user-id", &uid_s), ("x-project-id", &pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             Vec::new()
         )
         .await?

@@ -583,10 +583,14 @@ fn extract_operator_principal(headers: &HeaderMap) -> Result<OperatorPrincipal, 
         .and_then(|s| Uuid::parse_str(s).ok())
         .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Project context required."))?;
 
+    // The caller's runbook grants, as the gateway in front of this router
+    // computed them. A caller whose grants were not given holds none (Node
+    // asks RunbookExecutePermission and RunbookTriggerAccess of every
+    // caller), so a request that skipped the gateway can start nothing.
     let perms = headers
         .get("x-permissions")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("runbook:execute,runbook:manage-webhook");
+        .unwrap_or("");
 
     let can_execute = perms.split(',').any(|p| p.trim() == "runbook:execute");
     let can_manage_webhook = perms
