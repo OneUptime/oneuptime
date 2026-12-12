@@ -1,9 +1,13 @@
 //! Unified multi-role `oneuptime` server & migration CLI binary.
 
+mod migrate;
+
 use axum::{routing::get, Json, Router};
 use clap::{Parser, Subcommand};
 use ou_config::{AppConfig, AppRole, EnvSource};
-use ou_runtime::{build_runtime_router, init_tracing, RuntimeState, ShutdownController};
+use ou_runtime::{
+    build_runtime_router, init_tracing_on, LogStream, RuntimeState, ShutdownController,
+};
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -111,6 +115,16 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
+    run_args(args.into_iter().map(Into::into).collect(), env, shutdown).await
+}
+
+/// `run_cli_with_shutdown` once its arguments are collected, so there is one
+/// copy of it however many kinds of argument list call it.
+async fn run_args(
+    args: Vec<std::ffi::OsString>,
+    env: &mut EnvSource,
+    shutdown: Arc<ShutdownController>,
+) -> Result<String, String> {
     let cli = Cli::try_parse_from(args).map_err(|e| e.to_string())?;
     let _ = format!("{cli:?}");
     if let Some(ref env_file) = cli.env_file {
@@ -126,21 +140,27 @@ where
     };
 
     let config = AppConfig::from_env(env, role_override, cli.port).map_err(|e| e.to_string())?;
-    init_tracing(config.json_logs);
+    // A command that prints a report keeps standard output for it.
+    let logs = if cli.command.is_some() || cli.check_config {
+        LogStream::Stderr
+    } else {
+        LogStream::Stdout
+    };
+    init_tracing_on(config.json_logs, logs);
 
     if let Some(Command::Migrate {
         dry_run,
         allow_major_skip,
     }) = cli.command
     {
-        return Ok(json!({
-            "mode": "migrate",
-            "dryRun": dry_run,
-            "allowMajorSkip": allow_major_skip,
-            "databaseHost": config.database_host,
-            "clickhouseHost": config.clickhouse_host,
-        })
-        .to_string());
+        return migrate::run_migrate(
+            env,
+            migrate::MigrateOptions {
+                dry_run,
+                allow_major_skip,
+            },
+        )
+        .await;
     }
 
     if cli.check_config {
@@ -212,6 +232,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use http_body_util::BodyExt;
+    use std::future::IntoFuture;
     use tempfile::tempdir;
     use tower::ServiceExt;
 
@@ -244,16 +265,15 @@ mod tests {
         assert_eq!(parsed["port"], 3100);
         assert_eq!(parsed["host"], "rust.local");
 
-        let mut mig_env = EnvSource::from_pairs([("DATABASE_HOST", "pg")]);
+        // migrate reaches for the databases (migrate.rs's tests run it against real ones).
+        let mut mig_env =
+            EnvSource::from_pairs([("DATABASE_HOST", "127.0.0.1"), ("DATABASE_PORT", "1")]);
         let mig_out = run_cli(
             ["oneuptime", "migrate", "--dry-run", "--allow-major-skip"],
             &mut mig_env,
         )
-        .await?;
-        let mig_json: serde_json::Value = serde_json::from_str(&mig_out)?;
-        assert_eq!(mig_json["mode"], "migrate");
-        assert_eq!(mig_json["dryRun"], true);
-        assert_eq!(mig_json["allowMajorSkip"], true);
+        .await;
+        assert!(mig_out.is_err_and(|e| e.starts_with("could not connect to PostgreSQL")));
 
         // Invalid role fails cleanly
         let mut err_env = EnvSource::new();
@@ -364,9 +384,7 @@ mod tests {
         );
         let cp_listener = TcpListener::bind("127.0.0.1:0").await?;
         let cp_url = format!("http://{}", cp_listener.local_addr()?);
-        tokio::spawn(async move {
-            let _ = axum::serve(cp_listener, cp_app).await;
-        });
+        tokio::spawn(axum::serve(cp_listener, cp_app).into_future());
 
         let mut probe_env = EnvSource::from_pairs([
             ("ONEUPTIME_URL", cp_url.as_str()),

@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Test fixtures (`ou_db_ch::testing`) for the crates above this one.
+testing = ["dep:ou-testkit"]
+
 [dependencies]
 async-trait.workspace = true
 bytes.workspace = true
@@ -15,6 +19,7 @@ crc32fast.workspace = true
 flate2.workspace = true
 hex.workspace = true
 ou-schema-ir.workspace = true
+ou-testkit = { workspace = true, optional = true }
 ou-wire.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
@@ -26,4 +31,7 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+# The integration tests use the fixtures, which only the feature builds.
+ou-db-ch = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
 tempfile.workspace = true

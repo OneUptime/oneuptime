@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::watch;
+use tracing_subscriber::fmt::writer::BoxMakeWriter;
 
 /// Current lifecycle phase of a service's `StartupGate`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -438,18 +439,37 @@ impl ShutdownSignal {
     }
 }
 
+/// Where log lines are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogStream {
+    /// Standard output: a server's logs.
+    Stdout,
+    /// Standard error: the logs of a command that prints its report on
+    /// standard output, so the report stays readable by a program.
+    Stderr,
+}
+
 /// Initializes structured tracing output once per process (idempotent in tests).
 pub fn init_tracing(json_logs: bool) {
+    init_tracing_on(json_logs, LogStream::Stdout);
+}
+
+/// `init_tracing`, writing to `stream`.
+pub fn init_tracing_on(json_logs: bool, stream: LogStream) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    if json_logs {
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .json()
-            .try_init();
+    let writer = match stream {
+        LogStream::Stdout => BoxMakeWriter::new(std::io::stdout),
+        LogStream::Stderr => BoxMakeWriter::new(std::io::stderr),
+    };
+    let logs = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(writer);
+    let _ = if json_logs {
+        logs.json().try_init()
     } else {
-        let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
-    }
+        logs.try_init()
+    };
 }
 
 #[cfg(test)]
@@ -588,6 +608,8 @@ mod tests {
         let shutdown = ShutdownController::default();
         let waiter = shutdown.subscribe();
         let waiter_task = tokio::spawn(waiter.wait());
+        // Let the waiter start waiting before shutdown begins.
+        tokio::task::yield_now().await;
         shutdown.trigger(state.gate());
         waiter_task.await?;
         // Waiting after already triggered returns immediately
@@ -651,5 +673,14 @@ mod tests {
         let _ = read_process_rss_bytes();
         init_tracing(false);
         init_tracing(true);
+        init_tracing_on(false, LogStream::Stderr);
+    }
+
+    #[test]
+    fn the_starting_page_escapes_the_product_name() {
+        assert_eq!(
+            escape_html("A&B <\"c\"> 'd'"),
+            "A&amp;B &lt;&quot;c&quot;&gt; &#39;d&#39;"
+        );
     }
 }

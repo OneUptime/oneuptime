@@ -10,6 +10,7 @@ on:
     paths:
       - "rust/**"
       - "Scripts/RustCodegen/**"
+      - "Clickhouse/config.d/cluster.xml"
       - "docker-compose.rust.yml"
       - ".github/workflows/rust.yml"
   schedule:
@@ -20,8 +21,10 @@ permissions:
   contents: read
 
 jobs:
-  check-and-test:
-    name: Rust Check, Clippy, Nextest, Coverage & Deny
+  # Format, lints and the dependency audit: no servers, and no test build, so
+  # it reports in parallel with the tests below.
+  lint:
+    name: Rust Format, Clippy & Deny
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -34,7 +37,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq mold pkg-config libssl-dev
-          rustup toolchain install stable --component clippy,rustfmt,llvm-tools-preview
+          rustup toolchain install stable --component clippy,rustfmt
           rustup default stable
 
       - name: Cache Cargo registry, git, and target
@@ -46,19 +49,13 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             rust/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml', 'rust/rust-toolchain.toml') }}
+          key: ${{ runner.os }}-cargo-lint-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml', 'rust/rust-toolchain.toml') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-lint-
 
-      - name: Install cargo-nextest, cargo-deny, cargo-llvm-cov, sccache
+      - name: Install cargo-deny
         run: |
           mkdir -p "$HOME/.cargo/bin"
-          if ! command -v cargo-nextest >/dev/null 2>&1; then
-            curl -LsSf https://get.nexte.st/latest/linux | tar -xz -C "$HOME/.cargo/bin"
-          fi
-          if ! command -v cargo-llvm-cov >/dev/null 2>&1; then
-            curl -LsSf https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C "$HOME/.cargo/bin"
-          fi
           if ! command -v cargo-deny >/dev/null 2>&1; then
             LATEST_DENY=$(curl -sSf https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/latest | jq -r '.assets[] | select(.name | test("x86_64-unknown-linux-musl.tar.gz$")) | .browser_download_url')
             curl -LsSf "$LATEST_DENY" | tar -xz --strip-components=1 -C "$HOME/.cargo/bin" --wildcards '*/cargo-deny'
@@ -71,19 +68,134 @@ jobs:
 
       - name: Clippy check
         working-directory: rust
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Run unit and contract tests with cargo-nextest
-        working-directory: rust
-        run: cargo nextest run --workspace
-
-      - name: Verify coverage with cargo-llvm-cov
-        working-directory: rust
-        run: cargo llvm-cov nextest --workspace --summary-only
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
       - name: Audit dependencies and licenses with cargo-deny
         working-directory: rust
         run: cargo deny check bans licenses sources
+
+  check-and-test:
+    name: Rust Tests, Coverage & Migrate
+    runs-on: ubuntu-latest
+    # A build with a cold cache takes most of this: the workspace is built
+    # once, instrumented, and every test runs once.
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: "-D warnings"
+      # The servers the tests run against (rust/crates/ou-testkit), started
+      # below. OU_TEST_REQUIRE_SERVICES fails a test whose server is missing
+      # instead of letting it skip, so a suite that needs one never passes
+      # here without running.
+      OU_TEST_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      OU_TEST_CLICKHOUSE_URL: http://default:password@127.0.0.1:8123
+      OU_TEST_VALKEY_URL: redis://127.0.0.1:6379
+      OU_TEST_REQUIRE_SERVICES: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      # The datastores every install runs (docker-compose.base.yml): PostgreSQL
+      # 15, and ClickHouse with its one-node "oneuptime" cluster and embedded
+      # Keeper, which the tables are created ON CLUSTER in. Started here, not
+      # as services, so ClickHouse starts with the repository's cluster.xml;
+      # they come up while the toolchain installs and the workspace builds.
+      # Docker Hub's images, named on mirror.gcr.io, as service containers
+      # name them (.github/actions/docker-hub-mirror).
+      - name: Start PostgreSQL, ClickHouse and Valkey
+        run: |
+          docker run -d --name ou-test-postgres -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_PASSWORD=postgres \
+            mirror.gcr.io/library/postgres:15 -c max_connections=400
+          docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
+            -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+            -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
+            mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18
+          docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 \
+            mirror.gcr.io/valkey/valkey:9.1-alpine
+
+      - name: Install native linker and Rust components
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+          rustup toolchain install stable --component llvm-tools-preview
+          rustup default stable
+
+      - name: Cache Cargo registry, git, and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust/target/
+          key: ${{ runner.os }}-cargo-test-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml', 'rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
+
+      - name: Install cargo-nextest and cargo-llvm-cov
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          if ! command -v cargo-nextest >/dev/null 2>&1; then
+            curl -LsSf https://get.nexte.st/latest/linux | tar -xz -C "$HOME/.cargo/bin"
+          fi
+          if ! command -v cargo-llvm-cov >/dev/null 2>&1; then
+            curl -LsSf https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C "$HOME/.cargo/bin"
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Wait for PostgreSQL, ClickHouse and its Keeper, and Valkey
+        run: |
+          for attempt in $(seq 1 60); do
+            if docker exec ou-test-postgres pg_isready -h 127.0.0.1 -U postgres >/dev/null \
+              && docker exec ou-test-clickhouse wget -q -O /dev/null http://127.0.0.1:8123/ping http://127.0.0.1:9182/ready \
+              && docker exec ou-test-valkey valkey-cli ping >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs ou-test-postgres | tail -20
+          docker logs ou-test-clickhouse | tail -20
+          echo "The test servers did not come up in two minutes."
+          exit 1
+
+      # Every test runs once, instrumented: a failing test fails this step,
+      # after the rest have run, so one run names every failure. A test that
+      # hangs is stopped after five minutes (rust/.config/nextest.toml).
+      - name: Run the tests with coverage (cargo-llvm-cov nextest)
+        working-directory: rust
+        run: cargo llvm-cov nextest --workspace --all-features --no-fail-fast --summary-only
+
+      # What `oneuptime migrate` makes of an empty database is what the Node
+      # release's migrate job makes of one (rust/crates/ou-db-pg/baseline), so
+      # either release can run on a database the other set up. The binary is
+      # the one the tests above built (cli_integration runs it).
+      #
+      # It runs when a test has failed too, as it checks something else: the
+      # binary the step above built, against databases of its own.
+      - name: oneuptime migrate gives a new database the Node release's schema
+        if: ${{ !cancelled() }}
+        working-directory: rust
+        env:
+          DATABASE_HOST: 127.0.0.1
+          DATABASE_PORT: "5432"
+          DATABASE_USERNAME: postgres
+          DATABASE_PASSWORD: postgres
+          DATABASE_NAME: migrate_check
+          CLICKHOUSE_HOST: 127.0.0.1
+          CLICKHOUSE_PORT: "8123"
+          CLICKHOUSE_USER: default
+          CLICKHOUSE_PASSWORD: password
+          CLICKHOUSE_DATABASE: migrate_check
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/migrate-%p.profraw
+        run: |
+          oneuptime=target/llvm-cov-target/debug/oneuptime
+          docker exec ou-test-postgres psql -U postgres -c "CREATE DATABASE migrate_check"
+          "$oneuptime" migrate > "$RUNNER_TEMP/migrate.json"
+          "$oneuptime" migrate --dry-run > "$RUNNER_TEMP/migrate-again.json"
+          node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (r.postgres.baseline.kind !== "alreadyApplied" || r.clickhouse.missing.length) { console.error(r); process.exit(1); }' "$RUNNER_TEMP/migrate-again.json"
+          docker exec ou-test-postgres pg_dump -U postgres -d migrate_check --schema-only --no-owner --no-privileges > "$RUNNER_TEMP/migrate_check.sql"
+          node ../Scripts/RustCodegen/GenerateDatabaseBaseline.js --compare-postgres "$RUNNER_TEMP/migrate_check.sql"
 
   cross-compile-check:
     name: Cross-Target Compile Check (amd64 & arm64)

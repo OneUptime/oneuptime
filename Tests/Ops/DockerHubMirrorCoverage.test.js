@@ -93,6 +93,9 @@ const MIRRORED_JOBS = {
   // Pulls the releases all four projects pin, by digest, then the cluster's
   // node image (iron-bank-install.sh).
   "iron-bank.yml: install": "fetch_resources.sh",
+  // Starts postgres, clickhouse and valkey to run the Node migrate job in,
+  // and compares what it made with the Rust baseline.
+  "rust-baseline.yml: baseline-is-current": "GenerateDatabaseBaseline.js",
 };
 
 /*

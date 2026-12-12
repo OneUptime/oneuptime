@@ -40,6 +40,7 @@ members = [
     "crates/ou-frontend-host",
     "crates/ou-ee",
     "crates/ou-codegen",
+    "crates/ou-testkit",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
@@ -112,6 +113,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }
+log = { version = "0.4", features = ["std"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 unicode-normalization = "0.1"
@@ -139,6 +141,7 @@ ou-runtime = { version = "18.7.0", path = "crates/ou-runtime" }
 ou-sandbox = { version = "18.7.0", path = "crates/ou-sandbox" }
 ou-schema-ir = { version = "18.7.0", path = "crates/ou-schema-ir" }
 ou-security = { version = "18.7.0", path = "crates/ou-security" }
+ou-testkit = { version = "18.7.0", path = "crates/ou-testkit" }
 ou-wire = { version = "18.7.0", path = "crates/ou-wire" }
 
 [profile.release]

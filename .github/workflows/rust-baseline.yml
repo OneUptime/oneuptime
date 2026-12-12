@@ -1,0 +1,72 @@
+name: Rust Database Baseline
+
+# `oneuptime migrate` (rust/) builds a new installation's database from a
+# baseline: what the Node release's own migrate job leaves in an empty
+# PostgreSQL and ClickHouse (rust/crates/ou-db-pg/baseline,
+# rust/crates/ou-db-ch/baseline). A change to the Node release's schema
+# migrations, data migrations or ClickHouse tables changes what that job
+# leaves, and so the baseline: this runs the Node migrate job against
+# throwaway datastores and fails until the committed baseline is what it
+# made. `npm run generate-rust-baseline` rewrites it; Docs/migrations/README.md
+# says when.
+
+# Supersede in-flight runs for the same branch/PR: only the newest commit needs CI.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    paths:
+      - "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/**"
+      - "packages/App/FeatureSet/Workers/DataMigrations/**"
+      - "packages/Common/Models/AnalyticsModels/**"
+      - "packages/Common/Server/Utils/AnalyticsDatabase/**"
+      - "packages/App/FeatureSet/Workers/Utils/AnalyticsDatabase/**"
+      - "packages/App/Migrate.ts"
+      - "Clickhouse/config.d/cluster.xml"
+      - "Scripts/RustCodegen/GenerateDatabaseBaseline.js"
+      - "rust/crates/ou-db-pg/baseline/**"
+      - "rust/crates/ou-db-ch/baseline/**"
+      - ".github/workflows/rust-baseline.yml"
+  # Anything else that changes what the migrate job leaves shows up overnight.
+  schedule:
+    - cron: "43 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseline-is-current:
+    name: The Rust database baseline is what the Node migrate job makes
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          # Restores ~/.npm so the npm installs below resolve from cache
+          # instead of re-downloading the tree from the registry every run.
+          cache: npm
+          cache-dependency-path: '**/package-lock.json'
+      # Before the generator pulls postgres, clickhouse and valkey: through
+      # mirror.gcr.io, not anonymously from Docker Hub
+      # (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
+      # The generator runs packages/App/Migrate.ts with ts-node (the root's),
+      # which imports App's and Common's code.
+      - name: Install root dependencies
+        uses: ./.github/actions/npm-install
+      - name: Install Common dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/Common
+      - name: Install App dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/App
+      - name: Run the Node migrate job and compare what it made with the baseline
+        timeout-minutes: 20
+        run: node Scripts/RustCodegen/GenerateDatabaseBaseline.js --check

@@ -1,0 +1,355 @@
+//! Where PostgreSQL and ClickHouse are, read from the settings the Node
+//! release reads, with its defaults (`Server/EnvironmentConfig.ts`,
+//! `Server/Utils/AnalyticsDatabase/ClusterConfig.ts`), so a `config.env`
+//! written for it works unchanged.
+
+use crate::{ConfigWarning, EnvSource};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// TLS to PostgreSQL (`DATABASE_SSL_*`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostgresTls {
+    /// PEM of the CA that signs the server's certificate (`DATABASE_SSL_CA`).
+    pub ca_pem: Option<String>,
+    /// PEM of the client certificate (`DATABASE_SSL_CERT`).
+    pub cert_pem: Option<String>,
+    /// PEM of the client key (`DATABASE_SSL_KEY`).
+    #[serde(skip_serializing, default)]
+    pub key_pem: Option<String>,
+    /// The server's certificate is checked, for `DATABASE_HOST`
+    /// (`DATABASE_SSL_REJECT_UNAUTHORIZED`).
+    pub verify: bool,
+}
+
+impl fmt::Debug for PostgresTls {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PostgresTls")
+            .field("ca_pem", &self.ca_pem.is_some())
+            .field("cert_pem", &self.cert_pem.is_some())
+            .field("key_pem", &self.key_pem.as_ref().map(|_| "<redacted>"))
+            .field("verify", &self.verify)
+            .finish()
+    }
+}
+
+/// The PostgreSQL OneUptime keeps its records in.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostgresSettings {
+    /// `DATABASE_HOST` (default `postgres`).
+    pub host: String,
+    /// `DATABASE_PORT` (default `5432`).
+    pub port: u16,
+    /// `DATABASE_USERNAME` (default `postgres`).
+    pub username: String,
+    /// `DATABASE_PASSWORD`, or the file `DATABASE_PASSWORD_FILE` names (default `password`).
+    #[serde(skip_serializing, default)]
+    pub password: String,
+    /// `DATABASE_NAME` (default `oneuptimedb`).
+    pub database: String,
+    /// TLS, when `DATABASE_SSL_ENABLED`, a CA, or a certificate and key ask for it.
+    pub tls: Option<PostgresTls>,
+    /// `DATABASE_CONNECTION_TIMEOUT_MS`: how long to wait for a connection,
+    /// in milliseconds (default `5000`).
+    pub connect_timeout_ms: u64,
+}
+
+impl fmt::Debug for PostgresSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PostgresSettings")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("database", &self.database)
+            .field("tls", &self.tls)
+            .field("connect_timeout_ms", &self.connect_timeout_ms)
+            .finish()
+    }
+}
+
+/// The ClickHouse OneUptime keeps telemetry in.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClickHouseSettings {
+    /// `http(s)://CLICKHOUSE_HOST:CLICKHOUSE_PORT` (default `http://clickhouse:8123`);
+    /// HTTPS with `CLICKHOUSE_IS_HOST_HTTPS`, `CLICKHOUSE_TLS_ENABLED`, a CA,
+    /// or a certificate and key.
+    pub url: String,
+    /// `CLICKHOUSE_USER` (default `default`).
+    pub username: String,
+    /// `CLICKHOUSE_PASSWORD`, or the file `CLICKHOUSE_PASSWORD_FILE` names (default `password`).
+    #[serde(skip_serializing, default)]
+    pub password: String,
+    /// `CLICKHOUSE_DATABASE` (default `oneuptime`).
+    pub database: String,
+    /// `CLICKHOUSE_CLUSTER_NAME` (default `oneuptime`).
+    pub cluster: String,
+    /// `CLICKHOUSE_SHARDING_KEY`: replaces every table's own sharding key.
+    pub sharding_key: Option<String>,
+}
+
+impl fmt::Debug for ClickHouseSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClickHouseSettings")
+            .field("url", &self.url)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("database", &self.database)
+            .field("cluster", &self.cluster)
+            .field("sharding_key", &self.sharding_key)
+            .finish()
+    }
+}
+
+/// Where the datastores are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatastoreConfig {
+    /// PostgreSQL.
+    pub postgres: PostgresSettings,
+    /// ClickHouse.
+    pub clickhouse: ClickHouseSettings,
+    /// Settings that were not usable, and the defaults used instead.
+    pub warnings: Vec<ConfigWarning>,
+}
+
+impl DatastoreConfig {
+    /// Reads them from `env`, after `EnvSource::expand_secret_files`.
+    pub fn from_env(env: &EnvSource) -> Self {
+        let mut warnings = Vec::new();
+        let text = |key: &str, default: &str| {
+            env.get_non_empty(key)
+                .unwrap_or_else(|| default.to_string())
+        };
+        // Node reads these with `|| default`: an empty value is the default.
+        let password = |key: &str| {
+            env.get(key)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("password")
+                .to_string()
+        };
+
+        let ca_pem = env.get_non_empty("DATABASE_SSL_CA");
+        let cert_pem = env.get_non_empty("DATABASE_SSL_CERT");
+        let key_pem = env.get_non_empty("DATABASE_SSL_KEY");
+        let ssl_enabled = env.parse_bool("DATABASE_SSL_ENABLED", false, false, &mut warnings);
+        let has_material = ca_pem.is_some() || cert_pem.is_some() || key_pem.is_some();
+        // Checked unless told otherwise, when there is nothing of one's own
+        // to check it with; not checked by default when there is (#12856).
+        let verify = env.parse_bool(
+            "DATABASE_SSL_REJECT_UNAUTHORIZED",
+            !has_material,
+            false,
+            &mut warnings,
+        );
+        let tls = (ssl_enabled || ca_pem.is_some() || (cert_pem.is_some() && key_pem.is_some()))
+            .then_some(PostgresTls {
+                ca_pem,
+                cert_pem,
+                key_pem,
+                verify,
+            });
+
+        let postgres = PostgresSettings {
+            host: text("DATABASE_HOST", "postgres"),
+            port: env.parse_port("DATABASE_PORT", 5432, &mut warnings),
+            username: text("DATABASE_USERNAME", "postgres"),
+            password: password("DATABASE_PASSWORD"),
+            database: text("DATABASE_NAME", "oneuptimedb"),
+            tls,
+            connect_timeout_ms: env
+                .parse_int(
+                    "DATABASE_CONNECTION_TIMEOUT_MS",
+                    5000,
+                    Some(1),
+                    None,
+                    &mut warnings,
+                )
+                .unsigned_abs(),
+        };
+
+        let https = env.parse_bool("CLICKHOUSE_IS_HOST_HTTPS", false, false, &mut warnings)
+            || env.parse_bool("CLICKHOUSE_TLS_ENABLED", false, false, &mut warnings)
+            || env.get_non_empty("CLICKHOUSE_TLS_CA").is_some()
+            || (env.get_non_empty("CLICKHOUSE_TLS_CERT").is_some()
+                && env.get_non_empty("CLICKHOUSE_TLS_KEY").is_some());
+        let clickhouse = ClickHouseSettings {
+            url: format!(
+                "{}://{}:{}",
+                if https { "https" } else { "http" },
+                text("CLICKHOUSE_HOST", "clickhouse"),
+                env.parse_port("CLICKHOUSE_PORT", 8123, &mut warnings)
+            ),
+            username: text("CLICKHOUSE_USER", "default"),
+            password: password("CLICKHOUSE_PASSWORD"),
+            database: env
+                .get("CLICKHOUSE_DATABASE")
+                .filter(|value| !value.is_empty())
+                .unwrap_or("oneuptime")
+                .to_string(),
+            cluster: text("CLICKHOUSE_CLUSTER_NAME", "oneuptime"),
+            sharding_key: env.get_non_empty("CLICKHOUSE_SHARDING_KEY"),
+        };
+
+        Self {
+            postgres,
+            clickhouse,
+            warnings,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(pairs: &[(&str, &str)]) -> EnvSource {
+        EnvSource::from_pairs(pairs.iter().copied())
+    }
+
+    #[test]
+    fn the_defaults_are_the_node_releases() {
+        let config = DatastoreConfig::from_env(&EnvSource::new());
+        assert_eq!(config.postgres.host, "postgres");
+        assert_eq!(config.postgres.port, 5432);
+        assert_eq!(config.postgres.username, "postgres");
+        assert_eq!(config.postgres.password, "password");
+        assert_eq!(config.postgres.database, "oneuptimedb");
+        assert_eq!(config.postgres.tls, None);
+        assert_eq!(config.postgres.connect_timeout_ms, 5000);
+        assert_eq!(config.clickhouse.url, "http://clickhouse:8123");
+        assert_eq!(config.clickhouse.username, "default");
+        assert_eq!(config.clickhouse.password, "password");
+        assert_eq!(config.clickhouse.database, "oneuptime");
+        assert_eq!(config.clickhouse.cluster, "oneuptime");
+        assert_eq!(config.clickhouse.sharding_key, None);
+        assert!(config.warnings.is_empty());
+    }
+
+    #[test]
+    fn settings_are_read_as_config_env_writes_them() {
+        let config = DatastoreConfig::from_env(&env(&[
+            ("DATABASE_HOST", "db.internal"),
+            ("DATABASE_PORT", "6543"),
+            ("DATABASE_USERNAME", "oneuptime"),
+            ("DATABASE_PASSWORD", "s3cret"),
+            ("DATABASE_NAME", "records"),
+            ("DATABASE_CONNECTION_TIMEOUT_MS", "250"),
+            ("CLICKHOUSE_HOST", "ch.internal"),
+            ("CLICKHOUSE_PORT", "8443"),
+            ("CLICKHOUSE_IS_HOST_HTTPS", "true"),
+            ("CLICKHOUSE_USER", "writer"),
+            ("CLICKHOUSE_PASSWORD", "t0ken"),
+            ("CLICKHOUSE_DATABASE", "telemetry"),
+            ("CLICKHOUSE_CLUSTER_NAME", "prod"),
+            ("CLICKHOUSE_SHARDING_KEY", "rand()"),
+        ]));
+        assert_eq!(config.postgres.host, "db.internal");
+        assert_eq!(config.postgres.port, 6543);
+        assert_eq!(config.postgres.username, "oneuptime");
+        assert_eq!(config.postgres.password, "s3cret");
+        assert_eq!(config.postgres.database, "records");
+        assert_eq!(config.postgres.connect_timeout_ms, 250);
+        assert_eq!(config.clickhouse.url, "https://ch.internal:8443");
+        assert_eq!(config.clickhouse.username, "writer");
+        assert_eq!(config.clickhouse.password, "t0ken");
+        assert_eq!(config.clickhouse.database, "telemetry");
+        assert_eq!(config.clickhouse.cluster, "prod");
+        assert_eq!(config.clickhouse.sharding_key.as_deref(), Some("rand()"));
+    }
+
+    #[test]
+    fn empty_values_fall_back_to_the_defaults() {
+        let config = DatastoreConfig::from_env(&env(&[
+            ("DATABASE_PASSWORD", ""),
+            ("CLICKHOUSE_PASSWORD", ""),
+            ("CLICKHOUSE_DATABASE", ""),
+            ("DATABASE_PORT", "tcp://10.0.0.1:5432"),
+            ("DATABASE_CONNECTION_TIMEOUT_MS", "0"),
+        ]));
+        assert_eq!(config.postgres.password, "password");
+        assert_eq!(config.clickhouse.password, "password");
+        assert_eq!(config.clickhouse.database, "oneuptime");
+        assert_eq!(config.postgres.port, 5432);
+        assert_eq!(config.postgres.connect_timeout_ms, 5000);
+        assert_eq!(config.warnings.len(), 2);
+    }
+
+    #[test]
+    fn postgres_tls_follows_the_node_rules() {
+        // On with nothing of one's own: the certificate is checked.
+        let bare = DatastoreConfig::from_env(&env(&[("DATABASE_SSL_ENABLED", "true")]));
+        assert_eq!(
+            bare.postgres.tls,
+            Some(PostgresTls {
+                ca_pem: None,
+                cert_pem: None,
+                key_pem: None,
+                verify: true
+            })
+        );
+        // A CA turns it on; unchecked unless asked for (#12856).
+        let ca = DatastoreConfig::from_env(&env(&[("DATABASE_SSL_CA", "PEM")]));
+        assert_eq!(
+            ca.postgres
+                .tls
+                .as_ref()
+                .map(|tls| (tls.ca_pem.as_deref(), tls.verify)),
+            Some((Some("PEM"), false))
+        );
+        let checked = DatastoreConfig::from_env(&env(&[
+            ("DATABASE_SSL_CA", "PEM"),
+            ("DATABASE_SSL_REJECT_UNAUTHORIZED", "true"),
+        ]));
+        assert!(checked.postgres.tls.is_some_and(|tls| tls.verify));
+        // A certificate needs its key.
+        let cert_only = DatastoreConfig::from_env(&env(&[("DATABASE_SSL_CERT", "C")]));
+        assert_eq!(cert_only.postgres.tls, None);
+        let pair = DatastoreConfig::from_env(&env(&[
+            ("DATABASE_SSL_CERT", "C"),
+            ("DATABASE_SSL_KEY", "K"),
+        ]));
+        assert!(pair.postgres.tls.is_some());
+    }
+
+    #[test]
+    fn clickhouse_speaks_https_when_tls_is_asked_for() {
+        for pairs in [
+            vec![("CLICKHOUSE_TLS_ENABLED", "true")],
+            vec![("CLICKHOUSE_TLS_CA", "PEM")],
+            vec![("CLICKHOUSE_TLS_CERT", "C"), ("CLICKHOUSE_TLS_KEY", "K")],
+        ] {
+            let config = DatastoreConfig::from_env(&env(&pairs));
+            assert!(config.clickhouse.url.starts_with("https://"), "{pairs:?}");
+        }
+        let cert_only = DatastoreConfig::from_env(&env(&[("CLICKHOUSE_TLS_CERT", "C")]));
+        assert!(cert_only.clickhouse.url.starts_with("http://"));
+    }
+
+    #[test]
+    fn secrets_stay_out_of_logs_and_reports() -> Result<(), serde_json::Error> {
+        let config = DatastoreConfig::from_env(&env(&[
+            ("DATABASE_PASSWORD", "pg-secret"),
+            ("CLICKHOUSE_PASSWORD", "ch-secret"),
+            ("DATABASE_SSL_KEY", "KEY-PEM"),
+            ("DATABASE_SSL_CERT", "CERT-PEM"),
+        ]));
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("pg-secret"));
+        assert!(!debug.contains("ch-secret"));
+        assert!(!debug.contains("KEY-PEM"));
+        assert!(debug.contains("<redacted>"));
+        let json = serde_json::to_string(&config)?;
+        assert!(!json.contains("pg-secret"));
+        assert!(!json.contains("ch-secret"));
+        assert!(!json.contains("KEY-PEM"));
+        // Read back, the secrets are empty rather than missing.
+        let read: DatastoreConfig = serde_json::from_str(&json)?;
+        assert_eq!(read.postgres.password, "");
+        assert_eq!(read.postgres.tls.and_then(|tls| tls.key_pem), None);
+        Ok(())
+    }
+}

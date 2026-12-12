@@ -11,14 +11,21 @@ workspace = true
 axum.workspace = true
 clap.workspace = true
 ou-config.workspace = true
+ou-db-ch.workspace = true
+ou-db-pg.workspace = true
 ou-home.workspace = true
+ou-jobs.workspace = true
 ou-probe.workspace = true
 ou-runtime.workspace = true
 serde_json.workspace = true
+sqlx.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
 tempfile.workspace = true
 tower.workspace = true
+url.workspace = true

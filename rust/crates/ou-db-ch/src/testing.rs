@@ -1,0 +1,92 @@
+//! ClickHouse databases for tests, this crate's and those of the crates
+//! above it (enable the `testing` feature in `[dev-dependencies]`).
+//!
+//! `fresh_clickhouse` hands a test a database of its own on the cluster of
+//! `OU_TEST_CLICKHOUSE_URL`'s server, holding the baseline, as `oneuptime
+//! migrate` leaves a new installation's. It is dropped with the fixture.
+//! Without the variable the helper returns `None` and the test skips, unless
+//! `OU_TEST_REQUIRE_SERVICES=1`.
+
+use crate::schema::{apply_clickhouse_baseline, ClickHouseBaseline, ClusterTarget};
+use crate::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
+use ou_testkit::{TestClickHouseDatabase, TestkitError};
+
+/// The cluster every OneUptime ClickHouse runs (`Clickhouse/config.d/cluster.xml`).
+pub const TEST_CLUSTER: &str = "oneuptime";
+
+/// Why a fixture could not be set up.
+#[derive(Debug, thiserror::Error)]
+pub enum TestingError {
+    /// The test server could not be found or used.
+    #[error("test server: {0}")]
+    Testkit(#[from] TestkitError),
+    /// The baseline could not be applied.
+    #[error("clickhouse: {0}")]
+    ClickHouse(#[from] ClickHouseError),
+}
+
+/// A client of the database `db` on its server.
+pub fn client_for(db: &TestClickHouseDatabase) -> Result<ClickHouseClient, ClickHouseError> {
+    let mut config = ClickHouseConfig::new(db.server().base_url.clone());
+    config.database = db.database().to_string();
+    config.username = db.server().username.clone();
+    config.password = db.server().password.clone();
+    ClickHouseClient::new(config)
+}
+
+/// A database of the test's own holding the embedded baseline; `None` to skip.
+pub async fn fresh_clickhouse(
+) -> Result<Option<(TestClickHouseDatabase, ClickHouseClient)>, TestingError> {
+    with_baseline(TestClickHouseDatabase::reserve()?).await
+}
+
+/// `db`, if there is one, holding the embedded baseline, and a client of it.
+pub async fn with_baseline(
+    db: Option<TestClickHouseDatabase>,
+) -> Result<Option<(TestClickHouseDatabase, ClickHouseClient)>, TestingError> {
+    match db {
+        Some(db) => {
+            let client = client_for(&db)?;
+            let target = ClusterTarget::new(db.database(), TEST_CLUSTER, None)?;
+            apply_clickhouse_baseline(&client, ClickHouseBaseline::embedded()?, &target).await?;
+            Ok(Some((db, client)))
+        }
+        None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixture_errors_say_where_they_come_from() {
+        assert_eq!(
+            TestingError::from(TestkitError::ClickHouse("x".into())).to_string(),
+            "test server: clickhouse: x"
+        );
+        assert_eq!(
+            TestingError::from(ClickHouseError::Schema("y".into())).to_string(),
+            "clickhouse: ClickHouse schema: y"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_server_there_is_no_database() -> Result<(), TestingError> {
+        assert!(with_baseline(None).await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_fresh_database_has_the_baseline() -> Result<(), TestingError> {
+        let (db, client) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+        let tables = client
+            .execute(&format!(
+                "SELECT count() FROM system.tables WHERE database = '{}'",
+                db.database()
+            ))
+            .await?;
+        assert_ne!(tables.trim(), "0", "no tables in {}", db.database());
+        Ok(())
+    }
+}

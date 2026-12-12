@@ -1,0 +1,673 @@
+//! The schema and data migration runners against a real PostgreSQL
+//! (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`).
+
+use async_trait::async_trait;
+use ou_db_pg::baseline::inspect_database;
+use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
+use ou_db_pg::{
+    plan_schema_migrations, run_data_migrations, run_data_migrations_with, run_schema_migrations,
+    run_schema_migrations_with, AdvisoryLockPolicy, Baseline, BaselineStep, DatabaseState,
+    MigrationOptions, PgDataMigration, PgError, SqlMigration, DATA_MIGRATION_ADVISORY_LOCK_ID,
+    SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+};
+use ou_testkit::TestPgDatabase;
+use sqlx::{Connection, PgConnection, PgPool, Row};
+use std::time::Duration;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// A baseline shaped like the Node release's: the tables the runner seeds,
+/// a function whose body holds semicolons, and a trigger.
+const SCHEMA: &str = r#"
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA public;
+
+CREATE FUNCTION public.touch() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  NEW."updatedAt" := now();
+  RETURN NEW;
+END;
+$$;
+
+CREATE TABLE public.migrations (
+    id integer NOT NULL,
+    "timestamp" bigint NOT NULL,
+    name character varying NOT NULL
+);
+
+CREATE SEQUENCE public.migrations_id_seq
+    AS integer START WITH 1 INCREMENT BY 1 NO MINVALUE NO MAXVALUE CACHE 1;
+
+ALTER SEQUENCE public.migrations_id_seq OWNED BY public.migrations.id;
+
+ALTER TABLE ONLY public.migrations ALTER COLUMN id SET DEFAULT nextval('public.migrations_id_seq'::regclass);
+
+CREATE TABLE public."DataMigrations" (
+    _id uuid DEFAULT public.uuid_generate_v4() NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    version integer NOT NULL,
+    name character varying(100) NOT NULL,
+    executed boolean DEFAULT true NOT NULL,
+    "executedAt" timestamp with time zone NOT NULL,
+    "createdByActorType" character varying(100)
+);
+
+CREATE TABLE public."GlobalConfig" (
+    _id uuid NOT NULL,
+    "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+    "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+    version integer NOT NULL,
+    "instanceId" uuid,
+    "smtpFromName" character varying(100),
+    "retentionInDays" integer
+);
+
+CREATE TRIGGER touch BEFORE UPDATE ON public."GlobalConfig" FOR EACH ROW EXECUTE FUNCTION public.touch();
+"#;
+
+/// Fails until the table `ou_test_go_ahead` exists: an interruption.
+const GATE: &str = "DO $$ BEGIN IF to_regclass('public.ou_test_go_ahead') IS NULL THEN RAISE EXCEPTION 'interrupted on purpose'; END IF; END $$;";
+
+const TYPEORM: &str = "1717605043663\tInitialMigration1717605043663\n1717678334852\tMigrationName1717678334852\n1717839110671\tMigrationName1717839110671\n";
+const DATA: &str = "AddDefaultGlobalConfig\nUpdateGlobalConfigFromEnv\nAddOwnerInfoToProjects\n";
+const CONFIG: &str = r#"{"_id": "00000000-0000-0000-0000-000000000000", "version": 2, "smtpFromName": "OneUptime", "retentionInDays": 90}"#;
+
+fn tiny() -> Result<Baseline, PgError> {
+    Baseline::parse(SCHEMA, TYPEORM, DATA, CONFIG)
+}
+
+fn gated() -> Result<Baseline, PgError> {
+    Baseline::parse(&format!("{SCHEMA}\n{GATE}"), TYPEORM, DATA, CONFIG)
+}
+
+fn options(chunk_statements: usize) -> MigrationOptions {
+    MigrationOptions {
+        chunk_statements,
+        ..MigrationOptions::default()
+    }
+}
+
+fn migration(timestamp: i64, name: &str, sql: &str, non_transactional: bool) -> SqlMigration {
+    SqlMigration {
+        timestamp,
+        name: name.to_string(),
+        sql: sql.to_string(),
+        non_transactional,
+    }
+}
+
+async fn empty_database() -> Result<Option<(TestPgDatabase, PgPool)>, Box<dyn std::error::Error>> {
+    match TestPgDatabase::create_empty().await? {
+        Some(db) => {
+            let pool = db.connect().await?;
+            Ok(Some((db, pool)))
+        }
+        None => Ok(None),
+    }
+}
+
+async fn names(pool: &PgPool, sql: &str) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(sql).fetch_all(pool).await
+}
+
+#[tokio::test]
+async fn an_empty_database_gets_the_baseline_and_its_rows() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(empty_database().await?);
+    let baseline = tiny()?;
+    let first = migration(
+        1_900_000_000_001,
+        "AddMarker1900000000001",
+        r#"ALTER TABLE public."GlobalConfig" ADD COLUMN IF NOT EXISTS "rustMarker" character varying(32) DEFAULT 'ok'; COMMENT ON COLUMN public."GlobalConfig"."rustMarker" IS 'a; b';"#,
+        false,
+    );
+    let second = migration(
+        1_900_000_000_002,
+        "AddMarkerIndex1900000000002",
+        r#"CREATE INDEX CONCURRENTLY IF NOT EXISTS "IDX_rust_marker" ON public."GlobalConfig" ("rustMarker");"#,
+        true,
+    );
+
+    let plan = plan_schema_migrations(&pool, &baseline, std::slice::from_ref(&first)).await?;
+    assert_eq!(
+        plan.baseline,
+        BaselineStep::Apply {
+            from_statement: 0,
+            statements: baseline.statements().len()
+        }
+    );
+    assert_eq!(plan.pending, vec![first.name.clone()]);
+
+    let report = run_schema_migrations_with(
+        &pool,
+        &baseline,
+        &[first.clone(), second.clone()],
+        options(2),
+    )
+    .await?;
+    assert!(report.baseline_applied);
+    assert_eq!(report.baseline_resumed_from_statement, 0);
+    assert!(!report.existing_database);
+    assert_eq!(
+        report.applied,
+        vec![first.name.clone(), second.name.clone()]
+    );
+    assert_eq!(report.lock_wait_ms, 0);
+
+    // `migrations` as TypeORM leaves it: ids from 1, in order, and the sequence after them.
+    let rows = sqlx::query("SELECT id, \"timestamp\", name FROM public.migrations ORDER BY id")
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(rows.len(), 3);
+    for (index, (row, expected)) in rows.iter().zip(baseline.typeorm_migrations()).enumerate() {
+        assert_eq!(row.try_get::<i32, _>("id")?, i32::try_from(index + 1)?);
+        assert_eq!(row.try_get::<i64, _>("timestamp")?, expected.timestamp);
+        assert_eq!(row.try_get::<String, _>("name")?, expected.name);
+    }
+    let next: i32 = sqlx::query_scalar("SELECT nextval('public.migrations_id_seq')::integer")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(next, 4);
+
+    // `DataMigrations` as the Node release records them, in order.
+    let data = sqlx::query(
+        "SELECT name, version, executed, \"createdByActorType\" FROM public.\"DataMigrations\" ORDER BY \"executedAt\"",
+    )
+    .fetch_all(&pool)
+    .await?;
+    let data_names: Vec<String> = data
+        .iter()
+        .map(|row| row.try_get::<String, _>("name"))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(data_names, baseline.data_migrations());
+    for row in &data {
+        assert_eq!(row.try_get::<i32, _>("version")?, 1);
+        assert!(row.try_get::<bool, _>("executed")?);
+        assert_eq!(row.try_get::<String, _>("createdByActorType")?, "System");
+    }
+
+    // One GlobalConfig row: the template, with an instance id of its own.
+    let config = sqlx::query(
+        "SELECT _id::text AS id, version, \"instanceId\" IS NOT NULL AS has_instance, \"smtpFromName\", \"retentionInDays\", \"rustMarker\" FROM public.\"GlobalConfig\"",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(config.len(), 1);
+    assert_eq!(
+        config[0].try_get::<String, _>("id")?,
+        "00000000-0000-0000-0000-000000000000"
+    );
+    assert_eq!(config[0].try_get::<i32, _>("version")?, 2);
+    assert!(config[0].try_get::<bool, _>("has_instance")?);
+    assert_eq!(config[0].try_get::<String, _>("smtpFromName")?, "OneUptime");
+    assert_eq!(config[0].try_get::<i32, _>("retentionInDays")?, 90);
+    assert_eq!(config[0].try_get::<String, _>("rustMarker")?, "ok");
+
+    // The function body with semicolons in it works.
+    sqlx::query("UPDATE public.\"GlobalConfig\" SET \"updatedAt\" = 'epoch'")
+        .execute(&pool)
+        .await?;
+    let touched: bool = sqlx::query_scalar(
+        "SELECT \"updatedAt\" > 'epoch'::timestamptz FROM public.\"GlobalConfig\"",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(touched);
+
+    // Done: no progress table, this release's migrations recorded apart from TypeORM's.
+    let progress: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.ou_baseline_progress') IS NOT NULL")
+            .fetch_one(&pool)
+            .await?;
+    assert!(!progress);
+    assert_eq!(
+        names(
+            &pool,
+            "SELECT name::text FROM public.ou_schema_migrations ORDER BY \"timestamp\""
+        )
+        .await?,
+        vec![first.name.clone(), second.name.clone()]
+    );
+
+    // Again: nothing to do.
+    let again = run_schema_migrations_with(
+        &pool,
+        &baseline,
+        &[first.clone(), second.clone()],
+        options(2),
+    )
+    .await?;
+    assert!(!again.baseline_applied);
+    assert!(again.existing_database);
+    assert!(again.applied.is_empty());
+    assert!(again.newer_typeorm_migrations.is_empty());
+    let plan = plan_schema_migrations(&pool, &baseline, &[first.clone(), second.clone()]).await?;
+    assert_eq!(
+        plan.baseline,
+        BaselineStep::AlreadyApplied {
+            newer_typeorm_migrations: Vec::new()
+        }
+    );
+    assert!(plan.pending.is_empty());
+
+    // A later release's migration.
+    let third = migration(
+        1_900_000_000_003,
+        "AddAnotherMarker1900000000003",
+        r#"ALTER TABLE public."GlobalConfig" ADD COLUMN IF NOT EXISTS "rustMarker2" integer;"#,
+        false,
+    );
+    let plan = plan_schema_migrations(&pool, &baseline, &[first.clone(), third.clone()]).await?;
+    assert_eq!(plan.pending, vec![third.name.clone()]);
+    let later = run_schema_migrations_with(
+        &pool,
+        &baseline,
+        &[first, second, third.clone()],
+        options(2),
+    )
+    .await?;
+    assert_eq!(later.applied, vec![third.name]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_interrupted_run_is_taken_up_where_it_stopped() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(empty_database().await?);
+    let baseline = gated()?;
+    let gate = baseline.statements().len() - 1;
+
+    let stopped = run_schema_migrations_with(&pool, &baseline, &[], options(2)).await;
+    assert!(matches!(
+        &stopped,
+        Err(PgError::BaselineStatement { index, reason, .. })
+            if *index == gate && reason.contains("interrupted on purpose")
+    ));
+
+    // The chunks before the failing one are there; the failing one rolled back.
+    let done = gate / 2 * 2;
+    let mut conn = PgConnection::connect(_db.url()).await?;
+    assert_eq!(
+        inspect_database(&mut conn).await?,
+        DatabaseState::Interrupted {
+            next_statement: done,
+            fingerprints: vec![baseline.fingerprint().to_string()],
+        }
+    );
+    conn.close().await?;
+    let plan = plan_schema_migrations(&pool, &baseline, &[]).await?;
+    assert_eq!(
+        plan.baseline,
+        BaselineStep::Apply {
+            from_statement: done,
+            statements: baseline.statements().len()
+        }
+    );
+
+    // Another release's baseline does not take it up.
+    assert!(matches!(
+        run_schema_migrations_with(&pool, &tiny()?, &[], options(2)).await,
+        Err(PgError::BaselineChanged { found, .. }) if found == baseline.fingerprint()
+    ));
+
+    sqlx::query("CREATE TABLE public.ou_test_go_ahead (id integer)")
+        .execute(&pool)
+        .await?;
+    let resumed = run_schema_migrations_with(&pool, &baseline, &[], options(2)).await?;
+    assert!(resumed.baseline_applied);
+    assert_eq!(resumed.baseline_resumed_from_statement, done);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM public.migrations")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(count, 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_stopped_before_its_first_chunk_starts_over() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(empty_database().await?);
+    // A progress table and nothing else: stopped right after making it.
+    sqlx::query(
+        "CREATE TABLE public.ou_baseline_progress (next_statement integer PRIMARY KEY, fingerprint text NOT NULL, \"appliedAt\" timestamp with time zone NOT NULL DEFAULT now())",
+    )
+    .execute(&pool)
+    .await?;
+    let report = run_schema_migrations_with(&pool, &tiny()?, &[], options(100)).await?;
+    assert!(report.baseline_applied);
+    assert_eq!(report.baseline_resumed_from_statement, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn databases_of_something_else_are_left_alone() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(empty_database().await?);
+    // This release's own tables do not count.
+    sqlx::query("CREATE TABLE public.ou_jobs (id bigint)")
+        .execute(&pool)
+        .await?;
+    let plan = plan_schema_migrations(&pool, &tiny()?, &[]).await?;
+    assert!(matches!(
+        plan.baseline,
+        BaselineStep::Apply {
+            from_statement: 0,
+            ..
+        }
+    ));
+
+    sqlx::query("CREATE TABLE public.orders (id bigint)")
+        .execute(&pool)
+        .await?;
+    assert!(matches!(
+        run_schema_migrations_with(&pool, &tiny()?, &[], options(2)).await,
+        Err(PgError::NotOneUptimeDatabase { relations }) if relations == ["orders"]
+    ));
+    assert!(matches!(
+        plan_schema_migrations(&pool, &tiny()?, &[]).await,
+        Err(PgError::NotOneUptimeDatabase { .. })
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_existing_database_must_hold_the_whole_baseline() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(empty_database().await?);
+    let baseline = tiny()?;
+    run_schema_migrations_with(&pool, &baseline, &[], options(4)).await?;
+
+    // An older release migrated it.
+    sqlx::query("DELETE FROM public.migrations WHERE name = 'MigrationName1717839110671'")
+        .execute(&pool)
+        .await?;
+    assert!(matches!(
+        run_schema_migrations_with(&pool, &baseline, &[], options(4)).await,
+        Err(PgError::BehindBaseline { missing: 1, first_missing }) if first_missing == "MigrationName1717839110671"
+    ));
+    sqlx::query("INSERT INTO public.migrations (\"timestamp\", name) VALUES (1717839110671, 'MigrationName1717839110671')")
+        .execute(&pool)
+        .await?;
+
+    // Its data migrations did not all run; the one that reads the server's
+    // configuration is not required.
+    sqlx::query("DELETE FROM public.\"DataMigrations\" WHERE name IN ('AddOwnerInfoToProjects', 'UpdateGlobalConfigFromEnv')")
+        .execute(&pool)
+        .await?;
+    assert!(matches!(
+        run_schema_migrations_with(&pool, &baseline, &[], options(4)).await,
+        Err(PgError::DataMigrationsBehind { missing }) if missing == ["AddOwnerInfoToProjects"]
+    ));
+    sqlx::query("INSERT INTO public.\"DataMigrations\" (version, name, executed, \"executedAt\") VALUES (1, 'AddOwnerInfoToProjects', true, now())")
+        .execute(&pool)
+        .await?;
+
+    // A newer release migrated it.
+    sqlx::query("INSERT INTO public.migrations (\"timestamp\", name) VALUES (1900000000000, 'FromTheFuture1900000000000')")
+        .execute(&pool)
+        .await?;
+    let report = run_schema_migrations_with(&pool, &baseline, &[], options(4)).await?;
+    assert!(report.existing_database);
+    assert_eq!(
+        report.newer_typeorm_migrations,
+        vec!["FromTheFuture1900000000000".to_string()]
+    );
+
+    // Only the Node release has migrated it: this release's own migrations
+    // are all still to come.
+    sqlx::query("DROP TABLE public.ou_schema_migrations")
+        .execute(&pool)
+        .await?;
+    let later = SqlMigration {
+        timestamp: 1_900_000_000_001,
+        name: "AddRustColumn1900000000001".to_string(),
+        sql: "ALTER TABLE public.\"GlobalConfig\" ADD COLUMN \"rustOnly\" integer".to_string(),
+        non_transactional: false,
+    };
+    let plan = plan_schema_migrations(&pool, &baseline, std::slice::from_ref(&later)).await?;
+    assert_eq!(plan.pending, vec![later.name.clone()]);
+
+    // No DataMigrations table at all: from before data migrations were recorded.
+    sqlx::query("DROP TABLE public.\"DataMigrations\"")
+        .execute(&pool)
+        .await?;
+    assert!(matches!(
+        run_schema_migrations_with(&pool, &baseline, &[], options(4)).await,
+        Err(PgError::DataMigrationsBehind { missing }) if missing.len() == 2
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failing_migration_names_its_statement_and_is_not_recorded() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(empty_database().await?);
+    let baseline = tiny()?;
+    let partial = migration(
+        1_900_000_000_010,
+        "HalfWorks1900000000010",
+        r#"ALTER TABLE public."GlobalConfig" ADD COLUMN "halfWorks" integer; SELECT * FROM public.no_such_table;"#,
+        false,
+    );
+    assert!(matches!(
+        run_schema_migrations_with(&pool, &baseline, &[partial], options(8)).await,
+        Err(PgError::MigrationStatement { migration, statement, .. })
+            if migration == "HalfWorks1900000000010" && statement.contains("no_such_table")
+    ));
+    // Its transaction rolled back.
+    let column: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'GlobalConfig' AND column_name = 'halfWorks')",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(!column);
+
+    let outside = migration(
+        1_900_000_000_011,
+        "OutsideFails1900000000011",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"IDX_missing\" ON public.no_such_table (id);",
+        true,
+    );
+    assert!(matches!(
+        run_schema_migrations_with(&pool, &baseline, &[outside], options(8)).await,
+        Err(PgError::MigrationStatement { migration, .. }) if migration == "OutsideFails1900000000011"
+    ));
+    assert!(
+        names(&pool, "SELECT name::text FROM public.ou_schema_migrations")
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn migrations_take_turns_with_other_processes() -> TestResult {
+    ou_testkit::trace_everything();
+    let (db, pool) = ou_testkit::or_skip!(empty_database().await?);
+    let baseline = tiny()?;
+
+    // Another process holds the lock for the whole wait.
+    let mut holder = PgConnection::connect(db.url()).await?;
+    acquire_advisory_lock(
+        &mut holder,
+        SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+        AdvisoryLockPolicy::default(),
+    )
+    .await?;
+    let short = MigrationOptions {
+        chunk_statements: 8,
+        lock_policy: AdvisoryLockPolicy {
+            wait_timeout: Duration::from_millis(600),
+            poll_interval: Duration::from_millis(50),
+            log_interval: Duration::from_millis(100),
+        },
+    };
+    match run_schema_migrations_with(&pool, &baseline, &[], short).await {
+        Err(PgError::LockTimeout(timeout)) => {
+            assert_eq!(timeout.lock_id, SCHEMA_MIGRATION_ADVISORY_LOCK_ID);
+            assert!(timeout.waited >= Duration::from_millis(600));
+            assert!(timeout
+                .holder
+                .as_deref()
+                .is_some_and(|holder| holder.starts_with("Postgres session ")));
+        }
+        other => return Err(format!("expected a lock timeout, got {other:?}").into()),
+    }
+
+    // It finishes while this one waits.
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        release_advisory_lock(&mut holder, SCHEMA_MIGRATION_ADVISORY_LOCK_ID).await;
+        holder.close().await
+    });
+    let patient = MigrationOptions {
+        lock_policy: AdvisoryLockPolicy {
+            wait_timeout: Duration::from_secs(30),
+            ..short.lock_policy
+        },
+        ..short
+    };
+    let report = run_schema_migrations_with(&pool, &baseline, &[], patient).await?;
+    assert!(report.baseline_applied);
+    assert!(report.lock_wait_ms >= 1);
+    release.await??;
+    Ok(())
+}
+
+struct Seed;
+
+#[async_trait]
+impl PgDataMigration for Seed {
+    fn name(&self) -> &str {
+        "SeedRustTestRow"
+    }
+
+    async fn migrate(&self, pool: &PgPool) -> Result<(), String> {
+        sqlx::query("UPDATE public.\"GlobalConfig\" SET \"retentionInDays\" = 30")
+            .execute(pool)
+            .await
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+}
+
+struct Failing;
+
+#[async_trait]
+impl PgDataMigration for Failing {
+    fn name(&self) -> &str {
+        "AlwaysFails"
+    }
+
+    async fn migrate(&self, _pool: &PgPool) -> Result<(), String> {
+        Err("simulated data migration failure".to_string())
+    }
+}
+
+#[tokio::test]
+async fn data_migrations_run_once_and_are_recorded_as_the_node_release_records_them() -> TestResult
+{
+    ou_testkit::trace_everything();
+    let (db, pool) = ou_testkit::or_skip!(empty_database().await?);
+    run_schema_migrations_with(&pool, &tiny()?, &[], options(8)).await?;
+
+    assert_eq!(
+        run_data_migrations(&pool, &[&Seed]).await?,
+        vec!["SeedRustTestRow".to_string()]
+    );
+    let row = sqlx::query(
+        "SELECT version, executed, \"createdByActorType\" FROM public.\"DataMigrations\" WHERE name = 'SeedRustTestRow'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(row.try_get::<i32, _>("version")?, 1);
+    assert!(row.try_get::<bool, _>("executed")?);
+    assert_eq!(row.try_get::<String, _>("createdByActorType")?, "System");
+    let retention: i32 =
+        sqlx::query_scalar("SELECT \"retentionInDays\" FROM public.\"GlobalConfig\"")
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(retention, 30);
+
+    // Once only.
+    assert!(run_data_migrations(&pool, &[&Seed]).await?.is_empty());
+    assert!(matches!(
+        run_data_migrations(&pool, &[&Failing]).await,
+        Err(PgError::DataMigrationFailed { name, reason })
+            if name == "AlwaysFails" && reason.contains("simulated")
+    ));
+
+    // Another process runs data migrations for the whole wait.
+    let mut holder = PgConnection::connect(db.url()).await?;
+    acquire_advisory_lock(
+        &mut holder,
+        DATA_MIGRATION_ADVISORY_LOCK_ID,
+        AdvisoryLockPolicy::default(),
+    )
+    .await?;
+    let short = AdvisoryLockPolicy {
+        wait_timeout: Duration::from_millis(200),
+        poll_interval: Duration::from_millis(50),
+        log_interval: Duration::from_millis(100),
+    };
+    assert!(matches!(
+        run_data_migrations_with(&pool, &[&Seed], short).await,
+        Err(PgError::LockTimeout(_))
+    ));
+    release_advisory_lock(&mut holder, DATA_MIGRATION_ADVISORY_LOCK_ID).await;
+    holder.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_real_baseline_is_the_node_release_s_database() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let baseline = Baseline::embedded()?;
+
+    let tables: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname = 'public' AND tablename NOT LIKE 'ou\\_%'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let created = baseline
+        .statements()
+        .iter()
+        .filter(|s| s.starts_with("CREATE TABLE "))
+        .count();
+    assert_eq!(usize::try_from(tables)?, created);
+
+    let typeorm = names(
+        &pool,
+        "SELECT name::text FROM public.migrations ORDER BY id",
+    )
+    .await?;
+    let expected: Vec<String> = baseline
+        .typeorm_migrations()
+        .iter()
+        .map(|m| m.name.clone())
+        .collect();
+    assert_eq!(typeorm, expected);
+    let data = names(
+        &pool,
+        "SELECT name::text FROM public.\"DataMigrations\" ORDER BY \"executedAt\"",
+    )
+    .await?;
+    assert_eq!(data, baseline.data_migrations());
+
+    // The GlobalConfig row is the Node release's, but for its instance id and timestamps.
+    let row: serde_json::Value = sqlx::query_scalar(
+        "SELECT to_jsonb(g) - 'instanceId' - 'createdAt' - 'updatedAt' FROM public.\"GlobalConfig\" g",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(&row, baseline.global_config());
+
+    // Run again, as every deploy does: nothing to do.
+    let report = run_schema_migrations(&pool, &[]).await?;
+    assert!(report.existing_database);
+    assert!(!report.baseline_applied);
+    assert!(report.newer_typeorm_migrations.is_empty());
+    Ok(())
+}

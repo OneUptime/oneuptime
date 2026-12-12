@@ -82,6 +82,13 @@ const TEXT_EXTENSIONS: ReadonlySet<string> = new Set<string>([
 const SCHEMA_FILES: ReadonlyArray<string> = [
   "packages/Common/Models/DatabaseModels/EnterpriseLicense.ts",
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/1800200000000-AddInstanceBranding.ts",
+  /*
+   * The Rust release's copy of the schema those two make: a pg_dump of what
+   * the Node migrate job leaves in an empty database
+   * (Scripts/RustCodegen/GenerateDatabaseBaseline.js), which `oneuptime
+   * migrate` applies to a new install.
+   */
+  "rust/crates/ou-db-pg/baseline/schema.sql",
 ];
 
 /*
