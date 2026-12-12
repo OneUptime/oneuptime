@@ -27,7 +27,10 @@ use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-use ou_base_api::{extract_user_access_token, AuthRequestInput, AuthResolver};
+use ou_base_api::{
+    authenticate_request, extract_user_access_token, AuthRequestInput, AuthResolver,
+};
+use ou_db_pg::{InteractionProps, UserTenantAccessPermission};
 
 /// The headers ou-ee once read as its caller. Client-sent copies never reach a handler.
 const RETIRED_IDENTITY_HEADERS: [&str; 3] =
@@ -41,6 +44,10 @@ const INVALID_ACCESS_TOKEN: &str = "Unauthorized: Invalid or expired access toke
 const USER_BLOCKED: &str = "Your account has been blocked. Please contact your administrator.";
 /// `MasterAdminAuthorization`: signed in, but not as a master admin.
 const ONLY_MASTER_ADMINS: &str = "Unauthorized: Only master admins can perform this action.";
+/// `UserMiddleware.AUTHENTICATION_REQUIRED_MESSAGE`, which
+/// `DatabaseCommonInteractionPropsUtil` shares.
+const AUTHENTICATION_REQUIRED: &str =
+    "Authentication required. Please sign in to access this resource.";
 
 /// The field a middleware's refusal carries its text in (`Response.sendErrorResponse`).
 const MESSAGE: &str = "message";
@@ -112,6 +119,25 @@ impl fmt::Debug for Caller {
 }
 
 impl Caller {
+    /// `UserMiddleware.getUserMiddleware`: the session, project API key or MCP
+    /// delegation behind the request, and the project it names, refused as that
+    /// middleware refuses. A request with no credentials is an anonymous session.
+    pub(crate) async fn session(&self) -> Result<Session, Response> {
+        let props = authenticate_request(self.auth.resolver.as_ref(), &self.input)
+            .await
+            .map_err(|err| refusal(MESSAGE, err.http_status(), &err.to_string()))?;
+        Ok(Session::new(props))
+    }
+
+    /// The routes Node guards with `UserMiddleware.getUserMiddleware` followed by
+    /// `UserMiddleware.requireUserAuthentication`: some credentials, refused as
+    /// those middlewares refuse.
+    pub(crate) async fn signed_in(&self) -> Result<Session, Response> {
+        let session = self.session().await?;
+        session.require_user_authentication()?;
+        Ok(session)
+    }
+
     /// `MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware`: a signed-in
     /// master admin (`UserMiddleware.readRequestSession`), refused as Node refuses.
     pub(crate) async fn master_admin(&self) -> Result<(), Response> {
@@ -156,6 +182,78 @@ fn blocked_refusal(blocked: Result<bool, String>) -> Option<Response> {
     }
 }
 
+/// What `UserMiddleware.getUserMiddleware` leaves on a request it lets through:
+/// the caller's props, and the project the request names (`tenantId`).
+pub(crate) struct Session {
+    props: InteractionProps,
+    project_id: Option<String>,
+}
+
+impl Session {
+    fn new(props: InteractionProps) -> Self {
+        let project_id = props.normalized_tenant_id();
+        Self { props, project_id }
+    }
+
+    /// The project the request names, if any.
+    pub(crate) fn project_id(&self) -> Option<&str> {
+        self.project_id.as_deref()
+    }
+
+    /// `userAuthorization?.isMasterAdmin`: a master admin's session, or the master
+    /// API key, which Node lets act as the instance's master admin
+    /// (`ProjectMiddleware.isValidProjectIdAndApiKeyMiddleware`).
+    pub(crate) fn is_master_admin(&self) -> bool {
+        self.props.is_master_admin
+    }
+
+    /// `UserMiddleware.requireUserAuthentication`: anonymous requests are refused.
+    pub(crate) fn require_user_authentication(&self) -> Result<(), Response> {
+        if self.props.is_anonymous() {
+            return Err(refusal(MESSAGE, 401, AUTHENTICATION_REQUIRED));
+        }
+        Ok(())
+    }
+
+    /// The caller's access to the request's project (`userTenantAccessPermission[tenantId]`).
+    fn project_access(&self) -> Option<&UserTenantAccessPermission> {
+        self.project_id
+            .as_deref()
+            .and_then(|project| self.props.tenant_access(project))
+    }
+
+    /// `CallerPermission.isProjectMember`: access to the request's project, not
+    /// waiting on an SSO sign-in.
+    pub(crate) fn is_project_member(&self) -> bool {
+        self.project_access()
+            .is_some_and(|access| !access.is_sso_sign_in_awaited)
+    }
+
+    /// `CallerPermission.holdsAnyOf`: one of `accepted` granted in the request's
+    /// project, or globally unless an SSO sign-in is awaited there, and none of
+    /// them blocked project-wide (a block with no labels).
+    pub(crate) fn holds_any_of(&self, accepted: &[&str]) -> bool {
+        let access = self.project_access();
+        let rows = access.map_or(&[][..], |access| &access.permissions[..]);
+        let is_accepted = |permission: &str| accepted.contains(&permission);
+        if rows
+            .iter()
+            .any(|row| row.is_block_row() && !row.has_labels() && is_accepted(&row.permission))
+        {
+            return false;
+        }
+        let globals = match &self.props.user_global_access_permission {
+            Some(global) if !access.is_some_and(|access| access.is_sso_sign_in_awaited) => {
+                &global.global_permissions[..]
+            }
+            _ => &[],
+        };
+        rows.iter()
+            .any(|row| row.is_allow_row() && is_accepted(&row.permission))
+            || globals.iter().any(|permission| is_accepted(permission))
+    }
+}
+
 /// Node's refusal: `status` and `{ <field>: message }`.
 fn refusal(field: &'static str, status: u16, message: &str) -> Response {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -169,6 +267,7 @@ mod tests {
     use axum::routing::get;
     use axum::Extension;
     use ou_base_api::{InMemoryAuthResolver, UserSessionClaims};
+    use ou_db_pg::{UserGlobalAccessPermission, UserPermission};
     use tower::ServiceExt;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -176,6 +275,77 @@ mod tests {
     async fn body_of(response: Response) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
         Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    /// A signed-in person in project `p` holding `rows` there and `global` everywhere.
+    fn session(rows: Vec<UserPermission>, sso_awaited: bool, global: &[&str]) -> Session {
+        let mut props = InteractionProps::for_user("u", Some("p"));
+        props.user_tenant_access_permission.insert(
+            "p".to_string(),
+            UserTenantAccessPermission {
+                permissions: rows,
+                is_sso_sign_in_awaited: sso_awaited,
+            },
+        );
+        props.user_global_access_permission = Some(UserGlobalAccessPermission {
+            project_ids: vec!["p".to_string()],
+            global_permissions: global.iter().map(ToString::to_string).collect(),
+        });
+        Session::new(props)
+    }
+
+    #[test]
+    fn a_project_wide_block_outweighs_every_grant() {
+        let blocked = session(
+            vec![
+                UserPermission::allow("BillingAdmin"),
+                UserPermission::block("BillingAdmin"),
+            ],
+            false,
+            &["BillingAdmin"],
+        );
+        assert!(!blocked.holds_any_of(&["BillingAdmin"]));
+        // A block for some labels only leaves the project-wide grant standing.
+        let labelled = session(
+            vec![
+                UserPermission::allow("BillingAdmin"),
+                UserPermission::block("BillingAdmin").with_labels(["label-1"]),
+            ],
+            false,
+            &[],
+        );
+        assert!(labelled.holds_any_of(&["BillingAdmin"]));
+        assert!(!labelled.holds_any_of(&["ProjectOwner"]));
+        // A block row grants nothing, and an allow row of another permission neither.
+        let only_blocks = session(vec![UserPermission::block("BillingViewer")], false, &[]);
+        assert!(!only_blocks.holds_any_of(&["BillingAdmin"]));
+    }
+
+    #[test]
+    fn global_permissions_count_unless_an_sso_sign_in_is_awaited() {
+        let member = session(Vec::new(), false, &["ProjectOwner"]);
+        assert!(member.holds_any_of(&["ProjectOwner"]));
+        assert!(member.is_project_member());
+        let awaiting = session(Vec::new(), true, &["ProjectOwner"]);
+        assert!(!awaiting.holds_any_of(&["ProjectOwner"]));
+        assert!(!awaiting.is_project_member());
+        // Someone with no global permissions read holds none.
+        let mut props = InteractionProps::for_user("u", Some("p"));
+        props
+            .user_tenant_access_permission
+            .insert("p".to_string(), UserTenantAccessPermission::default());
+        assert!(!Session::new(props).holds_any_of(&["ProjectOwner"]));
+    }
+
+    #[tokio::test]
+    async fn a_token_that_cannot_be_used_is_refused_as_invalid_or_expired() -> TestResult {
+        let refused = unreadable_session(401, "the token's signature does not verify");
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            body_of(refused).await?,
+            serde_json::json!({ "message": INVALID_ACCESS_TOKEN })
+        );
+        Ok(())
     }
 
     #[test]

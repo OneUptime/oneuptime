@@ -2295,6 +2295,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-config",
+ "ou-db-pg",
  "ou-http-kit",
  "ou-security",
  "ou-testkit",

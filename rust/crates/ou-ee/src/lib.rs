@@ -293,7 +293,7 @@ impl EnterpriseServerModule for DefaultEnterpriseServerModule {
                     &self.governance_api,
                 )));
         if let Some(ref bill) = self.billing_api {
-            router = router.merge(build_billing_router(Arc::clone(bill)));
+            router = router.merge(build_billing_router(Arc::clone(bill), self.auth.clone()));
         }
         if let Some(ref cm) = self.cloud_marketplace {
             router = router.merge(build_cloud_marketplace_api_router(Arc::clone(cm)));

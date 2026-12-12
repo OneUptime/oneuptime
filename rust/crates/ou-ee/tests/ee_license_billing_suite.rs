@@ -905,18 +905,23 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
     assert!(verify_stripe_webhook_signature(raw_evt, &good_sig, wh_secret, now_ts + 400).is_err());
     assert!(verify_stripe_webhook_signature(b"tampered", &good_sig, wh_secret, now_ts).is_err());
 
+    let project = "5d0f2a6c-3b1e-4c7d-9a8f-0e1d2c3b4a59";
     let bill_state = Arc::new(BillingApiState {
         is_billing_enabled: true,
         webhook_secret: wh_secret.to_string(),
         provider: stripe,
-        payg_allowed: RwLock::new(HashMap::from([("proj-1".to_string(), true)])),
+        payg_allowed: RwLock::new(HashMap::from([(project.to_string(), true)])),
         project_customers: RwLock::new(HashMap::from([(
-            "proj-1".to_string(),
+            project.to_string(),
             "cus_123".to_string(),
         )])),
         handled_events: RwLock::new(Vec::new()),
     });
-    let bill_app = build_billing_router(Arc::clone(&bill_state));
+    let ids = Identities::new();
+    ids.known_project(project);
+    let (member_header, member_token) = ids.member(project, &["ProjectMember"])?;
+    let (viewer_header, viewer_token) = ids.member(project, &["BillingViewer"])?;
+    let bill_app = build_billing_router(Arc::clone(&bill_state), ids.auth());
     assert_eq!(
         bill_app
             .clone()
@@ -938,9 +943,8 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
             .oneshot(
                 Request::builder()
                     .uri("/billing/pay-as-you-go-status")
-                    .header("x-user-id", "u1")
-                    .header("x-project-permissions", "ProjectMember")
-                    .header("projectid", "proj-1")
+                    .header(member_header, member_token)
+                    .header("tenantid", project)
                     .body(Body::empty())?
             )
             .await?
@@ -952,8 +956,8 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
             .oneshot(
                 Request::builder()
                     .uri("/billing/customer-balance")
-                    .header("x-project-permissions", "BillingViewer")
-                    .header("projectid", "proj-1")
+                    .header(viewer_header, viewer_token)
+                    .header("tenantid", project)
                     .body(Body::empty())?
             )
             .await?

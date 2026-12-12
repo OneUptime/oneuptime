@@ -8,7 +8,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use chrono::Utc;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+
+use crate::caller::{with_callers, Caller, EeAuth};
 
 /// Pinned Stripe API version (`Stripe-Version` header).
 pub const PINNED_STRIPE_VERSION: &str = "2022-08-01";
@@ -86,14 +88,6 @@ pub(crate) fn holds_any_of(headers: &HeaderMap, permissions: &[&str]) -> bool {
         .get("x-project-permissions")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|held| held.split(',').any(|p| permissions.contains(&p.trim())))
-}
-
-/// Whether the caller is a member of the request's project: holds any permission there.
-fn is_project_member(headers: &HeaderMap) -> bool {
-    headers
-        .get("x-project-permissions")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|held| held.split(',').any(|p| !p.trim().is_empty()))
 }
 
 /// Billing error taxonomy.
@@ -789,16 +783,19 @@ impl fmt::Debug for BillingApiState {
     }
 }
 
-/// Builds the Billing Axum router mounted under `/api` (per-route auth only, never blanket layer).
-pub fn build_billing_router(state: Arc<BillingApiState>) -> Router {
-    Router::new()
+/// Builds the Billing Axum router mounted under `/api` (per-route auth only, never blanket
+/// layer): the webhook is Stripe's, the other routes take their caller from the session
+/// through the caller layer `auth` backs.
+pub fn build_billing_router(state: Arc<BillingApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
         .route("/billing/webhook", post(billing_webhook_handler))
         .route(
             "/billing/pay-as-you-go-status",
             get(pay_as_you_go_status_handler),
         )
         .route("/billing/customer-balance", get(customer_balance_handler))
-        .with_state(state)
+        .with_state(state);
+    with_callers(router, auth)
 }
 
 async fn billing_webhook_handler(
@@ -859,43 +856,38 @@ async fn billing_webhook_handler(
         .into_response()
 }
 
+/// A refusal a Node billing route throws, as Node's `expressErrorHandler` answers what
+/// a route hands to `next(err)`: `status` and `{ "error": ... }`. (A middleware's
+/// refusal, sent with `Response.sendErrorResponse`, says `message` instead: the
+/// caller layer's.)
+fn refused(status: StatusCode, message: &str) -> Response {
+    (status, Json(serde_json::json!({ "error": message }))).into_response()
+}
+
+/// `GET /billing/pay-as-you-go-status` (`BillingAPI`): whether the project may run
+/// pay-as-you-go work, for a signed-in member of it or a master admin.
 async fn pay_as_you_go_status_handler(
     State(state): State<Arc<BillingApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
-    if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let is_master = headers
-        .get("x-master-admin")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == "true");
-    let project_id = headers
-        .get("projectid")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let has_user = headers.contains_key("x-user-id");
-    if !is_master && !has_user {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Some(pid) = project_id else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "projectid header is required"})),
-        )
-            .into_response();
+    let session = match caller.signed_in().await {
+        Ok(session) => session,
+        Err(refusal) => return refusal,
+    };
+    let Some(pid) = session.project_id() else {
+        return refused(StatusCode::BAD_REQUEST, "Project ID is required");
     };
     // Members read the feature gate, never card or invoice details (Node:
-    // `CallerPermission.isProjectMember`): a member holds some permission there.
-    if !is_master && !is_project_member(&headers) {
-        return (
+    // `CallerPermission.isProjectMember`), and so do master admins.
+    if !session.is_project_member() && !session.is_master_admin() {
+        return refused(
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "You do not have access to this project"})),
-        )
-            .into_response();
+            "You do not have access to this project",
+        );
     }
-    let is_allowed = state.payg_allowed.read().get(pid).copied().unwrap_or(false);
+    // `PayAsYouGoBillingService.canUsePayAsYouGo`: with billing off, every project may.
+    let is_allowed =
+        !state.is_billing_enabled || state.payg_allowed.read().get(pid).copied().unwrap_or(false);
     (
         StatusCode::OK,
         Json(serde_json::json!({ "isAllowed": is_allowed })),
@@ -903,36 +895,41 @@ async fn pay_as_you_go_status_handler(
         .into_response()
 }
 
+/// `GET /billing/customer-balance` (`BillingAPI`): the project's Stripe balance, for
+/// whoever reads its billing, or a master admin.
 async fn customer_balance_handler(
     State(state): State<Arc<BillingApiState>>,
-    headers: HeaderMap,
+    Extension(caller): Extension<Caller>,
 ) -> Response {
+    let session = match caller.signed_in().await {
+        Ok(session) => session,
+        Err(refusal) => return refusal,
+    };
     if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
+        return refused(
+            StatusCode::BAD_REQUEST,
+            "Billing is not enabled for this server",
+        );
     }
-    let is_master = headers
-        .get("x-master-admin")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v == "true");
-    let has_balance_perm = holds_any_of(&headers, PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS);
-    if !is_master && !has_balance_perm {
-        return StatusCode::FORBIDDEN.into_response();
+    if !session.holds_any_of(PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS)
+        && !session.is_master_admin()
+    {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            "You need Project Owner, Manage Billing or a billing role to view the billing balance.",
+        );
     }
-    let Some(pid) = headers
-        .get("projectid")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return StatusCode::BAD_REQUEST.into_response();
+    // Node looks the project up by the one the request names (`getTenantId`), and
+    // `findOneById` refuses a lookup with no id.
+    let Some(pid) = session.project_id() else {
+        return refused(StatusCode::BAD_REQUEST, "findOneById.id is required");
     };
     let customer_id = state.project_customers.read().get(pid).cloned();
     let Some(cid) = customer_id else {
-        return (
+        return refused(
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Payment Provider customer not found" })),
-        )
-            .into_response();
+            "Payment Provider customer not found",
+        );
     };
     match state.provider.get_customer_balance(&cid).await {
         // Stripe counts cents; the route answers dollars, as Node's getCustomerBalance does.

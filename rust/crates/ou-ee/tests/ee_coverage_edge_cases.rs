@@ -1,11 +1,15 @@
 //! Edge-case & exhaustive branch coverage suite for `ou-ee` (`scim`, `marketplace`,
 //! `billing`, `governance`, `license`, `lib`).
 
+#[path = "support/identity.rs"]
+mod identity;
+
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
+use identity::Identities;
 use ou_cache::{DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_ee::billing::{
@@ -816,14 +820,17 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
     );
 
     // 3. Billing error paths & disabled mode + Cloud DefaultEnterpriseServerModule
-    let bill_dis = build_billing_router(Arc::new(BillingApiState {
-        is_billing_enabled: false,
-        webhook_secret: "s".to_string(),
-        provider: Arc::new(StubBillingProvider),
-        payg_allowed: RwLock::new(HashMap::new()),
-        project_customers: RwLock::new(HashMap::new()),
-        handled_events: RwLock::new(Vec::new()),
-    }));
+    let bill_dis = build_billing_router(
+        Arc::new(BillingApiState {
+            is_billing_enabled: false,
+            webhook_secret: "s".to_string(),
+            provider: Arc::new(StubBillingProvider),
+            payg_allowed: RwLock::new(HashMap::new()),
+            project_customers: RwLock::new(HashMap::new()),
+            handled_events: RwLock::new(Vec::new()),
+        }),
+        Identities::new().auth(),
+    );
     assert_eq!(
         bill_dis
             .oneshot(
@@ -836,23 +843,30 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
             .status(),
         StatusCode::NOT_FOUND
     );
+    let billed_project = "7a1c3e5f-2b4d-4f6a-8c9e-1d3f5a7b9c20";
     let bill_err_state = Arc::new(BillingApiState {
         is_billing_enabled: true,
         webhook_secret: "s".to_string(),
         provider: Arc::new(StubBillingProvider),
         payg_allowed: RwLock::new(HashMap::new()),
-        project_customers: RwLock::new(HashMap::from([("p1".to_string(), "cus_1".to_string())])),
+        project_customers: RwLock::new(HashMap::from([(
+            billed_project.to_string(),
+            "cus_1".to_string(),
+        )])),
         handled_events: RwLock::new(Vec::new()),
     });
-    let bill_err = build_billing_router(Arc::clone(&bill_err_state));
+    let ids = Identities::new();
+    ids.known_project(billed_project);
+    let (admin_header, admin_token) = ids.master_admin()?;
+    let bill_err = build_billing_router(Arc::clone(&bill_err_state), ids.auth());
     assert_eq!(
         bill_err
             .clone()
             .oneshot(
                 Request::builder()
                     .uri("/billing/customer-balance")
-                    .header("x-master-admin", "true")
-                    .header("projectid", "p1")
+                    .header(admin_header, admin_token)
+                    .header("tenantid", billed_project)
                     .body(Body::empty())?
             )
             .await?
@@ -868,7 +882,7 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
             )
             .await?
             .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::UNAUTHORIZED
     );
 
     // 4. Governance remaining paths: object storage 5m flush rule, bad data URLs, audit export endpoints, backup find/test, help GET, AdminHealth 403/400
