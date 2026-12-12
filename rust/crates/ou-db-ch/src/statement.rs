@@ -4,7 +4,7 @@
 
 use crate::ClickHouseError;
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -439,6 +439,26 @@ pub fn holds_scrub_hash_token(text: &str) -> bool {
     false
 }
 
+/// The bytes a form value leaves as they are: letters, digits and `*-._`
+/// (the URL Standard's `application/x-www-form-urlencoded` serializer).
+const FORM_VALUE: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'*')
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_');
+
+/// `text` as a URL's query string carries it, the way the ClickHouse client
+/// sends a parameter and a proxy's access log writes it down: form-urlencoded,
+/// a space as `+` (`asUrlQueryValue` in Node's `SecurityScanWords.ts`, which
+/// reads it through `URLSearchParams`).
+fn as_url_query_value(text: &str) -> String {
+    let pieces: Vec<String> = text
+        .split(' ')
+        .map(|piece| utf8_percent_encode(piece, FORM_VALUE).to_string())
+        .collect();
+    pieces.join("+")
+}
+
 /// Returns `true` when `text` holds a security-scan word (raw, whitespace-squashed,
 /// URL-encoded, or matching a prefilter group) and must be hex-encoded in SQL.
 pub fn holds_security_scan_word(text: &str) -> bool {
@@ -453,9 +473,7 @@ pub fn holds_security_scan_word(text: &str) -> bool {
     if squashed != lower && contains_scan_word(&squashed) {
         return true;
     }
-    let url_encoded = utf8_percent_encode(text, NON_ALPHANUMERIC)
-        .to_string()
-        .to_lowercase();
+    let url_encoded = as_url_query_value(text).to_lowercase();
     if url_encoded != lower && contains_scan_word(&url_encoded) {
         return true;
     }
@@ -802,4 +820,20 @@ fn rewrite_placeholders(sql: &str, offset: usize) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::as_url_query_value;
+
+    /// What Node's `new URLSearchParams([["v", text]]).toString().slice(2)`
+    /// gives for the same text (run through ts-node): `*-._` stay, a space
+    /// is `+`, and every other byte is `%XX`.
+    #[test]
+    fn a_text_is_url_encoded_the_way_node_url_search_params_encodes_it() {
+        assert_eq!(
+            as_url_query_value("a b.c*d-e_f'~!\u{e9}"),
+            "a+b.c*d-e_f%27%7E%21%C3%A9"
+        );
+    }
 }
