@@ -1121,3 +1121,75 @@ fn components_carry_nodes_titles() {
     assert!(NODE_TITLES.iter().all(|(id, _)| ids.contains(id)));
     assert!(ids.contains("incident-create-one") && registry.len() > NODE_TITLES.len());
 }
+
+#[tokio::test]
+async fn a_dry_run_skips_side_effects_as_node_does() -> TestResult {
+    let (engine, _) = engine_with(vec![workflow(
+        "dry",
+        vec![
+            node("t", "manual", json!({})),
+            node(
+                "post",
+                "api-post",
+                json!({ "url": "https://example.com/hook", "headers": "{\"Authorization\": \"Bearer x\"}" }),
+            ),
+            node(
+                "said",
+                "log",
+                json!({ "value": "{{local.components.post.returnValues.simulatedMessage}}" }),
+            ),
+            node(
+                "check",
+                "javascript-check",
+                json!({ "code": "return false;" }),
+            ),
+            node("checked", "log", json!({ "value": "yes" })),
+            node(
+                "md",
+                "get-files-from-markdown",
+                json!({ "markdown": "[a](https://example.com/a.txt)" }),
+            ),
+        ],
+        vec![
+            edge("t", "out", "post"),
+            edge("post", "success", "said"),
+            edge("t", "out", "check"),
+            edge("check", "yes", "checked"),
+            edge("t", "out", "md"),
+        ],
+    )]);
+    let mut run = request("dry");
+    run.is_dry_run = true;
+    let log = engine.execute(run).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Success);
+    // Steps that change nothing run; the rest are said and skipped, going on
+    // by their Success or Out port, else their first port that is not Error.
+    assert_eq!(steps(&log), ["t", "post", "check", "md", "said", "checked"]);
+    let lines: Vec<&str> = log.logs.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "[Dry run] Would execute API Post (JSON) (post) — skipped external side effect in dry-run mode.",
+            "[Dry run] Would execute Check With JavaScript (check) — skipped external side effect in dry-run mode.",
+            "[Dry run] Would execute Get Files From Markdown (md) — skipped external side effect in dry-run mode.",
+            "Value: ",
+            "[Dry run] Would execute API Post (JSON) (post)",
+            "Value: ",
+            "yes",
+        ]
+    );
+    let post = log
+        .step_trace
+        .iter()
+        .find(|entry| entry.node_id == "post")
+        .ok_or("no post step")?;
+    assert_eq!(
+        post.return_values,
+        json!({
+            "dryRun": true,
+            "simulatedMessage": "[Dry run] Would execute API Post (JSON) (post)",
+            "resolvedArguments": { "url": "https://example.com/hook", "headers": "[REDACTED]" },
+        })
+    );
+    Ok(())
+}

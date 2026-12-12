@@ -539,7 +539,9 @@ async fn dag_cycle_detection_disabled_gate_dry_run_and_unhandled_error_port(
         })
         .await?;
     assert_eq!(dry_log.workflow_status, WorkflowStatus::Success);
-    assert!(dry_log.logs.contains("[Dry Run] Simulated"));
+    assert!(dry_log.logs.contains(
+        "[Dry run] Would execute Send Email (email) — skipped external side effect in dry-run mode."
+    ));
     assert!(dry_log.logs.contains("after-dry-email"));
     // Side-effect integration backend was NEVER called!
     assert!(backend.recorded_calls().is_empty());

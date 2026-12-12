@@ -893,21 +893,30 @@ impl WorkflowEngine {
                 .saturating_duration_since(Instant::now())
                 .as_millis() as u64;
             let mut step_logs = Vec::new();
+            let sens_arg_ids: Vec<&str> = desc
+                .sensitive_argument_ids
+                .iter()
+                .map(String::as_str)
+                .collect();
 
-            // Dry-run mode: execute pure/read-only components, simulate side-effect ones.
+            // A dry run runs the steps without side effects; any other step is
+            // not run, and the run says what it would have done and goes on
+            // (Node's `simulateDryRunComponent`).
             let outcome_res = if req.is_dry_run && !desc.is_dry_run_executable {
+                let summary = format!("[Dry run] Would execute {} ({})", desc.title, node.id);
                 step_logs.push(format!(
-                    "[Dry Run] Simulated side-effect component '{}' ({})",
-                    node.component_id, node.id
+                    "{summary} — skipped external side effect in dry-run mode."
                 ));
-                let default_port = desc
-                    .out_ports
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "out".to_string());
                 Ok(crate::components::ComponentRunOutcome::ok(
-                    default_port,
-                    json!({ "simulated": true, "componentId": node.component_id }),
+                    dry_run_port(desc),
+                    json!({
+                        "dryRun": true,
+                        "simulatedMessage": summary,
+                        "resolvedArguments": redact_sensitive_fields(
+                            &Value::Object(resolved_args.clone()),
+                            &sens_arg_ids,
+                        ),
+                    }),
                 ))
             } else {
                 let mut run_ctx = ComponentRunContext {
@@ -953,12 +962,6 @@ impl WorkflowEngine {
                         .map(String::as_str)
                         .collect();
                     sensitive_values.carry(&outcome.return_values, &sens_ret_ids);
-
-                    let sens_arg_ids: Vec<&str> = desc
-                        .sensitive_argument_ids
-                        .iter()
-                        .map(String::as_str)
-                        .collect();
 
                     let all_redaction_texts = combine_redaction_texts(&secrets, &sensitive_values);
 
@@ -1259,6 +1262,17 @@ fn queue_steps(pending: &mut VecDeque<String>, targets: Vec<String>) {
             pending.push_back(target);
         }
     }
+}
+
+/// The port a step a dry run skips leaves by: its Success or Out port, else
+/// its first port that is not Error (Node's `simulateDryRunComponent`). Every
+/// component has such a port, so a skipped step always goes on.
+fn dry_run_port(desc: &ComponentDescriptor) -> &str {
+    desc.out_ports
+        .iter()
+        .find(|port| *port == "success" || *port == "out")
+        .or_else(|| desc.out_ports.iter().find(|port| *port != "error"))
+        .map_or("out", String::as_str)
 }
 
 /// What Node's run logs when its time runs out: the TimeoutException's
