@@ -161,30 +161,33 @@ impl RunnerConfig {
             RunnerRuntimeError::Config(format!("invalid ONEUPTIME_URL `{oneuptime_url}`: {e}"))
         })?;
 
-        let concurrency = parse_usize_env(
+        // Node's minimums (Runner/Config.ts); a value below one is not
+        // raised to it but replaced by the default.
+        let concurrency = usize::try_from(parse_number_with_default(
             env,
             "ONEUPTIME_RUNNER_CONCURRENCY",
-            DEFAULT_RUNNER_CONCURRENCY,
-        )
-        .max(1);
-        let poll_interval_ms = parse_u64_env(
+            DEFAULT_RUNNER_CONCURRENCY as u64,
+            1,
+        ))
+        .unwrap_or(usize::MAX);
+        let poll_interval_ms = parse_number_with_default(
             env,
             "ONEUPTIME_RUNNER_POLL_INTERVAL_MS",
             DEFAULT_POLL_INTERVAL_MS,
-        )
-        .max(100);
-        let heartbeat_interval_ms = parse_u64_env(
+            1_000,
+        );
+        let heartbeat_interval_ms = parse_number_with_default(
             env,
             "ONEUPTIME_RUNNER_HEARTBEAT_INTERVAL_MS",
             DEFAULT_HEARTBEAT_INTERVAL_MS,
-        )
-        .max(1_000);
-        let job_heartbeat_interval_ms = parse_u64_env(
+            5_000,
+        );
+        let job_heartbeat_interval_ms = parse_number_with_default(
             env,
             "ONEUPTIME_RUNNER_JOB_HEARTBEAT_INTERVAL_MS",
             DEFAULT_JOB_HEARTBEAT_INTERVAL_MS,
-        )
-        .max(500);
+            1_000,
+        );
         let metrics_port = parse_u16_env(env, "PORT", DEFAULT_RUNNER_METRICS_PORT);
 
         let is_global_runner =
@@ -354,16 +357,30 @@ fn parse_opt_bool_env(env: &EnvSource, key: &str) -> Option<bool> {
     }
 }
 
-fn parse_usize_env(env: &EnvSource, key: &str, default: usize) -> usize {
-    env.get_non_empty(key)
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(default)
-}
-
-fn parse_u64_env(env: &EnvSource, key: &str, default: u64) -> u64 {
-    env.get_non_empty(key)
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(default)
+/// A whole-number setting, read as Node's `NumberUtil.parseNumberWithDefault`
+/// (Common/Utils/Number.ts): the leading whole number JavaScript's
+/// `parseInt` finds after any leading whitespace (`2500ms` is 2500), or
+/// `default` when there is none or it is below `min`. Every `min` here is at
+/// least 1, so a negative number is always below it; one too large for a
+/// `u64` is read as `u64::MAX`.
+fn parse_number_with_default(env: &EnvSource, key: &str, default: u64, min: u64) -> u64 {
+    let text = env.get(key).unwrap_or_default().trim_start();
+    let (negative, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let digits = unsigned
+        .find(|c: char| !c.is_ascii_digit())
+        .map_or(unsigned, |end| &unsigned[..end]);
+    if digits.is_empty() || negative {
+        return default;
+    }
+    let value = digits.parse::<u64>().unwrap_or(u64::MAX);
+    if value < min {
+        default
+    } else {
+        value
+    }
 }
 
 fn parse_u16_env(env: &EnvSource, key: &str, default: u16) -> u16 {
