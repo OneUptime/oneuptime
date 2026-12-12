@@ -699,11 +699,9 @@ async fn handle_incoming_request(
     let is_for_monitor = method != Method::OPTIONS;
     if is_for_monitor {
         let mut all_hashes = sanitized.presented_secret_hashes.clone();
-        if let Some(ref sh) = signed_secret_hash {
-            if !all_hashes.contains(sh) {
-                all_hashes.push(sh.clone());
-            }
-        }
+        // A signature is checked only when no presented secret matched, so
+        // the secret it was made with is never among them already.
+        all_hashes.extend(signed_secret_hash.clone());
         let mut job = EnqueueJob::new(
             "incoming-request-ingest",
             json!({
@@ -761,9 +759,7 @@ fn parse_incoming_body(headers: &HeaderMap, bytes: &[u8]) -> Value {
     let text = String::from_utf8_lossy(bytes).into_owned();
     if ct.starts_with("text/plain") || ct.is_empty() {
         let trimmed = text.trim();
-        if (trimmed.starts_with('{') || trimmed.starts_with('['))
-            && serde_json::from_str::<Value>(trimmed).is_ok()
-        {
+        if trimmed.starts_with(['{', '[']) {
             if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
                 return v;
             }
