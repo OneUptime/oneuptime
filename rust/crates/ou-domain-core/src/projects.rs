@@ -1113,15 +1113,18 @@ async fn invite_suggestions_in_project(
 ) -> Result<Json<Value>, DomainError> {
     let project_id = parse_uuid(&id, "Invalid project ID.")?;
     let payload = parse_json_object(&body)?;
-    let props = authenticate(
-        &state,
-        &headers,
-        HashMap::from([("projectId".to_string(), project_id.clone())]),
-        qp,
-        Some(payload.clone()),
-    )
-    .await?;
-    assert_authenticated_project_member(&props, &project_id)?;
+    // The Admin Dashboard's invitation forms, which work in no project: the
+    // project is the one the path names and never the request's tenant (as
+    // a tenant, a project that is gone would answer 405), and the caller is
+    // a master administrator (Node's TeamMemberAPI).
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+    if state.store.get_project(&project_id).await?.is_none() {
+        return Err(DomainError::NotFound(
+            "This project does not exist. It may have been deleted: open another one from the Projects list."
+                .to_string(),
+        ));
+    }
     let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
     Ok(Json(
         build_invite_suggestions(&state, &project_id, q).await?,

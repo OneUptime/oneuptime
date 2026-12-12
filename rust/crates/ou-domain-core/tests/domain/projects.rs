@@ -1079,7 +1079,7 @@ async fn invite_suggestions_offer_each_address_once() -> TestResult {
         .post(&format!(
             "/api/team-member/invite-suggestions-in-project/{PROJECT}"
         ))
-        .as_owner()
+        .bearer(&fx.master)
         .json(json!({ "query": "Nina" }))
         .send()
         .await?;
@@ -1094,19 +1094,53 @@ async fn invite_suggestions_offer_each_address_once() -> TestResult {
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
-    fx.post(&format!(
-        "/api/team-member/invite-suggestions-in-project/{PROJECT}"
-    ))
-    .as_outsider()
-    .json(json!({ "query": "acme" }))
-    .send()
-    .await?
-    .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
     fx.post("/api/team-member/invite-suggestions-in-project/nope")
-        .as_owner()
+        .bearer(&fx.master)
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid project ID.");
+    Ok(())
+}
+
+/// The Admin Dashboard's invitation forms work in no project: the project
+/// is the one the path names - never the request's tenant, so a project
+/// that is gone is a 404 rather than the 405 the browser signs out on - and
+/// only a master administrator asks.
+#[tokio::test]
+async fn invite_suggestions_in_a_named_project_are_a_master_administrators() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_support_team(&fx);
+    let uri = format!("/api/team-member/invite-suggestions-in-project/{PROJECT}");
+    for call in [
+        fx.post(&uri).as_owner(),
+        fx.post(&uri).as_member(),
+        fx.post(&uri).as_api_key(),
+    ] {
+        call.json(json!({ "query": "acme" }))
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
+    }
+    // A tenant the request names as well is not the project read.
+    let reply = fx
+        .post(&uri)
+        .bearer(&fx.master)
+        .project(OTHER_PROJECT)
+        .json(json!({ "query": "nina" }))
+        .send()
+        .await?;
+    assert_eq!(reply.json["count"], 1);
+    fx.post(&format!(
+        "/api/team-member/invite-suggestions-in-project/{UNKNOWN_PROJECT}"
+    ))
+    .bearer(&fx.master)
+    .json(json!({ "query": "acme" }))
+    .send()
+    .await?
+    .assert_error(
+        StatusCode::NOT_FOUND,
+        "This project does not exist. It may have been deleted: open another one from the Projects list.",
+    );
     Ok(())
 }
 
