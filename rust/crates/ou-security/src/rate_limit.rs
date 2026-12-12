@@ -904,13 +904,15 @@ pub async fn count_client_request<S: Copy>(
     Ok(None)
 }
 
-/// Builds a standardized HTTP 429 (`Retry-After`) or 503 JSON error response.
+/// Builds a standardized HTTP 429 (`Retry-After`) or 503 JSON error response, in the
+/// envelope `Response.sendErrorResponse` answers a rate limiter's refusal with:
+/// `{ "message": ... }`.
 pub fn build_rate_limit_response(
     status: StatusCode,
     message: &str,
     retry_after_seconds: Option<u64>,
 ) -> Response<Body> {
-    let mut resp = (status, Json(serde_json::json!({ "error": message }))).into_response();
+    let mut resp = (status, Json(serde_json::json!({ "message": message }))).into_response();
     if let Some(secs) = retry_after_seconds {
         if let Ok(val) = HeaderValue::from_str(&secs.max(1).to_string()) {
             resp.headers_mut().insert(header::RETRY_AFTER, val);
@@ -1835,6 +1837,13 @@ impl McpOAuthRateLimit {
     }
 
     /// Enforces the bucket (`Register` fails closed `503`; all others fail open).
+    ///
+    /// Answers in the API's own `{ "message": ... }` envelope, as Node's consent
+    /// endpoints do (`rejectAsApiError` in `OAuthRoutes.ts`). Node lets each route
+    /// choose its refusal (`McpOAuthRateLimit.getMiddleware`'s `onRejected`): the
+    /// OAuth back-channel answers `{ error, error_description }`, the MCP endpoint a
+    /// JSON-RPC error, the authorization page plain text. Those routes are not
+    /// ported yet; when they are, they build their refusal from [`Self::consume`].
     pub async fn enforce(
         &self,
         bucket: McpOAuthRateLimitBucket,

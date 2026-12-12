@@ -1,7 +1,14 @@
 //! Behaviour pinned to the Node code each middleware ports, and the edges the
 //! broad suite in `security_suite.rs` does not reach.
 
+use axum::body::{to_bytes, Body};
+use axum::http::{Request, Response, StatusCode};
+use axum::middleware::from_fn;
+use axum::routing::post;
+use axum::Router;
 use ou_security::*;
+use std::sync::Arc;
+use tower::ServiceExt as _;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -24,5 +31,74 @@ fn a_candidate_with_text_after_an_ffff_prefix_is_refused_not_a_panic() -> TestRe
         normalize_ip_candidate(Some("::ffff:abcd")).as_deref(),
         Some("::ffff:abcd")
     );
+    Ok(())
+}
+
+async fn json_body(
+    response: Response<Body>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let bytes = to_bytes(response.into_body(), 1 << 20).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn cluster_key_app(auth: Arc<ClusterKeyAuthorization>) -> Router {
+    Router::new()
+        .route("/internal", post(|| async { StatusCode::OK }))
+        .layer(from_fn(move |req, next| {
+            auth.clone().authorize_request(req, next)
+        }))
+}
+
+fn cluster_key_auth(secret: &str) -> Arc<ClusterKeyAuthorization> {
+    let store = Arc::new(InMemoryRateLimitStore::new());
+    Arc::new(ClusterKeyAuthorization::new(
+        Some(secret.to_string()),
+        "install-signing-key",
+        Arc::new(WrongClusterKeyLimit::new(store)),
+        ClientIpResolver::default(),
+    ))
+}
+
+/// `Response.sendErrorResponse` answers `{ "message": ... }`; every refusal these
+/// middlewares port from it says what it says under `message`.
+#[tokio::test]
+async fn refusals_carry_their_text_under_message_as_send_error_response_does() -> TestResult {
+    let app = cluster_key_app(cluster_key_auth("a-long-random-cluster-key"));
+    let response = app
+        .oneshot(Request::post("/internal").body(Body::empty())?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_body(response).await?,
+        serde_json::json!({
+            "message": "Cluster key not found. OneUptime's services send it in the \"clusterkey\" request header."
+        })
+    );
+
+    let limiter = IdentityRateLimit::new(
+        Arc::new(InMemoryRateLimitStore::new()),
+        IdentityRateLimitConfig::default(),
+    );
+    let mut refusal = None;
+    for _ in 0..100 {
+        refusal = limiter
+            .enforce(
+                IdentityRateLimitBucket::Login,
+                "someone@example.com",
+                "203.0.113.9",
+            )
+            .await;
+        if refusal.is_some() {
+            break;
+        }
+    }
+    let refusal = refusal.ok_or("the login limit never refused")?;
+    assert_eq!(refusal.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body = json_body(refusal).await?;
+    assert_eq!(
+        body.get("message").and_then(|m| m.as_str()),
+        Some(IdentityRateLimitBucket::Login.refusal_messages().0)
+    );
+    assert!(body.get("error").is_none(), "{body}");
     Ok(())
 }

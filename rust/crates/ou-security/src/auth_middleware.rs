@@ -84,8 +84,13 @@ fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
     out
 }
 
+/// A refusal as `Response.sendErrorResponse` sends it: `{ "message": ... }`.
 fn json_error(status: StatusCode, message: impl Into<String>) -> Response<Body> {
-    (status, Json(serde_json::json!({ "error": message.into() }))).into_response()
+    (
+        status,
+        Json(serde_json::json!({ "message": message.into() })),
+    )
+        .into_response()
 }
 
 fn is_64_hex_chars(value: &str) -> bool {
