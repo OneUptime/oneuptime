@@ -2254,28 +2254,24 @@ fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String {
 
     let mut edits: Vec<Edit> = Vec::new();
 
+    // Node's getEdits: a fence every renderer reads as one is given the
+    // language "text" when its language holds "mermaid"; every other
+    // "mermaid" - in trusted code too - is broken.
     for info in diagram_infos {
-        if trusted_code.contains(info.start) {
-            continue;
-        }
-        let first_word_is_mermaid = info.mermaid_words.first().is_some_and(|&w| w == info.start);
-        if trusted_code.opening_info_starts.contains(&info.start) && first_word_is_mermaid {
+        let is_renamed = trusted_code.opening_info_starts.contains(&info.start)
+            && info
+                .mermaid_words
+                .first()
+                .is_some_and(|&word| word < info.language_end);
+        if is_renamed {
             edits.push(Edit {
                 position: info.start,
                 delete_len: info.language_end - info.start,
                 insert: "text".to_owned(),
             });
-            for &word_pos in info.mermaid_words.iter().skip(1) {
-                if word_pos >= info.language_end {
-                    edits.push(Edit {
-                        position: word_pos,
-                        delete_len: 0,
-                        insert: WORD_JOINER_STR.to_owned(),
-                    });
-                }
-            }
-        } else {
-            for &word_pos in &info.mermaid_words {
+        }
+        for &word_pos in &info.mermaid_words {
+            if !is_renamed || word_pos >= info.language_end {
                 edits.push(Edit {
                     position: word_pos,
                     delete_len: 0,

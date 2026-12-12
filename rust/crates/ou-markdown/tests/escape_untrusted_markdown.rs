@@ -44,3 +44,21 @@ fn raw_html_that_starts_like_a_chat_sequence_still_ends_trusted_code() {
         format!("<{WJ}!here>\n\n```\n\\![a](b)\n```")
     );
 }
+
+#[test]
+fn a_trusted_fence_whose_language_holds_mermaid_is_renamed_text() {
+    // getEdits renames the language when its first "mermaid" is in it, not
+    // only when the language starts with one.
+    assert_eq!(neutralized("```mermaid\ngraph\n```"), "```text\ngraph\n```");
+    assert_eq!(neutralized("```&#x;mermaid\nx\n```"), "```text\nx\n```");
+    assert_eq!(neutralized("```&#12mermaid\nx\n```"), "```text\nx\n```");
+}
+
+#[test]
+fn a_mermaid_info_string_inside_trusted_code_is_broken() {
+    // findCandidates takes every diagram info string, trusted code or not.
+    assert_eq!(
+        neutralized("````\n```mermaid\nx\n```\n````"),
+        format!("````\n```{WJ}mermaid\nx\n```\n````")
+    );
+}
