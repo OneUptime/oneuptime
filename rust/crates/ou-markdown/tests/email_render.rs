@@ -45,6 +45,17 @@ fn a_token_mark_with_no_close_after_it_is_text() {
 }
 
 #[test]
+fn a_token_close_with_no_open_before_it_is_text() {
+    let data_url = screenshot_data_url();
+    assert_eq!(
+        render_email_markdown(&format!("![s]({data_url}) a\u{E011}b")),
+        format!(
+            "<p><img src=\"{data_url}\" alt=\"s\" style=\"max-width:100%;height:auto;\" /> a\u{E011}b</p>\n"
+        )
+    );
+}
+
+#[test]
 fn markdown_cut_at_its_longest_never_shows_part_of_a_token() {
     // The middle of the over-long line is held back: its token starts 5 bytes before the
     // Markdown is cut, and goes whole, never as "\u{E010}HELD...".

@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 
-use ou_markdown::{EmailInlineImageLimits, EmailInlineImages};
+use ou_markdown::{EmailInlineImageLimits, EmailInlineImages, EmailOwnImage};
 
 /// Each src as `replace_image_sources` hands it over, in brackets where it was.
 fn mark_sources(html: &str) -> String {
@@ -54,6 +54,11 @@ fn whitespace_around_the_equals_sign_is_not_the_value() {
         mark_sources(r#"<img alt = "x" src = 'y'>"#),
         r#"<img alt = "x" src = '[y]'>"#
     );
+}
+
+#[test]
+fn an_attribute_written_without_a_value_is_passed_over() {
+    assert_eq!(mark_sources("<img hidden src=x>"), "<img hidden src=[x]>");
 }
 
 #[test]
@@ -130,3 +135,53 @@ fn a_next_line_character_is_part_of_alt_text() {
 const BOM: char = '\u{FEFF}';
 /// U+0085, which Rust's `trim()` trims and JavaScript's does not.
 const NEL: char = '\u{85}';
+
+// ---------------------------------------------------------------------------
+// Which images are moved, and which are left as they are.
+// ---------------------------------------------------------------------------
+
+/// An SVG's data: URL: an image, but not one every mail client draws from an attachment.
+const SVG_DATA_URL: &str = "data:image/svg+xml;base64,PHN2Zz4=";
+
+#[test]
+fn a_data_url_that_is_no_raster_image_is_not_attached() {
+    let html = format!(r#"<img src="{SVG_DATA_URL}">"#);
+    let attached = EmailInlineImages::attach(&html, None);
+    assert_eq!(attached.html, html);
+    assert!(attached.inline_images.is_empty());
+}
+
+#[test]
+fn a_data_url_that_is_no_raster_image_is_not_left_out() {
+    let html = format!(r#"<img src="{SVG_DATA_URL}">"#);
+    assert_eq!(EmailInlineImages::leave_out(&html), html);
+}
+
+#[test]
+fn an_image_with_no_src_is_not_left_out() {
+    assert_eq!(
+        EmailInlineImages::leave_out(&format!(
+            r#"<img alt="x"><img src="{PNG_DATA_URL}" alt="y">"#
+        )),
+        r#"<img alt="x"><span style="color:#64748b;font-style:italic;">[y: image could not be included in this email]</span>"#
+    );
+}
+
+#[test]
+fn an_image_with_no_src_does_not_take_the_emails_own_image() -> Result<(), String> {
+    let attached = EmailInlineImages::attach_image(
+        &format!(r#"<img alt="x"><img src="{PNG_DATA_URL}">"#),
+        &EmailOwnImage {
+            data_uri: PNG_DATA_URL.to_owned(),
+            file_name: "own.png".to_owned(),
+        },
+    );
+    assert_eq!(attached.inline_images.len(), 1);
+    let image = attached.inline_images.first().ok_or("the own image")?;
+    assert_eq!(
+        attached.html,
+        format!(r#"<img alt="x"><img src="cid:{}">"#, image.content_id)
+    );
+    assert_eq!(image.file_name, "own.png");
+    Ok(())
+}

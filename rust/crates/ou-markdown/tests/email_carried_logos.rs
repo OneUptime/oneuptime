@@ -215,3 +215,18 @@ fn a_logo_named_with_more_than_a_plain_file_name_goes_as_logo() -> Result<(), St
     assert_eq!(carried.logos, [logo]);
     Ok(())
 }
+
+#[test]
+fn a_logo_answered_as_no_data_url_is_not_carried() {
+    let carried = carry_answered(CarriedLogo {
+        data_uri: "https://x.y/logo.png".to_owned(),
+        file_name: "logo.png".to_owned(),
+    });
+    assert_eq!(carried.html, r#"<img src="https://a/1">"#);
+    assert!(carried.logos.is_empty());
+}
+
+#[test]
+fn bytes_that_are_no_image_make_no_logo() {
+    assert_eq!(to_carried_logo(b"<svg/>", "logo"), None);
+}
