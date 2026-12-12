@@ -473,17 +473,38 @@ impl Evaluator {
                         match val {
                             JsValue::Array(arr) => arr.into_inner(),
                             JsValue::String(s) => self.chars_of(&s)?,
-                            _ => Vec::new(),
+                            JsValue::Bytes(bytes) => {
+                                self.host.memory.ensure_room(
+                                    bytes.len().saturating_mul(size_of::<JsValue>()),
+                                )?;
+                                bytes
+                                    .iter()
+                                    .map(|byte| JsValue::Number(f64::from(*byte)))
+                                    .collect()
+                            }
+                            _ => return Err(not_iterable(target)),
                         }
                     } else {
                         match val {
                             JsValue::Object(map) => {
+                                self.ensure_room_for_strings(
+                                    map.keys().map(String::len).sum(),
+                                    map.len(),
+                                )?;
                                 map.keys().map(|k| JsValue::string(k.clone())).collect()
                             }
-                            JsValue::Array(arr) => (0..arr.len())
-                                .map(|i| JsValue::string(i.to_string()))
-                                .collect(),
-                            _ => Vec::new(),
+                            // A buffer's indices are not listed: Node would
+                            // list them and Buffer.prototype's methods.
+                            other => {
+                                let count = match other {
+                                    JsValue::Array(arr) => arr.len(),
+                                    JsValue::String(s) => s.chars().count(),
+                                    _ => 0,
+                                };
+                                let digits = count.to_string().len();
+                                self.ensure_room_for_strings(digits.saturating_mul(count), count)?;
+                                (0..count).map(|i| JsValue::string(i.to_string())).collect()
+                            }
                         }
                     };
                     for item in items {
@@ -2440,6 +2461,19 @@ fn is_catchable(error: &SandboxError) -> bool {
         error,
         SandboxError::RuntimeError(_) | SandboxError::HttpError(_)
     )
+}
+
+/// The TypeError for `for (... of expr)` over what cannot be iterated, as
+/// V8 words it.
+fn not_iterable(expr: &Expr) -> SandboxError {
+    let message = match expr {
+        Expr::Call { callee, .. } => format!(
+            "{} is not a function or its return value is not iterable",
+            source_text(callee)
+        ),
+        _ => format!("{} is not iterable", source_text(expr)),
+    };
+    SandboxError::RuntimeError(format!("TypeError: {message}"))
 }
 
 /// The TypeError for calling what is not a function, named as V8 names it.
