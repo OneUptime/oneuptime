@@ -594,30 +594,43 @@ pub fn parse_timezone(tz: Option<&str>) -> Tz {
 /// repeat (fall back) is its first occurrence, and a time they skip (spring forward) is
 /// read with the offset in force before the skip, so it lands as much later as the skip
 /// is long - 02:30 on the night New York goes from 02:00 to 03:00 is 03:30.
+///
+/// A time that, read in `tz`, is past the last moment chrono holds is that last moment.
 fn resolve_local_in_tz(tz: Tz, naive: NaiveDateTime) -> DateTime<Utc> {
+    try_resolve_local_in_tz(tz, naive).unwrap_or(DateTime::<Utc>::MAX_UTC)
+}
+
+/// [`resolve_local_in_tz`], or `None` when the time, read in `tz`, is a moment chrono cannot
+/// hold.
+fn try_resolve_local_in_tz(tz: Tz, naive: NaiveDateTime) -> Option<DateTime<Utc>> {
     match tz.from_local_datetime(&naive) {
-        chrono::LocalResult::Single(dt) => dt.with_timezone(&Utc),
-        chrono::LocalResult::Ambiguous(earliest, _) => earliest.with_timezone(&Utc),
+        chrono::LocalResult::Single(dt) => Some(dt.with_timezone(&Utc)),
+        chrono::LocalResult::Ambiguous(earliest, _) => Some(earliest.with_timezone(&Utc)),
         chrono::LocalResult::None => {
             // No zone skips twice within a day: a day earlier is before the skip.
-            let before = tz
-                .offset_from_utc_datetime(&(naive - Duration::days(1)))
-                .fix();
-            DateTime::<Utc>::from_naive_utc_and_offset(naive - before, Utc)
+            let day_before = naive.checked_sub_signed(Duration::days(1)).unwrap_or(naive);
+            let before = tz.offset_from_utc_datetime(&day_before).fix();
+            naive
+                .checked_sub_offset(before)
+                .map(|utc| DateTime::<Utc>::from_naive_utc_and_offset(utc, Utc))
         }
     }
 }
 
+/// `at` on the wall clock of `tz`, or `None` when that is past what chrono holds.
+fn local_time_in(tz: Tz, at: DateTime<Utc>) -> Option<NaiveDateTime> {
+    let utc = at.naive_utc();
+    utc.checked_add_offset(tz.offset_from_utc_datetime(&utc).fix())
+}
+
 /// Adds `months` calendar months to `date`, clamping day to the last day of target month
-/// (e.g., Jan 31 + 1 month -> Feb 28 / Feb 29).
-fn add_calendar_months(date: NaiveDate, months: i32) -> NaiveDate {
-    let total_months = (date.year() * 12 + (date.month0() as i32)) + months;
-    let new_year = total_months.div_euclid(12);
-    let new_month0 = total_months.rem_euclid(12) as u32;
-    let new_month = new_month0 + 1;
+/// (e.g., Jan 31 + 1 month -> Feb 28 / Feb 29). `None` past the dates chrono holds.
+fn add_calendar_months(date: NaiveDate, months: i64) -> Option<NaiveDate> {
+    let total_months = i64::from(date.year()) * 12 + i64::from(date.month0()) + months;
+    let new_year = i32::try_from(total_months.div_euclid(12)).ok()?;
+    let new_month = total_months.rem_euclid(12) as u32 + 1;
     let max_day = days_in_month(new_year, new_month);
-    let clamped_day = date.day().min(max_day);
-    NaiveDate::from_ymd_opt(new_year, new_month, clamped_day).unwrap_or(date)
+    NaiveDate::from_ymd_opt(new_year, new_month, date.day().min(max_day))
 }
 
 /// Returns the number of days in `(year, month)` of the Gregorian calendar.
@@ -648,33 +661,49 @@ pub fn step_rotation(
     if sign == 0 {
         return from;
     }
-    match interval.unit {
-        RotationUnit::Hour => from + Duration::hours(sign * count),
-        RotationUnit::Day => {
-            let local = from.with_timezone(&tz).naive_local();
-            let target = local.date() + Duration::days(sign * count);
-            resolve_local_in_tz(tz, NaiveDateTime::new(target, local.time()))
-        }
-        RotationUnit::Week => {
-            let local = from.with_timezone(&tz).naive_local();
-            let target = local.date() + Duration::days(sign * count * 7);
-            resolve_local_in_tz(tz, NaiveDateTime::new(target, local.time()))
-        }
-        RotationUnit::Month => {
-            let local = from.with_timezone(&tz).naive_local();
-            let mut date = local.date();
-            let delta = (interval.count.max(1) as i32) * step_sign.signum();
-            // Step 1 rotation period at a time (each period = `count` months; clamping happens per period).
-            date = add_calendar_months(date, delta);
-            resolve_local_in_tz(tz, NaiveDateTime::new(date, local.time()))
-        }
-        RotationUnit::Year => {
-            let local = from.with_timezone(&tz).naive_local();
-            let delta_months = (interval.count.max(1) as i32) * 12 * step_sign.signum();
-            let date = add_calendar_months(local.date(), delta_months);
-            resolve_local_in_tz(tz, NaiveDateTime::new(date, local.time()))
-        }
+    // A turn that would end past the last moment a date can hold - a rotation of a million
+    // years, say - ends there: the walk never panics, and never stands still.
+    let beyond = if sign > 0 {
+        DateTime::<Utc>::MAX_UTC
+    } else {
+        DateTime::<Utc>::MIN_UTC
+    };
+    if from == beyond {
+        return beyond;
     }
+    let stepped = match interval.unit {
+        RotationUnit::Hour => {
+            Duration::try_hours(sign * count).and_then(|step| from.checked_add_signed(step))
+        }
+        RotationUnit::Day | RotationUnit::Week => {
+            let days_per_unit = if interval.unit == RotationUnit::Week {
+                7
+            } else {
+                1
+            };
+            local_time_in(tz, from).and_then(|local| {
+                Duration::try_days(sign * count * days_per_unit)
+                    .and_then(|step| local.date().checked_add_signed(step))
+                    .and_then(|date| {
+                        try_resolve_local_in_tz(tz, NaiveDateTime::new(date, local.time()))
+                    })
+            })
+        }
+        RotationUnit::Month | RotationUnit::Year => {
+            // One period at a time (each `count` months or years), clamping per period.
+            let months_per_unit = if interval.unit == RotationUnit::Year {
+                12
+            } else {
+                1
+            };
+            local_time_in(tz, from).and_then(|local| {
+                add_calendar_months(local.date(), sign * count * months_per_unit).and_then(|date| {
+                    try_resolve_local_in_tz(tz, NaiveDateTime::new(date, local.time()))
+                })
+            })
+        }
+    };
+    stepped.unwrap_or(beyond)
 }
 
 /// Finds the smallest rotation grid boundary `hand_off_time + k * interval` that is

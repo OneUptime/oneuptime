@@ -1610,3 +1610,79 @@ fn everyone_on_call_in_a_window_is_counted_once() -> TestResult {
     assert_eq!(users, expected);
     Ok(())
 }
+
+/// A turn that would end past the last moment chrono holds ends there: stepping a rotation of
+/// hundreds of thousands of years, or one of `u32::MAX` hours, days or weeks, neither panics
+/// nor stands still - the walk over a layer's turns always moves on, and ends.
+#[test]
+fn a_rotation_too_long_for_the_calendar_ends_at_the_end_of_time() -> TestResult {
+    let start = jun1(10, 0, 0)?;
+    let utc_clock = parse_timezone(Some("UTC"));
+    let new_york = parse_timezone(Some("America/New_York"));
+    for (unit, count) in [
+        (RotationUnit::Year, 300_000),
+        (RotationUnit::Month, u32::MAX),
+        (RotationUnit::Week, u32::MAX),
+        (RotationUnit::Day, u32::MAX),
+        (RotationUnit::Hour, u32::MAX),
+    ] {
+        let rotation = RotationInterval::new(unit, count);
+        for tz in [utc_clock, new_york] {
+            assert_eq!(
+                step_rotation(start, rotation, tz, 1),
+                DateTime::<Utc>::MAX_UTC
+            );
+            assert_eq!(
+                step_rotation(start, rotation, tz, -1),
+                DateTime::<Utc>::MIN_UTC
+            );
+            assert_eq!(
+                step_rotation(DateTime::<Utc>::MAX_UTC, rotation, tz, 1),
+                DateTime::<Utc>::MAX_UTC
+            );
+        }
+    }
+    // Days before the end of time, a zone behind UTC reads a wall clock chrono still holds,
+    // but not its next turn.
+    let near_the_end = DateTime::<Utc>::MAX_UTC - Duration::days(1);
+    let day = RotationInterval::new(RotationUnit::Day, 1);
+    assert_eq!(
+        step_rotation(near_the_end, day, new_york, 1),
+        DateTime::<Utc>::MAX_UTC
+    );
+    let pacific = parse_timezone(Some("Pacific/Kiritimati"));
+    assert_eq!(
+        step_rotation(DateTime::<Utc>::MIN_UTC, day, pacific, 1),
+        DateTime::<Utc>::MAX_UTC
+    );
+
+    // A layer of such a rotation is read: one turn, from its hand-off to the end of time.
+    let layer = LayerInput {
+        layer_id: "layer-1".to_string(),
+        priority: 1,
+        users: vec!["u1".to_string(), "u2".to_string()],
+        config: LayerConfig {
+            start_date_time_of_layer: start - Duration::days(10),
+            hand_off_time: start - Duration::days(10),
+            rotation: RotationInterval::new(RotationUnit::Year, 300_000),
+            restriction_times: RestrictionTimes::default(),
+            timezone: Some("UTC".to_string()),
+        },
+        holidays: Vec::new(),
+    };
+    let resolved = ScheduleResolution::resolve(
+        &[layer],
+        &[],
+        None,
+        start,
+        start + Duration::days(1),
+        SimulationCaps::default(),
+    );
+    let shifts: Vec<(&str, DateTime<Utc>, DateTime<Utc>)> = resolved
+        .events
+        .iter()
+        .map(|e| (e.user_id.as_str(), e.starts_at, e.ends_at))
+        .collect();
+    assert_eq!(shifts, [("u1", start, start + Duration::days(1))]);
+    Ok(())
+}
