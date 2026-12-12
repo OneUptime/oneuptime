@@ -829,6 +829,11 @@ mod tests {
                 false,
             ),
             (
+                "text against null compares as numbers",
+                json!({ "input-1": "5", "operator": ">", "input-2": "x", "input-2-type": "null" }),
+                true,
+            ),
+            (
                 "undefined is no number",
                 typed(">=", Some("undefined"), "number"),
                 false,
@@ -1081,11 +1086,8 @@ mod tests {
 
         let broken = Map::from_iter([("operator".to_string(), json!("&&"))]);
         let message = "If / Else cannot compare with \"&&\". Open the step and choose a comparison, such as is equal to.";
-        let failed = run_if_else(&broken, &mut logs).map(|outcome| outcome.execute_port);
-        assert_eq!(
-            failed.map_err(|err| err.to_string()),
-            Err(message.to_string())
-        );
+        let failed = run_if_else(&broken, &mut logs).map_err(|err| err.to_string());
+        assert_eq!(failed.err(), Some(message.to_string()));
         assert_eq!(logs, ["Could not check the condition.", message]);
     }
 
