@@ -1118,18 +1118,17 @@ pub fn parent_access_rule(table: &PgTableDescriptor) -> Option<ParentAccessRule>
         .iter()
         .find(|&&(t, _)| t == table.table_name)
     {
-        if let Some(rel) = table
-            .relations()
-            .iter()
-            .find(|r| r.property_name == *rel_name && r.relation_type == "many-to-one")
-        {
-            if let Some(fk) = rel.join_column {
-                return Some(ParentAccessRule {
-                    parent_relation: rel.property_name.to_string(),
-                    parent_fk_column: fk.to_string(),
-                    parent_table: rel.target_table.to_string(),
-                });
-            }
+        // The many-to-one relation and the column that holds its parent's id.
+        if let Some((rel, fk)) = table.relations().iter().find_map(|r| {
+            (r.property_name == *rel_name && r.relation_type == "many-to-one")
+                .then_some(r)
+                .zip(r.join_column)
+        }) {
+            return Some(ParentAccessRule {
+                parent_relation: rel.property_name.to_string(),
+                parent_fk_column: fk.to_string(),
+                parent_table: rel.target_table.to_string(),
+            });
         }
     }
 
@@ -1448,6 +1447,13 @@ mod tests {
         assert_eq!(table_name_to_join_fk(""), "id");
 
         Ok(())
+    }
+
+    #[test]
+    fn a_name_no_table_has_is_searched_for_and_not_found() {
+        assert_eq!(find_table("AIAgent").map(|t| t.table_name), Some("AIAgent"));
+        assert!(find_table("NoSuchTable").is_none());
+        assert!(find_table("").is_none());
     }
 
     fn rule(relation: &str, fk: &str, parent: &str) -> Option<ParentAccessRule> {
