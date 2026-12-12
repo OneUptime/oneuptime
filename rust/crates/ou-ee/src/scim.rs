@@ -365,7 +365,7 @@ pub fn evaluate_below_plan_scim(
 /// - a PATCH with no `Operations`, like a PUT, replaces its attributes.
 fn requested_user_active(body: &serde_json::Value, is_put: bool) -> Option<bool> {
     match body.get("Operations").and_then(|v| v.as_array()) {
-        Some(operations) if !is_put => operations.iter().filter_map(operation_active).last(),
+        Some(operations) if !is_put => operations.iter().filter_map(operation_active).next_back(),
         _ => attributes_active(body),
     }
 }
@@ -392,7 +392,7 @@ fn attributes_active(attributes: &serde_json::Value) -> Option<bool> {
         .iter()
         .filter(|(key, _)| is_active_path(key))
         .filter_map(|(_, value)| read_scim_active(value))
-        .last()
+        .next_back()
 }
 
 /// Whether a PATCH path or an attribute name is `active` (Node's `applyPath`
