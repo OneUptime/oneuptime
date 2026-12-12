@@ -706,3 +706,55 @@ fn an_address_decodeuricomponent_cannot_decode_names_no_file() -> TestResult {
     );
     Ok(())
 }
+
+/// express.static reads a file's address decoded (`send` decodes it): a built file whose name
+/// a URL has to encode is served.
+#[tokio::test]
+async fn a_built_file_whose_name_is_encoded_is_served() -> TestResult {
+    use axum::http::StatusCode;
+    use ou_frontend_host::spa::{InMemoryFrontendResolver, SpaApp};
+
+    let root = tempfile::tempdir()?;
+    let dashboard = root.path().join("dashboard");
+    std::fs::create_dir_all(dashboard.join("assets/img"))?;
+    std::fs::write(dashboard.join("assets/img/my logo.png"), b"png")?;
+    let mut config = primary_config();
+    config
+        .app_public_dirs
+        .insert(SpaApp::Dashboard, dashboard.clone());
+    let host = spa_host(config, InMemoryFrontendResolver::default(), None);
+
+    let logo = get(
+        &host,
+        "oneuptime.test",
+        "/dashboard/assets/img/my%20logo.png",
+        &[],
+    )
+    .await?;
+    assert_eq!(logo.status(), StatusCode::OK);
+    assert_eq!(
+        header_of(&logo, "content-type").as_deref(),
+        Some("image/png")
+    );
+    assert_eq!(body_text(logo).await?, "png");
+
+    // An address decodeURIComponent cannot decode names no file.
+    std::fs::write(dashboard.join("assets/img/100%.png"), b"png")?;
+    let undecodable = get(
+        &host,
+        "oneuptime.test",
+        "/dashboard/assets/img/100%.png",
+        &[],
+    )
+    .await?;
+    assert_eq!(undecodable.status(), StatusCode::NOT_FOUND);
+    let encoded = get(
+        &host,
+        "oneuptime.test",
+        "/dashboard/assets/img/100%25.png",
+        &[],
+    )
+    .await?;
+    assert_eq!(encoded.status(), StatusCode::OK);
+    Ok(())
+}

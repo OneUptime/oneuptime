@@ -1336,7 +1336,11 @@ fn missing_static_file_response() -> Response {
         .into_response()
 }
 
+/// `rel` under `root`, decoded as express.static decodes a file's address (`send`'s
+/// decodeURIComponent): `None` for one that does not decode, holds a NUL, or names a dotfile or
+/// nothing at all.
 fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = crate::ingress::decode_uri_component(rel)?;
     if rel.contains('\0') {
         return None;
     }
