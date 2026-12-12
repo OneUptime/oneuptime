@@ -2038,14 +2038,33 @@ fn record_step_result(
     state.completed_at = Some(now);
 }
 
-/// A finished job's result, as the step records it.
+/// A finished job's result as the step records it, Node's `toStepResult`
+/// (StepExecutors.ts): the job succeeded or it did not, its output keeps
+/// its first 50 000 bytes, and a failure says why - the Runner's error,
+/// else the exit code, else the status the job ended in.
 fn step_result_of_job(job: &RunnerJob) -> RunnerJobResult {
-    job.result.clone().unwrap_or(RunnerJobResult {
-        success: job.status == RunnerJobStatus::Completed,
+    let reported = job.result.clone().unwrap_or(RunnerJobResult {
+        success: false,
         output: String::new(),
         exit_code: None,
-        error_message: Some(format!("job ended in {:?}", job.status)),
-    })
+        error_message: None,
+    });
+    let success = job.status == RunnerJobStatus::Completed;
+    let error_message = (!success).then(|| {
+        reported
+            .error_message
+            .filter(|message| !message.is_empty())
+            .unwrap_or_else(|| match reported.exit_code {
+                Some(code) => format!("Exit code {code}"),
+                None => format!("Step ended with status {:?}", job.status),
+            })
+    });
+    RunnerJobResult {
+        success,
+        output: truncate_step_output(&reported.output),
+        exit_code: reported.exit_code,
+        error_message,
+    }
 }
 
 /// Longest failure reason a run keeps, in UTF-16 units: Node's

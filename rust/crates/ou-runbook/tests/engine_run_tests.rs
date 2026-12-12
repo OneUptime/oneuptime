@@ -295,3 +295,80 @@ async fn a_step_paused_for_a_person_keeps_its_start_when_looked_at_again() -> Te
     assert_eq!(later.queue.snapshot().len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_runner_step_that_fails_unexplained_says_how_it_ended() -> TestResult {
+    // Node's toStepResult: the Runner's error, else the exit code, else the
+    // status the job ended in.
+    let h = harness();
+    let failed = h
+        .run_reported(
+            vec![h.runner_step("restart", "Restart the API")],
+            failure(None, Some(2)),
+        )
+        .await?;
+    assert_eq!(
+        failed.step_executions[0].error_message.as_deref(),
+        Some("Exit code 2")
+    );
+    assert_eq!(
+        failed.status_message.as_deref(),
+        Some("Step \"Restart the API\" failed: Exit code 2")
+    );
+    let failed = h
+        .run_reported(
+            vec![h.runner_step("restart", "Restart the API")],
+            failure(Some(""), Some(7)),
+        )
+        .await?;
+    assert_eq!(
+        failed.step_executions[0].error_message.as_deref(),
+        Some("Exit code 7")
+    );
+
+    // A job whose Runner stopped answering ends TimedOut, with nothing said.
+    let execution = h
+        .start(vec![h.runner_step("restart", "Restart the API")])
+        .await?;
+    h.run(&execution).await?;
+    let job = h.claim()?;
+    assert!(h
+        .engine
+        .heartbeat_job(job.job_id, h.runner_id, h.now + ChronoDuration::minutes(5))
+        .is_err());
+    let failed = h.run(&execution).await?;
+    assert_eq!(failed.status, RunbookExecutionStatus::Failed);
+    assert_eq!(
+        failed.step_executions[0].error_message.as_deref(),
+        Some("Step ended with status TimedOut")
+    );
+    assert_eq!(failed.step_executions[0].output.as_deref(), Some(""));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_runner_steps_output_is_kept_as_node_keeps_it() -> TestResult {
+    let h = harness();
+    // A step that succeeded has no error, whatever its Runner added.
+    let done = h
+        .run_reported(
+            vec![h.runner_step("restart", "Restart the API")],
+            RunnerJobResult {
+                success: true,
+                output: "x".repeat(60_000),
+                exit_code: Some(0),
+                error_message: Some("a warning on stderr".to_string()),
+            },
+        )
+        .await?;
+    assert_eq!(done.status, RunbookExecutionStatus::Completed);
+    assert_eq!(done.step_executions[0].error_message, None);
+    assert_eq!(done.step_executions[0].exit_code, Some(0));
+    // Its output keeps its first 50 000 bytes.
+    let output = done.step_executions[0].output.clone().unwrap_or_default();
+    assert_eq!(
+        output,
+        format!("{}\n... [output truncated]", "x".repeat(50_000))
+    );
+    Ok(())
+}
