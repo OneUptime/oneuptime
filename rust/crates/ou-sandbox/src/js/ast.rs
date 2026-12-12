@@ -317,6 +317,57 @@ pub enum BinOp {
 }
 
 /// Assignment operators.
+impl BinOp {
+    /// The operator as V8 prints it: `!==` and `!=` print as the `===` and
+    /// `==` they negate (see [`BinOp::negates`]).
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::Div => "/",
+            Self::Mod => "%",
+            Self::Pow => "**",
+            Self::StrictEq => "===",
+            Self::StrictNe => "===",
+            Self::LooseEq => "==",
+            Self::LooseNe => "==",
+            Self::Lt => "<",
+            Self::Le => "<=",
+            Self::Gt => ">",
+            Self::Ge => ">=",
+            Self::In => "in",
+            Self::And => "&&",
+            Self::Or => "||",
+            Self::Nullish => "??",
+            Self::BitAnd => "&",
+            Self::BitOr => "|",
+            Self::BitXor => "^",
+            Self::Shl => "<<",
+            Self::Shr => ">>",
+        }
+    }
+
+    /// Whether V8 reads the operator as the negation of another: `a !== b`
+    /// as `!(a === b)`, and `a != b` as `!(a == b)`.
+    pub fn negates(self) -> bool {
+        matches!(self, Self::StrictNe | Self::LooseNe)
+    }
+}
+
+impl UnaryOp {
+    /// The operator as V8 prints it before its operand.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Not => "!",
+            Self::Neg => "-",
+            Self::Plus => "+",
+            Self::TypeOf => "typeof ",
+            Self::Void => "void ",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssignOp {
     /// `=`

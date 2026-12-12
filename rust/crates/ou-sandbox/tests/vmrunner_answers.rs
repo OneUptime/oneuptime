@@ -1266,3 +1266,246 @@ return 'out';"#,
     ])
     .await
 }
+
+/// Conversions, comparisons, indexes that are no index, how built-ins and
+/// what is no function are printed, JSON's escapes and the place of an
+/// error in what it could not read, and what nothing reaches unless the
+/// script asks.
+#[tokio::test]
+async fn values_convert_compare_and_print_as_in_vmrunner() -> Result<(), serde_json::Error> {
+    check(&[
+        (
+            r#"undeclared = 5; return undeclared;"#,
+            r#"{"returned":true,"ret":5,"logs":[]}"#,
+        ),
+        (
+            r#"return [null * 2, +null, null + 1];"#,
+            r#"{"returned":true,"ret":[0,0,1],"logs":[]}"#,
+        ),
+        (
+            r#"return [String([null, undefined, 1]), [undefined] + '', [[null]] + ''];"#,
+            r#"{"returned":true,"ret":[",,1","",""],"logs":[]}"#,
+        ),
+        (
+            r#"return [String(Math.floor), String(parseInt), `${Math.max}`];"#,
+            r#"{"returned":true,"ret":["function floor() { [native code] }","function parseInt() { [native code] }","function max() { [native code] }"],"logs":[]}"#,
+        ),
+        (
+            r#"return [true === true, false === true, 2 == true, 1 == true, '1' == 1, '1,2' == [1, 2], [1, 2] == '1,2', 3 == [3], [] == 0, ({}) == '[object Object]'];"#,
+            r#"{"returned":true,"ret":[true,false,false,true,true,true,true,true,true,true],"logs":[]}"#,
+        ),
+        (
+            r#"return {a: {b: () => 1}};"#,
+            r#"{"returned":true,"ret":{"a":{}},"logs":[]}"#,
+        ),
+        (
+            r#"return [1, {a: [2, () => 1]}];"#,
+            r#"{"returned":true,"ret":[1,{"a":[2,null]}],"logs":[]}"#,
+        ),
+        (
+            r#"return {a: 1, b: [1, 2]};"#,
+            r#"{"returned":true,"ret":{"a":1,"b":[1,2]},"logs":[]}"#,
+        ),
+        (
+            r#"let a = 1; a ??= 2; let b = null; b ??= 3; return [a, b];"#,
+            r#"{"returned":true,"ret":[1,3],"logs":[]}"#,
+        ),
+        (
+            r#"return [typeof parseInt.foo, typeof Math.floor.foo, typeof crypto.createHash.x];"#,
+            r#"{"returned":true,"ret":["undefined","undefined","undefined"],"logs":[]}"#,
+        ),
+        (
+            r#"const tries = [() => (3 - 1)(), () => (2 * 3)(), () => (1 / 2)(), () => (5 % 3)(), () => (2 ** 3)(), () => (1 < 2)(), () => (-(1))()]; return tries.map((t) => { try { t(); return 'no'; } catch (e) { return e.message; } });"#,
+            r#"{"returned":true,"ret":["2 is not a function","6 is not a function","0.5 is not a function","2 is not a function","8 is not a function","(1 < 2) is not a function","-1 is not a function"],"logs":[]}"#,
+        ),
+        (
+            r#"return [[1, 2][null], [1, 2][true], 'ab'[null], [1, 2][{}], ({ null: 5 })[null], ({ true: 6 })[true]];"#,
+            r#"{"returned":true,"ret":[null,null,null,null,5,6],"logs":[]}"#,
+        ),
+        (
+            r#"return JSON.stringify([false, Math.floor, { f: parseInt, g: 1 }, true]);"#,
+            r#"{"returned":true,"ret":"[false,null,{\"g\":1},true]","logs":[]}"#,
+        ),
+        (
+            r#"return JSON.stringify(JSON.parse('"\\b\\f\\r\\t"'));"#,
+            r#"{"returned":true,"ret":"\"\\b\\f\\r\\t\"","logs":[]}"#,
+        ),
+        (
+            r#"try { return JSON.parse('"\\ud800\\uZZZZ"'); } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Bad Unicode escape in JSON at position 9 (line 1 column 10)","logs":[]}"#,
+        ),
+        (
+            r#"try { return JSON.parse('["' + '\u{1F600}'.repeat(12) + '" x]'); } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Expected ',' or ']' after array element in JSON at position 28 (line 1 column 29)","logs":[]}"#,
+        ),
+        (
+            r#"try { return JSON.parse('[1, "' + '\u{1F600}'.repeat(12) + '" x]'); } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Expected ',' or ']' after array element in JSON at position 31 (line 1 column 32)","logs":[]}"#,
+        ),
+        (
+            r#"try { return JSON.parse('["' + '\u{1F600}'.repeat(3) + '", ' + 'x'.repeat(5) + ']'); } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Unexpected token 'x', \"[\"😀😀😀\", xxxxx]\" is not valid JSON","logs":[]}"#,
+        ),
+        (
+            r#"return [new Date('2020-01-01T00:00:00X').getTime(), new Date('2020-01-01T00:00:00+0100').getTime(), new Date('2020-01-01T00:00:00Q').getTime()];"#,
+            r#"{"returned":true,"ret":[null,1577833200000,null],"logs":[]}"#,
+        ),
+        (
+            r#";;return 1"#,
+            r#"{"returned":true,"ret":1,"logs":[]}"#,
+        ),
+        (
+            r#"function f(1) {}"#,
+            r#"{"returned":false,"err":"Unexpected number","logs":[]}"#,
+        ),
+        (
+            r#"try { crypto.createHmac('sha256', 'k'.repeat(10485761)).update('x').digest('hex'); return 'no'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"crypto.createHmac input exceeds maximum allowed size (10485760 characters).","logs":[]}"#,
+        ),
+        (
+            r#"try { crypto.randomBytes(2).foo(); return 'no'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"crypto.randomBytes(...).foo is not a function","logs":[]}"#,
+        ),
+        (
+            r#"try { undeclared[0] = 1; return 'no'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"undeclared is not defined","logs":[]}"#,
+        ),
+        (
+            r#"try { undeclared.x += 1; return 'no'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"undeclared is not defined","logs":[]}"#,
+        ),
+        (
+            r#"try { undeclared.x++; return 'no'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"undeclared is not defined","logs":[]}"#,
+        ),
+        (
+            r#"try { undeclared.push(1); return 'no'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"undeclared is not defined","logs":[]}"#,
+        ),
+        (
+            r#"try { throw 1; } catch { return 'no binding'; }"#,
+            r#"{"returned":true,"ret":"no binding","logs":[]}"#,
+        ),
+        (
+            r#"return [Object, Array, Date, Promise, JSON.parse, JSON.stringify, Math.floor, parseInt, parseFloat, String, Number, Boolean, isNaN, Error, TypeError, Object.keys, Array.isArray, Date.now, Promise.all, new Date(0).getTime].map((f) => String(f));"#,
+            r#"{"returned":true,"ret":["function Object() { [native code] }","function Array() { [native code] }","function Date() { [native code] }","function Promise() { [native code] }","function parse() { [native code] }","function stringify() { [native code] }","function floor() { [native code] }","function parseInt() { [native code] }","function parseFloat() { [native code] }","function String() { [native code] }","function Number() { [native code] }","function Boolean() { [native code] }","function isNaN() { [native code] }","function Error() { [native code] }","function TypeError() { [native code] }","function keys() { [native code] }","function isArray() { [native code] }","function now() { [native code] }","function all() { [native code] }","function getTime() { [native code] }"],"logs":[]}"#,
+        ),
+        (
+            r#"const a = 1, b = 2; const t = [() => (a < b)(), () => (a && b)(), () => (a + 'x')(), () => (!a)(), () => (typeof a)(), () => (a ? b : 1)(), () => [1][0](), () => (a, b)(), () => ('x')(), () => (a === b)(), () => (a ?? b)(), () => (a - b)(), () => (-a)(), () => (a + 1)(), () => (1 + a * 2)()]; return t.map((f) => { try { f(); return 'no'; } catch (e) { return e.message; } });"#,
+            r#"{"returned":true,"ret":["(a < b) is not a function","(a && b) is not a function","(a + \"x\") is not a function","(!a) is not a function","(typeof a) is not a function","(intermediate value)(intermediate value)(intermediate value) is not a function","[1][0] is not a function","(a , b) is not a function","\"x\" is not a function","(a === b) is not a function","(a ?? b) is not a function","(a - b) is not a function","(-a) is not a function","(a + 1) is not a function","(1 + (a * 2)) is not a function"],"logs":[]}"#,
+        ),
+        (
+            r#"if `a` {}"#,
+            r#"{"returned":false,"err":"Unexpected template string","logs":[]}"#,
+        ),
+        (
+            r#"return [String(Math), String(JSON), String(console), String(crypto), String(oneuptime), String(http), String(crypto.createHash('md5')), `${Math}`];"#,
+            r#"{"returned":true,"ret":["[object Math]","[object JSON]","[object Object]","[object Object]","[object Object]","[object Object]","[object Object]","[object Math]"],"logs":[]}"#,
+        ),
+        (
+            r#"const t = [() => [1, 2][0](), () => [][0](), () => ({ a: 1 }).a(), () => (void 0)(), () => (+'1')(), () => (1 in {})(), () => (2 ** 2 ** 1)()]; return t.map((f) => { try { f(); return 'no'; } catch (e) { return e.message; } });"#,
+            r#"{"returned":true,"ret":["[1,2][0] is not a function","[][0] is not a function","{(intermediate value)}.a is not a function","(void 0) is not a function","(+\"1\") is not a function","(1 in {}) is not a function","4 is not a function"],"logs":[]}"#,
+        ),
+        (
+            r#"const x = [3]; const t = [() => [...x][0](), () => [1, [2, 3]][0]()]; return t.map((f) => { try { f(); return 'no'; } catch (e) { return e.message; } });"#,
+            r#"{"returned":true,"ret":["[(...x)][0] is not a function","[1,[2,3]][0] is not a function"],"logs":[]}"#,
+        ),
+    ])
+    .await
+}
+
+/// What V8 says of an operation that is no function, booleans as numbers,
+/// where JSON.parse says it stopped, and URLs too long for OneUptime's URL
+/// parser.
+#[tokio::test]
+async fn operators_and_urls_answer_as_in_vmrunner() -> Result<(), serde_json::Error> {
+    check(&[
+        (
+            r#"const s = '["' + 'a'.repeat(0) + '\u{1F600}' + 'b'.repeat(9) + '" x' + 'c'.repeat(30); try { JSON.parse(s); return 'parsed'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Expected ',' or ']' after array element in JSON at position 15 (line 1 column 16)","logs":[]}"#,
+        ),
+        (
+            r#"const s = '["' + 'a'.repeat(1) + '\u{1F600}' + 'b'.repeat(9) + '" x' + 'c'.repeat(30); try { JSON.parse(s); return 'parsed'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Expected ',' or ']' after array element in JSON at position 16 (line 1 column 17)","logs":[]}"#,
+        ),
+        (
+            r#"const s = '["' + 'a'.repeat(2) + '\u{1F600}' + 'b'.repeat(9) + '" x' + 'c'.repeat(30); try { JSON.parse(s); return 'parsed'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Expected ',' or ']' after array element in JSON at position 17 (line 1 column 18)","logs":[]}"#,
+        ),
+        (
+            r#"const s = '["' + 'a'.repeat(3) + '\u{1F600}' + 'b'.repeat(9) + '" x' + 'c'.repeat(30); try { JSON.parse(s); return 'parsed'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Expected ',' or ']' after array element in JSON at position 18 (line 1 column 19)","logs":[]}"#,
+        ),
+        (
+            r#"const s = '[1 x' + 'c'.repeat(6) + '\u{1F600}' + 'd'.repeat(30); try { JSON.parse(s); return 'parsed'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Expected ',' or ']' after array element in JSON at position 3 (line 1 column 4)","logs":[]}"#,
+        ),
+        (
+            r#"const s = '[1 x' + 'c'.repeat(7) + '\u{1F600}' + 'd'.repeat(30); try { JSON.parse(s); return 'parsed'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Expected ',' or ']' after array element in JSON at position 3 (line 1 column 4)","logs":[]}"#,
+        ),
+        (
+            r#"const s = '[1 x' + 'c'.repeat(8) + '\u{1F600}' + 'd'.repeat(30); try { JSON.parse(s); return 'parsed'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Expected ',' or ']' after array element in JSON at position 3 (line 1 column 4)","logs":[]}"#,
+        ),
+        (
+            r#"const s = '[1 x' + 'c'.repeat(9) + '\u{1F600}' + 'd'.repeat(30); try { JSON.parse(s); return 'parsed'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Expected ',' or ']' after array element in JSON at position 3 (line 1 column 4)","logs":[]}"#,
+        ),
+        (
+            r#"const s = 'e'.repeat(30) + '[1 x' + 'c'.repeat(6) + '\u{1F600}' + 'd'.repeat(30); try { JSON.parse('[' + JSON.stringify(s).slice(1, -1) + ']'); return 'parsed'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Unexpected token 'e', \"[eeeeeeeeee\"... is not valid JSON","logs":[]}"#,
+        ),
+        (
+            r#"const s = 'e'.repeat(30) + '[1 x' + 'c'.repeat(7) + '\u{1F600}' + 'd'.repeat(30); try { JSON.parse('[' + JSON.stringify(s).slice(1, -1) + ']'); return 'parsed'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Unexpected token 'e', \"[eeeeeeeeee\"... is not valid JSON","logs":[]}"#,
+        ),
+        (
+            r#"const s = 'e'.repeat(30) + '[1 x' + 'c'.repeat(8) + '\u{1F600}' + 'd'.repeat(30); try { JSON.parse('[' + JSON.stringify(s).slice(1, -1) + ']'); return 'parsed'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Unexpected token 'e', \"[eeeeeeeeee\"... is not valid JSON","logs":[]}"#,
+        ),
+        (
+            r#"const s = 'e'.repeat(30) + '[1 x' + 'c'.repeat(9) + '\u{1F600}' + 'd'.repeat(30); try { JSON.parse('[' + JSON.stringify(s).slice(1, -1) + ']'); return 'parsed'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Unexpected token 'e', \"[eeeeeeeeee\"... is not valid JSON","logs":[]}"#,
+        ),
+        (
+            r#"const a = 1, b = 2; const t = [() => (a / b)(), () => (a % b)(), () => (a ** b)(), () => (a !== b)(), () => (a == b)(), () => (a != b)(), () => (a <= b)(), () => (a > b)(), () => (a >= b)(), () => (a || b)(), () => (a & b)(), () => (a | b)(), () => (a ^ b)(), () => (a << b)(), () => (a >> b)()]; return t.map((f) => { try { f(); return 'no'; } catch (e) { return e.message; } });"#,
+            r#"{"returned":true,"ret":["(a / b) is not a function","(a % b) is not a function","(a ** b) is not a function","(!(a === b)) is not a function","(a == b) is not a function","(!(a == b)) is not a function","(a <= b) is not a function","(a > b) is not a function","(a >= b) is not a function","(a || b) is not a function","(a & b) is not a function","(a | b) is not a function","(a ^ b) is not a function","(a << b) is not a function","(a >> b) is not a function"],"logs":[]}"#,
+        ),
+        (
+            r#"return [+false, false * 2, false + 1, +true, true * 3, false - true, [false] == 0, -false];"#,
+            r#"{"returned":true,"ret":[0,0,1,1,3,-1,false,0],"logs":[]}"#,
+        ),
+        (
+            r#"const host = Array.from({ length: 9 }, () => 'a'.repeat(63)).join('.'); try { await axios.get('http://' + host + '/'); return 'sent'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Request URL is not a valid URL. Use the full address, such as https://example.com.","logs":[]}"#,
+        ),
+        (
+            r#"const host = 'u:p@' + Array.from({ length: 8 }, () => 'a'.repeat(63)).join('.') + ':8080'; try { await axios.get('http://' + host + '/'); return 'sent'; } catch (e) { return e.message; }"#,
+            r#"{"returned":true,"ret":"Request URL is not a valid URL. Use the full address, such as https://example.com.","logs":[]}"#,
+        ),
+    ])
+    .await
+}
+
+/// A function the script wrote, or one of VMRunner's shim, prints in
+/// VMRunner as its source (`() => 1`, `async function sandboxSleep(ms...`),
+/// which the interpreter does not keep: here it prints as `[Function]`. The
+/// engine's own functions print as V8 prints them, as the tables above
+/// check.
+#[tokio::test]
+async fn a_function_without_its_source_prints_as_a_function() {
+    let result = SandboxRunner::new()
+        .run_code(
+            "return [String(() => 1), String(function f(a) { return a; }), String(setTimeout),
+                     String(clearTimeout), String(sleep), String(console.log), String(axios),
+                     String(axios.get), String(crypto.randomUUID), String(oneuptime.captureMetric)];",
+            SandboxOptions::default(),
+        )
+        .await;
+    assert_eq!(
+        result.return_value,
+        json!(vec!["[Function]"; 10]),
+        "{result:?}"
+    );
+}

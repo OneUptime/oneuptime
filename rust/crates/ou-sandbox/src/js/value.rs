@@ -325,6 +325,50 @@ pub enum Builtin {
     DecodeUriComponent,
 }
 
+impl NativeHandle {
+    /// How `String()` prints this handle: a function of the engine's own as
+    /// V8 prints one, `Math` and `JSON` by their tags, and an object of
+    /// VMRunner's shim as any object. A function the shim defines prints its
+    /// source there, which the interpreter has not got.
+    fn printed(&self) -> String {
+        let native = |name: &str| format!("function {name}() {{ [native code] }}");
+        match self {
+            Self::Math => "[object Math]".to_string(),
+            Self::Json => "[object JSON]".to_string(),
+            Self::ObjectNs => native("Object"),
+            Self::ArrayNs => native("Array"),
+            Self::PromiseNs => native("Promise"),
+            Self::DateNs => native("Date"),
+            Self::BuiltinFn(Builtin::Error(name)) => native(name),
+            Self::BuiltinFn(Builtin::SetTimeout | Builtin::ClearTimeout | Builtin::Sleep) => {
+                "[Function]".to_string()
+            }
+            Self::BuiltinFn(builtin) => native(
+                Builtin::GLOBALS
+                    .iter()
+                    .find(|(_, global)| global == builtin)
+                    .map_or("", |(name, _)| name),
+            ),
+            Self::NativeMethod { receiver, method }
+                if matches!(
+                    **receiver,
+                    Self::Math
+                        | Self::Json
+                        | Self::ObjectNs
+                        | Self::ArrayNs
+                        | Self::PromiseNs
+                        | Self::DateNs
+                        | Self::Date(_)
+                ) =>
+            {
+                native(method)
+            }
+            Self::Axios(_) | Self::NativeMethod { .. } => "[Function]".to_string(),
+            _ => "[object Object]".to_string(),
+        }
+    }
+}
+
 impl Builtin {
     /// Each global function by the name scripts call it by.
     pub const GLOBALS: [(&'static str, Self); 19] = [
@@ -600,7 +644,10 @@ impl JsValue {
                 .join(","),
             Self::Object(_) => "[object Object]".to_string(),
             Self::Native(NativeHandle::Date(time)) => date::display_string(*time),
-            Self::Function(_) | Self::Native(_) => "[Function]".to_string(),
+            Self::Native(handle) => handle.printed(),
+            // VMRunner prints a function's source, which the interpreter
+            // does not keep.
+            Self::Function(_) => "[Function]".to_string(),
         }
     }
 

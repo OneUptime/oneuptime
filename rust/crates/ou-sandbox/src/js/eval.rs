@@ -1225,35 +1225,27 @@ impl Evaluator {
                 obj.to_js_string(),
                 idx.to_js_string()
             ))),
-            JsValue::Array(items) => {
-                let n = idx.to_number();
-                if n.is_finite() && n >= 0.0 && n.fract() == 0.0 {
-                    Ok(items.get(n as usize).cloned().unwrap_or(JsValue::Undefined))
-                } else {
-                    self.get_property(obj, &idx.to_js_string())
-                }
-            }
-            JsValue::String(s) => {
-                let n = idx.to_number();
-                if n.is_finite() && n >= 0.0 && n.fract() == 0.0 {
-                    Ok(s.chars()
-                        .nth(n as usize)
-                        .map(|c| JsValue::string(c.to_string()))
-                        .unwrap_or(JsValue::Undefined))
-                } else {
-                    self.get_property(obj, &idx.to_js_string())
-                }
-            }
-            JsValue::Bytes(b) => {
-                let n = idx.to_number();
-                if n.is_finite() && n >= 0.0 && n.fract() == 0.0 {
-                    Ok(b.get(n as usize)
-                        .map(|byte| JsValue::Number(f64::from(*byte)))
-                        .unwrap_or(JsValue::Undefined))
-                } else {
-                    self.get_property(obj, &idx.to_js_string())
-                }
-            }
+            // An element is named by its index alone: `[1, 2][null]` is the
+            // property "null", none.
+            JsValue::Array(items) => match array_index(idx) {
+                Some(index) => Ok(items.get(index).cloned().unwrap_or(JsValue::Undefined)),
+                None => self.get_property(obj, &idx.to_js_string()),
+            },
+            JsValue::String(s) => match array_index(idx) {
+                Some(index) => Ok(s
+                    .chars()
+                    .nth(index)
+                    .map(|c| JsValue::string(c.to_string()))
+                    .unwrap_or(JsValue::Undefined)),
+                None => self.get_property(obj, &idx.to_js_string()),
+            },
+            JsValue::Bytes(b) => match array_index(idx) {
+                Some(index) => Ok(b
+                    .get(index)
+                    .map(|byte| JsValue::Number(f64::from(*byte)))
+                    .unwrap_or(JsValue::Undefined)),
+                None => self.get_property(obj, &idx.to_js_string()),
+            },
             JsValue::Object(map) => Ok(map
                 .get(&idx.to_js_string())
                 .cloned()
@@ -3079,19 +3071,22 @@ fn cannot_set(target: &JsValue, key: &JsValue) -> SandboxError {
 }
 
 /// `key` as an index into an array, if it is one: an integer from 0 to
-/// 2^32 - 2, as a number or as the string it prints as. JavaScript's array
-/// indices stop there; a larger integer names an ordinary property.
+/// 2^32 - 2, as a number or as the string it prints as (any other key is
+/// the string it prints as). JavaScript's array indices stop there; a
+/// larger integer names an ordinary property.
 fn array_index(key: &JsValue) -> Option<usize> {
+    let canonical = |text: &str| {
+        text.parse::<u32>()
+            .ok()
+            .filter(|index| *index < u32::MAX && index.to_string() == text)
+            .map(|index| index as usize)
+    };
     match key {
         JsValue::Number(n) if *n >= 0.0 && n.fract() == 0.0 && *n < 4_294_967_295.0 => {
             Some(*n as usize)
         }
-        JsValue::String(text) => text
-            .parse::<u32>()
-            .ok()
-            .filter(|index| *index < u32::MAX && index.to_string() == text.as_str())
-            .map(|index| index as usize),
-        _ => None,
+        JsValue::String(text) => canonical(text),
+        other => canonical(&other.to_js_string()),
     }
 }
 
@@ -3255,6 +3250,41 @@ fn source_text(expr: &Expr) -> String {
         Expr::Call { callee, .. } => format!("{}(...)", source_text(callee)),
         Expr::Object(entries) if entries.is_empty() => "{}".to_string(),
         Expr::Object(_) => "{(intermediate value)}".to_string(),
+        // V8's CallPrinter: operations in parentheses, operands as written.
+        Expr::Binary { op, left, right } => {
+            let printed = format!(
+                "({} {} {})",
+                source_text(left),
+                op.text(),
+                source_text(right)
+            );
+            if op.negates() {
+                format!("(!{printed})")
+            } else {
+                printed
+            }
+        }
+        Expr::Unary { op, expr } => format!("({}{})", op.text(), source_text(expr)),
+        Expr::Sequence(exprs) => format!(
+            "({})",
+            exprs
+                .iter()
+                .map(source_text)
+                .collect::<Vec<_>>()
+                .join(" , ")
+        ),
+        Expr::Ternary { .. } => "(intermediate value)".repeat(3),
+        Expr::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(|item| match item {
+                    ArrayItem::Item(expr) => source_text(expr),
+                    ArrayItem::Spread(expr) => format!("(...{})", source_text(expr)),
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         _ => "(intermediate value)".to_string(),
     }
 }
