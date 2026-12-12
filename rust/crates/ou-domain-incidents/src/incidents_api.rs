@@ -1093,24 +1093,45 @@ fn member_project_ids(props: &InteractionProps) -> Vec<String> {
     ids
 }
 
+/// The projects a read of incidents across projects reads, as
+/// `TenantPermission.addTenantScopeToQuery` picks them: each project the caller belongs to
+/// whose own permissions let the caller read incidents. None at all is refused as Node refuses
+/// it, with the refusal of the last project left out or, for a caller in no project, "Does not
+/// have permission to read Incident". Root and the master admin are never refused
+/// (`BasePermission`).
+fn incident_readable_member_projects(props: &InteractionProps) -> Result<Vec<String>, DomainError> {
+    let mut readable = Vec::new();
+    let mut refusal = None;
+    for project_id in member_project_ids(props) {
+        match INCIDENT_READ.assert_held(props, &project_id, "read") {
+            Ok(()) => readable.push(project_id),
+            Err(refused) => refusal = Some(refused),
+        }
+    }
+    if readable.is_empty() && !props.is_root && !props.is_master_admin {
+        return Err(refusal.unwrap_or_else(|| {
+            DomainError::NotAuthorized("Does not have permission to read Incident".to_string())
+        }));
+    }
+    Ok(readable)
+}
+
 async fn collect_active_incidents(
     state: &IncidentsDomainState,
     props: &InteractionProps,
 ) -> Result<Vec<crate::state::IncidentRecord>, DomainError> {
     // Read as get-list and count read (`BaseAPI` with `ActiveIncidentsQuery`): a caller
     // needs credentials, one project is read only by a caller who may read its incidents,
-    // and across projects (`TenantPermission`, over every project the caller belongs to)
-    // only those where the caller may read incidents are read.
+    // and a read across projects, or naming none, reads every project the caller belongs to
+    // where they may (`TenantPermission`).
     assert_credentials_present(props)?;
-    let project_ids: Vec<String> = if props.is_multi_tenant_request {
-        member_project_ids(props)
-            .into_iter()
-            .filter(|pid| INCIDENT_READ.is_held(props, pid))
-            .collect()
-    } else {
-        let project_id = assert_tenant_scoped(props)?;
-        INCIDENT_READ.assert_held(props, &project_id, "read")?;
-        vec![project_id]
+    let project_ids: Vec<String> = match props.tenant_id {
+        Some(_) if !props.is_multi_tenant_request => {
+            let project_id = assert_tenant_scoped(props)?;
+            INCIDENT_READ.assert_held(props, &project_id, "read")?;
+            vec![project_id]
+        }
+        _ => incident_readable_member_projects(props)?,
     };
 
     let mut active = Vec::new();

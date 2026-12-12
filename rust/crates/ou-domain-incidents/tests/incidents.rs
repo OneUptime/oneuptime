@@ -3377,3 +3377,58 @@ async fn active_incidents_across_projects_read_each_project_the_caller_belongs_t
     assert_eq!(ids_of(&body["data"]), vec![INC_1.to_string()]);
     Ok(())
 }
+
+/// `TenantPermission` refuses a read across projects, or one naming no project, that reaches
+/// no project: with the refusal of the last project it left out, or "Does not have permission
+/// to read Incident" for a caller in no project. The master admin is never refused.
+#[tokio::test]
+async fn active_incidents_refuse_a_read_that_reaches_no_project() -> TestResult {
+    let w = World::new().await?;
+    let alert_viewer = w.sign_in_to(LIMITED, PROJ, allow(&["AlertViewer"]), &[])?;
+    let jwt = w.auth.sign_user_jwt(&UserSessionClaims {
+        user_id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee".to_string(),
+        session_id: None,
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let in_no_project = Caller::anonymous()
+        .with("authorization", &format!("Bearer {jwt}"))
+        .multi_tenant();
+
+    for uri in ["/incident/active/get-list", "/incident/active/count"] {
+        let across = w
+            .post(uri, &alert_viewer.clone().multi_tenant(), json!({}))
+            .await?;
+        assert_refused(
+            &across,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            READ_INCIDENTS_REFUSAL,
+        );
+        let naming_none = w
+            .post(
+                uri,
+                &alert_viewer.clone().without(HEADER_PROJECT_ID),
+                json!({}),
+            )
+            .await?;
+        assert_refused(
+            &naming_none,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            READ_INCIDENTS_REFUSAL,
+        );
+        assert_refused(
+            &w.post(uri, &in_no_project, json!({})).await?,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Does not have permission to read Incident",
+        );
+        let (status, body) = w
+            .post(uri, &w.master_admin()?.multi_tenant(), json!({}))
+            .await?;
+        assert_eq!(
+            (status, &body["count"]),
+            (StatusCode::OK, &json!(0)),
+            "{uri}"
+        );
+    }
+    Ok(())
+}
