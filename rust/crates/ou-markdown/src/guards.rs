@@ -89,29 +89,27 @@ fn is_valid_standard_base64(base64: &str) -> bool {
     }
     let mut end = bytes.len();
     let mut pad = 0;
-    while pad < 2 && end > 0 && bytes[end - 1] == b'=' {
+    // At least two characters are left: the length is a multiple of four
+    // that is not zero, and at most two "=" are taken off its end.
+    while pad < 2 && bytes[end - 1] == b'=' {
         end -= 1;
         pad += 1;
-    }
-    if end == 0 {
-        return false;
     }
     bytes[..end].iter().all(|&b| is_base64_byte(b))
 }
 
-fn decode_leading_bytes(base64: &str, max_bytes: usize) -> Vec<u8> {
+/// Decodes up to `max_bytes` bytes from the start of `base64`, stopping at the
+/// first `=`; `None` when a character before that is out of the alphabet.
+fn decode_leading_bytes(base64: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(max_bytes);
     let mut bits: u32 = 0;
     let mut bit_count: u32 = 0;
 
-    for &b in base64.as_bytes() {
+    for &b in base64 {
         if out.len() >= max_bytes || b == b'=' {
             break;
         }
-        let Some(v) = base64_val(b) else {
-            return Vec::new();
-        };
-        bits = (bits << 6) | v;
+        bits = (bits << 6) | base64_val(b)?;
         bit_count += 6;
         if bit_count >= 8 {
             bit_count -= 8;
@@ -119,7 +117,7 @@ fn decode_leading_bytes(base64: &str, max_bytes: usize) -> Vec<u8> {
             bits &= (1u32 << bit_count) - 1;
         }
     }
-    out
+    Some(out)
 }
 
 /// Sniffs magic bytes on the first `<= 12` decoded image bytes.
@@ -141,18 +139,10 @@ pub fn sniff_raster_image_magic(bytes: &[u8]) -> Option<InlineImageMimeType> {
 
 /// Detects the raster image type from the first 16 base64 characters in `O(1)` time.
 pub fn get_inline_image_type_of_base64(base64: &str) -> Option<InlineImageMimeType> {
-    let lead_len = base64.len().min(16);
-    let leading = &base64.as_bytes()[..lead_len];
-    for &b in leading {
-        if b == b'=' {
-            break;
-        }
-        if !is_base64_byte(b) {
-            return None;
-        }
-    }
-    let decoded = decode_leading_bytes(&base64[..lead_len], 12);
-    sniff_raster_image_magic(&decoded)
+    // Sixteen characters decode to the twelve bytes the signatures need; one
+    // out of the alphabet before any "=" makes it no image.
+    let leading = &base64.as_bytes()[..base64.len().min(16)];
+    sniff_raster_image_magic(&decode_leading_bytes(leading, 12)?)
 }
 
 fn match_inline_image_prefix(url: &str) -> Option<usize> {
@@ -188,7 +178,7 @@ pub fn parse_inline_image_data_uri(url: &str) -> Option<InlineImageDataUri> {
     if !is_valid_standard_base64(base64) {
         return None;
     }
-    let decoded_head = decode_leading_bytes(base64, 12);
+    let decoded_head = decode_leading_bytes(base64.as_bytes(), 12)?;
     let mime_type = sniff_raster_image_magic(&decoded_head)?;
     let padding = if base64.ends_with("==") {
         2
@@ -258,6 +248,10 @@ pub fn hold_back_base64_data<F>(text: &str, mut hold: F) -> String
 where
     F: FnMut(&str) -> String,
 {
+    hold_back_base64_data_with(text, &mut hold)
+}
+
+fn hold_back_base64_data_with(text: &str, hold: &mut dyn FnMut(&str) -> String) -> String {
     if text.len() < HELD_BASE64_MIN_LENGTH {
         return text.to_owned();
     }
@@ -268,7 +262,8 @@ where
     let mut out = String::with_capacity(text.len().min(64 * 1024));
     let mut copied_up_to = 0usize;
     for run in runs {
-        let held_end = run.end.saturating_sub(1);
+        // A held run has at least HELD_BASE64_MIN_LENGTH characters.
+        let held_end = run.end - 1;
         out.push_str(&text[copied_up_to..run.start]);
         out.push_str(&hold(&text[run.start..held_end]));
         copied_up_to = held_end;
