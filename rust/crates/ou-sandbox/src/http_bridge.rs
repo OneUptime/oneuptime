@@ -229,17 +229,24 @@ impl HttpBridge for PinnedHttpBridge {
         &self,
         request: HttpBridgeRequest,
     ) -> Result<HttpBridgeResponse, SandboxError> {
-        let method = Method::from_bytes(request.method.as_bytes())
-            .map_err(|e| SandboxError::HttpError(format!("Invalid HTTP method: {e}")))?;
-        let parsed = Url::parse(&request.url)
-            .map_err(|e| SandboxError::HttpError(format!("Invalid request URL: {e}")))?;
+        // The URL in VMRunner's words, then its target, as VMHttpBridge
+        // checks them before axios sends anything; then the method, as
+        // Node's http module checks it.
+        let (_, parsed) = resolve_request_target("get", Some(&request.url), None)?;
+        // A URL `resolve_request_target` takes has a host.
         let host = parsed
             .host_str()
-            .ok_or_else(|| SandboxError::HttpError("Request URL missing host".to_string()))?
+            .unwrap_or_default()
             .trim_start_matches('[')
             .trim_end_matches(']');
         let port = parsed.port_or_known_default().unwrap_or(80);
         let resolved_ips = self.checked_target(host, port).await?;
+        let method = Method::from_bytes(request.method.as_bytes()).map_err(|_| {
+            SandboxError::HttpError(format!(
+                "Method must be a valid HTTP token [\"{}\"]",
+                request.method
+            ))
+        })?;
 
         let mut headers = HeaderMap::new();
         for (k, v) in &request.headers {
@@ -558,7 +565,7 @@ fn value_to_header_string(val: &Value) -> Option<String> {
 }
 
 /// JavaScript's truthiness of a JSON value.
-fn json_is_truthy(value: &Value) -> bool {
+pub(crate) fn json_is_truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(b) => *b,

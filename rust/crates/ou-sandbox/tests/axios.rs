@@ -579,6 +579,105 @@ async fn arraybuffer_data_is_a_uint8array_as_vmrunner_hands_it_over() {
     );
 }
 
+/// A body goes out as VMRunner's axios sends it: a string as it is, an
+/// object or an array as JSON, a number or a boolean not at all; post, put
+/// and patch say they send a form unless the data is JSON or the script
+/// names its type, and any other call sends its config's `data`. Every
+/// answer is VMRunner's, against a server that echoes what it got.
+#[tokio::test]
+async fn a_body_is_sent_as_vmrunners_axios_sends_it() {
+    let result = run_with(
+        "const out = [];
+         const show = async (label, f) => {
+           try { const r = await f(); out.push([label, r.data.body || '', r.data.headers['content-type'] || null]); }
+           catch (e) { out.push([label, e.message]); }
+         };
+         const url = 'https://api.example.com/echo';
+         await show('post text', () => axios.post(url, 'plain text'));
+         await show('post typed', () => axios.post(url, { a: 1 }, { headers: { 'Content-Type': 'text/plain' } }));
+         await show('post json', () => axios.post(url, { a: 1 }));
+         await show('put', () => axios.put(url, 'x'));
+         await show('patch', () => axios.patch(url, 'y'));
+         await show('post empty', () => axios.post(url, ''));
+         await show('post number', () => axios.post(url, 5));
+         await show('post boolean', () => axios.post(url, true));
+         await show('post array', () => axios.post(url, [1, 2]));
+         await show('post null', () => axios.post(url, null));
+         await show('post none', () => axios.post(url));
+         await show('request', () => axios.request({ url, method: 'post', data: 'z' }));
+         await show('request put', () => axios.request({ url, method: 'PUT', data: 'q' }));
+         await show('get data', () => axios.get(url, { data: 'g' }));
+         await show('delete data', () => axios.delete(url, { data: 'x' }));
+         await show('delete object', () => axios.delete(url, { data: { a: 1 } }));
+         await show('get none', () => axios.get(url));
+         await show('post lower', () => axios.post(url, 'w', { headers: { 'content-type': 'text/csv' } }));
+         await show('post 0', () => axios.post(url, 0));
+         await show('post false', () => axios.post(url, false));
+         await show('post NaN', () => axios.post(url, NaN));
+         await show('get data 0', () => axios.get(url, { data: 0 }));
+         await show('get data false', () => axios.get(url, { data: false }));
+         await show('get data 5', () => axios.get(url, { data: 5 }));
+         await show('get data true', () => axios.get(url, { data: true }));
+         await show('get data empty', () => axios.get(url, { data: '' }));
+         await show('get data null', () => axios.get(url, { data: null }));
+         await show('request post 0', () => axios.request({ url, method: 'post', data: 0 }));
+         await show('request post false', () => axios.request({ url, method: 'post', data: false }));
+         await show('request post 5', () => axios.request({ url, method: 'post', data: 5 }));
+         await show('request post empty', () => axios.request({ url, method: 'post', data: '' }));
+         await show('request post object', () => axios.request({ url, method: 'post', data: { a: 1 } }));
+         await show('delete data 5', () => axios.delete(url, { data: 5 }));
+         await show('post data in config', () => axios.post(url, undefined, { data: 'cfg' }));
+         await show('post both', () => axios.post(url, 'arg', { data: 'cfg' }));
+         return out;",
+        Arc::new(EchoingRequest),
+    )
+    .await;
+    assert_eq!(result.script_error, None, "{result:?}");
+    let form = "application/x-www-form-urlencoded";
+    let not_sent =
+        "Data after transformation must be a string, an ArrayBuffer, a Buffer, or a Stream";
+    assert_eq!(
+        result.return_value,
+        json!([
+            ["post text", "plain text", form],
+            ["post typed", "{\"a\":1}", "text/plain"],
+            ["post json", "{\"a\":1}", "application/json"],
+            ["put", "x", form],
+            ["patch", "y", form],
+            ["post empty", "", form],
+            ["post number", not_sent],
+            ["post boolean", not_sent],
+            ["post array", "[1,2]", "application/json"],
+            ["post null", "", form],
+            ["post none", "", form],
+            ["request", "z", form],
+            ["request put", "q", form],
+            ["get data", "g", null],
+            ["delete data", "x", null],
+            ["delete object", "{\"a\":1}", "application/json"],
+            ["get none", "", null],
+            ["post lower", "w", "text/csv"],
+            ["post 0", "", form],
+            ["post false", "", form],
+            ["post NaN", "", form],
+            ["get data 0", "", null],
+            ["get data false", "", null],
+            ["get data 5", not_sent],
+            ["get data true", not_sent],
+            ["get data empty", "", null],
+            ["get data null", "", null],
+            ["request post 0", "", form],
+            ["request post false", "", form],
+            ["request post 5", not_sent],
+            ["request post empty", "", form],
+            ["request post object", "{\"a\":1}", "application/json"],
+            ["delete data 5", not_sent],
+            ["post data in config", "", form],
+            ["post both", "arg", form]
+        ])
+    );
+}
+
 /// What a script does with a Uint8Array of response data: takes it apart,
 /// reads what it has not got, calls what it has not got, compares it with
 /// itself and hashes it, and what JSON data holds. Every answer is VMRunner's.

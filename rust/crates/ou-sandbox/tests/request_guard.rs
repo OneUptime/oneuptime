@@ -3,7 +3,8 @@
 //! Node's VMRunner answered with the Runner's policies.
 
 use async_trait::async_trait;
-use ou_http_kit::SsrfPolicy;
+use axum::{http::Method, Router};
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{
     DnsLookup, HttpBridge, PinnedHttpBridge, SandboxError, SandboxOptions, SandboxRunner,
     TokioDnsLookup,
@@ -11,6 +12,7 @@ use ou_sandbox::{
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
+use tokio::net::TcpListener;
 
 /// Names standing in for ones public DNS gives a private answer.
 #[derive(Debug)]
@@ -225,6 +227,95 @@ async fn a_url_vmrunner_cannot_read_is_refused_in_its_words() {
         result.return_value,
         json!([NOT_ABSOLUTE, NOT_VALID, NOT_ABSOLUTE, NOT_ABSOLUTE])
     );
+}
+
+/// A server on this machine that answers with the method it was asked with.
+async fn method_echo() -> Result<(u16, tokio::task::JoinHandle<()>), std::io::Error> {
+    let app = Router::new().fallback(|method: Method| async move { method.to_string() });
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let port = listener.local_addr()?.port();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((port, server))
+}
+
+/// An allowlisted address is reached as an address in the URL and as what
+/// a name resolves to. The method goes out as axios reads it, and is held
+/// to what an HTTP token may be once the target is allowed, in Node's
+/// words; a private target is refused before a method is looked at. Every
+/// answer is VMRunner's but the last: Node says `connect ECONNREFUSED`
+/// with the address where ou-http-kit says that the request failed.
+#[tokio::test]
+async fn an_allowlisted_address_is_reached_by_the_method_axios_reads() -> Result<(), std::io::Error>
+{
+    let (port, server) = method_echo().await?;
+    let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let closed_port = closed.local_addr()?.port();
+    drop(closed);
+    let policy = SsrfPolicy {
+        allowlist: vec![AllowlistEntry::Ipv4Cidr(u32::from(Ipv4Addr::LOCALHOST), 32)],
+        ..SsrfPolicy::default()
+    };
+    let bridge: Arc<dyn HttpBridge> =
+        Arc::new(PinnedHttpBridge::with_dns(policy, Arc::new(NamedDns)));
+    let result = SandboxRunner::new()
+        .run_code(
+            &format!(
+                "const base = 'http://127.0.0.1:{port}/';
+                 const out = [];
+                 const t = async (label, f) => {{ try {{ const r = await f(); out.push([label, r.status, r.data]); }} catch (e) {{ out.push([label, e.message]); }} }};
+                 await t('address', () => axios.get(base));
+                 await t('name', () => axios.get('http://loop.example:{port}/'));
+                 await t('BAD METHOD', () => axios.request({{ url: base, method: 'BAD METHOD' }}));
+                 await t('gét', () => axios.request({{ url: base, method: 'gét' }}));
+                 await t('PROPFIND', () => axios.request({{ url: base, method: 'PROPFIND' }}));
+                 await t('5', () => axios.request({{ url: base, method: 5 }}));
+                 await t('empty', () => axios.request({{ url: base, method: '' }}));
+                 await t('null', () => axios.request({{ url: base, method: null }}));
+                 await t('head', () => axios.request({{ url: base, method: 'head' }}));
+                 await t('options', () => axios.request({{ url: base, method: 'options' }}));
+                 await t('Delete', () => axios.request({{ url: base, method: 'Delete' }}));
+                 await t('private first', () => axios.request({{ url: 'http://10.0.0.1/', method: 'BAD METHOD' }}));
+                 await t('closed', () => axios.get('http://127.0.0.1:{closed_port}/'));
+                 return out;"
+            ),
+            SandboxOptions {
+                http_bridge: Some(bridge),
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    server.abort();
+    assert_eq!(result.script_error, None, "{result:?}");
+    let answers = result.return_value.as_array().cloned().unwrap_or_default();
+    let (closed_answer, answers) = answers
+        .split_last()
+        .map_or((None, &[][..]), |(last, rest)| (Some(last), rest));
+    assert_eq!(
+        Value::from(answers.to_vec()),
+        json!([
+            ["address", 200, "GET"],
+            ["name", 200, "GET"],
+            ["BAD METHOD", "Method must be a valid HTTP token [\"BAD METHOD\"]"],
+            ["gét", "Method must be a valid HTTP token [\"GÉT\"]"],
+            ["PROPFIND", 200, "PROPFIND"],
+            ["5", "(utils$1.getSafeProp(...) || utils$1.getSafeProp(...) || \"get\").toLowerCase is not a function"],
+            ["empty", 200, "GET"],
+            ["null", 200, "GET"],
+            ["head", 200, ""],
+            ["options", 200, "OPTIONS"],
+            ["Delete", 200, "DELETE"],
+            ["private first", "Request URL points to a private network address and is not allowed."]
+        ])
+    );
+    assert!(
+        closed_answer
+            .and_then(|answer| answer[1].as_str())
+            .is_some_and(|message| message.starts_with("HTTP request failed: ")),
+        "{closed_answer:?}"
+    );
+    Ok(())
 }
 
 /// The system resolver answers for a name the machine knows, with nothing

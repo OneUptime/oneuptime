@@ -8,7 +8,8 @@ use crate::crypto_host::{
 use crate::error::SandboxError;
 use crate::host::{HostRuntime, MAX_LOG_MESSAGE_CHARACTERS};
 use crate::http_bridge::{
-    resolve_request_target, validate_and_strip_config, HttpBridgeRequest, HttpBridgeResponse,
+    json_is_truthy, resolve_request_target, validate_and_strip_config, HttpBridgeRequest,
+    HttpBridgeResponse,
 };
 use crate::js::ast::{
     ArrayItem, AssignOp, BinOp, BindingPattern, Expr, ObjEntry, Stmt, TemplatePart, UnaryOp,
@@ -2058,40 +2059,69 @@ impl Evaluator {
             target.into()
         };
 
+        // axios's `(config.method || defaults.method || "get")`, which it
+        // lower-cases and Node's http module sends upper-cased; anything else
+        // truthy fails there as V8 words axios's call of `toLowerCase`.
         let effective_verb = if lower_method == "request" {
-            config_map
-                .and_then(|m| m.get("method"))
-                .and_then(Value::as_str)
-                .unwrap_or("GET")
-                .to_ascii_uppercase()
+            match config_map.and_then(|m| m.get("method")) {
+                Some(Value::String(method)) if !method.is_empty() => method.to_uppercase(),
+                Some(method) if json_is_truthy(method) => {
+                    return Err(SandboxError::HttpError(
+                        "(utils$1.getSafeProp(...) || utils$1.getSafeProp(...) || \"get\").toLowerCase is not a function"
+                            .to_string(),
+                    ));
+                }
+                _ => "GET".to_string(),
+            }
         } else {
             lower_method.to_ascii_uppercase()
         };
 
-        let body_value: Option<Value> = if lower_method == "request" {
-            config_map.and_then(|m| m.get("data")).cloned()
-        } else {
-            match raw_body_val {
+        // The data of post, put and patch, when it is truthy; any other call
+        // sends its config's.
+        let body_value: Option<Value> = if has_body_arg {
+            match raw_body_val.filter(|body| body.is_truthy()) {
                 Some(body) => body.to_json(&self.host.memory)?,
                 None => None,
             }
+        } else {
+            config_map.and_then(|m| m.get("data")).cloned()
         };
 
+        // As VMRunner's axios sends it: nothing for falsy data, a string as
+        // it is, an object or an array as JSON, and a number or a boolean not
+        // at all. Post, put and patch say they send a form unless told
+        // otherwise.
         let mut headers = std::mem::take(&mut sanitized.headers);
-        let body_bytes: Option<Vec<u8>> = match body_value {
-            None | Some(Value::Null) => None,
+        let has_content_type = |headers: &BTreeMap<String, String>| {
+            headers
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case("content-type"))
+        };
+        let body_bytes: Option<Vec<u8>> = match body_value.filter(json_is_truthy) {
+            None => None,
             Some(Value::String(s)) => Some(s.into_bytes()),
+            Some(Value::Number(_) | Value::Bool(_)) => {
+                return Err(SandboxError::HttpError(
+                    "Data after transformation must be a string, an ArrayBuffer, a Buffer, or a Stream"
+                        .to_string(),
+                ));
+            }
             Some(other) => {
-                let bytes = other.to_string().into_bytes();
-                let has_ct = headers
-                    .keys()
-                    .any(|k| k.eq_ignore_ascii_case("content-type"));
-                if !has_ct {
+                if !has_content_type(&headers) {
                     headers.insert("content-type".to_string(), "application/json".to_string());
                 }
-                Some(bytes)
+                Some(other.to_string().into_bytes())
             }
         };
+        if matches!(effective_verb.as_str(), "POST" | "PUT" | "PATCH")
+            && !has_content_type(&headers)
+        {
+            headers.insert(
+                "content-type".to_string(),
+                "application/x-www-form-urlencoded".to_string(),
+            );
+        }
 
         // Measure config bytes excluding `data` (as VMHttpBridge.ts does).
         let config_bytes = if let Some(cfg) = config_map {
