@@ -242,3 +242,37 @@ fn branding_images_are_recognised_as_node_recognises_them() -> TestResult {
     }
     Ok(())
 }
+
+/// Where the SVG check refuses more than Node's `isUnsafeSvg`, deliberately:
+/// a NUL (an SVG in UTF-16 hides its markup from a check that reads UTF-8,
+/// and XML allows no NUL at all), embedded HTML (`<html`, `<body`,
+/// `data:text/html`), and an event handler after a form feed or at the start.
+#[test]
+fn svg_check_refuses_more_than_node_where_it_is_safer() -> TestResult {
+    let utf16: Vec<u8> =
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?><svg><script>alert(1)</script></svg>"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .chain(*b"<svg")
+            .collect();
+    assert!(!is_safe_svg(&utf16));
+    assert!(validate_branding_image_data_url(&svg_data_url_bytes(&utf16), false).is_err());
+    for refused in [
+        "<svg><html/></svg>",
+        "<svg><BODY/></svg>",
+        "<svg><a href=\"data:text/html,x\"/></svg>",
+        "<svg\x0conload=\"x\"/>",
+        "onload=\"x\" <svg/>",
+    ] {
+        assert!(!is_safe_svg(refused.as_bytes()), "{refused}");
+    }
+    // "on" that starts no attribute is fine.
+    assert!(is_safe_svg(
+        b"<svg><text x=\"1\">turn on = off</text><g id=\"online\" class=\"x-onload\"/></svg>"
+    ));
+    Ok(())
+}
+
+fn svg_data_url_bytes(bytes: &[u8]) -> String {
+    format!("data:image/svg+xml;base64,{}", BASE64_STD.encode(bytes))
+}

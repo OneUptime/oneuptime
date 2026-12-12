@@ -150,7 +150,17 @@ fn is_svg_text(bytes: &[u8]) -> bool {
 /// Rejects dangerous SVG constructs: `<script>`, `on*=` event handlers, `<foreignObject>`,
 /// `javascript:` URIs, embedded HTML (`<html`, `<iframe`, `<object`, `<embed`), entity
 /// declarations (`<!ENTITY`) and stylesheets pulled in by `<?xml-stylesheet`.
+///
+/// Deliberately stricter than Node's `isUnsafeSvg`, which it otherwise follows:
+/// - a NUL refuses the SVG: XML allows none, and an SVG in UTF-16 (its markup
+///   NUL-separated) would hide a `<script>` from a check that reads UTF-8;
+/// - so do `<html`, `<body` and `data:text/html`, embedded HTML Node lets by;
+/// - an event handler counts after any ASCII whitespace (a form feed too) and
+///   at the very start, where Node looks only after a space, tab, CR, LF or `/`.
 pub fn is_safe_svg(bytes: &[u8]) -> bool {
+    if bytes.contains(&0) {
+        return false;
+    }
     let lower = String::from_utf8_lossy(bytes).to_lowercase();
     for forbidden in [
         "<script",
