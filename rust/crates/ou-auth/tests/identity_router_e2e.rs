@@ -1,0 +1,3586 @@
+//! End-to-end HTTP integration tests exercising every single route mounted by
+//! `ou_auth::router::build_identity_router` across Identity, Sessions, 2FA, WebAuthn/Passkeys,
+//! Mobile PKCE hand-offs, Google/Microsoft Sign-In, all 5 SAML scopes + SLO, all 5 OIDC scopes,
+//! and StatusPage/Dashboard/Form private user auth.
+
+use async_trait::async_trait;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rsa::KeySize;
+use aws_lc_rs::signature::{
+    EcdsaKeyPair, KeyPair, RsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING,
+    ECDSA_P256_SHA256_FIXED_SIGNING,
+};
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use bytes::Bytes;
+use chrono::{Duration as ChronoDuration, Utc};
+use http::HeaderMap;
+use http_body_util::BodyExt;
+use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, PasswordHash};
+use ou_auth::oidc::{
+    GoogleSignInConfig, Jwk, JwkSet, MicrosoftSignInConfig, OidcDiscoveryDocument, OidcHttpFetcher,
+    OidcHttpResponse, MICROSOFT_CONSUMER_TENANT_ID,
+};
+use ou_auth::passkeys::{challenge_keys::sha256_b64url, ChallengeStore, InMemoryChallengeStore};
+use ou_auth::router::{
+    build_identity_router, GlobalAuthSettings, IdentityAppState, IdentityStore,
+    InMemoryIdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
+    PrivateResourceKind, PrivateUserRecord, SamlProviderConfig, UserRecord,
+};
+use ou_auth::saml::{
+    cert_pem_to_raw_b64, GlobalSsoAttachment, SamlServiceProvider, SamlSigningKey,
+    SAML2_ASSERTION_NS, SAML_BEARER_METHOD, SAML_PROTOCOL_NS, SAML_STATUS_SUCCESS,
+};
+use ou_auth::xml_dsig::{build_enveloped_rsa_sha256_signature_xml, build_self_signed_rsa_x509_pem};
+use ou_auth::{AuthConfig, AuthError, HttpProtocol};
+use parking_lot::RwLock;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tower::ServiceExt;
+use url::Url;
+use uuid::Uuid;
+
+// ============================================================================
+// Test Harness Helpers
+// ============================================================================
+
+#[derive(Debug, Default)]
+struct MockFetcher {
+    routes: RwLock<HashMap<String, OidcHttpResponse>>,
+}
+
+impl MockFetcher {
+    fn set(&self, url: impl Into<String>, status: u16, body: Vec<u8>) {
+        self.routes
+            .write()
+            .insert(url.into(), OidcHttpResponse { status, body });
+    }
+}
+
+#[async_trait]
+impl OidcHttpFetcher for MockFetcher {
+    async fn fetch(
+        &self,
+        _method: Method,
+        url: &str,
+        _headers: HeaderMap,
+        _body: Option<Bytes>,
+    ) -> Result<OidcHttpResponse, AuthError> {
+        self.routes
+            .read()
+            .get(url)
+            .cloned()
+            .ok_or_else(|| AuthError::NotFound(format!("Mock URL missing: {url}")))
+    }
+}
+
+struct TestApp {
+    router: axum::Router,
+    state: Arc<IdentityAppState>,
+    store: Arc<InMemoryIdentityStore>,
+    challenges: Arc<InMemoryChallengeStore>,
+    fetcher: Arc<MockFetcher>,
+    sp_saml_key: SamlSigningKey,
+    secret: String,
+}
+
+impl TestApp {
+    fn new(is_billing_enabled: bool) -> Result<Self, Box<dyn std::error::Error>> {
+        let secret = "operator-e2e-test-encryption-secret-999".to_string();
+        let sp_saml_key = SamlSigningKey::generate("oneuptime.example.com")?;
+        let mut cfg = AuthConfig::new("oneuptime.example.com", HttpProtocol::Https, &secret);
+        cfg.is_billing_enabled = is_billing_enabled;
+        cfg.saml_signing_key = Some(sp_saml_key.clone());
+        cfg.google_sign_in = Some(GoogleSignInConfig {
+            client_id: "google-cid".to_string(),
+            client_secret: "google-sec".to_string(),
+            redirect_uri: "https://oneuptime.example.com/identity/google/callback".to_string(),
+        });
+        cfg.microsoft_sign_in = Some(MicrosoftSignInConfig {
+            client_id: "ms-cid".to_string(),
+            client_secret: "ms-sec".to_string(),
+            redirect_uri: "https://oneuptime.example.com/identity/microsoft/callback".to_string(),
+        });
+
+        let store = Arc::new(InMemoryIdentityStore::new());
+        let challenges = Arc::new(InMemoryChallengeStore::new());
+        let fetcher = Arc::new(MockFetcher::default());
+        let state = Arc::new(IdentityAppState::new(
+            cfg,
+            store.clone(),
+            challenges.clone(),
+            fetcher.clone(),
+        )?);
+        let router = build_identity_router(state.clone());
+        Ok(Self {
+            router,
+            state,
+            store,
+            challenges,
+            fetcher,
+            sp_saml_key,
+            secret,
+        })
+    }
+
+    async fn send(
+        &self,
+        req: Request<Body>,
+    ) -> Result<(StatusCode, HeaderMap, Vec<u8>), Box<dyn std::error::Error>> {
+        let resp = self.router.clone().oneshot(req).await?;
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = resp.into_body().collect().await?.to_bytes().to_vec();
+        Ok((status, headers, bytes))
+    }
+
+    async fn post_json(
+        &self,
+        uri: &str,
+        body: Value,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json");
+        for (k, v) in extra_headers {
+            builder = builder.header(*k, *v);
+        }
+        let req = builder.body(Body::from(serde_json::to_vec(&body)?))?;
+        let (st, hdrs, bytes) = self.send(req).await?;
+        let val: Value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)?
+        };
+        Ok((st, hdrs, val))
+    }
+
+    async fn get_req(
+        &self,
+        uri: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(StatusCode, HeaderMap, Vec<u8>), Box<dyn std::error::Error>> {
+        let mut builder = Request::builder().method(Method::GET).uri(uri);
+        for (k, v) in extra_headers {
+            builder = builder.header(*k, *v);
+        }
+        let req = builder.body(Body::empty())?;
+        self.send(req).await
+    }
+
+    async fn post_form(
+        &self,
+        uri: &str,
+        form_pairs: &[(&str, &str)],
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(StatusCode, HeaderMap, Vec<u8>), Box<dyn std::error::Error>> {
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        for (k, v) in form_pairs {
+            ser.append_pair(k, v);
+        }
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        for (k, v) in extra_headers {
+            builder = builder.header(*k, *v);
+        }
+        let req = builder.body(Body::from(ser.finish()))?;
+        self.send(req).await
+    }
+}
+
+fn cookie_header_from_set_cookies(hdrs: &HeaderMap) -> String {
+    hdrs.get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|s| s.split(';').next())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn encode_es256_cose_key(uncompressed: &[u8]) -> Vec<u8> {
+    fn enc_u(major: u8, val: u64, out: &mut Vec<u8>) {
+        if val <= 23 {
+            out.push((major << 5) | (val as u8));
+        } else {
+            out.push((major << 5) | 24);
+            out.push(val as u8);
+        }
+    }
+    fn enc_i(v: i64, out: &mut Vec<u8>) {
+        if v >= 0 {
+            enc_u(0, v as u64, out);
+        } else {
+            enc_u(1, (-1 - v) as u64, out);
+        }
+    }
+    fn enc_b(b: &[u8], out: &mut Vec<u8>) {
+        enc_u(2, b.len() as u64, out);
+        out.extend_from_slice(b);
+    }
+    let mut out = Vec::new();
+    enc_u(5, 5, &mut out);
+    enc_i(1, &mut out);
+    enc_i(2, &mut out);
+    enc_i(3, &mut out);
+    enc_i(-7, &mut out);
+    enc_i(-1, &mut out);
+    enc_i(1, &mut out);
+    enc_i(-2, &mut out);
+    enc_b(&uncompressed[1..33], &mut out);
+    enc_i(-3, &mut out);
+    enc_b(&uncompressed[33..65], &mut out);
+    out
+}
+
+fn build_webauthn_auth_data(
+    rp_id: &str,
+    flags: u8,
+    sign_count: u32,
+    attested: Option<(&[u8], &[u8])>,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&Sha256::digest(rp_id.as_bytes()));
+    out.push(flags);
+    out.extend_from_slice(&sign_count.to_be_bytes());
+    if let Some((cred_id, cose_key)) = attested {
+        out.extend_from_slice(&[0u8; 16]);
+        out.extend_from_slice(&(cred_id.len() as u16).to_be_bytes());
+        out.extend_from_slice(cred_id);
+        out.extend_from_slice(cose_key);
+    }
+    out
+}
+
+fn sign_saml_assertion_xml(
+    idp_kp: &RsaKeyPair,
+    idp_cert_pem: &str,
+    issuer: &str,
+    sp: &SamlServiceProvider,
+    email: &str,
+    object_id: Option<&str>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let now = Utc::now();
+    let nb = (now - ChronoDuration::seconds(30)).to_rfc3339();
+    let noa = (now + ChronoDuration::seconds(300)).to_rfc3339();
+    let now_s = now.to_rfc3339();
+    let assert_id = format!("_a_{}", Uuid::new_v4().simple());
+    let resp_id = format!("_r_{}", Uuid::new_v4().simple());
+    let oid_attr = object_id
+        .map(|o| {
+            format!(
+                r#"<saml:Attribute Name="http://schemas.microsoft.com/identity/claims/objectidentifier"><saml:AttributeValue>{o}</saml:AttributeValue></saml:Attribute>"#
+            )
+        })
+        .unwrap_or_default();
+    let mut assertion = format!(
+        r#"<saml:Assertion xmlns:saml="{SAML2_ASSERTION_NS}" ID="{assert_id}" Version="2.0" IssueInstant="{now_s}"><saml:Issuer>{issuer}</saml:Issuer><saml:Subject><saml:NameID>{email}</saml:NameID><saml:SubjectConfirmation Method="{SAML_BEARER_METHOD}"><saml:SubjectConfirmationData Recipient="{}" NotOnOrAfter="{noa}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="{nb}" NotOnOrAfter="{noa}"><saml:AudienceRestriction><saml:Audience>{}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement AuthnInstant="{now_s}" SessionIndex="_si_1"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement><saml:AttributeStatement><saml:Attribute Name="displayName"><saml:AttributeValue>SSO Tester</saml:AttributeValue></saml:Attribute>{oid_attr}</saml:AttributeStatement></saml:Assertion>"#,
+        sp.reply_url, sp.entity_id
+    );
+    let cert_b64 = cert_pem_to_raw_b64(idp_cert_pem)?;
+    let sig =
+        build_enveloped_rsa_sha256_signature_xml(&assertion, &assert_id, idp_kp, Some(&cert_b64))?;
+    assertion = assertion.replace("</saml:Issuer>", &format!("</saml:Issuer>{sig}"));
+    Ok(format!(
+        r#"<samlp:Response xmlns:samlp="{SAML_PROTOCOL_NS}" ID="{resp_id}" Version="2.0" IssueInstant="{now_s}" Destination="{}"><saml:Issuer xmlns:saml="{SAML2_ASSERTION_NS}">{issuer}</saml:Issuer><samlp:Status><samlp:StatusCode Value="{SAML_STATUS_SUCCESS}"/></samlp:Status>{assertion}</samlp:Response>"#,
+        sp.reply_url
+    ))
+}
+
+fn sign_es256_id_token(
+    kp: &EcdsaKeyPair,
+    kid: &str,
+    claims: &Value,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let h = URL_SAFE_NO_PAD.encode(serde_json::to_vec(
+        &json!({"alg":"ES256","typ":"JWT","kid":kid}),
+    )?);
+    let p = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims)?);
+    let inp = format!("{h}.{p}");
+    let sig = kp
+        .sign(&SystemRandom::new(), inp.as_bytes())
+        .map_err(|_| "sign")?;
+    Ok(format!("{inp}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref())))
+}
+
+fn es256_jwks(kp: &EcdsaKeyPair, kid: &str) -> JwkSet {
+    let raw = kp.public_key().as_ref();
+    JwkSet {
+        keys: vec![Jwk {
+            kty: "EC".to_string(),
+            kid: Some(kid.to_string()),
+            key_use: Some("sig".to_string()),
+            alg: Some("ES256".to_string()),
+            n: None,
+            e: None,
+            crv: Some("P-256".to_string()),
+            x: Some(URL_SAFE_NO_PAD.encode(&raw[1..33])),
+            y: Some(URL_SAFE_NO_PAD.encode(&raw[33..65])),
+        }],
+    }
+}
+
+// ============================================================================
+// E2E Test 1: Core Auth, First Account, Invitations, Sessions, 2FA, Reseller
+// ============================================================================
+
+#[tokio::test]
+async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let app = TestApp::new(false)?;
+    app.store.set_global_settings(GlobalAuthSettings {
+        first_account_setup_token: Some("setup-secret-1".to_string()),
+        require_two_factor_for_master_admins: true,
+        ..Default::default()
+    });
+
+    // 1. Signup blocked while awaiting first account; /first-account creates master admin
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/signup",
+            json!({"email":"admin@example.com","password":"Password123!","name":"Admin"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Wrong setup token refused
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/first-account",
+            json!({"setupToken":"wrong","email":"admin@example.com","password":"Password123!","name":"Admin"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Correct setup token creates master admin; because require_two_factor_for_master_admins = true,
+    // immediately demands 2FA enrolment!
+    let (st, _, body) = app
+        .post_json(
+            "/api/identity/first-account",
+            json!({"setupToken":"setup-secret-1","email":"admin@example.com","password":"Password123!","name":"Admin"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["twoFactorEnrolmentRequired"], true);
+    let totp_secret = body["totpSecret"].as_str().ok_or("totpSecret")?.to_string();
+
+    // Complete TOTP enrolment -> signs in & returns backup codes
+    let totp_code = generate_totp_code(&totp_secret, Utc::now().timestamp() as u64)?;
+    let (st, hdrs, body) = app
+        .post_json(
+            "/api/identity/verify-totp-enrolment",
+            json!({"email":"admin@example.com","password":"Password123!","token": totp_code}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let admin_jwt = body["token"].as_str().ok_or("admin jwt")?.to_string();
+    let admin_refresh = body["refreshToken"]
+        .as_str()
+        .ok_or("admin refresh")?
+        .to_string();
+    let backup_code = body["backupCodes"][0]
+        .as_str()
+        .ok_or("backup code")?
+        .to_string();
+    let admin_cookies = cookie_header_from_set_cookies(&hdrs);
+    assert!(admin_cookies.contains("user-sign-out="));
+
+    // Subsequent login prompts for 2FA; /verify-totp-auth and /verify-backup-code succeed
+    let (st, _, login_2fa) = app
+        .post_json(
+            "/login",
+            json!({"email":"admin@example.com","password":"Password123!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(login_2fa["twoFactorRequired"], true);
+
+    let (st, _, _) = app
+        .post_json(
+            "/verify-totp-auth",
+            json!({"email":"admin@example.com","password":"Password123!","token": generate_totp_code(&totp_secret, Utc::now().timestamp() as u64)?}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, backup_resp) = app
+        .post_json(
+            "/verify-backup-code",
+            json!({"email":"admin@example.com","password":"Password123!","code": backup_code}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let second_sess_id = backup_resp["token"].as_str().ok_or("tok2")?.to_string();
+    assert!(!second_sess_id.is_empty());
+
+    // Sessions listing, revoke-others, refresh token rotation, and logout
+    let auth_hdr = format!("Bearer {admin_jwt}");
+    let (st, _, bytes) = app
+        .get_req("/api/identity/sessions", &[("authorization", &auth_hdr)])
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let sess_json: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(sess_json["sessions"].as_array().map(Vec::len), Some(3));
+
+    let (st, _, rev_others) = app
+        .post_json(
+            "/api/identity/sessions/revoke-others",
+            json!({}),
+            &[("authorization", &auth_hdr)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(rev_others["revokedCount"], 2);
+
+    // Refresh token rotates and old refresh token is rejected
+    let (st, _, ref_resp) = app
+        .post_json(
+            "/api/identity/refresh-token",
+            json!({"refreshToken": admin_refresh}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_ne!(
+        ref_resp["refreshToken"].as_str(),
+        Some(admin_refresh.as_str())
+    );
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/refresh-token",
+            json!({"refreshToken": admin_refresh}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Logout using user-sign-out cookie revokes current session
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/logout",
+            json!({}),
+            &[("cookie", &admin_cookies)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .get_req("/api/identity/sessions", &[("authorization", &auth_hdr)])
+        .await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // 2. Normal user signup -> forgot-password -> reset-password -> send-magic-link -> login-with-magic-link
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/signup",
+            json!({"data":{"email":"bob@example.com","password":"BobPassword1!","name":"Bob"}}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // CredentialGuard rejects empty email/password
+    let (st, _, _) = app
+        .post_json("/login", json!({"email":"   ","password":"x"}), &[])
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Anti-enumeration nonexistent account returns 400
+    let (st, _, _) = app
+        .post_json(
+            "/login",
+            json!({"email":"nobody@example.com","password":"WrongPassword1!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _, fp) = app
+        .post_json(
+            "/api/identity/forgot-password",
+            json!({"email":"bob@example.com"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let reset_tok = fp["resetPasswordToken"].as_str().ok_or("reset tok")?;
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/reset-password",
+            json!({"resetPasswordToken": reset_tok, "password": "NewBobPassword2!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, ml) = app
+        .post_json(
+            "/api/identity/send-magic-link",
+            json!({"email":"bob@example.com"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let ml_tok = ml["magicLinkToken"].as_str().ok_or("magic link tok")?;
+    let (st, _, ml_login) = app
+        .post_json(
+            "/api/identity/login-with-magic-link",
+            json!({"token": ml_tok}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let bob_jwt = ml_login["token"].as_str().ok_or("bob jwt")?;
+    let bob_sess_id = ml_login["sessionId"].as_str().ok_or("bob sess")?;
+    let (st, _, _) = app
+        .post_json(
+            &format!("/api/identity/sessions/{bob_sess_id}/revoke"),
+            json!({}),
+            &[("authorization", &format!("Bearer {bob_jwt}"))],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // 3. Hosted signup email verification & resend-verification-email
+    let hosted_app = TestApp::new(true)?;
+    let (st, _, su) = hosted_app
+        .post_json(
+            "/api/identity/signup",
+            json!({"email":"unverified@example.com","password":"Password123!","name":"Unverified"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(su["emailVerificationRequired"], true);
+    let ver_tok = su["verificationToken"].as_str().ok_or("ver tok")?;
+    let (st, _, _) = hosted_app
+        .post_json("/api/identity/verify-email", json!({"token": ver_tok}), &[])
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = hosted_app
+        .post_json(
+            "/api/identity/resend-verification-email",
+            json!({"email":"unverified@example.com"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // 4. Invitations, Sign-in methods, Send SSO links, Reseller auth, SAML signing cert
+    let proj_id = Uuid::new_v4().to_string();
+    app.store.seed_invitation(InvitationRecord {
+        token: "inv-tok-1".to_string(),
+        project_id: proj_id.clone(),
+        team_id: Uuid::new_v4().to_string(),
+        email: "invited@example.com".to_string(),
+        accepted: false,
+    });
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/sign-up-invitation/sso",
+            json!({"token":"inv-tok-1"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/sign-up-invitation",
+            json!({"token":"inv-tok-1","password":"InvitedPass1!","name":"Invited"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/invitation-sso-sign-in",
+            json!({"token":"inv-tok-1"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, _) = app.get_req("/api/identity/sign-in-methods", &[]).await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .get_req(
+            &format!("/api/identity/project-sign-in-methods/{proj_id}"),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/send-sso-sign-in-links",
+            json!({"email":"invited@example.com"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    app.store
+        .seed_reseller("res-1", "partner", "ResellerPass1!", &app.secret)?;
+    let (st, _, res_auth) = app
+        .post_json(
+            "/api/identity/reseller/auth/res-1",
+            json!({"username":"partner","password":"ResellerPass1!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(res_auth["token"].is_string());
+
+    let (st, _, cert_bytes) = app
+        .get_req("/api/identity/saml-signing-certificate", &[])
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(String::from_utf8(cert_bytes)?.contains("BEGIN CERTIFICATE"));
+
+    Ok(())
+}
+
+// ============================================================================
+// E2E Test 2: WebAuthn, Security Keys, Discoverable Passkeys & Mobile PKCE
+// ============================================================================
+
+#[tokio::test]
+async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let app = TestApp::new(false)?;
+    let origin = "https://oneuptime.example.com";
+
+    // Create user & sign in
+    let (st, _, su) = app
+        .post_json(
+            "/api/identity/signup",
+            json!({"email":"pk@example.com","password":"Password123!","name":"PK User"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let user_id = su["user"]["id"].as_str().ok_or("uid")?.to_string();
+    let jwt = su["token"].as_str().ok_or("jwt")?.to_string();
+    let sess_id = su["sessionId"].as_str().ok_or("sid")?.to_string();
+    let auth = format!("Bearer {jwt}");
+
+    // /api/user-webauthn/generate-registration-options requires reauthentication
+    let (st, _, _) = app
+        .post_json(
+            "/api/user-webauthn/generate-registration-options",
+            json!({"isPasskey": true}),
+            &[("authorization", &auth)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    app.store.mark_session_reauthenticated(&sess_id);
+
+    // Register a real ES256 discoverable passkey via /api/user-webauthn/*
+    let (st, _, reg_opts) = app
+        .post_json(
+            "/api/user-webauthn/generate-registration-options",
+            json!({"isPasskey": true}),
+            &[("authorization", &auth)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let reg_chal = reg_opts["challenge"].as_str().ok_or("reg_chal")?;
+
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
+        .map_err(|_| "ecdsa gen")?;
+    let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref())
+        .map_err(|_| "ecdsa kp")?;
+    let cose = encode_es256_cose_key(kp.public_key().as_ref());
+    let cred_raw = b"passkey-cred-01";
+    let cred_b64 = URL_SAFE_NO_PAD.encode(cred_raw);
+
+    let reg_cd = serde_json::to_vec(&json!({
+        "type": "webauthn.create",
+        "challenge": reg_chal,
+        "origin": origin,
+    }))?;
+    let reg_ad = build_webauthn_auth_data(
+        "oneuptime.example.com",
+        0x01 | 0x04 | 0x40,
+        1,
+        Some((cred_raw, &cose)),
+    );
+
+    let (st, _, ver_reg) = app
+        .post_json(
+            "/api/user-webauthn/verify-registration",
+            json!({
+                "name": "iPhone Passkey",
+                "credential": {
+                    "id": cred_b64,
+                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&reg_cd),
+                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&reg_ad),
+                    "transports": ["internal"]
+                }
+            }),
+            &[("authorization", &auth)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ver_reg["backupCodes"].as_array().map(Vec::len), Some(8));
+
+    // Security key sign-in options + verify-webauthn-auth (2FA with UV=0 allowed!)
+    let (st, _, sk_opts) = app
+        .post_json(
+            "/api/identity/security-key-sign-in-options",
+            json!({"email":"pk@example.com","password":"Password123!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let sk_chal = sk_opts["options"]["challenge"].as_str().ok_or("sk chal")?;
+    let sk_cd =
+        serde_json::to_vec(&json!({"type":"webauthn.get","challenge":sk_chal,"origin":origin}))?;
+    let sk_ad = build_webauthn_auth_data("oneuptime.example.com", 0x01, 2, None);
+    let mut sk_msg = sk_ad.clone();
+    sk_msg.extend_from_slice(&Sha256::digest(&sk_cd));
+    let sk_sig = kp.sign(&rng, &sk_msg).map_err(|_| "sign")?;
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/verify-webauthn-auth",
+            json!({
+                "email":"pk@example.com",
+                "password":"Password123!",
+                "credential": {
+                    "id": cred_b64,
+                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&sk_cd),
+                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&sk_ad),
+                    "signatureB64": URL_SAFE_NO_PAD.encode(sk_sig.as_ref()),
+                }
+            }),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Mobile Passkey PKCE login flow: /passkey-login-options -> /passkey-login -> /mobile-passkey-exchange
+    let verifier = "p".repeat(64);
+    let pkce_challenge = sha256_b64url(&verifier);
+    let pkce_state = "s".repeat(48);
+
+    // Wrong Origin rejected!
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/passkey-login-options",
+            json!({}),
+            &[("origin", "https://evil.example.com")],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, pk_hdrs, pk_opts) = app
+        .post_json(
+            "/api/identity/passkey-login-options",
+            json!({
+                "mobileAuth": {
+                    "codeChallenge": pkce_challenge,
+                    "codeChallengeMethod": "S256",
+                    "state": pkce_state,
+                }
+            }),
+            &[("origin", origin)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let pk_cookie = cookie_header_from_set_cookies(&pk_hdrs);
+    assert!(pk_cookie.contains("oneuptime-passkey-login="));
+    let pk_chal = pk_opts["options"]["challenge"].as_str().ok_or("pk chal")?;
+
+    let pk_cd =
+        serde_json::to_vec(&json!({"type":"webauthn.get","challenge":pk_chal,"origin":origin}))?;
+    let pk_ad = build_webauthn_auth_data("oneuptime.example.com", 0x01 | 0x04, 3, None);
+    let mut pk_msg = pk_ad.clone();
+    pk_msg.extend_from_slice(&Sha256::digest(&pk_cd));
+    let pk_sig = kp.sign(&rng, &pk_msg).map_err(|_| "sign")?;
+
+    let (st, _, pk_login_resp) = app
+        .post_json(
+            "/api/identity/passkey-login",
+            json!({
+                "credential": {
+                    "id": cred_b64,
+                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&pk_cd),
+                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&pk_ad),
+                    "signatureB64": URL_SAFE_NO_PAD.encode(pk_sig.as_ref()),
+                    "userHandleB64": URL_SAFE_NO_PAD.encode(user_id.as_bytes()),
+                }
+            }),
+            &[("origin", origin), ("cookie", &pk_cookie)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let mobile_code = pk_login_resp["code"].as_str().ok_or("mobile code")?;
+
+    let (st, _, exch) = app
+        .post_json(
+            "/api/identity/mobile-passkey-exchange",
+            json!({"code": mobile_code, "codeVerifier": verifier, "state": pkce_state}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(exch["userId"], user_id);
+
+    // Security-key enrolment options (mobile hand-off) + /mobile-passkey-enrolment-options + /verify-security-key-enrolment
+    let (st, _, enrol_opts) = app
+        .post_json(
+            "/api/identity/security-key-enrolment-options",
+            json!({"email":"pk@example.com","password":"Password123!","mobileHandOff": true}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let hand_off_id = enrol_opts["handOffId"].as_str().ok_or("handOffId")?;
+    let (st, _, m_opts) = app
+        .post_json(
+            "/api/identity/mobile-passkey-enrolment-options",
+            json!({"handOffId": hand_off_id}),
+            &[("origin", origin)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let m_chal = m_opts["options"]["challenge"].as_str().ok_or("m chal")?;
+    let cred2 = b"passkey-cred-02";
+    let reg2_cd =
+        serde_json::to_vec(&json!({"type":"webauthn.create","challenge":m_chal,"origin":origin}))?;
+    let reg2_ad = build_webauthn_auth_data(
+        "oneuptime.example.com",
+        0x01 | 0x04 | 0x40,
+        1,
+        Some((cred2, &cose)),
+    );
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/verify-security-key-enrolment",
+            json!({
+                "email":"pk@example.com",
+                "password":"Password123!",
+                "name":"Second Passkey",
+                "credential": {
+                    "id": URL_SAFE_NO_PAD.encode(cred2),
+                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&reg2_cd),
+                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&reg2_ad),
+                    "transports": ["hybrid"]
+                }
+            }),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    Ok(())
+}
+
+// ============================================================================
+// E2E Test 3: All 5 SAML Scopes + SLO + Hosted Confirmation + Mobile SSO PKCE
+// ============================================================================
+
+#[tokio::test]
+async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let app = TestApp::new(false)?;
+    let idp_kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
+    let idp_cert = build_self_signed_rsa_x509_pem(&idp_kp, "idp.example.com")?;
+
+    let proj_id = Uuid::new_v4().to_string();
+    let team_id = Uuid::new_v4().to_string();
+    app.store
+        .seed_project(&proj_id, vec![team_id.clone()], Some(10));
+
+    let proj_sso_id = Uuid::new_v4().to_string();
+    let global_sso_id = Uuid::new_v4().to_string();
+    let sp_id = Uuid::new_v4().to_string();
+    let sp_sso_id = Uuid::new_v4().to_string();
+    let dash_id = Uuid::new_v4().to_string();
+    let dash_sso_id = Uuid::new_v4().to_string();
+    let form_id = Uuid::new_v4().to_string();
+    let form_sso_id = Uuid::new_v4().to_string();
+
+    app.store.seed_saml_provider(SamlProviderConfig {
+        id: proj_sso_id.clone(),
+        owner_id: Some(proj_id.clone()),
+        name: "Okta Project".to_string(),
+        description: "Project SAML".to_string(),
+        is_enabled: true,
+        sign_on_url: "https://idp.example.com/sso".to_string(),
+        sign_out_url: Some("https://idp.example.com/slo".to_string()),
+        issuer_url: "https://idp.example.com".to_string(),
+        public_certificate_pem: idp_cert.clone(),
+        default_team_ids: vec![team_id.clone()],
+        disable_sign_up_with_sso: false,
+        global_attachments: vec![],
+    });
+    app.store.seed_saml_provider(SamlProviderConfig {
+        id: global_sso_id.clone(),
+        owner_id: None,
+        name: "Global Okta".to_string(),
+        description: "Global SAML".to_string(),
+        is_enabled: true,
+        sign_on_url: "https://idp.example.com/sso".to_string(),
+        sign_out_url: Some("https://idp.example.com/slo".to_string()),
+        issuer_url: "https://idp.example.com".to_string(),
+        public_certificate_pem: idp_cert.clone(),
+        default_team_ids: vec![],
+        disable_sign_up_with_sso: false,
+        global_attachments: vec![GlobalSsoAttachment {
+            project_id: proj_id.clone(),
+            is_enabled: true,
+            valid_team_ids: vec![team_id.clone()],
+        }],
+    });
+    for (kind, res_id, sso_id, pub_url) in [
+        (
+            PrivateResourceKind::StatusPage,
+            &sp_id,
+            &sp_sso_id,
+            "https://status.example.com",
+        ),
+        (
+            PrivateResourceKind::Dashboard,
+            &dash_id,
+            &dash_sso_id,
+            "https://dash.example.com",
+        ),
+        (
+            PrivateResourceKind::Form,
+            &form_id,
+            &form_sso_id,
+            "https://form.example.com",
+        ),
+    ] {
+        app.store.seed_private_resource(PrivateResourceConfig {
+            kind,
+            resource_id: res_id.clone(),
+            require_sign_in: true,
+            allow_password_sign_in: true,
+            public_url: pub_url.to_string(),
+        });
+        app.store.seed_saml_provider(SamlProviderConfig {
+            id: sso_id.clone(),
+            owner_id: Some(res_id.clone()),
+            name: "Private SAML".to_string(),
+            description: "Private".to_string(),
+            is_enabled: true,
+            sign_on_url: "https://idp.example.com/sso".to_string(),
+            sign_out_url: None,
+            issuer_url: "https://idp.example.com".to_string(),
+            public_certificate_pem: idp_cert.clone(),
+            default_team_ids: vec![],
+            disable_sign_up_with_sso: false,
+            global_attachments: vec![],
+        });
+    }
+
+    // 1. Project SAML SP-initiated + ACS POST + Entra objectId binding + Project SLO POST
+    let (st, _, _) = app
+        .get_req(
+            &format!("/api/identity/service-provider-login?projectId={proj_id}&projectSsoId={proj_sso_id}"),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let (st, _, _) = app
+        .get_req(&format!("/api/identity/sso/{proj_id}/{proj_sso_id}"), &[])
+        .await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+
+    let sp_proj = SamlServiceProvider::for_project_sso(
+        HttpProtocol::Https,
+        "oneuptime.example.com",
+        &proj_id,
+        &proj_sso_id,
+    );
+    let proj_xml = sign_saml_assertion_xml(
+        &idp_kp,
+        &idp_cert,
+        "https://idp.example.com",
+        &sp_proj,
+        "samluser@example.com",
+        Some("11111111-2222-4333-8444-555555555555"),
+    )?;
+    let (st, hdrs, _) = app
+        .post_form(
+            &format!("/api/identity/idp-login/{proj_id}/{proj_sso_id}"),
+            &[("SAMLResponse", &STANDARD.encode(&proj_xml))],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert!(cookie_header_from_set_cookies(&hdrs).contains(&format!("sso-{proj_id}=")));
+
+    // Replay of exact same assertion MUST fail with 400!
+    let (st, _, _) = app
+        .post_form(
+            &format!("/api/identity/idp-login/{proj_id}/{proj_sso_id}"),
+            &[("SAMLResponse", &STANDARD.encode(&proj_xml))],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Different Entra objectId for same email MUST fail with 403 sso_identity_mismatch!
+    let mismatch_xml = sign_saml_assertion_xml(
+        &idp_kp,
+        &idp_cert,
+        "https://idp.example.com",
+        &sp_proj,
+        "samluser@example.com",
+        Some("99999999-2222-4333-8444-555555555555"),
+    )?;
+    let (st, _, _) = app
+        .post_form(
+            &format!("/api/identity/idp-login/{proj_id}/{proj_sso_id}"),
+            &[("SAMLResponse", &STANDARD.encode(&mismatch_xml))],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Project SLO POST (signed IdP LogoutRequest)
+    let slo_url = sp_proj.single_logout_url.as_deref().ok_or("slo")?;
+    let lo_base = format!(
+        r#"<samlp:LogoutRequest xmlns:samlp="{SAML_PROTOCOL_NS}" xmlns:saml="{SAML2_ASSERTION_NS}" ID="_slo_1" Version="2.0" IssueInstant="{}" Destination="{slo_url}"><saml:Issuer>https://idp.example.com</saml:Issuer><saml:NameID>samluser@example.com</saml:NameID></samlp:LogoutRequest>"#,
+        Utc::now().to_rfc3339()
+    );
+    let lo_sig = build_enveloped_rsa_sha256_signature_xml(&lo_base, "_slo_1", &idp_kp, None)?;
+    let lo_signed = lo_base.replace("</saml:Issuer>", &format!("</saml:Issuer>{lo_sig}"));
+    let (st, _, _) = app
+        .post_form(
+            &format!("/api/identity/idp-logout/{proj_id}/{proj_sso_id}"),
+            &[("SAMLRequest", &STANDARD.encode(lo_signed.as_bytes()))],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+
+    // 2. Global SAML with Mobile PKCE hand-off -> /mobile-sso-exchange!
+    let verifier = "m".repeat(64);
+    let challenge = sha256_b64url(&verifier);
+    let state_param = "t".repeat(48);
+    let (st, start_hdrs, _) = app
+        .get_req(
+            &format!(
+                "/api/identity/global-sso/{global_sso_id}?mobile=true&codeChallenge={challenge}&codeChallengeMethod=S256&state={state_param}"
+            ),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let intent_cookie = cookie_header_from_set_cookies(&start_hdrs);
+    let loc = start_hdrs
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or("loc")?;
+    let relay_state = Url::parse(loc)?
+        .query_pairs()
+        .find(|(k, _)| k == "RelayState")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("RelayState")?;
+
+    let sp_global = SamlServiceProvider::for_global_sso(
+        HttpProtocol::Https,
+        "oneuptime.example.com",
+        &global_sso_id,
+    );
+    let global_xml = sign_saml_assertion_xml(
+        &idp_kp,
+        &idp_cert,
+        "https://idp.example.com",
+        &sp_global,
+        "globalmobile@example.com",
+        None,
+    )?;
+    let (st, acs_hdrs, _) = app
+        .post_form(
+            &format!("/api/identity/global-idp-login/{global_sso_id}"),
+            &[
+                ("SAMLResponse", &STANDARD.encode(&global_xml)),
+                ("RelayState", &relay_state),
+            ],
+            &[("cookie", &intent_cookie)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let deep_link = acs_hdrs
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or("deep link")?;
+    assert!(deep_link.starts_with("oneuptime://sso-callback?code="));
+    let mobile_code = Url::parse(deep_link)?
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("code")?;
+
+    let (st, _, exch) = app
+        .post_json(
+            "/api/identity/mobile-sso-exchange",
+            json!({"code": mobile_code, "codeVerifier": verifier, "state": state_param}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(exch["email"], "globalmobile@example.com");
+    assert!(exch["globalSsoToken"].is_string());
+
+    // Global SAML SP login & Global SLO GET (unsigned Entra-style LogoutResponse matching own request ID!)
+    let (st, _, _) = app
+        .get_req(
+            &format!("/api/identity/global-sso/service-provider-login?globalSsoId={global_sso_id}"),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+
+    let own_req_id = ou_auth::saml::SamlSingleLogout::create_request_id(
+        "GlobalSSO",
+        &global_sso_id,
+        &app.sp_saml_key,
+        Utc::now(),
+    );
+    let g_slo_url = sp_global.single_logout_url.as_deref().ok_or("g slo")?;
+    let g_lo_resp_xml = format!(
+        r#"<samlp:LogoutResponse xmlns:samlp="{SAML_PROTOCOL_NS}" xmlns:saml="{SAML2_ASSERTION_NS}" ID="_glr1" Version="2.0" IssueInstant="{}" Destination="{g_slo_url}" InResponseTo="{own_req_id}"><saml:Issuer>https://idp.example.com</saml:Issuer><samlp:Status><samlp:StatusCode Value="{SAML_STATUS_SUCCESS}"/></samlp:Status></samlp:LogoutResponse>"#,
+        Utc::now().to_rfc3339()
+    );
+    let (st, _, _) = app
+        .post_form(
+            &format!("/api/identity/global-idp-logout/{global_sso_id}"),
+            &[("SAMLResponse", &STANDARD.encode(g_lo_resp_xml.as_bytes()))],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // 3. StatusPage, Dashboard & Form SAML start -> ACS -> exchange-login-code
+    for (start_uri, acs_uri, exch_uri, sp_cfg, email) in [
+        (
+            format!("/api/identity/status-page-sso/{sp_id}/{sp_sso_id}"),
+            format!("/api/identity/status-page-idp-login/{sp_id}/{sp_sso_id}"),
+            format!("/status-page/exchange-login-code/{sp_id}"),
+            SamlServiceProvider::for_status_page_sso(
+                HttpProtocol::Https,
+                "oneuptime.example.com",
+                &sp_id,
+                &sp_sso_id,
+            ),
+            "sp-reader@example.com",
+        ),
+        (
+            format!("/api/identity/dashboard-sso/{dash_id}/{dash_sso_id}"),
+            format!("/api/identity/dashboard-idp-login/{dash_id}/{dash_sso_id}"),
+            format!("/api/dashboard/private-user/exchange-login-code/{dash_id}"),
+            SamlServiceProvider::for_dashboard_sso(
+                HttpProtocol::Https,
+                "oneuptime.example.com",
+                &dash_id,
+                &dash_sso_id,
+            ),
+            "dash-reader@example.com",
+        ),
+        (
+            format!("/api/identity/form-sso/{form_id}/{form_sso_id}"),
+            format!("/api/identity/form-idp-login/{form_id}/{form_sso_id}"),
+            format!("/api/form/private-user/exchange-login-code/{form_id}"),
+            SamlServiceProvider::for_form_sso(
+                HttpProtocol::Https,
+                "oneuptime.example.com",
+                &form_id,
+                &form_sso_id,
+            ),
+            "form-reader@example.com",
+        ),
+    ] {
+        let (st, _, _) = app.get_req(&start_uri, &[]).await?;
+        assert_eq!(st, StatusCode::SEE_OTHER);
+        let xml = sign_saml_assertion_xml(
+            &idp_kp,
+            &idp_cert,
+            "https://idp.example.com",
+            &sp_cfg,
+            email,
+            None,
+        )?;
+        let (st, hdrs, _) = app
+            .post_form(&acs_uri, &[("SAMLResponse", &STANDARD.encode(&xml))], &[])
+            .await?;
+        assert_eq!(st, StatusCode::SEE_OTHER);
+        let loc = hdrs
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or("loc")?;
+        let code = Url::parse(loc)?
+            .query_pairs()
+            .find(|(k, _)| k == "loginCode")
+            .map(|(_, v)| v.into_owned())
+            .ok_or("loginCode")?;
+        let (st, _, exch_body) = app
+            .post_json(&exch_uri, json!({"loginCode": code}), &[])
+            .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert!(exch_body["token"].is_string());
+    }
+
+    // 4. Hosted Project SSO Confirmation GET & POST flow
+    let hosted = TestApp::new(true)?;
+    hosted
+        .store
+        .seed_project(&proj_id, vec![team_id.clone()], None);
+    hosted.store.seed_saml_provider(SamlProviderConfig {
+        id: proj_sso_id.clone(),
+        owner_id: Some(proj_id.clone()),
+        name: "Hosted Okta".to_string(),
+        description: "".to_string(),
+        is_enabled: true,
+        sign_on_url: "https://idp.example.com/sso".to_string(),
+        sign_out_url: None,
+        issuer_url: "https://idp.example.com".to_string(),
+        public_certificate_pem: idp_cert.clone(),
+        default_team_ids: vec![team_id.clone()],
+        disable_sign_up_with_sso: false,
+        global_attachments: vec![],
+    });
+    let hosted_xml = sign_saml_assertion_xml(
+        &idp_kp,
+        &idp_cert,
+        "https://idp.example.com",
+        &sp_proj,
+        "hostednew@example.com",
+        None,
+    )?;
+    let (st, _, bytes) = hosted
+        .post_form(
+            &format!("/api/identity/idp-login/{proj_id}/{proj_sso_id}"),
+            &[("SAMLResponse", &STANDARD.encode(&hosted_xml))],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let check_email: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(check_email["title"], "Check your email.");
+    let conf_tok = check_email["confirmationToken"]
+        .as_str()
+        .ok_or("conf tok")?;
+
+    let conf_uri = format!("/api/identity/sso-sign-in-confirmation/saml/{proj_id}/{proj_sso_id}");
+    let (st, _, _) = hosted
+        .get_req(&format!("{conf_uri}?token={conf_tok}"), &[])
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, post_conf) = hosted
+        .post_json(
+            &conf_uri,
+            json!({"token": conf_tok, "email": "hostednew@example.com"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(post_conf["outcome"], "confirmed");
+
+    Ok(())
+}
+
+// ============================================================================
+// E2E Test 4: All 5 OIDC Scopes + Google/Microsoft Sign-In + Private User Auth
+// ============================================================================
+
+#[tokio::test]
+async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let app = TestApp::new(false)?;
+    let rng = SystemRandom::new();
+    let pkcs8 =
+        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).map_err(|_| "ec")?;
+    let oidc_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref())
+        .map_err(|_| "kp")?;
+    let jwks_bytes = serde_json::to_vec(&es256_jwks(&oidc_kp, "k1"))?;
+
+    let disc_url = "https://oidc.example.com/.well-known/openid-configuration";
+    app.fetcher.set(
+        disc_url,
+        200,
+        serde_json::to_vec(&OidcDiscoveryDocument {
+            issuer: "https://oidc.example.com".to_string(),
+            authorization_endpoint: "https://oidc.example.com/authorize".to_string(),
+            token_endpoint: "https://oidc.example.com/token".to_string(),
+            jwks_uri: "https://oidc.example.com/jwks".to_string(),
+            userinfo_endpoint: None,
+            id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
+        })?,
+    );
+    app.fetcher
+        .set("https://oidc.example.com/jwks", 200, jwks_bytes.clone());
+    app.fetcher.set(
+        "https://www.googleapis.com/oauth2/v3/certs",
+        200,
+        jwks_bytes.clone(),
+    );
+    app.fetcher.set(
+        "https://login.microsoftonline.com/common/discovery/v2.0/keys",
+        200,
+        jwks_bytes,
+    );
+
+    let proj_id = Uuid::new_v4().to_string();
+    let team_id = Uuid::new_v4().to_string();
+    app.store
+        .seed_project(&proj_id, vec![team_id.clone()], None);
+
+    let proj_oidc_id = Uuid::new_v4().to_string();
+    let glob_oidc_id = Uuid::new_v4().to_string();
+    let sp_id = Uuid::new_v4().to_string();
+    let sp_oidc_id = Uuid::new_v4().to_string();
+    let dash_id = Uuid::new_v4().to_string();
+    let dash_oidc_id = Uuid::new_v4().to_string();
+    let form_id = Uuid::new_v4().to_string();
+    let form_oidc_id = Uuid::new_v4().to_string();
+
+    for (id, owner, default_teams, atts) in [
+        (
+            proj_oidc_id.clone(),
+            Some(proj_id.clone()),
+            vec![team_id.clone()],
+            vec![],
+        ),
+        (
+            glob_oidc_id.clone(),
+            None,
+            vec![],
+            vec![GlobalSsoAttachment {
+                project_id: proj_id.clone(),
+                is_enabled: true,
+                valid_team_ids: vec![team_id.clone()],
+            }],
+        ),
+        (sp_oidc_id.clone(), Some(sp_id.clone()), vec![], vec![]),
+        (dash_oidc_id.clone(), Some(dash_id.clone()), vec![], vec![]),
+        (form_oidc_id.clone(), Some(form_id.clone()), vec![], vec![]),
+    ] {
+        app.store.seed_oidc_provider(OidcProviderConfig {
+            id,
+            owner_id: owner,
+            name: "Test OIDC".to_string(),
+            description: "OIDC".to_string(),
+            is_enabled: true,
+            discovery_url: disc_url.to_string(),
+            authorization_endpoint: "https://oidc.example.com/authorize".to_string(),
+            client_id: "oidc-cid".to_string(),
+            client_secret: "oidc-sec".to_string(),
+            scopes: "openid email profile".to_string(),
+            email_claim: "email".to_string(),
+            default_team_ids: default_teams,
+            disable_sign_up_with_sso: false,
+            global_attachments: atts,
+        });
+    }
+
+    for (kind, res_id, url) in [
+        (
+            PrivateResourceKind::StatusPage,
+            &sp_id,
+            "https://sp.example.com",
+        ),
+        (
+            PrivateResourceKind::Dashboard,
+            &dash_id,
+            "https://dash.example.com",
+        ),
+        (
+            PrivateResourceKind::Form,
+            &form_id,
+            "https://form.example.com",
+        ),
+    ] {
+        app.store.seed_private_resource(PrivateResourceConfig {
+            kind,
+            resource_id: res_id.clone(),
+            require_sign_in: true,
+            allow_password_sign_in: true,
+            public_url: url.to_string(),
+        });
+    }
+
+    // Exercise all 5 OIDC scopes end-to-end!
+    let now_ts = Utc::now().timestamp();
+    let scopes = [
+        (
+            format!("/api/identity/service-provider-login-oidc?projectId={proj_id}&projectOidcId={proj_oidc_id}"),
+            format!("/api/identity/oidc-callback/{proj_id}/{proj_oidc_id}"),
+            "proj-oidc@example.com",
+        ),
+        (
+            format!("/api/identity/global-oidc/service-provider-login?globalOidcId={glob_oidc_id}"),
+            format!("/api/identity/global-oidc-callback/{glob_oidc_id}"),
+            "glob-oidc@example.com",
+        ),
+        (
+            format!("/api/identity/status-page-oidc/{sp_id}/{sp_oidc_id}"),
+            format!("/api/identity/status-page-oidc-callback/{sp_id}/{sp_oidc_id}"),
+            "sp-oidc@example.com",
+        ),
+        (
+            format!("/api/identity/dashboard-oidc/{dash_id}/{dash_oidc_id}"),
+            format!("/api/identity/dashboard-oidc-callback/{dash_id}/{dash_oidc_id}"),
+            "dash-oidc@example.com",
+        ),
+        (
+            format!("/api/identity/form-oidc/{form_id}/{form_oidc_id}"),
+            format!("/api/identity/form-oidc-callback/{form_id}/{form_oidc_id}"),
+            "form-oidc@example.com",
+        ),
+    ];
+
+    for (start_uri, cb_uri, email) in scopes {
+        let (st, hdrs, _) = app.get_req(&start_uri, &[]).await?;
+        assert_eq!(st, StatusCode::SEE_OTHER);
+        let state_cookie = cookie_header_from_set_cookies(&hdrs);
+        let loc = hdrs
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or("loc")?;
+        let parsed = Url::parse(loc)?;
+        let st_param = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .map(|(_, v)| v.into_owned())
+            .ok_or("state")?;
+        let nonce_param = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "nonce")
+            .map(|(_, v)| v.into_owned())
+            .ok_or("nonce")?;
+
+        let id_tok = sign_es256_id_token(
+            &oidc_kp,
+            "k1",
+            &json!({
+                "iss": "https://oidc.example.com",
+                "aud": "oidc-cid",
+                "nonce": nonce_param,
+                "sub": format!("sub-{email}"),
+                "email": email,
+                "email_verified": true,
+                "name": "OIDC User",
+                "exp": now_ts + 300,
+            }),
+        )?;
+        app.fetcher.set(
+            "https://oidc.example.com/token",
+            200,
+            serde_json::to_vec(&json!({"id_token": id_tok, "access_token": "at"}))?,
+        );
+
+        let (st, _, _) = app
+            .get_req(
+                &format!("{cb_uri}?code=code-1&state={st_param}"),
+                &[("cookie", &state_cookie)],
+            )
+            .await?;
+        assert_eq!(st, StatusCode::SEE_OTHER);
+    }
+
+    // Verify OidcEmailVerificationGate refuses unverified email on Project OIDC!
+    let (st, hdrs, _) = app
+        .get_req(&format!("/api/identity/oidc/{proj_id}/{proj_oidc_id}"), &[])
+        .await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let sc = cookie_header_from_set_cookies(&hdrs);
+    let parsed = Url::parse(
+        hdrs.get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or("loc")?,
+    )?;
+    let st_p = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("state")?;
+    let nonce_p = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "nonce")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("nonce")?;
+    let unverified_tok = sign_es256_id_token(
+        &oidc_kp,
+        "k1",
+        &json!({
+            "iss": "https://oidc.example.com",
+            "aud": "oidc-cid",
+            "nonce": nonce_p,
+            "sub": "sub-unv",
+            "email": "unv@example.com",
+            "email_verified": false,
+            "exp": now_ts + 300,
+        }),
+    )?;
+    app.fetcher.set(
+        "https://oidc.example.com/token",
+        200,
+        serde_json::to_vec(&json!({"id_token": unverified_tok}))?,
+    );
+    let (st, _, _) = app
+        .get_req(
+            &format!("/api/identity/oidc-callback/{proj_id}/{proj_oidc_id}?code=c1&state={st_p}"),
+            &[("cookie", &sc)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Google Sign-In & Microsoft Sign-In end-to-end
+    for (sign_in_uri, cb_uri, tok_url, claims_fn) in [
+        (
+            "/api/identity/google/sign-in",
+            "/api/identity/google/callback",
+            "https://oauth2.googleapis.com/token",
+            Box::new(move |nonce: String| {
+                json!({
+                    "iss": "https://accounts.google.com",
+                    "aud": "google-cid",
+                    "nonce": nonce,
+                    "sub": "g-sub-1",
+                    "email": "guser@gmail.com",
+                    "email_verified": true,
+                    "name": "Google User",
+                    "exp": now_ts + 300,
+                })
+            }) as Box<dyn Fn(String) -> Value>,
+        ),
+        (
+            "/api/identity/microsoft/sign-in",
+            "/api/identity/microsoft/callback",
+            "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+            Box::new(move |nonce: String| {
+                json!({
+                    "tid": MICROSOFT_CONSUMER_TENANT_ID,
+                    "iss": format!("https://login.microsoftonline.com/{MICROSOFT_CONSUMER_TENANT_ID}/v2.0"),
+                    "aud": "ms-cid",
+                    "nonce": nonce,
+                    "oid": "ms-oid-1",
+                    "email": "msuser@outlook.com",
+                    "name": "MS User",
+                    "exp": now_ts + 300,
+                })
+            }) as Box<dyn Fn(String) -> Value>,
+        ),
+    ] {
+        let (st, hdrs, _) = app.get_req(sign_in_uri, &[]).await?;
+        assert_eq!(st, StatusCode::SEE_OTHER);
+        let sc = cookie_header_from_set_cookies(&hdrs);
+        let parsed = Url::parse(
+            hdrs.get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or("loc")?,
+        )?;
+        let st_p = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .map(|(_, v)| v.into_owned())
+            .ok_or("state")?;
+        let nonce_p = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "nonce")
+            .map(|(_, v)| v.into_owned())
+            .ok_or("nonce")?;
+        let tok = sign_es256_id_token(&oidc_kp, "k1", &claims_fn(nonce_p))?;
+        app.fetcher
+            .set(tok_url, 200, serde_json::to_vec(&json!({"id_token": tok}))?);
+        let (st, cb_hdrs, _) = app
+            .get_req(
+                &format!("{cb_uri}?code=c1&state={st_p}"),
+                &[("cookie", &sc)],
+            )
+            .await?;
+        assert_eq!(st, StatusCode::SEE_OTHER);
+        assert!(cookie_header_from_set_cookies(&cb_hdrs).contains("user-token="));
+    }
+
+    // StatusPage, Dashboard & Form private user password auth, refresh, logout, forgot/reset, magic link, sign-in-methods
+    let salt = PasswordHash::generate_salt();
+    let pw_hash = PasswordHash::hash("PrivatePass1!", &salt, &app.secret)?;
+    for (kind, res_id, email) in [
+        (
+            PrivateResourceKind::StatusPage,
+            &sp_id,
+            "priv-sp@example.com",
+        ),
+        (
+            PrivateResourceKind::Dashboard,
+            &dash_id,
+            "priv-dash@example.com",
+        ),
+        (PrivateResourceKind::Form, &form_id, "priv-form@example.com"),
+    ] {
+        app.store
+            .upsert_private_user(PrivateUserRecord {
+                id: Uuid::new_v4().to_string(),
+                kind,
+                resource_id: res_id.clone(),
+                email: email.to_string(),
+                password_hash: pw_hash.clone(),
+                password_salt: Some(salt.clone()),
+                reset_password_token: None,
+                magic_link_token: None,
+            })
+            .await?;
+    }
+
+    // StatusPage private auth
+    let (st, sp_hdrs, sp_login) = app
+        .post_json(
+            "/status-page/login",
+            json!({"statusPageId": sp_id, "email": "priv-sp@example.com", "password": "PrivatePass1!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let sp_rt = sp_login["refreshToken"].as_str().ok_or("sp rt")?;
+    let sp_cookies = cookie_header_from_set_cookies(&sp_hdrs);
+    let (st, _, _) = app
+        .post_json(
+            &format!("/status-page/refresh-token/{sp_id}"),
+            json!({"refreshToken": sp_rt}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .post_json(
+            &format!("/status-page/logout/{sp_id}"),
+            json!({}),
+            &[("cookie", &sp_cookies)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, sp_fp) = app
+        .post_json(
+            "/status-page/forgot-password",
+            json!({"statusPageId": sp_id, "email": "priv-sp@example.com"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .post_json(
+            "/status-page/reset-password",
+            json!({"resetPasswordToken": sp_fp["resetPasswordToken"], "password": "NewPrivate2!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, sp_ml) = app
+        .post_json(
+            "/status-page/send-magic-link",
+            json!({"statusPageId": sp_id, "email": "priv-sp@example.com"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .post_json(
+            &format!("/status-page/login-with-magic-link/{sp_id}"),
+            json!({"token": sp_ml["magicLinkToken"]}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Dashboard & Form private auth
+    for (prefix, res_id, email) in [
+        (
+            "/api/dashboard/private-user",
+            &dash_id,
+            "priv-dash@example.com",
+        ),
+        ("/api/form/private-user", &form_id, "priv-form@example.com"),
+    ] {
+        let (st, _, methods) = app
+            .post_json(
+                &format!("{prefix}/sign-in-methods/{res_id}"),
+                json!({}),
+                &[],
+            )
+            .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(methods["isPasswordSignInAllowed"], true);
+
+        let (st, hdrs, login) = app
+            .post_json(
+                &format!("{prefix}/login/{res_id}"),
+                json!({"email": email, "password": "PrivatePass1!"}),
+                &[],
+            )
+            .await?;
+        assert_eq!(st, StatusCode::OK);
+        let cookies = cookie_header_from_set_cookies(&hdrs);
+        let rt = login["refreshToken"].as_str().ok_or("rt")?;
+        let (st, _, _) = app
+            .post_json(
+                &format!("{prefix}/refresh-token/{res_id}"),
+                json!({"refreshToken": rt}),
+                &[],
+            )
+            .await?;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _, _) = app
+            .post_json(
+                &format!("{prefix}/logout/{res_id}"),
+                json!({}),
+                &[("cookie", &cookies)],
+            )
+            .await?;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _, fp) = app
+            .post_json(
+                &format!("{prefix}/forgot-password/{res_id}"),
+                json!({"email": email}),
+                &[],
+            )
+            .await?;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _, _) = app
+            .post_json(
+                &format!("{prefix}/reset-password/{res_id}"),
+                json!({"resetPasswordToken": fp["resetPasswordToken"], "password": "NewPrivate3!"}),
+                &[],
+            )
+            .await?;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    Ok(())
+}
+
+// ============================================================================
+// E2E Test 5: Fail-Closed Security Guards, Edge Branches & Error Paths
+// ============================================================================
+
+#[tokio::test]
+async fn e2e_security_guards_fail_closed_and_error_branches(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let app = TestApp::new(false)?;
+
+    // 1. Create master admin + regular user + blocked user + legacy-hash user
+    let (st, _, admin_su) = app
+        .post_json(
+            "/api/identity/signup",
+            json!({"email":"master@example.com","password":"MasterPassword1!","name":"Master"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let admin_jwt = admin_su["token"].as_str().ok_or("admin jwt")?.to_string();
+
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/signup",
+            json!({"email":"regular@example.com","password":"RegularPassword1!","name":"Regular"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Duplicate signup & /first-account rejected
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/signup",
+            json!({"email":"regular@example.com","password":"RegularPassword1!","name":"Regular"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/first-account",
+            json!({"email":"x@example.com","password":"P1!","name":"X"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Legacy SHA-256 user upgrades transparently on login
+    let legacy_salt = PasswordHash::generate_salt();
+    let legacy_hash = PasswordHash::legacy_hash_v2("LegacyPass1!", &app.secret, &legacy_salt);
+    app.store
+        .upsert_user(ou_auth::router::UserRecord {
+            id: Uuid::new_v4().to_string(),
+            email: "legacy@example.com".to_string(),
+            name: "Legacy".to_string(),
+            timezone: None,
+            profile_pic_id: None,
+            password_hash: legacy_hash,
+            password_salt: Some(legacy_salt),
+            is_password_generated: false,
+            is_email_verified: true,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            totp_secret: None,
+            pending_totp_secret: None,
+            backup_code_hashes: vec![],
+            email_verification_token: None,
+            reset_password_token: None,
+            magic_link_token: None,
+        })
+        .await?;
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/login",
+            json!({"email":"legacy@example.com","password":"LegacyPass1!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let upgraded = app
+        .store
+        .find_user_by_email("legacy@example.com")
+        .await?
+        .ok_or("upgraded")?;
+    assert!(!PasswordHash::needs_upgrade(&upgraded.password_hash));
+
+    // Config outage causes covered master admin login to FAIL CLOSED with 503!
+    app.store.set_global_settings(GlobalAuthSettings {
+        simulate_config_outage: true,
+        ..Default::default()
+    });
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/login",
+            json!({"email":"master@example.com","password":"MasterPassword1!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+
+    // Server requires SSO + signup disabled: regular user refused with 406, signup refused with 400
+    app.store.set_global_settings(GlobalAuthSettings {
+        is_sso_required: true,
+        disable_signup: true,
+        ..Default::default()
+    });
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/login",
+            json!({"email":"regular@example.com","password":"RegularPassword1!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::NOT_ACCEPTABLE);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/signup",
+            json!({"email":"new@example.com","password":"NewPassword1!","name":"New"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    app.store.set_global_settings(GlobalAuthSettings::default());
+
+    // Blocked user refused
+    let mut reg_u = app
+        .store
+        .find_user_by_email("regular@example.com")
+        .await?
+        .ok_or("reg")?;
+    reg_u.is_blocked = true;
+    app.store.upsert_user(reg_u).await?;
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/login",
+            json!({"email":"regular@example.com","password":"RegularPassword1!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Revoking unknown session returns 404; logout with Bearer token works
+    let auth_hdr = format!("Bearer {admin_jwt}");
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/sessions/nonexistent/revoke",
+            json!({}),
+            &[("authorization", &auth_hdr)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/logout",
+            json!({}),
+            &[("authorization", &auth_hdr)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Reseller wrong credentials -> 400
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/reseller/auth/unknown",
+            json!({"username":"u","password":"p"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Project SAML refuses master admin on self-hosted (403) & NoRoom seat limit (403) & NoTeams (400)
+    let idp_kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
+    let idp_cert = build_self_signed_rsa_x509_pem(&idp_kp, "idp.example.com")?;
+    let proj_full = Uuid::new_v4().to_string();
+    let team_full = Uuid::new_v4().to_string();
+    app.store
+        .seed_project(&proj_full, vec![team_full.clone()], Some(0)); // 0 seats!
+    let sso_full = Uuid::new_v4().to_string();
+    app.store.seed_saml_provider(SamlProviderConfig {
+        id: sso_full.clone(),
+        owner_id: Some(proj_full.clone()),
+        name: "Full SAML".to_string(),
+        description: "".to_string(),
+        is_enabled: true,
+        sign_on_url: "https://idp.example.com/sso".to_string(),
+        sign_out_url: None,
+        issuer_url: "https://idp.example.com".to_string(),
+        public_certificate_pem: idp_cert.clone(),
+        default_team_ids: vec![team_full.clone()],
+        disable_sign_up_with_sso: false,
+        global_attachments: vec![],
+    });
+    let sp_full = SamlServiceProvider::for_project_sso(
+        HttpProtocol::Https,
+        "oneuptime.example.com",
+        &proj_full,
+        &sso_full,
+    );
+    // Master admin MUST be blocked from project SAML!
+    let admin_xml = sign_saml_assertion_xml(
+        &idp_kp,
+        &idp_cert,
+        "https://idp.example.com",
+        &sp_full,
+        "master@example.com",
+        None,
+    )?;
+    let (st, _, _) = app
+        .post_form(
+            &format!("/api/identity/idp-login/{proj_full}/{sso_full}"),
+            &[("SAMLResponse", &STANDARD.encode(&admin_xml))],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Seat limit -> NoRoom -> 403
+    let full_xml = sign_saml_assertion_xml(
+        &idp_kp,
+        &idp_cert,
+        "https://idp.example.com",
+        &sp_full,
+        "newseat@example.com",
+        None,
+    )?;
+    let (st, _, _) = app
+        .post_form(
+            &format!("/api/identity/idp-login/{proj_full}/{sso_full}"),
+            &[("SAMLResponse", &STANDARD.encode(&full_xml))],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Private resource negative branches: require_sign_in=false, allow_password_sign_in=false, wrong password
+    let no_signin_id = Uuid::new_v4().to_string();
+    let sso_only_id = Uuid::new_v4().to_string();
+    app.store.seed_private_resource(PrivateResourceConfig {
+        kind: PrivateResourceKind::Dashboard,
+        resource_id: no_signin_id.clone(),
+        require_sign_in: false,
+        allow_password_sign_in: true,
+        public_url: "https://d.example.com".to_string(),
+    });
+    app.store.seed_private_resource(PrivateResourceConfig {
+        kind: PrivateResourceKind::Dashboard,
+        resource_id: sso_only_id.clone(),
+        require_sign_in: true,
+        allow_password_sign_in: false,
+        public_url: "https://d.example.com".to_string(),
+    });
+    let (st, _, _) = app
+        .post_json(
+            &format!("/api/dashboard/private-user/login/{no_signin_id}"),
+            json!({"email":"a@b.com","password":"x"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json(
+            &format!("/api/dashboard/private-user/login/{sso_only_id}"),
+            json!({"email":"a@b.com","password":"x"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Project SLO GET & Global SLO GET (signed HTTP-Redirect)
+    let idp_slo_key = SamlSigningKey::generate("idp-slo.example.com")?;
+    let sso_slo_id = Uuid::new_v4().to_string();
+    app.store.seed_saml_provider(SamlProviderConfig {
+        id: sso_slo_id.clone(),
+        owner_id: Some(proj_full.clone()),
+        name: "SLO SAML".to_string(),
+        description: "".to_string(),
+        is_enabled: true,
+        sign_on_url: "https://idp-slo.example.com/sso".to_string(),
+        sign_out_url: None,
+        issuer_url: "https://idp-slo.example.com".to_string(),
+        public_certificate_pem: idp_slo_key.certificate_pem.clone(),
+        default_team_ids: vec![],
+        disable_sign_up_with_sso: false,
+        global_attachments: vec![],
+    });
+    let sp_slo = SamlServiceProvider::for_project_sso(
+        HttpProtocol::Https,
+        "oneuptime.example.com",
+        &proj_full,
+        &sso_slo_id,
+    );
+    let (_, signed_slo_url) = ou_auth::saml::SamlSingleLogout::build_logout_request_url(
+        sp_slo.single_logout_url.as_deref().ok_or("slo url")?,
+        "https://idp-slo.example.com",
+        "ProjectSSO",
+        &sso_slo_id,
+        &ou_auth::saml::SamlNameId {
+            value: "master@example.com".to_string(),
+            format: None,
+            name_qualifier: None,
+            sp_name_qualifier: None,
+        },
+        None,
+        &idp_slo_key,
+        Utc::now(),
+    )?;
+    let slo_q = signed_slo_url.split_once('?').map(|(_, q)| q).ok_or("q")?;
+    let (st, _, _) = app
+        .get_req(
+            &format!("/api/identity/idp-logout/{proj_full}/{sso_slo_id}?{slo_q}"),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Global OIDC with mobile PKCE hand-off!
+    let rng = SystemRandom::new();
+    let pkcs8 =
+        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).map_err(|_| "ec")?;
+    let okp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref())
+        .map_err(|_| "kp")?;
+    let disc = "https://mob-oidc.example.com/.well-known/openid-configuration";
+    app.fetcher.set(
+        disc,
+        200,
+        serde_json::to_vec(&OidcDiscoveryDocument {
+            issuer: "https://mob-oidc.example.com".to_string(),
+            authorization_endpoint: "https://mob-oidc.example.com/auth".to_string(),
+            token_endpoint: "https://mob-oidc.example.com/token".to_string(),
+            jwks_uri: "https://mob-oidc.example.com/jwks".to_string(),
+            userinfo_endpoint: None,
+            id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
+        })?,
+    );
+    app.fetcher.set(
+        "https://mob-oidc.example.com/jwks",
+        200,
+        serde_json::to_vec(&es256_jwks(&okp, "mk1"))?,
+    );
+    let g_oidc_id = Uuid::new_v4().to_string();
+    let open_proj = Uuid::new_v4().to_string();
+    let open_team = Uuid::new_v4().to_string();
+    app.store
+        .seed_project(&open_proj, vec![open_team.clone()], None);
+    app.store.seed_oidc_provider(OidcProviderConfig {
+        id: g_oidc_id.clone(),
+        owner_id: None,
+        name: "Mobile OIDC".to_string(),
+        description: "".to_string(),
+        is_enabled: true,
+        discovery_url: disc.to_string(),
+        authorization_endpoint: "https://mob-oidc.example.com/auth".to_string(),
+        client_id: "mcid".to_string(),
+        client_secret: "msec".to_string(),
+        scopes: "openid email".to_string(),
+        email_claim: "email".to_string(),
+        default_team_ids: vec![],
+        disable_sign_up_with_sso: false,
+        global_attachments: vec![GlobalSsoAttachment {
+            project_id: open_proj,
+            is_enabled: true,
+            valid_team_ids: vec![open_team],
+        }],
+    });
+
+    let ver = "q".repeat(64);
+    let ch = sha256_b64url(&ver);
+    let mst = "r".repeat(48);
+    let (st, hdrs, _) = app
+        .get_req(
+            &format!("/api/identity/global-oidc/{g_oidc_id}?mobile=true&codeChallenge={ch}&codeChallengeMethod=S256&state={mst}"),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let sc = cookie_header_from_set_cookies(&hdrs);
+    let loc = Url::parse(
+        hdrs.get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or("loc")?,
+    )?;
+    let st_p = loc
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("st")?;
+    let nonce_p = loc
+        .query_pairs()
+        .find(|(k, _)| k == "nonce")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("n")?;
+    let tok = sign_es256_id_token(
+        &okp,
+        "mk1",
+        &json!({
+            "iss": "https://mob-oidc.example.com",
+            "aud": "mcid",
+            "nonce": nonce_p,
+            "sub": "msub1",
+            "email": "mob-oidc@example.com",
+            "email_verified": true,
+            "exp": Utc::now().timestamp() + 300,
+        }),
+    )?;
+    app.fetcher.set(
+        "https://mob-oidc.example.com/token",
+        200,
+        serde_json::to_vec(&json!({"id_token": tok}))?,
+    );
+    let (st, cb_hdrs, _) = app
+        .get_req(
+            &format!("/api/identity/global-oidc-callback/{g_oidc_id}?code=c1&state={st_p}"),
+            &[("cookie", &sc)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let dl = cb_hdrs
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or("dl")?;
+    assert!(dl.starts_with("oneuptime://sso-callback?code="));
+
+    Ok(())
+}
+
+// ============================================================================
+// E2E Test 6: Exhaustive Router Error, Guard, Cookie, SLO & Edge Branches
+// ============================================================================
+
+#[tokio::test]
+async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn std::error::Error>> {
+    let app = TestApp::new(false)?;
+
+    // 1. Auth session failures: missing auth, invalid bearer, cookie-based auth, blocked user
+    let (st, _, _) = app.get_req("/api/identity/sessions", &[]).await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, _) = app
+        .get_req(
+            "/api/identity/sessions",
+            &[("authorization", "Bearer bad.jwt.tok")],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // First account setup token check: wrong setup token fails, right succeeds
+    app.store.set_global_settings(GlobalAuthSettings {
+        first_account_setup_token: Some("setup-secret".to_string()),
+        ..GlobalAuthSettings::default()
+    });
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/first-account",
+            json!({"email":"root@example.com","password":"Password1!","name":"Root","token":"wrong"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, hdrs, body) = app
+        .post_json(
+            "/api/identity/first-account",
+            json!({"email":"root@example.com","password":"Password1!","name":"Root","setupToken":"setup-secret"}),
+            &[("user-agent", "OneUptime-Test-UA/1.0")],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let root_cookies = cookie_header_from_set_cookies(&hdrs);
+    let root_token = body["token"].as_str().ok_or("root tok")?.to_string();
+
+    // Authenticate via user-token cookie instead of Authorization header
+    let (st, _, _) = app
+        .get_req("/api/identity/sessions", &[("cookie", &root_cookies)])
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Refresh via cookie (no JSON body) & missing refresh token
+    let (st, _, _) = app
+        .post_json("/api/identity/refresh-token", json!({}), &[])
+        .await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, ref_body) = app
+        .post_json(
+            "/api/identity/refresh-token",
+            json!({}),
+            &[("cookie", &root_cookies)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let refreshed_rt = ref_body["refreshToken"].as_str().ok_or("rt")?.to_string();
+
+    // Logout using user-token cookie (no user-sign-out cookie)
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/logout",
+            json!({}),
+            &[("cookie", &format!("user-token={root_token}"))],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // 2. Primary credential error branches: invalid email signup, unverified user, empty password hash, wrong password, magicLinkToken in verify_primary_credentials
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/signup",
+            json!({"email":"not-an-email","password":"Password1!","name":"Bad"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Seed unverified user, empty-password user, blocked user, and normal user
+    let salt = PasswordHash::generate_salt();
+    let pw_hash = PasswordHash::hash("Password1!", &salt, &app.secret)?;
+    let unverified_id = Uuid::new_v4().to_string();
+    app.store
+        .upsert_user(UserRecord {
+            id: unverified_id.clone(),
+            email: "unverified@example.com".to_string(),
+            name: "Unv".to_string(),
+            timezone: None,
+            profile_pic_id: None,
+            password_hash: pw_hash.clone(),
+            password_salt: Some(salt.clone()),
+            is_password_generated: false,
+            is_email_verified: false,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            totp_secret: None,
+            pending_totp_secret: None,
+            backup_code_hashes: vec![],
+            email_verification_token: None,
+            reset_password_token: None,
+            magic_link_token: Some("ml-unv".to_string()),
+        })
+        .await?;
+    let nopass_id = Uuid::new_v4().to_string();
+    app.store
+        .upsert_user(UserRecord {
+            id: nopass_id.clone(),
+            email: "nopass@example.com".to_string(),
+            name: "NoPass".to_string(),
+            timezone: None,
+            profile_pic_id: None,
+            password_hash: String::new(),
+            password_salt: None,
+            is_password_generated: true,
+            is_email_verified: true,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            totp_secret: None,
+            pending_totp_secret: None,
+            backup_code_hashes: vec![],
+            email_verification_token: None,
+            reset_password_token: None,
+            magic_link_token: Some("ml-ok".to_string()),
+        })
+        .await?;
+    let blocked_id = Uuid::new_v4().to_string();
+    app.store
+        .upsert_user(UserRecord {
+            id: blocked_id.clone(),
+            email: "blocked@example.com".to_string(),
+            name: "Blocked".to_string(),
+            timezone: None,
+            profile_pic_id: None,
+            password_hash: pw_hash.clone(),
+            password_salt: Some(salt.clone()),
+            is_password_generated: false,
+            is_email_verified: true,
+            is_blocked: true,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            totp_secret: None,
+            pending_totp_secret: None,
+            backup_code_hashes: vec![],
+            email_verification_token: None,
+            reset_password_token: None,
+            magic_link_token: Some("ml-blocked".to_string()),
+        })
+        .await?;
+
+    // Unverified login refused + resend verification email sets fresh token
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/login",
+            json!({"email":"unverified@example.com","password":"Password1!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/resend-verification-email",
+            json!({"email":"unverified@example.com"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    // Empty password hash & wrong password
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/login",
+            json!({"email":"nopass@example.com","password":"Password1!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/login",
+            json!({"email":"root@example.com","password":"WrongPassword!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // magicLinkToken via /login: valid, invalid, blocked, SSO-required
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/login",
+            json!({"magicLinkToken":"ml-ok"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/login",
+            json!({"magicLinkToken":"ml-nope"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/login",
+            json!({"magicLinkToken":"ml-blocked"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/login-with-magic-link",
+            json!({"token":"ml-nope"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    app.store.set_global_settings(GlobalAuthSettings {
+        is_sso_required: true,
+        ..GlobalAuthSettings::default()
+    });
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/login",
+            json!({"magicLinkToken":"ml-ok"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::NOT_ACCEPTABLE);
+    app.store.set_global_settings(GlobalAuthSettings::default());
+
+    // Blocked user cannot authenticate session or refresh token
+    let blocked_sess = app
+        .store
+        .create_session(&blocked_id, true, None, None)
+        .await?;
+    let blocked_jwt = ou_auth::crypto_tokens::JsonWebToken::sign_user_login_token(
+        &app.state.config.token_signing_key,
+        &ou_auth::crypto_tokens::UserSessionClaims {
+            user_id: blocked_id.clone(),
+            email: "blocked@example.com".to_string(),
+            name: "Blocked".to_string(),
+            timezone: None,
+            is_master_admin: false,
+            is_global_login: true,
+            session_id: blocked_sess.id.clone(),
+            signed_in_at: None,
+            last_active_at: None,
+        },
+        900,
+        None,
+    )?;
+    let (st, _, _) = app
+        .get_req(
+            "/api/identity/sessions",
+            &[("authorization", &format!("Bearer {blocked_jwt}"))],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/refresh-token",
+            json!({"refreshToken": blocked_sess.refresh_token}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // 3. Invitation, forgot/reset/verify/magic-link error & edge paths
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/sign-up-invitation",
+            json!({"token":"bad","password":"Password1!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/sign-up-invitation/sso",
+            json!({"token":"bad"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/invitation-sso-sign-in",
+            json!({"token":"bad"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Invitation for an EXISTING user updates password & grants consent
+    let inv_proj = Uuid::new_v4().to_string();
+    app.store.seed_invitation(InvitationRecord {
+        token: "inv-existing".to_string(),
+        email: "unverified@example.com".to_string(),
+        project_id: inv_proj.clone(),
+        team_id: Uuid::new_v4().to_string(),
+        accepted: false,
+    });
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/invitation-sso-sign-in",
+            json!({"token":"inv-existing"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/sign-up-invitation",
+            json!({"token":"inv-existing","password":"NewPassword1!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Unknown emails on forgot-password / send-magic-link, invalid reset/verify tokens
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/forgot-password",
+            json!({"email":"nobody@example.com"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/send-magic-link",
+            json!({"email":"nobody@example.com"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/reset-password",
+            json!({"token":"bad","password":"Password1!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json("/api/identity/verify-email", json!({"token":"bad"}), &[])
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 4. 2FA / TOTP / Backup codes / WebAuthn / Passkey error branches & browser passkey login
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/verify-totp-auth",
+            json!({"email":"root@example.com","password":"Password1!","token":"123456"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST); // no totp_secret
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/verify-totp-enrolment",
+            json!({"email":"root@example.com","password":"Password1!","token":"123456"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST); // no pending_totp_secret
+    let mut root_u = app
+        .store
+        .find_user_by_email("root@example.com")
+        .await?
+        .ok_or("root")?;
+    root_u.totp_secret = Some(generate_totp_secret());
+    root_u.pending_totp_secret = Some(generate_totp_secret());
+    app.store.upsert_user(root_u.clone()).await?;
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/verify-totp-auth",
+            json!({"email":"root@example.com","password":"Password1!","token":"000000"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/verify-totp-enrolment",
+            json!({"email":"root@example.com","password":"Password1!","token":"000000"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/verify-backup-code",
+            json!({"email":"root@example.com","password":"Password1!","code":"XXXX-YYYY"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // WebAuthn verify errors & non-mobile security-key enrolment options
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/verify-webauthn-auth",
+            json!({"email":"root@example.com","password":"Password1!","credential":"bad"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/verify-webauthn-auth",
+            json!({"email":"root@example.com","password":"Password1!","credential":{"id":"c","clientDataJsonB64":"a","authenticatorDataB64":"a","signatureB64":"a"}}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST); // expired challenge
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/security-key-enrolment-options",
+            json!({"email":"root@example.com","password":"Password1!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/verify-security-key-enrolment",
+            json!({"email":"root@example.com","password":"Password1!","credential":"bad"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Mobile passkey enrolment options expired & corrupted JSON
+    let origin = ("origin", "https://oneuptime.example.com");
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/mobile-passkey-enrolment-options",
+            json!({"handOffId":"missing"}),
+            &[origin],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    app.challenges
+        .set(
+            "mobile-passkey-enrolment-badjson",
+            "{bad".to_string(),
+            std::time::Duration::from_secs(60),
+        )
+        .await?;
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/mobile-passkey-enrolment-options",
+            json!({"handOffId":"badjson"}),
+            &[origin],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Passkey login error paths + non-mobile browser passkey login!
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/passkey-login-options",
+            json!({"mobileAuth":"bad"}),
+            &[origin],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json("/api/identity/passkey-login", json!({}), &[origin])
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST); // missing cookie
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/passkey-login",
+            json!({}),
+            &[origin, ("cookie", "oneuptime-passkey-login=expired-id")],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST); // expired challenge
+
+    // Register a real Ed25519 passkey via /api/user-webauthn/* (testing reauth gate + second cred branch)
+    let (_, _, login_b) = app
+        .post_json(
+            "/api/identity/refresh-token",
+            json!({"refreshToken": refreshed_rt}),
+            &[],
+        )
+        .await?;
+    let _ = login_b; // previous session was logged out, so issue fresh session directly
+    let fresh_sess = app
+        .store
+        .create_session(&root_u.id, true, None, None)
+        .await?;
+    let fresh_jwt = ou_auth::crypto_tokens::JsonWebToken::sign_user_login_token(
+        &app.state.config.token_signing_key,
+        &ou_auth::crypto_tokens::UserSessionClaims {
+            user_id: root_u.id.clone(),
+            email: root_u.email.clone(),
+            name: root_u.name.clone(),
+            timezone: None,
+            is_master_admin: true,
+            is_global_login: true,
+            session_id: fresh_sess.id.clone(),
+            signed_in_at: None,
+            last_active_at: None,
+        },
+        900,
+        None,
+    )?;
+    let auth_hdr = format!("Bearer {fresh_jwt}");
+    // Verify registration refused before reauth (403)
+    let (st, _, _) = app
+        .post_json(
+            "/api/user-webauthn/verify-registration",
+            json!({}),
+            &[("authorization", &auth_hdr)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    app.store.mark_session_reauthenticated(&fresh_sess.id);
+    // Invalid registration payload (400)
+    let (st, _, _) = app
+        .post_json(
+            "/api/user-webauthn/verify-registration",
+            json!({"credential":"bad"}),
+            &[("authorization", &auth_hdr)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Register passkey when user ALREADY has backup codes (covers empty backupCodes branch)
+    root_u.backup_code_hashes = vec!["existing-hash".to_string()];
+    app.store.upsert_user(root_u.clone()).await?;
+    let (st, _, reg_opts) = app
+        .post_json(
+            "/api/user-webauthn/generate-registration-options",
+            json!({"isPasskey": true}),
+            &[("authorization", &auth_hdr)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let reg_chal = reg_opts["challenge"].as_str().ok_or("chal")?.to_string();
+    let rng = SystemRandom::new();
+    let ed_pk8 = aws_lc_rs::signature::Ed25519KeyPair::generate_pkcs8(&rng).map_err(|_| "ed")?;
+    let ed_kp =
+        aws_lc_rs::signature::Ed25519KeyPair::from_pkcs8(ed_pk8.as_ref()).map_err(|_| "ed")?;
+    let mut ed_cose = vec![0xa4, 0x01, 0x01, 0x03, 0x27, 0x20, 0x06, 0x21, 0x58, 0x20];
+    ed_cose.extend_from_slice(ed_kp.public_key().as_ref());
+    let cred_id_raw = b"browser-pk-1";
+    let mut reg_ad = Vec::new();
+    reg_ad.extend_from_slice(&sha2::Sha256::digest(b"oneuptime.example.com"));
+    reg_ad.push(0x45); // UP|UV|AT
+    reg_ad.extend_from_slice(&0u32.to_be_bytes());
+    reg_ad.extend_from_slice(&[0u8; 16]);
+    reg_ad.extend_from_slice(&(cred_id_raw.len() as u16).to_be_bytes());
+    reg_ad.extend_from_slice(cred_id_raw);
+    reg_ad.extend_from_slice(&ed_cose);
+    let reg_cd = serde_json::to_vec(&json!({
+        "type": "webauthn.create",
+        "challenge": reg_chal,
+        "origin": "https://oneuptime.example.com",
+    }))?;
+    let cred_id_b64 = URL_SAFE_NO_PAD.encode(cred_id_raw);
+    let (st, _, reg_res) = app
+        .post_json(
+            "/api/user-webauthn/verify-registration",
+            json!({
+                "credential": {
+                    "id": cred_id_b64,
+                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&reg_cd),
+                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&reg_ad),
+                    "transports": ["internal"]
+                }
+            }),
+            &[("authorization", &auth_hdr)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reg_res["backupCodes"], json!([]));
+
+    // Browser (non-mobile) passkey login completes with cookies!
+    let (st, pk_hdrs, pk_opts) = app
+        .post_json("/api/identity/passkey-login-options", json!({}), &[origin])
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let pk_cookie = cookie_header_from_set_cookies(&pk_hdrs);
+    let pk_chal = pk_opts["options"]["challenge"].as_str().ok_or("pk chal")?;
+    let pk_cd = serde_json::to_vec(&json!({
+        "type": "webauthn.get",
+        "challenge": pk_chal,
+        "origin": "https://oneuptime.example.com",
+    }))?;
+    let mut pk_ad = Vec::new();
+    pk_ad.extend_from_slice(&sha2::Sha256::digest(b"oneuptime.example.com"));
+    pk_ad.push(0x05); // UP|UV
+    pk_ad.extend_from_slice(&1u32.to_be_bytes());
+    let mut signed_msg = pk_ad.clone();
+    signed_msg.extend_from_slice(&sha2::Sha256::digest(&pk_cd));
+    let pk_sig = ed_kp.sign(&signed_msg);
+    let (st, _, pk_done) = app
+        .post_json(
+            "/api/identity/passkey-login",
+            json!({
+                "credential": {
+                    "id": cred_id_b64,
+                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&pk_cd),
+                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&pk_ad),
+                    "signatureB64": URL_SAFE_NO_PAD.encode(pk_sig.as_ref()),
+                    "userHandleB64": URL_SAFE_NO_PAD.encode(root_u.id.as_bytes()),
+                }
+            }),
+            &[origin, ("cookie", &pk_cookie)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(pk_done["token"].is_string());
+
+    // 5. Provider Sign-In error & existing-user / refused branches
+    let (st, _, _) = app
+        .get_req("/api/identity/google/callback?code=c&state=s", &[])
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST); // missing cookie
+    let (st, g_hdrs, _) = app.get_req("/api/identity/google/sign-in", &[]).await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let g_cookie = cookie_header_from_set_cookies(&g_hdrs);
+    let g_loc = Url::parse(
+        g_hdrs
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or("loc")?,
+    )?;
+    let g_state = g_loc
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("st")?;
+    let g_nonce = g_loc
+        .query_pairs()
+        .find(|(k, _)| k == "nonce")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("n")?;
+
+    let (st, _, _) = app
+        .get_req(
+            "/api/identity/google/callback?code=c",
+            &[("cookie", &g_cookie)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST); // missing state
+    let (st, _, _) = app
+        .get_req(
+            "/api/identity/google/callback?code=c&state=wrong",
+            &[("cookie", &g_cookie)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST); // mismatch state
+    let (st, _, _) = app
+        .get_req(
+            &format!("/api/identity/google/callback?state={g_state}"),
+            &[("cookie", &g_cookie)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST); // missing code
+
+    // Bad token JSON, missing id_token, bad JWKS, then valid token for blocked user (403) & existing user (303)
+    app.fetcher
+        .set("https://oauth2.googleapis.com/token", 200, b"{bad".to_vec());
+    let (st, _, _) = app
+        .get_req(
+            &format!("/api/identity/google/callback?code=c&state={g_state}"),
+            &[("cookie", &g_cookie)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    app.fetcher
+        .set("https://oauth2.googleapis.com/token", 200, b"{}".to_vec());
+    let (st, _, _) = app
+        .get_req(
+            &format!("/api/identity/google/callback?code=c&state={g_state}"),
+            &[("cookie", &g_cookie)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let ec_pk8 =
+        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).map_err(|_| "ec")?;
+    let ec_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, ec_pk8.as_ref())
+        .map_err(|_| "kp")?;
+    let g_blocked_tok = sign_es256_id_token(
+        &ec_kp,
+        "gk",
+        &json!({
+            "iss": "https://accounts.google.com",
+            "aud": "google-cid",
+            "nonce": g_nonce,
+            "sub": "g-sub-1",
+            "email": "blocked@example.com",
+            "email_verified": true,
+            "hd": "example.com",
+            "exp": Utc::now().timestamp() + 300,
+        }),
+    )?;
+    app.fetcher.set(
+        "https://oauth2.googleapis.com/token",
+        200,
+        serde_json::to_vec(&json!({"id_token": g_blocked_tok}))?,
+    );
+    app.fetcher.set(
+        "https://www.googleapis.com/oauth2/v3/certs",
+        200,
+        b"{bad".to_vec(),
+    );
+    let (st, _, _) = app
+        .get_req(
+            &format!("/api/identity/google/callback?code=c&state={g_state}"),
+            &[("cookie", &g_cookie)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST); // bad JWKS
+    app.fetcher.set(
+        "https://www.googleapis.com/oauth2/v3/certs",
+        200,
+        serde_json::to_vec(&es256_jwks(&ec_kp, "gk"))?,
+    );
+    let (st, _, _) = app
+        .get_req(
+            &format!("/api/identity/google/callback?code=c&state={g_state}"),
+            &[("cookie", &g_cookie)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN); // blocked existing user refused!
+
+    // Existing normal user signs in cleanly via Google
+    let g_ok_tok = sign_es256_id_token(
+        &ec_kp,
+        "gk",
+        &json!({
+            "iss": "https://accounts.google.com",
+            "aud": "google-cid",
+            "nonce": g_nonce,
+            "sub": "g-sub-2",
+            "email": "nopass@example.com",
+            "email_verified": true,
+            "hd": "example.com",
+            "exp": Utc::now().timestamp() + 300,
+        }),
+    )?;
+    app.fetcher.set(
+        "https://oauth2.googleapis.com/token",
+        200,
+        serde_json::to_vec(&json!({"id_token": g_ok_tok}))?,
+    );
+    let (st, _, _) = app
+        .get_req(
+            &format!("/api/identity/google/callback?code=c&state={g_state}"),
+            &[("cookie", &g_cookie)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+
+    // 6. SAML & OIDC 404 / disabled / bad payload / confirmation / governance / mobile expired / SLO edge paths
+    let proj_e = Uuid::new_v4().to_string();
+    let team_e = Uuid::new_v4().to_string();
+    app.store.seed_project(&proj_e, vec![team_e.clone()], None);
+
+    // Project SSO confirmation for blocked user (403) and existing normal user (200)
+    let conf_exp = Utc::now().timestamp() + 3600;
+    let tok_blk = ou_auth::saml::ProjectSsoSignInGate::sign_confirmation_hmac(
+        &app.state.config.token_signing_key,
+        "saml",
+        &proj_e,
+        "p-c",
+        "blocked@example.com",
+        conf_exp,
+    );
+    let (st, _, _) = app
+        .post_json(
+            &format!("/api/identity/sso-sign-in-confirmation/saml/{proj_e}/p-c"),
+            json!({"token": tok_blk, "email": "blocked@example.com"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let tok_ex = ou_auth::saml::ProjectSsoSignInGate::sign_confirmation_hmac(
+        &app.state.config.token_signing_key,
+        "saml",
+        &proj_e,
+        "p-c",
+        "nopass@example.com",
+        conf_exp,
+    );
+    let (st, _, _) = app
+        .post_json(
+            &format!("/api/identity/sso-sign-in-confirmation/saml/{proj_e}/p-c"),
+            json!({"token": tok_ex, "email": "nopass@example.com"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Disabled SAML & OIDC providers + 404s across scopes
+    let dis_saml = Uuid::new_v4().to_string();
+    let idp_kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
+    let idp_cert = build_self_signed_rsa_x509_pem(&idp_kp, "idp.edge")?;
+    app.store.seed_saml_provider(SamlProviderConfig {
+        id: dis_saml.clone(),
+        owner_id: Some(proj_e.clone()),
+        name: "Disabled".into(),
+        description: "".into(),
+        is_enabled: false,
+        sign_on_url: "https://idp.edge/sso".into(),
+        sign_out_url: None,
+        issuer_url: "https://idp.edge".into(),
+        public_certificate_pem: idp_cert.clone(),
+        default_team_ids: vec![],
+        disable_sign_up_with_sso: false,
+        global_attachments: vec![],
+    });
+    let (st, _, _) = app
+        .get_req(&format!("/api/identity/sso/{proj_e}/{dis_saml}"), &[])
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .get_req(
+            "/api/identity/service-provider-login?projectId=x&projectSsoId=missing",
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = app.get_req("/api/identity/sso/x/missing", &[]).await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = app
+        .post_form(
+            "/api/identity/idp-login/x/missing",
+            &[("SAMLResponse", "AAAA")],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = app
+        .get_req(
+            "/api/identity/global-sso/service-provider-login?globalSsoId=missing",
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = app.get_req("/api/identity/global-sso/missing", &[]).await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = app
+        .post_form(
+            "/api/identity/global-idp-login/missing",
+            &[("SAMLResponse", "AAAA")],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = app
+        .get_req("/api/identity/status-page-sso/x/missing", &[])
+        .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = app
+        .get_req("/api/identity/dashboard-sso/x/missing", &[])
+        .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = app.get_req("/api/identity/form-sso/x/missing", &[]).await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = app
+        .post_form(
+            "/api/identity/form-idp-login/x/missing",
+            &[("SAMLResponse", "AAAA")],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = app
+        .get_req("/api/identity/global-idp-logout/missing", &[])
+        .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Enabled project SAML: mobile start without PKCE, invalid base64/UTF-8 SAMLResponse,
+    // Project SSO NoTeams, Entra objectId mismatch, existing unverified user, expired mobile flow, valid mobile flow
+    let en_saml = Uuid::new_v4().to_string();
+    app.store.seed_saml_provider(SamlProviderConfig {
+        id: en_saml.clone(),
+        owner_id: Some(proj_e.clone()),
+        name: "Enabled".into(),
+        description: "".into(),
+        is_enabled: true,
+        sign_on_url: "https://idp.edge/sso".into(),
+        sign_out_url: None,
+        issuer_url: "https://idp.edge".into(),
+        public_certificate_pem: idp_cert.clone(),
+        default_team_ids: vec![team_e.clone()],
+        disable_sign_up_with_sso: false,
+        global_attachments: vec![],
+    });
+    let (st, _, _) = app
+        .get_req(
+            &format!("/api/identity/sso/{proj_e}/{en_saml}?mobile=true"),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let (st, _, _) = app
+        .post_form(
+            &format!("/api/identity/idp-login/{proj_e}/{en_saml}"),
+            &[("SAMLResponse", "!!!")],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_form(
+            &format!("/api/identity/idp-login/{proj_e}/{en_saml}"),
+            &[("SAMLResponse", &STANDARD.encode([0xffu8, 0xfe]))],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Project SAML ACS with expired mobile flow -> redirects to oneuptime://sso-callback?error=...
+    let sp_e = SamlServiceProvider::for_project_sso(
+        HttpProtocol::Https,
+        "oneuptime.example.com",
+        &proj_e,
+        &en_saml,
+    );
+    let xml_mob_exp = sign_saml_assertion_xml(
+        &idp_kp,
+        &idp_cert,
+        "https://idp.edge",
+        &sp_e,
+        "mobexp@example.com",
+        None,
+    )?;
+    let (st, exp_h, _) = app
+        .post_form(
+            &format!("/api/identity/idp-login/{proj_e}/{en_saml}"),
+            &[
+                ("SAMLResponse", &STANDARD.encode(&xml_mob_exp)),
+                ("RelayState", "mobile:badflow"),
+            ],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert!(exp_h
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|l| l.contains("error=")));
+
+    // Project SAML ACS for existing unverified user (auto-verifies) + mobile flow success!
+    let unv2_id = Uuid::new_v4().to_string();
+    app.store
+        .upsert_user(UserRecord {
+            id: unv2_id,
+            email: "unv-sso@example.com".into(),
+            name: "UnvSso".into(),
+            timezone: None,
+            profile_pic_id: None,
+            password_hash: String::new(),
+            password_salt: None,
+            is_password_generated: true,
+            is_email_verified: false,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            totp_secret: None,
+            pending_totp_secret: None,
+            backup_code_hashes: vec![],
+            email_verification_token: None,
+            reset_password_token: None,
+            magic_link_token: None,
+        })
+        .await?;
+    let mv = "m".repeat(64);
+    let mc = sha256_b64url(&mv);
+    let ms = "n".repeat(48);
+    let (st, ms_h, _) = app.get_req(
+        &format!("/api/identity/sso/{proj_e}/{en_saml}?mobile=true&codeChallenge={mc}&codeChallengeMethod=S256&state={ms}"),
+        &[],
+    ).await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let ms_cookie = cookie_header_from_set_cookies(&ms_h);
+    let ms_loc = Url::parse(
+        ms_h.get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or("loc")?,
+    )?;
+    let ms_rs = ms_loc
+        .query_pairs()
+        .find(|(k, _)| k == "RelayState")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("rs")?;
+    let xml_mob_ok = sign_saml_assertion_xml(
+        &idp_kp,
+        &idp_cert,
+        "https://idp.edge",
+        &sp_e,
+        "unv-sso@example.com",
+        Some("11111111-1111-1111-1111-111111111111"),
+    )?;
+    let (st, ok_h, _) = app
+        .post_form(
+            &format!("/api/identity/idp-login/{proj_e}/{en_saml}"),
+            &[
+                ("SAMLResponse", &STANDARD.encode(&xml_mob_ok)),
+                ("RelayState", &ms_rs),
+            ],
+            &[("cookie", &ms_cookie)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert!(ok_h
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|l| l.starts_with("oneuptime://sso-callback?code=")));
+
+    // Project SAML with NO valid teams -> 400 No teams added
+    let empty_teams_saml = Uuid::new_v4().to_string();
+    app.store.seed_saml_provider(SamlProviderConfig {
+        id: empty_teams_saml.clone(),
+        owner_id: Some(proj_e.clone()),
+        name: "NoTeams".into(),
+        description: "".into(),
+        is_enabled: true,
+        sign_on_url: "https://idp.edge/sso".into(),
+        sign_out_url: None,
+        issuer_url: "https://idp.edge".into(),
+        public_certificate_pem: idp_cert.clone(),
+        default_team_ids: vec![],
+        disable_sign_up_with_sso: false,
+        global_attachments: vec![],
+    });
+    let sp_nt = SamlServiceProvider::for_project_sso(
+        HttpProtocol::Https,
+        "oneuptime.example.com",
+        &proj_e,
+        &empty_teams_saml,
+    );
+    let xml_nt = sign_saml_assertion_xml(
+        &idp_kp,
+        &idp_cert,
+        "https://idp.edge",
+        &sp_nt,
+        "noteam@example.com",
+        None,
+    )?;
+    let (st, _, _) = app
+        .post_form(
+            &format!("/api/identity/idp-login/{proj_e}/{empty_teams_saml}"),
+            &[("SAMLResponse", &STANDARD.encode(&xml_nt))],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Global SAML: blocked user (403), newcomer refused when disable_sign_up_with_sso=true (403), restricted from every project (403)
+    let g_restrict_id = Uuid::new_v4().to_string();
+    app.store.seed_saml_provider(SamlProviderConfig {
+        id: g_restrict_id.clone(),
+        owner_id: None,
+        name: "GlobalRestrict".into(),
+        description: "".into(),
+        is_enabled: true,
+        sign_on_url: "https://idp.edge/sso".into(),
+        sign_out_url: None,
+        issuer_url: "https://idp.edge".into(),
+        public_certificate_pem: idp_cert.clone(),
+        default_team_ids: vec![],
+        disable_sign_up_with_sso: true,
+        global_attachments: vec![GlobalSsoAttachment {
+            project_id: Uuid::new_v4().to_string(),
+            is_enabled: false,
+            valid_team_ids: vec![],
+        }],
+    });
+    let sp_gr = SamlServiceProvider::for_global_sso(
+        HttpProtocol::Https,
+        "oneuptime.example.com",
+        &g_restrict_id,
+    );
+    for email in [
+        "blocked@example.com",
+        "brandnew-global@example.com",
+        "nopass@example.com",
+    ] {
+        let xml_g =
+            sign_saml_assertion_xml(&idp_kp, &idp_cert, "https://idp.edge", &sp_gr, email, None)?;
+        let (st, _, _) = app
+            .post_form(
+                &format!("/api/identity/global-idp-login/{g_restrict_id}"),
+                &[("SAMLResponse", &STANDARD.encode(&xml_g))],
+                &[],
+            )
+            .await?;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
+    // OIDC 404s, disabled provider, signInAgain, mobile without PKCE, callback cookie/state/code errors
+    let dis_oidc = Uuid::new_v4().to_string();
+    app.store.seed_oidc_provider(OidcProviderConfig {
+        id: dis_oidc.clone(),
+        owner_id: Some(proj_e.clone()),
+        name: "DisOidc".into(),
+        description: "".into(),
+        is_enabled: false,
+        discovery_url: "https://oidc.edge/disc".into(),
+        authorization_endpoint: "https://oidc.edge/auth".into(),
+        client_id: "c".into(),
+        client_secret: "s".into(),
+        scopes: "openid email".into(),
+        email_claim: "email".into(),
+        default_team_ids: vec![],
+        disable_sign_up_with_sso: false,
+        global_attachments: vec![],
+    });
+    let (st, _, _) = app
+        .get_req(&format!("/api/identity/oidc/{proj_e}/{dis_oidc}"), &[])
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let en_oidc = Uuid::new_v4().to_string();
+    app.store.seed_oidc_provider(OidcProviderConfig {
+        id: en_oidc.clone(),
+        owner_id: Some(proj_e.clone()),
+        name: "EnOidc".into(),
+        description: "".into(),
+        is_enabled: true,
+        discovery_url: "https://oidc.edge/disc".into(),
+        authorization_endpoint: "https://oidc.edge/auth".into(),
+        client_id: "c".into(),
+        client_secret: "s".into(),
+        scopes: "openid email".into(),
+        email_claim: "email".into(),
+        default_team_ids: vec![team_e.clone()],
+        disable_sign_up_with_sso: false,
+        global_attachments: vec![],
+    });
+    let (st, oidc_h, _) = app
+        .get_req(
+            &format!("/api/identity/oidc/{proj_e}/{en_oidc}?mobile=true&signInAgain=true"),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let oidc_cookie = cookie_header_from_set_cookies(&oidc_h);
+    let oidc_loc = Url::parse(
+        oidc_h
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or("loc")?,
+    )?;
+    let oidc_state = oidc_loc
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("st")?;
+    let (st, _, _) = app
+        .get_req(
+            &format!("/api/identity/oidc-callback/{proj_e}/{en_oidc}?code=c&state={oidc_state}"),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST); // missing cookie
+    let (st, _, _) = app
+        .get_req(
+            &format!("/api/identity/oidc-callback/{proj_e}/{en_oidc}?code=c"),
+            &[("cookie", &oidc_cookie)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST); // missing state
+    let (st, _, _) = app
+        .get_req(
+            &format!("/api/identity/oidc-callback/{proj_e}/{en_oidc}?code=c&state=wrong"),
+            &[("cookie", &oidc_cookie)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST); // mismatch state
+    let (st, _, _) = app
+        .get_req(
+            &format!("/api/identity/oidc-callback/{proj_e}/{en_oidc}?state={oidc_state}"),
+            &[("cookie", &oidc_cookie)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST); // missing code
+
+    for not_found_uri in [
+        "/api/identity/service-provider-login-oidc?projectId=x&projectOidcId=missing",
+        "/api/identity/oidc/x/missing",
+        "/api/identity/oidc-callback/x/missing",
+        "/api/identity/global-oidc/service-provider-login?globalOidcId=missing",
+        "/api/identity/global-oidc/missing",
+        "/api/identity/global-oidc-callback/missing",
+        "/api/identity/status-page-oidc/x/missing",
+        "/api/identity/status-page-oidc-callback/x/missing",
+        "/api/identity/dashboard-oidc/x/missing",
+        "/api/identity/dashboard-oidc-callback/x/missing",
+        "/api/identity/form-oidc/x/missing",
+        "/api/identity/form-oidc-callback/x/missing",
+    ] {
+        let (st, _, _) = app.get_req(not_found_uri, &[]).await?;
+        assert_eq!(
+            st,
+            StatusCode::NOT_FOUND,
+            "expected 404 for {not_found_uri}"
+        );
+    }
+
+    // 7. Private user auth error & cookie-refresh / sign-out-cookie logout paths
+    let (st, _, _) = app
+        .post_json(
+            "/api/dashboard/private-user/sign-in-methods/missing",
+            json!({}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = app
+        .post_json(
+            "/api/dashboard/private-user/login/missing",
+            json!({"email":"a@b.com","password":"x"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let sp_priv_id = Uuid::new_v4().to_string();
+    app.store.seed_private_resource(PrivateResourceConfig {
+        kind: PrivateResourceKind::StatusPage,
+        resource_id: sp_priv_id.clone(),
+        require_sign_in: true,
+        allow_password_sign_in: true,
+        public_url: "https://sp-priv.example.com".into(),
+    });
+    let p_salt = PasswordHash::generate_salt();
+    let p_hash = PasswordHash::hash("Secret1!", &p_salt, &app.secret)?;
+    app.store
+        .upsert_private_user(PrivateUserRecord {
+            id: Uuid::new_v4().to_string(),
+            kind: PrivateResourceKind::StatusPage,
+            resource_id: sp_priv_id.clone(),
+            email: "pv@example.com".into(),
+            password_hash: p_hash,
+            password_salt: Some(p_salt),
+            reset_password_token: None,
+            magic_link_token: None,
+        })
+        .await?;
+    // Unknown user & wrong password
+    let (st, _, _) = app
+        .post_json(
+            "/status-page/login",
+            json!({"statusPageId": sp_priv_id, "email":"none@example.com","password":"x"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json(
+            "/status-page/login",
+            json!({"statusPageId": sp_priv_id, "email":"pv@example.com","password":"wrong"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Valid login -> refresh via cookie -> logout via sign-out cookie
+    let (st, pv_h, _) = app
+        .post_json(
+            "/status-page/login",
+            json!({"statusPageId": sp_priv_id, "email":"pv@example.com","password":"Secret1!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let pv_cookies = cookie_header_from_set_cookies(&pv_h);
+    let (st, _, _) = app
+        .post_json(
+            &format!("/status-page/refresh-token/{sp_priv_id}"),
+            json!({}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, _) = app
+        .post_json(
+            &format!("/status-page/refresh-token/{sp_priv_id}"),
+            json!({"refreshToken":"expired"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, _) = app
+        .post_json(
+            &format!("/status-page/refresh-token/{sp_priv_id}"),
+            json!({}),
+            &[("cookie", &pv_cookies)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .post_json(
+            &format!("/status-page/logout/{sp_priv_id}"),
+            json!({}),
+            &[("cookie", &pv_cookies)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    // Private forgot/reset/magic-link/exchange errors
+    let (st, _, _) = app
+        .post_json(
+            "/status-page/forgot-password",
+            json!({"statusPageId": sp_priv_id, "email":"none@example.com"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .post_json(
+            "/status-page/reset-password",
+            json!({"token":"bad","password":"New1!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json(
+            "/status-page/send-magic-link",
+            json!({"statusPageId": sp_priv_id, "email":"none@example.com"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .post_json(
+            &format!("/status-page/login-with-magic-link/{sp_priv_id}"),
+            json!({"token":"bad"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json(
+            &format!("/status-page/exchange-login-code/{sp_priv_id}"),
+            json!({"loginCode":"bad"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 8. App with NO saml_signing_key returns 404 on /saml-signing-certificate and 503 on SLO
+    let mut no_key_cfg = AuthConfig::new("oneuptime.example.com", HttpProtocol::Https, &app.secret);
+    no_key_cfg.saml_signing_key = None;
+    let no_key_state = Arc::new(IdentityAppState::new(
+        no_key_cfg,
+        app.store.clone(),
+        app.challenges.clone(),
+        app.fetcher.clone(),
+    )?);
+    let no_key_router = build_identity_router(no_key_state);
+    let resp = no_key_router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/identity/saml-signing-certificate")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let resp2 = no_key_router
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/identity/idp-logout/{proj_e}/{en_saml}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(resp2.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    Ok(())
+}
