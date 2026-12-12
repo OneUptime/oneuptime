@@ -2044,7 +2044,7 @@ async fn sentry_envelope(
 
     write_sentry_rows(&state, &exc_rows, &span_rows, &log_rows).await?;
 
-    Ok((StatusCode::OK, Json(json!({ "id": event_id }))).into_response())
+    Ok(sentry_answer(event_id))
 }
 
 async fn sentry_store(
@@ -2069,11 +2069,11 @@ async fn sentry_store(
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let ev: Value = serde_json::from_slice(&decoded)
         .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid Sentry store JSON."))?;
-    let event_id = ev
-        .get("event_id")
-        .and_then(Value::as_str)
-        .map(ToString::to_string)
-        .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+    // A body that is JSON but not an object holds no event, as in Node.
+    if !ev.is_object() {
+        return Ok(sentry_answer(None));
+    }
+    let event_id = sentry_event_id_or_new(&ev);
 
     let mut exc_rows = Vec::new();
     let mut span_rows = Vec::new();
@@ -2088,10 +2088,39 @@ async fn sentry_store(
 
     write_sentry_rows(&state, &exc_rows, &span_rows, &log_rows).await?;
 
-    Ok((StatusCode::OK, Json(json!({ "id": event_id }))).into_response())
+    Ok(sentry_answer(Some(event_id)))
 }
 
-type SentryEnvelopeParsed = (String, Vec<Value>, Vec<Value>, Vec<Value>);
+/// Node's answer to a Sentry request taken: the event's id, or nothing
+/// when the request held no event.
+fn sentry_answer(event_id: Option<String>) -> Response {
+    let body = event_id.map_or_else(|| json!({}), |id| json!({ "id": id }));
+    (StatusCode::OK, Json(body)).into_response()
+}
+
+/// An event id as Node's `OtlpJson.hexId(value, 32)` reads one: text of at
+/// most 32 hex digits once its hyphens are taken out, lower-cased and
+/// padded to 32. All zeros, and anything else, is no id.
+fn sentry_event_id(value: Option<&Value>) -> Option<String> {
+    let text: String = value?
+        .as_str()?
+        .trim()
+        .chars()
+        .filter(|&c| c != '-')
+        .collect();
+    let usable =
+        !text.is_empty() && text.len() <= 32 && text.bytes().all(|b| b.is_ascii_hexdigit());
+    let padded = usable.then(|| format!("{:0>32}", text.to_ascii_lowercase()))?;
+    padded.bytes().any(|b| b != b'0').then_some(padded)
+}
+
+/// The id of an event as Node's `translateEvent` gives one: its own, else
+/// a new one.
+fn sentry_event_id_or_new(event: &Value) -> String {
+    sentry_event_id(event.get("event_id")).unwrap_or_else(|| Uuid::new_v4().simple().to_string())
+}
+
+type SentryEnvelopeParsed = (Option<String>, Vec<Value>, Vec<Value>, Vec<Value>);
 
 fn parse_sentry_envelope(project_id: &str, bytes: &[u8]) -> Result<SentryEnvelopeParsed, String> {
     let first_nl = bytes
@@ -2100,11 +2129,8 @@ fn parse_sentry_envelope(project_id: &str, bytes: &[u8]) -> Result<SentryEnvelop
         .unwrap_or(bytes.len());
     let env_hdr: Value = serde_json::from_slice(&bytes[..first_nl])
         .map_err(|_| "Malformed Sentry envelope header JSON.".to_string())?;
-    let event_id = env_hdr
-        .get("event_id")
-        .and_then(Value::as_str)
-        .map(ToString::to_string)
-        .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+    // The envelope's id; else the first event's, as Node answers.
+    let mut event_id = sentry_event_id(env_hdr.get("event_id"));
 
     let mut exc_rows = Vec::new();
     let mut span_rows = Vec::new();
@@ -2147,20 +2173,28 @@ fn parse_sentry_envelope(project_id: &str, bytes: &[u8]) -> Result<SentryEnvelop
             slice
         };
 
-        if let Ok(item_json) = serde_json::from_slice::<Value>(payload_slice) {
-            match item_type {
-                "event" => route_sentry_event(
+        // An item whose payload is not a JSON object is malformed, and
+        // passed over, as in Node.
+        let Ok(item_json @ Value::Object(_)) = serde_json::from_slice::<Value>(payload_slice)
+        else {
+            continue;
+        };
+        match item_type {
+            "event" => {
+                event_id.get_or_insert_with(|| sentry_event_id_or_new(&item_json));
+                route_sentry_event(
                     project_id,
                     &item_json,
                     &mut exc_rows,
                     &mut span_rows,
                     &mut log_rows,
-                ),
-                "transaction" => {
-                    span_rows.push(sentry_transaction_to_span(project_id, &item_json));
-                }
-                _ => {}
+                );
             }
+            "transaction" => {
+                event_id.get_or_insert_with(|| sentry_event_id_or_new(&item_json));
+                span_rows.push(sentry_transaction_to_span(project_id, &item_json));
+            }
+            _ => {}
         }
     }
 

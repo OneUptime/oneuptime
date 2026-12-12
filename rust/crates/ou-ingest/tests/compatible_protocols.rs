@@ -532,7 +532,7 @@ async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> Test
     let msg_item =
         r#"{"message":{"formatted":"user clicked pay"},"level":"warning","platform":"javascript"}"#;
     let envelope = format!(
-        "{{\"event_id\":\"ev-123\"}}\n{{\"type\":\"event\",\"length\":{}}}\n{}\n{{\"type\":\"transaction\"}}\n{}\n{{\"type\":\"event\"}}\n{}\n",
+        "{{\"event_id\":\"9EC79C33-EC99-42AB-8353-589FCB2E04DC\"}}\n{{\"type\":\"event\",\"length\":{}}}\n{}\n{{\"type\":\"transaction\"}}\n{}\n{{\"type\":\"event\"}}\n{}\n",
         exc_item.len(),
         exc_item,
         tx_item,
@@ -549,7 +549,11 @@ async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> Test
         .body(Body::from(envelope))?;
     let (st, _, b) = send(&app, req).await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(serde_json::from_slice::<Value>(&b)?["id"], "ev-123");
+    // The id as Node's hexId reads it: hyphens out, lower case.
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b)?["id"],
+        "9ec79c33ec9942ab8353589fcb2e04dc"
+    );
 
     assert_eq!(buffer.rows_for_table("ExceptionItemV3").len(), 1);
     assert_eq!(buffer.rows_for_table("SpanItemV3").len(), 1);
@@ -560,11 +564,14 @@ async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> Test
         .method(Method::POST)
         .uri("/sentry/api/42/store?sentry_key=sentry-pub-key")
         .body(Body::from(
-            r#"{"event_id":"store-1","type":"transaction","transaction":"POST /pay","contexts":{"trace":{"trace_id":"1","span_id":"2"}}}"#,
+            r#"{"event_id":"fc6d8c0c43fc4630ad850ee518f1b9d0","type":"transaction","transaction":"POST /pay","contexts":{"trace":{"trace_id":"1","span_id":"2"}}}"#,
         ))?;
     let (st, _, b) = send(&app, req).await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(serde_json::from_slice::<Value>(&b)?["id"], "store-1");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b)?["id"],
+        "fc6d8c0c43fc4630ad850ee518f1b9d0"
+    );
     assert_eq!(buffer.rows_for_table("SpanItemV3").len(), 2);
 
     // 3. Bad envelope / bad store JSON / shedding
@@ -896,10 +903,8 @@ async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
     )
     .await?;
     assert_eq!(st_s, StatusCode::OK);
-    assert!(!serde_json::from_slice::<Value>(&b_s)?["id"]
-        .as_str()
-        .unwrap_or("")
-        .is_empty());
+    // No event id and no event (an attachment only): Node answers {}.
+    assert_eq!(serde_json::from_slice::<Value>(&b_s)?, json!({}));
 
     assert_eq!(
         send(
@@ -1771,5 +1776,125 @@ async fn datadog_sketches_that_are_not_json_store_nothing() -> TestResult {
         );
     }
     assert!(buffer.rows_for_table("MetricItemV3").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn sentry_items_that_are_not_json_objects_are_passed_over() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server(
+        "k1",
+        "proj-1",
+        "8c5d1b2e-4f6a-4b7c-9d8e-1f2a3b4c5d6e",
+    ));
+    let app = compatible::router(state);
+
+    // A Sentry item whose payload is not a JSON object is passed over, as
+    // Node counts it malformed and goes on; the envelope is answered.
+    let envelope = "{\"event_id\":\"ev-1\"}\n{\"type\":\"event\"}\nnot json\n{\"type\":\"event\",\"length\":3}\n[1]\n";
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/sentry/api/1/envelope")
+        .header(
+            "x-sentry-auth",
+            "client=x, sentry_key=8c5d1b2e4f6a4b7c9d8e1f2a3b4c5d6e",
+        )
+        .body(Body::from(envelope))?;
+    let (status, _, answer) = send(&app, req).await?;
+    assert_eq!(status, StatusCode::OK);
+    // "ev-1" is no event id (not hex), and no event was read: Node answers {}.
+    assert_eq!(serde_json::from_slice::<Value>(&answer)?, json!({}));
+    for table in ["ExceptionItemV3", "SpanItemV3", "LogItemV3"] {
+        assert!(buffer.rows_for_table(table).is_empty(), "{table}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sentry_answers_with_the_event_id_node_gives() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "sentry-key"));
+    let app = compatible::router(state);
+    let post = |path: &str, body: String| {
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/sentry/api/1/{path}?sentry_key=sentry-key"))
+            .body(Body::from(body))
+    };
+    let id_of = |bytes: &[u8]| -> Result<Value, serde_json::Error> {
+        serde_json::from_slice::<Value>(bytes).map(|v| v["id"].clone())
+    };
+    let is_new_id = |id: &Value| {
+        id.as_str().is_some_and(|id| {
+            id.len() == 32
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+                && id.bytes().any(|b| b != b'0')
+        })
+    };
+
+    // Node's OtlpJson.hexId: up to 32 hex digits, hyphens out, lower case,
+    // padded; all zeros or anything else is no id. With no envelope id the
+    // first event's own id answers, else a new one.
+    let cases = [
+        (
+            "{}",
+            r#"{"event_id":"ABC","message":"m"}"#,
+            Some("00000000000000000000000000000abc"),
+        ),
+        (
+            r#"{"event_id":"111111111111111111111111111111111"}"#,
+            r#"{"event_id":"22222222-2222-2222-2222-222222222222","message":"m"}"#,
+            Some("22222222222222222222222222222222"),
+        ),
+        (
+            r#"{"event_id":"00000000-0000-0000-0000-000000000000"}"#,
+            r#"{"message":"m"}"#,
+            None,
+        ),
+        (
+            r#"{"event_id":42}"#,
+            r#"{"event_id":"xyz","message":"m"}"#,
+            None,
+        ),
+    ];
+    for (header, event, expected) in cases {
+        let (status, _, bytes) = send(
+            &app,
+            post(
+                "envelope",
+                format!("{header}\n{{\"type\":\"event\"}}\n{event}\n"),
+            )?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        let id = id_of(&bytes)?;
+        match expected {
+            Some(expected) => assert_eq!(id, expected, "{header} {event}"),
+            None => assert!(is_new_id(&id), "{header} {event}: {id}"),
+        }
+    }
+    // A transaction's id answers too.
+    let (_, _, bytes) = send(
+        &app,
+        post(
+            "envelope",
+            "{}\n{\"type\":\"transaction\"}\n{\"event_id\":\"FF\",\"transaction\":\"t\"}\n"
+                .to_string(),
+        )?,
+    )
+    .await?;
+    assert_eq!(id_of(&bytes)?, "000000000000000000000000000000ff");
+
+    // The store endpoint: an object's id or a new one; JSON that is not an
+    // object holds no event, and is answered {}.
+    let (_, _, bytes) = send(&app, post("store", r#"{"message":"m"}"#.to_string())?).await?;
+    assert!(is_new_id(&id_of(&bytes)?));
+    let logs_before = buffer.rows_for_table("LogItemV3").len();
+    let (status, _, bytes) = send(&app, post("store", "[1]".to_string())?).await?;
+    assert_eq!(
+        (status, serde_json::from_slice::<Value>(&bytes)?),
+        (StatusCode::OK, json!({}))
+    );
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), logs_before);
     Ok(())
 }
