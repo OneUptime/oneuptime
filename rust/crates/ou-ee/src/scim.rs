@@ -871,25 +871,77 @@ async fn scim_oauth_token_handler(
     if let Err(refusal) = scim_license_gate(&state, Utc::now()).await {
         return refusal;
     }
-    let mut resp_headers = HeaderMap::new();
-    resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp_headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-
-    // Parse application/x-www-form-urlencoded body
     let params: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
         .into_owned()
         .collect();
-    if params.get("grant_type").map(String::as_str) != Some("client_credentials") {
-        return (
-            StatusCode::BAD_REQUEST,
-            resp_headers,
-            Json(serde_json::json!({ "error": "unsupported_grant_type" })),
-        )
-            .into_response();
-    }
+    token_response(grant_scim_access_token(&state, &headers, &params))
+}
 
-    // RFC 6749 §4.4: HTTP Basic OR form body `client_id`+`client_secret`, NEVER both!
-    let basic_creds = headers
+/// Why a token request is refused (RFC 6749 §5.2), as Node's `TokenRequestError`.
+#[derive(Debug)]
+struct TokenRefusal {
+    error: &'static str,
+    description: &'static str,
+}
+
+/// One description for every client that is not one: it tells a guesser nothing.
+const INVALID_CLIENT: TokenRefusal = TokenRefusal {
+    error: "invalid_client",
+    description: "The client ID is not a SCIM connection's, or the client secret is not one of its secrets, or that secret has expired.",
+};
+
+/// Issues an access token to the client a token request authenticates, or says
+/// why not and whether the client used HTTP Basic (`SCIMOAuthToken.ts`).
+fn grant_scim_access_token(
+    state: &ScimApiState,
+    headers: &HeaderMap,
+    params: &HashMap<String, String>,
+) -> Result<String, (TokenRefusal, bool)> {
+    let refused = |error, description| Err((TokenRefusal { error, description }, false));
+    match params.get("grant_type").map(String::as_str) {
+        None | Some("") => {
+            return refused(
+                "invalid_request",
+                "grant_type is required: client_credentials.",
+            )
+        }
+        Some("client_credentials") => {}
+        Some(_) => {
+            return refused(
+                "unsupported_grant_type",
+                "SCIM connections take the client_credentials grant only.",
+            )
+        }
+    }
+    let (client_id, client_secret, via_basic) =
+        token_client_credentials(headers, params).map_err(|refusal| (refusal, false))?;
+    let projects = state.project_connections.read();
+    let status_pages = state.status_page_connections.read();
+    let connection = projects
+        .values()
+        .chain(status_pages.values())
+        .find(|c| c.oauth_client_id.as_deref() == Some(client_id.as_str()));
+    let Some((scim_id, fingerprint)) =
+        connection.and_then(|c| Some((c.id, c.verify_oauth_client_secret(&client_secret)?)))
+    else {
+        return Err((INVALID_CLIENT, via_basic));
+    };
+    Ok(issue_scim_oauth_access_token(
+        &state.oauth_signing_key,
+        scim_id,
+        &fingerprint,
+        Utc::now().timestamp(),
+    ))
+}
+
+/// The client's credentials, and whether they came by HTTP Basic: RFC 6749
+/// §2.3.1 takes them by HTTP Basic or as `client_id` and `client_secret` in the
+/// body, never both.
+fn token_client_credentials(
+    headers: &HeaderMap,
+    params: &HashMap<String, String>,
+) -> Result<(String, String, bool), TokenRefusal> {
+    let basic = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Basic "))
@@ -899,67 +951,66 @@ async fn scim_oauth_token_handler(
             s.split_once(':')
                 .map(|(a, b)| (a.to_string(), b.to_string()))
         });
-
     let form_has_creds = params.contains_key("client_id") || params.contains_key("client_secret");
-    if basic_creds.is_some() && form_has_creds {
-        return (
-            StatusCode::BAD_REQUEST,
-            resp_headers,
-            Json(serde_json::json!({ "error": "invalid_request" })),
-        )
-            .into_response();
+    if basic.is_some() && form_has_creds {
+        return Err(TokenRefusal {
+            error: "invalid_request",
+            description: "Authenticate the client with HTTP Basic or with client_id and client_secret in the body, not both.",
+        });
     }
+    if let Some((client_id, client_secret)) = basic {
+        return Ok((client_id, client_secret, true));
+    }
+    match (params.get("client_id"), params.get("client_secret")) {
+        (Some(client_id), Some(client_secret)) => Ok((client_id.clone(), client_secret.clone(), false)),
+        _ => Err(TokenRefusal {
+            error: "invalid_client",
+            description: "Authenticate the client: HTTP Basic with the client ID and secret, or client_id and client_secret in the body.",
+        }),
+    }
+}
 
-    let creds = basic_creds.or_else(|| {
-        let id = params.get("client_id")?.clone();
-        let sec = params.get("client_secret")?.clone();
-        Some((id, sec))
-    });
-    let Some((client_id, client_secret)) = creds else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            resp_headers,
-            Json(serde_json::json!({ "error": "invalid_client" })),
-        )
-            .into_response();
+/// A token response (RFC 6749 §5.1, §5.2), never cached: the token, or the
+/// refusal's error and why, `invalid_client` as a `401` that names the Basic
+/// scheme to a client that authenticated with it.
+fn token_response(result: Result<String, (TokenRefusal, bool)>) -> Response {
+    let (status, body, basic_challenge) = match result {
+        Ok(token) => (
+            StatusCode::OK,
+            serde_json::json!({
+                "access_token": token,
+                "token_type": "Bearer",
+                "expires_in": SCIM_OAUTH_TOKEN_TTL_SECS
+            }),
+            false,
+        ),
+        Err((refusal, via_basic)) => {
+            let status = if refusal.error == INVALID_CLIENT.error {
+                StatusCode::UNAUTHORIZED
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (
+                status,
+                serde_json::json!({
+                    "error": refusal.error,
+                    "error_description": refusal.description
+                }),
+                via_basic && status == StatusCode::UNAUTHORIZED,
+            )
+        }
     };
-
-    let matched = {
-        let proj = state.project_connections.read();
-        let sp = state.status_page_connections.read();
-        proj.values()
-            .chain(sp.values())
-            .find(|c| c.oauth_client_id.as_deref() == Some(client_id.as_str()))
-            .and_then(|c| {
-                c.verify_oauth_client_secret(&client_secret)
-                    .map(|fp| (c.id, fp))
-            })
-    };
-
-    let Some((scim_id, fp)) = matched else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            resp_headers,
-            Json(serde_json::json!({ "error": "invalid_client" })),
-        )
-            .into_response();
-    };
-    let token = issue_scim_oauth_access_token(
-        &state.oauth_signing_key,
-        scim_id,
-        &fp,
-        Utc::now().timestamp(),
-    );
-    (
-        StatusCode::OK,
-        resp_headers,
-        Json(serde_json::json!({
-            "access_token": token,
-            "token_type": "Bearer",
-            "expires_in": SCIM_OAUTH_TOKEN_TTL_SECS
-        })),
-    )
-        .into_response()
+    let mut response = (status, Json(body)).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    if basic_challenge {
+        headers.insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("Basic realm=\"OneUptime SCIM\""),
+        );
+    }
+    response
 }
 
 async fn project_scim_spc(

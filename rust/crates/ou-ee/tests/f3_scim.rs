@@ -735,6 +735,77 @@ async fn group_member_removals_take_the_member_out() -> TestResult {
     Ok(())
 }
 
+const INVALID_CLIENT: &str = "The client ID is not a SCIM connection's, or the client secret is not one of its secrets, or that secret has expired.";
+
+/// Node (`SCIMOAuthToken.ts`) answers every refusal as RFC 6749 §5.2 asks: an
+/// `error` code with an `error_description`, never cached, and a 401 to a
+/// client that used HTTP Basic says which scheme to use.
+#[tokio::test]
+async fn token_refusals_say_what_node_says() -> TestResult {
+    let conn = connection("project-a", "bearer-a", "client-a", "secret-a");
+    let identity = build_scim_identity_router(state_with(trial_license(), vec![conn], vec![]));
+    let refusal = |error: &str, description: &str| json!({ "error": error, "error_description": description });
+    for (authorization, form, status, body, challenged) in [
+        (None, "", StatusCode::BAD_REQUEST, refusal("invalid_request", "grant_type is required: client_credentials."), false),
+        (
+            None,
+            "grant_type=password&client_id=client-a&client_secret=secret-a",
+            StatusCode::BAD_REQUEST,
+            refusal("unsupported_grant_type", "SCIM connections take the client_credentials grant only."),
+            false,
+        ),
+        (
+            Some(basic("client-a", "secret-a")),
+            "grant_type=client_credentials&client_secret=secret-a",
+            StatusCode::BAD_REQUEST,
+            refusal(
+                "invalid_request",
+                "Authenticate the client with HTTP Basic or with client_id and client_secret in the body, not both.",
+            ),
+            false,
+        ),
+        (
+            None,
+            "grant_type=client_credentials&client_id=client-a",
+            StatusCode::UNAUTHORIZED,
+            refusal(
+                "invalid_client",
+                "Authenticate the client: HTTP Basic with the client ID and secret, or client_id and client_secret in the body.",
+            ),
+            false,
+        ),
+        (
+            None,
+            "grant_type=client_credentials&client_id=client-a&client_secret=wrong",
+            StatusCode::UNAUTHORIZED,
+            refusal("invalid_client", INVALID_CLIENT),
+            false,
+        ),
+        (
+            Some(basic("client-z", "secret-a")),
+            "grant_type=client_credentials",
+            StatusCode::UNAUTHORIZED,
+            refusal("invalid_client", INVALID_CLIENT),
+            true,
+        ),
+    ] {
+        let (got_status, headers, got_body) =
+            send(&identity, token_request(authorization.as_deref(), form)?).await?;
+        assert_eq!((got_status, &got_body), (status, &body), "{form}");
+        assert_eq!(
+            headers.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(headers.get(header::PRAGMA).and_then(|v| v.to_str().ok()), Some("no-cache"));
+        assert_eq!(
+            headers.get(header::WWW_AUTHENTICATE).and_then(|v| v.to_str().ok()),
+            challenged.then_some("Basic realm=\"OneUptime SCIM\""),
+            "{form}"
+        );
+    }
+    Ok(())
+}
+
 /// `ou_scim.<payload>.<signature>`: the payload's base64url JSON, signed with
 /// HMAC-SHA256 under the state's key, names the connection, the secret it was
 /// issued with and when it expires; only such a token, unexpired, for this
@@ -745,7 +816,9 @@ fn access_tokens_are_signed_bound_and_expire() -> TestResult {
     use hmac::{Hmac, Mac};
 
     let mut conn = connection("project-a", "bearer-a", "client-a", "secret-a");
-    let fingerprint = conn.verify_oauth_client_secret("secret-a").ok_or("secret")?;
+    let fingerprint = conn
+        .verify_oauth_client_secret("secret-a")
+        .ok_or("secret")?;
     let now = Utc::now().timestamp();
     let token = issue_scim_oauth_access_token(SIGNING_KEY, conn.id, &fingerprint, now);
     let (payload, signature) = token
@@ -753,22 +826,39 @@ fn access_tokens_are_signed_bound_and_expire() -> TestResult {
         .and_then(|rest| rest.split_once('.'))
         .ok_or("token shape")?;
     let claims: Value = serde_json::from_slice(&BASE64_URL.decode(payload)?)?;
-    assert_eq!(claims, json!({ "sub": conn.id.to_string(), "fp": fingerprint, "exp": now + 3600 }));
+    assert_eq!(
+        claims,
+        json!({ "sub": conn.id.to_string(), "fp": fingerprint, "exp": now + 3600 })
+    );
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(SIGNING_KEY)?;
     mac.update(payload.as_bytes());
-    assert_eq!(BASE64_URL.decode(signature)?, mac.finalize().into_bytes().to_vec());
-    assert!(verify_scim_oauth_access_token(SIGNING_KEY, &token, &conn, now));
+    assert_eq!(
+        BASE64_URL.decode(signature)?,
+        mac.finalize().into_bytes().to_vec()
+    );
+    assert!(verify_scim_oauth_access_token(
+        SIGNING_KEY,
+        &token,
+        &conn,
+        now
+    ));
 
     let sign = |claims: &Value| -> Result<String, Box<dyn std::error::Error>> {
         let payload = BASE64_URL.encode(claims.to_string());
         let mut mac = Hmac::<sha2::Sha256>::new_from_slice(SIGNING_KEY)?;
         mac.update(payload.as_bytes());
-        Ok(format!("ou_scim.{payload}.{}", BASE64_URL.encode(mac.finalize().into_bytes())))
+        Ok(format!(
+            "ou_scim.{payload}.{}",
+            BASE64_URL.encode(mac.finalize().into_bytes())
+        ))
     };
     let signed_garbage = |payload: &str| -> Result<String, Box<dyn std::error::Error>> {
         let mut mac = Hmac::<sha2::Sha256>::new_from_slice(SIGNING_KEY)?;
         mac.update(payload.as_bytes());
-        Ok(format!("ou_scim.{payload}.{}", BASE64_URL.encode(mac.finalize().into_bytes())))
+        Ok(format!(
+            "ou_scim.{payload}.{}",
+            BASE64_URL.encode(mac.finalize().into_bytes())
+        ))
     };
     for refused in [
         token.replacen("ou_scim.", "ou_scam.", 1),
@@ -784,14 +874,27 @@ fn access_tokens_are_signed_bound_and_expire() -> TestResult {
         sign(&json!({ "sub": conn.id.to_string(), "exp": now + 60 }))?,
         sign(&json!({ "sub": conn.id.to_string(), "fp": fingerprint, "exp": "later" }))?,
     ] {
-        assert!(!verify_scim_oauth_access_token(SIGNING_KEY, &refused, &conn, now), "{refused}");
+        assert!(
+            !verify_scim_oauth_access_token(SIGNING_KEY, &refused, &conn, now),
+            "{refused}"
+        );
     }
 
     // A rotation keeps the secret the token was issued with as the previous
     // one; deleting that ends the token.
     conn.rotate_oauth_secret("secret-b");
-    assert!(verify_scim_oauth_access_token(SIGNING_KEY, &token, &conn, now));
+    assert!(verify_scim_oauth_access_token(
+        SIGNING_KEY,
+        &token,
+        &conn,
+        now
+    ));
     conn.clear_previous_oauth_secret();
-    assert!(!verify_scim_oauth_access_token(SIGNING_KEY, &token, &conn, now));
+    assert!(!verify_scim_oauth_access_token(
+        SIGNING_KEY,
+        &token,
+        &conn,
+        now
+    ));
     Ok(())
 }
