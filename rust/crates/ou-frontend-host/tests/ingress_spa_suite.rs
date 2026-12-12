@@ -360,3 +360,17 @@ async fn a_file_sent_as_it_is_is_gzipped_and_varied_as_nginx_does() -> TestResul
     assert_eq!(body_text(small).await?, "console.log(1);");
     Ok(())
 }
+
+/// The Content-Type Express gives a file (`res.type` and `send`, with mime@1): a charset only for
+/// text/*, application/javascript and application/json, so none for XML or a web manifest.
+#[test]
+fn xml_and_web_manifests_carry_no_charset() {
+    use ou_frontend_host::ingress::content_type_for_path;
+    use std::path::Path;
+
+    assert_eq!(content_type_for_path(Path::new("sitemap.xml")), "application/xml");
+    assert_eq!(
+        content_type_for_path(Path::new("site.webmanifest")),
+        "application/manifest+json"
+    );
+}

@@ -1522,7 +1522,8 @@ pub fn resolve_compressible_file(root: &Path, request_path: &str) -> Option<Path
     Some(joined)
 }
 
-/// Infers MIME `Content-Type` from a file extension.
+/// Infers MIME `Content-Type` from a file extension, as Express gives a file one (`res.type` and
+/// `send`, with mime@1): a charset only for text/*, application/javascript and application/json.
 pub fn content_type_for_path(path: &Path) -> &'static str {
     match path
         .extension()
@@ -1537,8 +1538,8 @@ pub fn content_type_for_path(path: &Path) -> &'static str {
         Some("wasm") => "application/wasm",
         Some("html" | "htm") => "text/html; charset=utf-8",
         Some("txt") => "text/plain; charset=utf-8",
-        Some("xml") => "application/xml; charset=utf-8",
-        Some("webmanifest") => "application/manifest+json; charset=utf-8",
+        Some("xml") => "application/xml",
+        Some("webmanifest") => "application/manifest+json",
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("gif") => "image/gif",
