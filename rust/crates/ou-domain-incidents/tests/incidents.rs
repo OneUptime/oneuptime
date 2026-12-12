@@ -57,6 +57,7 @@ const MON_1: &str = "81111111-1111-4111-8111-111111111111";
 const MON_2: &str = "82222222-2222-4222-8222-222222222222";
 const SP_1: &str = "71111111-1111-4111-8111-111111111111";
 const SP_2: &str = "72222222-2222-4222-8222-222222222222";
+const SP_3: &str = "73333333-3333-4333-8333-333333333333";
 
 const OWNER_PERMS: &[&str] = &["ProjectOwner", "ProjectAdmin"];
 
@@ -3007,5 +3008,122 @@ async fn subscriber_audience_reads_ids_as_node_does() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["totalSubscribers"], 6);
+    Ok(())
+}
+
+/// `IncidentAPI.parseSubscriberAudienceRequest`: an incident, or a draft's monitors and
+/// status pages, never both and never neither; lists of at most 100 IDs. An incident reaches
+/// its own status pages and its monitors' (a Retry of its 'created' notification leaves out
+/// the pages told on creation, only for a real `true`); a page with notifications off is
+/// listed but tells nobody.
+#[tokio::test]
+async fn subscriber_audience_counts_who_the_pages_tell() -> TestResult {
+    let w = World::new().await?;
+    w.store
+        .upsert_status_page(status_page(SP_1, PROJ, (3, 2, 1)))
+        .await?;
+    let mut quiet = status_page(SP_3, PROJ, (4, 0, 0));
+    quiet.enable_notifications = false;
+    w.store.upsert_status_page(quiet).await?;
+    w.store
+        .upsert_monitor(monitor(MON_1, PROJ, &[SP_3]))
+        .await?;
+    let mut inc = incident(INC_1);
+    inc.status_page_ids = vec![SP_1.to_string()];
+    inc.monitor_ids = vec![MON_1.to_string(), MON_2.to_string()];
+    inc.status_pages_notified_on_creation = vec![SP_1.to_string()];
+    w.store.upsert_incident(inc).await?;
+    let owner = w.owner()?;
+    let uri = "/incident/subscriber-audience";
+
+    let answer = w
+        .post(
+            uri,
+            &owner,
+            json!({ "incidentId": INC_1, "statusPageIds": [] }),
+        )
+        .await?;
+    assert_refused(
+        &answer,
+        StatusCode::BAD_REQUEST,
+        "Send either incidentId, or monitorIds and statusPageIds - not both.",
+    );
+    for body in [
+        json!({}),
+        json!({ "incidentId": null, "monitorIds": null, "statusPageIds": null }),
+    ] {
+        assert_refused(
+            &w.post(uri, &owner, body).await?,
+            StatusCode::BAD_REQUEST,
+            "Send incidentId, or monitorIds and statusPageIds.",
+        );
+    }
+    let too_many: Vec<String> = (0..101)
+        .map(|i| format!("81111111-1111-4111-8111-{i:012}"))
+        .collect();
+    for (body, message) in [
+        (
+            json!({ "monitorIds": "all" }),
+            "monitorIds must be a list of IDs.",
+        ),
+        (
+            json!({ "monitorIds": too_many }),
+            "monitorIds can list at most 100 IDs.",
+        ),
+        (
+            json!({ "statusPageIds": [5] }),
+            "statusPageIds must be a valid ID.",
+        ),
+    ] {
+        assert_refused(
+            &w.post(uri, &owner, body).await?,
+            StatusCode::BAD_REQUEST,
+            message,
+        );
+    }
+    let answer = w
+        .post(
+            uri,
+            &owner,
+            json!({ "incidentId": "d9999999-9999-4999-8999-999999999999" }),
+        )
+        .await?;
+    assert_refused(&answer, StatusCode::NOT_FOUND, "Incident not found");
+
+    let page = |id: &str, on: bool, count: usize| json!({ "statusPageId": id, "name": "Acme Status", "enableNotifications": on, "subscriberCount": count });
+    let mut told = Vec::new();
+    for exclude in [json!(false), json!("yes"), json!(true)] {
+        let (status, mut body) = w
+            .post(
+                uri,
+                &owner,
+                json!({ "incidentId": INC_1, "excludeStatusPagesNotifiedOnCreation": exclude }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        if let Some(pages) = body["statusPages"].as_array_mut() {
+            pages.sort_by(|a, b| a["statusPageId"].as_str().cmp(&b["statusPageId"].as_str()));
+        }
+        told.push(body);
+    }
+    let everyone = json!({ "totalSubscribers": 6, "emailSubscribers": 3, "smsSubscribers": 2, "webhookSubscribers": 1, "statusPages": [page(SP_1, true, 6), page(SP_3, false, 4)] });
+    assert_eq!(
+        told,
+        vec![
+            everyone.clone(),
+            everyone,
+            json!({ "totalSubscribers": 0, "emailSubscribers": 0, "smsSubscribers": 0, "webhookSubscribers": 0, "statusPages": [page(SP_3, false, 4)] })
+        ]
+    );
+
+    let (status, body) = w
+        .post(
+            uri,
+            &owner,
+            json!({ "monitorIds": [MON_1], "statusPageIds": null }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["statusPages"], json!([page(SP_3, false, 4)]));
     Ok(())
 }
