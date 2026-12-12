@@ -302,6 +302,29 @@ fn a_webhook_older_than_five_minutes_is_refused() -> TestResult {
 }
 
 #[test]
+fn a_webhook_dated_ahead_of_our_clock_is_accepted_as_stripe_node_does() -> TestResult {
+    // stripe-node (`webhooks.constructEvent`, which Node's billing calls)
+    // refuses only a timestamp older than the tolerance: Stripe's clock
+    // running ahead of this server's does not lose its webhooks.
+    let body = b"{}";
+    let signed_at = 1_700_000_000;
+    let header = sign_stripe_webhook_payload(body, "whsec_abc", signed_at)?;
+    assert_eq!(
+        verify_stripe_webhook_signature(body, &header, "whsec_abc", signed_at - 3_600)?,
+        signed_at
+    );
+    // The most negative timestamp is the oldest there is, not an overflow.
+    let ancient = format!("t={},v1={}", i64::MIN, "0".repeat(64));
+    assert_eq!(
+        verify_stripe_webhook_signature(body, &ancient, "whsec_abc", signed_at),
+        Err(BillingError::InvalidWebhookSignature(
+            "webhook timestamp outside 5-minute tolerance".to_string()
+        ))
+    );
+    Ok(())
+}
+
+#[test]
 fn billing_errors_say_what_failed() {
     assert_eq!(BillingError::Disabled.to_string(), "billing is disabled");
     assert_eq!(

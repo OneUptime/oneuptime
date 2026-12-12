@@ -101,7 +101,8 @@ pub enum BillingError {
 // ============================================================================
 
 /// Verifies a Stripe `stripe-signature` header (`t=<ts>,v1=<hex>[,v1=<hex>...]`)
-/// against `raw_body` and `webhook_secret` in constant time with 5-minute replay tolerance.
+/// against `raw_body` and `webhook_secret` in constant time, refusing a timestamp
+/// more than 5 minutes old (stripe-node's `webhooks.constructEvent`).
 pub fn verify_stripe_webhook_signature(
     raw_body: &[u8],
     sig_header: &str,
@@ -137,7 +138,9 @@ pub fn verify_stripe_webhook_signature(
             "missing v1 signature in stripe-signature".to_string(),
         ));
     }
-    if (now_unix_secs - ts).abs() > STRIPE_WEBHOOK_TOLERANCE_SECS {
+    // stripe-node's rule (`timestampAge > tolerance`): only a timestamp too old
+    // is refused, so Stripe's clock running ahead of ours loses no webhook.
+    if now_unix_secs.saturating_sub(ts) > STRIPE_WEBHOOK_TOLERANCE_SECS {
         return Err(BillingError::InvalidWebhookSignature(
             "webhook timestamp outside 5-minute tolerance".to_string(),
         ));
