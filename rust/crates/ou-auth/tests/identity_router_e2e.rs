@@ -515,7 +515,14 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let reset_tok = fp["resetPasswordToken"].as_str().ok_or("reset tok")?;
+    assert_eq!(fp, json!({}));
+    // The token goes to the inbox only; the test reads it where the mail would.
+    let reset_tok = app
+        .store
+        .find_user_by_email("bob@example.com")
+        .await?
+        .and_then(|u| u.reset_password_token)
+        .ok_or("reset tok")?;
     let (st, _, _) = app
         .post_json(
             "/api/identity/reset-password",
@@ -533,7 +540,13 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let ml_tok = ml["magicLinkToken"].as_str().ok_or("magic link tok")?;
+    assert_eq!(ml, json!({}));
+    let ml_tok = app
+        .store
+        .find_user_by_email("bob@example.com")
+        .await?
+        .and_then(|u| u.magic_link_token)
+        .ok_or("magic link tok")?;
     let (st, _, ml_login) = app
         .post_json(
             "/api/identity/login-with-magic-link",
@@ -564,7 +577,13 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(su["emailVerificationRequired"], true);
-    let ver_tok = su["verificationToken"].as_str().ok_or("ver tok")?;
+    assert!(su.get("verificationToken").is_none());
+    let ver_tok = hosted_app
+        .store
+        .find_user_by_email("unverified@example.com")
+        .await?
+        .and_then(|u| u.email_verification_token)
+        .ok_or("ver tok")?;
     let (st, _, _) = hosted_app
         .post_json("/api/identity/verify-email", json!({"token": ver_tok}), &[])
         .await?;
@@ -1677,10 +1696,21 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(sp_fp, json!({}));
+    let sp_reset_tok = app
+        .store
+        .find_private_user_by_email(
+            PrivateResourceKind::StatusPage,
+            &sp_id,
+            "priv-sp@example.com",
+        )
+        .await?
+        .and_then(|u| u.reset_password_token)
+        .ok_or("sp reset tok")?;
     let (st, _, _) = app
         .post_json(
             "/status-page/reset-password",
-            json!({"resetPasswordToken": sp_fp["resetPasswordToken"], "password": "NewPrivate2!"}),
+            json!({"resetPasswordToken": sp_reset_tok, "password": "NewPrivate2!"}),
             &[],
         )
         .await?;
@@ -1693,23 +1723,40 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(sp_ml, json!({}));
+    let sp_ml_tok = app
+        .store
+        .find_private_user_by_email(
+            PrivateResourceKind::StatusPage,
+            &sp_id,
+            "priv-sp@example.com",
+        )
+        .await?
+        .and_then(|u| u.magic_link_token)
+        .ok_or("sp magic link tok")?;
     let (st, _, _) = app
         .post_json(
             &format!("/status-page/login-with-magic-link/{sp_id}"),
-            json!({"token": sp_ml["magicLinkToken"]}),
+            json!({"token": sp_ml_tok}),
             &[],
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
 
     // Dashboard & Form private auth
-    for (prefix, res_id, email) in [
+    for (prefix, res_id, email, kind) in [
         (
             "/api/dashboard/private-user",
             &dash_id,
             "priv-dash@example.com",
+            PrivateResourceKind::Dashboard,
         ),
-        ("/api/form/private-user", &form_id, "priv-form@example.com"),
+        (
+            "/api/form/private-user",
+            &form_id,
+            "priv-form@example.com",
+            PrivateResourceKind::Form,
+        ),
     ] {
         let (st, _, methods) = app
             .post_json(
@@ -1755,10 +1802,17 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             )
             .await?;
         assert_eq!(st, StatusCode::OK);
+        assert_eq!(fp, json!({}));
+        let reset_tok = app
+            .store
+            .find_private_user_by_email(kind, res_id, email)
+            .await?
+            .and_then(|u| u.reset_password_token)
+            .ok_or("private reset tok")?;
         let (st, _, _) = app
             .post_json(
                 &format!("{prefix}/reset-password/{res_id}"),
-                json!({"resetPasswordToken": fp["resetPasswordToken"], "password": "NewPrivate3!"}),
+                json!({"resetPasswordToken": reset_tok, "password": "NewPrivate3!"}),
                 &[],
             )
             .await?;

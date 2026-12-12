@@ -418,6 +418,14 @@ fn json_with_cookies(status: StatusCode, body: Value, cookies: &[BuiltCookie]) -
     attach_cookies((status, Json(body)).into_response(), cookies)
 }
 
+/// Node's `Response.sendEmptySuccessResponse`: `200` with `{}`. What a reset
+/// or sign-in link request answers for every address, the token going to the
+/// account's inbox only: in the answer, it would let anyone sign in as
+/// anyone (`Authentication.ts` `/forgot-password`, `/send-magic-link`).
+fn empty_success() -> Response {
+    (StatusCode::OK, Json(json!({}))).into_response()
+}
+
 fn redirect_with_cookies(location: &str, cookies: &[BuiltCookie]) -> Response {
     attach_cookies(Redirect::to(location).into_response(), cookies)
 }
@@ -753,7 +761,6 @@ async fn handle_signup(
 
     let salt = PasswordHash::generate_salt();
     let hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
-    let verify_token = generate_opaque_token();
     let user = state
         .store
         .upsert_user(UserRecord {
@@ -772,7 +779,7 @@ async fn handle_signup(
             totp_secret: None,
             pending_totp_secret: None,
             backup_code_hashes: Vec::new(),
-            email_verification_token: Some(verify_token.clone()),
+            email_verification_token: Some(generate_opaque_token()),
             reset_password_token: None,
             magic_link_token: None,
         })
@@ -784,7 +791,6 @@ async fn handle_signup(
             Json(json!({
                 "user": { "id": user.id, "email": user.email },
                 "emailVerificationRequired": true,
-                "verificationToken": verify_token,
             })),
         )
             .into_response());
@@ -974,21 +980,11 @@ async fn handle_forgot_password(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    let mut reset_token_for_test: Option<String> = None;
     if let Some(mut user) = state.store.find_user_by_email(email).await? {
-        let tok = generate_opaque_token();
-        user.reset_password_token = Some(tok.clone());
+        user.reset_password_token = Some(generate_opaque_token());
         let _ = state.store.upsert_user(user).await?;
-        reset_token_for_test = Some(tok);
     }
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "message": "If an account exists for that email, a password reset link has been sent.",
-            "resetPasswordToken": reset_token_for_test,
-        })),
-    )
-        .into_response())
+    Ok(empty_success())
 }
 
 async fn handle_reset_password(
@@ -1026,21 +1022,11 @@ async fn handle_send_magic_link(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    let mut tok_out = None;
     if let Some(mut user) = state.store.find_user_by_email(email).await? {
-        let tok = generate_opaque_token();
-        user.magic_link_token = Some(tok.clone());
+        user.magic_link_token = Some(generate_opaque_token());
         let _ = state.store.upsert_user(user).await?;
-        tok_out = Some(tok);
     }
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "message": "If an account exists for that email, a sign-in link has been sent.",
-            "magicLinkToken": tok_out,
-        })),
-    )
-        .into_response())
+    Ok(empty_success())
 }
 
 async fn handle_verify_email(
@@ -3922,22 +3908,15 @@ async fn private_forgot_password_common(
     data: &Value,
 ) -> Result<Response, AuthError> {
     let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    let mut tok_out = None;
     if let Some(mut user) = state
         .store
         .find_private_user_by_email(kind, resource_id, email)
         .await?
     {
-        let tok = generate_opaque_token();
-        user.reset_password_token = Some(tok.clone());
+        user.reset_password_token = Some(generate_opaque_token());
         let _ = state.store.upsert_private_user(user).await?;
-        tok_out = Some(tok);
     }
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "resetPasswordToken": tok_out })),
-    )
-        .into_response())
+    Ok(empty_success())
 }
 
 async fn private_reset_password_common(
@@ -4074,18 +4053,15 @@ async fn handle_sp_send_magic_link(
     let sp_id =
         CredentialGuard::assert_present(field_str(data, "statusPageId"), "Status Page ID", None)?;
     let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    let mut tok_out = None;
     if let Some(mut user) = state
         .store
         .find_private_user_by_email(PrivateResourceKind::StatusPage, sp_id, email)
         .await?
     {
-        let tok = generate_opaque_token();
-        user.magic_link_token = Some(tok.clone());
+        user.magic_link_token = Some(generate_opaque_token());
         let _ = state.store.upsert_private_user(user).await?;
-        tok_out = Some(tok);
     }
-    Ok((StatusCode::OK, Json(json!({ "magicLinkToken": tok_out }))).into_response())
+    Ok(empty_success())
 }
 
 async fn handle_sp_login_magic_link(
