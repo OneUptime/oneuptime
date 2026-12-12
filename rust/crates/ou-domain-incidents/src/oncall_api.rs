@@ -582,26 +582,25 @@ async fn time_log_minutes_by_user(
     let minutes_map =
         ScheduleResolution::minutes_by_user(&stints, starts_at, ends_at, state.clock.now());
 
-    // Everybody with a log is listed, as the page listed them (`OnCallTimeByUserTally`): by
-    // their first stint, the earliest start first, then by its id.
-    let mut first_stints: HashMap<String, (i64, String)> = HashMap::new();
-    for log in &logs {
-        let stint = (log.starts_at.timestamp_millis(), log.id.to_lowercase());
-        let first = first_stints
-            .entry(log.user_id.to_lowercase())
-            .or_insert_with(|| stint.clone());
-        if stint < *first {
-            *first = stint;
-        }
-    }
-    let mut people: Vec<(String, (i64, String))> = first_stints.into_iter().collect();
-    people.sort_by(|a, b| a.1.cmp(&b.1));
+    // Everybody with a log is listed, as the page listed them (`OnCallTimeByUserTally`): it
+    // read the stints the earliest start first, then by id, and listed each person as it
+    // first met them.
+    let mut stints_in_order: Vec<((i64, String), String)> = logs
+        .iter()
+        .map(|l| {
+            let at = (l.starts_at.timestamp_millis(), l.id.to_lowercase());
+            (at, l.user_id.to_lowercase())
+        })
+        .collect();
+    stints_in_order.sort();
+    let mut listed: HashSet<String> = HashSet::new();
 
     // Node joins in the User - its name, email and picture - which this crate has no table
     // of: the person is named by their id.
-    let users: Vec<serde_json::Value> = people
+    let users: Vec<serde_json::Value> = stints_in_order
         .into_iter()
-        .map(|(user_id, _)| {
+        .filter_map(|(_, user_id)| listed.insert(user_id.clone()).then_some(user_id))
+        .map(|user_id| {
             json!({
                 "userId": user_id,
                 "minutes": minutes_map.get(&user_id).copied().unwrap_or(0),
@@ -1409,18 +1408,12 @@ async fn test_page_person(
 /// Records who started a test run by hand, for who may read its result.
 async fn record_sender(
     state: &IncidentsDomainState,
-    execution_log_id: &str,
+    mut run: ExecutionLogRecord,
     user_id: &str,
-) -> Result<(), DomainError> {
-    if let Some(mut run) = state
-        .oncall_store
-        .get_execution_log(execution_log_id)
-        .await?
-    {
-        run.started_by_user_id = Some(user_id.to_string());
-        state.oncall_store.upsert_execution_log(run).await?;
-    }
-    Ok(())
+) -> Result<ExecutionLogRecord, DomainError> {
+    run.started_by_user_id = Some(user_id.to_string());
+    state.oncall_store.upsert_execution_log(run.clone()).await?;
+    Ok(run)
 }
 
 async fn test_page_policy(
@@ -1446,7 +1439,7 @@ async fn test_page_policy(
             is_test_page: true,
         })
         .await?;
-    record_sender(&state, &log.id, &caller_id).await?;
+    let log = record_sender(&state, log, &caller_id).await?;
 
     Ok(json_no_cache(&json!({
         "executionLogId": log.id,
@@ -1538,7 +1531,7 @@ async fn fire_drill_start(
                 is_test_page: true,
             })
             .await?;
-        record_sender(&state, &log.id, &caller_id).await?;
+        let log = record_sender(&state, log, &caller_id).await?;
         exec_ids.push(log.id);
     }
 
@@ -1585,28 +1578,23 @@ async fn read_own_test_page_message(
     raw_id: &str,
 ) -> Result<(UserOnCallLogTimelineRecord, ExecutionLogRecord), DomainError> {
     let id = parse_uuid(raw_id, "userOnCallLogTimelineId is required.")?;
-    if let Some(message) = state
+    let not_found = || DomainError::BadData(TEST_PAGE_MESSAGE_NOT_FOUND.to_string());
+    let message = state
         .oncall_store
         .get_user_on_call_log_timeline(&id)
         .await?
-    {
-        if message.project_id.eq_ignore_ascii_case(project_id)
-            && message.user_id.eq_ignore_ascii_case(user_id)
-        {
-            if let Some(run) = state
-                .oncall_store
-                .get_execution_log(&message.execution_log_id)
-                .await?
-            {
-                if run.is_test_page {
-                    return Ok((message, run));
-                }
-            }
-        }
-    }
-    Err(DomainError::BadData(
-        TEST_PAGE_MESSAGE_NOT_FOUND.to_string(),
-    ))
+        .filter(|message| {
+            message.project_id.eq_ignore_ascii_case(project_id)
+                && message.user_id.eq_ignore_ascii_case(user_id)
+        })
+        .ok_or_else(not_found)?;
+    let run = state
+        .oncall_store
+        .get_execution_log(&message.execution_log_id)
+        .await?
+        .filter(|run| run.is_test_page)
+        .ok_or_else(not_found)?;
+    Ok((message, run))
 }
 
 /// Whether the person acknowledged the test page already, from this message or another of

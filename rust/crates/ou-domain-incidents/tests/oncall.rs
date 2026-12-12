@@ -2352,6 +2352,20 @@ async fn minutes_on_call_are_one_entry_a_person_as_the_page_lists_them() -> Test
             Duration::minutes(-10),
             Some(Duration::seconds(-570)),
         ),
+        // A person's first stint is where they are listed: a minute in the range, here.
+        stint(
+            "77777777-7777-4777-8777-777777777707",
+            VIEWER,
+            Duration::minutes(-95),
+            Some(Duration::minutes(-59)),
+        ),
+        // Half a minute is no whole minute, and its person is listed.
+        stint(
+            "77777777-7777-4777-8777-777777777708",
+            ONCALL_ADMIN,
+            Duration::minutes(-5),
+            Some(Duration::seconds(-270)),
+        ),
         // Ended as the range starts, and started as it ends: neither is in it.
         stint(
             "77777777-7777-4777-8777-777777777705",
@@ -2382,9 +2396,10 @@ async fn minutes_on_call_are_one_entry_a_person_as_the_page_lists_them() -> Test
         body,
         json!({ "users": [
             { "userId": ADMIN, "minutes": 60, "user": { "_id": ADMIN } },
+            { "userId": VIEWER, "minutes": 1, "user": { "_id": VIEWER } },
             { "userId": THIRD, "minutes": 10, "user": { "_id": THIRD } },
             { "userId": MEMBER, "minutes": 30, "user": { "_id": MEMBER } },
-            { "userId": VIEWER, "minutes": 0, "user": { "_id": VIEWER } },
+            { "userId": ONCALL_ADMIN, "minutes": 0, "user": { "_id": ONCALL_ADMIN } },
         ] })
     );
 

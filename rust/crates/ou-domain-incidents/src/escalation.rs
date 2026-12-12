@@ -754,31 +754,10 @@ impl EscalationEngine {
             .get_execution_log(execution_log_id)
             .await?
             .ok_or_else(|| DomainError::NotFound("Execution log not found.".to_string()))?;
-        if log.status != OnCallDutyPolicyStatus::Waiting {
-            return Ok(AdvanceOutcome {
-                execution_log_id: log.id,
-                claimed: false,
-                status: log.status,
-                executed_rule_id: log.last_executed_escalation_rule_id,
-                paged_user_ids: Vec::new(),
-                merged_user_ids: Vec::new(),
-                skipped_rule_ids: Vec::new(),
-                wait_until: log.wait_until,
-            });
-        }
-        if let Some(until) = log.wait_until {
-            if now < until {
-                return Ok(AdvanceOutcome {
-                    execution_log_id: log.id,
-                    claimed: false,
-                    status: log.status,
-                    executed_rule_id: log.last_executed_escalation_rule_id,
-                    paged_user_ids: Vec::new(),
-                    merged_user_ids: Vec::new(),
-                    skipped_rule_ids: Vec::new(),
-                    wait_until: log.wait_until,
-                });
-            }
+        if log.status != OnCallDutyPolicyStatus::Waiting
+            || log.wait_until.is_some_and(|until| now < until)
+        {
+            return Ok(unclaimed(log));
         }
         log.status = OnCallDutyPolicyStatus::Executing;
         log.wait_until = None;
@@ -817,13 +796,13 @@ impl EscalationEngine {
         if log.status != OnCallDutyPolicyStatus::Executing {
             return Ok(unclaimed(log));
         }
-        if !immediate {
-            if let Some(last_at) = log.last_escalation_rule_executed_at {
-                let wait = Duration::minutes(log.execute_next_escalation_rule_in_minutes.max(0));
-                if now < last_at + wait {
-                    return Ok(unclaimed(log));
-                }
-            }
+        let wait = Duration::minutes(log.execute_next_escalation_rule_in_minutes.max(0));
+        if !immediate
+            && log
+                .last_escalation_rule_executed_at
+                .is_some_and(|last_at| now < last_at + wait)
+        {
+            return Ok(unclaimed(log));
         }
 
         let policy = self
