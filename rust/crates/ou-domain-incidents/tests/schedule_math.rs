@@ -48,6 +48,7 @@ fn iso(at: DateTime<Utc>) -> String {
 const A: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const C: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const D: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const POLICY: &str = "99999999-9999-4999-8999-999999999999";
 
 /// Who is on call when, as `(person, start, end)`.
@@ -667,6 +668,119 @@ fn covers_of_one_person_take_their_turn_in_the_order_node_applies_them() -> Test
     assert_eq!(
         on_call_hours(&layers, &policy_last, &hours)?,
         people(&[A, B, B, C, C, C, C, A])
+    );
+    Ok(())
+}
+
+/// A person's letter, for reading a day's timeline.
+fn letter(user: &str) -> &str {
+    [(A, "A"), (B, "B"), (C, "C"), (D, "D")]
+        .iter()
+        .find(|(id, _)| *id == user)
+        .map_or(user, |(_, name)| *name)
+}
+
+/// June 1 from 08:00 to 18:00 for `POLICY`, as `"B 10:00-14:00 skips A (3)"`: who,
+/// from when to when (UTC), and in whose place - for a skip or a cover - with the
+/// override's precedence.
+fn day(layers: &[LayerInput], overrides: &[UserOverrideRecord]) -> Result<Vec<String>, AnyError> {
+    let resolved = ScheduleResolution::resolve(
+        layers,
+        overrides,
+        Some(POLICY),
+        jun1(8, 0, 0)?,
+        jun1(18, 0, 0)?,
+        SimulationCaps::default(),
+    );
+    Ok(resolved
+        .events
+        .iter()
+        .map(|event| {
+            let why = event.override_meta.as_ref().map_or(String::new(), |meta| {
+                let how = if meta.is_skip { "skips" } else { "covers" };
+                format!(
+                    " {how} {} ({})",
+                    letter(&meta.original_user_id),
+                    meta.precedence
+                )
+            });
+            format!(
+                "{} {}-{}{why}",
+                letter(&event.user_id),
+                event.starts_at.format("%H:%M"),
+                event.ends_at.format("%H:%M"),
+            )
+        })
+        .collect())
+}
+
+#[test]
+fn a_skip_splits_only_the_turn_it_hands_on_as_node_splits_it() -> TestResult {
+    let layers = [week_of_a()?];
+
+    // The turn handed on is one stretch, though others in the layer come and
+    // go, and nobody outside the layer cuts it.
+    let skip = away(A, None, 10, 14, None)?;
+    let handed_on = [
+        "A 08:00-10:00",
+        "B 10:00-14:00 skips A (3)",
+        "A 14:00-18:00",
+    ];
+    assert_eq!(
+        day(&layers, &[skip.clone(), away(C, Some(D), 11, 12, None)?])?,
+        handed_on
+    );
+    assert_eq!(
+        day(&layers, &[skip.clone(), away(D, Some(B), 11, 12, None)?])?,
+        handed_on
+    );
+
+    // The one who takes it is away for an hour: the next one has that hour.
+    assert_eq!(
+        day(&layers, &[skip, away(B, Some(D), 11, 12, None)?])?,
+        [
+            "A 08:00-10:00",
+            "B 10:00-11:00 skips A (3)",
+            "C 11:00-12:00 skips A (3)",
+            "B 12:00-14:00 skips A (3)",
+            "A 14:00-18:00",
+        ]
+    );
+
+    // Two skips of the same person stay two stretches, each its own.
+    assert_eq!(
+        day(
+            &layers,
+            &[
+                away(A, None, 12, 14, None)?,
+                away(A, None, 10, 13, Some(POLICY))?
+            ]
+        )?,
+        [
+            "A 08:00-10:00",
+            "B 10:00-13:00 skips A (1)",
+            "B 13:00-14:00 skips A (3)",
+            "A 14:00-18:00",
+        ]
+    );
+
+    // A cover of higher precedence inside a skip keeps the person's own turn
+    // for the cover to take.
+    assert_eq!(
+        day(
+            &layers,
+            &[
+                away(A, None, 10, 16, None)?,
+                away(A, Some(D), 12, 14, None)?
+            ]
+        )?,
+        [
+            "A 08:00-10:00",
+            "B 10:00-12:00 skips A (3)",
+            "D 12:00-14:00 covers A (2)",
+            "B 14:00-16:00 skips A (3)",
+            "A 16:00-18:00",
+        ]
     );
     Ok(())
 }

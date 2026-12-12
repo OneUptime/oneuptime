@@ -1302,6 +1302,168 @@ impl UserOverrideUtil {
         applicable
     }
 
+    /// The stretches each skip in `applicable` has a person's turn handed on, in the order
+    /// Node weighs them: a skip less the stretches an override of higher precedence for the
+    /// same person names a cover for (`buildAwayIndex`).
+    fn effective_skips(
+        applicable: &[UserOverrideRecord],
+    ) -> Vec<(UtcInterval, &UserOverrideRecord)> {
+        let mut skips = Vec::new();
+        for skip in applicable.iter().filter(|ov| ov.is_skip()) {
+            let mut remaining = vec![(skip.starts_at, skip.ends_at)];
+            for cover in applicable.iter().filter(|ov| {
+                !ov.is_skip()
+                    && ov.precedence() < skip.precedence()
+                    && ov
+                        .override_user_id
+                        .eq_ignore_ascii_case(&skip.override_user_id)
+            }) {
+                remaining = remaining
+                    .into_iter()
+                    .flat_map(|(s, e)| {
+                        [(s, e.min(cover.starts_at)), (s.max(cover.ends_at), e)]
+                            .into_iter()
+                            .filter(|(piece_s, piece_e)| piece_e > piece_s)
+                    })
+                    .collect();
+            }
+            skips.extend(remaining.into_iter().map(|range| (range, skip)));
+        }
+        skips
+    }
+
+    /// Who has a turn handed on, `[start, end)`: the first after `turn_index` in the
+    /// layer's turn order, wrapping round, who is away at no moment of it - with a cover
+    /// or skipped - and is none of `exclude` (`getNextAvailable`).
+    fn next_available(
+        layer_users: &[String],
+        turn_index: usize,
+        (start, end): UtcInterval,
+        applicable: &[UserOverrideRecord],
+        exclude: &[&str],
+    ) -> Option<String> {
+        let n = layer_users.len();
+        (1..n)
+            .map(|step| &layer_users[(turn_index + step) % n])
+            .find(|candidate| {
+                !exclude
+                    .iter()
+                    .any(|user| user.eq_ignore_ascii_case(candidate))
+                    && !applicable.iter().any(|ov| {
+                        ov.override_user_id.eq_ignore_ascii_case(candidate)
+                            && ov.starts_at < end
+                            && ov.ends_at > start
+                    })
+            })
+            .cloned()
+    }
+
+    /// One turn through the skip pass (`skipEvent`): itself, or - while its person is
+    /// skipped - the stretches it splits into where the skip, or somebody else in the
+    /// layer's time away, starts or ends, joined again where they touch and say the same
+    /// (`joinTouchingPieces`): the same person, for the same skip.
+    fn skip_event(
+        event: ScheduleEvent,
+        layer_users: &[String],
+        applicable: &[UserOverrideRecord],
+        skips: &[(UtcInterval, &UserOverrideRecord)],
+    ) -> Vec<ScheduleEvent> {
+        let mine: Vec<(UtcInterval, &UserOverrideRecord)> = skips
+            .iter()
+            .filter(|((s, e), skip)| {
+                skip.override_user_id.eq_ignore_ascii_case(&event.user_id)
+                    && *s < event.ends_at
+                    && *e > event.starts_at
+            })
+            .copied()
+            .collect();
+        if mine.is_empty() {
+            return vec![event];
+        }
+
+        let mut cuts = vec![event.starts_at, event.ends_at];
+        let layer_away = applicable.iter().filter(|ov| {
+            layer_users
+                .iter()
+                .any(|user| user.eq_ignore_ascii_case(&ov.override_user_id))
+        });
+        let ranges = mine
+            .iter()
+            .map(|(range, _)| *range)
+            .chain(layer_away.map(|ov| (ov.starts_at, ov.ends_at)));
+        for (s, e) in ranges {
+            cuts.extend(
+                [s, e]
+                    .into_iter()
+                    .filter(|at| event.starts_at < *at && *at < event.ends_at),
+            );
+        }
+        cuts.sort();
+        cuts.dedup();
+
+        let mut pieces: Vec<(ScheduleEvent, Option<&UserOverrideRecord>)> = Vec::new();
+        for pair in cuts.windows(2) {
+            let (s, e) = (pair[0], pair[1]);
+            let mut piece = event.clone();
+            piece.starts_at = s;
+            piece.ends_at = e;
+            let skip = mine
+                .iter()
+                .find(|((skip_s, skip_e), _)| *skip_s < e && *skip_e > s)
+                .map(|(_, skip)| *skip);
+            if let Some(skip) = skip {
+                let Some(taker) = Self::next_available(
+                    layer_users,
+                    event.rotation_turn_index,
+                    (s, e),
+                    applicable,
+                    &[],
+                ) else {
+                    // Nobody left in the layer: it has nobody on call for this stretch.
+                    continue;
+                };
+                piece.user_id = taker;
+                piece.override_meta = Some(OverrideMeta {
+                    original_user_id: event.user_id.clone(),
+                    is_skip: true,
+                    precedence: skip.precedence(),
+                });
+            }
+            let same_as_last = pieces.last_mut().filter(|(last, last_skip)| {
+                last.ends_at == s
+                    && last.user_id == piece.user_id
+                    && last_skip.map(skip_identity) == skip.map(skip_identity)
+            });
+            match same_as_last {
+                Some((last, _)) => last.ends_at = e,
+                None => pieces.push((piece, skip)),
+            }
+        }
+        pieces.into_iter().map(|(piece, _)| piece).collect()
+    }
+
+    /// Step 2 of 4: Applies skip overrides *per layer before merge*.
+    ///
+    /// A skip override (`route_alerts_to_user_id == None`) hands the skipped stretch of a
+    /// turn to the next user in `layer_users` after `event.rotation_turn_index` who is NOT
+    /// away (neither covered nor skipped) then. If everyone in the layer is away, the
+    /// stretch is dropped so lower-priority layers can cover it. The base rotation index
+    /// never shifts. Only the skipped person's turns are split, as Node's
+    /// `applySkipsToLayerEvents` splits them.
+    pub fn apply_skips_to_layer_events(
+        events: Vec<ScheduleEvent>,
+        layer_users: &[String],
+        overrides: &[UserOverrideRecord],
+        policy_id: Option<&str>,
+    ) -> Vec<ScheduleEvent> {
+        let applicable = Self::applicable_overrides(overrides, policy_id);
+        let skips = Self::effective_skips(&applicable);
+        events
+            .into_iter()
+            .flat_map(|event| Self::skip_event(event, layer_users, &applicable, &skips))
+            .collect()
+    }
+
     /// Returns the winning override for `(user_id, instant)` among `applicable` overrides,
     /// in the order [`Self::applicable_overrides`] gives them.
     fn best_override_at<'a>(
@@ -1336,75 +1498,17 @@ impl UserOverrideUtil {
         pts
     }
 
-    /// Step 2 of 4: Applies skip overrides *per layer before merge*.
-    ///
-    /// A skip override (`route_alerts_to_user_id == None`) hands the skipped slice to the
-    /// next user in `layer_users` after `event.rotation_turn_index` who is NOT away
-    /// (neither covered nor skipped) at that slice. If everyone in the layer is away,
-    /// the slice is dropped so lower-priority layers can cover it. The base rotation index
-    /// never shifts.
-    pub fn apply_skips_to_layer_events(
-        events: Vec<ScheduleEvent>,
-        layer_users: &[String],
-        overrides: &[UserOverrideRecord],
-        policy_id: Option<&str>,
-    ) -> Vec<ScheduleEvent> {
-        let applicable = Self::applicable_overrides(overrides, policy_id);
-        if applicable.is_empty() || layer_users.is_empty() {
-            return events;
-        }
-
-        let mut out = Vec::with_capacity(events.len());
-        let n = layer_users.len();
-
-        for ev in events {
-            let pts = Self::split_points(ev.starts_at, ev.ends_at, &applicable);
-            for pair in pts.windows(2) {
-                let s = pair[0];
-                let e = pair[1];
-                if e <= s {
-                    continue;
-                }
-                let best = Self::best_override_at(&applicable, &ev.user_id, s);
-                match best {
-                    // Only rewrite on skip here; named covers run in Step 4 after merge.
-                    Some(ov) if ov.is_skip() => {
-                        let mut replacement: Option<String> = None;
-                        for offset in 1..n {
-                            let cand = &layer_users[(ev.rotation_turn_index + offset) % n];
-                            // Candidate is available iff they have NO active override (neither skip nor cover).
-                            if Self::best_override_at(&applicable, cand, s).is_none() {
-                                replacement = Some(cand.clone());
-                                break;
-                            }
-                        }
-                        if let Some(next_user) = replacement {
-                            let mut piece = ev.clone();
-                            piece.starts_at = s;
-                            piece.ends_at = e;
-                            piece.user_id = next_user;
-                            piece.override_meta = Some(OverrideMeta {
-                                original_user_id: ev.user_id.clone(),
-                                is_skip: true,
-                                precedence: ov.precedence(),
-                            });
-                            out.push(piece);
-                        }
-                        // Else: everyone in layer is away -> drop slice so lower layers take over.
-                    }
-                    _ => {
-                        let mut piece = ev.clone();
-                        piece.starts_at = s;
-                        piece.ends_at = e;
-                        out.push(piece);
-                    }
-                }
-            }
-        }
-        out
-    }
-
     /// Step 4 of 4: Applies named cover overrides *after* priority merge.
+    ///
+    /// Who is on call at each moment is who Node's `applyOverridesToEvents` puts there: the
+    /// first cover, in the order [`Self::applicable_overrides`] gives them, to claim a
+    /// stretch of its person's turn keeps it, and a stretch an override already changed - a
+    /// turn handed on by a skip - is left whole (overrides are not transitive). The other
+    /// turns are cut differently: here each is cut where any cover starts or ends, where
+    /// Node cuts only the turns of the cover's person, and only where the cover that takes
+    /// them starts and ends. That is kept, for now, because
+    /// `tests/wave4_schedule_and_escalation.rs` pins the timeline it gives (a turn cut
+    /// where somebody else's cover ended); who is on call when is the same either way.
     pub fn apply_overrides_to_events(
         events: Vec<ScheduleEvent>,
         overrides: &[UserOverrideRecord],
@@ -1418,36 +1522,46 @@ impl UserOverrideUtil {
 
         let mut out = Vec::with_capacity(events.len());
         for ev in events {
+            if ev.override_meta.is_some() {
+                out.push(ev);
+                continue;
+            }
             let pts = Self::split_points(ev.starts_at, ev.ends_at, &applicable);
             for pair in pts.windows(2) {
                 let s = pair[0];
                 let e = pair[1];
-                if e <= s {
-                    continue;
-                }
-                if let Some(ov) = Self::best_override_at(&applicable, &ev.user_id, s) {
-                    if let Some(cover_user) = ov.route_alerts_to_user_id.as_ref() {
-                        let mut piece = ev.clone();
-                        piece.starts_at = s;
-                        piece.ends_at = e;
-                        piece.override_meta = Some(OverrideMeta {
-                            original_user_id: ev.user_id.clone(),
-                            is_skip: false,
-                            precedence: ov.precedence(),
-                        });
-                        piece.user_id = cover_user.clone();
-                        out.push(piece);
-                        continue;
-                    }
-                }
                 let mut piece = ev.clone();
                 piece.starts_at = s;
                 piece.ends_at = e;
+                let cover = Self::best_override_at(&applicable, &ev.user_id, s);
+                if let Some((ov, cover_user)) = cover.and_then(|ov| {
+                    ov.route_alerts_to_user_id
+                        .as_ref()
+                        .map(|cover_user| (ov, cover_user))
+                }) {
+                    piece.override_meta = Some(OverrideMeta {
+                        original_user_id: ev.user_id.clone(),
+                        is_skip: false,
+                        precedence: ov.precedence(),
+                    });
+                    piece.user_id = cover_user.clone();
+                }
                 out.push(piece);
             }
         }
         out
     }
+}
+
+/// What makes two stretches handed on the same skip, as Node's `getSkipIdentity` tells
+/// them apart: whose skip, from when to when, for which policy.
+fn skip_identity(skip: &UserOverrideRecord) -> (&str, DateTime<Utc>, DateTime<Utc>, &str) {
+    (
+        skip.override_user_id.as_str(),
+        skip.starts_at,
+        skip.ends_at,
+        skip.on_call_duty_policy_id.as_deref().unwrap_or_default(),
+    )
 }
 
 /// Complete 4-step on-call schedule resolution pipeline (`ScheduleResolution`).
