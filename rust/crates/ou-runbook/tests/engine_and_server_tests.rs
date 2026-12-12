@@ -363,7 +363,7 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
     .await?;
     assert_eq!(st_old, StatusCode::NOT_FOUND);
 
-    // Missing permission -> 403
+    // Missing permission -> 422
     let (st_no_perm, _, _) = send_req(
         &app,
         Method::POST,
@@ -376,7 +376,7 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
         Vec::new(),
     )
     .await?;
-    assert_eq!(st_no_perm, StatusCode::FORBIDDEN);
+    assert_eq!(st_no_perm, StatusCode::UNPROCESSABLE_ENTITY);
     Ok(())
 }
 
@@ -486,7 +486,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         serde_json::to_vec(&json!({ "incidentId": inc_foreign.to_string() }))?,
     )
     .await?;
-    assert_eq!(st_foreign, StatusCode::FORBIDDEN);
+    assert_eq!(st_foreign, StatusCode::UNPROCESSABLE_ENTITY);
 
     // Valid operator start with same-project linked incident succeeds!
     let (st_start, _, body_start) = send_req(
@@ -1738,7 +1738,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
     let pid_s = project_id.to_string();
     let other_pid_s = other_project_id.to_string();
 
-    // Missing auth headers -> 401; missing permission -> 403; bad UUID -> 400; huge body -> 413; bad JSON -> 400
+    // Missing auth headers -> 401; missing project -> 400; missing permission -> 422; bad UUID -> 400; huge body -> 413; bad JSON -> 400
     assert_eq!(
         send_req(
             &app,
@@ -1761,7 +1761,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         )
         .await?
         .0,
-        StatusCode::UNAUTHORIZED
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         send_req(
@@ -1777,7 +1777,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         )
         .await?
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::UNPROCESSABLE_ENTITY
     );
     assert_eq!(
         send_req(
@@ -1895,7 +1895,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         StatusCode::BAD_REQUEST
     );
 
-    // Webhook secret read/reset foreign project -> 403, missing -> 404, bad UUID -> 400
+    // Webhook secret read/reset foreign project, missing and bad UUID -> 404
     assert_eq!(
         send_req(
             &app,
@@ -1910,7 +1910,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         )
         .await?
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::NOT_FOUND
     );
     assert_eq!(
         send_req(
@@ -1942,7 +1942,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         )
         .await?
         .0,
-        StatusCode::BAD_REQUEST
+        StatusCode::NOT_FOUND
     );
 
     // Runner feature gate refusals: missing `kubectl-script`, missing `ssh-host-key`, missing `mcp-proxy`

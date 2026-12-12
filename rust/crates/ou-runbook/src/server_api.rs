@@ -48,6 +48,22 @@ pub const MAX_GLOBAL_RUNNER_LOG_LINES: usize = 500;
 /// Default `Retry-After` seconds when registration is refused due to live previous instance or AI agent.
 pub const REGISTRATION_REFUSAL_RETRY_AFTER_SECS: u64 = 30;
 
+/// What an operator route answers a caller with no credentials (Node's
+/// `DatabaseCommonInteractionPropsUtil.AUTHENTICATION_REQUIRED_MESSAGE`).
+const AUTHENTICATION_REQUIRED_MESSAGE: &str =
+    "Authentication required. Please sign in to access this resource.";
+/// What a refused start says (Node's `RUNBOOK_RUN_REFUSED_MESSAGE`).
+const RUNBOOK_RUN_REFUSED_MESSAGE: &str =
+    "You do not have permission to start runbook executions in this project.";
+/// What a refused complete, skip or cancel says (`RUNBOOK_ADVANCE_REFUSED_MESSAGE`).
+const RUNBOOK_ADVANCE_REFUSED_MESSAGE: &str =
+    "You do not have permission to change runbook executions in this project.";
+/// What a refused read or reset of a webhook URL says (`RunbookTriggerAccess`).
+const RUNBOOK_WEBHOOK_URL_REFUSED_MESSAGE: &str = "You do not have permission to see or reset this runbook's webhook URL. It starts runs of the runbook, so it is shown only to people who may edit the runbook and run it.";
+/// What a runbook or run of another project is answered with (Node's
+/// `CommonAPI.assertResourceBelongsToProject`).
+const OTHER_PROJECT_MESSAGE: &str = "You are not authorized to access this project's data.";
+
 /// Payload fields forbidden on Resource AI Agent commands (credentials must stay local to agent).
 pub const RESOURCE_AGENT_CREDENTIAL_PAYLOAD_FIELDS: &[&str] = &[
     "credential",
@@ -575,13 +591,13 @@ fn extract_operator_principal(headers: &HeaderMap) -> Result<OperatorPrincipal, 
         .get("x-user-id")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| Uuid::parse_str(s).ok())
-        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "User authentication required."))?;
+        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, AUTHENTICATION_REQUIRED_MESSAGE))?;
 
     let project_id = headers
         .get("x-project-id")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| Uuid::parse_str(s).ok())
-        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Project context required."))?;
+        .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "Project ID is required"))?;
 
     // The caller's runbook grants, as the gateway in front of this router
     // computed them. A caller whose grants were not given holds none (Node
@@ -654,7 +670,9 @@ fn map_engine_error(err: EngineError) -> Response {
         EngineError::RunbookNotFound
         | EngineError::ExecutionNotFound
         | EngineError::StepNotFound => json_error(StatusCode::NOT_FOUND, &err.to_string()),
-        EngineError::ProjectMismatch => json_error(StatusCode::FORBIDDEN, &err.to_string()),
+        EngineError::ProjectMismatch => {
+            json_error(StatusCode::UNPROCESSABLE_ENTITY, OTHER_PROJECT_MESSAGE)
+        }
         EngineError::RunbookDisabled | EngineError::NoSteps => {
             json_error(StatusCode::BAD_REQUEST, &err.to_string())
         }
@@ -681,8 +699,8 @@ async fn handle_operator_run_runbook(
     };
     if !principal.can_execute {
         return json_error(
-            StatusCode::FORBIDDEN,
-            "Caller lacks permission to execute runbooks.",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            RUNBOOK_RUN_REFUSED_MESSAGE,
         );
     }
 
@@ -804,8 +822,8 @@ async fn handle_manual_step_action(
     };
     if !principal.can_execute {
         return json_error(
-            StatusCode::FORBIDDEN,
-            "Caller lacks permission to advance runbook executions.",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            RUNBOOK_ADVANCE_REFUSED_MESSAGE,
         );
     }
     let Ok(execution_id) = Uuid::parse_str(&execution_id_str) else {
@@ -850,8 +868,8 @@ async fn handle_cancel_execution(
     };
     if !principal.can_execute {
         return json_error(
-            StatusCode::FORBIDDEN,
-            "Caller lacks permission to cancel runbook executions.",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            RUNBOOK_ADVANCE_REFUSED_MESSAGE,
         );
     }
     let Ok(execution_id) = Uuid::parse_str(&execution_id_str) else {
@@ -1019,43 +1037,52 @@ async fn handle_webhook_post(
     }
 }
 
+/// Node's `RunbookWebhookAPI.assertMayManage`: an operator of the project, a
+/// runbook of that project (a bad id, a missing runbook and another
+/// project's are one 404, so the route says nothing of runbooks the caller
+/// cannot reach), and only then the grant to manage its webhook.
+fn authorize_webhook_key_route(
+    state: &RunbookServerState,
+    headers: &HeaderMap,
+    runbook_id_str: &str,
+) -> Result<(OperatorPrincipal, crate::engine::Runbook), Response> {
+    let principal = extract_operator_principal(headers)?;
+    let runbook = Uuid::parse_str(runbook_id_str)
+        .ok()
+        .and_then(|id| state.engine.get_runbook(id))
+        .filter(|rb| rb.project_id == principal.project_id)
+        .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Runbook not found."))?;
+    if !principal.can_manage_webhook {
+        return Err(json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            RUNBOOK_WEBHOOK_URL_REFUSED_MESSAGE,
+        ));
+    }
+    Ok((principal, runbook))
+}
+
+/// A webhook key route's answer, never cached.
+fn no_store_json(body: Value) -> Response {
+    let mut resp = (StatusCode::OK, Json(body)).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
 async fn handle_read_webhook_secret(
     State(state): State<Arc<RunbookServerState>>,
     Path(runbook_id_str): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let principal = match extract_operator_principal(&headers) {
-        Ok(p) => p,
+    let rb = match authorize_webhook_key_route(&state, &headers, &runbook_id_str) {
+        Ok((_, rb)) => rb,
         Err(r) => return r,
     };
-    if !principal.can_manage_webhook {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            "Caller lacks permission to manage runbook webhook secrets.",
-        );
-    }
-    let Ok(runbook_id) = Uuid::parse_str(&runbook_id_str) else {
-        return json_error(StatusCode::BAD_REQUEST, "Invalid runbookId UUID.");
-    };
-    let Some(rb) = state.engine.get_runbook(runbook_id) else {
-        return json_error(StatusCode::NOT_FOUND, "Runbook not found.");
-    };
-    if rb.project_id != principal.project_id {
-        return json_error(StatusCode::FORBIDDEN, "Runbook belongs to another project.");
-    }
-
-    let mut resp = (
-        StatusCode::OK,
-        Json(json!({
-            "runbookId": rb.id,
-            "webhookSecretKey": rb.webhook_secret_key,
-            "isWebhookEnabled": rb.is_webhook_enabled,
-        })),
-    )
-        .into_response();
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp
+    no_store_json(json!({
+        "runbookId": rb.id,
+        "webhookSecretKey": rb.webhook_secret_key,
+        "isWebhookEnabled": rb.is_webhook_enabled,
+    }))
 }
 
 async fn handle_reset_webhook_secret(
@@ -1063,43 +1090,22 @@ async fn handle_reset_webhook_secret(
     Path(runbook_id_str): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let principal = match extract_operator_principal(&headers) {
-        Ok(p) => p,
+    let (principal, rb) = match authorize_webhook_key_route(&state, &headers, &runbook_id_str) {
+        Ok(found) => found,
         Err(r) => return r,
     };
-    if !principal.can_manage_webhook {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            "Caller lacks permission to reset runbook webhook secrets.",
-        );
-    }
-    let Ok(runbook_id) = Uuid::parse_str(&runbook_id_str) else {
-        return json_error(StatusCode::BAD_REQUEST, "Invalid runbookId UUID.");
-    };
-
-    let fresh_key = generate_webhook_secret_key();
-    match state.engine.set_webhook_secret(
-        runbook_id,
-        principal.project_id,
-        fresh_key,
-        Some(principal.user_id),
-        Utc::now(),
-    ) {
-        Ok(key) => {
-            let mut resp = (
-                StatusCode::OK,
-                Json(json!({
-                    "runbookId": runbook_id,
-                    "webhookSecretKey": key,
-                })),
-            )
-                .into_response();
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            resp
-        }
-        Err(err) => map_engine_error(err),
-    }
+    state
+        .engine
+        .set_webhook_secret(
+            rb.id,
+            principal.project_id,
+            generate_webhook_secret_key(),
+            Some(principal.user_id),
+            Utc::now(),
+        )
+        .map_or_else(map_engine_error, |key| {
+            no_store_json(json!({ "runbookId": rb.id, "webhookSecretKey": key }))
+        })
 }
 
 // ============================================================================

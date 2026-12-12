@@ -136,7 +136,7 @@ async fn a_caller_whose_permissions_are_not_given_may_do_nothing() -> TestResult
     let (status, _) = operator
         .post(&format!("/runbook/run/{rb_id}"), None, json!({}))
         .await?;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(operator.queue.snapshot().is_empty());
     assert!(operator.engine.audit_logs().is_empty());
 
@@ -149,9 +149,156 @@ async fn a_caller_whose_permissions_are_not_given_may_do_nothing() -> TestResult
         format!("/runbook/webhook-secret/{rb_id}/reset"),
     ] {
         let (status, _) = operator.post(&uri, None, json!({})).await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
     }
     let stored = operator.engine.get_runbook(rb_id).ok_or("runbook gone")?;
     assert_eq!(stored.webhook_secret_key, None);
+    Ok(())
+}
+
+const RUN_REFUSED: &str = "You do not have permission to start runbook executions in this project.";
+const ADVANCE_REFUSED: &str =
+    "You do not have permission to change runbook executions in this project.";
+const WEBHOOK_URL_REFUSED: &str = "You do not have permission to see or reset this runbook's webhook URL. It starts runs of the runbook, so it is shown only to people who may edit the runbook and run it.";
+const OTHER_PROJECT: &str = "You are not authorized to access this project's data.";
+
+#[tokio::test]
+async fn an_operator_is_refused_in_nodes_words() -> TestResult {
+    let operator = Operator::new();
+    let rb = runbook(
+        operator.project_id,
+        vec![step("s1", RunbookStepType::Manual)],
+    );
+    let rb_id = rb.id;
+    operator.engine.upsert_runbook(rb);
+    let all = Some("runbook:execute,runbook:manage-webhook");
+
+    // Who are you, before may you: 401, then a project, then the grant.
+    let project = operator.project_id.to_string();
+    let (status, body) = send(
+        &operator.app,
+        &format!("/runbook/run/{rb_id}"),
+        &[("x-project-id", project.as_str())],
+        json!({}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        body["message"],
+        "Authentication required. Please sign in to access this resource."
+    );
+    let (status, body) = send(
+        &operator.app,
+        &format!("/runbook/run/{rb_id}"),
+        &[("x-user-id", operator.user_id.as_str())],
+        json!({}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["message"], "Project ID is required");
+
+    // A grant the route does not take is refused with 422 and what it needs.
+    let (status, body) = operator
+        .post(
+            &format!("/runbook/run/{rb_id}"),
+            Some("runbook:manage-webhook"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        (status, body["message"].clone()),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!(RUN_REFUSED))
+    );
+    let execution_id = Uuid::new_v4();
+    for uri in [
+        format!("/runbook/execution/{execution_id}/step/s1/complete"),
+        format!("/runbook/execution/{execution_id}/step/s1/skip"),
+        format!("/runbook/execution/{execution_id}/cancel"),
+    ] {
+        let (status, body) = operator
+            .post(&uri, Some("runbook:manage-webhook"), json!({}))
+            .await?;
+        assert_eq!(
+            (status, body["message"].clone()),
+            (StatusCode::UNPROCESSABLE_ENTITY, json!(ADVANCE_REFUSED)),
+            "{uri}"
+        );
+    }
+
+    // Another project's runbook and run: 422, as Node's
+    // assertResourceBelongsToProject answers.
+    let foreign = runbook(Uuid::new_v4(), vec![step("s1", RunbookStepType::Manual)]);
+    let foreign_id = foreign.id;
+    operator.engine.upsert_runbook(foreign.clone());
+    let (status, body) = operator
+        .post(&format!("/runbook/run/{foreign_id}"), all, json!({}))
+        .await?;
+    assert_eq!(
+        (status, body["message"].clone()),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!(OTHER_PROJECT))
+    );
+    let foreign_run = operator
+        .engine
+        .start_execution(
+            ou_runbook::StartRunbookRequest {
+                runbook_id: foreign_id,
+                project_id: foreign.project_id,
+                trigger_type: ou_runbook::RunbookTriggerType::Manual,
+                trigger_details: None,
+                inputs_body: None,
+                raw_body_len: None,
+                incident_id: None,
+                alert_id: None,
+                scheduled_maintenance_id: None,
+                triggered_by_user_id: None,
+            },
+            chrono::Utc::now(),
+        )
+        .await?;
+    for uri in [
+        format!("/runbook/execution/{}/cancel", foreign_run.id),
+        format!("/runbook/execution/{}/step/s1/complete", foreign_run.id),
+    ] {
+        let (status, body) = operator.post(&uri, all, json!({})).await?;
+        assert_eq!(
+            (status, body["message"].clone()),
+            (StatusCode::UNPROCESSABLE_ENTITY, json!(OTHER_PROJECT)),
+            "{uri}"
+        );
+    }
+
+    // The webhook key routes say nothing of runbooks the caller cannot
+    // reach: a bad id, a missing runbook and another project's are one 404,
+    // and only then is the grant asked.
+    for id in [
+        "not-a-uuid".to_string(),
+        Uuid::new_v4().to_string(),
+        foreign_id.to_string(),
+    ] {
+        for uri in [
+            format!("/runbook/webhook-secret/{id}"),
+            format!("/runbook/webhook-secret/{id}/reset"),
+        ] {
+            let (status, body) = operator.post(&uri, Some("none"), json!({})).await?;
+            assert_eq!(
+                (status, body["message"].clone()),
+                (StatusCode::NOT_FOUND, json!("Runbook not found.")),
+                "{uri}"
+            );
+        }
+    }
+    for uri in [
+        format!("/runbook/webhook-secret/{rb_id}"),
+        format!("/runbook/webhook-secret/{rb_id}/reset"),
+    ] {
+        let (status, body) = operator
+            .post(&uri, Some("runbook:execute"), json!({}))
+            .await?;
+        assert_eq!(
+            (status, body["message"].clone()),
+            (StatusCode::UNPROCESSABLE_ENTITY, json!(WEBHOOK_URL_REFUSED)),
+            "{uri}"
+        );
+    }
     Ok(())
 }
