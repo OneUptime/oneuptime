@@ -257,3 +257,75 @@ fn minutes_by_user_cuts_a_closed_stint_at_the_range_not_at_now() -> TestResult {
     assert_eq!(sorted(later), pairs(&[("b", 10)]));
     Ok(())
 }
+
+/// The stints of OnCallTimeInRange's cases: each is `(person, start, end)`.
+fn minute_stints() -> Result<Vec<TimeLogStint>, AnyError> {
+    Ok(vec![
+        // Two stints of 90 seconds in the range: a minute each, rounded down.
+        ("a".to_string(), jun1(9, 0, 0)?, Some(jun1(10, 1, 30)?)),
+        ("a".to_string(), jun1(10, 30, 0)?, Some(jun1(10, 31, 30)?)),
+        // Still on call, then a stint that ends after now: not cut at now.
+        ("b".to_string(), jun1(12, 0, 0)?, None),
+        ("b".to_string(), jun1(13, 0, 0)?, Some(jun1(13, 10, 0)?)),
+        // Thirty seconds in the range: on the list, with no whole minute.
+        ("c".to_string(), jun1(13, 59, 30)?, Some(jun1(15, 0, 0)?)),
+        // Before the range: not read.
+        ("d".to_string(), jun1(8, 0, 0)?, Some(jun1(9, 0, 0)?)),
+        // Still on call from after now: read, with nothing to count yet.
+        ("e".to_string(), jun1(13, 0, 0)?, None),
+        // No person: counts for nothing.
+        (String::new(), jun1(10, 0, 0)?, Some(jun1(11, 0, 0)?)),
+        // On call through two policies at once: counted once.
+        ("f".to_string(), jun1(10, 0, 0)?, Some(jun1(11, 0, 0)?)),
+        ("f".to_string(), jun1(10, 30, 0)?, Some(jun1(11, 30, 0)?)),
+        // Two stints that touch: one stretch of a minute.
+        ("g".to_string(), jun1(11, 0, 0)?, Some(jun1(11, 0, 30)?)),
+        ("g".to_string(), jun1(11, 0, 30)?, Some(jun1(11, 1, 0)?)),
+        // Ends as the range starts, and starts as the range ends: not read.
+        ("h".to_string(), jun1(9, 0, 0)?, Some(jun1(10, 0, 0)?)),
+        ("i".to_string(), jun1(14, 0, 0)?, None),
+    ])
+}
+
+#[test]
+fn minutes_by_user_lists_everyone_with_a_stint_the_range_reads() -> TestResult {
+    // The logs Node reads (OnCallTimeByUserQuery): started before the range
+    // ends, and ended after it starts or still going on - each person with
+    // one is listed, with no whole minute or none yet; a log with no person
+    // counts for nothing.
+    let stints = minute_stints()?;
+    let now = jun1(12, 30, 30)?;
+
+    let minutes =
+        ScheduleResolution::minutes_by_user(&stints, jun1(10, 0, 0)?, jun1(14, 0, 0)?, now);
+    assert_eq!(
+        sorted(minutes),
+        pairs(&[("a", 2), ("b", 40), ("c", 0), ("e", 0), ("f", 90), ("g", 1)])
+    );
+
+    let later = ScheduleResolution::minutes_by_user(&stints, jun1(13, 0, 0)?, jun1(14, 0, 0)?, now);
+    assert_eq!(sorted(later), pairs(&[("b", 10), ("c", 0), ("e", 0)]));
+
+    let after = ScheduleResolution::minutes_by_user(&stints, jun1(15, 0, 0)?, jun1(16, 0, 0)?, now);
+    assert_eq!(sorted(after), pairs(&[("b", 0), ("e", 0), ("i", 0)]));
+    Ok(())
+}
+
+#[test]
+fn minutes_by_user_reads_a_person_in_any_case_as_one() -> TestResult {
+    // Postgres writes ids lower-cased, so Node never sees one person's id in
+    // two cases; the Rust stores keep the case they were sent, and one
+    // person's stints count together however their id was written.
+    let stints: Vec<TimeLogStint> = vec![
+        ("ABC".to_string(), jun1(10, 0, 0)?, Some(jun1(10, 10, 0)?)),
+        ("abc".to_string(), jun1(10, 5, 0)?, Some(jun1(10, 20, 0)?)),
+    ];
+    let minutes = ScheduleResolution::minutes_by_user(
+        &stints,
+        jun1(10, 0, 0)?,
+        jun1(11, 0, 0)?,
+        jun1(12, 0, 0)?,
+    );
+    assert_eq!(sorted(minutes), pairs(&[("abc", 20)]));
+    Ok(())
+}
