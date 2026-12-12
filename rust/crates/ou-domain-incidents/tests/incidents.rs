@@ -740,3 +740,80 @@ async fn subscriber_audience_is_for_callers_who_may_post_about_the_incident() ->
     assert_eq!(body["emailSubscribers"], 3);
     Ok(())
 }
+
+// ============================================================================
+// `POST /incident/public-note-reach`, `POST /incident-episode/public-note-reach`
+// ============================================================================
+
+/// `PublicNoteReachRoute`: only a caller who may post or edit the event's public notes asks
+/// (`PublicNoteReachBuilder.assertCallerMayAsk`), the event is named by `eventId`
+/// (`parseEventId`), and it is read with the caller's props.
+#[tokio::test]
+async fn public_note_reach_names_the_event_as_event_id_for_note_writers() -> TestResult {
+    let w = World::new().await?;
+    w.store
+        .upsert_status_page(status_page(SP_1, PROJ, (3, 2, 1)))
+        .await?;
+    let mut shown = incident(INC_1);
+    shown.status_page_ids = vec![SP_1.to_string()];
+    w.store.upsert_incident(shown).await?;
+    let mut secret = incident(INC_2);
+    secret.privacy = private_to(&[OWNER], &[]);
+    w.store.upsert_incident(secret).await?;
+    let mut ep = episode(EP_1, EpisodeKind::Incident);
+    ep.status_page_ids = vec![SP_1.to_string()];
+    ep.is_visible_on_status_page = true;
+    w.store.upsert_episode(ep).await?;
+    const NO_EVENT: &str = "This request names no event. Send the ID of the incident, episode or maintenance event as eventId.";
+
+    let viewer = w.sign_in(LIMITED, &["IncidentViewer"])?;
+    let editor = w.sign_in(
+        MEMBER,
+        &["EditIncidentPublicNote", "CreateIncidentEpisodePublicNote"],
+    )?;
+    for (uri, event) in [
+        ("/incident/public-note-reach", "incident"),
+        ("/incident-episode/public-note-reach", "episode"),
+    ] {
+        let answer = w.post(uri, &viewer, json!({ "eventId": INC_1 })).await?;
+        assert_refused(&answer, StatusCode::UNPROCESSABLE_ENTITY, &format!("You do not have permission to see where this {event}'s public notes are shown. You need a permission that lets you post or edit them."));
+        for unnamed in [
+            json!({ "incidentId": INC_1 }),
+            json!({ "incidentEpisodeId": EP_1 }),
+            json!({ "eventId": 7 }),
+            json!({ "eventId": "INC-1" }),
+        ] {
+            let answer = w.post(uri, &editor, unnamed).await?;
+            assert_refused(&answer, StatusCode::BAD_REQUEST, NO_EVENT);
+        }
+    }
+
+    let uri = "/incident/public-note-reach";
+    let answer = w.post(uri, &editor, json!({ "eventId": INC_2 })).await?;
+    assert_refused(&answer, StatusCode::NOT_FOUND, "Incident not found.");
+    let answer = w.post(uri, &editor, json!({ "eventId": EP_1 })).await?;
+    assert_refused(&answer, StatusCode::NOT_FOUND, "Incident not found.");
+    let (status, body) = w
+        .post(
+            uri,
+            &editor,
+            json!({ "eventId": format!(" {} ", INC_1.to_uppercase()) }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "isVisibleOnStatusPage": true, "statusPageCount": 1, "notifiedSubscriberCount": 6 })
+    );
+
+    let uri = "/incident-episode/public-note-reach";
+    let answer = w.post(uri, &editor, json!({ "eventId": INC_1 })).await?;
+    assert_refused(&answer, StatusCode::NOT_FOUND, "Episode not found.");
+    let (status, body) = w.post(uri, &editor, json!({ "eventId": EP_1 })).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "isVisibleOnStatusPage": true, "statusPageCount": 1, "notifiedSubscriberCount": 6 })
+    );
+    Ok(())
+}

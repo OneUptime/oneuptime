@@ -796,18 +796,25 @@ async fn get_incident_public_note_reach(
     )
     .await?;
     let project_id = assert_tenant_scoped(&props)?;
-    let raw_id = body_map
-        .get("incidentId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData("incidentId is required.".to_string()))?;
-    let inc_id = parse_uuid(raw_id, "incidentId must be a valid ID.")?;
+    assert_may_ask_public_note_reach(
+        &props,
+        &project_id,
+        INCIDENT_PUBLIC_NOTE_WRITE_PERMISSIONS,
+        "incident",
+    )?;
+    let inc_id = parse_public_note_event_id(&body_map)?;
 
     let incident = state
         .incidents_store
         .get_incident(&inc_id)
         .await?
         .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Incident not found".to_string()))?;
+        .ok_or_else(|| DomainError::NotFound("Incident not found.".to_string()))?;
+    // Read with the caller's props in Node: a private incident they may not see is not found.
+    let teams = caller_teams(&state, &props, &project_id).await;
+    if !can_access_related_record(&incident.privacy, &project_id, &props, &teams) {
+        return Err(DomainError::NotFound("Incident not found.".to_string()));
+    }
 
     let pages = state.incidents_store.list_status_pages(&project_id).await?;
     let mut notified_subscribers = 0usize;
@@ -834,6 +841,55 @@ async fn get_incident_public_note_reach(
         "statusPageCount": visible_pages,
         "notifiedSubscriberCount": notified_subscribers,
     })))
+}
+
+/// Who may post or edit an incident's public notes (`IncidentPublicNote` create and update).
+const INCIDENT_PUBLIC_NOTE_WRITE_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "IncidentAdmin",
+    "IncidentMember",
+    "CreateIncidentPublicNote",
+    "EditIncidentPublicNote",
+];
+
+/// Who may post or edit an episode's public notes (`IncidentEpisodePublicNote` create and
+/// update).
+const INCIDENT_EPISODE_PUBLIC_NOTE_WRITE_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "IncidentAdmin",
+    "IncidentMember",
+    "CreateIncidentEpisodePublicNote",
+    "EditIncidentEpisodePublicNote",
+];
+
+/// `PublicNoteReachBuilder.assertCallerMayAsk`: only a caller who may post or edit the
+/// event's public notes asks where they are shown.
+fn assert_may_ask_public_note_reach(
+    props: &InteractionProps,
+    project_id: &str,
+    write_permissions: &[&str],
+    event_name: &str,
+) -> Result<(), DomainError> {
+    if holds_any_permission(props, project_id, write_permissions) {
+        return Ok(());
+    }
+    Err(DomainError::NotAuthorized(format!(
+        "You do not have permission to see where this {event_name}'s public notes are shown. You need a permission that lets you post or edit them."
+    )))
+}
+
+/// `PublicNoteReachBuilder.parseEventId`: the event is named by `eventId`.
+fn parse_public_note_event_id(body: &Map<String, Value>) -> Result<String, DomainError> {
+    const NO_EVENT: &str = "This request names no event. Send the ID of the incident, episode or maintenance event as eventId.";
+    let raw = body
+        .get("eventId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData(NO_EVENT.to_string()))?;
+    parse_uuid(raw, NO_EVENT)
 }
 
 async fn collect_active_incidents(
@@ -1001,19 +1057,20 @@ async fn get_episode_public_note_reach(
     )
     .await?;
     let project_id = assert_tenant_scoped(&props)?;
-    let raw_id = body_map
-        .get("incidentEpisodeId")
-        .or_else(|| body_map.get("episodeId"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData("incidentEpisodeId is required.".to_string()))?;
-    let episode_id = parse_uuid(raw_id, "incidentEpisodeId must be a valid ID.")?;
+    assert_may_ask_public_note_reach(
+        &props,
+        &project_id,
+        INCIDENT_EPISODE_PUBLIC_NOTE_WRITE_PERMISSIONS,
+        "episode",
+    )?;
+    let episode_id = parse_public_note_event_id(&body_map)?;
 
     let episode = state
         .incidents_store
         .get_episode(EpisodeKind::Incident, &episode_id)
         .await?
         .filter(|e| e.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Episode not found".to_string()))?;
+        .ok_or_else(|| DomainError::NotFound("Episode not found.".to_string()))?;
 
     let pages = state.incidents_store.list_status_pages(&project_id).await?;
     let mut visible_pages = 0usize;
