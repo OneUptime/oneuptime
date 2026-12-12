@@ -11,8 +11,8 @@ use crate::oidc::is_valid_email;
 use crate::passkeys::ChallengeStore;
 use crate::xml_dsig::{
     decode_pem_certificate_der, extract_public_key_from_pem_cert, parse_xml_strict,
-    verify_signature_bytes, verify_xml_signature, XmlElement, SIG_RSA_SHA1, SIG_RSA_SHA256,
-    SIG_RSA_SHA384, SIG_RSA_SHA512, XMLDSIG_NS,
+    verify_signature_bytes, verify_xml_signature, XmlElement, XmlNode, SIG_RSA_SHA1,
+    SIG_RSA_SHA256, SIG_RSA_SHA384, SIG_RSA_SHA512, XMLDSIG_NS,
 };
 use crate::{AuthError, HttpProtocol};
 use aws_lc_rs::rand::SystemRandom;
@@ -400,7 +400,7 @@ pub fn verify_saml_response(
     let signatures = validate_signature_placements(&response, assertion)?;
 
     // Rule 8 (pre-check on original assertion DOM so comments stripped by C14N cannot hide!):
-    assert_identity_nodes_are_plain_text(assertion)?;
+    assert_identity_values_are_plain_text(assertion)?;
 
     // Rule 6: Cryptographic XML-DSig verification strictly pinned to configured PEM cert
     // (never trusting <KeyInfo>). At least one verified reference MUST cover Response or Assertion.
@@ -415,8 +415,20 @@ pub fn verify_saml_response(
     let verified_assertion_dom =
         extract_verified_assertion_from_signed_bytes(&signed_reference_xml, assertion)?;
 
-    // Re-check plain text on the signed DOM as well.
-    assert_identity_nodes_are_plain_text(&verified_assertion_dom)?;
+    // Read as `SSOUtil.getSamlResponseFromXML` reads it, each value held to
+    // plain text again in the signed copy.
+    let issuer_url = extract_issuer(&verified_assertion_dom)?;
+    let name_id = extract_name_id(&verified_assertion_dom)?;
+    if !is_valid_email(&name_id.value) {
+        return Err(AuthError::BadData(
+            "SAML response did not include a valid email address".to_string(),
+        ));
+    }
+    let email = name_id.value.to_ascii_lowercase();
+    let attributes = attribute_value_elements(&verified_assertion_dom);
+    let name = extract_display_name(&attributes)?;
+    let object_id = extract_object_id(&attributes)?;
+    let (session_index, authn_instant) = extract_authn_statement(&verified_assertion_dom);
 
     let assertion_id = verified_assertion_dom
         .id_attr()
@@ -424,18 +436,6 @@ pub fn verify_saml_response(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AuthError::BadData("SAML Assertion has no ID".to_string()))?
         .to_string();
-
-    let issuer_url = extract_issuer(&verified_assertion_dom)?;
-    let name_id = extract_name_id(&verified_assertion_dom)?;
-    if !is_valid_email(&name_id.value) {
-        return Err(AuthError::BadData(
-            "SAML Assertion NameID is not a valid email address.".to_string(),
-        ));
-    }
-    let email = name_id.value.to_ascii_lowercase();
-    let name = extract_display_name(&verified_assertion_dom)?;
-    let object_id = extract_object_id(&verified_assertion_dom)?;
-    let (session_index, authn_instant) = extract_authn_statement(&verified_assertion_dom)?;
 
     // Rules 10, 11, 12: Audience, Recipient/Destination, and Time Windows.
     let (acceptable_until, in_response_to) = verify_audience_recipient_and_time(
@@ -592,22 +592,97 @@ fn validate_signature_placements<'a>(
     Ok(all_sigs)
 }
 
-fn assert_identity_nodes_are_plain_text(assertion: &XmlElement) -> Result<(), AuthError> {
-    let mut nodes = Vec::new();
-    assertion.find_all(
-        &|e| {
-            is_saml_assertion_ns(&e.namespace_uri)
-                && matches!(
-                    e.local_name.as_str(),
-                    "Issuer" | "NameID" | "AttributeValue" | "Audience"
-                )
-        },
-        &mut nodes,
-    );
-    for node in nodes {
-        let _ = node.strict_plain_text()?;
+/// As `SSOUtil.assertIdentityValuesArePlainText`: the values read - the
+/// Issuer, the Name ID, and the attributes a name or object ID is taken
+/// from - hold text and nothing else; a comment or element inside one would
+/// make two readers of it disagree. Attributes that are not read are not
+/// checked: Shibboleth sends eduPersonTargetedID as a NameID inside its
+/// AttributeValue.
+fn assert_identity_values_are_plain_text(assertion: &XmlElement) -> Result<(), AuthError> {
+    if let Some(issuer) = first_child_named(assertion, "Issuer") {
+        assert_plain_text_only(issuer)?;
+    }
+    if let Some(name_id) =
+        first_child_named(assertion, "Subject").and_then(|s| first_child_named(s, "NameID"))
+    {
+        assert_plain_text_only(name_id)?;
+    }
+    for (_, value) in attribute_value_elements(assertion) {
+        assert_plain_text_only(value)?;
     }
     Ok(())
+}
+
+/// As `SSOUtil.assertPlainTextOnly`: character data (text or CDATA) only.
+fn assert_plain_text_only(element: &XmlElement) -> Result<(), AuthError> {
+    for node in &element.children {
+        match node {
+            XmlNode::Comment(_) => {
+                return Err(AuthError::BadData(
+                    "SAML Assertion must not contain XML comments".to_string(),
+                ))
+            }
+            XmlNode::Element(_) => {
+                return Err(AuthError::BadData(
+                    "SAML Assertion identity values must not contain nested elements".to_string(),
+                ))
+            }
+            XmlNode::Text(_) | XmlNode::CData(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// An element's character data without space around it (`SSOUtil.getTrimmedText`).
+fn trimmed_text(element: &XmlElement) -> String {
+    let mut text = String::new();
+    for node in &element.children {
+        if let XmlNode::Text(t) | XmlNode::CData(t) = node {
+            text.push_str(t);
+        }
+    }
+    text.trim().to_string()
+}
+
+/// The first direct child with this local name, in any namespace
+/// (`SSOUtil.getDirectChildByLocalName`).
+fn first_child_named<'a>(parent: &'a XmlElement, local_name: &str) -> Option<&'a XmlElement> {
+    parent.child_elements().find(|c| c.local_name == local_name)
+}
+
+/// As `SSOUtil.getAttributeValueElements`: the first `<AttributeValue>` of
+/// each attribute read (a name's or the object ID's), from the assertion's
+/// first `<AttributeStatement>`, keyed by attribute name in lower case. An
+/// attribute sent twice counts once, as first sent.
+fn attribute_value_elements(assertion: &XmlElement) -> Vec<(String, &XmlElement)> {
+    let mut values: Vec<(String, &XmlElement)> = Vec::new();
+    let Some(statement) = first_child_named(assertion, "AttributeStatement") else {
+        return values;
+    };
+    let mut attributes = Vec::new();
+    for child in statement.child_elements() {
+        child.find_all(&|e| e.local_name == "Attribute", &mut attributes);
+    }
+    for attribute in attributes {
+        let name = attribute.attr("Name").unwrap_or("").trim().to_lowercase();
+        if !is_read_attribute(&name) || values.iter().any(|(seen, _)| *seen == name) {
+            continue;
+        }
+        if let Some(value) = first_child_named(attribute, "AttributeValue") {
+            values.push((name, value));
+        }
+    }
+    values
+}
+
+/// Whether OneUptime reads this attribute (Node's `SAML_READ_ATTRIBUTES_LOWER_CASE`).
+fn is_read_attribute(name_lower: &str) -> bool {
+    SAML_DISPLAY_NAME_ATTRIBUTES
+        .iter()
+        .chain(SAML_GIVEN_NAME_ATTRIBUTES)
+        .chain(SAML_FAMILY_NAME_ATTRIBUTES)
+        .chain([&SAML_NAME_CLAIM, &SAML_OBJECT_ID_CLAIM])
+        .any(|read| read.eq_ignore_ascii_case(name_lower))
 }
 
 fn verify_covering_signature(
@@ -729,149 +804,149 @@ fn extract_verified_assertion_from_signed_bytes(
 }
 
 fn extract_issuer(assertion: &XmlElement) -> Result<String, AuthError> {
-    let issuers = assertion.direct_children_ns(SAML2_ASSERTION_NS, "Issuer");
-    if issuers.len() != 1 {
-        return Err(AuthError::BadData(
-            "SAML Assertion must contain exactly one <Issuer>.".to_string(),
-        ));
-    }
-    let text = issuers[0].strict_plain_text()?.trim().to_string();
+    let issuer = first_child_named(assertion, "Issuer")
+        .ok_or_else(|| AuthError::BadData("Issuer not found in SAML Assertion".to_string()))?;
+    assert_plain_text_only(issuer)?;
+    let text = trimmed_text(issuer);
     if text.is_empty() {
         return Err(AuthError::BadData(
-            "SAML Assertion <Issuer> is empty.".to_string(),
+            "Issuer URL not found in SAML response".to_string(),
         ));
     }
     Ok(text)
 }
 
+/// The assertion's Name ID (`SSOUtil.getEmailFromAssertion` and
+/// `getNameIdFromAssertion`): its text, and the attributes a LogoutRequest
+/// names it back by.
 fn extract_name_id(assertion: &XmlElement) -> Result<SamlNameId, AuthError> {
-    let subjects = assertion.direct_children_ns(SAML2_ASSERTION_NS, "Subject");
-    if subjects.len() != 1 {
-        return Err(AuthError::BadData(
-            "SAML Assertion must contain exactly one <Subject>.".to_string(),
-        ));
-    }
-    let name_ids = subjects[0].direct_children_ns(SAML2_ASSERTION_NS, "NameID");
-    if name_ids.len() != 1 {
-        return Err(AuthError::BadData(
-            "SAML Subject must contain exactly one <NameID>.".to_string(),
-        ));
-    }
-    let nid = name_ids[0];
-    let value = nid.strict_plain_text()?.trim().to_string();
+    let subject = first_child_named(assertion, "Subject")
+        .ok_or_else(|| AuthError::BadData("SAML Subject not found".to_string()))?;
+    let nid = first_child_named(subject, "NameID")
+        .ok_or_else(|| AuthError::BadData("SAML NAME ID not found".to_string()))?;
+    assert_plain_text_only(nid)?;
+    let value = trimmed_text(nid);
     if value.is_empty() {
-        return Err(AuthError::BadData("SAML <NameID> is empty.".to_string()));
+        return Err(AuthError::BadData("SAML Email not found".to_string()));
     }
+    let optional = |name: &str| {
+        nid.attr(name)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
     Ok(SamlNameId {
         value,
-        format: nid
-            .attr("Format")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string),
-        name_qualifier: nid
-            .attr("NameQualifier")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string),
-        sp_name_qualifier: nid
-            .attr("SPNameQualifier")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string),
+        format: optional("Format"),
+        name_qualifier: optional("NameQualifier"),
+        sp_name_qualifier: optional("SPNameQualifier"),
     })
 }
 
-fn collect_saml_attributes(assertion: &XmlElement) -> Result<Vec<(String, String)>, AuthError> {
-    let mut out = Vec::new();
-    for stmt in assertion.direct_children_ns(SAML2_ASSERTION_NS, "AttributeStatement") {
-        for attr in stmt.direct_children_ns(SAML2_ASSERTION_NS, "Attribute") {
-            let Some(name) = attr.attr("Name").map(str::trim).filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            let lower = name.to_ascii_lowercase();
-            for val_elem in attr.direct_children_ns(SAML2_ASSERTION_NS, "AttributeValue") {
-                let text = val_elem.strict_plain_text()?.trim().to_string();
-                if !text.is_empty() {
-                    out.push((lower.clone(), text));
-                    break;
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn find_first_attr<'a>(attrs: &'a [(String, String)], names: &[&str]) -> Option<&'a str> {
+/// The first non-empty value among `names`, in their order (the `read` of
+/// `SSOUtil.getNameFromAssertion`), or `""`.
+fn read_attribute(
+    attributes: &[(String, &XmlElement)],
+    names: &[&str],
+) -> Result<String, AuthError> {
     for wanted in names {
-        let wanted_lower = wanted.to_ascii_lowercase();
-        if let Some((_, val)) = attrs.iter().find(|(k, _)| k == &wanted_lower) {
-            return Some(val.as_str());
+        let wanted = wanted.to_lowercase();
+        let Some((_, element)) = attributes.iter().find(|(name, _)| *name == wanted) else {
+            continue;
+        };
+        assert_plain_text_only(element)?;
+        let value = trimmed_text(element);
+        if !value.is_empty() {
+            return Ok(value);
         }
     }
-    None
+    Ok(String::new())
 }
 
-fn extract_display_name(assertion: &XmlElement) -> Result<Option<String>, AuthError> {
-    let attrs = collect_saml_attributes(assertion)?;
+/// The longest name an account holds (Node's `ColumnLength.Name`).
+const SAML_NAME_MAX_LENGTH: usize = 50;
 
-    // 1. Display name attributes
-    if let Some(dn) = find_first_attr(&attrs, SAML_DISPLAY_NAME_ATTRIBUTES) {
-        return Ok(Some(dn.to_string()));
-    }
+/// As `SSOUtil.getNameFromAssertion`: a display name, else given and family
+/// name, else the name claim unless it holds an "@"; cut to what an
+/// account's name holds, so a long name still signs its owner in.
+fn extract_display_name(attributes: &[(String, &XmlElement)]) -> Result<Option<String>, AuthError> {
+    let given_and_family = [
+        read_attribute(attributes, SAML_GIVEN_NAME_ATTRIBUTES)?,
+        read_attribute(attributes, SAML_FAMILY_NAME_ATTRIBUTES)?,
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ");
+    let name_claim = read_attribute(attributes, &[SAML_NAME_CLAIM])?;
+    let display = read_attribute(attributes, SAML_DISPLAY_NAME_ATTRIBUTES)?;
+    let full_name = [display, given_and_family]
+        .into_iter()
+        .find(|name| !name.is_empty())
+        .unwrap_or(if name_claim.contains('@') {
+            String::new()
+        } else {
+            name_claim
+        });
+    let name = cut_to_utf16_units(&full_name, SAML_NAME_MAX_LENGTH).trim();
+    Ok((!name.is_empty()).then(|| name.to_string()))
+}
 
-    // 2. Given name + family name
-    let given = find_first_attr(&attrs, SAML_GIVEN_NAME_ATTRIBUTES);
-    let family = find_first_attr(&attrs, SAML_FAMILY_NAME_ATTRIBUTES);
-    match (given, family) {
-        (Some(g), Some(f)) => return Ok(Some(format!("{g} {f}"))),
-        (Some(g), None) => return Ok(Some(g.to_string())),
-        (None, Some(f)) => return Ok(Some(f.to_string())),
-        (None, None) => {}
-    }
-
-    // 3. xmlsoap name claim (unless it is an email address)
-    if let Some(name_claim) = find_first_attr(&attrs, &[SAML_NAME_CLAIM]) {
-        if !is_valid_email(name_claim) {
-            return Ok(Some(name_claim.to_string()));
+/// The longest prefix of `text` of at most `limit` UTF-16 code units, as
+/// JavaScript's `substring(0, limit)` counts them (never splitting a character).
+fn cut_to_utf16_units(text: &str, limit: usize) -> &str {
+    let mut units = 0;
+    for (at, c) in text.char_indices() {
+        units += c.len_utf16();
+        if units > limit {
+            return &text[..at];
         }
     }
-
-    Ok(None)
+    text
 }
 
-fn extract_object_id(assertion: &XmlElement) -> Result<Option<String>, AuthError> {
-    let attrs = collect_saml_attributes(assertion)?;
-    let Some(raw) = find_first_attr(&attrs, &[SAML_OBJECT_ID_CLAIM]) else {
+/// As `SSOUtil.getObjectIdFromAssertion`: Entra ID's object ID, a GUID in
+/// lower case; one too long to be an object ID refuses the response.
+fn extract_object_id(attributes: &[(String, &XmlElement)]) -> Result<Option<String>, AuthError> {
+    let object_id = read_attribute(attributes, &[SAML_OBJECT_ID_CLAIM])?;
+    if object_id.is_empty() {
         return Ok(None);
-    };
-    if raw.len() > SAML_OBJECT_ID_MAX_LENGTH {
+    }
+    if object_id.encode_utf16().count() > SAML_OBJECT_ID_MAX_LENGTH {
         return Err(AuthError::BadData(
             "The SAML objectidentifier claim is too long to be an object ID.".to_string(),
         ));
     }
-    if uuid::Uuid::parse_str(raw).is_ok() {
-        Ok(Some(raw.to_ascii_lowercase()))
+    let is_guid = object_id.len() == 36
+        && object_id.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        });
+    Ok(Some(if is_guid {
+        object_id.to_ascii_lowercase()
     } else {
-        Ok(Some(raw.to_string()))
-    }
+        object_id
+    }))
 }
 
-fn extract_authn_statement(
-    assertion: &XmlElement,
-) -> Result<(Option<String>, Option<DateTime<Utc>>), AuthError> {
-    let stmts = assertion.direct_children_ns(SAML2_ASSERTION_NS, "AuthnStatement");
-    if stmts.len() != 1 {
-        return Ok((None, None));
-    }
-    let stmt = stmts[0];
-    let session_index = stmt
-        .attr("SessionIndex")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    let authn_instant = stmt.attr("AuthnInstant").and_then(parse_saml_time);
-    Ok((session_index, authn_instant))
+/// The SessionIndex of the first `<AuthnStatement>` that names one
+/// (`SSOUtil.getSessionIndexFromAssertion`), and the AuthnInstant of the one
+/// statement, when there is exactly one and its time is a time
+/// (`getAuthnInstantFromAssertion`).
+fn extract_authn_statement(assertion: &XmlElement) -> (Option<String>, Option<DateTime<Utc>>) {
+    let statements = assertion.direct_children_ns(SAML2_ASSERTION_NS, "AuthnStatement");
+    let session_index = statements.iter().find_map(|statement| {
+        statement
+            .attr("SessionIndex")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    });
+    let authn_instant = match statements.as_slice() {
+        [only] => only.attr("AuthnInstant").and_then(parse_saml_time),
+        _ => None,
+    };
+    (session_index, authn_instant)
 }
 
 fn verify_audience_recipient_and_time(
@@ -3585,24 +3660,27 @@ mod tests {
         assert_eq!(rich_nid.sp_name_qualifier.as_deref(), Some("spq"));
 
         let given_only = parse_xml_strict(
-            r#"<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion"><saml:AttributeStatement><saml:Attribute><saml:AttributeValue>ignored</saml:AttributeValue></saml:Attribute><saml:Attribute Name="firstName"><saml:AttributeValue>  </saml:AttributeValue><saml:AttributeValue>Ada</saml:AttributeValue></saml:Attribute></saml:AttributeStatement></saml:Assertion>"#,
+            r#"<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion"><saml:AttributeStatement><saml:Attribute><saml:AttributeValue>ignored</saml:AttributeValue></saml:Attribute><saml:Attribute Name="firstName"><saml:AttributeValue>Ada</saml:AttributeValue></saml:Attribute></saml:AttributeStatement></saml:Assertion>"#,
         )?;
-        assert_eq!(extract_display_name(&given_only)?.as_deref(), Some("Ada"));
+        assert_eq!(
+            extract_display_name(&attribute_value_elements(&given_only))?.as_deref(),
+            Some("Ada")
+        );
         let family_only = parse_xml_strict(
             r#"<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion"><saml:AttributeStatement><saml:Attribute Name="lastName"><saml:AttributeValue>Lovelace</saml:AttributeValue></saml:Attribute></saml:AttributeStatement></saml:Assertion>"#,
         )?;
         assert_eq!(
-            extract_display_name(&family_only)?.as_deref(),
+            extract_display_name(&attribute_value_elements(&family_only))?.as_deref(),
             Some("Lovelace")
         );
         let non_uuid_oid = parse_xml_strict(
             r#"<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion"><saml:AttributeStatement><saml:Attribute Name="http://schemas.microsoft.com/identity/claims/objectidentifier"><saml:AttributeValue>custom-id-1</saml:AttributeValue></saml:Attribute></saml:AttributeStatement></saml:Assertion>"#,
         )?;
         assert_eq!(
-            extract_object_id(&non_uuid_oid)?.as_deref(),
+            extract_object_id(&attribute_value_elements(&non_uuid_oid))?.as_deref(),
             Some("custom-id-1")
         );
-        assert_eq!(extract_authn_statement(&orig_a)?, (None, None));
+        assert_eq!(extract_authn_statement(&orig_a), (None, None));
 
         // verify_audience_recipient_and_time: missing Conditions, 2 Conditions, empty AudienceRestriction,
         // missing Subject, no bearer, 2 SubjectConfirmationData, missing Recipient, mismatched Destination,

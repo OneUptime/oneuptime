@@ -294,3 +294,192 @@ fn saml_times_are_read_as_node_reads_them() -> TestResult {
     assert_eq!(doc.verify(&s)??.authn_instant, None);
     Ok(())
 }
+
+fn attribute(name: &str, value_xml: &str) -> String {
+    format!(
+        r#"<saml:Attribute Name="{name}"><saml:AttributeValue>{value_xml}</saml:AttributeValue></saml:Attribute>"#
+    )
+}
+
+fn statement(attributes: &[String]) -> String {
+    format!(
+        "<saml:AttributeStatement>{}</saml:AttributeStatement>",
+        attributes.concat()
+    )
+}
+
+/// SSOUtil.assertIdentityValuesArePlainText: the values OneUptime reads -
+/// the Issuer, the Name ID and the attributes it takes a name or object ID
+/// from - must be text: a comment or element inside one would make two
+/// readers of it disagree. Attributes it does not read are not its
+/// business: Shibboleth releases eduPersonTargetedID as a NameID inside an
+/// AttributeValue, and a person with it must still sign in. CDATA is text.
+#[test]
+fn only_the_values_read_are_held_to_plain_text() -> TestResult {
+    let s = setup()?;
+    let mut doc = Doc::new(&s);
+
+    doc.attribute_statement = statement(&[
+        attribute(
+            "urn:oid:1.3.6.1.4.1.5923.1.1.1.10",
+            r#"<saml:NameID Format="urn:oasis:names:tc:SAML:2.0:nameid-format:persistent">8a4ec1f2</saml:NameID>"#,
+        ),
+        attribute("memberOf", "admins<!-- and more -->"),
+        attribute("displayName", "<![CDATA[Ada Lovelace]]>"),
+    ]);
+    let verified = doc.verify(&s)??;
+    assert_eq!(verified.name.as_deref(), Some("Ada Lovelace"));
+
+    let fresh = Doc::new(&s);
+    doc.attribute_statement = String::new();
+    doc.subject = fresh
+        .subject
+        .replace("ada@example.com", "<![CDATA[ada@example.com]]>");
+    assert_eq!(doc.verify(&s)??.email, "ada@example.com");
+
+    doc.subject = fresh
+        .subject
+        .replace("ada@example.com", "ada@example.com<!---->");
+    assert_eq!(
+        doc.refusal(&s)?,
+        "SAML Assertion must not contain XML comments"
+    );
+
+    doc.subject = fresh.subject.clone();
+    for (value, refusal) in [
+        (
+            "Ada<!-- -->",
+            "SAML Assertion must not contain XML comments",
+        ),
+        (
+            "<b>Ada</b>",
+            "SAML Assertion identity values must not contain nested elements",
+        ),
+    ] {
+        doc.attribute_statement = statement(&[attribute("givenName", value)]);
+        assert_eq!(doc.refusal(&s)?, refusal);
+    }
+    Ok(())
+}
+
+/// SSOUtil.getIssuerFromAssertion, getEmailFromAssertion,
+/// getNameFromAssertion, getObjectIdFromAssertion and
+/// getSessionIndexFromAssertion, value by value.
+#[test]
+fn identity_values_are_read_as_node_reads_them() -> TestResult {
+    let s = setup()?;
+    let fresh = Doc::new(&s);
+    let mut doc = Doc::new(&s);
+    let name_of = |doc: &Doc| -> Result<Option<String>, Box<dyn std::error::Error>> {
+        Ok(doc.verify(&s)??.name)
+    };
+
+    // A display name; else given and family name; else the name claim,
+    // unless it holds an "@".
+    doc.attribute_statement = statement(&[
+        attribute("givenName", "Ada"),
+        attribute("SURNAME", "Lovelace"),
+        attribute(
+            "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name",
+            "ada",
+        ),
+    ]);
+    assert_eq!(name_of(&doc)?.as_deref(), Some("Ada Lovelace"));
+    doc.attribute_statement = statement(&[attribute("lastName", "Lovelace")]);
+    assert_eq!(name_of(&doc)?.as_deref(), Some("Lovelace"));
+    for (claim, name) in [("Ada at home", Some("Ada at home")), ("Ada @ home", None)] {
+        doc.attribute_statement = statement(&[attribute(
+            "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name",
+            claim,
+        )]);
+        assert_eq!(name_of(&doc)?.as_deref(), name);
+    }
+
+    // Cut to what an account's name holds, so a long name still signs in.
+    doc.attribute_statement = statement(&[attribute(
+        "displayName",
+        &format!("{} Lovelace", "A".repeat(49)),
+    )]);
+    assert_eq!(name_of(&doc)?, Some("A".repeat(49)));
+    doc.attribute_statement = statement(&[attribute(
+        "displayName",
+        &format!("{}\u{1F600}", "A".repeat(49)),
+    )]);
+    assert_eq!(name_of(&doc)?, Some("A".repeat(49)));
+
+    // The first value of the first attribute of a name, in the first
+    // statement only; an empty one leaves the name to the next attribute.
+    doc.attribute_statement = format!(
+        "{}{}",
+        statement(&[
+            attribute("displayName", ""),
+            attribute("displayName", "Second"),
+            attribute("givenName", "Ada"),
+        ]),
+        statement(&[attribute("familyName", "Lovelace")])
+    );
+    assert_eq!(name_of(&doc)?.as_deref(), Some("Ada"));
+    doc.attribute_statement = statement(&[
+        r#"<saml:Attribute Name="displayName"><saml:AttributeValue>First</saml:AttributeValue><saml:AttributeValue>Second</saml:AttributeValue></saml:Attribute>"#.to_string(),
+    ]);
+    assert_eq!(name_of(&doc)?.as_deref(), Some("First"));
+
+    // Entra ID's object ID: a GUID in lower case, anything else as sent.
+    let object_id = "http://schemas.microsoft.com/identity/claims/objectidentifier";
+    for (sent, read) in [
+        (
+            "AABBCCDD-1122-4333-8444-556677889900",
+            "aabbccdd-1122-4333-8444-556677889900",
+        ),
+        (
+            "{AABBCCDD-1122-4333-8444-556677889900}",
+            "{AABBCCDD-1122-4333-8444-556677889900}",
+        ),
+        (
+            "AABBCCDD112243338444556677889900",
+            "AABBCCDD112243338444556677889900",
+        ),
+    ] {
+        doc.attribute_statement = statement(&[attribute(object_id, sent)]);
+        assert_eq!(doc.verify(&s)??.object_id.as_deref(), Some(read));
+    }
+    doc.attribute_statement = statement(&[attribute(object_id, &"é".repeat(100))]);
+    assert_eq!(doc.verify(&s)??.object_id, Some("é".repeat(100)));
+    doc.attribute_statement = statement(&[attribute(object_id, &"a".repeat(101))]);
+    assert_eq!(
+        doc.refusal(&s)?,
+        "The SAML objectidentifier claim is too long to be an object ID."
+    );
+    doc.attribute_statement = String::new();
+
+    // The SessionIndex of the first statement that names one.
+    doc.authn_statement = format!(
+        r#"<saml:AuthnStatement AuthnInstant="{0}"/><saml:AuthnStatement AuthnInstant="{0}" SessionIndex="_s2"/>"#,
+        time(s.now)
+    );
+    let verified = doc.verify(&s)??;
+    assert_eq!(verified.session_index.as_deref(), Some("_s2"));
+    assert_eq!(verified.authn_instant, None);
+    doc.authn_statement = fresh.authn_statement.clone();
+
+    // What is missing, in Node's words.
+    doc.subject = fresh.subject.replace("ada@example.com", " ");
+    assert_eq!(doc.refusal(&s)?, "SAML Email not found");
+    doc.subject = fresh
+        .subject
+        .replace("ada@example.com", "Ada Lovelace <ada@example.com>");
+    doc.subject = doc
+        .subject
+        .replace('<', "&lt;")
+        .replace("&lt;saml", "<saml")
+        .replace("&lt;/saml", "</saml");
+    assert_eq!(
+        doc.refusal(&s)?,
+        "SAML response did not include a valid email address"
+    );
+    doc.subject = fresh
+        .subject
+        .replace("<saml:NameID>ada@example.com</saml:NameID>", "");
+    assert_eq!(doc.refusal(&s)?, "SAML NAME ID not found");
+    Ok(())
+}
