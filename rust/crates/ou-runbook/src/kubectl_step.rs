@@ -169,17 +169,18 @@ pub(crate) fn in_cluster_api_server(env: &BTreeMap<String, String>) -> Option<(S
 }
 
 /// The API server a credential points at, for messages: its scheme, host
-/// and port, never a path, a query or a user (Node's `describeApiServer`).
+/// and port, never a path, a query or a user (Node's `describeApiServer`:
+/// `${protocol}//${host}`, the host empty when the address has none).
 pub(crate) fn describe_api_server(api_server_url: &str) -> String {
     match Url::parse(api_server_url) {
-        Ok(url) if url.host_str().is_some() => {
+        Ok(url) => {
             let host = url.host_str().unwrap_or_default();
             match url.port() {
                 Some(port) => format!("{}://{host}:{port}", url.scheme()),
                 None => format!("{}://{host}", url.scheme()),
             }
         }
-        _ => "the API server named in the Kubernetes credential".to_string(),
+        Err(_) => "the API server named in the Kubernetes credential".to_string(),
     }
 }
 

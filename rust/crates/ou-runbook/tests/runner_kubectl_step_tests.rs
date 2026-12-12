@@ -617,3 +617,93 @@ async fn a_kubeconfig_that_cannot_be_written_is_said_so() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn an_in_cluster_kubectl_step_killed_without_a_word_names_the_in_cluster_api_server(
+) -> TestResult {
+    let dir = TempDir::new()?;
+    let mut runner = in_cluster_runner(dir.path(), &dir.path().join("record"))?;
+    let silent = dir.path().join("silent-kubectl");
+    std::fs::write(&silent, "#!/bin/sh\nsleep 30\n")?;
+    std::fs::set_permissions(&silent, std::fs::Permissions::from_mode(0o755))?;
+    runner.kubectl_binary = silent.to_string_lossy().into_owned();
+    let killed = runner
+        .execute(&ClaimedRunnerJob {
+            timeout_in_ms: 1_000,
+            ..in_cluster_job(json!(["get", "pods"]), Some("prod-eks"))
+        })
+        .await;
+    assert_eq!(
+        killed,
+        failed(
+            "",
+            None,
+            "Killed (timeout 1000ms): kubectl produced no output at all, so the in-cluster Kubernetes API server is probably unreachable from this Runner. Check the API server address, the network path from the Runner (firewall, egress policy, proxy settings) and the CA certificate."
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_kubectl_step_killed_without_a_word_names_its_api_server_as_node_does() -> TestResult {
+    let dir = TempDir::new()?;
+    let runner = runner_with_kubectl(dir.path(), "sleep 30")?;
+    // What Node's describeApiServer gives for each (`${protocol}//${host}`).
+    for (api_server_url, named) in [
+        (
+            "https://k8s.example:443/x",
+            "the Kubernetes API server at https://k8s.example",
+        ),
+        (
+            "https://user:pw@[fd00::1]:6443/",
+            "the Kubernetes API server at https://[fd00::1]:6443",
+        ),
+        (
+            "k8s.example:6443",
+            "the Kubernetes API server at k8s.example://",
+        ),
+        // Node words this one so too.
+        (
+            "not a url",
+            "the Kubernetes API server at the API server named in the Kubernetes credential",
+        ),
+    ] {
+        let job = ClaimedRunnerJob {
+            credential: Some(json!({"apiServerUrl": api_server_url, "token": token()})),
+            ..kubectl(json!(["get", "pods"]), 1_000)
+        };
+        assert_eq!(
+            runner.execute(&job).await,
+            failed(
+                "",
+                None,
+                &format!("Killed (timeout 1000ms): kubectl produced no output at all, so {named} is probably unreachable from this Runner. Check the API server address, the network path from the Runner (firewall, egress policy, proxy settings) and the CA certificate.")
+            ),
+            "{api_server_url}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn kubectl_runs_on_nodes_path_when_the_host_has_none() -> TestResult {
+    let dir = TempDir::new()?;
+    let record = dir.path().join("record");
+    let mut runner = recording_runner(dir.path(), &record)?;
+    for path in [None, Some("")] {
+        runner.base_env_override = Some(
+            path.map(|path| BTreeMap::from([("PATH".to_string(), path.to_string())]))
+                .unwrap_or_default(),
+        );
+        let ran = runner
+            .execute(&kubectl(json!(["get", "pods"]), 10_000))
+            .await;
+        assert!(ran.success, "{ran:?}");
+        assert_eq!(
+            recorded_env(&record)?.get("PATH").map(String::as_str),
+            Some("/usr/local/bin:/usr/bin:/bin"),
+            "{path:?}"
+        );
+    }
+    Ok(())
+}
