@@ -52,9 +52,9 @@ async fn all_15_crud_analytics_models_mounted_and_working() -> Result<(), Box<dy
         let (st, body) = send_json(
             &router,
             Method::POST,
-            &format!("{path}/get-list"),
+            &format!("{path}/get-list?limit=1&skip=0"),
             &hdrs,
-            Some(json!({"query": {}, "limit": 1, "skip": 0, "select": {"_id": true}})),
+            Some(json!({"query": {}, "select": {"_id": true}})),
         )
         .await?;
         assert_eq!(st, StatusCode::OK, "get-list failed on {path}: {body}");
@@ -144,15 +144,19 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
     let (st_get_list, _) = send_json(&router, Method::GET, "/logs/get-list", &hdrs, None).await?;
     assert_eq!(st_get_list, StatusCode::OK);
 
-    let (st_too_big, _) = send_json(
+    let (st_too_big, too_big) = send_json(
         &router,
         Method::POST,
-        "/logs/get-list",
+        "/logs/get-list?limit=10001",
         &hdrs,
-        Some(json!({"limit": 10_001})),
+        Some(json!({})),
     )
     .await?;
     assert_eq!(st_too_big, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        serde_json::from_str::<Value>(&too_big)?["message"],
+        "Limit should be less than 10000"
+    );
 
     // 2. Aggregate: MV/projection routing + __total_groups + truncated + SnappedWindowCache hit!
     let reqs_before = mock.request_count();
@@ -399,6 +403,116 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
     .await?;
     assert_eq!(st_del_422, StatusCode::UNPROCESSABLE_ENTITY);
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn get_list_reads_its_page_from_the_query_string_as_node_does(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| {
+        (
+            200,
+            ndjson(&[
+                json!({"_id": "a"}),
+                json!({"_id": "b"}),
+                json!({"_id": "c"}),
+            ]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let list = |query: &str| {
+        let router = router.clone();
+        let uri = format!("/logs/get-list{query}");
+        async move {
+            let (status, body) = send_json(
+                &router,
+                Method::POST,
+                &uri,
+                &owner_headers(),
+                Some(json!({"limit": 1, "skip": 1})),
+            )
+            .await?;
+            let parsed: Value = serde_json::from_str(&body)?;
+            Ok::<_, Box<dyn std::error::Error>>((status, parsed))
+        }
+    };
+
+    // The page comes from the query string; one in the body is not read.
+    let (status, page) = list("?limit=2&skip=5").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["data"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        (
+            &page["skip"],
+            &page["limit"],
+            &page["count"],
+            &page["hasMore"]
+        ),
+        (&json!(5), &json!(2), &json!(8), &json!(true))
+    );
+    let (_, page) = list("").await?;
+    assert_eq!((&page["skip"], &page["limit"]), (&json!(0), &json!(10)));
+    assert_eq!(page["hasMore"], json!(false));
+    let (_, page) = list("?limit=&skip=").await?;
+    assert_eq!((&page["skip"], &page["limit"]), (&json!(0), &json!(10)));
+
+    // Each number as parseInt reads it: a sign, the leading digits, spaces around.
+    for (query, limit) in [
+        ("?limit=0", 0),
+        ("?limit=-0", 0),
+        ("?limit=%2B3", 3),
+        ("?limit=5.9", 5),
+        ("?limit=%2012%20", 12),
+        ("?limit=7abc", 7),
+        ("?limit=10000", 10_000),
+    ] {
+        let (status, page) = list(query).await?;
+        assert_eq!(status, StatusCode::OK, "{query}");
+        assert_eq!(page["limit"], json!(limit), "{query}");
+    }
+    let (_, empty_page) = list("?limit=0").await?;
+    assert_eq!(empty_page["data"], json!([]));
+    assert_eq!(empty_page["count"], json!(1));
+
+    let long = "x".repeat(100);
+    let cut = format!("{}…", "x".repeat(80));
+    let astral = format!("{}%F0%9F%98%80b", "a".repeat(79));
+    let astral_cut = format!("{}…", "a".repeat(79));
+    for (query, message) in [
+        (
+            "?limit=10001",
+            "Limit should be less than 10000".to_string(),
+        ),
+        (
+            "?limit=99999999999999999999999",
+            "Limit should be less than 10000".to_string(),
+        ),
+        ("?limit=abc", "Invalid number: \"abc\".".to_string()),
+        ("?limit=%20", "Invalid number: \"\".".to_string()),
+        ("?limit=-", "Invalid number: \"-\".".to_string()),
+        (
+            &format!("?limit={long}"),
+            format!("Invalid number: \"{cut}\"."),
+        ),
+        (
+            &format!("?limit={astral}"),
+            format!("Invalid number: \"{astral_cut}\"."),
+        ),
+        (
+            "?limit=-1",
+            "positiveNumber cannot be less than 0".to_string(),
+        ),
+        (
+            "?skip=-2",
+            "positiveNumber cannot be less than 0".to_string(),
+        ),
+        ("?skip=later", "Invalid number: \"later\".".to_string()),
+    ] {
+        let (status, refusal) = list(query).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(refusal["message"], json!(message), "{query}");
+    }
     Ok(())
 }
 

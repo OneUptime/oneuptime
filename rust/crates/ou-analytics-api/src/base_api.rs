@@ -30,13 +30,14 @@ use uuid::Uuid;
 /// FOCUS specification version header emitted by `POST /cloud-cost/export`.
 pub const CLOUD_COST_FOCUS_VERSION: &str = "1.2";
 
-/// Query string parameters for `get-list`.
+/// Query string parameters for `get-list`. As in Node, the page is read from
+/// the query string only, each number as a `PositiveNumber` reads it.
 #[derive(Debug, Deserialize, Default)]
 pub struct ListQueryParams {
     /// Pagination offset.
-    pub skip: Option<u64>,
-    /// Page size (`1..=LIMIT_PER_PROJECT`).
-    pub limit: Option<u32>,
+    pub skip: Option<String>,
+    /// Page size (at most `LIMIT_PER_PROJECT`).
+    pub limit: Option<String>,
     /// Optional `"csv"` output format (`?output-type=csv`).
     #[serde(rename = "output-type")]
     pub output_type: Option<String>,
@@ -167,24 +168,16 @@ async fn handle_get_list(
         .unwrap_or_else(|| json!({}));
     let body_obj = safe_body.as_object();
 
-    let skip = params
-        .skip
-        .or_else(|| body_obj.and_then(|o| o.get("skip")).and_then(Value::as_u64))
-        .unwrap_or(0);
-    let limit = params
-        .limit
-        .or_else(|| {
-            body_obj
-                .and_then(|o| o.get("limit"))
-                .and_then(Value::as_u64)
-                .map(|v| v.min(u64::from(u32::MAX)) as u32)
-        })
-        .unwrap_or(DEFAULT_LIMIT);
-    if limit == 0 || limit > LIMIT_PER_PROJECT {
+    let skip = read_positive_number(params.skip.as_deref(), 0)?;
+    let limit = read_positive_number(params.limit.as_deref(), u64::from(DEFAULT_LIMIT))?;
+    let Some(limit) = u32::try_from(limit)
+        .ok()
+        .filter(|limit| *limit <= LIMIT_PER_PROJECT)
+    else {
         return Err(AnalyticsApiError::BadData(format!(
-            "Limit must be between 1 and {LIMIT_PER_PROJECT}"
+            "Limit should be less than {LIMIT_PER_PROJECT}"
         )));
-    }
+    };
 
     let mut query = body_obj
         .and_then(|o| o.get("query"))
@@ -1334,6 +1327,57 @@ pub fn rows_to_csv(columns: &[String], rows: &[Value]) -> String {
         out.push('\n');
     }
     out
+}
+
+/// A count from the query string, read as Node's `PositiveNumber` reads one:
+/// the whole number the text starts with (`parseInt`), refused when the text
+/// starts with none or it is below zero. Absent or empty: `default`.
+fn read_positive_number(text: Option<&str>, default: u64) -> Result<u64, AnalyticsApiError> {
+    let Some(raw) = text.filter(|raw| !raw.is_empty()) else {
+        return Ok(default);
+    };
+    let trimmed = raw.trim();
+    let (negative, unsigned) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let digits_end = unsigned
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(unsigned.len());
+    if digits_end == 0 {
+        return Err(AnalyticsApiError::BadData(format!(
+            "Invalid number: \"{}\".",
+            refused_value(trimmed)
+        )));
+    }
+    // Only digits, so the parse fails only past u64::MAX: as many as there can be.
+    let number = unsigned[..digits_end].parse::<u64>().unwrap_or(u64::MAX);
+    if negative && number > 0 {
+        return Err(AnalyticsApiError::BadData(
+            "positiveNumber cannot be less than 0".to_string(),
+        ));
+    }
+    Ok(number)
+}
+
+/// As much of a refused value as an error message repeats (`refusedValue`):
+/// its first 80 UTF-16 units, never half a character, then `…`.
+fn refused_value(text: &str) -> String {
+    const MAX_REFUSED_VALUE_LENGTH: usize = 80;
+    if text.encode_utf16().count() <= MAX_REFUSED_VALUE_LENGTH {
+        return text.to_string();
+    }
+    let mut units = 0;
+    let mut cut = String::new();
+    for ch in text.chars() {
+        units += ch.len_utf16();
+        if units > MAX_REFUSED_VALUE_LENGTH {
+            break;
+        }
+        cut.push(ch);
+    }
+    cut.push('…');
+    cut
 }
 
 /// Escapes a single CSV field according to RFC 4180.
