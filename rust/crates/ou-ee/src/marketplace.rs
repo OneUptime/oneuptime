@@ -271,8 +271,8 @@ pub enum SelfHostedMarketplaceConfig {
         consumer_id: String,
         /// Reporting key.
         reporting_key: String,
-        /// Entitlement ID.
-        entitlement_id: String,
+        /// Entitlement ID, when the reporting secret has one (shown only).
+        entitlement_id: Option<String>,
     },
 }
 
@@ -384,22 +384,27 @@ impl SelfHostedMarketplaceConfig {
                 }))
             }
             "google-cloud" | "gcp" => {
-                let service_name = require_non_placeholder(
-                    env,
-                    "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_SERVICE_NAME",
-                )?;
-                let consumer_id = require_non_placeholder(
-                    env,
-                    "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_CONSUMER_ID",
-                )?;
+                let service_name = env
+                    .get_non_empty("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_SERVICE_NAME")
+                    .ok_or_else(|| {
+                        MarketplaceError::Configuration(
+                            "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_SERVICE_NAME (the product's Service Control service) is not set.".to_string(),
+                        )
+                    })?;
+                let consumer_id = env
+                    .get_non_empty("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_CONSUMER_ID")
+                    .ok_or_else(|| {
+                        MarketplaceError::Configuration(
+                            "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_CONSUMER_ID is not set: mount the reporting secret Google Cloud Marketplace created for this deployment (its consumer-id key).".to_string(),
+                        )
+                    })?;
                 let reporting_key = require_non_placeholder(
                     env,
                     "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY",
                 )?;
-                let entitlement_id = require_non_placeholder(
-                    env,
-                    "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_ENTITLEMENT_ID",
-                )?;
+                // Shown only: a report is billed without it.
+                let entitlement_id =
+                    env.get_non_empty("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_ENTITLEMENT_ID");
                 Ok(Some(Self::GoogleCloud {
                     service_name,
                     consumer_id,

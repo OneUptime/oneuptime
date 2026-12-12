@@ -588,3 +588,59 @@ fn an_azure_resource_id_is_an_arm_id_in_any_case() -> TestResult {
     assert!(message.contains("ARM resource ID"), "{message}");
     Ok(())
 }
+
+fn gcp_settings(
+    overrides: &[(&str, &str)],
+) -> Result<(String, String, Option<String>), Box<dyn std::error::Error>> {
+    match SelfHostedMarketplaceConfig::from_env(&gcp_env(overrides))? {
+        Some(SelfHostedMarketplaceConfig::GoogleCloud {
+            service_name,
+            consumer_id,
+            entitlement_id,
+            ..
+        }) => Ok((service_name, consumer_id, entitlement_id)),
+        other => Err(format!("expected Google Cloud settings, got {other:?}").into()),
+    }
+}
+
+#[test]
+fn a_gke_deployment_bills_without_an_entitlement_id() -> TestResult {
+    // readGoogleCloud: the entitlement id is shown only (`entitlementId ||
+    // null`), and the Azure chart's DONOTMODIFY placeholder is Azure's alone.
+    let none = gcp_settings(&[("ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_ENTITLEMENT_ID", "")])?;
+    assert_eq!(
+        none,
+        (
+            "oneuptime.endpoints.acme-prod.cloud.goog".to_string(),
+            "project:acme-prod".to_string(),
+            None
+        )
+    );
+    assert_eq!(gcp_settings(&[])?.2.as_deref(), Some("ent-1"));
+    assert_eq!(
+        gcp_settings(&[(
+            "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_ENTITLEMENT_ID",
+            "DONOTMODIFY"
+        )])?
+        .2
+        .as_deref(),
+        Some("DONOTMODIFY")
+    );
+    // The service and the consumer are what a report is billed to.
+    for (missing, words) in [
+        (
+            "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_SERVICE_NAME",
+            "Service Control service",
+        ),
+        (
+            "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_CONSUMER_ID",
+            "consumer-id key",
+        ),
+    ] {
+        let message = configuration_error(SelfHostedMarketplaceConfig::from_env(&gcp_env(&[(
+            missing, "",
+        )])))?;
+        assert!(message.contains(words), "{missing}: {message}");
+    }
+    Ok(())
+}
