@@ -51,6 +51,9 @@ pub enum Command {
         #[arg(long)]
         allow_major_skip: bool,
     },
+    /// Generate (or `--check`) the OpenAPI spec, Terraform & Crossplane providers, MCP tool
+    /// schemas and TypeScript SDK from ou-schema-ir (`ou_codegen::generate`).
+    Generate(ou_codegen::GenerateArgs),
 }
 
 /// Builds the Axum router for the configured `oneuptime` server role.
@@ -127,6 +130,9 @@ async fn run_args(
 ) -> Result<String, String> {
     let cli = Cli::try_parse_from(args).map_err(|e| e.to_string())?;
     let _ = format!("{cli:?}");
+    if let Some(Command::Generate(ref args)) = cli.command {
+        return ou_codegen::run_generate(args).map_err(|e| e.to_string());
+    }
     if let Some(ref env_file) = cli.env_file {
         env.load_dotenv_file(env_file).map_err(|e| e.to_string())?;
     }

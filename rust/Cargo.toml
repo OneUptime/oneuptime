@@ -129,6 +129,7 @@ ou-base-api = { version = "18.7.0", path = "crates/ou-base-api" }
 ou-blob = { version = "18.7.0", path = "crates/ou-blob" }
 ou-cache = { version = "18.7.0", path = "crates/ou-cache" }
 ou-cli = { version = "18.7.0", path = "crates/ou-cli" }
+ou-codegen = { version = "18.7.0", path = "crates/ou-codegen" }
 ou-config = { version = "18.7.0", path = "crates/ou-config" }
 ou-crypto = { version = "18.7.0", path = "crates/ou-crypto" }
 ou-db-ch = { version = "18.7.0", path = "crates/ou-db-ch" }
@@ -137,6 +138,7 @@ ou-home = { version = "18.7.0", path = "crates/ou-home" }
 ou-http-kit = { version = "18.7.0", path = "crates/ou-http-kit" }
 ou-jobs = { version = "18.7.0", path = "crates/ou-jobs" }
 ou-markdown = { version = "18.7.0", path = "crates/ou-markdown" }
+ou-mcp = { version = "18.7.0", path = "crates/ou-mcp" }
 ou-probe = { version = "18.7.0", path = "crates/ou-probe" }
 ou-runbook = { version = "18.7.0", path = "crates/ou-runbook" }
 ou-runtime = { version = "18.7.0", path = "crates/ou-runtime" }
