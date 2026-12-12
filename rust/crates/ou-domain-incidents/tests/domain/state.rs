@@ -797,15 +797,20 @@ async fn timeline_rows_are_read_by_start_then_end_with_open_rows_last_then_id() 
             "0000000a-0000-4000-8000-00000000000e",
         ]
     );
-    // Two open rows that start together are told apart by id.
+    // Rows that start together: an ended row before the open ones, and two open rows
+    // told apart by id.
     let other = "d2222222-2222-4222-8222-222222222222";
-    for id in [
-        "0000000b-0000-4000-8000-000000000002",
-        "0000000b-0000-4000-8000-000000000001",
+    for (id, ends_at) in [
+        (
+            "0000000b-0000-4000-8000-000000000000",
+            Some(t0 + Duration::hours(1)),
+        ),
+        ("0000000b-0000-4000-8000-000000000002", None),
+        ("0000000b-0000-4000-8000-000000000001", None),
     ] {
-        let mut open = row(id, t0, None);
-        open.record_id = other.to_string();
-        store.save_timeline_row(open).await?;
+        let mut stored = row(id, t0, ends_at);
+        stored.record_id = other.to_string();
+        store.save_timeline_row(stored).await?;
     }
     let ids: Vec<String> = store
         .list_timeline_rows(Kind::Incident, other)
@@ -816,6 +821,7 @@ async fn timeline_rows_are_read_by_start_then_end_with_open_rows_last_then_id() 
     assert_eq!(
         ids,
         vec![
+            "0000000b-0000-4000-8000-000000000000",
             "0000000b-0000-4000-8000-000000000001",
             "0000000b-0000-4000-8000-000000000002",
         ]

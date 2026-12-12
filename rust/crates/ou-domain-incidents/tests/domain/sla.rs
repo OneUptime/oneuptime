@@ -779,6 +779,10 @@ fn a_reminder_scan_reads_the_open_slas_whose_rule_reminds_now() -> TestResult {
         ("5a000006-0000-4000-8000-000000000006", |s| {
             s.incident_sla_rule_id = "a5a00009-0000-4000-8000-000000000009".to_string();
         }),
+        // Its rule is gone (the statement joins the rule, INNER).
+        ("5a000007-0000-4000-8000-000000000007", |s| {
+            s.incident_sla_rule_id = "a5a0000f-0000-4000-8000-00000000000f".to_string();
+        }),
     ] {
         let mut record = sla(id, t0);
         f(&mut record);
