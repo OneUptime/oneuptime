@@ -135,7 +135,7 @@ impl OidcScope {
 }
 
 /// Signed payload stored inside the 10-minute HttpOnly OIDC state cookie.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OidcStateCookiePayload {
     /// Anti-CSRF `state` parameter.
@@ -155,8 +155,23 @@ pub struct OidcStateCookiePayload {
     pub sign_in_again_requested_at: Option<i64>,
 }
 
+/// The nonce and the PKCE code verifier are the sign-in's secrets: they are not printed.
+impl std::fmt::Debug for OidcStateCookiePayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcStateCookiePayload")
+            .field("state", &self.state)
+            .field("is_mobile", &self.is_mobile)
+            .field("mobile_flow_id", &self.mobile_flow_id)
+            .field(
+                "sign_in_again_requested_at",
+                &self.sign_in_again_requested_at,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
 /// Generates a fresh PKCE `S256` `(code_verifier, code_challenge)` pair, plus `state` and `nonce`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OidcAuthParameters {
     /// Anti-CSRF state (32 random bytes, base64url).
     pub state: String,
@@ -166,6 +181,16 @@ pub struct OidcAuthParameters {
     pub code_verifier: String,
     /// PKCE S256 code challenge (`base64url(SHA256(code_verifier))`).
     pub code_challenge: String,
+}
+
+/// The nonce and the PKCE code verifier are the sign-in's secrets: they are not printed.
+impl std::fmt::Debug for OidcAuthParameters {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcAuthParameters")
+            .field("state", &self.state)
+            .field("code_challenge", &self.code_challenge)
+            .finish_non_exhaustive()
+    }
 }
 
 impl OidcAuthParameters {
@@ -710,7 +735,7 @@ fn verify_jws_with_jwk(alg: &str, jwk: &Jwk, message: &[u8], signature: &[u8]) -
 }
 
 /// Complete OIDC discovery -> token exchange -> JWKS verify -> optional userinfo fallback pipeline.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OidcCallbackOutcome {
     /// Verified email address.
     pub email: String,
@@ -726,6 +751,19 @@ pub struct OidcCallbackOutcome {
     pub claims: Map<String, Value>,
     /// Optional `auth_time` (for Sign In Again verification).
     pub auth_time: Option<DateTime<Utc>>,
+}
+
+/// The ID token is a credential, and its claims say more than a log needs: neither is printed.
+impl std::fmt::Debug for OidcCallbackOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcCallbackOutcome")
+            .field("email", &self.email)
+            .field("email_verification", &self.email_verification)
+            .field("name", &self.name)
+            .field("issuer", &self.issuer)
+            .field("auth_time", &self.auth_time)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Executes OIDC discovery, code exchange, strict asymmetric ID token verification, and userinfo lookup.
@@ -1129,7 +1167,7 @@ impl OidcEmailVerificationGate {
 // ============================================================================
 
 /// Configuration for Continue with Google.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GoogleSignInConfig {
     /// Google OAuth 2.0 Client ID.
     pub client_id: String,
@@ -1137,6 +1175,16 @@ pub struct GoogleSignInConfig {
     pub client_secret: String,
     /// Callback redirect URI (`{identity_address}/google/callback`).
     pub redirect_uri: String,
+}
+
+/// The client secret is not printed.
+impl std::fmt::Debug for GoogleSignInConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleSignInConfig")
+            .field("client_id", &self.client_id)
+            .field("redirect_uri", &self.redirect_uri)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Verified Google account identity.
@@ -1280,7 +1328,7 @@ impl GoogleSignIn {
 }
 
 /// Configuration for Sign in with Microsoft.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MicrosoftSignInConfig {
     /// Entra App Client ID.
     pub client_id: String,
@@ -1288,6 +1336,16 @@ pub struct MicrosoftSignInConfig {
     pub client_secret: String,
     /// Callback redirect URI (`{identity_address}/microsoft/callback`).
     pub redirect_uri: String,
+}
+
+/// The client secret is not printed.
+impl std::fmt::Debug for MicrosoftSignInConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MicrosoftSignInConfig")
+            .field("client_id", &self.client_id)
+            .field("redirect_uri", &self.redirect_uri)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Verified Microsoft account identity (anti-nOAuth protected).
@@ -1545,7 +1603,7 @@ pub struct MobileSsoHandOffRequest {
 }
 
 /// Completed mobile SSO session payload sealed inside AES-256-GCM under the one-time code.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MobileSsoSignIn {
     /// Access token JWT.
@@ -1573,8 +1631,21 @@ pub struct MobileSsoSignIn {
     pub project_id: Option<String>,
 }
 
+/// The tokens the app is given are credentials: none is printed.
+impl std::fmt::Debug for MobileSsoSignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MobileSsoSignIn")
+            .field("refresh_token_expires_at", &self.refresh_token_expires_at)
+            .field("user_id", &self.user_id)
+            .field("email", &self.email)
+            .field("is_master_admin", &self.is_master_admin)
+            .field("project_id", &self.project_id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Request body for `POST /mobile-sso-exchange`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MobileSsoExchangeRequest {
     /// 43-char base64url one-time authorization code.
@@ -1583,6 +1654,15 @@ pub struct MobileSsoExchangeRequest {
     pub code_verifier: String,
     /// Original app state string.
     pub state: String,
+}
+
+/// The one-time code and the PKCE code verifier are credentials: neither is printed.
+impl std::fmt::Debug for MobileSsoExchangeRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MobileSsoExchangeRequest")
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Mobile SSO hand-off with AES-256-GCM sealed storage and `sso-mobile-intent-<providerId>` anti-CSRF cookie.

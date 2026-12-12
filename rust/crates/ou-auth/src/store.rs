@@ -15,7 +15,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// Server-wide authentication settings stored in `GlobalConfig`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct GlobalAuthSettings {
     /// Disable public email/password sign-up.
     pub disable_signup: bool,
@@ -29,8 +29,23 @@ pub struct GlobalAuthSettings {
     pub first_account_setup_token: Option<String>,
 }
 
+/// The first-account setup token is a secret: it is not printed.
+impl std::fmt::Debug for GlobalAuthSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GlobalAuthSettings")
+            .field("disable_signup", &self.disable_signup)
+            .field("is_sso_required", &self.is_sso_required)
+            .field(
+                "require_two_factor_for_master_admins",
+                &self.require_two_factor_for_master_admins,
+            )
+            .field("simulate_config_outage", &self.simulate_config_outage)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Persisted OneUptime user record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct UserRecord {
     /// User UUID.
     pub id: String,
@@ -70,8 +85,23 @@ pub struct UserRecord {
     pub magic_link_token: Option<String>,
 }
 
+/// An account's password hash, second-factor secrets, backup codes and emailed tokens are not printed.
+impl std::fmt::Debug for UserRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserRecord")
+            .field("id", &self.id)
+            .field("email", &self.email)
+            .field("is_password_generated", &self.is_password_generated)
+            .field("is_email_verified", &self.is_email_verified)
+            .field("is_blocked", &self.is_blocked)
+            .field("is_master_admin", &self.is_master_admin)
+            .field("enable_two_factor_auth", &self.enable_two_factor_auth)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Active user session record (`UserSession`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct UserSessionRecord {
     /// Session UUID.
     pub id: String,
@@ -98,6 +128,22 @@ pub struct UserSessionRecord {
     /// The SAML sign-in that gave this session, when one did in a browser.
     #[serde(default)]
     pub saml_sign_in: Option<SamlSessionSignIn>,
+}
+
+/// The refresh token is a credential: it is not printed.
+impl std::fmt::Debug for UserSessionRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserSessionRecord")
+            .field("id", &self.id)
+            .field("user_id", &self.user_id)
+            .field("refresh_token_expires_at", &self.refresh_token_expires_at)
+            .field("is_global_login", &self.is_global_login)
+            .field("is_revoked", &self.is_revoked)
+            .field("created_at", &self.created_at)
+            .field("last_active_at", &self.last_active_at)
+            .field("reauthenticated_at", &self.reauthenticated_at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a browser sign-in through a SAML provider named the person and
@@ -138,7 +184,7 @@ impl SamlSessionSignIn {
 }
 
 /// Team invitation record for `/sign-up-invitation` & `/invitation-sso-sign-in`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct InvitationRecord {
     /// Invitation token / ID.
     pub token: String,
@@ -150,6 +196,18 @@ pub struct InvitationRecord {
     pub email: String,
     /// Whether already accepted.
     pub accepted: bool,
+}
+
+/// The invitation's token is a credential: it is not printed.
+impl std::fmt::Debug for InvitationRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InvitationRecord")
+            .field("project_id", &self.project_id)
+            .field("team_id", &self.team_id)
+            .field("email", &self.email)
+            .field("accepted", &self.accepted)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Configured SAML 2.0 Identity Provider (Project, Global, StatusPage, Dashboard, or Form).
@@ -188,7 +246,7 @@ pub struct SamlProviderConfig {
 }
 
 /// Configured OIDC Identity Provider (Project, Global, StatusPage, Dashboard, or Form).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct OidcProviderConfig {
     /// Provider UUID.
     pub id: String,
@@ -220,8 +278,22 @@ pub struct OidcProviderConfig {
     pub global_attachments: Vec<GlobalSsoAttachment>,
 }
 
+/// The client secret is not printed.
+impl std::fmt::Debug for OidcProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcProviderConfig")
+            .field("id", &self.id)
+            .field("owner_id", &self.owner_id)
+            .field("name", &self.name)
+            .field("is_enabled", &self.is_enabled)
+            .field("discovery_url", &self.discovery_url)
+            .field("client_id", &self.client_id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Reseller partner credential record (`Reseller` in Node).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ResellerRecord {
     /// The reseller's id in its sign-in route (`Reseller.resellerId`).
     pub id: String,
@@ -230,6 +302,16 @@ pub struct ResellerRecord {
     /// The password as Node keeps it (`Reseller.password`, text OneUptime
     /// staff set), compared in constant time at sign-in.
     pub password: String,
+}
+
+/// The reseller's password is not printed.
+impl std::fmt::Debug for ResellerRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResellerRecord")
+            .field("id", &self.id)
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A link emailed to an account's address (a row of Node's
@@ -285,7 +367,7 @@ pub struct PrivateResourceConfig {
 }
 
 /// Private user belonging to a StatusPage, Dashboard, or Form.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PrivateUserRecord {
     /// Private user UUID.
     pub id: String,
@@ -305,8 +387,20 @@ pub struct PrivateUserRecord {
     pub magic_link_token: Option<String>,
 }
 
+/// A private user's password hash and emailed tokens are not printed.
+impl std::fmt::Debug for PrivateUserRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivateUserRecord")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("resource_id", &self.resource_id)
+            .field("email", &self.email)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Active private user session (StatusPage, Dashboard, or Form).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PrivateSessionRecord {
     /// Session UUID.
     pub id: String,
@@ -322,6 +416,20 @@ pub struct PrivateSessionRecord {
     pub expires_at: DateTime<Utc>,
     /// Revoked flag.
     pub is_revoked: bool,
+}
+
+/// The refresh token is a credential: it is not printed.
+impl std::fmt::Debug for PrivateSessionRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivateSessionRecord")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("resource_id", &self.resource_id)
+            .field("user_id", &self.user_id)
+            .field("expires_at", &self.expires_at)
+            .field("is_revoked", &self.is_revoked)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Pluggable persistence backend for all OneUptime Identity HTTP routers.
@@ -530,7 +638,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
 // In-Memory Reference Store (Full Implementation for Tests & Local Wiring)
 // ============================================================================
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct MemState {
     settings: GlobalAuthSettings,
     users: HashMap<String, UserRecord>,
@@ -552,9 +660,22 @@ struct MemState {
 }
 
 /// Complete thread-safe in-memory `IdentityStore` reference implementation.
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct InMemoryIdentityStore {
     inner: Arc<RwLock<MemState>>,
+}
+
+/// The store holds every account's secrets, and keys some records by their
+/// tokens: printing it shows only how much it holds.
+impl std::fmt::Debug for InMemoryIdentityStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = self.inner.read();
+        f.debug_struct("InMemoryIdentityStore")
+            .field("users", &state.users.len())
+            .field("sessions", &state.sessions.len())
+            .field("invitations", &state.invitations.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl InMemoryIdentityStore {

@@ -1184,7 +1184,7 @@ fn needs_cookie_encoding(value: &str) -> bool {
 }
 
 /// Parameters for building the full user session cookie bundle (`CookieUtil.setUserCookie`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct UserSessionCookieInput<'a> {
     /// User UUID.
     pub user_id: &'a str,
@@ -1210,6 +1210,19 @@ pub struct UserSessionCookieInput<'a> {
     pub sign_out_token: &'a str,
     /// Protocol for `Secure` flag.
     pub protocol: HttpProtocol,
+}
+
+/// The access, refresh and sign-out tokens are credentials: none is printed.
+impl std::fmt::Debug for UserSessionCookieInput<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserSessionCookieInput")
+            .field("user_id", &self.user_id)
+            .field("email", &self.email)
+            .field("is_master_admin", &self.is_master_admin)
+            .field("access_token_ttl_seconds", &self.access_token_ttl_seconds)
+            .field("refresh_token_ttl_seconds", &self.refresh_token_ttl_seconds)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Builds the full user session `Set-Cookie` bundle matching `CookieUtil.setUserCookie`.

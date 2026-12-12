@@ -1243,7 +1243,7 @@ pub struct MobilePasskeyContext {
 }
 
 /// Request body for `POST /mobile-passkey-exchange`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MobilePasskeyExchangeRequest {
     /// 43-char base64url one-time authorization code.
@@ -1252,6 +1252,15 @@ pub struct MobilePasskeyExchangeRequest {
     pub code_verifier: String,
     /// Original app state string.
     pub state: String,
+}
+
+/// The one-time code and the PKCE code verifier are credentials: neither is printed.
+impl std::fmt::Debug for MobilePasskeyExchangeRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MobilePasskeyExchangeRequest")
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Validates a 43-char base64url random/S256 token (32 bytes encoded without padding).

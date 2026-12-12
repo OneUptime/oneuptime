@@ -58,7 +58,7 @@ impl HttpProtocol {
 }
 
 /// Core authentication configuration for an OneUptime installation.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AuthConfig {
     /// Host authority (e.g. `"oneuptime.example.com"` or `"localhost:8443"`).
     pub host: String,
@@ -78,6 +78,21 @@ pub struct AuthConfig {
     pub microsoft_sign_in: Option<oidc::MicrosoftSignInConfig>,
     /// Optional SAML SP signing keypair (PKCS#8 DER private key + X.509 PEM certificate) for SLO.
     pub saml_signing_key: Option<saml::SamlSigningKey>,
+}
+
+/// The encryption secrets are not printed; the keys and sign-in settings print only what is safe.
+impl std::fmt::Debug for AuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthConfig")
+            .field("host", &self.host)
+            .field("protocol", &self.protocol)
+            .field("token_signing_key", &self.token_signing_key)
+            .field("is_billing_enabled", &self.is_billing_enabled)
+            .field("google_sign_in", &self.google_sign_in)
+            .field("microsoft_sign_in", &self.microsoft_sign_in)
+            .field("saml_signing_key", &self.saml_signing_key)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AuthConfig {
