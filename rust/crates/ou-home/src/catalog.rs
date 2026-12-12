@@ -222,12 +222,15 @@ pub fn decode_catalog_gz(bytes: &[u8]) -> Result<HomeCatalog, String> {
 
 /// Returns the lazily-decoded singleton `HomeCatalog`.
 pub fn home_catalog() -> &'static HomeCatalog {
-    CATALOG_INSTANCE.get_or_init(|| {
-        decode_catalog_gz(HOME_CATALOG_GZ).unwrap_or_else(|err| {
-            // Unreachable unless the build-time bundle itself is corrupt.
-            tracing::error!("corrupt embedded home-catalog.json.gz: {err}");
-            std::process::abort();
-        })
+    CATALOG_INSTANCE.get_or_init(|| decode_embedded_catalog(HOME_CATALOG_GZ))
+}
+
+/// Decodes the catalog bundled into the binary, or ends the process with status 1: a build
+/// whose bundle does not decode cannot serve a single page.
+fn decode_embedded_catalog(bytes: &[u8]) -> HomeCatalog {
+    decode_catalog_gz(bytes).unwrap_or_else(|err| {
+        tracing::error!("corrupt embedded home-catalog.json.gz: {err}");
+        std::process::exit(1)
     })
 }
 
@@ -270,13 +273,11 @@ pub fn rewrite_json_origin(value: &Value, canonical_origin: &str, target_home_ur
 
 fn title_case_slug(slug: &str) -> String {
     slug.split('-')
-        .filter(|part| !part.is_empty())
-        .map(|word| {
+        .filter_map(|word| {
+            // Empty words (`a--b`) have no first letter and are left out.
             let mut chars = word.chars();
-            match chars.next() {
-                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-                None => String::new(),
-            }
+            let first = chars.next()?;
+            Some(format!("{}{}", first.to_uppercase(), chars.as_str()))
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -529,7 +530,8 @@ mod tests {
     }
 
     #[test]
-    fn seo_markdown_and_origin_rewriting_work_across_all_routes() {
+    fn seo_markdown_and_origin_rewriting_work_across_all_routes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let cat = home_catalog();
 
         // Known page SEO + trailing slash normalization
@@ -663,8 +665,8 @@ mod tests {
         // Error decoding invalid gzip & valid gzip containing invalid JSON
         assert!(decode_catalog_gz(b"not-gzip").is_err());
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        let _ = std::io::Write::write_all(&mut gz, b"{bad json");
-        let bad_json_gz = gz.finish().unwrap_or_default();
+        std::io::Write::write_all(&mut gz, b"{bad json")?;
+        let bad_json_gz = gz.finish()?;
         assert!(decode_catalog_gz(&bad_json_gz).is_err());
 
         // Edge cases: double-dash title_case, missing verification, primary_book fallback,
@@ -716,5 +718,33 @@ mod tests {
         assert_eq!(rewritten["arr"][1], 42);
         assert_eq!(title_case_slug("foo-bar"), "Foo Bar");
         assert_eq!(title_case_slug(""), "");
+        Ok(())
+    }
+
+    /// Set in the child process `a_corrupt_embedded_catalog_ends_the_process` starts.
+    const DECODE_CORRUPT_CATALOG: &str = "OU_HOME_TEST_DECODE_CORRUPT_CATALOG";
+
+    #[test]
+    fn a_corrupt_embedded_catalog_ends_the_process() -> Result<(), Box<dyn std::error::Error>> {
+        // The child decodes a corrupt bundle and must exit before reaching the assertions.
+        let corrupt = std::env::var_os(DECODE_CORRUPT_CATALOG).is_some();
+        let bytes: &[u8] = if corrupt {
+            b"not a gzip stream"
+        } else {
+            HOME_CATALOG_GZ
+        };
+        let catalog = decode_embedded_catalog(bytes);
+        assert!(!catalog.compare_slugs.is_empty());
+
+        let test_binary = std::env::current_exe()?;
+        let child = std::process::Command::new(test_binary)
+            .args([
+                "--exact",
+                "catalog::tests::a_corrupt_embedded_catalog_ends_the_process",
+            ])
+            .env(DECODE_CORRUPT_CATALOG, "1")
+            .output()?;
+        assert_eq!(child.status.code(), Some(1), "{child:?}");
+        Ok(())
     }
 }
