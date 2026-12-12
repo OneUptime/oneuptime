@@ -1532,3 +1532,65 @@ fn a_typeorm_operator_is_refused_in_node_s_words() -> Result<(), Box<dyn std::er
     )?;
     Ok(())
 }
+
+#[test]
+fn a_sort_by_a_column_the_table_has_not_is_refused_in_node_s_words(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let logs = logs("db")?;
+    let find = |column: &str| {
+        logs.to_find_statement(&FindRequest {
+            query: Map::new(),
+            select: vec!["_id".to_string()],
+            sort: vec![(column.to_string(), SortOrder::Desc)],
+            group_by: Vec::new(),
+            limit: 10,
+            skip: 0,
+        })
+    };
+    let start = Utc
+        .with_ymd_and_hms(2026, 5, 1, 0, 0, 0)
+        .single()
+        .ok_or("start")?;
+    let aggregate = |column: &str| {
+        logs.to_aggregate_statement(&AggregateRequest {
+            query: Map::new(),
+            start_timestamp: start,
+            end_timestamp: start + Duration::days(1),
+            aggregation_type: AggregationType::Count,
+            aggregate_column_name: "severityNumber".to_string(),
+            aggregation_timestamp_column_name: "time".to_string(),
+            aggregation_interval: Some(AggregationInterval::Hour),
+            timezone: None,
+            group_by: Vec::new(),
+            group_by_attribute_keys: Vec::new(),
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![(column.to_string(), SortOrder::Asc)],
+            limit: 100,
+            skip: 0,
+        })
+    };
+    let nope = r#"Logs have no column "nope" to sort by. Sort by one of their columns, as in { "time": "DESC" }."#;
+    refused_with(find("nope"), nope)?;
+    refused_with(aggregate("nope"), nope)?;
+    // A long name is cut after 60 characters, as SortValidator.quote cuts it,
+    // and a quote in it is escaped as JSON escapes it.
+    let long = format!(
+        r#"Logs have no column "{}..." to sort by. Sort by one of their columns, as in {{ "time": "DESC" }}."#,
+        "x".repeat(60)
+    );
+    refused_with(find(&"x".repeat(70)), &long)?;
+    refused_with(aggregate(&"x".repeat(70)), &long)?;
+    refused_with(
+        find(&"y".repeat(60)),
+        &format!(
+            r#"Logs have no column "{}" to sort by. Sort by one of their columns, as in {{ "time": "DESC" }}."#,
+            "y".repeat(60)
+        ),
+    )?;
+    refused_with(
+        find("a\"b"),
+        r#"Logs have no column "a\"b" to sort by. Sort by one of their columns, as in { "time": "DESC" }."#,
+    )?;
+    Ok(())
+}

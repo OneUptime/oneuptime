@@ -1095,6 +1095,10 @@ fn extract_string_list(raw: &Value) -> Result<Vec<String>, ClickHouseError> {
 // Schema-IR-Driven StatementGenerator
 // ============================================================================
 
+/// How much of a column name a refused sort quotes back (`MAX_QUOTED_LENGTH`
+/// in `SortValidator.ts`).
+const MAX_QUOTED_SORT_COLUMN_CHARS: usize = 60;
+
 /// Complete Schema-IR-driven ClickHouse query compiler for all 35 ClickHouse tables.
 #[derive(Debug, Clone)]
 pub struct StatementGenerator<'a> {
@@ -2685,10 +2689,7 @@ impl<'a> StatementGenerator<'a> {
         };
         for (col_name, _) in &base_sort {
             if self.table.find_column(col_name).is_none() {
-                return Err(ClickHouseError::BadQuery(format!(
-                    "{} have no column {col_name:?} to sort by.",
-                    self.table.plural_name
-                )));
+                return Err(self.no_column_to_sort_by(col_name));
             }
         }
         let mut stable_sort = base_sort.clone();
@@ -2952,9 +2953,7 @@ impl<'a> StatementGenerator<'a> {
         } else {
             for (c, _) in &req.sort {
                 if self.table.find_column(c).is_none() {
-                    return Err(ClickHouseError::BadQuery(format!(
-                        "Unknown sort column: {c}"
-                    )));
+                    return Err(self.no_column_to_sort_by(c));
                 }
             }
             req.sort.clone()
@@ -3225,6 +3224,23 @@ impl<'a> StatementGenerator<'a> {
         stmt.push_param(ChParamType::Int64, req.skip.to_string());
         stmt.push_sql(&settings.to_sql_clause());
         Ok(stmt)
+    }
+
+    /// The refusal of a sort by a column the table has not, in the words of
+    /// Node's `toSortStatement`: the name quoted as `SortValidator.quote`
+    /// quotes it (JSON, cut at 60 characters) and the table's default sort
+    /// column as the example.
+    fn no_column_to_sort_by(&self, column: &str) -> ClickHouseError {
+        let shown = match column.char_indices().nth(MAX_QUOTED_SORT_COLUMN_CHARS) {
+            Some((cut, _)) => format!("{}...", &column[..cut]),
+            None => column.to_string(),
+        };
+        ClickHouseError::BadQuery(format!(
+            "{} have no column {} to sort by. Sort by one of their columns, as in {{ {}: \"DESC\" }}.",
+            self.table.plural_name,
+            serde_json::Value::from(shown),
+            serde_json::Value::from(self.table.default_sort_column),
+        ))
     }
 
     fn append_attribute_group_map_select(
