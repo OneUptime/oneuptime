@@ -200,3 +200,216 @@ fn thinking_room_and_adaptation_are_applied_as_node_applies_them() -> TestResult
     assert_eq!(sent.get("max_tokens"), None);
     Ok(())
 }
+
+fn turn(role: MessageRole, content: &str) -> LLMMessage {
+    LLMMessage {
+        role,
+        content: content.to_string(),
+        tool_calls: None,
+        tool_call_id: None,
+    }
+}
+
+fn search_tool() -> LLMToolDefinition {
+    LLMToolDefinition {
+        name: "search_logs".to_string(),
+        description: "Search logs".to_string(),
+        input_schema: json!({"type": "object"}),
+    }
+}
+
+#[test]
+fn an_anthropic_body_is_built_as_node_builds_it() -> TestResult {
+    let plain = RequestAdaptation::default();
+    let mut req = request(LlmType::Anthropic);
+    req.messages = vec![
+        turn(MessageRole::System, "Old prompt."),
+        turn(MessageRole::System, "Be brief."),
+        turn(MessageRole::User, "Why?"),
+        turn(MessageRole::User, "Checkout is slow."),
+        LLMMessage {
+            role: MessageRole::Assistant,
+            content: "Looking.".to_string(),
+            tool_calls: Some(vec![tool_call("toolu_1"), tool_call("toolu_2")]),
+            tool_call_id: None,
+        },
+        LLMMessage::tool("toolu_1", "3 errors"),
+        turn(MessageRole::Tool, "   "),
+        turn(MessageRole::User, "And now?"),
+        turn(MessageRole::Assistant, "  "),
+        turn(MessageRole::Assistant, "The deploy."),
+        turn(MessageRole::Assistant, "Roll back."),
+    ];
+    // No tools: the system prompt is cached, the conversation is not.
+    assert_eq!(
+        body(&req, &plain),
+        json!({
+            "model": "gpt-test",
+            "temperature": 0.7,
+            "max_tokens": 4096,
+            "system": [{"type": "text", "text": "Be brief.", "cache_control": {"type": "ephemeral"}}],
+            "messages": [
+                {"role": "user", "content": "Why?\n\nCheckout is slow."},
+                {"role": "assistant", "content": [
+                    {"type": "text", "text": "Looking."},
+                    {"type": "tool_use", "id": "toolu_1", "name": "search_logs", "input": {"query": "error"}},
+                    {"type": "tool_use", "id": "toolu_2", "name": "search_logs", "input": {"query": "error"}}
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_1", "content": "3 errors"},
+                    {"type": "tool_result", "tool_use_id": "", "content": "   "},
+                    {"type": "text", "text": "And now?"}
+                ]},
+                {"role": "assistant", "content": "The deploy.\n\nRoll back."}
+            ]
+        })
+    );
+
+    // With tools, the last tool and two conversation turns are cached: the
+    // last turn, and the user turn before the last assistant turn (its last
+    // block that can carry a marker).
+    req.tools = Some(vec![search_tool(), search_tool()]);
+    let sent = body(&req, &plain);
+    assert_eq!(sent["tools"][0].get("cache_control"), None);
+    assert_eq!(
+        sent["tools"][1]["cache_control"],
+        json!({"type": "ephemeral"})
+    );
+    assert_eq!(
+        sent["messages"][3]["content"],
+        json!([{"type": "text", "text": "The deploy.\n\nRoll back.", "cache_control": {"type": "ephemeral"}}])
+    );
+    assert_eq!(
+        sent["messages"][2]["content"][2]["cache_control"],
+        json!({"type": "ephemeral"})
+    );
+    assert_eq!(sent["messages"][2]["content"][1].get("cache_control"), None);
+
+    // The marker skips blocks with nothing in them; a blank last turn and an
+    // empty conversation are left alone.
+    req.messages = vec![
+        LLMMessage {
+            role: MessageRole::Assistant,
+            content: String::new(),
+            tool_calls: Some(vec![tool_call("toolu_1")]),
+            tool_call_id: None,
+        },
+        LLMMessage::tool("toolu_1", "rows"),
+        turn(MessageRole::Tool, ""),
+    ];
+    let sent = body(&req, &plain);
+    assert_eq!(
+        sent["messages"][1]["content"][0]["cache_control"],
+        json!({"type": "ephemeral"})
+    );
+    assert_eq!(sent["messages"][1]["content"][1].get("cache_control"), None);
+    assert_eq!(sent["messages"][0]["content"][0]["type"], "tool_use");
+    req.messages = vec![turn(MessageRole::User, " ")];
+    assert_eq!(body(&req, &plain)["messages"][0]["content"], " ");
+    req.messages = vec![LLMMessage::system("Only a prompt.")];
+    assert_eq!(body(&req, &plain)["messages"], json!([]));
+
+    // Prompt caching off: no markers, and the operator's cache_control goes.
+    let off = RequestAdaptation {
+        anthropic_prompt_cache: AnthropicPromptCache::Off,
+        ..RequestAdaptation::default()
+    };
+    req.messages = vec![LLMMessage::system("Be brief."), LLMMessage::user("Hi")];
+    req.additional_params = params(json!({"cache_control": {"type": "ephemeral"}}));
+    let sent = body(&req, &off);
+    assert_eq!(sent.get("cache_control"), None);
+    assert_eq!(sent["system"][0].get("cache_control"), None);
+    assert_eq!(sent["tools"][1].get("cache_control"), None);
+    // An operator's own cache_control means the conversation is not marked.
+    let sent = body(&req, &plain);
+    assert_eq!(sent["cache_control"], json!({"type": "ephemeral"}));
+    assert_eq!(sent["messages"][0]["content"], "Hi");
+    Ok(())
+}
+
+#[test]
+fn anthropic_parameters_and_token_cap_are_set_as_node_sets_them() -> TestResult {
+    let plain = RequestAdaptation::default();
+    let mut req = request(LlmType::Anthropic);
+
+    // Reserved keys never pass; unprotected, the rest do, and the operator's
+    // max_tokens is kept as it is.
+    req.additional_params = params(json!({
+        "model": "x", "messages": [], "system": "x", "tools": [], "tool_choice": {}, "stream": true,
+        "metadata": {"user_id": "u"}, "max_tokens": 64
+    }));
+    let sent = body(&req, &plain);
+    assert_eq!(sent["model"], "gpt-test");
+    assert_eq!(sent.get("stream"), None);
+    assert_eq!(sent.get("tool_choice"), None);
+    assert_eq!(sent["metadata"], json!({"user_id": "u"}));
+    assert_eq!(sent["max_tokens"], 64);
+
+    // Protected, only the allowlist, and the cap is the caller's.
+    req.protect_request_parameters = true;
+    req.max_tokens = Some(500);
+    let sent = body(&req, &plain);
+    assert_eq!(sent.get("metadata"), None);
+    assert_eq!(sent["max_tokens"], 500);
+
+    // temperature and top_p together: protected drops top_p; unprotected
+    // drops temperature unless the operator set it.
+    req.additional_params = params(json!({"top_p": 0.9}));
+    let sent = body(&req, &plain);
+    assert_eq!(
+        (sent.get("temperature").is_some(), sent.get("top_p")),
+        (true, None)
+    );
+    req.protect_request_parameters = false;
+    let sent = body(&req, &plain);
+    assert_eq!(
+        (sent.get("temperature"), sent["top_p"].as_f64()),
+        (None, Some(0.9))
+    );
+    req.additional_params = params(json!({"top_p": 0.9, "temperature": 0.1}));
+    let sent = body(&req, &plain);
+    assert_eq!(
+        (sent["temperature"].as_f64(), sent["top_p"].as_f64()),
+        (Some(0.1), Some(0.9))
+    );
+    // A rejected parameter is left out.
+    let no_temperature = RequestAdaptation {
+        unsupported_params: ["temperature".to_string()].into_iter().collect(),
+        ..RequestAdaptation::default()
+    };
+    req.additional_params = None;
+    assert_eq!(body(&req, &no_temperature).get("temperature"), None);
+
+    // Thinking room: for a model known to think or a request asking to, the
+    // operator's larger budget, none when thinking is off.
+    let thinking = RequestAdaptation {
+        reserves_thinking_room: true,
+        ..RequestAdaptation::default()
+    };
+    req.max_tokens = Some(1000);
+    let cap = |req: &LLMCompletionRequest, adaptation: &RequestAdaptation| {
+        body(req, adaptation)["max_tokens"].clone()
+    };
+    assert_eq!(cap(&req, &thinking), 1000 + 8192);
+    assert_eq!(cap(&req, &plain), 1000);
+    for (thinking_param, expected) in [
+        (json!({"type": "adaptive"}), 1000 + 8192),
+        (
+            json!({"type": "enabled", "budget_tokens": 20000}),
+            1000 + 20000,
+        ),
+        (
+            json!({"type": "enabled", "budget_tokens": 1024}),
+            1000 + 8192,
+        ),
+        (json!({"type": "disabled"}), 1000),
+        (json!({"type": "between_tools"}), 1000),
+        (json!("enabled"), 1000),
+    ] {
+        req.additional_params = params(json!({ "thinking": thinking_param }));
+        assert_eq!(cap(&req, &plain), expected, "{thinking_param}");
+    }
+    req.additional_params = params(json!({"thinking": {"type": "disabled"}}));
+    assert_eq!(cap(&req, &thinking), 1000);
+    Ok(())
+}

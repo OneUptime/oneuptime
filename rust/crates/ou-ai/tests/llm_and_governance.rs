@@ -406,7 +406,7 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
     let anth_resp = client.complete(&anth_req).await?;
     assert_eq!(
         anth_resp.content,
-        format!("anthropic-max={}", 1000 + DEFAULT_THINKING_RESERVE_TOKENS)
+        format!("anthropic-max={}", 1000 + THINKING_ROOM_TOKENS)
     );
     assert_eq!(anth_resp.stop_reason, Some(StopReason::Length));
     assert_eq!(

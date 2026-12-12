@@ -31,9 +31,6 @@ pub const INTERACTIVE_AI_GENERATION_TIMEOUT_MS: u64 = 240_000;
 pub const MAX_STREAMED_TOOL_CALLS: usize = 128;
 /// Maximum Anthropic `cache_control` breakpoints allowed per request.
 pub const MAX_ANTHROPIC_CACHE_BREAKPOINTS: usize = 4;
-/// Default thinking token headroom added when an Anthropic model reserves thinking tokens.
-pub const DEFAULT_THINKING_RESERVE_TOKENS: u32 = 4_096;
-
 const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
 /// `LlmProviderEndpoint.AZURE_OPENAI_DEFAULT_API_VERSION`.
 const DEFAULT_AZURE_API_VERSION: &str = "2024-10-21";
@@ -1971,139 +1968,268 @@ fn apply_request_adaptation(data: &mut Map<String, Value>, adaptation: &RequestA
     }
 }
 
+/// Node's `ANTHROPIC_RESERVED_REQUEST_KEYS`: Additional Parameters never
+/// sent on the Anthropic wire.
+const ANTHROPIC_RESERVED_REQUEST_KEYS: [&str; 6] = [
+    "model",
+    "messages",
+    "system",
+    "tools",
+    "tool_choice",
+    "stream",
+];
+
+/// Node's `ANTHROPIC_DEFAULT_MAX_TOKENS`: Anthropic requires a cap.
+const ANTHROPIC_DEFAULT_MAX_TOKENS: u32 = 4_096;
+
+/// A turn on the Anthropic wire, its content text or blocks.
+struct AnthropicTurn {
+    role: MessageRole,
+    content: AnthropicContent,
+}
+
+enum AnthropicContent {
+    Text(String),
+    Blocks(Vec<Value>),
+}
+
+/// Node's `toAnthropicMessages`: system turns hoisted, a tool result
+/// joined to the user turn of results before it, an assistant turn with
+/// nothing to say left out, and turns of one role in a row merged.
+fn to_anthropic_messages(messages: &[LLMMessage]) -> Vec<AnthropicTurn> {
+    let mut turns: Vec<AnthropicTurn> = Vec::new();
+    for m in messages {
+        match (m.role, &m.tool_calls) {
+            (MessageRole::System, _) => {}
+            (MessageRole::Assistant, Some(calls)) if !calls.is_empty() => {
+                let text =
+                    (!m.content.is_empty()).then(|| json!({ "type": "text", "text": m.content }));
+                let blocks = text.into_iter().chain(calls.iter().map(|c| {
+                    json!({ "type": "tool_use", "id": c.id, "name": c.name, "input": c.arguments })
+                }));
+                turns.push(AnthropicTurn {
+                    role: MessageRole::Assistant,
+                    content: AnthropicContent::Blocks(blocks.collect()),
+                });
+            }
+            (MessageRole::Tool, _) => {
+                let block = json!({
+                    "type": "tool_result",
+                    "tool_use_id": m.tool_call_id.clone().unwrap_or_default(),
+                    "content": m.content,
+                });
+                match turns.last_mut() {
+                    Some(AnthropicTurn {
+                        role: MessageRole::User,
+                        content: AnthropicContent::Blocks(blocks),
+                    }) => blocks.push(block),
+                    _ => turns.push(AnthropicTurn {
+                        role: MessageRole::User,
+                        content: AnthropicContent::Blocks(vec![block]),
+                    }),
+                }
+            }
+            (MessageRole::Assistant, _) if m.content.trim_matches(is_js_white_space).is_empty() => {
+            }
+            (role, _) => match turns.last_mut().filter(|last| last.role == role) {
+                Some(AnthropicTurn {
+                    content: AnthropicContent::Text(text),
+                    ..
+                }) => {
+                    text.push_str("\n\n");
+                    text.push_str(&m.content);
+                }
+                Some(AnthropicTurn {
+                    content: AnthropicContent::Blocks(blocks),
+                    ..
+                }) => blocks.push(json!({ "type": "text", "text": m.content })),
+                None => turns.push(AnthropicTurn {
+                    role,
+                    content: AnthropicContent::Text(m.content.clone()),
+                }),
+            },
+        }
+    }
+    turns
+}
+
+/// Node's `canCarryAnthropicCacheControl`, for the blocks made here: text
+/// and tool results with something in them, and tool calls.
+fn can_carry_anthropic_cache_control(block: &Value) -> bool {
+    match block["type"].as_str() {
+        Some("text") => block["text"].as_str(),
+        Some("tool_result") => block["content"].as_str(),
+        _ => return true,
+    }
+    .is_some_and(|text| !text.trim_matches(is_js_white_space).is_empty())
+}
+
+/// Node's `markLastCacheableAnthropicBlock`.
+fn mark_last_cacheable_anthropic_block(turn: &mut AnthropicTurn) {
+    match &mut turn.content {
+        AnthropicContent::Text(text) => {
+            if !text.trim_matches(is_js_white_space).is_empty() {
+                turn.content = AnthropicContent::Blocks(vec![json!({
+                    "type": "text",
+                    "text": text,
+                    "cache_control": { "type": "ephemeral" },
+                })]);
+            }
+        }
+        AnthropicContent::Blocks(blocks) => {
+            if let Some(Value::Object(block)) = blocks
+                .iter_mut()
+                .rev()
+                .find(|block| can_carry_anthropic_cache_control(block))
+            {
+                block.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+            }
+        }
+    }
+}
+
+/// Node's `markAnthropicConversationForCache`: the last turn, and the user
+/// turn before the last assistant turn, where the previous call's
+/// conversation ended. The system prompt and the tools take at most two of
+/// Anthropic's four breakpoints, so the conversation always has its two.
+fn mark_anthropic_conversation_for_cache(turns: &mut [AnthropicTurn]) {
+    let Some(last) = turns.len().checked_sub(1) else {
+        return;
+    };
+    let entry = turns
+        .iter()
+        .rposition(|turn| turn.role == MessageRole::Assistant)
+        .and_then(|assistant| {
+            turns[..assistant]
+                .iter()
+                .rposition(|turn| turn.role == MessageRole::User)
+        });
+    for index in std::iter::once(last).chain(entry) {
+        mark_last_cacheable_anthropic_block(&mut turns[index]);
+    }
+}
+
+/// Node's `getAnthropicThinkingRoom`: none when thinking is off, the
+/// operator's budget when it is above the room, else the room, for a model
+/// known to think or a request that asks it to.
+fn anthropic_thinking_room(data: &Map<String, Value>, adaptation: &RequestAdaptation) -> u64 {
+    let thinking = data.get("thinking").filter(|t| t.is_object());
+    let thinking_type = thinking.and_then(|t| t.get("type")).and_then(Value::as_str);
+    let room = u64::from(THINKING_ROOM_TOKENS);
+    match thinking_type {
+        Some("disabled" | "between_tools") => 0,
+        Some("enabled") => thinking
+            .and_then(|t| t.get("budget_tokens"))
+            .and_then(Value::as_u64)
+            .filter(|budget| *budget > room)
+            .unwrap_or(room),
+        Some("adaptive") => room,
+        _ if adaptation.reserves_thinking_room => room,
+        _ => 0,
+    }
+}
+
+/// Node's `buildAnthropicRequestBody`.
 fn build_anthropic_request_body(
     request: &LLMCompletionRequest,
     model: &str,
     adaptation: &RequestAdaptation,
 ) -> Value {
-    let mut body = Map::new();
-    body.insert("model".to_string(), Value::String(model.to_string()));
-    let caller_max = request.max_tokens.unwrap_or(4_096);
-    let effective_max = if adaptation.reserves_thinking_room {
-        caller_max.saturating_add(DEFAULT_THINKING_RESERVE_TOKENS)
-    } else {
-        caller_max
-    };
-    body.insert("max_tokens".to_string(), json!(effective_max));
-    if adaptation.reserves_thinking_room {
-        body.insert(
-            "thinking".to_string(),
-            json!({ "type": "enabled", "budget_tokens": DEFAULT_THINKING_RESERVE_TOKENS }),
-        );
-    } else if let Some(temp) = request.temperature {
-        if !adaptation.unsupported_params.contains("temperature") {
-            body.insert("temperature".to_string(), json!(temp));
-        }
-    }
-
-    let mut breakpoints_used = 0usize;
+    let caches_prefix = adaptation.anthropic_prompt_cache != AnthropicPromptCache::Off;
     let ephemeral = json!({ "type": "ephemeral" });
+    let mut turns = to_anthropic_messages(&request.messages);
+    let mut data = Map::new();
+    data.insert("model".to_string(), Value::String(model.to_string()));
+    data.insert(
+        "temperature".to_string(),
+        json!(request.temperature.unwrap_or(0.7)),
+    );
 
-    // 1. Tools (up to 1 cache breakpoint on last tool)
-    if let Some(ref tools) = request.tools {
-        if !tools.is_empty() {
-            let mut tool_vals: Vec<Value> = tools
-                .iter()
-                .map(|t| {
-                    json!({
-                        "name": t.name,
-                        "description": t.description,
-                        "input_schema": t.input_schema
-                    })
-                })
-                .collect();
-            if adaptation.anthropic_prompt_cache != AnthropicPromptCache::Off
-                && breakpoints_used < MAX_ANTHROPIC_CACHE_BREAKPOINTS
-            {
-                if let Some(Value::Object(last)) = tool_vals.last_mut() {
-                    last.insert("cache_control".to_string(), ephemeral.clone());
-                    breakpoints_used += 1;
-                }
-            }
-            body.insert("tools".to_string(), Value::Array(tool_vals));
-        }
-    }
-
-    // 2. System messages (1 cache breakpoint on last system block)
-    let system_texts: Vec<&str> = request
+    // Node sends the last system turn, when it says something.
+    if let Some(system) = request
         .messages
         .iter()
-        .filter(|m| m.role == MessageRole::System && !m.content.is_empty())
-        .map(|m| m.content.as_str())
-        .collect();
-    if !system_texts.is_empty() {
-        let mut sys_blocks: Vec<Value> = system_texts
-            .into_iter()
-            .map(|t| json!({ "type": "text", "text": t }))
-            .collect();
-        if adaptation.anthropic_prompt_cache != AnthropicPromptCache::Off
-            && breakpoints_used < MAX_ANTHROPIC_CACHE_BREAKPOINTS
-        {
-            if let Some(Value::Object(last)) = sys_blocks.last_mut() {
-                last.insert("cache_control".to_string(), ephemeral.clone());
-                breakpoints_used += 1;
-            }
+        .rev()
+        .find(|m| m.role == MessageRole::System)
+        .filter(|m| !m.content.is_empty())
+    {
+        let mut block = json!({ "type": "text", "text": system.content });
+        if caches_prefix {
+            block["cache_control"] = ephemeral.clone();
         }
-        body.insert("system".to_string(), Value::Array(sys_blocks));
+        data.insert("system".to_string(), json!([block]));
     }
 
-    // 3. Conversation messages (at most 2 breakpoints in Conversation mode, total <= 4)
-    let mut conv: Vec<Value> = Vec::new();
-    for m in &request.messages {
-        match m.role {
-            MessageRole::System => {}
-            MessageRole::User => {
-                conv.push(json!({
-                    "role": "user",
-                    "content": [{ "type": "text", "text": m.content }]
-                }));
-            }
-            MessageRole::Assistant => {
-                let mut blocks = Vec::new();
-                if !m.content.is_empty() {
-                    blocks.push(json!({ "type": "text", "text": m.content }));
-                }
-                if let Some(ref calls) = m.tool_calls {
-                    for c in calls {
-                        blocks.push(json!({
-                            "type": "tool_use",
-                            "id": c.id,
-                            "name": c.name,
-                            "input": c.arguments
-                        }));
-                    }
-                }
-                if blocks.is_empty() {
-                    blocks.push(json!({ "type": "text", "text": "" }));
-                }
-                conv.push(json!({ "role": "assistant", "content": blocks }));
-            }
-            MessageRole::Tool => {
-                conv.push(json!({
-                    "role": "user",
-                    "content": [{
-                        "type": "tool_result",
-                        "tool_use_id": m.tool_call_id.clone().unwrap_or_default(),
-                        "content": m.content
-                    }]
-                }));
+    let tools = request.tools.as_ref().filter(|t| !t.is_empty());
+    if let Some(tools) = tools {
+        let mut tools: Vec<Value> = tools
+            .iter()
+            .map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.input_schema }))
+            .collect();
+        if caches_prefix {
+            if let Some(last) = tools.last_mut() {
+                last["cache_control"] = ephemeral.clone();
             }
         }
+        data.insert("tools".to_string(), Value::Array(tools));
     }
+
+    let applied: Map<String, Value> = request
+        .additional_params
+        .iter()
+        .flatten()
+        .filter(|(key, _)| {
+            !ANTHROPIC_RESERVED_REQUEST_KEYS.contains(&key.as_str())
+                && (!request.protect_request_parameters
+                    || PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST.contains(&key.as_str()))
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    data.extend(applied.clone());
 
     if adaptation.anthropic_prompt_cache == AnthropicPromptCache::Conversation
-        && breakpoints_used < MAX_ANTHROPIC_CACHE_BREAKPOINTS
+        && tools.is_some()
+        && !data.contains_key("cache_control")
     {
-        if let Some(Value::Object(last_msg)) = conv.last_mut() {
-            if let Some(Value::Array(blocks)) = last_msg.get_mut("content") {
-                if let Some(Value::Object(last_block)) = blocks.last_mut() {
-                    last_block.insert("cache_control".to_string(), ephemeral);
-                }
-            }
+        mark_anthropic_conversation_for_cache(&mut turns);
+    }
+    if !caches_prefix {
+        data.remove("cache_control");
+    }
+    for param in &adaptation.unsupported_params {
+        data.remove(param);
+    }
+    if data.contains_key("temperature") && data.contains_key("top_p") {
+        if request.protect_request_parameters {
+            data.remove("top_p");
+        } else if !applied.contains_key("temperature") {
+            data.remove("temperature");
         }
     }
-    body.insert("messages".to_string(), Value::Array(conv));
-    Value::Object(body)
+
+    let operator_sets_max_tokens =
+        !request.protect_request_parameters && applied.contains_key("max_tokens");
+    if !operator_sets_max_tokens {
+        let cap = request
+            .max_tokens
+            .filter(|n| *n > 0)
+            .unwrap_or(ANTHROPIC_DEFAULT_MAX_TOKENS);
+        let max_tokens = u64::from(cap).saturating_add(anthropic_thinking_room(&data, adaptation));
+        data.insert("max_tokens".to_string(), json!(max_tokens));
+    }
+
+    let messages: Vec<Value> = turns
+        .into_iter()
+        .map(|turn| {
+            let content = match turn.content {
+                AnthropicContent::Text(text) => Value::String(text),
+                AnthropicContent::Blocks(blocks) => Value::Array(blocks),
+            };
+            json!({ "role": turn.role, "content": content })
+        })
+        .collect();
+    data.insert("messages".to_string(), Value::Array(messages));
+    Value::Object(data)
 }
 
 fn build_ollama_request_body(

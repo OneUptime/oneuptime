@@ -70,10 +70,10 @@ pub use llm::{
     LLMProviderConfig, LLMReplyReasoning, LLMStreamedAnswer, LLMStreamedAnswerReading, LLMToolCall,
     LLMToolDefinition, LLMUsage, LlmError, LlmType, MessageRole, ModelReasoning,
     ModelReasoningReading, RequestAdaptation, RequestAdaptationCache, StaticDnsLookup, StopReason,
-    SystemDnsLookup, TokenLimitParam, DEFAULT_THINKING_RESERVE_TOKENS,
-    INTERACTIVE_AI_GENERATION_TIMEOUT_MS, LLM_PROVIDER_DEFAULT_TIMEOUT_SECS,
-    LLM_PROVIDER_MAX_ANSWER_BYTES, MAX_ANTHROPIC_CACHE_BREAKPOINTS, MAX_PROVIDER_TIMEOUT_SECS,
-    MAX_STREAMED_TOOL_CALLS, MIN_PROVIDER_TIMEOUT_SECS, OLLAMA_DEFAULT_TIMEOUT_SECS,
+    SystemDnsLookup, TokenLimitParam, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
+    LLM_PROVIDER_DEFAULT_TIMEOUT_SECS, LLM_PROVIDER_MAX_ANSWER_BYTES,
+    MAX_ANTHROPIC_CACHE_BREAKPOINTS, MAX_PROVIDER_TIMEOUT_SECS, MAX_STREAMED_TOOL_CALLS,
+    MIN_PROVIDER_TIMEOUT_SECS, OLLAMA_DEFAULT_TIMEOUT_SECS, THINKING_ROOM_TOKENS,
 };
 pub use pipelines::{
     AiState, AutoMergeDecision, AutoMergeEligibilityGate, CodeFixTaskRecord, CommandPolicyVerdict,
