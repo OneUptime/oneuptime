@@ -52,6 +52,8 @@ const PROJECT_PROBE: &str = "31000000-0000-4000-8000-000000000001";
 const GLOBAL_PROBE: &str = "31000000-0000-4000-8000-000000000002";
 const OTHER_GLOBAL_PROBE: &str = "31000000-0000-4000-8000-000000000003";
 const FOREIGN_PROBE: &str = "31000000-0000-4000-8000-000000000009";
+/// Flagged global, yet a project's: not a global probe.
+const OWNED_GLOBAL_PROBE: &str = "31000000-0000-4000-8000-000000000004";
 
 const CAPTURE: &str = "32000000-0000-4000-8000-000000000001";
 const RUNNING_CAPTURE: &str = "32000000-0000-4000-8000-000000000002";
@@ -441,6 +443,22 @@ fn seed_captures(fx: &Fixture) {
         "Completed",
         Some(FOREIGN_PCAP_FILE),
     ));
+}
+
+/// The probes each monitor runs on.
+async fn probes_of(fx: &Fixture, monitor_ids: &[&str]) -> Res<Vec<Vec<String>>> {
+    let mut out = Vec::new();
+    for id in monitor_ids {
+        out.push(stored_monitor(fx, id).await?.probe_ids);
+    }
+    Ok(out)
+}
+
+fn on_probes(record: MonitorRecord, probes: &[&str]) -> MonitorRecord {
+    MonitorRecord {
+        probe_ids: probes.iter().map(|p| p.to_string()).collect(),
+        ..record
+    }
 }
 
 async fn stored_capture(fx: &Fixture, id: &str) -> Res<PacketCaptureRecord> {
@@ -2381,4 +2399,84 @@ async fn a_probes_recent_problems_take_a_project_owner_or_admin() -> TestResult 
     grant(&fx.resolver, MEMBER, PROJECT, &["ProjectAdmin"]);
     fx.get(&uri).as_member().send().await?.assert_ok();
     assert_a_project_probes_page(&fx, "recent-problems").await
+}
+
+/// Moving monitors takes two global probes, as in Node: a project's own
+/// probe - even one flagged global - is never moved to or from, and nothing
+/// is written then.
+#[tokio::test]
+async fn moving_monitors_takes_two_global_probes() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    fx.store
+        .insert_probe(probe(OWNED_GLOBAL_PROBE, Some(PROJECT), "Flagged", true));
+    fx.store.insert_monitor(on_probes(
+        monitor(MONITOR, PROJECT, "API", "API"),
+        &[PROJECT_PROBE, OWNED_GLOBAL_PROBE],
+    ));
+    fx.store.insert_monitor(on_probes(
+        monitor(SECOND_MONITOR, PROJECT, "Site", "Website"),
+        &[GLOBAL_PROBE],
+    ));
+    let move_monitors = |from: &str, to: &str| {
+        fx.post(&format!("/api/probe/{from}/move-monitors"))
+            .as_master()
+            .json(json!({ "toProbeId": to }))
+            .send()
+    };
+    for from in [PROJECT_PROBE, OWNED_GLOBAL_PROBE, FOREIGN_PROBE, MISSING] {
+        move_monitors(from, GLOBAL_PROBE).await?.assert_error(
+            StatusCode::BAD_REQUEST,
+            "The probe to move monitors from is not a global probe.",
+        );
+    }
+    for to in [PROJECT_PROBE, OWNED_GLOBAL_PROBE, FOREIGN_PROBE, MISSING] {
+        move_monitors(GLOBAL_PROBE, to).await?.assert_error(
+            StatusCode::BAD_REQUEST,
+            "The probe to move monitors to is not a global probe.",
+        );
+    }
+    assert_eq!(
+        probes_of(&fx, &[MONITOR, SECOND_MONITOR]).await?,
+        [vec![PROJECT_PROBE, OWNED_GLOBAL_PROBE], vec![GLOBAL_PROBE]]
+    );
+
+    let reply = move_monitors(GLOBAL_PROBE, OTHER_GLOBAL_PROBE).await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "fromProbeId": GLOBAL_PROBE, "toProbeId": OTHER_GLOBAL_PROBE, "movedMonitors": 1 })
+    );
+    assert_eq!(
+        probes_of(&fx, &[MONITOR, SECOND_MONITOR]).await?,
+        [
+            vec![PROJECT_PROBE, OWNED_GLOBAL_PROBE],
+            vec![OTHER_GLOBAL_PROBE]
+        ]
+    );
+    Ok(())
+}
+
+/// Only a global probe goes on the monitors of every project, as in Node:
+/// asking how many it would go on is refused for any other, as adding it
+/// is, and nothing is written then.
+#[tokio::test]
+async fn only_a_global_probe_is_added_to_every_projects_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    fx.store
+        .insert_probe(probe(OWNED_GLOBAL_PROBE, Some(PROJECT), "Flagged", true));
+    fx.store
+        .insert_monitor(monitor(MONITOR, PROJECT, "API", "API"));
+    for id in [PROJECT_PROBE, OWNED_GLOBAL_PROBE, FOREIGN_PROBE, MISSING] {
+        let uri = format!("/api/probe/{id}/add-to-existing-monitors");
+        for caller in [fx.get(&uri).as_master(), fx.post(&uri).as_master()] {
+            caller.send().await?.assert_error(
+                StatusCode::BAD_REQUEST,
+                "Only a global probe can be added to the monitors of every project.",
+            );
+        }
+    }
+    assert!(stored_monitor(&fx, MONITOR).await?.probe_ids.is_empty());
+    Ok(())
 }

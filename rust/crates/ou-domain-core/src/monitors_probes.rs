@@ -124,6 +124,11 @@ pub const NETWORK_DEVICE_READ_PERMISSIONS: &[&str] = &[
     "NetworkViewer",
 ];
 
+/// Node's refusal of a probe added to every project's monitors that is not
+/// a global probe (`Server/Utils/Probe/GlobalProbeAddToMonitors.ts`).
+pub const ONLY_A_GLOBAL_PROBE_IS_ADDED_MESSAGE: &str =
+    "Only a global probe can be added to the monitors of every project.";
+
 /// Node's refusal of a record that is not of the project the request names
 /// (`CommonAPI.assertResourceBelongsToProject`), whether it is another
 /// project's or does not exist.
@@ -1481,6 +1486,28 @@ async fn probe_global_recent_problems(
     })))
 }
 
+/// Refuses with `refusal` unless `probe_id` names a global probe: one
+/// flagged global and of no project, as Node's `findGlobalProbe` asks
+/// (`Server/Utils/Probe/GlobalProbeMonitorMove.ts`,
+/// `GlobalProbeAddToMonitors.ts`). A probe that does not exist is not one
+/// either. Moving and adding change the monitors of every project, so a
+/// project's own probe must never be put on them.
+async fn require_global_probe(
+    state: &CoreDomainState,
+    probe_id: &str,
+    refusal: &str,
+) -> Result<(), DomainError> {
+    let is_global = state
+        .store
+        .get_probe(probe_id)
+        .await?
+        .is_some_and(|probe| probe.is_global_probe && probe.project_id.is_none());
+    if is_global {
+        return Ok(());
+    }
+    Err(DomainError::BadData(refusal.to_string()))
+}
+
 async fn probe_move_monitors(
     State(state): State<Arc<CoreDomainState>>,
     Path(id): Path<String>,
@@ -1504,6 +1531,18 @@ async fn probe_move_monitors(
             "Destination probe must differ from source probe.".to_string(),
         ));
     }
+    require_global_probe(
+        &state,
+        &from_probe_id,
+        "The probe to move monitors from is not a global probe.",
+    )
+    .await?;
+    require_global_probe(
+        &state,
+        &to_probe_id,
+        "The probe to move monitors to is not a global probe.",
+    )
+    .await?;
     let monitors = state.store.list_all_monitors().await?;
     let mut moved = 0usize;
     for mut m in monitors {
@@ -1540,6 +1579,7 @@ async fn probe_add_to_existing_monitors_preview(
     let probe_id = parse_uuid(&id, "Invalid probe ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
+    require_global_probe(&state, &probe_id, ONLY_A_GLOBAL_PROBE_IS_ADDED_MESSAGE).await?;
     let monitors = state.store.list_all_monitors().await?;
     let eligible = monitors
         .iter()
@@ -1564,6 +1604,7 @@ async fn probe_add_to_existing_monitors(
     let probe_id = parse_uuid(&id, "Invalid probe ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
+    require_global_probe(&state, &probe_id, ONLY_A_GLOBAL_PROBE_IS_ADDED_MESSAGE).await?;
     let monitors = state.store.list_all_monitors().await?;
     let mut added = 0usize;
     for mut m in monitors {

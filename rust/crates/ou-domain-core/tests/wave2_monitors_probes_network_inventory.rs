@@ -442,11 +442,6 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
             None,
         ),
         (
-            Method::GET,
-            format!("/api/probe/{PROBE_1}/add-to-existing-monitors").as_str(),
-            None,
-        ),
-        (
             Method::POST,
             format!("/api/packet-capture/{PCAP_1}/download").as_str(),
             Some(json!({})),
@@ -463,6 +458,21 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
             "expected 2xx for monitor/probe route {path}, got {st}"
         );
     }
+    // PROBE_1 is flagged global yet belongs to a project: not a global
+    // probe, so it is never added to every project's monitors.
+    let (st, refused) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/probe/{PROBE_1}/add-to-existing-monitors"),
+        auth,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused["message"],
+        "Only a global probe can be added to the monitors of every project."
+    );
 
     // MonitorTemplateChange lifecycle: start -> get -> stop -> retry
     let (st, started) = send_req(
