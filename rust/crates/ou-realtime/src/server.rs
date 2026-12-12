@@ -1291,7 +1291,7 @@ async fn run_websocket_session(
     existing_sid: Option<String>,
 ) {
     let (mut ws_tx, mut ws_rx) = ws.split();
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<EnginePacket>();
+    let (out_tx, out_rx) = mpsc::unbounded_channel::<EnginePacket>();
 
     let (sock, is_upgrade) = if let Some(ref sid) = existing_sid {
         if let Some(existing) = server.get_socket(sid) {
@@ -1339,17 +1339,12 @@ async fn run_websocket_session(
         let _ = out_tx.send(open);
     }
 
-    let writer_task = tokio::spawn(async move {
-        while let Some(pkt) = out_rx.recv().await {
-            if ws_tx
-                .send(WsMessage::Text(pkt.encode().into()))
-                .await
-                .is_err()
-            {
-                break;
-            }
-        }
+    // What the socket sends goes out on the WebSocket until a send fails.
+    let outgoing = futures::stream::unfold(out_rx, |mut out_rx| async move {
+        let pkt = out_rx.recv().await?;
+        Some((Ok(WsMessage::Text(pkt.encode().into())), out_rx))
     });
+    let writer_task = tokio::spawn(outgoing.forward(ws_tx));
 
     // An upgrade's probe is answered on the WebSocket until the upgrade is done
     // (`Socket.maybeUpgrade`); after, it is a ping like any other. The socket sends here from
