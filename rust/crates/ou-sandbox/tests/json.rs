@@ -308,3 +308,73 @@ async fn parse_is_held_to_the_memory_the_run_has_left() {
     assert_eq!(result.script_error, None, "{result:?}");
     assert_eq!(result.return_value, json!(500_001));
 }
+
+/// V8 quotes ten UTF-16 code units either side of a token it did not
+/// expect, cutting an emoji in two where the window ends. The half it keeps
+/// is a lone surrogate, which reaches anything reading the message as UTF-8
+/// as one U+FFFD, as here. Every answer is VMRunner's, read so.
+#[tokio::test]
+async fn a_json_error_quotes_ten_units_either_side_cutting_what_they_split() {
+    let emoji = "\u{1F600}";
+    let cases = [
+        (
+            "'[\"aaa' + E + 'b'.repeat(5) + '\", x' + 'c'.repeat(30)",
+            format!("...\"{emoji}bbbbb\", xccccccccc\"..."),
+        ),
+        (
+            "'[\"aaa' + E + 'b'.repeat(6) + '\", x' + 'c'.repeat(30)",
+            "...\"\u{fffd}bbbbbb\", xccccccccc\"...".to_string(),
+        ),
+        (
+            "'[\"aaa' + E + 'b'.repeat(7) + '\", x' + 'c'.repeat(30)",
+            "...\"bbbbbbb\", xccccccccc\"...".to_string(),
+        ),
+        (
+            "'[1, x' + 'c'.repeat(7) + E + 'd'.repeat(30)",
+            format!("\"[1, xccccccc{emoji}\"..."),
+        ),
+        (
+            "'[1, x' + 'c'.repeat(8) + E + 'd'.repeat(30)",
+            "\"[1, xcccccccc\u{fffd}\"...".to_string(),
+        ),
+        (
+            "'[1, x' + 'c'.repeat(9) + E + 'd'.repeat(30)",
+            "\"[1, xccccccccc\"...".to_string(),
+        ),
+        (
+            "'[\"' + 'a'.repeat(12) + '\", x' + 'c'.repeat(7) + E + 'd'.repeat(30)",
+            format!("...\"aaaaaaa\", xccccccc{emoji}\"..."),
+        ),
+        (
+            "'[\"' + 'a'.repeat(12) + '\", x' + 'c'.repeat(8) + E + 'd'.repeat(30)",
+            "...\"aaaaaaa\", xcccccccc\u{fffd}\"...".to_string(),
+        ),
+        (
+            "'[\"' + 'a'.repeat(12) + '\", x' + 'c'.repeat(9) + E + 'd'.repeat(30)",
+            "...\"aaaaaaa\", xccccccccc\"...".to_string(),
+        ),
+        (
+            "'[\"' + 'a'.repeat(30) + '\", x' + 'c'.repeat(7) + E",
+            format!("...\"aaaaaaa\", xccccccc{emoji}\""),
+        ),
+        (
+            "'[\"' + 'a'.repeat(30) + '\", x' + 'c'.repeat(8) + E",
+            "...\"aaaaaaa\", xcccccccc\u{fffd}\"...".to_string(),
+        ),
+        (
+            "'[\"' + 'a'.repeat(30) + '\", x' + 'c'.repeat(9) + E",
+            "...\"aaaaaaa\", xccccccccc\"...".to_string(),
+        ),
+    ];
+    for (source, quoted) in cases {
+        let result = run(&format!(
+            "const E = '\\u{{1F600}}'; try {{ JSON.parse({source}); return 'parsed'; }} catch (e) {{ return e.message; }}"
+        ))
+        .await;
+        assert_eq!(
+            result.return_value,
+            json!(format!("Unexpected token 'x', {quoted} is not valid JSON")),
+            "{source}"
+        );
+    }
+}

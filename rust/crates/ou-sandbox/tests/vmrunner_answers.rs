@@ -1542,6 +1542,25 @@ return t.map((f) => { try { return f() ?? 'ok'; } catch (e) { return e.name + ':
     .await
 }
 
+/// The `args` a run is given are a copy of the JSON it was given, as
+/// VMRunner copies them into the isolate.
+#[tokio::test]
+async fn args_are_the_json_the_run_was_given() {
+    let result = SandboxRunner::new()
+        .run_code(
+            "return [args.a, args.b, args.c, args.d, typeof args.a, typeof args.b, Array.isArray(args.c), args.e];",
+            SandboxOptions {
+                args: json!({ "a": null, "b": true, "c": [false, 1.5, "x", null], "d": { "e": false, "f": [] }, "e": "s" }),
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    assert_eq!(
+        answer(&result),
+        json!({ "returned": true, "ret": [null, true, [false, 1.5, "x", null], { "e": false, "f": [] }, "object", "boolean", true, "s"], "logs": [] })
+    );
+}
+
 /// A function the script wrote, or one of VMRunner's shim, prints in
 /// VMRunner as its source (`() => 1`, `async function sandboxSleep(ms...`),
 /// which the interpreter does not keep: here it prints as `[Function]`. The

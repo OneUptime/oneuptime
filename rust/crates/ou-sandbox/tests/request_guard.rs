@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use ou_http_kit::SsrfPolicy;
 use ou_sandbox::{
     DnsLookup, HttpBridge, PinnedHttpBridge, SandboxError, SandboxOptions, SandboxRunner,
+    TokioDnsLookup,
 };
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr};
@@ -150,6 +151,9 @@ const NOT_ABSOLUTE: &str = "Request URL must be an absolute http or https URL.";
 #[tokio::test]
 async fn a_url_vmrunner_cannot_read_is_refused_in_its_words() {
     let long_label = format!("http://{}.example/", "a".repeat(64));
+    // Labels of 63, but more than 512 characters in all.
+    let long_host = format!("http://{}/", vec!["a".repeat(63); 9].join("."));
+    let long_authority = format!("http://u:p@{}:8080/", vec!["a".repeat(63); 8].join("."));
     let cases = [
         ("http://", NO_HOST),
         ("http:///path", NO_HOST),
@@ -175,6 +179,8 @@ async fn a_url_vmrunner_cannot_read_is_refused_in_its_words() {
         ("http://[zz]/", NOT_VALID),
         ("http://[::1]]/", NOT_VALID),
         ("http://1::2::3/", NOT_VALID),
+        (long_host.as_str(), NOT_VALID),
+        (long_authority.as_str(), NOT_VALID),
         ("ftp://example.com/", NOT_ABSOLUTE),
         ("/relative", NOT_ABSOLUTE),
         ("", NOT_ABSOLUTE),
@@ -219,4 +225,22 @@ async fn a_url_vmrunner_cannot_read_is_refused_in_its_words() {
         result.return_value,
         json!([NOT_ABSOLUTE, NOT_VALID, NOT_ABSOLUTE, NOT_ABSOLUTE])
     );
+}
+
+/// The system resolver answers for a name the machine knows, with nothing
+/// but loopback addresses for `localhost`, and fails for a name no resolver
+/// can be asked about.
+#[tokio::test]
+async fn the_system_resolver_answers_and_fails() -> Result<(), SandboxError> {
+    let local = TokioDnsLookup.lookup("localhost", 80).await?;
+    assert!(
+        !local.is_empty() && local.iter().all(IpAddr::is_loopback),
+        "{local:?}"
+    );
+    let refused = TokioDnsLookup.lookup("bad\0name", 80).await;
+    assert!(
+        matches!(&refused, Err(SandboxError::HttpError(message)) if message.starts_with("DNS resolution failed for bad\0name: ")),
+        "{refused:?}"
+    );
+    Ok(())
 }

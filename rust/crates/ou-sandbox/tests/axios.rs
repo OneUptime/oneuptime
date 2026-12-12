@@ -265,20 +265,26 @@ async fn a_falsy_validate_status_accepts_every_status() {
         Some("Request failed with status code 500")
     );
 
-    // axios calls a truthy one, which fails when it is no function.
-    let truthy = run(
-        "try {
-             await axios.get('https://api.example.com/', { validateStatus: true });
-         } catch (e) {
-             return [e.name, e.message];
-         }",
-        &bridge,
-    )
-    .await;
-    assert_eq!(
-        truthy.return_value,
-        json!(["TypeError", "validateStatus is not a function"])
-    );
+    // axios calls a truthy one, which fails when it is no function. (There
+    // VMRunner's host process dies of the TypeError instead.)
+    for truthy in ["true", "1", "'yes'", "[]", "{}"] {
+        let result = run(
+            &format!(
+                "try {{
+                     await axios.get('https://api.example.com/', {{ validateStatus: {truthy} }});
+                 }} catch (e) {{
+                     return [e.name, e.message];
+                 }}"
+            ),
+            &bridge,
+        )
+        .await;
+        assert_eq!(
+            result.return_value,
+            json!(["TypeError", "validateStatus is not a function"]),
+            "{truthy}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -573,6 +579,42 @@ async fn arraybuffer_data_is_a_uint8array_as_vmrunner_hands_it_over() {
     );
 }
 
+/// What a script does with a Uint8Array of response data: takes it apart,
+/// reads what it has not got, calls what it has not got, compares it with
+/// itself and hashes it, and what JSON data holds. Every answer is VMRunner's.
+#[tokio::test]
+async fn response_data_is_used_as_in_vmrunner() {
+    let result = run_with(
+        "const r = await axios.get('https://api.example.com/bytes?hex=414243', { responseType: 'arraybuffer' });
+         const d = r.data;
+         const [a, b] = d;
+         let call;
+         try { d.foo(); } catch (e) { call = e.message; }
+         const j = await axios.get('https://api.example.com/bytes?hex=5b6e756c6c2c747275652c66616c73655d');
+         return [a, b, d.foo, d[-1], d['x'], d[null], d['1'], d === d, call,
+                 crypto.createHash('sha256').update(d).digest('hex'), j.data];",
+        Arc::new(Echoing),
+    )
+    .await;
+    assert_eq!(result.script_error, None, "{result:?}");
+    assert_eq!(
+        result.return_value,
+        json!([
+            65,
+            66,
+            null,
+            null,
+            null,
+            null,
+            66,
+            true,
+            "d.foo is not a function",
+            "b5d4045c3f466fa91fe2cc6abe79232a1a57cdf104f7a26e716e0a1e2789df78",
+            [null, true, false]
+        ])
+    );
+}
+
 #[tokio::test]
 async fn a_body_that_cannot_be_read_rejects_before_its_status_is_judged() {
     let caught = |config: &str| {
@@ -745,5 +787,46 @@ async fn an_instance_merges_its_defaults_as_vmrunners_shim_does() {
             found("config.transformResponse[0]"),
         ]),
         "{result:?}"
+    );
+}
+
+/// How a URL is joined to `baseURL`, which URLs axios takes as absolute,
+/// and how params and header values of each type go out. Every answer is
+/// VMRunner's, against a server that echoes the path it was asked for.
+#[tokio::test]
+async fn urls_params_and_header_values_go_out_as_in_vmrunner() {
+    let result = run_with(
+        "const base = 'http://example.com';
+         const out = [];
+         const show = async (label, f) => { try { const r = await f(); out.push([label, r.data.path]); } catch (e) { out.push([label, e.message]); } };
+         await show('protocol relative', () => axios.get('//example.com/x', { baseURL: base }));
+         await show('digit scheme', () => axios.get('1abc://x/y', { baseURL: base }));
+         await show('empty scheme', () => axios.get('://x', { baseURL: base }));
+         await show('empty url', () => axios.get('', { baseURL: base + '/base' }));
+         await show('absolute', () => axios.get(base + '/abs', { baseURL: base + '/base' }));
+         await show('not absolute allowed', () => axios.get(base + '/abs', { baseURL: base + '/base', allowAbsoluteUrls: false }));
+         await show('params', () => axios.get(base + '/echo', { params: { a: true, b: null, c: 5, d: 'x y' } }));
+         const h = await axios.get(base + '/echo', { headers: { 'x-a': true, 'x-b': null, 'x-d': 5, 'x-f': 'text' } });
+         out.push(['headers', h.data.headers['x-a'] || null, h.data.headers['x-b'] || null, h.data.headers['x-d'] || null, h.data.headers['x-f'] || null]);
+         return out;",
+        Arc::new(EchoingRequest),
+    )
+    .await;
+    assert_eq!(result.script_error, None, "{result:?}");
+    assert_eq!(
+        result.return_value,
+        json!([
+            [
+                "protocol relative",
+                "Request URL must be an absolute http or https URL."
+            ],
+            ["digit scheme", "/1abc://x/y"],
+            ["empty scheme", "/://x"],
+            ["empty url", "/base"],
+            ["absolute", "/abs"],
+            ["not absolute allowed", "/base/http://example.com/abs"],
+            ["params", "/echo?a=true&c=5&d=x+y"],
+            ["headers", "true", null, "5", "text"]
+        ])
     );
 }
