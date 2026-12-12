@@ -1044,7 +1044,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(ended["endedAt"], json!(t0));
+    assert_eq!(ended["endsAt"], json!(t0));
 
     // 5. On-Call Page Pass-On / Acknowledge / Seen.
     let (_exec, _) = state

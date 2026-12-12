@@ -48,7 +48,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, Timelike, Utc};
 use ou_db_pg::InteractionProps;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -530,6 +530,9 @@ async fn override_add_access(
     })))
 }
 
+/// `POST /on-call-duty-policy-user-override/:id/end-now`: ends an override under way at the
+/// server's own now, as `OnCallDutyPolicyUserOverrideService.endNow` does, and answers
+/// `{_id, endsAt}`.
 async fn override_end_now(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(id): Path<String>,
@@ -545,7 +548,12 @@ async fn override_end_now(
         .get_override(&override_id)
         .await?
         .filter(|o| o.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("On-call override not found.".to_string()))?;
+        .ok_or_else(|| {
+            DomainError::NotFound(
+                "This user override was not found. It may have been deleted: read the overrides again."
+                    .to_string(),
+            )
+        })?;
 
     let caller_is_self = props
         .user_id
@@ -557,24 +565,41 @@ async fn override_end_now(
         ));
     }
 
-    let now = state.clock.now();
-    if ov.record.ends_at <= now {
-        return Err(DomainError::BadData(
-            "Override has already ended.".to_string(),
-        ));
-    }
-    if ov.record.starts_at > now {
-        return Err(DomainError::BadData(
-            "Override has not started yet; delete it instead of ending now.".to_string(),
-        ));
-    }
-
-    ov.record.ends_at = now;
+    let ends_at = end_now(ov.record.starts_at, ov.record.ends_at, state.clock.now())?;
+    ov.record.ends_at = ends_at;
     state.oncall_store.upsert_override(ov.clone()).await?;
     Ok(json_no_cache(&json!({
-        "override": ov,
-        "endedAt": now,
+        "_id": ov.id,
+        "endsAt": ends_at,
     })))
+}
+
+/// The end End Now gives an override saved as `starts_at`..`ends_at`, at `now`
+/// (`UserOverrideEdit.getEndNow`): the start of the current minute, as a picker holds it -
+/// or now itself for one that started within this minute. One that has ended, has not
+/// started, or ends within this minute anyway is refused (`getEndNowRefusal`).
+fn end_now(
+    starts_at: DateTime<Utc>,
+    ends_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<DateTime<Utc>, DomainError> {
+    let refusal = if ends_at <= now {
+        "This override has already ended, so it can't be changed. Add a new override instead."
+    } else if starts_at > now {
+        "This override hasn't started yet, so there is nothing to end. To call it off, delete it."
+    } else if start_of_minute(ends_at) == start_of_minute(now) {
+        "This override ends within the minute, so there is nothing left to end."
+    } else {
+        let minute = start_of_minute(now);
+        return Ok(if minute > starts_at { minute } else { now });
+    };
+    Err(DomainError::BadData(refusal.to_string()))
+}
+
+/// The start of the minute `at` is in.
+fn start_of_minute(at: DateTime<Utc>) -> DateTime<Utc> {
+    at - Duration::seconds(i64::from(at.second()))
+        - Duration::nanoseconds(i64::from(at.nanosecond()))
 }
 
 // ============================================================================

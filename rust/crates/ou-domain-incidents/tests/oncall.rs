@@ -17,12 +17,13 @@ use ou_domain_incidents::escalation::{
 };
 use ou_domain_incidents::schedule_math::{
     LayerConfig, RestrictionTimes, RotationInterval, RotationUnit, ScheduleLayersSaveUtil,
+    UserOverrideRecord,
 };
 use ou_domain_incidents::state::{
     schedule_layers_state_of, EscalationRuleRecord, HolidayCalendarRecord, InMemoryOnCallStore,
     IncidentsDomainState, ManualClock, OnCallPolicyRecord, OnCallScheduleRecord, OnCallStore,
     ReadinessMethodRecord, RecordingNotificationDispatcher, StoredScheduleLayer,
-    StoredScheduleLayerUser, UserReadinessProfile,
+    StoredScheduleLayerUser, StoredUserOverride, UserReadinessProfile,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -433,6 +434,29 @@ impl World {
             .into_iter()
             .filter(|m| m.execution_log_id == run_id && m.user_id == user_id)
             .collect())
+    }
+
+    /// An override of MEMBER's, covered by THIRD on POLICY, from `starts_at` to `ends_at`.
+    async fn override_of_member(
+        &self,
+        id: &str,
+        starts_at: DateTime<Utc>,
+        ends_at: DateTime<Utc>,
+    ) -> TestResult {
+        self.store
+            .upsert_override(StoredUserOverride {
+                id: id.to_string(),
+                project_id: PROJ.to_string(),
+                record: UserOverrideRecord {
+                    override_user_id: MEMBER.to_string(),
+                    route_alerts_to_user_id: Some(THIRD.to_string()),
+                    on_call_duty_policy_id: Some(POLICY.to_string()),
+                    starts_at,
+                    ends_at,
+                },
+            })
+            .await?;
+        Ok(())
     }
 
     /// Passes on `who`'s pages about INCIDENT.
@@ -1595,5 +1619,79 @@ async fn a_page_route_names_its_record_exactly() -> TestResult {
         assert_eq!(status, StatusCode::OK, "{kind}");
         assert_eq!(body, json!({ "pages": [] }));
     }
+    Ok(())
+}
+
+// ============================================================================
+// Ending an override now (OnCallDutyPolicyUserOverrideService.endNow, UserOverrideEdit.ts)
+// ============================================================================
+
+#[tokio::test]
+async fn an_override_ends_now_at_the_start_of_the_minute() -> TestResult {
+    let w = world().await?;
+    let at =
+        |minutes: i64, seconds: i64| t0() + Duration::minutes(minutes) + Duration::seconds(seconds);
+    let end_now = |id: &str| format!("/on-call-duty-policy-user-override/{id}/end-now");
+    w.clock.set(at(0, 30));
+
+    // Under way since an hour: it ends at the start of this minute.
+    let under_way = "66666666-6666-4666-8666-666666666601";
+    w.override_of_member(under_way, at(-60, 0), at(120, 0))
+        .await?;
+    let (status, body) = w.post(&end_now(under_way), Who::Member, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "_id": under_way, "endsAt": t0() }));
+    let stored = w.store.get_override(under_way).await?.ok_or("override")?;
+    assert_eq!(stored.record.ends_at, t0());
+
+    // Started within this minute: it ends now.
+    let just_started = "66666666-6666-4666-8666-666666666602";
+    w.override_of_member(just_started, at(0, 10), at(120, 0))
+        .await?;
+    let (_, body) = w
+        .post(&end_now(just_started), Who::Member, json!({}))
+        .await?;
+    assert_eq!(body, json!({ "_id": just_started, "endsAt": at(0, 30) }));
+
+    // Ended, not started, or ending within the minute anyway: refused, unchanged.
+    let refusals = [
+        (at(-60, 0), at(0, 30), "This override has already ended, so it can't be changed. Add a new override instead."),
+        (at(0, 31), at(120, 0), "This override hasn't started yet, so there is nothing to end. To call it off, delete it."),
+        (at(-60, 0), at(0, 59), "This override ends within the minute, so there is nothing left to end."),
+    ];
+    for (i, (starts_at, ends_at, refusal)) in refusals.into_iter().enumerate() {
+        let id = format!("66666666-6666-4666-8666-66666666661{i}");
+        w.override_of_member(&id, starts_at, ends_at).await?;
+        let (status, body) = w.post(&end_now(&id), Who::Member, json!({})).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refusal}");
+        assert_eq!(message_of(&body), refusal);
+        assert_eq!(
+            w.store
+                .get_override(&id)
+                .await?
+                .ok_or("override")?
+                .record
+                .ends_at,
+            ends_at
+        );
+    }
+
+    let (status, body) = w
+        .post(
+            &end_now("66666666-6666-4666-8666-666666666699"),
+            Who::Member,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        message_of(&body),
+        "This user override was not found. It may have been deleted: read the overrides again."
+    );
+    let (status, body) = w
+        .post(&end_now("not-an-id"), Who::Member, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "Invalid override ID.");
     Ok(())
 }
