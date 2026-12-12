@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::mem::size_of;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -64,6 +64,22 @@ struct ScheduledTimer {
 pub struct Evaluator {
     host: Arc<HostRuntime>,
     pending_timers: Mutex<Vec<ScheduledTimer>>,
+    /// Scopes functions were made in. A function bound in the scope it
+    /// closes over (every function declaration is) keeps that scope alive and
+    /// the scope keeps it: a cycle nothing outside the run can see. Dropping
+    /// the evaluator empties these scopes, which breaks every such cycle.
+    closure_scopes: Mutex<Vec<Weak<Mutex<EnvFrame>>>>,
+}
+
+impl Drop for Evaluator {
+    fn drop(&mut self) {
+        for scope in self.closure_scopes.get_mut().drain(..) {
+            if let Some(scope) = scope.upgrade() {
+                let bindings = std::mem::take(&mut scope.lock().vars);
+                drop(bindings);
+            }
+        }
+    }
 }
 
 impl Evaluator {
@@ -72,7 +88,25 @@ impl Evaluator {
         Self {
             host,
             pending_timers: Mutex::new(Vec::new()),
+            closure_scopes: Mutex::new(Vec::new()),
         }
+    }
+
+    /// `scope`, as the closure of a function made in it, remembered so that
+    /// dropping the evaluator can break the cycles the function may form.
+    fn closure_over(&self, scope: &Arc<Mutex<EnvFrame>>) -> Arc<Mutex<EnvFrame>> {
+        let mut scopes = self.closure_scopes.lock();
+        if !scopes
+            .last()
+            .is_some_and(|last| last.as_ptr() == Arc::as_ptr(scope))
+        {
+            if scopes.len() == scopes.capacity() {
+                // Forget scopes already gone before the list grows.
+                scopes.retain(|known| known.strong_count() > 0);
+            }
+            scopes.push(Arc::downgrade(scope));
+        }
+        Arc::clone(scope)
     }
 
     /// Populates the root lexical environment with allowed host globals and `args`.
@@ -220,7 +254,7 @@ impl Evaluator {
                 let func = JsFunction {
                     params: params.clone(),
                     body: body.clone(),
-                    closure: Arc::clone(env),
+                    closure: self.closure_over(env),
                 };
                 EnvFrame::define(env, name.clone(), JsValue::Function(func));
             }
@@ -310,7 +344,7 @@ impl Evaluator {
                     let func = JsFunction {
                         params: params.clone(),
                         body: body.clone(),
-                        closure: Arc::clone(&env),
+                        closure: self.closure_over(&env),
                     };
                     EnvFrame::define(&env, name.clone(), JsValue::Function(func));
                     Ok(ControlFlow::None)
@@ -669,7 +703,7 @@ impl Evaluator {
                 Expr::Function { params, body } => Ok(JsValue::Function(JsFunction {
                     params: params.clone(),
                     body: body.clone(),
-                    closure: env,
+                    closure: self.closure_over(&env),
                 })),
                 Expr::Unary { op, expr } => {
                     if *op == UnaryOp::TypeOf {
@@ -2305,5 +2339,68 @@ fn format_thrown(val: &JsValue) -> String {
             .map(JsValue::to_js_string)
             .unwrap_or_else(|| val.to_console_string()),
         other => other.to_js_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::js::parser::parse_program;
+    use ou_http_kit::SsrfPolicy;
+
+    fn evaluator() -> Evaluator {
+        Evaluator::new(Arc::new(HostRuntime::new(
+            1_000,
+            100_000,
+            1024 * 1024,
+            SsrfPolicy::default(),
+            None,
+            None,
+        )))
+    }
+
+    #[tokio::test]
+    async fn a_run_lets_go_of_every_scope_its_functions_closed_over() -> Result<(), SandboxError> {
+        let program = parse_program(
+            "function declared() { return 1; }
+             const arrow = () => declared();
+             const kept = [];
+             for (let i = 0; i < 3; i++) { const inner = () => i; kept.push(inner); }
+             { function nested() { return arrow(); } kept.push(nested); }
+             return kept.length;",
+        )?;
+        let evaluator = evaluator();
+        let root = evaluator.create_root_env(&Value::Null)?;
+        let watched = Arc::downgrade(&root);
+        let returned = evaluator.run_program(&program, root).await?;
+        assert!(returned.strict_eq(&JsValue::Number(4.0)));
+        assert!(
+            watched.upgrade().is_some(),
+            "the functions keep the scope while the run lasts"
+        );
+        drop(evaluator);
+        assert!(watched.upgrade().is_none(), "the run's scopes outlived it");
+        Ok(())
+    }
+
+    #[test]
+    fn scopes_already_gone_are_forgotten_before_the_list_grows() {
+        let evaluator = evaluator();
+        let kept = Arc::new(Mutex::new(EnvFrame::default()));
+        let _ = evaluator.closure_over(&kept);
+        let _ = evaluator.closure_over(&kept);
+        for _ in 0..64 {
+            let gone = Arc::new(Mutex::new(EnvFrame::default()));
+            let _ = evaluator.closure_over(&gone);
+        }
+        let scopes = evaluator.closure_scopes.lock();
+        assert!(scopes.len() < 64, "{} scopes remembered", scopes.len());
+        assert_eq!(
+            scopes
+                .iter()
+                .filter(|scope| scope.strong_count() > 0)
+                .count(),
+            1
+        );
     }
 }
