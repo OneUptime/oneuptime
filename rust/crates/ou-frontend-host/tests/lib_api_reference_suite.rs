@@ -610,12 +610,12 @@ async fn https_requests_carry_their_clients_address() -> TestResult {
     Ok(())
 }
 
-/// The router of a state built from `env`, as the HTTP listener (7849) serves it.
+/// A state built from the environment `pairs`, and its router as the HTTP listener (7849)
+/// serves it.
 fn ingress(
     pairs: &[(&str, &str)],
 ) -> Result<(Arc<FrontendHostState>, Router), Box<dyn std::error::Error>> {
-    let config = IngressConfig::from_env(&ou_config::EnvSource::from_pairs(pairs.iter().copied()));
-    let state = Arc::new(FrontendHostState::new(config)?);
+    let state = Arc::new(FrontendHostState::new(config_of(pairs))?);
     Ok((Arc::clone(&state), build_ingress_router(state, false)))
 }
 
@@ -680,6 +680,7 @@ async fn nginx_status_answers_loopback_connections_alone() -> TestResult {
     Ok(())
 }
 
+/// The configuration of an environment that sets `pairs` alone.
 fn config_of(pairs: &[(&str, &str)]) -> IngressConfig {
     IngressConfig::from_env(&EnvSource::from_pairs(pairs.iter().copied()))
 }
@@ -1098,6 +1099,33 @@ async fn the_fallback_logs_what_it_serves() -> TestResult {
         ]
     );
     assert_ne!(redact_referer(referer), referer);
+    Ok(())
+}
+
+/// With no tracing subscriber, the access log goes to the `log` logger (tracing's `log`
+/// feature), and serving is the same for it. What the log says is held above.
+#[tokio::test]
+async fn the_access_log_goes_to_a_log_logger_without_a_subscriber() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_, app) = ingress(&[])?;
+    let response = answer(
+        &app,
+        get_from(
+            "127.0.0.1:50000".parse()?,
+            "/dashboard",
+            &[
+                ("host", "localhost"),
+                ("x-request-id", "abcdef01-to-log"),
+                ("referer", "https://status.example.test/?token=secret-2"),
+            ],
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        header_of(&response, "x-request-id"),
+        Some("abcdef01-to-log")
+    );
+    assert_eq!(header_of(&response, "x-forwarded-proto"), None);
     Ok(())
 }
 
