@@ -25,7 +25,7 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ou_base_api::HEADER_PROJECT_ID;
-use ou_db_pg::{InteractionProps, PlanType, UserType};
+use ou_db_pg::{plan_required_message, InteractionProps, PlanType, UserType};
 use ou_http_kit::verify_sha256_signature;
 use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};
 use serde_json::{json, Value};
@@ -1924,7 +1924,7 @@ pub const PLAN_UNKNOWN_MESSAGE: &str = "OneUptime could not confirm which plan t
 
 /// What a project whose subscription is unpaid is told (Node's
 /// `BillingPermissions`).
-pub const SUBSCRIPTION_UNPAID_MESSAGE: &str = "Your current subscription is in an unpaid state. Looks like your payment method failed. Please add a new payment method in Project Settings > Billing and Invoices > Invoices to pay unpaid invoices.";
+pub use ou_db_pg::SUBSCRIPTION_UNPAID_MESSAGE;
 
 /// Whoever starts connecting GitHub to a project must be a member who may
 /// add code repositories to it, with a credential that may write, on a plan
@@ -1982,9 +1982,8 @@ fn assert_on_plan(
     if plan.satisfies(required) {
         return Ok(());
     }
-    Err(DomainError::PaymentRequired(format!(
-        "This feature needs the {} plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.",
-        required.as_str()
+    Err(DomainError::PaymentRequired(plan_required_message(
+        required,
     )))
 }
 

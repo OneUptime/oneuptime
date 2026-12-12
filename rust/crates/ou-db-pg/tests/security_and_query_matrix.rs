@@ -1212,6 +1212,24 @@ fn rbac_billing_public_and_root_master_admin_bypasses() -> Result<(), Box<dyn st
     assert!(custom_rbac
         .check_billing_permissions(scim, &free_user, DatabaseRequestType::Delete, None)
         .is_ok());
+
+    // Refused in Node's words (`BillingPermissions`, `getPlanRequiredMessage`).
+    let refusal = |props: &InteractionProps| {
+        custom_rbac
+            .check_billing_permissions(scim, props, DatabaseRequestType::Create, None)
+            .err()
+            .map(|err| err.to_string())
+    };
+    assert_eq!(
+        refusal(&free_user).as_deref(),
+        Some("This feature needs the Enterprise plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.")
+    );
+    free_user.current_plan = Some(PlanType::Enterprise);
+    free_user.is_subscription_unpaid = true;
+    assert_eq!(
+        refusal(&free_user).as_deref(),
+        Some("Your current subscription is in an unpaid state. Looks like your payment method failed. Please add a new payment method in Project Settings > Billing and Invoices > Invoices to pay unpaid invoices.")
+    );
     Ok(())
 }
 

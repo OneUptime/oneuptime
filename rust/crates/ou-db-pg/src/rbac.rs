@@ -8,7 +8,8 @@ use crate::metadata::{
     target_table_of, BillingPlanGateRegistry, OwnerTableRegistry,
 };
 use crate::props::{
-    DatabaseRequestType, DbError, InteractionProps, UserPermission, UserTenantAccessPermission,
+    DatabaseRequestType, DbError, InteractionProps, PlanType, UserPermission,
+    UserTenantAccessPermission,
 };
 use crate::query::{
     extract_uuid, sanitize_retired_query, validate_uuid, ScopePredicate, ScopedQueryBranch,
@@ -283,6 +284,18 @@ pub struct RbacUpdateResult {
     pub data: Map<String, Value>,
 }
 
+/// What a project whose subscription is unpaid is told (Node's
+/// `BillingPermissions.checkBillingPermissions`).
+pub const SUBSCRIPTION_UNPAID_MESSAGE: &str = "Your current subscription is in an unpaid state. Looks like your payment method failed. Please add a new payment method in Project Settings > Billing and Invoices > Invoices to pay unpaid invoices.";
+
+/// What a project below `plan` is told (Node's `getPlanRequiredMessage`).
+pub fn plan_required_message(plan: PlanType) -> String {
+    format!(
+        "This feature needs the {} plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.",
+        plan.as_str()
+    )
+}
+
 /// Complete RBAC evaluator holding optional billing plan gate configuration.
 #[derive(Debug, Clone, Default)]
 pub struct RbacEngine {
@@ -367,7 +380,8 @@ impl RbacEngine {
         )))
     }
 
-    /// Checks `BillingPermission` (unpaid subscription + plan tier gate + downgrade-leftovers rule).
+    /// Checks `BillingPermission` (unpaid subscription + plan tier gate + downgrade-leftovers rule),
+    /// refusing in Node's words.
     pub fn check_billing_permissions(
         &self,
         table: &PgTableDescriptor,
@@ -379,10 +393,9 @@ impl RbacEngine {
             return Ok(());
         }
         if props.is_subscription_unpaid && !table.allow_access_if_subscription_is_unpaid {
-            return Err(DbError::PaymentRequired(format!(
-                "Subscription is unpaid. Access to {} is suspended until billing is resolved.",
-                table.plural_name
-            )));
+            return Err(DbError::PaymentRequired(
+                SUBSCRIPTION_UNPAID_MESSAGE.to_string(),
+            ));
         }
         let Some(gate) = self.billing_gates.get(table.table_name) else {
             return Ok(());
@@ -401,11 +414,8 @@ impl RbacEngine {
         if op == DatabaseRequestType::Update && is_disable_only_update(update_data) {
             return Ok(());
         }
-        Err(DbError::PaymentRequired(format!(
-            "{} requires the {} plan or higher (current plan: {}).",
-            table.singular_name,
-            required_plan.as_str(),
-            current_plan.as_str()
+        Err(DbError::PaymentRequired(plan_required_message(
+            required_plan,
         )))
     }
 

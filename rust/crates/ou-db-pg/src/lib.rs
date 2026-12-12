@@ -55,8 +55,9 @@ pub use query::{
     MAX_WILDCARD_PATTERNS, MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
 };
 pub use rbac::{
-    ColumnWithholdingPlan, HeldPermissions, RbacCreateResult, RbacEngine, RbacQueryResult,
-    RbacUpdateResult, MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH,
+    plan_required_message, ColumnWithholdingPlan, HeldPermissions, RbacCreateResult, RbacEngine,
+    RbacQueryResult, RbacUpdateResult, MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH,
+    SUBSCRIPTION_UNPAID_MESSAGE,
 };
 pub use service::{
     can_emit_workflow_for_record, compute_move_in_list, parse_list_changes, AuditEmitter,
